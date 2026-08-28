@@ -6,34 +6,31 @@ Clever treats GraalVM Native Image compatibility as a design constraint, not as 
 
 1. Prefer direct calls, explicit registries, generated code, and `ServiceLoader` over runtime classpath scanning.
 2. Do not add unconstrained `Class.forName`, reflection over arbitrary application classes, runtime bytecode generation, or dynamic class loading in core request paths.
-3. If JDK dynamic proxies are unavoidable, keep the interface set closed and register it under `META-INF/native-image/icu.funkye/clever/proxy-config.json` in the same change.
-4. Runtime resources required by the executable must be explicitly reachable. Service descriptors, SQL resources, and Console static assets are covered by the resource configuration.
-5. Storage/provider SPI implementations must remain discoverable through normal service descriptors; do not replace the SPI with class-name strings in configuration.
-6. New authentication, serialization, plugin, or transport code must be reviewed for reflection, proxy, resource, JNI, and class-initialization requirements.
-7. Dependency-specific reachability metadata belongs to the dependency/tooling layer. Clever-owned metadata must stay limited to Clever-owned runtime behavior.
+3. If JDK dynamic proxies are unavoidable, keep the interface set closed and register it in `META-INF/native-image/icu.funkye/clever/reachability-metadata.json` in the same change.
+4. Runtime resources required by the executable must be explicitly reachable. Service descriptors, SQL resources, Logback configuration, and Console static assets are covered by the resource metadata.
+5. Storage/provider SPI implementations remain discoverable through normal service descriptors; do not replace the SPI with class-name strings in configuration.
+6. New authentication, serialization, plugin, or transport code must be reviewed for reflection, proxy, resource, JNI, serialization, and class-initialization requirements.
+7. Dependency-specific reachability metadata belongs to the dependency/tooling layer. Clever-owned metadata stays limited to Clever-owned runtime behavior.
 8. Native-only workarounds may not change protocol or security semantics relative to the JVM build.
+
+`scripts/check-native-image-dynamic-features.py` compares runtime-dynamic call sites against the reviewed baseline in `scripts/native-image-dynamic-features.expected`. A new call site must be reviewed together with the required metadata or code redesign.
 
 ## Current explicit metadata
 
-The JDBC observability layer uses JDK proxies around the following fixed interfaces and therefore registers them explicitly:
+The JDBC observability layer uses JDK proxies around exactly `Connection`, `Statement`, `PreparedStatement`, and `CallableStatement`. These proxy interface lists are registered in the unified GraalVM `reachability-metadata.json`. Runtime resources include service descriptors, SQL resources, `logback.xml`, and packaged Console static assets. HTTP and HTTPS URL protocols are enabled for outbound MCP/OAuth/A2A/OTLP traffic.
 
-- `java.sql.Connection`
-- `java.sql.Statement`
-- `java.sql.PreparedStatement`
-- `java.sql.CallableStatement`
+## Canonical build
 
-Runtime resources include service descriptors, SQL resources, and packaged Console static assets. HTTP and HTTPS URL protocols are enabled for outbound MCP/OAuth/A2A/OTLP traffic.
+Clever compiles Java sources for release 21. The strict Native Image gate intentionally uses GraalVM JDK 23+ because exact reachability diagnostics are only available on current GraalVM lines. CI currently uses GraalVM 25.
+
+```bash
+./scripts/build-native.sh
+```
+
+The script requires Maven 3.6+, GraalVM with `native-image`, and GraalVM JDK 23+. It runs metadata/inventory checks and builds the Maven `native` profile. Native Build Tools uses the GraalVM Reachability Metadata Repository and exact reachability mode.
 
 ## Release gate
 
-A release is not native-image ready until a clean environment runs the complete Maven/JUnit reactor and a GraalVM Native Image build, starts the produced executable, and exercises at least:
+A release is not native-image ready until a clean environment runs the complete Maven/JUnit reactor and a GraalVM Native Image build, starts the produced executable under `-XX:MissingRegistrationReportingMode=Exit`, and exercises at least storage provider discovery + real MySQL, local/federated MCP list/call, OAuth, REST/OpenAPI Tool execution, HTTP/1.1 plus configured Netty native transports, TLS, OTLP HTTP and Console resource serving.
 
-- storage provider discovery and real MySQL startup/migration;
-- local/federated MCP list/call paths;
-- OAuth discovery/token flows;
-- REST Tool/OpenAPI-imported execution;
-- HTTP/1.1 and the configured Netty native transports;
-- TLS/SSL and OTLP HTTP export;
-- Console static-resource serving.
-
-The build must not rely on an unreviewed blanket reflection configuration generated from an unrelated workload. The tracing agent may be used to discover missing metadata, but generated metadata must be minimized and reviewed before commit.
+Tracing-agent output is discovery input, never an unreviewed blanket reflection configuration.

@@ -1,9 +1,9 @@
 # Clever checkpoint
 
-Version: 0.3.25-dev
+Version: 0.3.26-dev
 Date: 2026-08-28
-Base: 0.3.24-dev
+Base: 0.3.25-dev
 
-Purpose: freeze the OpenAPI-to-REST-Tool development line together with the first enforced GraalVM Native Image engineering/build/CI baseline.
+Purpose: make GraalVM Native Image compatibility an enforceable build/release contract using unified reachability metadata, exact metadata checking, deterministic dynamic-feature review, and a canonical native build script.
 
-See `DEV_PROGRESS_20260828_0.3.25.md` and `docs/NATIVE_IMAGE.md`.
+See `DEV_PROGRESS_20260828_0.3.26.md` and `docs/NATIVE_IMAGE.md`.

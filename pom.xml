@@ -27,7 +27,7 @@
     <logback.version>1.5.18</logback.version>
     <junit.version>5.13.4</junit.version>
     <assertj.version>3.27.3</assertj.version>
-    <graal.buildtools.version>0.10.6</graal.buildtools.version>
+    <graal.buildtools.version>0.11.1</graal.buildtools.version>
     <hikari.version>7.1.0</hikari.version>
     <h2.version>2.4.240</h2.version>
     <postgresql.version>42.7.13</postgresql.version>

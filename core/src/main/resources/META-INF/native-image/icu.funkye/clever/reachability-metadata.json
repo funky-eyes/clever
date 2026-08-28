@@ -1,0 +1,46 @@
+{
+  "reflection": [
+    {
+      "type": {
+        "proxy": [
+          "java.sql.Connection"
+        ]
+      }
+    },
+    {
+      "type": {
+        "proxy": [
+          "java.sql.Statement"
+        ]
+      }
+    },
+    {
+      "type": {
+        "proxy": [
+          "java.sql.PreparedStatement"
+        ]
+      }
+    },
+    {
+      "type": {
+        "proxy": [
+          "java.sql.CallableStatement"
+        ]
+      }
+    }
+  ],
+  "resources": [
+    {
+      "glob": "META-INF/services/**"
+    },
+    {
+      "glob": "**/**.sql"
+    },
+    {
+      "glob": "logback.xml"
+    },
+    {
+      "glob": "static/**"
+    }
+  ]
+}

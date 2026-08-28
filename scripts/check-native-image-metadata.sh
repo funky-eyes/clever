@@ -1,25 +1,33 @@
 #!/usr/bin/env sh
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-META="$ROOT/core/src/main/resources/META-INF/native-image/icu.funkye/clever"
+META="$ROOT/core/src/main/resources/META-INF/native-image/icu.funkye/clever/reachability-metadata.json"
 python3 - "$META" <<'PY'
 import json, pathlib, sys
-root = pathlib.Path(sys.argv[1])
-proxy = json.loads((root / 'proxy-config.json').read_text())
-resource = json.loads((root / 'resource-config.json').read_text())
+p = pathlib.Path(sys.argv[1])
+data = json.loads(p.read_text())
+reflection = data.get("reflection", [])
+actual = set()
+for item in reflection:
+    type_value = item.get("type") if isinstance(item, dict) else None
+    if isinstance(type_value, dict) and isinstance(type_value.get("proxy"), list):
+        actual.add(tuple(type_value["proxy"]))
 expected = {
-    ('java.sql.Connection',),
-    ('java.sql.Statement',),
-    ('java.sql.PreparedStatement',),
-    ('java.sql.CallableStatement',),
+    ("java.sql.Connection",),
+    ("java.sql.Statement",),
+    ("java.sql.PreparedStatement",),
+    ("java.sql.CallableStatement",),
 }
-actual = {tuple(x) for x in proxy}
 missing = expected - actual
 if missing:
-    raise SystemExit(f'missing proxy registrations: {sorted(missing)}')
-patterns = {x['pattern'] for x in resource['resources']['includes']}
-for required in ('META-INF/services/.*', r'.*\.sql', 'static/.*'):
-    if required not in patterns:
-        raise SystemExit(f'missing resource pattern: {required}')
-print('native-image metadata: OK')
+    raise SystemExit(f"missing proxy registrations: {sorted(missing)}")
+resources = data.get("resources", [])
+globs = {x.get("glob") for x in resources if isinstance(x, dict)}
+for required in ("META-INF/services/**", "**/**.sql", "logback.xml", "static/**"):
+    if required not in globs:
+        raise SystemExit(f"missing resource glob: {required}")
+legacy = [p.parent / "proxy-config.json", p.parent / "resource-config.json"]
+if any(x.exists() for x in legacy):
+    raise SystemExit("legacy split native metadata must not coexist with reachability-metadata.json")
+print("native-image metadata: OK")
 PY

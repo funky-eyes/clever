@@ -138,10 +138,17 @@
             <configuration>
               <imageName>clever</imageName>
               <mainClass>icu.funkye.clever.CleverApplication</mainClass>
+              <fallback>false</fallback>
+              <metadataRepository>
+                <enabled>true</enabled>
+              </metadataRepository>
               <buildArgs>
-                <buildArg>--no-fallback</buildArg>
+                <buildArg>--exact-reachability-metadata</buildArg>
                 <buildArg>-H:+ReportExceptionStackTraces</buildArg>
               </buildArgs>
+              <runtimeArgs>
+                <runtimeArg>-XX:MissingRegistrationReportingMode=Warn</runtimeArg>
+              </runtimeArgs>
             </configuration>
           </plugin>
         </plugins>

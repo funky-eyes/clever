@@ -54,13 +54,13 @@ mvn clean package
 java -jar core/target/clever-core-0.3.0-SNAPSHOT.jar
 ```
 
-Native image (GraalVM/native-image required):
+Native Image is a release gate, not an optional afterthought. The strict path keeps Java source compatibility at release 21 while using a current GraalVM (JDK 23+, CI uses 25) for exact reachability diagnostics:
 
 ```bash
-mvn -Pnative clean package
+./scripts/build-native.sh
 ```
 
-The current execution environment does not contain Maven and cannot download Maven/dependencies, so the full reactor build is still a required verification step; see `DEV_PROGRESS_20260826_CURRENT.md`.
+See `docs/NATIVE_IMAGE.md`. A source change that adds reflection, dynamic proxies, ServiceLoader use, runtime class loading, JNI or runtime bytecode generation must update/review the native reachability contract in the same change.
 
 ## Important runtime configuration
 

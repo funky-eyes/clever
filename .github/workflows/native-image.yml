@@ -21,7 +21,7 @@ jobs:
       - name: Set up GraalVM
         uses: graalvm/setup-graalvm@v1
         with:
-          java-version: '21'
+          java-version: '25'
           distribution: 'graalvm'
           github-token: ${{ secrets.GITHUB_TOKEN }}
           cache: 'maven'
@@ -46,16 +46,11 @@ jobs:
           timeout 8s core/target/clever >/tmp/clever-native-startup.txt 2>&1
           status=$?
           set -e
-          # 124 means the server stayed alive for the bounded smoke window.
-          # An earlier exit is acceptable only when it is normal application/config
-          # behavior; closed-world/image-initialization failures are never acceptable.
-          if grep -Eqi 'UnsupportedFeatureError|NoClassDefFoundError|ExceptionInInitializerError|MissingReflectionRegistrationError|MissingResourceRegistrationError' /tmp/clever-native-startup.txt; then
+          # 124 means the server stayed alive for the bounded smoke window. Any earlier
+          # exit fails: startup configuration and closed-world failures are both release blockers.
+          if [ "$status" -ne 124 ]; then
             cat /tmp/clever-native-startup.txt
             exit 1
-          fi
-          if [ "$status" -eq 126 ] || [ "$status" -eq 127 ]; then
-            cat /tmp/clever-native-startup.txt
-            exit "$status"
           fi
 
       - name: Upload native executable
