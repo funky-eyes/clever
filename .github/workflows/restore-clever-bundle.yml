@@ -19,9 +19,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cat .sync/patch-part-* > /tmp/clever-series.patch.gz.b64
-          base64 --decode /tmp/clever-series.patch.gz.b64 > /tmp/clever-series.patch.gz
-          gzip -dc /tmp/clever-series.patch.gz > /tmp/clever-series.patch
+          cat .sync/xz-part-* > /tmp/clever-series.patch.xz.b64
+          base64 --decode /tmp/clever-series.patch.xz.b64 > /tmp/clever-series.patch.xz
+          xz -dc /tmp/clever-series.patch.xz > /tmp/clever-series.patch
 
           OLD_ROOT=34b1108afe0e379f6bf722332ee99005c84448a7
           EXPECTED_TREE=de7cca5468f7a30c0bef305168e1c1d02e459129
