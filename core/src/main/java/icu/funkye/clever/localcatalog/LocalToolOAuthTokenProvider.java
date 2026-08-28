@@ -123,6 +123,11 @@ public final class LocalToolOAuthTokenProvider {
 
     private static void validateConfig(JsonNode config) throws McpServiceException {
         if (config == null || !config.isObject()) throw new McpServiceException(-32603, "OAuth client_credentials is not configured");
+        if (config.path("_clever_token_url_requires_trust").asBoolean(false)
+                && !config.path("trust_token_url").asBoolean(false)) {
+            throw new McpServiceException(-32603,
+                    "OAuth client_credentials token_url requires explicit operator trust");
+        }
         requiredText(config, "token_url", "OAuth token_url is required");
         requiredText(config, "client_id", "OAuth client_id is required");
         String method = optionalText(config, "token_endpoint_auth_method");

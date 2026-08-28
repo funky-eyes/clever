@@ -551,4 +551,36 @@ class OpenApiToolImportServiceTest {
         assertThat(tool.authConfig().path("client_secret").asText()).isEqualTo("service-secret");
     }
 
+    @Test
+    void crossOriginOAuthTokenUrlRequiresExplicitOperatorTrust() throws Exception {
+        JsonNode document = JSON.readTree("""
+                {
+                  "openapi":"3.1.0","info":{"title":"machine-api","version":"1"},
+                  "servers":[{"url":"https://api.example.com/"}],
+                  "components":{"securitySchemes":{"machine":{"type":"oauth2","flows":{"clientCredentials":{
+                    "tokenUrl":"https://auth.example.com/oauth/token","scopes":{"read":"Read access"}
+                  }}}}},
+                  "paths":{"/items":{"get":{"operationId":"listItems","security":[{"machine":["read"]}],
+                    "responses":{"200":{"description":"ok"}}}}}
+                }
+                """);
+        ObjectNode overrides = JSON.createObjectNode();
+        ObjectNode auth = overrides.putObject("machine").put("auth_type", "oauth_client_credentials")
+                .putObject("auth_config");
+        auth.put("client_id", "service-client").put("client_secret", "service-secret");
+
+        var untrustedOptions = new OpenApiToolImportService.Options(null, "", false, overrides, null, null, true);
+        var untrusted = service.generate(document, untrustedOptions);
+
+        assertThat(untrusted.tools().getFirst().enabled()).isFalse();
+        assertThat(untrusted.tools().getFirst().authConfig().path("_clever_token_url_requires_trust").asBoolean()).isTrue();
+        assertThat(untrusted.warnings()).anyMatch(v -> v.contains("cross-origin tokenUrl") && v.contains("trust_token_url"));
+
+        auth.put("trust_token_url", true);
+        var trustedOptions = new OpenApiToolImportService.Options(null, "", false, overrides, null, null, true);
+        var trusted = service.generate(document, trustedOptions).tools().getFirst();
+        assertThat(trusted.enabled()).isTrue();
+        assertThat(trusted.authConfig().path("_clever_token_url_requires_trust").asBoolean(false)).isFalse();
+    }
+
 }

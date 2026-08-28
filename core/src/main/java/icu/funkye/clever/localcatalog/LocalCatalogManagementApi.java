@@ -582,6 +582,8 @@ public final class LocalCatalogManagementApi {
                 String method = firstNonBlank(config, "token_endpoint_auth_method");
                 if (method == null) method = "client_secret_basic";
                 yield firstNonBlank(config, "token_url") != null && firstNonBlank(config, "client_id") != null
+                        && (!config.path("_clever_token_url_requires_trust").asBoolean(false)
+                            || config.path("trust_token_url").asBoolean(false))
                         && ("none".equalsIgnoreCase(method) || firstNonBlank(config, "client_secret") != null);
             }
             case "composite" -> {

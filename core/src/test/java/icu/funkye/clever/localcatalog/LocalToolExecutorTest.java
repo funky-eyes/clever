@@ -444,6 +444,23 @@ class LocalToolExecutorTest {
         }
     }
 
+    @Test
+    void oauthRuntimeRejectsUntrustedSpecDerivedCrossOriginTokenUrlBeforeNetwork() throws Exception {
+        UpstreamTargetPolicy policy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
+        var endpoint = new icu.funkye.clever.upstream.OAuthTokenEndpointClient(
+                HttpClient.newHttpClient(), Duration.ofSeconds(2), 1024, 0, policy);
+        var provider = new LocalToolOAuthTokenProvider(endpoint, Duration.ofSeconds(60));
+        var config = JSON.createObjectNode()
+                .put("token_url", "http://127.0.0.1:9/token")
+                .put("client_id", "client")
+                .put("client_secret", "secret")
+                .put("_clever_token_url_requires_trust", true);
+
+        assertThatThrownBy(() -> provider.accessToken(config))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("explicit operator trust");
+    }
+
     private static LocalToolExecutor executor() {
         HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2))
                 .followRedirects(HttpClient.Redirect.NEVER).build();

@@ -539,10 +539,21 @@ public final class OpenApiToolImportService {
         ObjectNode merged = JSON.createObjectNode();
         String tokenUrl = resolveOAuthUrl(text(clientCredentials, "tokenUrl"), baseUrl);
         if (tokenUrl != null) merged.put("token_url", tokenUrl);
+        boolean explicitTokenUrl = authConfig != null && authConfig.isObject()
+                && firstText(authConfig, "token_url") != null;
+        boolean trustedByOperator = authConfig != null && authConfig.isObject()
+                && authConfig.path("trust_token_url").asBoolean(false);
+        if (tokenUrl != null && !explicitTokenUrl && !trustedByOperator && !sameOrigin(tokenUrl, baseUrl)) {
+            merged.put("_clever_token_url_requires_trust", true);
+            warnings.add(toolName + ": OAuth clientCredentials scheme '" + schemeName
+                    + "' uses a cross-origin tokenUrl; imported Tool remains disabled until auth_overrides explicitly "
+                    + "sets token_url or trust_token_url=true");
+        }
         ArrayNode scopes = merged.putArray("scopes");
         appendRequiredScopes(scopes, requiredScopes, clientCredentials.path("scopes"),
                 warnings, toolName, schemeName);
         if (authConfig != null && authConfig.isObject()) merged.setAll((ObjectNode) authConfig);
+        if (explicitTokenUrl || trustedByOperator) merged.remove("_clever_token_url_requires_trust");
         return merged;
     }
 
@@ -575,9 +586,30 @@ public final class OpenApiToolImportService {
 
     private static boolean hasUsableClientCredentials(JsonNode config) {
         if (firstText(config, "token_url") == null || firstText(config, "client_id") == null) return false;
+        if (config.path("_clever_token_url_requires_trust").asBoolean(false)
+                && !config.path("trust_token_url").asBoolean(false)) return false;
         String method = firstText(config, "token_endpoint_auth_method");
         if (method == null) method = "client_secret_basic";
         return "none".equalsIgnoreCase(method) || firstText(config, "client_secret") != null;
+    }
+
+    private static boolean sameOrigin(String candidate, String baseUrl) {
+        if (candidate == null || baseUrl == null || baseUrl.isBlank()) return false;
+        try {
+            URI left = URI.create(candidate);
+            URI right = URI.create(baseUrl);
+            if (!left.isAbsolute() || !right.isAbsolute() || left.getHost() == null || right.getHost() == null) return false;
+            return left.getScheme().equalsIgnoreCase(right.getScheme())
+                    && left.getHost().equalsIgnoreCase(right.getHost())
+                    && effectivePort(left) == effectivePort(right);
+        } catch (IllegalArgumentException invalid) {
+            return false;
+        }
+    }
+
+    private static int effectivePort(URI uri) {
+        if (uri.getPort() >= 0) return uri.getPort();
+        return "https".equalsIgnoreCase(uri.getScheme()) ? 443 : "http".equalsIgnoreCase(uri.getScheme()) ? 80 : -1;
     }
 
     private static String resolveOAuthUrl(String raw, String baseUrl) {
