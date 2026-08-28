@@ -1,0 +1,65 @@
+name: Native Image
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native-image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up GraalVM
+        uses: graalvm/setup-graalvm@v1
+        with:
+          java-version: '21'
+          distribution: 'graalvm'
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          cache: 'maven'
+
+      - name: Verify Native Image reachability contract
+        run: |
+          ./scripts/check-native-image-metadata.sh
+          ./scripts/check-native-image-dynamic-features.py
+
+      - name: Run JVM tests
+        run: mvn -B -ntp test
+
+      - name: Build Native Image
+        run: ./scripts/build-native.sh
+
+      - name: Smoke native executable
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -x core/target/clever
+          core/target/clever --help >/tmp/clever-native-help.txt 2>&1 || status=$?
+          status=${status:-0}
+          # A CLI help path may return a non-zero code today; the gate is that the
+          # produced ELF launches instead of failing during image initialization.
+          if grep -Eqi 'UnsupportedFeatureError|NoClassDefFoundError|ExceptionInInitializerError' /tmp/clever-native-help.txt; then
+            cat /tmp/clever-native-help.txt
+            exit 1
+          fi
+          if [ "$status" -eq 126 ] || [ "$status" -eq 127 ]; then
+            cat /tmp/clever-native-help.txt
+            exit "$status"
+          fi
+
+      - name: Upload native executable
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: clever-linux-amd64-native
+          path: core/target/clever
+          if-no-files-found: error
+          retention-days: 7
