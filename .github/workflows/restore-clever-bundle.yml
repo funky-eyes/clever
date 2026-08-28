@@ -1,0 +1,26 @@
+name: Restore Clever Git bundle
+
+on:
+  push:
+    branches: [chatgpt-sync-bootstrap]
+    paths: ['.sync/READY']
+
+permissions:
+  contents: write
+
+jobs:
+  restore:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Restore exact Git history
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat .sync/part-* | base64 --decode > /tmp/clever.bundle
+          git bundle verify /tmp/clever.bundle
+          git fetch /tmp/clever.bundle main:refs/remotes/bundle/main
+          git push --force origin refs/remotes/bundle/main:refs/heads/main
+          git push origin --delete chatgpt-sync-bootstrap || true
