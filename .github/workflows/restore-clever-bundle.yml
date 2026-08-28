@@ -19,14 +19,14 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cat .sync/patch-part-* > /tmp/openapi-series.patch.gz.b64
-          base64 --decode /tmp/openapi-series.patch.gz.b64 > /tmp/openapi-series.patch.gz
-          gzip -dc /tmp/openapi-series.patch.gz > /tmp/openapi-series.patch
+          cat .sync/patch-part-* > /tmp/clever-series.patch.gz.b64
+          base64 --decode /tmp/clever-series.patch.gz.b64 > /tmp/clever-series.patch.gz
+          gzip -dc /tmp/clever-series.patch.gz > /tmp/clever-series.patch
 
           OLD_ROOT=34b1108afe0e379f6bf722332ee99005c84448a7
           EXPECTED_TREE=de7cca5468f7a30c0bef305168e1c1d02e459129
           EXPECTED_ROOT=c86f326767bd6e3a0f49f264ce5cc8e7eaef4fd3
-          EXPECTED_HEAD=30ff525fd1c96591ceb1658ee7c41bd2fbaac2ff
+          EXPECTED_HEAD=8c68343d34a1fea1ba0bac91f0305f23538f9643
 
           ROOT_TREE=$(git show -s --format=%T "$OLD_ROOT")
           test "$ROOT_TREE" = "$EXPECTED_TREE"
@@ -44,8 +44,10 @@ jobs:
           git checkout --detach "$NEW_ROOT"
           git config user.name 'funky-eyes'
           git config user.email 'jianbin@apache.org'
-          git am --committer-date-is-author-date /tmp/openapi-series.patch
+          git am --committer-date-is-author-date /tmp/clever-series.patch
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git log -1 --format='%ae')" = 'jianbin@apache.org'
+          test "$(git log -1 --format='%ce')" = 'jianbin@apache.org'
 
           git push --force origin HEAD:refs/heads/main
           git push origin --delete chatgpt-sync-bootstrap || true
