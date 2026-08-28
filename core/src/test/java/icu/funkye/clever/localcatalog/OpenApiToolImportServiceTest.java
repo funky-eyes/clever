@@ -327,4 +327,119 @@ class OpenApiToolImportServiceTest {
         assertThat(result.warnings()).anyMatch(v -> v.contains("protected header") && v.contains("Authorization"));
     }
 
+    @Test
+    void supportsAndSecurityAsCompositeAuthWhenEverySchemeIsConfigured() throws Exception {
+        JsonNode document = JSON.readTree("""
+                {"openapi":"3.1.0","info":{"title":"x","version":"1"},"servers":[{"url":"https://api.example.com"}],
+                 "components":{"securitySchemes":{
+                   "key":{"type":"apiKey","in":"query","name":"api_key"},
+                   "bearer":{"type":"http","scheme":"bearer"}
+                 }},
+                 "security":[{"key":[],"bearer":[]}],
+                 "paths":{"/x":{"get":{"operationId":"x","responses":{"200":{"description":"ok"}}}}}}
+                """);
+        ObjectNode overrides = JSON.createObjectNode();
+        overrides.putObject("key").put("auth_type", "api_key").putObject("auth_config")
+                .put("in", "query").put("name", "api_key").put("value", "k1");
+        overrides.putObject("bearer").put("auth_type", "bearer").putObject("auth_config")
+                .put("token", "t1");
+
+        var options = new OpenApiToolImportService.Options(null, "", false, overrides, null, null, true);
+        var tool = service.generate(document, options).tools().getFirst();
+
+        assertThat(tool.authType()).isEqualTo("composite");
+        assertThat(tool.enabled()).isTrue();
+        assertThat(tool.authConfig().path("schemes")).hasSize(2);
+        assertThat(tool.authConfig().path("schemes").get(0).path("scheme").asText()).isEqualTo("key");
+        assertThat(tool.authConfig().path("schemes").get(1).path("scheme").asText()).isEqualTo("bearer");
+    }
+
+    @Test
+    void failsClosedWhenAndSecurityNeedsTwoAuthorizationSchemes() throws Exception {
+        JsonNode document = JSON.readTree("""
+                {"openapi":"3.1.0","info":{"title":"x","version":"1"},"servers":[{"url":"https://api.example.com"}],
+                 "components":{"securitySchemes":{
+                   "basic":{"type":"http","scheme":"basic"},
+                   "bearer":{"type":"http","scheme":"bearer"}
+                 }},
+                 "security":[{"basic":[],"bearer":[]}],
+                 "paths":{"/x":{"get":{"operationId":"x","responses":{"200":{"description":"ok"}}}}}}
+                """);
+        ObjectNode overrides = JSON.createObjectNode();
+        overrides.putObject("basic").put("auth_type", "basic").putObject("auth_config")
+                .put("username", "u").put("password", "p");
+        overrides.putObject("bearer").put("auth_type", "bearer").putObject("auth_config")
+                .put("token", "t1");
+
+        var options = new OpenApiToolImportService.Options(null, "", false, overrides, null, null, true);
+        var result = service.generate(document, options);
+
+        assertThat(result.tools().getFirst().authType()).isEqualTo("composite");
+        assertThat(result.tools().getFirst().enabled()).isFalse();
+        assertThat(result.warnings()).anyMatch(v -> v.contains("multiple Authorization-header schemes"));
+    }
+
+    @Test
+    void reimportPreservesConfiguredCompositeSecretsBySecuritySchemeName() throws Exception {
+        JsonNode document = JSON.readTree("""
+                {"openapi":"3.1.0","info":{"title":"x","version":"1"},"servers":[{"url":"https://api.example.com"}],
+                 "components":{"securitySchemes":{
+                   "key":{"type":"apiKey","in":"query","name":"api_key"},
+                   "bearer":{"type":"http","scheme":"bearer"}
+                 }},
+                 "security":[{"key":[],"bearer":[]}],
+                 "paths":{"/x":{"get":{"operationId":"x","responses":{"200":{"description":"ok"}}}}}}
+                """);
+        var definition = service.generate(document, OpenApiToolImportService.Options.defaults()).tools().getFirst();
+        var configured = JSON.createObjectNode();
+        var schemes = configured.putArray("schemes");
+        schemes.addObject().put("scheme", "key").put("auth_type", "api_key").putObject("auth_config")
+                .put("in", "query").put("name", "old_name").put("value", "secret-key");
+        schemes.addObject().put("scheme", "bearer").put("auth_type", "bearer").putObject("auth_config")
+                .put("token", "secret-token");
+        var existing = new LocalToolRecord("id", "x", null, "https://api.example.com/x", "GET", null,
+                null, JSON.createObjectNode(), null, null, null, JSON.createArrayNode(), "composite", configured,
+                null, 5000L, true, icu.funkye.clever.registry.Visibility.PRIVATE, null, "owner", 1, 1, 1);
+
+        JsonNode merged = LocalCatalogManagementApi.mergeAuthConfig(existing, definition);
+
+        assertThat(merged.path("schemes").get(0).path("auth_config").path("name").asText()).isEqualTo("api_key");
+        assertThat(merged.path("schemes").get(0).path("auth_config").path("value").asText()).isEqualTo("secret-key");
+        assertThat(merged.path("schemes").get(1).path("auth_config").path("token").asText()).isEqualTo("secret-token");
+        assertThat(LocalCatalogManagementApi.hasUsableAuth("composite", merged)).isTrue();
+    }
+
+    @Test
+    void includeDeprecatedImportsButMarksOperationPermanentlyDisabledBySpec() throws Exception {
+        JsonNode document = JSON.readTree("""
+                {"openapi":"3.1.0","info":{"title":"x","version":"1"},"servers":[{"url":"https://api.example.com"}],
+                 "paths":{"/legacy":{"get":{"operationId":"legacy","deprecated":true,"responses":{"200":{"description":"ok"}}}}}}
+                """);
+        var options = new OpenApiToolImportService.Options(null, "", true, null, null, null, true);
+        var tool = service.generate(document, options).tools().getFirst();
+
+        assertThat(tool.enabled()).isFalse();
+        assertThat(tool.annotations().path("x-clever-openapi-deprecated").asBoolean()).isTrue();
+    }
+
+    @Test
+    void filtersLargeSpecsByOperationSelectorsAndTags() throws Exception {
+        JsonNode document = JSON.readTree("""
+                {"openapi":"3.1.0","info":{"title":"x","version":"1"},"servers":[{"url":"https://api.example.com"}],
+                 "paths":{
+                   "/pets":{"get":{"operationId":"listPets","tags":["pets"],"responses":{"200":{"description":"ok"}}}},
+                   "/admin":{"get":{"operationId":"adminStats","tags":["admin"],"responses":{"200":{"description":"ok"}}}},
+                   "/health":{"get":{"tags":["ops"],"responses":{"200":{"description":"ok"}}}}
+                 }}
+                """);
+        var options = new OpenApiToolImportService.Options(null, "", false, null, null, null, true, 2048,
+                java.util.Set.of("listPets", "GET /health"), java.util.Set.of(),
+                java.util.Set.of("pets", "ops"), java.util.Set.of("admin"));
+
+        var result = service.generate(document, options);
+
+        assertThat(result.tools()).extracting(OpenApiToolImportService.ToolDefinition::name)
+                .containsExactlyInAnyOrder("listPets", "get_health");
+    }
+
 }

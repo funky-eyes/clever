@@ -273,7 +273,10 @@ public final class LocalCatalogManagementApi {
             }
 
             JsonNode authConfig = mergeAuthConfig(existing, definition);
-            boolean usable = definition.enabled() || hasUsableAuth(definition.authType(), authConfig);
+            boolean deprecated = definition.annotations() != null
+                    && definition.annotations().path("x-clever-openapi-deprecated").asBoolean(false);
+            boolean authUsable = definition.enabled() || hasUsableAuth(definition.authType(), authConfig);
+            boolean usable = !deprecated && authUsable;
             if (existing == null) {
                 PermissionPolicy.requireForTarget(request.principal(), "tools.create", createScope.visibility(),
                         createScope.teamId(), createScope.ownerId());
@@ -392,7 +395,9 @@ public final class LocalCatalogManagementApi {
             controls = object.has("options") ? objectOrRequired(object.get("options")) : JSON.createObjectNode();
             for (String field : java.util.List.of("conflict_strategy", "dry_run", "visibility", "team_id", "owner_id",
                     "owner_email", "base_url", "name_prefix", "include_deprecated", "auth_overrides", "tags",
-                    "timeout_ms", "expose_passthrough", "enable_on_update", "max_tools", "atomic")) {
+                    "timeout_ms", "expose_passthrough", "enable_on_update", "max_tools", "atomic",
+                    "include_operations", "include_operation_ids", "exclude_operations", "exclude_operation_ids",
+                    "include_tags", "exclude_tags")) {
                 if (object.has(field) && !controls.has(field)) controls.set(field, object.get(field));
             }
         }
@@ -403,7 +408,11 @@ public final class LocalCatalogManagementApi {
                 nullableText(controls, "base_url"), nullableText(controls, "name_prefix"),
                 bool(controls, "include_deprecated", false), authOverrides,
                 arrayOrEmpty(controls.get("tags")), nullableLong(controls.get("timeout_ms")),
-                bool(controls, "expose_passthrough", true), intValue(controls, "max_tools", 2048));
+                bool(controls, "expose_passthrough", true), intValue(controls, "max_tools", 2048),
+                stringSet(first(controls, "include_operations", "include_operation_ids"), "include_operations"),
+                stringSet(first(controls, "exclude_operations", "exclude_operation_ids"), "exclude_operations"),
+                stringSet(controls.get("include_tags"), "include_tags"),
+                stringSet(controls.get("exclude_tags"), "exclude_tags"));
         return new OpenApiRequest(document, controls, options);
     }
 
@@ -419,7 +428,11 @@ public final class LocalCatalogManagementApi {
         return hasAny(controls, "visibility", "team_id", "owner_id", "owner_email");
     }
 
-    private static JsonNode mergeAuthConfig(LocalToolRecord existing, OpenApiToolImportService.ToolDefinition definition) {
+    static JsonNode mergeAuthConfig(LocalToolRecord existing, OpenApiToolImportService.ToolDefinition definition) {
+        if (existing != null && "composite".equalsIgnoreCase(definition.authType())
+                && "composite".equalsIgnoreCase(existing.authType())) {
+            return mergeCompositeAuth(existing.authConfig(), definition.authConfig());
+        }
         ObjectNode merged = JSON.createObjectNode();
         if (existing != null && definition.authType() != null && definition.authType().equalsIgnoreCase(existing.authType())
                 && existing.authConfig() != null && existing.authConfig().isObject()) {
@@ -431,7 +444,41 @@ public final class LocalCatalogManagementApi {
         return merged;
     }
 
-    private static boolean hasUsableAuth(String rawType, JsonNode config) {
+    private static JsonNode mergeCompositeAuth(JsonNode existingConfig, JsonNode definitionConfig) {
+        if (definitionConfig == null || !definitionConfig.isObject()) return JSON.createObjectNode();
+        ObjectNode result = ((ObjectNode) definitionConfig).deepCopy();
+        JsonNode definitionSchemes = definitionConfig.get("schemes");
+        if (definitionSchemes == null || !definitionSchemes.isArray()) return result;
+        java.util.Map<String, JsonNode> existingByScheme = new java.util.LinkedHashMap<>();
+        if (existingConfig != null && existingConfig.isObject() && existingConfig.path("schemes").isArray()) {
+            for (JsonNode scheme : existingConfig.path("schemes")) {
+                String name = firstNonBlank(scheme, "scheme");
+                if (name != null && scheme.isObject()) existingByScheme.put(name, scheme);
+            }
+        }
+        ArrayNode mergedSchemes = JSON.createArrayNode();
+        for (JsonNode raw : definitionSchemes) {
+            if (!raw.isObject()) { mergedSchemes.add(raw.deepCopy()); continue; }
+            ObjectNode definitionScheme = ((ObjectNode) raw).deepCopy();
+            String name = firstNonBlank(definitionScheme, "scheme");
+            String type = firstNonBlank(definitionScheme, "auth_type", "type");
+            JsonNode existingScheme = name == null ? null : existingByScheme.get(name);
+            if (existingScheme != null && type != null
+                    && type.equalsIgnoreCase(firstNonBlank(existingScheme, "auth_type", "type"))) {
+                ObjectNode auth = JSON.createObjectNode();
+                JsonNode oldAuth = existingScheme.get("auth_config");
+                if (oldAuth != null && oldAuth.isObject()) auth.setAll((ObjectNode) oldAuth);
+                JsonNode newAuth = definitionScheme.get("auth_config");
+                if (newAuth != null && newAuth.isObject()) auth.setAll((ObjectNode) newAuth);
+                definitionScheme.set("auth_config", auth);
+            }
+            mergedSchemes.add(definitionScheme);
+        }
+        result.set("schemes", mergedSchemes);
+        return result;
+    }
+
+    static boolean hasUsableAuth(String rawType, JsonNode config) {
         String type = rawType == null ? "open" : rawType.toLowerCase(java.util.Locale.ROOT);
         if ("open".equals(type) || "none".equals(type)) return true;
         if (config == null || !config.isObject()) return false;
@@ -441,6 +488,20 @@ public final class LocalCatalogManagementApi {
                     && firstNonBlank(config, "password", "pass") != null;
             case "api_key", "apikey" -> firstNonBlank(config, "name", "header") != null
                     && firstNonBlank(config, "value", "key", "token") != null;
+            case "composite" -> {
+                JsonNode schemes = config.get("schemes");
+                if (schemes == null || !schemes.isArray() || schemes.isEmpty() || schemes.size() > 8) yield false;
+                boolean all = true;
+                for (JsonNode scheme : schemes) {
+                    if (!scheme.isObject()) { all = false; break; }
+                    String childType = firstNonBlank(scheme, "auth_type", "type");
+                    JsonNode childConfig = scheme.get("auth_config");
+                    if (childConfig == null) childConfig = scheme.get("config");
+                    if (childType == null || "composite".equalsIgnoreCase(childType)
+                            || !hasUsableAuth(childType, childConfig)) { all = false; break; }
+                }
+                yield all;
+            }
             default -> false;
         };
     }
@@ -690,6 +751,18 @@ public final class LocalCatalogManagementApi {
     private static ObjectNode objectOrRequired(JsonNode value) { if (!value.isObject()) throw new IllegalArgumentException("Expected JSON object"); return ((ObjectNode) value).deepCopy(); }
     private static ObjectNode objectOrNull(JsonNode value) { if (value == null || value.isNull()) return null; return objectOrRequired(value); }
     private static ArrayNode arrayOrEmpty(JsonNode value) { if (value == null || value.isNull()) return JSON.createArrayNode(); if (!value.isArray()) throw new IllegalArgumentException("Expected JSON array"); return ((ArrayNode) value).deepCopy(); }
+    private static java.util.Set<String> stringSet(JsonNode value, String field) {
+        if (value == null || value.isNull()) return java.util.Set.of();
+        if (!value.isArray()) throw new IllegalArgumentException(field + " must be an array");
+        java.util.LinkedHashSet<String> result = new java.util.LinkedHashSet<>();
+        for (JsonNode item : value) {
+            if (!item.isTextual() || item.asText().isBlank()) {
+                throw new IllegalArgumentException(field + " must contain only non-empty strings");
+            }
+            result.add(item.asText().trim());
+        }
+        return java.util.Collections.unmodifiableSet(result);
+    }
     private static JsonNode copyOrNull(JsonNode value) { return value == null || value.isNull() ? null : value.deepCopy(); }
     private static JsonNode first(ObjectNode body, String... names) { for (String name : names) if (body.has(name)) return body.get(name); return null; }
     private static boolean hasAny(ObjectNode body, String... names) { for (String name : names) if (body.has(name)) return true; return false; }

@@ -262,6 +262,45 @@ class LocalToolExecutorTest {
         }
     }
 
+    @Test
+    void executesCompositeBearerAndQueryApiKeyAuthentication() throws Exception {
+        AtomicReference<String> authorization = new AtomicReference<>();
+        AtomicReference<String> rawQuery = new AtomicReference<>();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            authorization.set(exchange.getRequestHeaders().getFirst("Authorization"));
+            rawQuery.set(exchange.getRequestURI().getRawQuery());
+            byte[] response = "ok".getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, response.length);
+            exchange.getResponseBody().write(response);
+            exchange.close();
+        });
+        server.start();
+        try {
+            int port = server.getAddress().getPort();
+            var auth = JSON.createObjectNode();
+            var schemes = auth.putArray("schemes");
+            schemes.addObject().put("scheme", "key").put("auth_type", "api_key").putObject("auth_config")
+                    .put("in", "query").put("name", "api_key").put("value", "secret key");
+            schemes.addObject().put("scheme", "bearer").put("auth_type", "bearer").putObject("auth_config")
+                    .put("token", "access-token");
+            LocalToolRecord tool = new LocalToolRecord("tool-composite", "composite", null,
+                    "http://127.0.0.1:" + port + "/x", "GET", null, null,
+                    JSON.createObjectNode().put("type", "object"), null, null, null, JSON.createArrayNode(),
+                    "composite", auth, null, 5_000L, "http://127.0.0.1:" + port, "/x",
+                    JSON.createObjectNode(), JSON.createObjectNode(), JSON.createObjectNode(),
+                    "none", null, null, true, JSON.createArrayNode().add("127.0.0.1:" + port),
+                    JSON.createArrayNode(), JSON.createArrayNode(), true, Visibility.PUBLIC, null, null, 1, 1, 0);
+
+            executor().execute(tool, JSON.createObjectNode());
+
+            assertThat(authorization.get()).isEqualTo("Bearer access-token");
+            assertThat(rawQuery.get()).isEqualTo("api_key=secret+key");
+        } finally {
+            server.stop(0);
+        }
+    }
+
     private static LocalToolExecutor executor() {
         HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2))
                 .followRedirects(HttpClient.Redirect.NEVER).build();

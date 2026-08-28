@@ -190,6 +190,12 @@ public final class LocalToolExecutor {
     }
 
     private static void applyAuth(HttpRequest.Builder request, String rawType, JsonNode config) throws McpServiceException {
+        applyAuth(request, rawType, config, 0);
+    }
+
+    private static void applyAuth(HttpRequest.Builder request, String rawType, JsonNode config, int depth)
+            throws McpServiceException {
+        if (depth > 1) throw new McpServiceException(-32603, "Nested composite Tool authentication is not supported");
         String type = rawType == null ? "open" : rawType.trim().toLowerCase(Locale.ROOT);
         if (type.isBlank() || "open".equals(type) || "none".equals(type)) return;
         if (config == null || !config.isObject()) throw new McpServiceException(-32603, "Tool authentication is not configured");
@@ -220,12 +226,63 @@ public final class LocalToolExecutor {
                     request.header(name, value);
                 }
             }
+            case "composite" -> {
+                JsonNode schemes = config.get("schemes");
+                if (schemes == null || !schemes.isArray() || schemes.isEmpty() || schemes.size() > 8) {
+                    throw new McpServiceException(-32603, "Composite Tool authentication requires 1..8 schemes");
+                }
+                int authorizationHeaders = 0;
+                for (JsonNode scheme : schemes) {
+                    if (!scheme.isObject()) throw new McpServiceException(-32603, "Composite Tool authentication entry is invalid");
+                    String childType = firstText(scheme, "auth_type", "type");
+                    if (childType == null) throw new McpServiceException(-32603, "Composite Tool authentication entry has no auth_type");
+                    String normalized = childType.trim().toLowerCase(Locale.ROOT);
+                    if ("bearer".equals(normalized) || "basic".equals(normalized)) authorizationHeaders++;
+                    if ("composite".equals(normalized)) {
+                        throw new McpServiceException(-32603, "Nested composite Tool authentication is not supported");
+                    }
+                }
+                if (authorizationHeaders > 1) {
+                    throw new McpServiceException(-32603, "Composite Tool authentication cannot set multiple Authorization schemes");
+                }
+                for (JsonNode scheme : schemes) {
+                    String childType = firstText(scheme, "auth_type", "type");
+                    JsonNode childConfig = scheme.get("auth_config");
+                    if (childConfig == null) childConfig = scheme.get("config");
+                    applyAuth(request, childType, childConfig, depth + 1);
+                }
+            }
             default -> throw new McpServiceException(-32603, "Unsupported local Tool auth_type: " + rawType);
         }
     }
 
     private static URI applyQueryAuth(URI target, String rawType, JsonNode config) throws McpServiceException {
+        return applyQueryAuth(target, rawType, config, 0);
+    }
+
+    private static URI applyQueryAuth(URI target, String rawType, JsonNode config, int depth) throws McpServiceException {
+        if (depth > 1) throw new McpServiceException(-32603, "Nested composite Tool authentication is not supported");
         String type = rawType == null ? "open" : rawType.trim().toLowerCase(Locale.ROOT);
+        if ("composite".equals(type)) {
+            if (config == null || !config.isObject()) throw new McpServiceException(-32603, "Tool authentication is not configured");
+            JsonNode schemes = config.get("schemes");
+            if (schemes == null || !schemes.isArray() || schemes.isEmpty() || schemes.size() > 8) {
+                throw new McpServiceException(-32603, "Composite Tool authentication requires 1..8 schemes");
+            }
+            URI result = target;
+            for (JsonNode scheme : schemes) {
+                if (!scheme.isObject()) throw new McpServiceException(-32603, "Composite Tool authentication entry is invalid");
+                String childType = firstText(scheme, "auth_type", "type");
+                if (childType == null) throw new McpServiceException(-32603, "Composite Tool authentication entry has no auth_type");
+                if ("composite".equalsIgnoreCase(childType)) {
+                    throw new McpServiceException(-32603, "Nested composite Tool authentication is not supported");
+                }
+                JsonNode childConfig = scheme.get("auth_config");
+                if (childConfig == null) childConfig = scheme.get("config");
+                result = applyQueryAuth(result, childType, childConfig, depth + 1);
+            }
+            return result;
+        }
         if (!("api_key".equals(type) || "apikey".equals(type)) || config == null || !config.isObject()) return target;
         String location = firstText(config, "in", "location");
         if (!"query".equalsIgnoreCase(location)) return target;

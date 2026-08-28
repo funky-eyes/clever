@@ -40,7 +40,6 @@ public final class OpenApiToolImportService {
 
         ArrayList<String> warnings = new ArrayList<>();
         ObjectNode defs = buildDefs(document, swagger2, warnings);
-        String rootBaseUrl = resolveBaseUrl(document, null, null, resolved.baseUrlOverride(), swagger2, warnings);
         ArrayList<ToolDefinition> tools = new ArrayList<>();
         LinkedHashSet<String> names = new LinkedHashSet<>();
 
@@ -59,6 +58,7 @@ public final class OpenApiToolImportService {
                 if (rawOperation == null || !rawOperation.isObject()) continue;
                 JsonNode operation = resolveObjectRef(document, rawOperation, warnings, method.toUpperCase(Locale.ROOT) + " " + path);
                 if (operation == null || !operation.isObject()) continue;
+                if (!selectedOperation(operation, method, path, resolved)) continue;
                 if (operation.path("deprecated").asBoolean(false) && !resolved.includeDeprecated()) {
                     warnings.add(method.toUpperCase(Locale.ROOT) + " " + path + " skipped because it is deprecated");
                     continue;
@@ -68,7 +68,7 @@ public final class OpenApiToolImportService {
                     warnings.add(method.toUpperCase(Locale.ROOT) + " " + path + " skipped because no absolute server/base URL is available");
                     continue;
                 }
-                ToolDefinition definition = mapOperation(document, defs, swagger2, rootBaseUrl, baseUrl, path, pathItem,
+                ToolDefinition definition = mapOperation(document, defs, swagger2, baseUrl, path, pathItem,
                         method, operation, resolved, warnings);
                 if (definition == null) continue;
                 String uniqueName = uniqueName(definition.name(), names);
@@ -88,6 +88,29 @@ public final class OpenApiToolImportService {
         return new Result(version, title, List.copyOf(tools), List.copyOf(warnings));
     }
 
+    private static boolean selectedOperation(JsonNode operation, String method, String path, Options options) {
+        String operationId = text(operation, "operationId");
+        String methodPath = method.toUpperCase(Locale.ROOT) + " " + path;
+        if (!options.includeOperations().isEmpty()
+                && !matchesOperation(options.includeOperations(), operationId, methodPath)) return false;
+        if (matchesOperation(options.excludeOperations(), operationId, methodPath)) return false;
+
+        LinkedHashSet<String> operationTags = new LinkedHashSet<>();
+        JsonNode tags = operation.get("tags");
+        if (tags != null && tags.isArray()) {
+            for (JsonNode tag : tags) if (tag.isTextual() && !tag.asText().isBlank()) operationTags.add(tag.asText());
+        }
+        if (!options.includeTags().isEmpty() && java.util.Collections.disjoint(operationTags, options.includeTags())) {
+            return false;
+        }
+        return java.util.Collections.disjoint(operationTags, options.excludeTags());
+    }
+
+    private static boolean matchesOperation(Set<String> selectors, String operationId, String methodPath) {
+        if (selectors == null || selectors.isEmpty()) return false;
+        return (operationId != null && selectors.contains(operationId)) || selectors.contains(methodPath);
+    }
+
     public JsonNode parse(String raw, String contentType) {
         if (raw == null || raw.isBlank()) throw new IllegalArgumentException("OpenAPI document is empty");
         String type = contentType == null ? "" : contentType.toLowerCase(Locale.ROOT);
@@ -101,7 +124,7 @@ public final class OpenApiToolImportService {
         }
     }
 
-    private ToolDefinition mapOperation(JsonNode document, ObjectNode defs, boolean swagger2, String rootBaseUrl,
+    private ToolDefinition mapOperation(JsonNode document, ObjectNode defs, boolean swagger2,
                                         String baseUrl, String path, JsonNode pathItem, String method,
                                         JsonNode operation, Options options, List<String> warnings) {
         String operationId = text(operation, "operationId");
@@ -185,6 +208,7 @@ public final class OpenApiToolImportService {
         annotations.put("destructiveHint", "DELETE".equals(upper));
         annotations.put("idempotentHint", Set.of("GET", "HEAD", "OPTIONS", "PUT", "DELETE").contains(upper));
         annotations.put("openWorldHint", true);
+        if (operation.path("deprecated").asBoolean(false)) annotations.put("x-clever-openapi-deprecated", true);
 
         ArrayNode tags = JSON.createArrayNode();
         tags.add("openapi");
@@ -304,23 +328,66 @@ public final class OpenApiToolImportService {
 
         JsonNode schemes = swagger2 ? document.path("securityDefinitions") : document.path("components").path("securitySchemes");
         SecurityPlan fallback = null;
-        boolean sawUnsupportedAnd = false;
         for (JsonNode requirement : security) {
             if (!requirement.isObject()) continue;
-            if (requirement.size() != 1) { sawUnsupportedAnd = true; continue; }
-            String schemeName = requirement.fieldNames().next();
-            SecurityPlan plan = securityPlanForScheme(document, schemes, schemeName, overrides, warnings, toolName);
+            SecurityPlan plan = securityPlanForRequirement(document, schemes, requirement, overrides, warnings, toolName);
             if (plan == null) continue;
             if (plan.usable()) return plan;
             if (fallback == null) fallback = plan;
         }
         if (fallback != null) return fallback;
-        if (sawUnsupportedAnd) {
-            warnings.add(toolName + ": OpenAPI security requirement uses an unsupported AND scheme; imported Tool is disabled");
-        } else {
-            warnings.add(toolName + ": OpenAPI security requirement could not be resolved; imported Tool is disabled");
-        }
+        warnings.add(toolName + ": OpenAPI security requirement could not be resolved; imported Tool is disabled");
         return new SecurityPlan("unsupported", JSON.createObjectNode(), false);
+    }
+
+    private static SecurityPlan securityPlanForRequirement(JsonNode document, JsonNode schemes, JsonNode requirement,
+                                                           JsonNode overrides, List<String> warnings, String toolName) {
+        ArrayList<SchemePlan> resolved = new ArrayList<>();
+        var fields = requirement.fields();
+        while (fields.hasNext()) {
+            var entry = fields.next();
+            SecurityPlan plan = securityPlanForScheme(document, schemes, entry.getKey(), overrides, warnings, toolName);
+            if (plan == null) {
+                warnings.add(toolName + ": security scheme '" + entry.getKey()
+                        + "' could not be resolved; this security alternative is unusable");
+                return new SecurityPlan("unsupported", JSON.createObjectNode(), false);
+            }
+            resolved.add(new SchemePlan(entry.getKey(), plan));
+        }
+        if (resolved.isEmpty()) return SecurityPlan.open();
+        if (resolved.size() == 1) return resolved.getFirst().plan();
+
+        int authorizationHeaderSchemes = 0;
+        LinkedHashSet<String> apiKeyTargets = new LinkedHashSet<>();
+        boolean usable = true;
+        ArrayNode values = JSON.createArrayNode();
+        for (SchemePlan scheme : resolved) {
+            SecurityPlan plan = scheme.plan();
+            usable &= plan.usable();
+            String type = plan.authType() == null ? "" : plan.authType().toLowerCase(Locale.ROOT);
+            if ("bearer".equals(type) || "basic".equals(type)) authorizationHeaderSchemes++;
+            if ("api_key".equals(type) || "apikey".equals(type)) {
+                String location = firstText(plan.authConfig(), "in", "location");
+                String name = firstText(plan.authConfig(), "name", "header", "parameter");
+                if (location == null) location = "header";
+                if (name != null && !apiKeyTargets.add(location.toLowerCase(Locale.ROOT) + "\u0000" + name.toLowerCase(Locale.ROOT))) {
+                    warnings.add(toolName + ": composite security repeats API key target '" + location + ":" + name
+                            + "'; imported Tool is disabled");
+                    usable = false;
+                }
+            }
+            ObjectNode value = values.addObject();
+            value.put("scheme", scheme.name());
+            value.put("auth_type", plan.authType());
+            value.set("auth_config", copyObject(plan.authConfig()));
+        }
+        if (authorizationHeaderSchemes > 1) {
+            warnings.add(toolName + ": composite security requires multiple Authorization-header schemes; imported Tool is disabled");
+            usable = false;
+        }
+        ObjectNode config = JSON.createObjectNode();
+        config.set("schemes", values);
+        return new SecurityPlan("composite", config, usable);
     }
 
     private static SecurityPlan securityPlanForScheme(JsonNode document, JsonNode schemes, String schemeName,
@@ -355,8 +422,16 @@ public final class OpenApiToolImportService {
         String type = text(scheme, "type");
         if ("apiKey".equals(type)) {
             ObjectNode config = JSON.createObjectNode();
-            putIfText(config, "name", text(scheme, "name"));
-            putIfText(config, "in", text(scheme, "in"));
+            String name = text(scheme, "name");
+            String location = text(scheme, "in");
+            putIfText(config, "name", name);
+            putIfText(config, "in", location);
+            if ("header".equalsIgnoreCase(location) && name != null
+                    && PROTECTED_HEADERS.contains(name.toLowerCase(Locale.ROOT))) {
+                warnings.add(toolName + ": security scheme '" + schemeName + "' targets protected header '" + name
+                        + "'; imported Tool is disabled until an explicit safe auth override is configured");
+                return new SecurityPlan("api_key", config, false);
+            }
             warnings.add(toolName + ": security scheme '" + schemeName
                     + "' requires an API key value; imported Tool is disabled until credentials are configured");
             return new SecurityPlan("api_key", config, false);
@@ -384,6 +459,19 @@ public final class OpenApiToolImportService {
             case "basic" -> firstText(config, "username", "user") != null && firstText(config, "password", "pass") != null;
             case "api_key", "apikey" -> firstText(config, "name", "header") != null
                     && firstText(config, "value", "key", "token") != null;
+            case "composite" -> {
+                JsonNode schemes = config.get("schemes");
+                if (schemes == null || !schemes.isArray() || schemes.isEmpty()) yield false;
+                boolean all = true;
+                for (JsonNode scheme : schemes) {
+                    if (!scheme.isObject()) { all = false; break; }
+                    String childType = firstText(scheme, "auth_type", "type");
+                    JsonNode childConfig = scheme.get("auth_config");
+                    if (childConfig == null) childConfig = scheme.get("config");
+                    if (childType == null || !hasUsableAuth(childType, childConfig)) { all = false; break; }
+                }
+                yield all;
+            }
             default -> false;
         };
     }
@@ -963,7 +1051,15 @@ public final class OpenApiToolImportService {
     }
 
     public record Options(String baseUrlOverride, String namePrefix, boolean includeDeprecated, JsonNode authOverrides,
-                          ArrayNode tags, Long timeoutMs, boolean exposePassthrough, int maxTools) {
+                          ArrayNode tags, Long timeoutMs, boolean exposePassthrough, int maxTools,
+                          Set<String> includeOperations, Set<String> excludeOperations,
+                          Set<String> includeTags, Set<String> excludeTags) {
+        public Options(String baseUrlOverride, String namePrefix, boolean includeDeprecated, JsonNode authOverrides,
+                       ArrayNode tags, Long timeoutMs, boolean exposePassthrough, int maxTools) {
+            this(baseUrlOverride, namePrefix, includeDeprecated, authOverrides, tags, timeoutMs, exposePassthrough,
+                    maxTools, Set.of(), Set.of(), Set.of(), Set.of());
+        }
+
         public Options(String baseUrlOverride, String namePrefix, boolean includeDeprecated, JsonNode authOverrides,
                        ArrayNode tags, Long timeoutMs, boolean exposePassthrough) {
             this(baseUrlOverride, namePrefix, includeDeprecated, authOverrides, tags, timeoutMs, exposePassthrough, 2048);
@@ -974,10 +1070,25 @@ public final class OpenApiToolImportService {
             if (!namePrefix.isBlank() && !namePrefix.endsWith("_")) namePrefix += "_";
             authOverrides = authOverrides == null ? JSON.createObjectNode() : authOverrides.deepCopy();
             tags = tags == null ? JSON.createArrayNode() : tags.deepCopy();
+            includeOperations = immutableSelectors(includeOperations, "include_operations");
+            excludeOperations = immutableSelectors(excludeOperations, "exclude_operations");
+            includeTags = immutableSelectors(includeTags, "include_tags");
+            excludeTags = immutableSelectors(excludeTags, "exclude_tags");
             if (timeoutMs != null && timeoutMs <= 0) throw new IllegalArgumentException("timeout_ms must be positive");
             if (maxTools <= 0 || maxTools > 10_000) throw new IllegalArgumentException("max_tools must be between 1 and 10000");
         }
         public static Options defaults() { return new Options(null, "", false, null, null, null, true, 2048); }
+
+        private static Set<String> immutableSelectors(Set<String> raw, String field) {
+            if (raw == null || raw.isEmpty()) return Set.of();
+            LinkedHashSet<String> result = new LinkedHashSet<>();
+            for (String value : raw) {
+                if (value == null || value.isBlank()) throw new IllegalArgumentException(field + " must contain non-empty strings");
+                if (result.size() >= 10_000) throw new IllegalArgumentException(field + " exceeds 10000 entries");
+                result.add(value.trim());
+            }
+            return java.util.Collections.unmodifiableSet(result);
+        }
     }
 
     public record ToolDefinition(String name, String displayName, String url, String requestType, String description,
@@ -1001,4 +1112,5 @@ public final class OpenApiToolImportService {
     private record SecurityPlan(String authType, JsonNode authConfig, boolean usable) {
         static SecurityPlan open() { return new SecurityPlan(null, JSON.createObjectNode(), true); }
     }
+    private record SchemePlan(String name, SecurityPlan plan) { }
 }
