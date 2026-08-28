@@ -20,6 +20,7 @@ class PlatformRuntimeMetricsTest {
         long rest = metrics.startTimer();
         metrics.observeRestTool("post", 401, "client_error", rest);
         metrics.observeRestTool("attacker-controlled-" + System.nanoTime(), 200, "success", metrics.startTimer());
+        metrics.restToolOutputSchemaFailed();
         metrics.restToolOauthCacheMiss();
         metrics.restToolOauthCacheHit();
         metrics.restToolOauthInvalidated();
@@ -52,6 +53,7 @@ class PlatformRuntimeMetricsTest {
         assertThat(text).contains("clever_upstream_mcp_requests_total{method=\"tools/call\",status_class=\"5xx\",outcome=\"upstream_error\"} 1");
         assertThat(text).contains("clever_rest_tool_requests_total{method=\"POST\",status_class=\"4xx\",outcome=\"client_error\"} 1");
         assertThat(text).contains("clever_rest_tool_requests_total{method=\"OTHER\",status_class=\"2xx\",outcome=\"success\"} 1");
+        assertThat(text).contains("clever_rest_tool_output_schema_failures_total 1");
         assertThat(text).contains("clever_rest_tool_oauth_cache_hits_total 1");
         assertThat(text).contains("clever_rest_tool_oauth_cache_misses_total 1");
         assertThat(text).contains("clever_rest_tool_oauth_invalidations_total 1");

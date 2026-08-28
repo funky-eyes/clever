@@ -43,6 +43,7 @@ public final class LocalToolExecutor {
     private final UpstreamTargetPolicy targetPolicy;
     private final LocalToolOAuthTokenProvider oauthTokens;
     private final PlatformRuntimeMetrics metrics;
+    private final JsonSchemaOutputValidator outputValidator = new JsonSchemaOutputValidator();
 
     public LocalToolExecutor(CleverConfig config) {
         this(config, PlatformRuntimeMetrics.disabled());
@@ -140,6 +141,16 @@ public final class LocalToolExecutor {
         JsonNode parsed = parseBody(body, mediaType);
         JsonNode selected = applySimpleJsonPath(parsed, tool.jsonPathFilter());
 
+        boolean success = response.statusCode() >= 200 && response.statusCode() < 300;
+        JsonSchemaOutputValidator.Result validation = success
+                ? outputValidator.validate(tool.outputSchema(), selected)
+                : JsonSchemaOutputValidator.Result.success();
+        if (success && !validation.valid()) {
+            metrics.restToolOutputSchemaFailed();
+            return outputSchemaError(response.statusCode(), response.headers().firstValue("content-type").orElse(null),
+                    validation);
+        }
+
         ObjectNode result = JSON.createObjectNode();
         ArrayNode content = result.putArray("content");
         ObjectNode text = content.addObject();
@@ -148,11 +159,25 @@ public final class LocalToolExecutor {
         if (selected != null && !selected.isMissingNode() && !selected.isNull()) {
             result.set("structuredContent", selected.deepCopy());
         }
-        boolean success = response.statusCode() >= 200 && response.statusCode() < 300;
         result.put("isError", !success);
         ObjectNode meta = result.putObject("_meta");
         meta.put("httpStatus", response.statusCode());
         response.headers().firstValue("content-type").ifPresent(value -> meta.put("contentType", value));
+        if (success && tool.outputSchema() != null && !tool.outputSchema().isNull()) meta.put("outputSchemaValid", true);
+        return result;
+    }
+
+    private static ObjectNode outputSchemaError(int httpStatus, String contentType,
+                                                JsonSchemaOutputValidator.Result validation) {
+        ObjectNode result = JSON.createObjectNode();
+        ObjectNode text = result.putArray("content").addObject();
+        text.put("type", "text");
+        text.put("text", "Tool output failed outputSchema validation: " + validation.summary());
+        result.put("isError", true);
+        ObjectNode meta = result.putObject("_meta");
+        meta.put("httpStatus", httpStatus);
+        if (contentType != null && !contentType.isBlank()) meta.put("contentType", contentType);
+        meta.put("outputSchemaValid", false);
         return result;
     }
 

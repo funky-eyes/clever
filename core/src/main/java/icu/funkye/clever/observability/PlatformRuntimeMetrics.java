@@ -54,6 +54,7 @@ public final class PlatformRuntimeMetrics {
     private final Map<OperationKey, LongAdder> taskOperations = new ConcurrentHashMap<>();
     private final Map<String, Histogram> taskLatency = new ConcurrentHashMap<>();
 
+    private final LongAdder restToolOutputSchemaFailures = new LongAdder();
     private final LongAdder restToolOauthCacheHits = new LongAdder();
     private final LongAdder restToolOauthCacheMisses = new LongAdder();
     private final LongAdder restToolOauthInvalidations = new LongAdder();
@@ -153,6 +154,10 @@ public final class PlatformRuntimeMetrics {
         restToolRequests.computeIfAbsent(
                 new UpstreamKey(safeMethod, safeOutcome, statusClass(status)), ignored -> new LongAdder()).increment();
         restToolLatency.computeIfAbsent(safeMethod, ignored -> new Histogram()).observe(elapsedSeconds(startedNanos));
+    }
+
+    public void restToolOutputSchemaFailed() {
+        if (enabled) restToolOutputSchemaFailures.increment();
     }
 
     public void restToolOauthCacheHit() {
@@ -320,6 +325,8 @@ public final class PlatformRuntimeMetrics {
         appendUpstream(out, "clever_upstream_mcp", "Upstream MCP", upstreamRequests, upstreamLatency);
         appendUpstream(out, "clever_a2a", "A2A outbound", a2aRequests, a2aLatency);
         appendUpstream(out, "clever_rest_tool", "REST Tool outbound", restToolRequests, restToolLatency);
+        scalarCounter(out, "clever_rest_tool_output_schema_failures_total",
+                "Successful REST Tool responses rejected by outputSchema validation.", restToolOutputSchemaFailures.sum());
         appendRestToolOauth(out);
         appendTasks(out);
         appendSubscriptions(out);

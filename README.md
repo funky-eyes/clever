@@ -93,6 +93,12 @@ The broad private-network switch still does not implicitly allow loopback or lin
 
 `CLEVER_ENCRYPTION_KEY` is required before Clever advertises the Tasks extension because upstream task handles and sensitive journal data must not fall back to plaintext persistence.
 
+## OpenAPI / REST Tools
+
+OpenAPI imports produce executable Local REST Tools rather than catalog-only placeholders. Imported operations retain bounded parameter serialization, request-body/media metadata, security requirements, per-operation schema closure, SSRF/redirect/response limits, OAuth client-credentials metadata, and optional atomic JDBC batch import. Re-import updates specification-derived fields while preserving operator-owned runtime overrides where safe.
+
+Successful REST Tool responses with an `outputSchema` are validated before they are returned as MCP structured content. The validator is reflection-free and Native Image friendly, supports the JSON Schema assertions emitted by Clever's OpenAPI importer, resolves only local `$ref` values, bounds schema/value traversal, and rejects unsupported assertion keywords or high-risk backtracking regex constructs. A schema violation becomes a Tool result with `isError=true`; an upstream non-2xx error is never replaced by output-schema validation. Prometheus exposes only the low-cardinality `clever_rest_tool_output_schema_failures_total` counter for these rejections.
+
 ## Frontend toolchain
 
 The build currently pins Node `v26.7.0`, TypeScript `7.0.2`, Vite `8.2.2`, React `19.2.8`, and `frontend-maven-plugin` `2.0.2`.

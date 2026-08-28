@@ -461,11 +461,120 @@ class LocalToolExecutorTest {
                 .hasMessageContaining("explicit operator trust");
     }
 
+
+    @Test
+    void convertsSuccessfulOutputSchemaViolationIntoToolError() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/schema", exchange -> {
+            byte[] response = "{\"id\":\"wrong-type\"}".getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, response.length);
+            exchange.getResponseBody().write(response);
+            exchange.close();
+        });
+        server.start();
+        try {
+            int port = server.getAddress().getPort();
+            var schema = JSON.createObjectNode().put("type", "object");
+            schema.putArray("required").add("id");
+            schema.putObject("properties").putObject("id").put("type", "integer");
+            LocalToolRecord tool = withOutputSchema(tool("http://127.0.0.1:" + port + "/schema",
+                    "http://127.0.0.1:" + port, "/schema", JSON.createObjectNode(), JSON.createObjectNode(),
+                    JSON.createArrayNode().add("127.0.0.1:" + port), JSON.createArrayNode(), JSON.createArrayNode()), schema);
+
+            var result = executor().execute(tool, JSON.createObjectNode());
+
+            assertThat(result.path("isError").asBoolean()).isTrue();
+            assertThat(result.has("structuredContent")).isFalse();
+            assertThat(result.path("content").get(0).path("text").asText())
+                    .contains("outputSchema validation").contains("$.id").contains("type");
+            assertThat(result.path("_meta").path("httpStatus").asInt()).isEqualTo(200);
+            assertThat(result.path("_meta").path("outputSchemaValid").asBoolean()).isFalse();
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void doesNotOverrideUpstreamErrorWithOutputSchemaValidation() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/schema-error", exchange -> {
+            byte[] response = "{\"error\":\"upstream\"}".getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(422, response.length);
+            exchange.getResponseBody().write(response);
+            exchange.close();
+        });
+        server.start();
+        try {
+            int port = server.getAddress().getPort();
+            var schema = JSON.createObjectNode().put("type", "object");
+            schema.putArray("required").add("id");
+            schema.putObject("properties").putObject("id").put("type", "integer");
+            LocalToolRecord tool = withOutputSchema(tool("http://127.0.0.1:" + port + "/schema-error",
+                    "http://127.0.0.1:" + port, "/schema-error", JSON.createObjectNode(), JSON.createObjectNode(),
+                    JSON.createArrayNode().add("127.0.0.1:" + port), JSON.createArrayNode(), JSON.createArrayNode()), schema);
+
+            var result = executor().execute(tool, JSON.createObjectNode());
+
+            assertThat(result.path("isError").asBoolean()).isTrue();
+            assertThat(result.path("structuredContent").path("error").asText()).isEqualTo("upstream");
+            assertThat(result.path("content").get(0).path("text").asText()).doesNotContain("outputSchema validation");
+            assertThat(result.path("_meta").path("httpStatus").asInt()).isEqualTo(422);
+            assertThat(result.path("_meta").has("outputSchemaValid")).isFalse();
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void marksValidatedSuccessfulStructuredContent() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/schema-ok", exchange -> {
+            byte[] response = "{\"id\":9}".getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, response.length);
+            exchange.getResponseBody().write(response);
+            exchange.close();
+        });
+        server.start();
+        try {
+            int port = server.getAddress().getPort();
+            var schema = JSON.createObjectNode().put("type", "object");
+            schema.putArray("required").add("id");
+            schema.putObject("properties").putObject("id").put("type", "integer");
+            LocalToolRecord tool = withOutputSchema(tool("http://127.0.0.1:" + port + "/schema-ok",
+                    "http://127.0.0.1:" + port, "/schema-ok", JSON.createObjectNode(), JSON.createObjectNode(),
+                    JSON.createArrayNode().add("127.0.0.1:" + port), JSON.createArrayNode(), JSON.createArrayNode()), schema);
+
+            var result = executor().execute(tool, JSON.createObjectNode());
+
+            assertThat(result.path("isError").asBoolean()).isFalse();
+            assertThat(result.path("structuredContent").path("id").asInt()).isEqualTo(9);
+            assertThat(result.path("_meta").path("outputSchemaValid").asBoolean()).isTrue();
+        } finally {
+            server.stop(0);
+        }
+    }
+
     private static LocalToolExecutor executor() {
         HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2))
                 .followRedirects(HttpClient.Redirect.NEVER).build();
         return new LocalToolExecutor(client, Duration.ofSeconds(5), 1024 * 1024,
                 new UpstreamTargetPolicy(Set.of("127.0.0.1"), false));
+    }
+
+
+    private static LocalToolRecord withOutputSchema(LocalToolRecord tool,
+                                                    com.fasterxml.jackson.databind.JsonNode outputSchema) {
+        return new LocalToolRecord(tool.id(), tool.name(), tool.displayName(), tool.url(), tool.requestType(),
+                tool.description(), tool.headers(), tool.inputSchema(), outputSchema, tool.annotations(),
+                tool.jsonPathFilter(), tool.tags(), tool.authType(), tool.authConfig(), tool.rateLimit(),
+                tool.timeoutMs(), tool.baseUrl(), tool.pathTemplate(), tool.queryMapping(), tool.headerMapping(),
+                tool.cookieMapping(), tool.bodyMode(), tool.bodyArgument(), tool.bodyContentType(),
+                tool.exposePassthrough(), tool.allowlist(), tool.pluginChainPre(), tool.pluginChainPost(),
+                tool.enabled(), tool.visibility(), tool.teamId(), tool.ownerId(), tool.createdAt(),
+                tool.updatedAt(), tool.version());
     }
 
     private static LocalToolRecord tool(String url, String baseUrl, String pathTemplate,
