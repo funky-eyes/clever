@@ -61,13 +61,26 @@ public final class OpenApiSchemaCompatibilityService {
         String method = rawMethod == null || rawMethod.isBlank() ? "GET" : rawMethod.trim().toUpperCase(Locale.ROOT);
         if (!METHODS.contains(method)) throw new IllegalArgumentException("request_type is not a supported HTTP method");
 
-        URI spec = explicitOpenApiUrl == null || explicitOpenApiUrl.isBlank()
-                ? defaultSpecUrl(tool)
-                : validateAbsoluteHttp(explicitOpenApiUrl, "OpenAPI spec URL");
-        spec = targetPolicy.validate(spec.toString());
-        JsonNode document = fetchSpec(spec);
-        SchemaPair schemas = extract(document, tool.getRawPath() == null || tool.getRawPath().isEmpty() ? "/" : tool.getRawPath(), method);
-        return new Result(schemas.inputSchema(), schemas.outputSchema(), spec.toASCIIString());
+        FetchedDocument fetched = explicitOpenApiUrl == null || explicitOpenApiUrl.isBlank()
+                ? fetchDocument(defaultSpecUrl(tool))
+                : fetchDocument(explicitOpenApiUrl);
+        SchemaPair schemas = extract(fetched.document(),
+                tool.getRawPath() == null || tool.getRawPath().isEmpty() ? "/" : tool.getRawPath(), method);
+        return new Result(schemas.inputSchema(), schemas.outputSchema(), fetched.specUrl());
+    }
+
+    /**
+     * Fetches a complete OpenAPI document through the same bounded, no-redirect and SSRF-protected transport used by
+     * the ContextForge-compatible single-operation endpoint. Bulk import uses this method so there is only one remote
+     * OpenAPI trust boundary in Clever.
+     */
+    public FetchedDocument fetchDocument(String explicitOpenApiUrl) throws Exception {
+        return fetchDocument(validateAbsoluteHttp(explicitOpenApiUrl, "OpenAPI spec URL"));
+    }
+
+    private FetchedDocument fetchDocument(URI spec) throws Exception {
+        URI validated = targetPolicy.validate(spec.toString());
+        return new FetchedDocument(fetchSpec(validated), validated.toASCIIString());
     }
 
     SchemaPair extract(JsonNode document, String path, String rawMethod) {
@@ -196,6 +209,7 @@ public final class OpenApiSchemaCompatibilityService {
     }
 
     public record Result(JsonNode inputSchema, JsonNode outputSchema, String specUrl) { }
+    public record FetchedDocument(JsonNode document, String specUrl) { }
     record SchemaPair(JsonNode inputSchema, JsonNode outputSchema) { }
 
     public static final class OperationNotFoundException extends IllegalArgumentException {

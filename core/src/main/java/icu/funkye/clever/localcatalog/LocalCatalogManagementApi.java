@@ -296,7 +296,17 @@ public final class LocalCatalogManagementApi {
     }
 
     private GatewayResponse importOpenApi(GatewayRequest request) throws Exception {
-        OpenApiRequest parsed = parseOpenApiRequest(request);
+        OpenApiRequest parsed;
+        try {
+            parsed = parseOpenApiRequest(request);
+        } catch (OpenApiSchemaCompatibilityService.SpecFetchException upstream) {
+            return error(502, upstream.getMessage());
+        } catch (java.io.IOException upstream) {
+            return error(502, "Failed to fetch OpenAPI spec from the provided URL");
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return error(502, "Failed to fetch OpenAPI spec from the provided URL");
+        }
         OpenApiToolImportService.Result generated = openApi.generate(parsed.document(), parsed.options());
         ObjectNode controls = parsed.controls();
         String strategy = text(controls, "conflict_strategy", "fail").toLowerCase(java.util.Locale.ROOT);
@@ -403,6 +413,7 @@ public final class LocalCatalogManagementApi {
 
         ObjectNode response = JSON.createObjectNode();
         nullable(response, "openapi_version", generated.version()); nullable(response, "title", generated.title());
+        nullable(response, "source_url", parsed.sourceUrl());
         response.put("dry_run", dryRun); response.put("atomic", atomicApplied); response.put("created", created); response.put("updated", updated);
         response.put("skipped", skipped); response.put("disabled", disabled); response.set("tools", results);
         ArrayNode warnings = response.putArray("warnings"); generated.warnings().forEach(warnings::add);
@@ -443,23 +454,39 @@ public final class LocalCatalogManagementApi {
         if (!(root instanceof ObjectNode object)) throw new IllegalArgumentException("OpenAPI request must be an object");
         JsonNode document;
         ObjectNode controls;
+        String sourceUrl = null;
         if (object.has("openapi") || object.has("swagger")) {
             document = object;
             controls = JSON.createObjectNode();
         } else {
             JsonNode supplied = first(object, "spec", "document", "openapi_document");
-            if (supplied == null || supplied.isNull()) throw new IllegalArgumentException("spec or document is required");
-            if (supplied.isTextual()) {
-                document = openApi.parse(supplied.asText(), nullableText(object, "document_content_type"));
+            String remoteUrl = firstText(object, "openapi_url", "spec_url", "source_url");
+            if (supplied != null && !supplied.isNull() && remoteUrl != null && !remoteUrl.isBlank()) {
+                throw new IllegalArgumentException("inline spec/document and openapi_url/spec_url/source_url are mutually exclusive");
+            }
+            if ((supplied == null || supplied.isNull()) && (remoteUrl == null || remoteUrl.isBlank())) {
+                throw new IllegalArgumentException("spec/document or openapi_url is required");
+            }
+            if (supplied != null && !supplied.isNull()) {
+                if (supplied.isTextual()) {
+                    document = openApi.parse(supplied.asText(), nullableText(object, "document_content_type"));
+                } else {
+                    document = supplied.deepCopy();
+                }
             } else {
-                document = supplied.deepCopy();
+                if (openApiSchemas == null) {
+                    throw new IllegalStateException("Remote OpenAPI import is not configured");
+                }
+                OpenApiSchemaCompatibilityService.FetchedDocument fetched = openApiSchemas.fetchDocument(remoteUrl);
+                document = fetched.document();
+                sourceUrl = fetched.specUrl();
             }
             controls = object.has("options") ? objectOrRequired(object.get("options")) : JSON.createObjectNode();
             for (String field : java.util.List.of("conflict_strategy", "dry_run", "visibility", "team_id", "owner_id",
                     "owner_email", "base_url", "name_prefix", "include_deprecated", "auth_overrides", "tags",
                     "timeout_ms", "expose_passthrough", "enable_on_update", "max_tools", "atomic",
                     "include_operations", "include_operation_ids", "exclude_operations", "exclude_operation_ids",
-                    "include_tags", "exclude_tags")) {
+                    "include_tags", "exclude_tags", "document_base_url")) {
                 if (object.has(field) && !controls.has(field)) controls.set(field, object.get(field));
             }
         }
@@ -474,8 +501,9 @@ public final class LocalCatalogManagementApi {
                 stringSet(first(controls, "include_operations", "include_operation_ids"), "include_operations"),
                 stringSet(first(controls, "exclude_operations", "exclude_operation_ids"), "exclude_operations"),
                 stringSet(controls.get("include_tags"), "include_tags"),
-                stringSet(controls.get("exclude_tags"), "exclude_tags"));
-        return new OpenApiRequest(document, controls, options);
+                stringSet(controls.get("exclude_tags"), "exclude_tags"),
+                sourceUrl != null ? sourceUrl : nullableText(controls, "document_base_url"));
+        return new OpenApiRequest(document, controls, options, sourceUrl);
     }
 
     private Scope importScope(Principal principal, ObjectNode controls) throws Exception {
@@ -916,6 +944,7 @@ public final class LocalCatalogManagementApi {
 
     private enum EntityKind { TOOL, RESOURCE, PROMPT }
     private record Scope(Visibility visibility, String teamId, String ownerId) { }
-    private record OpenApiRequest(JsonNode document, ObjectNode controls, OpenApiToolImportService.Options options) { }
+    private record OpenApiRequest(JsonNode document, ObjectNode controls, OpenApiToolImportService.Options options,
+                                  String sourceUrl) { }
     private record OpenApiImportPlan(boolean create, LocalToolRecord value, long expectedVersion) { }
 }

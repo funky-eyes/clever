@@ -141,6 +141,41 @@ class OpenApiToolImportServiceTest {
     }
 
     @Test
+    void resolvesRelativeAndDefaultServersAgainstRemoteDocumentUri() throws Exception {
+        JsonNode relative = JSON.readTree("""
+                {"openapi":"3.1.0","info":{"title":"x","version":"1"},"servers":[{"url":"../api"}],
+                 "paths":{"/x":{"get":{"operationId":"x","responses":{"200":{"description":"ok"}}}}}}
+                """);
+        var relativeOptions = new OpenApiToolImportService.Options(null, "", false, null, null, null, true, 2048,
+                java.util.Set.of(), java.util.Set.of(), java.util.Set.of(), java.util.Set.of(),
+                "https://spec.example.com/docs/openapi.json");
+        assertThat(service.generate(relative, relativeOptions).tools().getFirst().url())
+                .isEqualTo("https://spec.example.com/api/x");
+
+        JsonNode defaultServer = JSON.readTree("""
+                {"openapi":"3.1.0","info":{"title":"x","version":"1"},
+                 "paths":{"/health":{"get":{"operationId":"health","responses":{"200":{"description":"ok"}}}}}}
+                """);
+        var defaultOptions = new OpenApiToolImportService.Options(null, "", false, null, null, null, true, 2048,
+                java.util.Set.of(), java.util.Set.of(), java.util.Set.of(), java.util.Set.of(),
+                "https://api.example.com/spec/openapi.json");
+        assertThat(service.generate(defaultServer, defaultOptions).tools().getFirst().url())
+                .isEqualTo("https://api.example.com/health");
+    }
+
+    @Test
+    void doesNotFallBackToRootServerWhenMoreSpecificRelativeServerCannotBeResolved() throws Exception {
+        JsonNode document = JSON.readTree("""
+                {"openapi":"3.1.0","info":{"title":"x","version":"1"},"servers":[{"url":"https://root.example.com"}],
+                 "paths":{"/x":{"get":{"operationId":"x","servers":[{"url":"/operation"}],
+                 "responses":{"200":{"description":"ok"}}}}}}
+                """);
+        var result = service.generate(document, OpenApiToolImportService.Options.defaults());
+        assertThat(result.tools()).isEmpty();
+        assertThat(result.warnings()).anyMatch(v -> v.contains("Relative OpenAPI server URL '/operation'"));
+    }
+
+    @Test
     void rejectsUnsupportedDocumentVersion() throws Exception {
         JsonNode document = JSON.readTree("{\"openapi\":\"2.0\",\"paths\":{}}");
         assertThatThrownBy(() -> service.generate(document, OpenApiToolImportService.Options.defaults()))

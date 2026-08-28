@@ -63,7 +63,8 @@ public final class OpenApiToolImportService {
                     warnings.add(method.toUpperCase(Locale.ROOT) + " " + path + " skipped because it is deprecated");
                     continue;
                 }
-                String baseUrl = resolveBaseUrl(document, pathItem, operation, resolved.baseUrlOverride(), swagger2, warnings);
+                String baseUrl = resolveBaseUrl(document, pathItem, operation, resolved.baseUrlOverride(),
+                        resolved.documentBaseUri(), swagger2, warnings);
                 if (baseUrl == null) {
                     warnings.add(method.toUpperCase(Locale.ROOT) + " " + path + " skipped because no absolute server/base URL is available");
                     continue;
@@ -792,7 +793,7 @@ public final class OpenApiToolImportService {
     }
 
     private static String resolveBaseUrl(JsonNode document, JsonNode pathItem, JsonNode operation, String override,
-                                         boolean swagger2, List<String> warnings) {
+                                         String documentBaseUri, boolean swagger2, List<String> warnings) {
         if (override != null && !override.isBlank()) return absoluteHttpUrl(override, "base_url override");
         if (swagger2) {
             String host = text(document, "host");
@@ -808,12 +809,36 @@ public final class OpenApiToolImportService {
             if (!servers.isArray() || servers.isEmpty()) continue;
             JsonNode server = servers.get(0);
             String raw = text(server, "url");
-            if (raw == null) continue;
+            if (raw == null) return null;
             raw = renderServerVariables(raw, server.path("variables"), warnings);
             if (isAbsoluteHttp(raw)) return absoluteHttpUrl(raw, "OpenAPI server URL");
-            warnings.add("Relative OpenAPI server URL '" + raw + "' requires an explicit base_url override");
+            String resolved = resolveAgainstDocument(raw, documentBaseUri);
+            if (resolved != null) return absoluteHttpUrl(resolved, "OpenAPI server URL");
+            warnings.add("Relative OpenAPI server URL '" + raw
+                    + "' requires a remote source_url/document_base_url or explicit base_url override");
+            // A servers array at the nearest scope overrides parent scopes. Do not silently fall back to a root server
+            // merely because Clever lacks the referring-document URI required to resolve this more specific server.
+            return null;
         }
+        // OAS 3.x defines a default root Server Object with url="/" when servers is absent or empty.
+        String defaultServer = resolveAgainstDocument("/", documentBaseUri);
+        if (defaultServer != null) return absoluteHttpUrl(defaultServer, "OpenAPI default server URL");
         return null;
+    }
+
+    private static String resolveAgainstDocument(String raw, String documentBaseUri) {
+        if (raw == null || raw.isBlank() || documentBaseUri == null || documentBaseUri.isBlank()) return null;
+        try {
+            URI base = URI.create(documentBaseUri);
+            if (!base.isAbsolute() || base.getHost() == null
+                    || !("http".equalsIgnoreCase(base.getScheme()) || "https".equalsIgnoreCase(base.getScheme()))
+                    || base.getRawUserInfo() != null || base.getRawFragment() != null) return null;
+            URI resolved = base.resolve(raw);
+            if (resolved.getHost() == null || resolved.getRawQuery() != null || resolved.getRawFragment() != null) return null;
+            return resolved.toASCIIString();
+        } catch (Exception ignored) {
+            return null;
+        }
     }
 
     private static String renderServerVariables(String raw, JsonNode variables, List<String> warnings) {
@@ -1053,11 +1078,18 @@ public final class OpenApiToolImportService {
     public record Options(String baseUrlOverride, String namePrefix, boolean includeDeprecated, JsonNode authOverrides,
                           ArrayNode tags, Long timeoutMs, boolean exposePassthrough, int maxTools,
                           Set<String> includeOperations, Set<String> excludeOperations,
-                          Set<String> includeTags, Set<String> excludeTags) {
+                          Set<String> includeTags, Set<String> excludeTags, String documentBaseUri) {
+        public Options(String baseUrlOverride, String namePrefix, boolean includeDeprecated, JsonNode authOverrides,
+                       ArrayNode tags, Long timeoutMs, boolean exposePassthrough, int maxTools,
+                       Set<String> includeOperations, Set<String> excludeOperations,
+                       Set<String> includeTags, Set<String> excludeTags) {
+            this(baseUrlOverride, namePrefix, includeDeprecated, authOverrides, tags, timeoutMs, exposePassthrough,
+                    maxTools, includeOperations, excludeOperations, includeTags, excludeTags, null);
+        }
         public Options(String baseUrlOverride, String namePrefix, boolean includeDeprecated, JsonNode authOverrides,
                        ArrayNode tags, Long timeoutMs, boolean exposePassthrough, int maxTools) {
             this(baseUrlOverride, namePrefix, includeDeprecated, authOverrides, tags, timeoutMs, exposePassthrough,
-                    maxTools, Set.of(), Set.of(), Set.of(), Set.of());
+                    maxTools, Set.of(), Set.of(), Set.of(), Set.of(), null);
         }
 
         public Options(String baseUrlOverride, String namePrefix, boolean includeDeprecated, JsonNode authOverrides,
@@ -1074,6 +1106,17 @@ public final class OpenApiToolImportService {
             excludeOperations = immutableSelectors(excludeOperations, "exclude_operations");
             includeTags = immutableSelectors(includeTags, "include_tags");
             excludeTags = immutableSelectors(excludeTags, "exclude_tags");
+            if (documentBaseUri != null && !documentBaseUri.isBlank()) {
+                try {
+                    URI base = URI.create(documentBaseUri);
+                    if (!base.isAbsolute() || base.getHost() == null
+                            || !("http".equalsIgnoreCase(base.getScheme()) || "https".equalsIgnoreCase(base.getScheme()))
+                            || base.getRawUserInfo() != null || base.getRawFragment() != null) throw new IllegalArgumentException();
+                    documentBaseUri = base.toASCIIString();
+                } catch (Exception invalid) {
+                    throw new IllegalArgumentException("document_base_url must be an absolute http/https URI without user-info or fragment");
+                }
+            } else documentBaseUri = null;
             if (timeoutMs != null && timeoutMs <= 0) throw new IllegalArgumentException("timeout_ms must be positive");
             if (maxTools <= 0 || maxTools > 10_000) throw new IllegalArgumentException("max_tools must be between 1 and 10000");
         }
