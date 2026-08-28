@@ -11,6 +11,8 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.io.ByteArrayOutputStream;
+import java.util.zip.GZIPOutputStream;
 import org.junit.jupiter.api.Test;
 
 class OpenApiSchemaCompatibilityServiceTest {
@@ -90,6 +92,35 @@ class OpenApiSchemaCompatibilityServiceTest {
             OpenApiSchemaCompatibilityService service = service(port, 8);
             assertThatThrownBy(() -> service.fetchAndExtract(
                     "http://127.0.0.1:" + port + "/calculate", "POST", null))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("too large");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void decodesGzipAndAppliesLimitToDecodedSpec() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        byte[] plain = """
+                {"openapi":"3.0.3","paths":{"/calculate":{"get":{"responses":{"200":{"description":"ok"}}}}}}
+                """.getBytes(StandardCharsets.UTF_8);
+        ByteArrayOutputStream compressed = new ByteArrayOutputStream();
+        try (GZIPOutputStream gzip = new GZIPOutputStream(compressed)) { gzip.write(plain); }
+        server.createContext("/openapi.json", exchange -> {
+            byte[] body = compressed.toByteArray();
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.getResponseHeaders().add("Content-Encoding", "gzip");
+            exchange.sendResponseHeaders(200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        server.start();
+        try {
+            int port = server.getAddress().getPort();
+            assertThat(service(port, 1024 * 1024).fetchDocument("http://127.0.0.1:" + port + "/openapi.json")
+                    .document().path("openapi").asText()).isEqualTo("3.0.3");
+            assertThatThrownBy(() -> service(port, 32).fetchDocument("http://127.0.0.1:" + port + "/openapi.json"))
                     .isInstanceOf(IllegalArgumentException.class)
                     .hasMessageContaining("too large");
         } finally {

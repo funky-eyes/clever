@@ -24,7 +24,7 @@ public final class OpenApiToolImportService {
     private static final Set<String> METHODS = Set.of("get", "post", "put", "patch", "delete", "head", "options");
     private static final Set<String> PROTECTED_HEADERS = Set.of(
             "host", "content-length", "connection", "transfer-encoding", "upgrade",
-            "authorization", "proxy-authorization", "cookie");
+            "authorization", "proxy-authorization", "cookie", "accept-encoding");
 
     public Result generate(JsonNode document, Options options) {
         if (document == null || !document.isObject()) throw new IllegalArgumentException("OpenAPI document must be an object");

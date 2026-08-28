@@ -352,12 +352,14 @@ class OpenApiToolImportServiceTest {
                 {"openapi":"3.1.0","info":{"title":"x","version":"1"},"servers":[{"url":"https://api.example.com"}],
                  "paths":{"/x":{"get":{"operationId":"x","parameters":[
                    {"name":"Authorization","in":"header","schema":{"type":"string"}},
+                   {"name":"Accept-Encoding","in":"header","schema":{"type":"string"}},
                    {"name":"X-Safe","in":"header","schema":{"type":"string"}}],
                    "responses":{"200":{"description":"ok"}}}}}}
                 """);
         var result = service.generate(protectedHeader, OpenApiToolImportService.Options.defaults());
         var tool = result.tools().getFirst();
         assertThat(tool.headerMapping().has("Authorization")).isFalse();
+        assertThat(tool.headerMapping().has("Accept-Encoding")).isFalse();
         assertThat(tool.headerMapping().has("X-Safe")).isTrue();
         assertThat(result.warnings()).anyMatch(v -> v.contains("protected header") && v.contains("Authorization"));
     }

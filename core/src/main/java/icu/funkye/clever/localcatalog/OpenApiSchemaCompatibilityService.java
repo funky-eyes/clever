@@ -14,6 +14,8 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Locale;
 import java.util.Set;
+import java.util.zip.GZIPInputStream;
+import java.util.zip.InflaterInputStream;
 
 /**
  * ContextForge-compatible single-operation OpenAPI schema resolver.
@@ -109,19 +111,24 @@ public final class OpenApiSchemaCompatibilityService {
     }
 
     private JsonNode fetchSpec(URI spec) throws Exception {
-        HttpRequest request = HttpRequest.newBuilder(spec).timeout(timeout).GET().build();
+        HttpRequest request = HttpRequest.newBuilder(spec).timeout(timeout)
+                .header("Accept-Encoding", "gzip, deflate")
+                .GET().build();
         HttpResponse<InputStream> response = client.send(request, HttpResponse.BodyHandlers.ofInputStream());
         if (response.statusCode() < 200 || response.statusCode() >= 300) {
             try (InputStream ignored = response.body()) { }
             throw new SpecFetchException("OpenAPI spec server returned HTTP " + response.statusCode());
         }
-        long contentLength = response.headers().firstValueAsLong("content-length").orElse(-1L);
+        long contentLength = parseContentLength(response.headers().firstValue("content-length").orElse(null));
         if (contentLength > maxSpecBytes) {
             try (InputStream ignored = response.body()) { }
             throw new IllegalArgumentException("OpenAPI spec response too large (" + contentLength + " bytes, max " + maxSpecBytes + ")");
         }
         byte[] body;
-        try (InputStream stream = response.body()) {
+        try (InputStream raw = response.body(); InputStream stream = decodeBody(raw,
+                response.headers().firstValue("content-encoding").orElse(null))) {
+            // Limit the decoded representation, not only the compressed wire body. This prevents gzip/deflate bombs from
+            // bypassing the OpenAPI response-size boundary.
             body = readBounded(stream, maxSpecBytes);
         }
         String contentType = response.headers().firstValue("content-type").orElse("application/json");
@@ -188,6 +195,29 @@ public final class OpenApiSchemaCompatibilityService {
         } else if (node.isArray()) {
             for (JsonNode child : node) sanitizeNode(child);
         }
+    }
+
+    private static long parseContentLength(String raw) {
+        if (raw == null || raw.isBlank()) return -1L;
+        try {
+            long value = Long.parseLong(raw.trim());
+            return value < 0 ? -1L : value;
+        } catch (NumberFormatException ignored) {
+            return -1L;
+        }
+    }
+
+    private static InputStream decodeBody(InputStream raw, String contentEncoding) throws Exception {
+        String encoding = contentEncoding == null ? "" : contentEncoding.trim().toLowerCase(Locale.ROOT);
+        if (encoding.isEmpty() || "identity".equals(encoding)) return raw;
+        if (encoding.indexOf(',') >= 0) {
+            throw new IllegalArgumentException("OpenAPI spec response uses unsupported stacked Content-Encoding");
+        }
+        return switch (encoding) {
+            case "gzip", "x-gzip" -> new GZIPInputStream(raw);
+            case "deflate" -> new InflaterInputStream(raw);
+            default -> throw new IllegalArgumentException("OpenAPI spec response uses unsupported Content-Encoding: " + encoding);
+        };
     }
 
     private static byte[] readBounded(InputStream input, int limit) throws Exception {

@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
+import java.io.ByteArrayOutputStream;
 import icu.funkye.clever.mcp.McpServiceException;
 import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
@@ -13,6 +14,7 @@ import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Set;
+import java.util.zip.GZIPOutputStream;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 
@@ -319,4 +321,40 @@ class LocalToolExecutorTest {
                 null, null, null, 5_000L, baseUrl, pathTemplate, queryMapping, headerMapping, true,
                 allowlist, pluginPre, pluginPost, true, Visibility.PUBLIC, null, null, 1, 1, 0);
     }
+
+    @Test
+    void decodesGzipResponseAndBoundsDecodedBytes() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        byte[] plain = "{\"ok\":true,\"payload\":\"abcdefghijklmnopqrstuvwxyz\"}".getBytes(StandardCharsets.UTF_8);
+        ByteArrayOutputStream compressed = new ByteArrayOutputStream();
+        try (GZIPOutputStream gzip = new GZIPOutputStream(compressed)) { gzip.write(plain); }
+        server.createContext("/gzip", exchange -> {
+            assertThat(exchange.getRequestHeaders().getFirst("Accept-Encoding")).contains("gzip");
+            byte[] body = compressed.toByteArray();
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.getResponseHeaders().add("Content-Encoding", "gzip");
+            exchange.sendResponseHeaders(200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        server.start();
+        try {
+            int port = server.getAddress().getPort();
+            LocalToolRecord tool = tool("http://127.0.0.1:" + port + "/gzip",
+                    "http://127.0.0.1:" + port, "/gzip", JSON.createObjectNode(), JSON.createObjectNode(),
+                    JSON.createArrayNode().add("127.0.0.1:" + port), JSON.createArrayNode(), JSON.createArrayNode());
+            LocalToolExecutor ok = new LocalToolExecutor(HttpClient.newHttpClient(), Duration.ofSeconds(2),
+                    1024, 1024, new UpstreamTargetPolicy(Set.of("127.0.0.1"), false));
+            assertThat(ok.execute(tool, JSON.createObjectNode()).path("structuredContent").path("ok").asBoolean()).isTrue();
+
+            LocalToolExecutor bounded = new LocalToolExecutor(HttpClient.newHttpClient(), Duration.ofSeconds(2),
+                    1024, 16, new UpstreamTargetPolicy(Set.of("127.0.0.1"), false));
+            assertThatThrownBy(() -> bounded.execute(tool, JSON.createObjectNode()))
+                    .isInstanceOf(icu.funkye.clever.mcp.McpServiceException.class)
+                    .hasMessageContaining("exceeds CLEVER_UPSTREAM_MAX_RESPONSE_BYTES");
+        } finally {
+            server.stop(0);
+        }
+    }
+
 }

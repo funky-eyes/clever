@@ -24,13 +24,15 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.zip.GZIPInputStream;
+import java.util.zip.InflaterInputStream;
 
 /** Executes locally-authored ContextForge-style REST tools without coupling MCP dispatch to JDBC. */
 public final class LocalToolExecutor {
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final Set<String> PROTECTED_HEADERS = Set.of(
             "host", "content-length", "connection", "transfer-encoding", "upgrade",
-            "authorization", "proxy-authorization", "cookie");
+            "authorization", "proxy-authorization", "cookie", "accept-encoding");
     private static final Pattern PATH_PARAMETER = Pattern.compile("\\{([^{}]+)}");
 
     private final HttpClient client;
@@ -96,6 +98,7 @@ public final class LocalToolExecutor {
         applyHeaderMapping(request, args, remaining, tool.headerMapping());
         applyCookieMapping(request, args, remaining, tool.cookieMapping());
         applyAuth(request, tool.authType(), tool.authConfig());
+        request.setHeader("Accept-Encoding", "gzip, deflate");
         if (isNoBodyMethod(method)) {
             request.method(method, HttpRequest.BodyPublishers.noBody());
         } else {
@@ -112,8 +115,14 @@ public final class LocalToolExecutor {
         }
 
         HttpResponse<InputStream> response = client.send(request.build(), HttpResponse.BodyHandlers.ofInputStream());
+        long contentLength = parseContentLength(response.headers().firstValue("content-length").orElse(null));
+        if (contentLength > maxResponseBytes) {
+            try (InputStream ignored = response.body()) { }
+            throw new McpServiceException(-32001, "Local Tool response exceeds CLEVER_UPSTREAM_MAX_RESPONSE_BYTES");
+        }
         String body;
-        try (InputStream stream = response.body()) {
+        try (InputStream raw = response.body(); InputStream stream = decodeResponse(raw,
+                response.headers().firstValue("content-encoding").orElse(null))) {
             body = readBounded(stream, maxResponseBytes);
         }
         String mediaType = response.headers().firstValue("content-type").orElse("").toLowerCase(Locale.ROOT);
@@ -835,6 +844,30 @@ public final class LocalToolExecutor {
             throw new McpServiceException(-32602, "Unsupported local Tool request_type: " + method);
         }
         return value;
+    }
+
+    private static long parseContentLength(String raw) {
+        if (raw == null || raw.isBlank()) return -1L;
+        try {
+            long value = Long.parseLong(raw.trim());
+            return value < 0 ? -1L : value;
+        } catch (NumberFormatException ignored) {
+            return -1L;
+        }
+    }
+
+    private static InputStream decodeResponse(InputStream raw, String contentEncoding) throws Exception {
+        String encoding = contentEncoding == null ? "" : contentEncoding.trim().toLowerCase(Locale.ROOT);
+        if (encoding.isEmpty() || "identity".equals(encoding)) return raw;
+        if (encoding.indexOf(',') >= 0) {
+            throw new McpServiceException(-32001, "Local Tool response uses unsupported stacked Content-Encoding");
+        }
+        return switch (encoding) {
+            case "gzip", "x-gzip" -> new GZIPInputStream(raw);
+            case "deflate" -> new InflaterInputStream(raw);
+            default -> throw new McpServiceException(-32001,
+                    "Local Tool response uses unsupported Content-Encoding: " + encoding);
+        };
     }
 
     private static String readBounded(InputStream stream, int maxBytes) throws Exception {
