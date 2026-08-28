@@ -1,0 +1,428 @@
+package icu.funkye.clever.subscriptions;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import icu.funkye.clever.auth.AuthService;
+import icu.funkye.clever.auth.AuthenticationException;
+import icu.funkye.clever.auth.PermissionPolicy;
+import icu.funkye.clever.auth.Principal;
+import icu.funkye.clever.config.CleverConfig;
+import icu.funkye.clever.mcp.McpServiceException;
+import icu.funkye.clever.observability.PlatformRuntimeMetrics;
+import icu.funkye.clever.registry.RegistryStore;
+import icu.funkye.clever.routing.GatewayRequest;
+import icu.funkye.clever.routing.GatewayResponse;
+import icu.funkye.clever.routing.GatewayStreamSink;
+import icu.funkye.clever.servers.ServerRecord;
+import icu.funkye.clever.servers.ServerStore;
+import icu.funkye.clever.tasks.TaskBinding;
+import icu.funkye.clever.tasks.TaskCapability;
+import icu.funkye.clever.tasks.TaskProxyService;
+import icu.funkye.clever.tasks.TaskStatusFingerprint;
+import icu.funkye.clever.tasks.TaskStore;
+import icu.funkye.clever.upstream.McpUpstreamClient;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+
+/** MCP 2026-07-28 subscriptions/listen served over one request-scoped SSE response stream. */
+public final class SubscriptionService implements AutoCloseable {
+    public static final String SUBSCRIPTION_ID_META_KEY = "io.modelcontextprotocol/subscriptionId";
+    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final int JOURNAL_BATCH = 256;
+
+    private final AuthService auth;
+    private final boolean authRequired;
+    private final RegistryStore registry;
+    private final ServerStore servers;
+    private final TaskStore tasks;
+    private final TaskProxyService taskProxy;
+    private final NotificationJournal journal;
+    private final CleverConfig config;
+    private final PlatformRuntimeMetrics metrics;
+    private final AtomicInteger active = new AtomicInteger();
+    private final AtomicBoolean closing = new AtomicBoolean();
+
+    public SubscriptionService(AuthService auth, boolean authRequired, RegistryStore registry, ServerStore servers,
+                               TaskStore tasks, McpUpstreamClient upstream, NotificationJournal journal,
+                               CleverConfig config) {
+        this(auth, authRequired, registry, servers, tasks, upstream, journal, config, PlatformRuntimeMetrics.disabled());
+    }
+
+    public SubscriptionService(AuthService auth, boolean authRequired, RegistryStore registry, ServerStore servers,
+                               TaskStore tasks, McpUpstreamClient upstream, NotificationJournal journal,
+                               CleverConfig config, PlatformRuntimeMetrics metrics) {
+        this.auth = auth;
+        this.authRequired = authRequired;
+        this.registry = registry;
+        this.servers = servers;
+        this.tasks = tasks;
+        this.metrics = java.util.Objects.requireNonNull(metrics, "metrics");
+        this.taskProxy = new TaskProxyService(registry, tasks, upstream, servers, metrics);
+        this.journal = journal;
+        this.config = config;
+    }
+
+    public GatewayResponse listen(JsonNode requestId, JsonNode params, GatewayRequest request, String serverId)
+            throws Exception {
+        if (requestId == null || requestId.isNull()) {
+            throw new McpServiceException(-32602, "subscriptions/listen requires a JSON-RPC request id");
+        }
+        if (closing.get()) throw new McpServiceException(-32603, "Subscription service is shutting down");
+
+        ServerRecord server = requireServerScope(request.principal(), serverId);
+        SubscriptionFilter filter = validateAndAuthorizeFilter(params, request, server);
+        long cursor = journal.latestSequence();
+
+        if (active.incrementAndGet() > config.maxSubscriptions()) {
+            active.decrementAndGet();
+            metrics.subscriptionRejected();
+            throw new McpServiceException(-32603, "Subscription capacity exceeded");
+        }
+        metrics.subscriptionOpened();
+        AtomicBoolean released = new AtomicBoolean();
+        Runnable release = () -> {
+            if (released.compareAndSet(false, true)) {
+                active.decrementAndGet();
+                metrics.subscriptionClosed();
+            }
+        };
+        JsonNode idCopy = requestId.deepCopy();
+        JsonNode metaCopy = params.path("_meta").isObject() ? params.path("_meta").deepCopy() : JSON.createObjectNode();
+        Principal initialPrincipal = request.principal();
+        String leaseOwner = UUID.randomUUID().toString();
+        ObjectNode acknowledgement = acknowledgement(idCopy, filter);
+
+        try {
+            return GatewayResponse.stream(200, Map.of(
+                    "content-type", "text/event-stream; charset=utf-8",
+                    "cache-control", "no-cache, no-transform",
+                    "x-accel-buffering", "no"),
+                    sink -> {
+                        try {
+                            runStream(sink, idCopy, metaCopy, acknowledgement, filter, request,
+                                    initialPrincipal, serverId, cursor, leaseOwner);
+                        } finally {
+                            release.run();
+                        }
+                    }, release);
+        } catch (Throwable t) {
+            release.run();
+            throw t;
+        }
+    }
+
+    private void runStream(GatewayStreamSink sink, JsonNode requestId, JsonNode requestMeta,
+                           ObjectNode acknowledgement, SubscriptionFilter filter, GatewayRequest originalRequest,
+                           Principal initialPrincipal, String serverId, long initialCursor, String leaseOwner)
+            throws Exception {
+        sink.write(sse(acknowledgement));
+        long cursor = initialCursor;
+        long started = System.currentTimeMillis();
+        long deadline = saturatingAdd(started, config.subscriptionMaxLifetime().toMillis());
+        long nextHeartbeat = saturatingAdd(started, config.subscriptionHeartbeatInterval().toMillis());
+        long nextCleanup = saturatingAdd(started, Math.min(60_000L, config.notificationJournalRetention().toMillis()));
+
+        while (sink.isOpen()) {
+            long now = System.currentTimeMillis();
+            if (closing.get() || now >= deadline) {
+                sink.write(sse(gracefulResult(requestId)));
+                return;
+            }
+
+            GatewayRequest currentRequest = reauthenticate(originalRequest, initialPrincipal);
+            requireServerScope(currentRequest.principal(), serverId);
+            pollTasks(filter.taskIds(), requestMeta, currentRequest, serverId, leaseOwner, now);
+
+            List<NotificationEvent> events = journal.readAfter(cursor, JOURNAL_BATCH);
+            for (NotificationEvent event : events) {
+                cursor = Math.max(cursor, event.sequence());
+                if (matches(event, filter, currentRequest.principal(), serverId)) {
+                    sink.write(sse(notification(event, requestId)));
+                    metrics.subscriptionEventDelivered();
+                }
+            }
+
+            now = System.currentTimeMillis();
+            if (now >= nextHeartbeat && sink.isOpen()) {
+                sink.write(": keepalive\n\n".getBytes(StandardCharsets.UTF_8));
+                metrics.subscriptionHeartbeat();
+                nextHeartbeat = saturatingAdd(now, config.subscriptionHeartbeatInterval().toMillis());
+            }
+            if (now >= nextCleanup) {
+                journal.deleteOlderThan(now - config.notificationJournalRetention().toMillis());
+                nextCleanup = saturatingAdd(now, Math.min(60_000L, config.notificationJournalRetention().toMillis()));
+            }
+            if (events.size() < JOURNAL_BATCH) {
+                Thread.sleep(config.subscriptionPollInterval().toMillis());
+            }
+        }
+    }
+
+    private SubscriptionFilter validateAndAuthorizeFilter(JsonNode params, GatewayRequest request, ServerRecord server)
+            throws Exception {
+        JsonNode notifications = params.get("notifications");
+        if (notifications == null || !notifications.isObject()) {
+            throw new McpServiceException(-32602, "subscriptions/listen requires object params.notifications");
+        }
+        boolean tools = requestedBoolean(notifications, "toolsListChanged") && supportsTools(server);
+        boolean prompts = requestedBoolean(notifications, "promptsListChanged") && supportsPrompts(server);
+        boolean resources = requestedBoolean(notifications, "resourcesListChanged") && supportsResources(server);
+
+        // Resource-update relay is deliberately not advertised/honored until Clever has an upstream update source.
+        validateStringArray(notifications.get("resourceSubscriptions"), "resourceSubscriptions");
+        List<String> resourceSubscriptions = List.of();
+
+        LinkedHashSet<String> taskIds = new LinkedHashSet<>();
+        JsonNode requestedTasks = notifications.get("taskIds");
+        if (requestedTasks != null && !requestedTasks.isNull()) {
+            if (!tasks.available()) {
+                throw new McpServiceException(-32602,
+                        "taskIds subscriptions are unavailable until CLEVER_ENCRYPTION_KEY is configured");
+            }
+            TaskCapability.require(params);
+            if (!requestedTasks.isArray()) throw new McpServiceException(-32602, "taskIds must be an array of strings");
+            for (JsonNode item : requestedTasks) {
+                if (!item.isTextual() || item.asText().isBlank()) {
+                    throw new McpServiceException(-32602, "taskIds must contain non-empty strings");
+                }
+                String id = item.asText();
+                ObjectNode taskParams = taskParams(id, params.path("_meta"));
+                taskProxy.requireAuthorized(taskParams, request, server == null ? null : server.id());
+                taskIds.add(id);
+            }
+        }
+        return new SubscriptionFilter(tools, prompts, resources, resourceSubscriptions, taskIds);
+    }
+
+    private void pollTasks(Set<String> taskIds, JsonNode requestMeta, GatewayRequest request, String serverId,
+                           String leaseOwner, long now) throws Exception {
+        for (String taskId : taskIds) {
+            TaskBinding before = tasks.get(taskId)
+                    .orElseThrow(() -> new McpServiceException(-32602, "Task not found"));
+            // Reauthorization happens even when another replica currently owns the poll lease.
+            ObjectNode params = taskParams(taskId, requestMeta);
+            taskProxy.requireAuthorized(params, request, serverId);
+            long requestLease = saturatingAdd(config.upstreamRequestTimeout().toMillis(), 5_000L);
+            long leaseDuration = Math.max(config.taskPollLease().toMillis(), requestLease);
+            if (!tasks.acquirePollLease(taskId, leaseOwner, saturatingAdd(now, leaseDuration), now)) {
+                continue;
+            }
+            long pollStarted = metrics.startTimer();
+            try {
+                JsonNode current = taskProxy.get(params, request, serverId);
+                metrics.observeTask("poll", "success", pollStarted);
+                long completedAt = System.currentTimeMillis();
+                String fingerprint = TaskStatusFingerprint.of(current);
+                TaskBinding latest = tasks.get(taskId)
+                        .orElseThrow(() -> new McpServiceException(-32602, "Task not found"));
+                if (!Objects.equals(fingerprint, before.statusFingerprint())
+                        && !Objects.equals(fingerprint, latest.statusFingerprint())) {
+                    journal.publish(new NotificationEventDraft(
+                            NotificationEventType.TASK_UPDATED,
+                            latest.requiredPermission(), latest.visibility(), latest.teamId(), latest.ownerId(),
+                            latest.creatorSubject(), latest.gatewayId(), latest.id(), null,
+                            latest.serverId() == null ? Set.of() : Set.of(latest.serverId()), current, completedAt));
+                    // Publish first. A crash between publish and fingerprint update can duplicate, but cannot lose, a change.
+                    tasks.updateStatusFingerprint(taskId, fingerprint, completedAt);
+                }
+                Long pollIntervalMs = latest.pollIntervalMs();
+                long delay = pollIntervalMs == null ? config.subscriptionPollInterval().toMillis() : pollIntervalMs;
+                Long nextPollAt = TaskStatusFingerprint.terminal(current.path("status").asText())
+                        ? null : saturatingAdd(completedAt, delay);
+                tasks.completePoll(taskId, leaseOwner, pollIntervalMs, nextPollAt, completedAt);
+            } catch (Exception | Error pollFailure) {
+                metrics.observeTask("poll", pollFailure instanceof McpServiceException service && service.code() == -32602
+                        ? "client_error" : "upstream_error", pollStarted);
+                long failedAt = System.currentTimeMillis();
+                long retryDelay = before.pollIntervalMs() == null
+                        ? config.subscriptionPollInterval().toMillis()
+                        : Math.max(before.pollIntervalMs(), config.subscriptionPollInterval().toMillis());
+                try {
+                    tasks.failPoll(taskId, leaseOwner, saturatingAdd(failedAt, retryDelay), failedAt);
+                } catch (Exception releaseFailure) {
+                    pollFailure.addSuppressed(releaseFailure);
+                }
+                throw pollFailure;
+            }
+        }
+    }
+
+    private GatewayRequest reauthenticate(GatewayRequest request, Principal expected) throws IOException {
+        Principal current;
+        try {
+            current = auth.authenticate(request);
+        } catch (AuthenticationException e) {
+            throw new IOException("subscription authentication expired", e);
+        }
+        if (authRequired && !current.authenticated()) throw new IOException("subscription authentication expired");
+        if (!Objects.equals(expected.subject(), current.subject())
+                || expected.credentialType() != current.credentialType()) {
+            throw new IOException("subscription identity changed");
+        }
+        return request.withPrincipal(current);
+    }
+
+    private ServerRecord requireServerScope(Principal principal, String serverId) throws Exception {
+        if (serverId == null) return null;
+        ServerRecord server = servers.get(serverId).orElseThrow(() -> new IOException("Virtual Server no longer exists"));
+        if (!server.enabled() || !PermissionPolicy.can(principal, "servers.use", server.visibility(),
+                server.teamId(), server.ownerId())) {
+            throw new IOException("Virtual Server authorization no longer valid");
+        }
+        return server;
+    }
+
+    private boolean matches(NotificationEvent event, SubscriptionFilter filter, Principal principal, String serverId) {
+        if (event.subjectId() != null && !Objects.equals(event.subjectId(), principal.subject())) return false;
+        if (!PermissionPolicy.can(principal, event.requiredPermission(), event.visibility(), event.teamId(), event.ownerId())) {
+            return false;
+        }
+        if (serverId != null) {
+            if (!event.serverIds().contains(serverId)) return false;
+        } else if (event.gatewayId() == null && !event.serverIds().isEmpty()
+                && isListChange(event.type())) {
+            // Association-only changes belong to a Virtual Server view, not the global registry view.
+            return false;
+        }
+        return switch (event.type()) {
+            case TOOLS_LIST_CHANGED -> filter.toolsListChanged();
+            case PROMPTS_LIST_CHANGED -> filter.promptsListChanged();
+            case RESOURCES_LIST_CHANGED -> filter.resourcesListChanged();
+            case RESOURCE_UPDATED -> filter.resourceSubscriptions().contains(event.entityKey());
+            case TASK_UPDATED -> filter.taskIds().contains(event.entityId());
+        };
+    }
+
+    private static ObjectNode acknowledgement(JsonNode requestId, SubscriptionFilter filter) {
+        ObjectNode message = JSON.createObjectNode();
+        message.put("jsonrpc", "2.0");
+        message.put("method", "notifications/subscriptions/acknowledged");
+        ObjectNode params = message.putObject("params");
+        ObjectNode notifications = params.putObject("notifications");
+        if (filter.toolsListChanged()) notifications.put("toolsListChanged", true);
+        if (filter.promptsListChanged()) notifications.put("promptsListChanged", true);
+        if (filter.resourcesListChanged()) notifications.put("resourcesListChanged", true);
+        if (!filter.resourceSubscriptions().isEmpty()) {
+            ArrayNode values = notifications.putArray("resourceSubscriptions");
+            filter.resourceSubscriptions().forEach(values::add);
+        }
+        if (!filter.taskIds().isEmpty()) {
+            ArrayNode values = notifications.putArray("taskIds");
+            filter.taskIds().forEach(values::add);
+        }
+        params.putObject("_meta").set(SUBSCRIPTION_ID_META_KEY, requestId.deepCopy());
+        return message;
+    }
+
+    private static ObjectNode notification(NotificationEvent event, JsonNode requestId) {
+        ObjectNode message = JSON.createObjectNode();
+        message.put("jsonrpc", "2.0");
+        message.put("method", event.type().method());
+        ObjectNode params;
+        if (event.type() == NotificationEventType.TASK_UPDATED && event.payload() != null && event.payload().isObject()) {
+            params = ((ObjectNode) event.payload()).deepCopy();
+            params.remove("resultType");
+            JsonNode existingMeta = params.get("_meta");
+            ObjectNode meta = existingMeta instanceof ObjectNode object ? object : params.putObject("_meta");
+            meta.remove("io.modelcontextprotocol/serverInfo");
+            meta.set(SUBSCRIPTION_ID_META_KEY, requestId.deepCopy());
+        } else {
+            params = message.putObject("params");
+            if (event.type() == NotificationEventType.RESOURCE_UPDATED && event.entityKey() != null) {
+                params.put("uri", event.entityKey());
+            }
+            params.putObject("_meta").set(SUBSCRIPTION_ID_META_KEY, requestId.deepCopy());
+            return message;
+        }
+        message.set("params", params);
+        return message;
+    }
+
+    private static ObjectNode gracefulResult(JsonNode requestId) {
+        ObjectNode response = JSON.createObjectNode();
+        response.put("jsonrpc", "2.0");
+        response.set("id", requestId.deepCopy());
+        ObjectNode result = response.putObject("result");
+        result.put("resultType", "complete");
+        ObjectNode meta = result.putObject("_meta");
+        meta.set(SUBSCRIPTION_ID_META_KEY, requestId.deepCopy());
+        ObjectNode serverInfo = meta.putObject("io.modelcontextprotocol/serverInfo");
+        serverInfo.put("name", "clever");
+        serverInfo.put("version", "0.3.0-SNAPSHOT");
+        return response;
+    }
+
+    private static ObjectNode taskParams(String taskId, JsonNode meta) {
+        ObjectNode params = JSON.createObjectNode();
+        params.put("taskId", taskId);
+        if (meta != null && meta.isObject()) params.set("_meta", meta.deepCopy());
+        return params;
+    }
+
+    private static boolean requestedBoolean(JsonNode notifications, String field) throws McpServiceException {
+        JsonNode value = notifications.get(field);
+        if (value == null || value.isNull()) return false;
+        if (!value.isBoolean()) throw new McpServiceException(-32602, field + " must be boolean");
+        return value.asBoolean();
+    }
+
+    private static List<String> validateStringArray(JsonNode value, String field) throws McpServiceException {
+        if (value == null || value.isNull()) return List.of();
+        if (!value.isArray()) throw new McpServiceException(-32602, field + " must be an array of strings");
+        List<String> result = new ArrayList<>();
+        for (JsonNode item : value) {
+            if (!item.isTextual() || item.asText().isBlank()) {
+                throw new McpServiceException(-32602, field + " must contain non-empty strings");
+            }
+            result.add(item.asText());
+        }
+        return List.copyOf(result);
+    }
+
+    private static boolean supportsTools(ServerRecord server) {
+        return server == null || !server.toolIds().isEmpty();
+    }
+
+    private static boolean supportsResources(ServerRecord server) {
+        return server == null || !server.resourceIds().isEmpty();
+    }
+
+    private static boolean supportsPrompts(ServerRecord server) {
+        return server == null || !server.promptIds().isEmpty();
+    }
+
+    private static boolean isListChange(NotificationEventType type) {
+        return type == NotificationEventType.TOOLS_LIST_CHANGED
+                || type == NotificationEventType.PROMPTS_LIST_CHANGED
+                || type == NotificationEventType.RESOURCES_LIST_CHANGED;
+    }
+
+    private static byte[] sse(JsonNode message) {
+        return ("data: " + message.toString() + "\n\n").getBytes(StandardCharsets.UTF_8);
+    }
+
+    private static long saturatingAdd(long left, long right) {
+        if (right > 0 && left > Long.MAX_VALUE - right) return Long.MAX_VALUE;
+        return left + right;
+    }
+
+    @Override
+    public void close() {
+        closing.set(true);
+    }
+
+    public int activeSubscriptions() {
+        return active.get();
+    }
+}

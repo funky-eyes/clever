@@ -1,0 +1,659 @@
+package icu.funkye.clever.observability;
+
+import java.lang.management.ManagementFactory;
+import java.lang.management.RuntimeMXBean;
+import java.lang.management.ThreadMXBean;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.DoubleAdder;
+import java.util.concurrent.atomic.LongAdder;
+import java.util.function.Supplier;
+
+/**
+ * Low-cardinality process-local platform metrics.
+ *
+ * <p>All labels are either fixed internal operation names or route templates registered at startup. Runtime entity
+ * identifiers (user, gateway, task, token, audience, target URI, etc.) must never be passed as labels.</p>
+ */
+public final class PlatformRuntimeMetrics {
+    private static final double[] LATENCY_BUCKETS_SECONDS = {
+            0.001, 0.005, 0.010, 0.025, 0.050, 0.100, 0.250, 0.500, 1.0, 2.5, 5.0, 10.0
+    };
+    private static final Set<String> MCP_METHODS = Set.of(
+            "server/discover", "tools/list", "tools/call", "resources/list", "resources/read",
+            "prompts/list", "prompts/get", "tasks/get", "tasks/update", "tasks/cancel", "subscriptions/listen");
+    private static final Set<String> A2A_METHODS = Set.of(
+            "message/send", "tasks/get", "tasks/list", "tasks/cancel", "tasks/resubscribe",
+            "agent/getauthenticatedextendedcard");
+    private static final Set<String> TASK_OPERATIONS = Set.of("bind", "get", "update", "cancel", "poll");
+    private static final Set<String> OUTCOMES = Set.of(
+            "success", "client_error", "upstream_error", "internal_error", "rejected", "cancelled", "closed");
+    private static final Set<String> JDBC_OPERATIONS = Set.of(
+            "select", "insert", "update", "delete", "merge", "call", "ddl", "other");
+    private static final Set<String> JDBC_OUTCOMES = Set.of("success", "error");
+    private static final Set<String> NETTY_CHANNEL_KINDS = Set.of("tcp", "http2_stream", "quic", "http3_stream", "other");
+    private static final Set<String> NETTY_EVENT_LOOP_GROUPS = Set.of("boss", "worker");
+
+    private final boolean enabled;
+    private final Map<HttpKey, LongAdder> httpRequests = new ConcurrentHashMap<>();
+    private final Map<RouteKey, Histogram> httpLatency = new ConcurrentHashMap<>();
+    private final Map<OperationKey, LongAdder> mcpRequests = new ConcurrentHashMap<>();
+    private final Map<String, Histogram> mcpLatency = new ConcurrentHashMap<>();
+    private final Map<UpstreamKey, LongAdder> upstreamRequests = new ConcurrentHashMap<>();
+    private final Map<String, Histogram> upstreamLatency = new ConcurrentHashMap<>();
+    private final Map<UpstreamKey, LongAdder> a2aRequests = new ConcurrentHashMap<>();
+    private final Map<String, Histogram> a2aLatency = new ConcurrentHashMap<>();
+    private final Map<OperationKey, LongAdder> taskOperations = new ConcurrentHashMap<>();
+    private final Map<String, Histogram> taskLatency = new ConcurrentHashMap<>();
+
+    private final LongAdder subscriptionsOpened = new LongAdder();
+    private final LongAdder subscriptionsRejected = new LongAdder();
+    private final LongAdder subscriptionsCompleted = new LongAdder();
+    private final LongAdder subscriptionEvents = new LongAdder();
+    private final LongAdder subscriptionHeartbeats = new LongAdder();
+    private final AtomicInteger activeSubscriptions = new AtomicInteger();
+
+    private final LongAdder executorSubmitted = new LongAdder();
+    private final LongAdder executorCompleted = new LongAdder();
+    private final LongAdder executorFailed = new LongAdder();
+    private final LongAdder executorRejected = new LongAdder();
+    private final AtomicInteger executorActive = new AtomicInteger();
+    private final LongAdder auditWritesSucceeded = new LongAdder();
+    private final LongAdder auditWritesFailed = new LongAdder();
+    private final LongAdder telemetrySpansEnqueued = new LongAdder();
+    private final LongAdder telemetrySpansDropped = new LongAdder();
+    private final LongAdder telemetrySpansExported = new LongAdder();
+    private final LongAdder telemetryExportFailures = new LongAdder();
+
+    private final Map<String, LongAdder> jdbcConnectionAcquires = new ConcurrentHashMap<>();
+    private final Histogram jdbcConnectionAcquireLatency = new Histogram();
+    private final Map<OperationKey, LongAdder> jdbcStatements = new ConcurrentHashMap<>();
+    private final Map<String, Histogram> jdbcStatementLatency = new ConcurrentHashMap<>();
+    private volatile Supplier<JdbcPoolSnapshot> jdbcPoolSnapshotSupplier;
+
+    private final Map<String, LongAdder> nettyChannelsOpened = new ConcurrentHashMap<>();
+    private final Map<String, LongAdder> nettyChannelsClosed = new ConcurrentHashMap<>();
+    private final Map<String, LongAdder> nettyChannelExceptions = new ConcurrentHashMap<>();
+    private final Map<String, AtomicInteger> nettyChannelsActive = new ConcurrentHashMap<>();
+    private volatile Supplier<List<NettyEventLoopSnapshot>> nettyEventLoopSnapshotSupplier;
+
+    public PlatformRuntimeMetrics() {
+        this(true);
+    }
+
+    private PlatformRuntimeMetrics(boolean enabled) {
+        this.enabled = enabled;
+    }
+
+    /** A reusable no-op instance for compatibility constructors and tests that do not care about metrics. */
+    public static PlatformRuntimeMetrics disabled() {
+        return new PlatformRuntimeMetrics(false);
+    }
+
+    public long startTimer() {
+        return enabled ? System.nanoTime() : 0L;
+    }
+
+    public void observeHttp(String method, String routeTemplate, int status, long startedNanos) {
+        if (!enabled) return;
+        String safeMethod = normalizeHttpMethod(method);
+        String safeRoute = normalizeRouteTemplate(routeTemplate);
+        String statusClass = statusClass(status);
+        httpRequests.computeIfAbsent(new HttpKey(safeMethod, safeRoute, statusClass), ignored -> new LongAdder()).increment();
+        httpLatency.computeIfAbsent(new RouteKey(safeMethod, safeRoute), ignored -> new Histogram())
+                .observe(elapsedSeconds(startedNanos));
+    }
+
+    public void observeMcp(String method, String outcome, long startedNanos) {
+        if (!enabled) return;
+        String safeMethod = normalizeMcpMethod(method);
+        String safeOutcome = normalizeOutcome(outcome);
+        mcpRequests.computeIfAbsent(new OperationKey(safeMethod, safeOutcome), ignored -> new LongAdder()).increment();
+        mcpLatency.computeIfAbsent(safeMethod, ignored -> new Histogram()).observe(elapsedSeconds(startedNanos));
+    }
+
+    public void observeUpstreamMcp(String method, int status, String outcome, long startedNanos) {
+        if (!enabled) return;
+        String safeMethod = normalizeMcpMethod(method);
+        String safeOutcome = normalizeOutcome(outcome);
+        upstreamRequests.computeIfAbsent(
+                new UpstreamKey(safeMethod, safeOutcome, statusClass(status)), ignored -> new LongAdder()).increment();
+        upstreamLatency.computeIfAbsent(safeMethod, ignored -> new Histogram()).observe(elapsedSeconds(startedNanos));
+    }
+
+    public void observeA2A(String method, int status, String outcome, long startedNanos) {
+        if (!enabled) return;
+        String safeMethod = normalizeA2AMethod(method);
+        String safeOutcome = normalizeOutcome(outcome);
+        a2aRequests.computeIfAbsent(
+                new UpstreamKey(safeMethod, safeOutcome, statusClass(status)), ignored -> new LongAdder()).increment();
+        a2aLatency.computeIfAbsent(safeMethod, ignored -> new Histogram()).observe(elapsedSeconds(startedNanos));
+    }
+
+    public void observeTask(String operation, String outcome, long startedNanos) {
+        if (!enabled) return;
+        String safeOperation = TASK_OPERATIONS.contains(operation) ? operation : "other";
+        String safeOutcome = normalizeOutcome(outcome);
+        taskOperations.computeIfAbsent(
+                new OperationKey(safeOperation, safeOutcome), ignored -> new LongAdder()).increment();
+        taskLatency.computeIfAbsent(safeOperation, ignored -> new Histogram()).observe(elapsedSeconds(startedNanos));
+    }
+
+    public void subscriptionOpened() {
+        if (!enabled) return;
+        subscriptionsOpened.increment();
+        activeSubscriptions.incrementAndGet();
+    }
+
+    public void subscriptionRejected() {
+        if (enabled) subscriptionsRejected.increment();
+    }
+
+    public void subscriptionClosed() {
+        if (!enabled) return;
+        subscriptionsCompleted.increment();
+        activeSubscriptions.updateAndGet(value -> Math.max(0, value - 1));
+    }
+
+    public void subscriptionEventDelivered() {
+        if (enabled) subscriptionEvents.increment();
+    }
+
+    public void subscriptionHeartbeat() {
+        if (enabled) subscriptionHeartbeats.increment();
+    }
+
+    public void executorSubmitted() {
+        if (enabled) executorSubmitted.increment();
+    }
+
+    public void executorStarted() {
+        if (enabled) executorActive.incrementAndGet();
+    }
+
+    public void executorCompleted() {
+        if (!enabled) return;
+        executorCompleted.increment();
+        executorActive.updateAndGet(value -> Math.max(0, value - 1));
+    }
+
+    public void executorFailed() {
+        if (!enabled) return;
+        executorFailed.increment();
+        executorActive.updateAndGet(value -> Math.max(0, value - 1));
+    }
+
+    public void executorRejected() {
+        if (enabled) executorRejected.increment();
+    }
+
+    public void auditWriteSucceeded() {
+        if (enabled) auditWritesSucceeded.increment();
+    }
+
+    public void auditWriteFailed() {
+        if (enabled) auditWritesFailed.increment();
+    }
+
+    public void telemetrySpanEnqueued() {
+        if (enabled) telemetrySpansEnqueued.increment();
+    }
+
+    public void telemetrySpanDropped() {
+        if (enabled) telemetrySpansDropped.increment();
+    }
+
+    public void telemetrySpansDropped(int count) {
+        if (enabled && count > 0) telemetrySpansDropped.add(count);
+    }
+
+    public void telemetrySpansExported(int count) {
+        if (enabled && count > 0) telemetrySpansExported.add(count);
+    }
+
+    public void telemetryExportFailed() {
+        if (enabled) telemetryExportFailures.increment();
+    }
+
+    public void observeJdbcConnectionAcquire(String outcome, long startedNanos) {
+        if (!enabled) return;
+        String safeOutcome = JDBC_OUTCOMES.contains(outcome) ? outcome : "error";
+        jdbcConnectionAcquires.computeIfAbsent(safeOutcome, ignored -> new LongAdder()).increment();
+        jdbcConnectionAcquireLatency.observe(elapsedSeconds(startedNanos));
+    }
+
+    public void observeJdbcStatement(String operation, String outcome, long startedNanos) {
+        if (!enabled) return;
+        String safeOperation = normalizeJdbcOperation(operation);
+        String safeOutcome = JDBC_OUTCOMES.contains(outcome) ? outcome : "error";
+        jdbcStatements.computeIfAbsent(new OperationKey(safeOperation, safeOutcome), ignored -> new LongAdder()).increment();
+        jdbcStatementLatency.computeIfAbsent(safeOperation, ignored -> new Histogram()).observe(elapsedSeconds(startedNanos));
+    }
+
+    public void registerJdbcPoolSnapshotSupplier(Supplier<JdbcPoolSnapshot> supplier) {
+        if (enabled) jdbcPoolSnapshotSupplier = supplier;
+    }
+
+    public void nettyChannelOpened(String kind) {
+        if (!enabled) return;
+        String safeKind = normalizeNettyChannelKind(kind);
+        nettyChannelsOpened.computeIfAbsent(safeKind, ignored -> new LongAdder()).increment();
+        nettyChannelsActive.computeIfAbsent(safeKind, ignored -> new AtomicInteger()).incrementAndGet();
+    }
+
+    public void nettyChannelClosed(String kind) {
+        if (!enabled) return;
+        String safeKind = normalizeNettyChannelKind(kind);
+        nettyChannelsClosed.computeIfAbsent(safeKind, ignored -> new LongAdder()).increment();
+        nettyChannelsActive.computeIfAbsent(safeKind, ignored -> new AtomicInteger())
+                .updateAndGet(value -> Math.max(0, value - 1));
+    }
+
+    public void nettyChannelException(String kind) {
+        if (!enabled) return;
+        String safeKind = normalizeNettyChannelKind(kind);
+        nettyChannelExceptions.computeIfAbsent(safeKind, ignored -> new LongAdder()).increment();
+    }
+
+    public void registerNettyEventLoopSnapshotSupplier(Supplier<List<NettyEventLoopSnapshot>> supplier) {
+        if (enabled) nettyEventLoopSnapshotSupplier = supplier;
+    }
+
+    /** Prometheus text exposition format. */
+    public String prometheus() {
+        if (!enabled) return "";
+        StringBuilder out = new StringBuilder(16 * 1024);
+        appendHttp(out);
+        appendMcp(out);
+        appendUpstream(out, "clever_upstream_mcp", "Upstream MCP", upstreamRequests, upstreamLatency);
+        appendUpstream(out, "clever_a2a", "A2A outbound", a2aRequests, a2aLatency);
+        appendTasks(out);
+        appendSubscriptions(out);
+        appendExecutor(out);
+        appendAudit(out);
+        appendTelemetry(out);
+        appendJdbc(out);
+        appendNetty(out);
+        appendJvm(out);
+        return out.toString();
+    }
+
+    private void appendHttp(StringBuilder out) {
+        helpType(out, "clever_http_requests_total", "HTTP requests handled by registered Clever routes.", "counter");
+        sortedEntries(httpRequests).forEach(entry -> {
+            HttpKey key = entry.getKey();
+            out.append("clever_http_requests_total{method=\"").append(escapeLabel(key.method()))
+                    .append("\",route=\"").append(escapeLabel(key.route()))
+                    .append("\",status_class=\"").append(key.statusClass()).append("\"} ")
+                    .append(entry.getValue().sum()).append('\n');
+        });
+        histogramFamily(out, "clever_http_request_duration_seconds", "HTTP route handler latency in seconds.",
+                httpLatency, key -> "method=\"" + escapeLabel(key.method()) + "\",route=\"" + escapeLabel(key.route()) + "\"");
+    }
+
+    private void appendMcp(StringBuilder out) {
+        helpType(out, "clever_mcp_requests_total", "MCP JSON-RPC requests by bounded protocol method and outcome.", "counter");
+        sortedEntries(mcpRequests).forEach(entry -> {
+            OperationKey key = entry.getKey();
+            out.append("clever_mcp_requests_total{method=\"").append(escapeLabel(key.operation()))
+                    .append("\",outcome=\"").append(key.outcome()).append("\"} ")
+                    .append(entry.getValue().sum()).append('\n');
+        });
+        histogramFamily(out, "clever_mcp_request_duration_seconds", "MCP request latency in seconds.",
+                mcpLatency, key -> "method=\"" + escapeLabel(key) + "\"");
+    }
+
+    private static void appendUpstream(
+            StringBuilder out,
+            String prefix,
+            String helpPrefix,
+            Map<UpstreamKey, LongAdder> requests,
+            Map<String, Histogram> latency) {
+        String counter = prefix + "_requests_total";
+        helpType(out, counter, helpPrefix + " requests by bounded method, status class and outcome.", "counter");
+        sortedEntries(requests).forEach(entry -> {
+            UpstreamKey key = entry.getKey();
+            out.append(counter).append("{method=\"").append(escapeLabel(key.method()))
+                    .append("\",status_class=\"").append(key.statusClass())
+                    .append("\",outcome=\"").append(key.outcome()).append("\"} ")
+                    .append(entry.getValue().sum()).append('\n');
+        });
+        histogramFamily(out, prefix + "_request_duration_seconds", helpPrefix + " request latency in seconds.",
+                latency, key -> "method=\"" + escapeLabel(key) + "\"");
+    }
+
+    private void appendTasks(StringBuilder out) {
+        helpType(out, "clever_task_operations_total", "Task operations by bounded operation and outcome.", "counter");
+        sortedEntries(taskOperations).forEach(entry -> {
+            OperationKey key = entry.getKey();
+            out.append("clever_task_operations_total{operation=\"").append(key.operation())
+                    .append("\",outcome=\"").append(key.outcome()).append("\"} ")
+                    .append(entry.getValue().sum()).append('\n');
+        });
+        histogramFamily(out, "clever_task_operation_duration_seconds", "Task operation latency in seconds.",
+                taskLatency, key -> "operation=\"" + key + "\"");
+    }
+
+    private void appendSubscriptions(StringBuilder out) {
+        scalarCounter(out, "clever_subscriptions_opened_total", "Subscription streams accepted.", subscriptionsOpened.sum());
+        scalarCounter(out, "clever_subscriptions_rejected_total", "Subscription streams rejected at admission.", subscriptionsRejected.sum());
+        scalarCounter(out, "clever_subscriptions_completed_total", "Subscription streams released or completed.", subscriptionsCompleted.sum());
+        scalarCounter(out, "clever_subscription_events_delivered_total", "Subscription notification events delivered.", subscriptionEvents.sum());
+        scalarCounter(out, "clever_subscription_heartbeats_total", "Subscription keepalive heartbeats emitted.", subscriptionHeartbeats.sum());
+        scalarGauge(out, "clever_subscriptions_active", "Currently active subscription streams.", activeSubscriptions.get());
+    }
+
+    private void appendExecutor(StringBuilder out) {
+        scalarCounter(out, "clever_business_executor_submitted_total", "Business executor tasks submitted.", executorSubmitted.sum());
+        scalarCounter(out, "clever_business_executor_completed_total", "Business executor tasks completed successfully.", executorCompleted.sum());
+        scalarCounter(out, "clever_business_executor_failed_total", "Business executor tasks completed exceptionally.", executorFailed.sum());
+        scalarCounter(out, "clever_business_executor_rejected_total", "Business executor submissions rejected during shutdown.", executorRejected.sum());
+        scalarGauge(out, "clever_business_executor_active", "Currently executing business tasks.", executorActive.get());
+    }
+
+    private void appendAudit(StringBuilder out) {
+        scalarCounter(out, "clever_audit_writes_succeeded_total", "Audit records persisted successfully.", auditWritesSucceeded.sum());
+        scalarCounter(out, "clever_audit_writes_failed_total", "Best-effort audit persistence failures.", auditWritesFailed.sum());
+    }
+
+    private void appendTelemetry(StringBuilder out) {
+        scalarCounter(out, "clever_telemetry_spans_enqueued_total", "Sampled spans accepted by the asynchronous trace exporter.", telemetrySpansEnqueued.sum());
+        scalarCounter(out, "clever_telemetry_spans_dropped_total", "Sampled spans dropped because the bounded exporter queue was full.", telemetrySpansDropped.sum());
+        scalarCounter(out, "clever_telemetry_spans_exported_total", "Spans accepted by the OTLP collector.", telemetrySpansExported.sum());
+        scalarCounter(out, "clever_telemetry_export_failures_total", "OTLP trace batches that permanently failed export.", telemetryExportFailures.sum());
+    }
+
+    private void appendJdbc(StringBuilder out) {
+        helpType(out, "clever_jdbc_connection_acquires_total", "JDBC connection acquisition attempts by outcome.", "counter");
+        sortedEntries(jdbcConnectionAcquires).forEach(entry -> out.append("clever_jdbc_connection_acquires_total{outcome=\"")
+                .append(entry.getKey()).append("\"} ").append(entry.getValue().sum()).append('\n'));
+        histogram(out, "clever_jdbc_connection_acquire_duration_seconds",
+                "JDBC connection acquisition latency in seconds.", jdbcConnectionAcquireLatency);
+
+        helpType(out, "clever_jdbc_statements_total", "JDBC statements executed by bounded SQL operation and outcome.", "counter");
+        sortedEntries(jdbcStatements).forEach(entry -> {
+            OperationKey key = entry.getKey();
+            out.append("clever_jdbc_statements_total{operation=\"").append(key.operation())
+                    .append("\",outcome=\"").append(key.outcome()).append("\"} ")
+                    .append(entry.getValue().sum()).append('\n');
+        });
+        histogramFamily(out, "clever_jdbc_statement_duration_seconds", "JDBC statement latency in seconds.",
+                jdbcStatementLatency, key -> "operation=\"" + key + "\"");
+
+        JdbcPoolSnapshot pool = safeJdbcPoolSnapshot();
+        if (pool != null) {
+            scalarGauge(out, "clever_jdbc_pool_active_connections", "Active connections in the JDBC pool.", Math.max(0, pool.active()));
+            scalarGauge(out, "clever_jdbc_pool_idle_connections", "Idle connections in the JDBC pool.", Math.max(0, pool.idle()));
+            scalarGauge(out, "clever_jdbc_pool_total_connections", "Total connections in the JDBC pool.", Math.max(0, pool.total()));
+            scalarGauge(out, "clever_jdbc_pool_pending_threads", "Threads currently waiting for a JDBC connection.", Math.max(0, pool.pending()));
+        }
+    }
+
+    private void appendNetty(StringBuilder out) {
+        appendNettyCounter(out, "clever_netty_channels_opened_total", "Netty channels opened by bounded kind.", nettyChannelsOpened);
+        appendNettyCounter(out, "clever_netty_channels_closed_total", "Netty channels closed by bounded kind.", nettyChannelsClosed);
+        appendNettyCounter(out, "clever_netty_channel_exceptions_total", "Netty channel exceptions observed by bounded kind.", nettyChannelExceptions);
+        helpType(out, "clever_netty_channels_active", "Currently active Netty channels by bounded kind.", "gauge");
+        sortedEntries(nettyChannelsActive).forEach(entry -> out.append("clever_netty_channels_active{kind=\"")
+                .append(entry.getKey()).append("\"} ").append(entry.getValue().get()).append('\n'));
+
+        List<NettyEventLoopSnapshot> snapshots = safeNettyEventLoopSnapshots();
+        if (!snapshots.isEmpty()) {
+            helpType(out, "clever_netty_event_loop_threads", "Configured Netty event-loop executors by group.", "gauge");
+            helpType(out, "clever_netty_event_loop_pending_tasks", "Pending Netty event-loop tasks by group.", "gauge");
+            for (NettyEventLoopSnapshot snapshot : snapshots) {
+                String group = normalizeNettyEventLoopGroup(snapshot.group());
+                out.append("clever_netty_event_loop_threads{group=\"").append(group).append("\"} ")
+                        .append(Math.max(0, snapshot.executors())).append('\n');
+                out.append("clever_netty_event_loop_pending_tasks{group=\"").append(group).append("\"} ")
+                        .append(Math.max(0L, snapshot.pendingTasks())).append('\n');
+            }
+        }
+    }
+
+    private static void appendNettyCounter(StringBuilder out, String name, String help, Map<String, LongAdder> values) {
+        helpType(out, name, help, "counter");
+        sortedEntries(values).forEach(entry -> out.append(name).append("{kind=\"")
+                .append(entry.getKey()).append("\"} ").append(entry.getValue().sum()).append('\n'));
+    }
+
+    private JdbcPoolSnapshot safeJdbcPoolSnapshot() {
+        Supplier<JdbcPoolSnapshot> supplier = jdbcPoolSnapshotSupplier;
+        if (supplier == null) return null;
+        try {
+            return supplier.get();
+        } catch (RuntimeException ignored) {
+            return null;
+        }
+    }
+
+    private List<NettyEventLoopSnapshot> safeNettyEventLoopSnapshots() {
+        Supplier<List<NettyEventLoopSnapshot>> supplier = nettyEventLoopSnapshotSupplier;
+        if (supplier == null) return List.of();
+        try {
+            List<NettyEventLoopSnapshot> snapshots = supplier.get();
+            if (snapshots == null || snapshots.isEmpty()) return List.of();
+            List<NettyEventLoopSnapshot> safe = new ArrayList<>(snapshots.size());
+            for (NettyEventLoopSnapshot snapshot : snapshots) {
+                if (snapshot != null && NETTY_EVENT_LOOP_GROUPS.contains(snapshot.group())) safe.add(snapshot);
+            }
+            safe.sort(Comparator.comparing(NettyEventLoopSnapshot::group));
+            return List.copyOf(safe);
+        } catch (RuntimeException ignored) {
+            return List.of();
+        }
+    }
+
+    private static void histogram(StringBuilder out, String name, String help, Histogram histogram) {
+        helpType(out, name, help, "histogram");
+        Histogram.Snapshot snapshot = histogram.snapshot();
+        long cumulative = 0L;
+        for (int i = 0; i < LATENCY_BUCKETS_SECONDS.length; i++) {
+            cumulative += snapshot.bucketCounts()[i];
+            out.append(name).append("_bucket{le=\"").append(formatBucket(LATENCY_BUCKETS_SECONDS[i]))
+                    .append("\"} ").append(cumulative).append('\n');
+        }
+        out.append(name).append("_bucket{le=\"+Inf\"} ").append(snapshot.count()).append('\n');
+        out.append(name).append("_sum ").append(formatDouble(snapshot.sumSeconds())).append('\n');
+        out.append(name).append("_count ").append(snapshot.count()).append('\n');
+    }
+
+    private static void appendJvm(StringBuilder out) {
+        Runtime runtime = Runtime.getRuntime();
+        RuntimeMXBean runtimeMx = ManagementFactory.getRuntimeMXBean();
+        ThreadMXBean threads = ManagementFactory.getThreadMXBean();
+        long used = runtime.totalMemory() - runtime.freeMemory();
+        scalarGauge(out, "clever_jvm_memory_used_bytes", "Approximate JVM heap memory currently used.", used);
+        scalarGauge(out, "clever_jvm_memory_committed_bytes", "JVM heap memory currently committed.", runtime.totalMemory());
+        scalarGauge(out, "clever_jvm_memory_max_bytes", "Maximum JVM heap memory.", runtime.maxMemory());
+        scalarGauge(out, "clever_jvm_threads_live", "Live JVM platform threads reported by ThreadMXBean.", threads.getThreadCount());
+        scalarGauge(out, "clever_jvm_threads_daemon", "Live daemon JVM platform threads.", threads.getDaemonThreadCount());
+        scalarGauge(out, "clever_jvm_threads_peak", "Peak live JVM platform threads.", threads.getPeakThreadCount());
+        scalarGauge(out, "clever_jvm_available_processors", "Processors visible to the JVM.", runtime.availableProcessors());
+        scalarGauge(out, "clever_process_uptime_seconds", "JVM process uptime in seconds.", runtimeMx.getUptime() / 1000.0);
+        scalarGauge(out, "clever_process_start_time_seconds", "JVM process start time as Unix seconds.", runtimeMx.getStartTime() / 1000.0);
+    }
+
+    private static <K> void histogramFamily(
+            StringBuilder out, String name, String help, Map<K, Histogram> histograms, LabelRenderer<K> labels) {
+        helpType(out, name, help, "histogram");
+        sortedEntries(histograms).forEach(entry -> {
+            String renderedLabels = labels.render(entry.getKey());
+            Histogram.Snapshot snapshot = entry.getValue().snapshot();
+            long cumulative = 0L;
+            for (int i = 0; i < LATENCY_BUCKETS_SECONDS.length; i++) {
+                cumulative += snapshot.bucketCounts()[i];
+                out.append(name).append("_bucket{").append(renderedLabels)
+                        .append(",le=\"").append(formatBucket(LATENCY_BUCKETS_SECONDS[i])).append("\"} ")
+                        .append(cumulative).append('\n');
+            }
+            out.append(name).append("_bucket{").append(renderedLabels).append(",le=\"+Inf\"} ")
+                    .append(snapshot.count()).append('\n');
+            out.append(name).append("_sum{").append(renderedLabels).append("} ")
+                    .append(formatDouble(snapshot.sumSeconds())).append('\n');
+            out.append(name).append("_count{").append(renderedLabels).append("} ")
+                    .append(snapshot.count()).append('\n');
+        });
+    }
+
+    private static void scalarCounter(StringBuilder out, String name, String help, long value) {
+        helpType(out, name, help, "counter");
+        out.append(name).append(' ').append(value).append('\n');
+    }
+
+    private static void scalarGauge(StringBuilder out, String name, String help, long value) {
+        helpType(out, name, help, "gauge");
+        out.append(name).append(' ').append(value).append('\n');
+    }
+
+    private static void scalarGauge(StringBuilder out, String name, String help, double value) {
+        helpType(out, name, help, "gauge");
+        out.append(name).append(' ').append(formatDouble(value)).append('\n');
+    }
+
+    private static void helpType(StringBuilder out, String name, String help, String type) {
+        out.append("# HELP ").append(name).append(' ').append(help).append('\n');
+        out.append("# TYPE ").append(name).append(' ').append(type).append('\n');
+    }
+
+    private static String normalizeHttpMethod(String method) {
+        if (method == null) return "OTHER";
+        String upper = method.trim().toUpperCase(Locale.ROOT);
+        return switch (upper) {
+            case "GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD" -> upper;
+            default -> "OTHER";
+        };
+    }
+
+    private static String normalizeRouteTemplate(String route) {
+        if (route == null || route.isBlank()) return "unmatched";
+        String value = route.length() > 256 ? route.substring(0, 256) : route;
+        // Templates originate only from Router registration. Strip line/control characters defensively before exposition.
+        return value.replace('\n', '_').replace('\r', '_').replace('\0', '_');
+    }
+
+    public static String normalizeMcpMethod(String method) {
+        if (method == null) return "other";
+        String normalized = method.trim().toLowerCase(Locale.ROOT);
+        return MCP_METHODS.contains(normalized) ? normalized : "other";
+    }
+
+    public static String normalizeA2AMethod(String method) {
+        if (method == null) return "other";
+        String normalized = method.trim().toLowerCase(Locale.ROOT);
+        return A2A_METHODS.contains(normalized) ? normalized : "other";
+    }
+
+    private static String normalizeJdbcOperation(String operation) {
+        if (operation == null) return "other";
+        String normalized = operation.trim().toLowerCase(Locale.ROOT);
+        return JDBC_OPERATIONS.contains(normalized) ? normalized : "other";
+    }
+
+    private static String normalizeNettyChannelKind(String kind) {
+        if (kind == null) return "tcp";
+        String normalized = kind.trim().toLowerCase(Locale.ROOT);
+        return NETTY_CHANNEL_KINDS.contains(normalized) ? normalized : "other";
+    }
+
+    private static String normalizeNettyEventLoopGroup(String group) {
+        return NETTY_EVENT_LOOP_GROUPS.contains(group) ? group : "worker";
+    }
+
+    private static String normalizeOutcome(String outcome) {
+        if (outcome == null) return "internal_error";
+        String normalized = outcome.trim().toLowerCase(Locale.ROOT);
+        return OUTCOMES.contains(normalized) ? normalized : "internal_error";
+    }
+
+    public static String outcomeForHttpStatus(int status) {
+        if (status >= 200 && status < 400) return "success";
+        if (status >= 400 && status < 500) return "client_error";
+        if (status >= 500 && status < 600) return "upstream_error";
+        return "internal_error";
+    }
+
+    private static String statusClass(int status) {
+        return status >= 100 && status <= 999 ? (status / 100) + "xx" : "other";
+    }
+
+    private static double elapsedSeconds(long startedNanos) {
+        if (startedNanos <= 0) return 0.0;
+        return Math.max(0L, System.nanoTime() - startedNanos) / 1_000_000_000.0;
+    }
+
+    private static String escapeLabel(String value) {
+        return value.replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "\\r").replace("\"", "\\\"");
+    }
+
+    private static String formatBucket(double value) {
+        if (value < 1.0) return String.format(Locale.ROOT, "%.3f", value);
+        return value == Math.rint(value) ? Long.toString((long) value) : String.format(Locale.ROOT, "%.1f", value);
+    }
+
+    private static String formatDouble(double value) {
+        if (!Double.isFinite(value)) return "0";
+        return Double.toString(value);
+    }
+
+    private static <K, V> List<Map.Entry<K, V>> sortedEntries(Map<K, V> map) {
+        List<Map.Entry<K, V>> entries = new ArrayList<>(map.entrySet());
+        entries.sort(Comparator.comparing(entry -> entry.getKey().toString()));
+        return entries;
+    }
+
+    private record HttpKey(String method, String route, String statusClass) {}
+    private record RouteKey(String method, String route) {}
+    private record OperationKey(String operation, String outcome) {}
+    private record UpstreamKey(String method, String outcome, String statusClass) {}
+
+    public record JdbcPoolSnapshot(int active, int idle, int total, int pending) {}
+
+    public record NettyEventLoopSnapshot(String group, int executors, long pendingTasks) {
+        public NettyEventLoopSnapshot {
+            group = normalizeNettyEventLoopGroup(group);
+        }
+    }
+
+    @FunctionalInterface
+    private interface LabelRenderer<K> {
+        String render(K key);
+    }
+
+    private static final class Histogram {
+        private final LongAdder[] buckets = new LongAdder[LATENCY_BUCKETS_SECONDS.length];
+        private final LongAdder count = new LongAdder();
+        private final DoubleAdder sum = new DoubleAdder();
+
+        private Histogram() {
+            for (int i = 0; i < buckets.length; i++) buckets[i] = new LongAdder();
+        }
+
+        private void observe(double seconds) {
+            double safe = Double.isFinite(seconds) && seconds >= 0.0 ? seconds : 0.0;
+            boolean recorded = false;
+            for (int i = 0; i < LATENCY_BUCKETS_SECONDS.length; i++) {
+                if (!recorded && safe <= LATENCY_BUCKETS_SECONDS[i]) {
+                    buckets[i].increment();
+                    recorded = true;
+                }
+            }
+            count.increment();
+            sum.add(safe);
+        }
+
+        private Snapshot snapshot() {
+            long[] values = new long[buckets.length];
+            for (int i = 0; i < buckets.length; i++) values[i] = buckets[i].sum();
+            return new Snapshot(values, count.sum(), sum.sum());
+        }
+
+        private record Snapshot(long[] bucketCounts, long count, double sumSeconds) {}
+    }
+}

@@ -1,0 +1,411 @@
+package icu.funkye.clever.mcp;
+
+import icu.funkye.clever.a2a.A2AAgentRecord;
+import icu.funkye.clever.a2a.A2AAgentStore;
+import icu.funkye.clever.a2a.A2AExecutor;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import icu.funkye.clever.auth.PermissionPolicy;
+import icu.funkye.clever.auth.Principal;
+import icu.funkye.clever.localcatalog.LocalCatalogStore;
+import icu.funkye.clever.localcatalog.LocalPromptRecord;
+import icu.funkye.clever.localcatalog.LocalResourceRecord;
+import icu.funkye.clever.localcatalog.LocalToolExecutor;
+import icu.funkye.clever.localcatalog.LocalToolRecord;
+import icu.funkye.clever.observability.PlatformRuntimeMetrics;
+import icu.funkye.clever.registry.GatewayRecord;
+import icu.funkye.clever.registry.PromptRecord;
+import icu.funkye.clever.registry.RegistryStore;
+import icu.funkye.clever.registry.ResourceRecord;
+import icu.funkye.clever.registry.ToolRecord;
+import icu.funkye.clever.routing.GatewayRequest;
+import icu.funkye.clever.servers.ServerRecord;
+import icu.funkye.clever.servers.ServerStore;
+import icu.funkye.clever.tasks.TaskProxyService;
+import icu.funkye.clever.tasks.TaskStore;
+import icu.funkye.clever.upstream.McpUpstreamClient;
+import java.util.List;
+import java.util.Optional;
+import java.util.Set;
+
+/** Aggregates federated and locally-authored entities into one stateless MCP data plane. */
+public final class RegistryMcpGatewayService implements McpGatewayService {
+    private static final ObjectMapper JSON = new ObjectMapper();
+    private final RegistryStore store;
+    private final McpUpstreamClient upstream;
+    private final TaskProxyService tasks;
+    private final boolean tasksAvailable;
+    private final ServerRecord serverScope;
+    private final LocalCatalogStore localCatalog;
+    private final LocalToolExecutor localToolExecutor;
+    private final A2AAgentStore a2aAgents;
+    private final A2AExecutor a2aExecutor;
+
+    public RegistryMcpGatewayService(RegistryStore store, McpUpstreamClient upstream, TaskStore taskStore) {
+        this(store, upstream, taskStore, null, null, null, null, null, null);
+    }
+
+    public RegistryMcpGatewayService(RegistryStore store, McpUpstreamClient upstream, TaskStore taskStore,
+                                     ServerStore serverStore, ServerRecord serverScope) {
+        this(store, upstream, taskStore, serverStore, serverScope, null, null, null, null);
+    }
+
+    public RegistryMcpGatewayService(RegistryStore store, McpUpstreamClient upstream, TaskStore taskStore,
+                                     ServerStore serverStore, ServerRecord serverScope,
+                                     LocalCatalogStore localCatalog, LocalToolExecutor localToolExecutor) {
+        this(store, upstream, taskStore, serverStore, serverScope, localCatalog, localToolExecutor, null, null);
+    }
+
+    public RegistryMcpGatewayService(RegistryStore store, McpUpstreamClient upstream, TaskStore taskStore,
+                                     ServerStore serverStore, ServerRecord serverScope,
+                                     LocalCatalogStore localCatalog, LocalToolExecutor localToolExecutor,
+                                     A2AAgentStore a2aAgents, A2AExecutor a2aExecutor) {
+        this(store, upstream, taskStore, serverStore, serverScope, localCatalog, localToolExecutor,
+                a2aAgents, a2aExecutor, PlatformRuntimeMetrics.disabled());
+    }
+
+    public RegistryMcpGatewayService(RegistryStore store, McpUpstreamClient upstream, TaskStore taskStore,
+                                     ServerStore serverStore, ServerRecord serverScope,
+                                     LocalCatalogStore localCatalog, LocalToolExecutor localToolExecutor,
+                                     A2AAgentStore a2aAgents, A2AExecutor a2aExecutor,
+                                     PlatformRuntimeMetrics metrics) {
+        this.store = store;
+        this.upstream = upstream;
+        this.tasks = new TaskProxyService(store, taskStore, upstream, serverStore, metrics);
+        this.tasksAvailable = taskStore.available();
+        this.serverScope = serverScope;
+        this.localCatalog = localCatalog;
+        this.localToolExecutor = localToolExecutor;
+        this.a2aAgents = a2aAgents;
+        this.a2aExecutor = a2aExecutor;
+    }
+
+    @Override
+    public ObjectNode capabilities() {
+        ObjectNode capabilities = JSON.createObjectNode();
+        if (serverScope == null || !serverScope.toolIds().isEmpty() || !serverScope.a2aAgentIds().isEmpty()) {
+            capabilities.putObject("tools").put("listChanged", true);
+            if (tasksAvailable) capabilities.putObject("extensions").putObject("io.modelcontextprotocol/tasks");
+        }
+        if (serverScope == null || !serverScope.resourceIds().isEmpty()) {
+            capabilities.putObject("resources").put("listChanged", true);
+        }
+        if (serverScope == null || !serverScope.promptIds().isEmpty()) {
+            capabilities.putObject("prompts").put("listChanged", true);
+        }
+        return capabilities;
+    }
+
+    @Override
+    public ArrayNode listTools(GatewayRequest request) throws Exception {
+        ArrayNode result = JSON.createArrayNode();
+        requirePermission(request.principal(), "tools.read");
+        Set<String> enabledGateways = enabledGatewayIds();
+        for (ToolRecord tool : store.listTools()) {
+            if (!enabledGateways.contains(tool.gatewayId())) continue;
+            if (!inServer(tool.id(), EntityKind.TOOL)) continue;
+            if (!PermissionPolicy.can(request.principal(), "tools.read", tool.visibility(), tool.teamId(), tool.ownerId())) continue;
+            ObjectNode node = toolJson(tool);
+            if (McpHeaderCodec.validToolDefinition(node)) result.add(node);
+        }
+        if (localCatalog != null) {
+            for (LocalToolRecord tool : localCatalog.listTools(false)) {
+                if (!inServer(tool.id(), EntityKind.TOOL)) continue;
+                if (!PermissionPolicy.can(request.principal(), "tools.read", tool.visibility(), tool.teamId(), tool.ownerId())) continue;
+                ObjectNode node = toolJson(tool);
+                if (McpHeaderCodec.validToolDefinition(node)) result.add(node);
+            }
+        }
+        if (a2aAgents != null && request.principal().hasPermission("a2a.read")) {
+            for (A2AAgentRecord agent : a2aAgents.list(false)) {
+                if (!inServer(agent.id(), EntityKind.A2A)) continue;
+                if (!PermissionPolicy.can(request.principal(), "a2a.read", agent.visibility(), agent.teamId(), agent.ownerId())) continue;
+                ObjectNode node = a2aToolJson(agent);
+                if (McpHeaderCodec.validToolDefinition(node)) result.add(node);
+            }
+        }
+        return result;
+    }
+
+    @Override
+    public ArrayNode listResources(GatewayRequest request) throws Exception {
+        ArrayNode result = JSON.createArrayNode();
+        requirePermission(request.principal(), "resources.read");
+        Set<String> enabledGateways = enabledGatewayIds();
+        for (ResourceRecord resource : store.listResources()) {
+            if (!enabledGateways.contains(resource.gatewayId())) continue;
+            if (!inServer(resource.id(), EntityKind.RESOURCE)) continue;
+            if (PermissionPolicy.can(request.principal(), "resources.read", resource.visibility(), resource.teamId(), resource.ownerId())) {
+                result.add(resourceJson(resource));
+            }
+        }
+        if (localCatalog != null) {
+            for (LocalResourceRecord resource : localCatalog.listResources(false)) {
+                if (!inServer(resource.id(), EntityKind.RESOURCE)) continue;
+                if (PermissionPolicy.can(request.principal(), "resources.read", resource.visibility(), resource.teamId(), resource.ownerId())) {
+                    result.add(resourceJson(resource));
+                }
+            }
+        }
+        return result;
+    }
+
+    @Override
+    public ArrayNode listPrompts(GatewayRequest request) throws Exception {
+        ArrayNode result = JSON.createArrayNode();
+        requirePermission(request.principal(), "prompts.read");
+        Set<String> enabledGateways = enabledGatewayIds();
+        for (PromptRecord prompt : store.listPrompts()) {
+            if (!enabledGateways.contains(prompt.gatewayId())) continue;
+            if (!inServer(prompt.id(), EntityKind.PROMPT)) continue;
+            if (PermissionPolicy.can(request.principal(), "prompts.read", prompt.visibility(), prompt.teamId(), prompt.ownerId())) {
+                result.add(promptJson(prompt));
+            }
+        }
+        if (localCatalog != null) {
+            for (LocalPromptRecord prompt : localCatalog.listPrompts(false)) {
+                if (!inServer(prompt.id(), EntityKind.PROMPT)) continue;
+                if (PermissionPolicy.can(request.principal(), "prompts.read", prompt.visibility(), prompt.teamId(), prompt.ownerId())) {
+                    result.add(promptJson(prompt));
+                }
+            }
+        }
+        return result;
+    }
+
+    @Override
+    public JsonNode callTool(String name, JsonNode params, GatewayRequest request) throws Exception {
+        requirePermission(request.principal(), "tools.execute");
+        List<ToolRecord> federated = store.findToolsByName(name).stream()
+                .filter(value -> inServer(value.id(), EntityKind.TOOL))
+                .filter(value -> PermissionPolicy.can(request.principal(), "tools.execute", value.visibility(), value.teamId(), value.ownerId()))
+                .toList();
+        Optional<LocalToolRecord> local = localCatalog == null ? Optional.empty() : localCatalog.findToolByName(name)
+                .filter(LocalToolRecord::enabled)
+                .filter(value -> inServer(value.id(), EntityKind.TOOL))
+                .filter(value -> PermissionPolicy.can(request.principal(), "tools.execute", value.visibility(), value.teamId(), value.ownerId()));
+        Optional<A2AAgentRecord> a2a = Optional.empty();
+        if (a2aAgents != null && name != null && name.startsWith("a2a_") && request.principal().hasPermission("a2a.invoke")) {
+            String agentName = name.substring("a2a_".length());
+            a2a = a2aAgents.findByName(agentName)
+                    .filter(A2AAgentRecord::enabled)
+                    .filter(value -> inServer(value.id(), EntityKind.A2A))
+                    .filter(value -> PermissionPolicy.can(request.principal(), "a2a.invoke", value.visibility(), value.teamId(), value.ownerId()));
+        }
+        requireExactlyOne(federated.size() + (local.isPresent() ? 1 : 0) + (a2a.isPresent() ? 1 : 0), "tool", name);
+        JsonNode arguments = params.path("arguments");
+        if (!arguments.isObject()) arguments = JSON.createObjectNode();
+        if (a2a.isPresent()) {
+            if (a2aExecutor == null) throw new McpServiceException(-32603, "A2A runtime is unavailable");
+            ObjectNode definition = a2aToolJson(a2a.get());
+            McpHeaderCodec.validateToolCall(definition, arguments, request);
+            return invokeA2ATool(a2a.get(), arguments, request);
+        }
+        if (local.isPresent()) {
+            if (localToolExecutor == null) throw new McpServiceException(-32603, "Local Tool runtime is unavailable");
+            ObjectNode definition = toolJson(local.get());
+            McpHeaderCodec.validateToolCall(definition, arguments, request);
+            return localToolExecutor.execute(local.get(), arguments);
+        }
+        ToolRecord tool = federated.getFirst();
+        ObjectNode definition = toolJson(tool);
+        McpHeaderCodec.validateToolCall(definition, arguments, request);
+        JsonNode result = upstream.invoke(gateway(tool.gatewayId()), "tools/call", name, params, request);
+        return tasks.bindToolResultIfTask(tool, result, request, serverScopeId());
+    }
+
+    @Override
+    public JsonNode readResource(String uri, JsonNode params, GatewayRequest request) throws Exception {
+        requirePermission(request.principal(), "resources.read");
+        List<ResourceRecord> federated = store.findResourcesByUri(uri).stream()
+                .filter(value -> inServer(value.id(), EntityKind.RESOURCE))
+                .filter(value -> PermissionPolicy.can(request.principal(), "resources.read", value.visibility(), value.teamId(), value.ownerId()))
+                .toList();
+        Optional<LocalResourceRecord> local = localCatalog == null ? Optional.empty() : localCatalog.findResourceByUri(uri)
+                .filter(LocalResourceRecord::enabled)
+                .filter(value -> inServer(value.id(), EntityKind.RESOURCE))
+                .filter(value -> PermissionPolicy.can(request.principal(), "resources.read", value.visibility(), value.teamId(), value.ownerId()));
+        requireExactlyOne(federated.size() + (local.isPresent() ? 1 : 0), "resource", uri);
+        if (local.isPresent()) return readLocalResource(local.get());
+        ResourceRecord resource = federated.getFirst();
+        return upstream.invoke(gateway(resource.gatewayId()), "resources/read", uri, params, request);
+    }
+
+    @Override
+    public JsonNode getPrompt(String name, JsonNode params, GatewayRequest request) throws Exception {
+        requirePermission(request.principal(), "prompts.read");
+        List<PromptRecord> federated = store.findPromptsByName(name).stream()
+                .filter(value -> inServer(value.id(), EntityKind.PROMPT))
+                .filter(value -> PermissionPolicy.can(request.principal(), "prompts.read", value.visibility(), value.teamId(), value.ownerId()))
+                .toList();
+        Optional<LocalPromptRecord> local = localCatalog == null ? Optional.empty() : localCatalog.findPromptByName(name)
+                .filter(LocalPromptRecord::enabled)
+                .filter(value -> inServer(value.id(), EntityKind.PROMPT))
+                .filter(value -> PermissionPolicy.can(request.principal(), "prompts.read", value.visibility(), value.teamId(), value.ownerId()));
+        requireExactlyOne(federated.size() + (local.isPresent() ? 1 : 0), "prompt", name);
+        if (local.isPresent()) return renderLocalPrompt(local.get(), params.path("arguments"));
+        PromptRecord prompt = federated.getFirst();
+        return upstream.invoke(gateway(prompt.gatewayId()), "prompts/get", name, params, request);
+    }
+
+    @Override public JsonNode getTask(JsonNode params, GatewayRequest request) throws Exception { requireTasksAvailable(); return tasks.get(params, request, serverScopeId()); }
+    @Override public JsonNode updateTask(JsonNode params, GatewayRequest request) throws Exception { requireTasksAvailable(); return tasks.update(params, request, serverScopeId()); }
+    @Override public JsonNode cancelTask(JsonNode params, GatewayRequest request) throws Exception { requireTasksAvailable(); return tasks.cancel(params, request, serverScopeId()); }
+
+    private JsonNode readLocalResource(LocalResourceRecord resource) {
+        ObjectNode result = JSON.createObjectNode();
+        ObjectNode content = result.putArray("contents").addObject();
+        content.put("uri", resource.uri());
+        if (resource.mimeType() != null) content.put("mimeType", resource.mimeType());
+        content.put("text", resource.content() == null ? "" : resource.content());
+        return result;
+    }
+
+    private JsonNode renderLocalPrompt(LocalPromptRecord prompt, JsonNode rawArguments) throws McpServiceException {
+        ObjectNode arguments = rawArguments != null && rawArguments.isObject()
+                ? (ObjectNode) rawArguments : JSON.createObjectNode();
+        if (prompt.arguments() != null && prompt.arguments().isArray()) {
+            for (JsonNode argument : prompt.arguments()) {
+                String key = argument.path("name").asText("");
+                if (key.isBlank()) continue;
+                if (argument.path("required").asBoolean(false) && !arguments.has(key)) {
+                    throw new McpServiceException(-32602, "Missing required prompt argument: " + key);
+                }
+            }
+        }
+        String rendered = prompt.template();
+        var fields = arguments.fields();
+        while (fields.hasNext()) {
+            var entry = fields.next();
+            String value = entry.getValue().isValueNode() ? entry.getValue().asText() : entry.getValue().toString();
+            rendered = rendered.replace("{{" + entry.getKey() + "}}", value)
+                    .replace("{" + entry.getKey() + "}", value);
+        }
+        ObjectNode result = JSON.createObjectNode();
+        if (prompt.description() != null) result.put("description", prompt.description());
+        ObjectNode message = result.putArray("messages").addObject();
+        message.put("role", "user");
+        ObjectNode content = message.putObject("content");
+        content.put("type", "text");
+        content.put("text", rendered);
+        return result;
+    }
+
+    private boolean inServer(String id, EntityKind kind) {
+        if (serverScope == null) return true;
+        return switch (kind) {
+            case TOOL -> serverScope.toolIds().contains(id);
+            case RESOURCE -> serverScope.resourceIds().contains(id);
+            case PROMPT -> serverScope.promptIds().contains(id);
+            case A2A -> serverScope.a2aAgentIds().contains(id);
+        };
+    }
+
+    private void requireTasksAvailable() {
+        if (!tasksAvailable) throw new UnsupportedOperationException("Tasks extension is disabled until CLEVER_ENCRYPTION_KEY is configured");
+    }
+    private String serverScopeId() { return serverScope == null ? null : serverScope.id(); }
+
+    private Set<String> enabledGatewayIds() throws Exception {
+        java.util.LinkedHashSet<String> result = new java.util.LinkedHashSet<>();
+        for (GatewayRecord gateway : store.listGateways()) if (gateway.enabled()) result.add(gateway.id());
+        return Set.copyOf(result);
+    }
+
+    private GatewayRecord gateway(String gatewayId) throws Exception {
+        GatewayRecord gateway = store.getGateway(gatewayId).orElseThrow(() -> new McpServiceException(-32603, "Registered backend no longer exists"));
+        if (!gateway.enabled()) throw new McpServiceException(-32601, "Backend gateway is disabled");
+        return gateway;
+    }
+
+    private static void requirePermission(Principal principal, String permission) throws McpServiceException {
+        if (principal.authenticated() && !principal.hasPermission(permission)) throw new McpServiceException(-32003, "Missing permission: " + permission);
+    }
+
+    private static void requireExactlyOne(int count, String type, String key) throws McpServiceException {
+        if (count == 0) throw new McpServiceException(-32602, "Unknown " + type + ": " + key);
+        if (count > 1) throw new McpServiceException(-32002, "Ambiguous " + type + " across multiple catalog providers: " + key);
+    }
+
+    private static ObjectNode toolJson(ToolRecord tool) {
+        ObjectNode node = JSON.createObjectNode(); node.put("name", tool.name());
+        if (tool.description() != null) node.put("description", tool.description()); node.set("inputSchema", tool.inputSchema());
+        if (tool.outputSchema() != null) node.set("outputSchema", tool.outputSchema());
+        if (tool.annotations() != null) node.set("annotations", tool.annotations()); if (tool.meta() != null) node.set("_meta", tool.meta()); return node;
+    }
+
+    private JsonNode invokeA2ATool(A2AAgentRecord agent, JsonNode arguments, GatewayRequest request) throws Exception {
+        ObjectNode jsonrpc = JSON.createObjectNode();
+        jsonrpc.put("jsonrpc", "2.0");
+        String method = arguments.path("method").asText("");
+        if (method.isBlank()) method = "SendMessage";
+        jsonrpc.put("method", method);
+        JsonNode rawParams = arguments.get("params");
+        jsonrpc.set("params", rawParams == null || rawParams.isNull() ? JSON.createObjectNode() : rawParams.deepCopy());
+        jsonrpc.put("id", java.util.UUID.randomUUID().toString());
+        icu.funkye.clever.routing.GatewayResponse response = a2aExecutor.invokeJsonRpc(agent, jsonrpc, request);
+        String raw = new String(response.body(), java.nio.charset.StandardCharsets.UTF_8);
+        JsonNode parsed;
+        try { parsed = raw.isBlank() ? JSON.nullNode() : JSON.readTree(raw); }
+        catch (Exception e) { parsed = JSON.getNodeFactory().textNode(raw); }
+        ObjectNode result = JSON.createObjectNode();
+        ObjectNode content = result.putArray("content").addObject();
+        content.put("type", "text");
+        content.put("text", parsed.isTextual() ? parsed.asText() : parsed.toString());
+        result.set("structuredContent", parsed.deepCopy());
+        boolean failed = response.status() >= 400 || (parsed.isObject() && parsed.has("error"));
+        result.put("isError", failed);
+        return result;
+    }
+
+    private static ObjectNode a2aToolJson(A2AAgentRecord agent) {
+        ObjectNode node = JSON.createObjectNode();
+        node.put("name", "a2a_" + agent.name());
+        if (agent.description() != null) node.put("description", agent.description());
+        else node.put("description", "Invoke A2A agent " + agent.name());
+        ObjectNode schema = node.putObject("inputSchema");
+        schema.put("type", "object");
+        ObjectNode properties = schema.putObject("properties");
+        properties.putObject("method").put("type", "string")
+                .put("description", "A2A JSON-RPC method, for example SendMessage or GetTask");
+        properties.putObject("params").put("type", "object");
+        schema.putArray("required").add("params");
+        ObjectNode meta = node.putObject("_meta");
+        meta.put("clever/provider", "a2a");
+        meta.put("clever/a2aAgentId", agent.id());
+        meta.put("clever/a2aProtocolVersion", agent.protocolVersion());
+        return node;
+    }
+
+    private static ObjectNode toolJson(LocalToolRecord tool) {
+        ObjectNode node = JSON.createObjectNode(); node.put("name", tool.name());
+        if (tool.description() != null) node.put("description", tool.description());
+        node.set("inputSchema", tool.inputSchema() == null ? JSON.createObjectNode().put("type", "object") : tool.inputSchema());
+        if (tool.outputSchema() != null) node.set("outputSchema", tool.outputSchema()); if (tool.annotations() != null) node.set("annotations", tool.annotations()); return node;
+    }
+
+    private static ObjectNode resourceJson(ResourceRecord resource) {
+        ObjectNode node = JSON.createObjectNode(); node.put("uri", resource.uri()); if (resource.name() != null) node.put("name", resource.name());
+        if (resource.description() != null) node.put("description", resource.description()); if (resource.mimeType() != null) node.put("mimeType", resource.mimeType());
+        if (resource.meta() != null) node.set("_meta", resource.meta()); return node;
+    }
+
+    private static ObjectNode resourceJson(LocalResourceRecord resource) {
+        ObjectNode node = JSON.createObjectNode(); node.put("uri", resource.uri()); if (resource.name() != null) node.put("name", resource.name());
+        if (resource.description() != null) node.put("description", resource.description()); if (resource.mimeType() != null) node.put("mimeType", resource.mimeType()); return node;
+    }
+
+    private static ObjectNode promptJson(PromptRecord prompt) {
+        ObjectNode node = JSON.createObjectNode(); node.put("name", prompt.name()); if (prompt.description() != null) node.put("description", prompt.description());
+        node.set("arguments", prompt.arguments()); if (prompt.meta() != null) node.set("_meta", prompt.meta()); return node;
+    }
+
+    private static ObjectNode promptJson(LocalPromptRecord prompt) {
+        ObjectNode node = JSON.createObjectNode(); node.put("name", prompt.name()); if (prompt.description() != null) node.put("description", prompt.description());
+        node.set("arguments", prompt.arguments() == null ? JSON.createArrayNode() : prompt.arguments()); return node;
+    }
+
+    private enum EntityKind { TOOL, RESOURCE, PROMPT, A2A }
+}

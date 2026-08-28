@@ -1,0 +1,163 @@
+package icu.funkye.clever.a2a;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.sun.net.httpserver.HttpServer;
+import icu.funkye.clever.observability.PlatformRuntimeMetrics;
+import icu.funkye.clever.observability.SpanData;
+import icu.funkye.clever.observability.TelemetryTracer;
+import icu.funkye.clever.registry.Visibility;
+import icu.funkye.clever.routing.GatewayRequest;
+import icu.funkye.clever.routing.GatewayResponse;
+import icu.funkye.clever.upstream.UpstreamTargetPolicy;
+import java.net.InetSocketAddress;
+import java.net.http.HttpClient;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
+import org.junit.jupiter.api.Test;
+
+class A2AExecutorTest {
+    private static final ObjectMapper JSON = new ObjectMapper();
+
+    @Test
+    void envelopeNormalizesV1MethodAndDoesNotForwardCallerCredentials() throws Exception {
+        AtomicReference<JsonNode> body = new AtomicReference<>();
+        AtomicReference<String> version = new AtomicReference<>();
+        AtomicReference<String> authorization = new AtomicReference<>();
+        AtomicReference<String> tenant = new AtomicReference<>();
+        AtomicReference<String> cookie = new AtomicReference<>();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/a2a", exchange -> {
+            try {
+                body.set(JSON.readTree(exchange.getRequestBody()));
+                version.set(exchange.getRequestHeaders().getFirst("A2A-Version"));
+                authorization.set(exchange.getRequestHeaders().getFirst("Authorization"));
+                tenant.set(exchange.getRequestHeaders().getFirst("X-Tenant"));
+                cookie.set(exchange.getRequestHeaders().getFirst("Cookie"));
+                byte[] response = "{\"jsonrpc\":\"2.0\",\"result\":{\"ok\":true},\"id\":\"upstream\"}".getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("content-type", "application/json");
+                exchange.sendResponseHeaders(200, response.length);
+                exchange.getResponseBody().write(response);
+            } finally {
+                exchange.close();
+            }
+        });
+        server.start();
+        try {
+            A2AExecutor executor = new A2AExecutor(HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build(),
+                    Duration.ofSeconds(5), 64 * 1024, new UpstreamTargetPolicy(Set.of("127.0.0.1"), false));
+            A2AAgentRecord agent = new A2AAgentRecord("a1", "planner",
+                    "http://127.0.0.1:" + server.getAddress().getPort() + "/a2a", "jsonrpc", "1.0", null,
+                    List.of("X-Tenant", "Authorization", "Cookie"), "bearer",
+                    JSON.createObjectNode().put("token", "upstream-token"), List.of(), 2_000L, true,
+                    Visibility.PUBLIC, null, null, 1, 1, 0);
+            GatewayRequest incoming = new GatewayRequest("POST", "/a2a/planner/invoke", null,
+                    Map.of("x-tenant", List.of("tenant-42"), "authorization", List.of("Bearer caller-token"),
+                            "cookie", List.of("caller-cookie=secret")), new byte[0], null);
+            ObjectNode envelope = JSON.createObjectNode();
+            envelope.put("method", "message/send");
+            envelope.putObject("parameters").put("query", "hello");
+
+            GatewayResponse response = executor.invokeEnvelope(agent, envelope, incoming);
+
+            assertThat(response.status()).isEqualTo(200);
+            assertThat(body.get().path("method").asText()).isEqualTo("SendMessage");
+            assertThat(body.get().path("params").path("query").asText()).isEqualTo("hello");
+            assertThat(version.get()).isEqualTo("1.0");
+            assertThat(authorization.get()).isEqualTo("Bearer upstream-token");
+            assertThat(tenant.get()).isEqualTo("tenant-42");
+            assertThat(cookie.get()).isNull();
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void oversizedResponseFailsClosed() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/a2a", exchange -> {
+            try {
+                byte[] response = "x".repeat(2048).getBytes(StandardCharsets.UTF_8);
+                exchange.sendResponseHeaders(200, response.length);
+                exchange.getResponseBody().write(response);
+            } finally {
+                exchange.close();
+            }
+        });
+        server.start();
+        try {
+            A2AExecutor executor = new A2AExecutor(HttpClient.newHttpClient(), Duration.ofSeconds(5), 1024,
+                    new UpstreamTargetPolicy(Set.of("127.0.0.1"), false));
+            A2AAgentRecord agent = new A2AAgentRecord("a1", "planner",
+                    "http://127.0.0.1:" + server.getAddress().getPort() + "/a2a", "jsonrpc", "1.0", null,
+                    List.of(), "none", null, List.of(), 2_000L, true, Visibility.PUBLIC, null, null, 1, 1, 0);
+            GatewayRequest incoming = new GatewayRequest("POST", "/a2a/planner/jsonrpc", null, Map.of(), new byte[0], null);
+            ObjectNode request = JSON.createObjectNode();
+            request.put("jsonrpc", "2.0"); request.put("method", "GetExtendedAgentCard"); request.put("id", 1);
+
+            assertThatThrownBy(() -> executor.invokeJsonRpc(agent, request, incoming))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("CLEVER_UPSTREAM_MAX_RESPONSE_BYTES");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void tracingReplacesPassthroughTraceparentWithAChildSpan() throws Exception {
+        AtomicReference<String> traceparent = new AtomicReference<>();
+        AtomicReference<String> tracestate = new AtomicReference<>();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/a2a", exchange -> {
+            try {
+                traceparent.set(exchange.getRequestHeaders().getFirst("traceparent"));
+                tracestate.set(exchange.getRequestHeaders().getFirst("tracestate"));
+                byte[] response = "{\"jsonrpc\":\"2.0\",\"result\":{\"ok\":true},\"id\":1}"
+                        .getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("content-type", "application/json");
+                exchange.sendResponseHeaders(200, response.length);
+                exchange.getResponseBody().write(response);
+            } finally {
+                exchange.close();
+            }
+        });
+        server.start();
+        try {
+            List<SpanData> spans = new ArrayList<>();
+            TelemetryTracer tracer = new TelemetryTracer(true, 1.0, spans::add);
+            A2AExecutor executor = new A2AExecutor(HttpClient.newHttpClient(), Duration.ofSeconds(5), 64 * 1024,
+                    new UpstreamTargetPolicy(Set.of("127.0.0.1"), false), PlatformRuntimeMetrics.disabled(), tracer);
+            A2AAgentRecord agent = new A2AAgentRecord("a1", "planner",
+                    "http://127.0.0.1:" + server.getAddress().getPort() + "/a2a", "jsonrpc", "1.0", null,
+                    List.of("traceparent", "tracestate"), "none", null, List.of(), 2_000L, true,
+                    Visibility.PUBLIC, null, null, 1, 1, 0);
+            String incomingTraceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+            GatewayRequest incoming = new GatewayRequest("POST", "/a2a/planner/jsonrpc", null,
+                    Map.of("traceparent", List.of(incomingTraceparent), "tracestate", List.of("vendor=value")),
+                    new byte[0], null);
+            ObjectNode request = JSON.createObjectNode();
+            request.put("jsonrpc", "2.0"); request.put("method", "GetExtendedAgentCard"); request.put("id", 1);
+
+            try (TelemetryTracer.SpanScope ignored = tracer.startServerSpan(
+                    incoming, "POST", "/a2a/{name}/jsonrpc")) {
+                assertThat(executor.invokeJsonRpc(agent, request, incoming).status()).isEqualTo(200);
+            }
+
+            assertThat(traceparent.get()).startsWith("00-4bf92f3577b34da6a3ce929d0e0e4736-").endsWith("-01");
+            assertThat(traceparent.get()).isNotEqualTo(incomingTraceparent);
+            assertThat(tracestate.get()).isEqualTo("vendor=value");
+            assertThat(spans).hasSize(2);
+        } finally {
+            server.stop(0);
+        }
+    }
+}

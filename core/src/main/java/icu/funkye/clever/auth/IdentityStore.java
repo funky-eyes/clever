@@ -1,0 +1,27 @@
+package icu.funkye.clever.auth;
+
+import java.util.List;
+import java.util.Optional;
+import java.util.Set;
+
+public interface IdentityStore {
+    void ensureBuiltInRoles() throws Exception;
+    UserRecord ensureBootstrapAdmin(String username, String email, String passwordHash) throws Exception;
+    Optional<UserRecord> findUserByLogin(String login) throws Exception;
+    Optional<UserRecord> findUserById(String id) throws Exception;
+    List<UserRecord> listUsers() throws Exception;
+    UserRecord createUser(String username, String email, String displayName, String passwordHash, boolean admin, List<RoleAssignmentSeed> assignments) throws Exception;
+    UserRecord findOrCreateOidcUser(String issuer, String subject, String preferredUsername, String email,
+                                    boolean emailVerified, String displayName, boolean jitProvisioning) throws Exception;
+
+    List<TeamRecord> listTeams() throws Exception;
+    Optional<TeamRecord> findTeam(String id) throws Exception;
+    TeamRecord createTeam(String name, String description, String creatorUserId, List<MemberSeed> members) throws Exception;
+    List<TeamMemberRecord> listTeamMembers(String teamId) throws Exception;
+    List<TeamMemberRecord> addTeamMembers(String teamId, List<MemberSeed> members) throws Exception;
+    boolean removeTeamMember(String teamId, String userId) throws Exception;
+    void assignRole(String userId, String role, RoleCatalog.Scope scope, String scopeId) throws Exception;
+
+    Principal resolveSessionPrincipal(String userId, Set<String> narrowedTeams, boolean narrowingRequested) throws Exception;
+    Principal resolveOidcPrincipal(String userId) throws Exception;
+}

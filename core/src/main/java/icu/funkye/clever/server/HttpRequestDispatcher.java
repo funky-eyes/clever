@@ -1,0 +1,171 @@
+package icu.funkye.clever.server;
+
+import icu.funkye.clever.execution.BusinessExecutor;
+import icu.funkye.clever.routing.GatewayRequest;
+import icu.funkye.clever.routing.GatewayResponse;
+import icu.funkye.clever.routing.GatewayStreamSink;
+import icu.funkye.clever.routing.HttpSecurityGuard;
+import icu.funkye.clever.routing.RouteMatch;
+import icu.funkye.clever.routing.Router;
+import io.netty.buffer.Unpooled;
+import io.netty.channel.ChannelFutureListener;
+import io.netty.channel.ChannelHandlerContext;
+import io.netty.channel.SimpleChannelInboundHandler;
+import io.netty.handler.codec.http.DefaultFullHttpResponse;
+import io.netty.handler.codec.http.DefaultHttpContent;
+import io.netty.handler.codec.http.DefaultHttpResponse;
+import io.netty.handler.codec.http.FullHttpRequest;
+import io.netty.handler.codec.http.FullHttpResponse;
+import io.netty.handler.codec.http.HttpHeaderNames;
+import io.netty.handler.codec.http.HttpResponseStatus;
+import io.netty.handler.codec.http.HttpUtil;
+import io.netty.handler.codec.http.HttpVersion;
+import io.netty.handler.codec.http.LastHttpContent;
+import io.netty.handler.codec.http2.Http2StreamFrameToHttpObjectCodec;
+import java.io.IOException;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.RejectedExecutionException;
+
+final class HttpRequestDispatcher extends SimpleChannelInboundHandler<FullHttpRequest> {
+    private final BusinessExecutor businessExecutor;
+    private final HttpSecurityGuard securityGuard;
+    private final Router router;
+
+    HttpRequestDispatcher(BusinessExecutor businessExecutor, HttpSecurityGuard securityGuard, Router router) {
+        this.businessExecutor = businessExecutor;
+        this.securityGuard = securityGuard;
+        this.router = router;
+    }
+
+    @Override
+    protected void channelRead0(ChannelHandlerContext ctx, FullHttpRequest nettyRequest) {
+        GatewayRequest request = NettyRequestAdapter.copy(nettyRequest, ctx.channel().remoteAddress());
+        GatewayResponse rejected = securityGuard.validate(request);
+        if (rejected != null) {
+            write(ctx, rejected, HttpUtil.isKeepAlive(nettyRequest));
+            return;
+        }
+        RouteMatch route = router.lookup(request.method(), request.path());
+        if (route == null) {
+            write(ctx, GatewayResponse.text(404, "not found"), HttpUtil.isKeepAlive(nettyRequest));
+            return;
+        }
+        boolean keepAlive = HttpUtil.isKeepAlive(nettyRequest);
+        businessExecutor.submit(() -> route.handler().handle(request.withPathParams(route.pathParams())))
+                .whenComplete((response, error) -> executeOnEventLoop(ctx, () -> {
+                    if (error != null) {
+                        write(ctx, GatewayResponse.text(500, "internal server error"), keepAlive);
+                    } else {
+                        write(ctx, response, keepAlive);
+                    }
+                }));
+    }
+
+    private void write(ChannelHandlerContext ctx, GatewayResponse response, boolean keepAlive) {
+        if (response.streaming()) {
+            writeStream(ctx, response, keepAlive);
+            return;
+        }
+        FullHttpResponse nettyResponse = new DefaultFullHttpResponse(
+                HttpVersion.HTTP_1_1,
+                HttpResponseStatus.valueOf(response.status()),
+                Unpooled.wrappedBuffer(response.body()));
+        response.headers().forEach(nettyResponse.headers()::set);
+        nettyResponse.headers().setInt(HttpHeaderNames.CONTENT_LENGTH, response.body().length);
+        HttpUtil.setKeepAlive(nettyResponse, keepAlive);
+        var future = ctx.writeAndFlush(nettyResponse);
+        if (!keepAlive) future.addListener(ChannelFutureListener.CLOSE);
+    }
+
+    private void writeStream(ChannelHandlerContext ctx, GatewayResponse response, boolean keepAlive) {
+        DefaultHttpResponse head = new DefaultHttpResponse(
+                HttpVersion.HTTP_1_1, HttpResponseStatus.valueOf(response.status()));
+        response.headers().forEach(head.headers()::set);
+        head.headers().remove(HttpHeaderNames.CONTENT_LENGTH);
+        head.headers().remove(HttpHeaderNames.TRANSFER_ENCODING);
+        boolean http2Stream = ctx.pipeline().get(Http2StreamFrameToHttpObjectCodec.class) != null;
+        if (!http2Stream) HttpUtil.setTransferEncodingChunked(head, true);
+        HttpUtil.setKeepAlive(head, keepAlive);
+
+        ctx.writeAndFlush(head).addListener(headerFuture -> {
+            if (!headerFuture.isSuccess()) {
+                response.abortStream();
+                ctx.close();
+                return;
+            }
+            businessExecutor.submit(() -> {
+                response.stream().produce(new HttpStreamSink(ctx));
+                return null;
+            }).whenComplete((ignored, error) -> executeOnEventLoop(ctx, () -> {
+                if (error != null) response.abortStream();
+                if (!ctx.channel().isActive()) return;
+                var end = ctx.writeAndFlush(LastHttpContent.EMPTY_LAST_CONTENT);
+                if (error != null || !keepAlive) end.addListener(ChannelFutureListener.CLOSE);
+            }));
+        });
+    }
+
+    private static void executeOnEventLoop(ChannelHandlerContext ctx, Runnable action) {
+        try {
+            if (ctx.executor().inEventLoop()) action.run(); else ctx.executor().execute(action);
+        } catch (RejectedExecutionException ignored) {
+            // Channel/event-loop shutdown raced the business completion. There is nothing left to write.
+        }
+    }
+
+    /** Each write waits for Netty's write future on a virtual thread, providing bounded producer backpressure. */
+    private static final class HttpStreamSink implements GatewayStreamSink {
+        private final ChannelHandlerContext ctx;
+
+        private HttpStreamSink(ChannelHandlerContext ctx) {
+            this.ctx = ctx;
+        }
+
+        @Override
+        public void write(byte[] chunk) throws Exception {
+            if (chunk == null || chunk.length == 0) return;
+            if (!isOpen()) throw new IOException("HTTP stream is closed");
+            if (ctx.executor().inEventLoop()) {
+                throw new IllegalStateException("stream producer must not block the Netty event loop");
+            }
+            byte[] copy = chunk.clone();
+            CompletableFuture<Void> completion = new CompletableFuture<>();
+            try {
+                ctx.executor().execute(() -> {
+                    if (!ctx.channel().isActive()) {
+                        completion.completeExceptionally(new IOException("HTTP stream is closed"));
+                        return;
+                    }
+                    ctx.writeAndFlush(new DefaultHttpContent(Unpooled.wrappedBuffer(copy)))
+                            .addListener(future -> {
+                                if (future.isSuccess()) completion.complete(null);
+                                else completion.completeExceptionally(future.cause());
+                            });
+                });
+            } catch (RejectedExecutionException e) {
+                completion.completeExceptionally(e);
+            }
+            await(completion);
+        }
+
+        @Override
+        public boolean isOpen() {
+            return ctx.channel().isActive();
+        }
+
+        private static void await(CompletableFuture<Void> future) throws Exception {
+            try {
+                future.get();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw e;
+            } catch (ExecutionException e) {
+                Throwable cause = e.getCause();
+                if (cause instanceof Exception exception) throw exception;
+                if (cause instanceof Error error) throw error;
+                throw new IOException("stream write failed", cause);
+            }
+        }
+    }
+}

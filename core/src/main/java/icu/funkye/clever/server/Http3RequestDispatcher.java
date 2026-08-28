@@ -1,0 +1,211 @@
+package icu.funkye.clever.server;
+
+import icu.funkye.clever.execution.BusinessExecutor;
+import icu.funkye.clever.routing.GatewayRequest;
+import icu.funkye.clever.routing.GatewayResponse;
+import icu.funkye.clever.routing.GatewayStreamSink;
+import icu.funkye.clever.routing.HttpSecurityGuard;
+import icu.funkye.clever.routing.RouteMatch;
+import icu.funkye.clever.routing.Router;
+import io.netty.buffer.Unpooled;
+import io.netty.channel.ChannelHandlerContext;
+import io.netty.handler.codec.http.QueryStringDecoder;
+import io.netty.handler.codec.http3.DefaultHttp3DataFrame;
+import io.netty.handler.codec.http3.DefaultHttp3HeadersFrame;
+import io.netty.handler.codec.http3.Http3DataFrame;
+import io.netty.handler.codec.http3.Http3HeadersFrame;
+import io.netty.handler.codec.http3.Http3RequestStreamInboundHandler;
+import io.netty.handler.codec.quic.QuicStreamChannel;
+import io.netty.util.ReferenceCountUtil;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.RejectedExecutionException;
+
+final class Http3RequestDispatcher extends Http3RequestStreamInboundHandler {
+    private final int maxRequestBytes;
+    private final BusinessExecutor businessExecutor;
+    private final HttpSecurityGuard securityGuard;
+    private final Router router;
+    private final ByteArrayOutputStream body = new ByteArrayOutputStream();
+    private final Map<String, List<String>> headers = new LinkedHashMap<>();
+    private String method;
+    private String uri;
+    private boolean tooLarge;
+
+    Http3RequestDispatcher(int maxRequestBytes, BusinessExecutor businessExecutor,
+                           HttpSecurityGuard securityGuard, Router router) {
+        this.maxRequestBytes = maxRequestBytes;
+        this.businessExecutor = businessExecutor;
+        this.securityGuard = securityGuard;
+        this.router = router;
+    }
+
+    @Override
+    protected void channelRead(ChannelHandlerContext ctx, Http3HeadersFrame frame) {
+        if (frame.headers().method() != null) method = frame.headers().method().toString();
+        if (frame.headers().path() != null) uri = frame.headers().path().toString();
+        if (frame.headers().authority() != null) {
+            headers.put("host", List.of(frame.headers().authority().toString()));
+        }
+        frame.headers().forEach(entry -> headers.computeIfAbsent(
+                entry.getKey().toString().toLowerCase(Locale.ROOT), ignored -> new ArrayList<>())
+                .add(entry.getValue().toString()));
+        ReferenceCountUtil.release(frame);
+    }
+
+    @Override
+    protected void channelRead(ChannelHandlerContext ctx, Http3DataFrame frame) {
+        int readable = frame.content().readableBytes();
+        if (body.size() + readable > maxRequestBytes) {
+            tooLarge = true;
+        } else {
+            byte[] bytes = new byte[readable];
+            frame.content().getBytes(frame.content().readerIndex(), bytes);
+            body.writeBytes(bytes);
+        }
+        ReferenceCountUtil.release(frame);
+    }
+
+    @Override
+    protected void channelInputClosed(ChannelHandlerContext ctx) {
+        if (tooLarge) {
+            write(ctx, GatewayResponse.text(413, "request too large"));
+            return;
+        }
+        if (method == null || uri == null) {
+            write(ctx, GatewayResponse.text(400, "missing method or path"));
+            return;
+        }
+        QueryStringDecoder decoder = new QueryStringDecoder(uri);
+        String query = uri.contains("?") ? uri.substring(uri.indexOf('?') + 1) : "";
+        GatewayRequest request = new GatewayRequest(method, decoder.path(), query, headers,
+                body.toByteArray(), ctx.channel().remoteAddress());
+        GatewayResponse rejected = securityGuard.validate(request);
+        if (rejected != null) {
+            write(ctx, rejected);
+            return;
+        }
+        RouteMatch route = router.lookup(request.method(), request.path());
+        if (route == null) {
+            write(ctx, GatewayResponse.text(404, "not found"));
+            return;
+        }
+        businessExecutor.submit(() -> route.handler().handle(request.withPathParams(route.pathParams())))
+                .whenComplete((response, error) -> executeOnEventLoop(ctx, () ->
+                        write(ctx, error == null ? response : GatewayResponse.text(500, "internal server error"))));
+    }
+
+    private void write(ChannelHandlerContext ctx, GatewayResponse response) {
+        if (response.streaming()) {
+            writeStream(ctx, response);
+            return;
+        }
+        DefaultHttp3HeadersFrame headersFrame = new DefaultHttp3HeadersFrame();
+        headersFrame.headers().status(Integer.toString(response.status()));
+        response.headers().forEach((k, v) -> headersFrame.headers().add(k.toLowerCase(Locale.ROOT), v));
+        headersFrame.headers().setInt("content-length", response.body().length);
+        ctx.write(headersFrame);
+        ctx.writeAndFlush(new DefaultHttp3DataFrame(Unpooled.wrappedBuffer(response.body())))
+                .addListener(QuicStreamChannel.SHUTDOWN_OUTPUT);
+    }
+
+    private void writeStream(ChannelHandlerContext ctx, GatewayResponse response) {
+        DefaultHttp3HeadersFrame headersFrame = new DefaultHttp3HeadersFrame();
+        headersFrame.headers().status(Integer.toString(response.status()));
+        response.headers().forEach((k, v) -> {
+            String name = k.toLowerCase(Locale.ROOT);
+            if (!"content-length".equals(name) && !"transfer-encoding".equals(name)) {
+                headersFrame.headers().add(name, v);
+            }
+        });
+        ctx.writeAndFlush(headersFrame).addListener(headerFuture -> {
+            if (!headerFuture.isSuccess()) {
+                response.abortStream();
+                ctx.close();
+                return;
+            }
+            businessExecutor.submit(() -> {
+                response.stream().produce(new Http3StreamSink(ctx));
+                return null;
+            }).whenComplete((ignored, error) -> executeOnEventLoop(ctx, () -> {
+                if (error != null) response.abortStream();
+                if (!ctx.channel().isActive()) return;
+                if (error != null) {
+                    ctx.close();
+                    return;
+                }
+                ctx.writeAndFlush(new DefaultHttp3DataFrame(Unpooled.EMPTY_BUFFER))
+                        .addListener(QuicStreamChannel.SHUTDOWN_OUTPUT);
+            }));
+        });
+    }
+
+    private static void executeOnEventLoop(ChannelHandlerContext ctx, Runnable action) {
+        try {
+            if (ctx.executor().inEventLoop()) action.run(); else ctx.executor().execute(action);
+        } catch (RejectedExecutionException ignored) {
+            // Event-loop shutdown raced the business completion.
+        }
+    }
+
+    private static final class Http3StreamSink implements GatewayStreamSink {
+        private final ChannelHandlerContext ctx;
+
+        private Http3StreamSink(ChannelHandlerContext ctx) {
+            this.ctx = ctx;
+        }
+
+        @Override
+        public void write(byte[] chunk) throws Exception {
+            if (chunk == null || chunk.length == 0) return;
+            if (!isOpen()) throw new IOException("HTTP/3 stream is closed");
+            if (ctx.executor().inEventLoop()) {
+                throw new IllegalStateException("stream producer must not block the Netty event loop");
+            }
+            byte[] copy = chunk.clone();
+            CompletableFuture<Void> completion = new CompletableFuture<>();
+            try {
+                ctx.executor().execute(() -> {
+                    if (!ctx.channel().isActive()) {
+                        completion.completeExceptionally(new IOException("HTTP/3 stream is closed"));
+                        return;
+                    }
+                    ctx.writeAndFlush(new DefaultHttp3DataFrame(Unpooled.wrappedBuffer(copy)))
+                            .addListener(future -> {
+                                if (future.isSuccess()) completion.complete(null);
+                                else completion.completeExceptionally(future.cause());
+                            });
+                });
+            } catch (RejectedExecutionException e) {
+                completion.completeExceptionally(e);
+            }
+            await(completion);
+        }
+
+        @Override
+        public boolean isOpen() {
+            return ctx.channel().isActive();
+        }
+
+        private static void await(CompletableFuture<Void> future) throws Exception {
+            try {
+                future.get();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw e;
+            } catch (ExecutionException e) {
+                Throwable cause = e.getCause();
+                if (cause instanceof Exception exception) throw exception;
+                if (cause instanceof Error error) throw error;
+                throw new IOException("HTTP/3 stream write failed", cause);
+            }
+        }
+    }
+}

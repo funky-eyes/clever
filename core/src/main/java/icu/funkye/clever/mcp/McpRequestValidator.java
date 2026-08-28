@@ -1,0 +1,185 @@
+package icu.funkye.clever.mcp;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import icu.funkye.clever.routing.GatewayRequest;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+
+/** Strict MCP 2026-07-28 Streamable HTTP envelope/header validation. */
+final class McpRequestValidator {
+    static final int HEADER_MISMATCH = -32020;
+    static final int UNSUPPORTED_PROTOCOL_VERSION = -32022;
+    private static final Set<String> NAMED_METHODS = Set.of(
+            "tools/call", "resources/read", "prompts/get", "tasks/get", "tasks/update", "tasks/cancel");
+    private static final Map<String, String> NAME_FIELDS = Map.of(
+            "tools/call", "name",
+            "resources/read", "uri",
+            "prompts/get", "name",
+            "tasks/get", "taskId",
+            "tasks/update", "taskId",
+            "tasks/cancel", "taskId");
+
+    private final ObjectMapper json;
+    private final String protocolVersion;
+
+    McpRequestValidator(ObjectMapper json, String protocolVersion) {
+        this.json = json;
+        this.protocolVersion = protocolVersion;
+    }
+
+    McpEnvelope validate(GatewayRequest request) throws McpProtocolException {
+        if (!"POST".equals(request.method())) {
+            throw new McpProtocolException(405, -32600, "MCP endpoint only accepts POST in protocol 2026-07-28");
+        }
+        if (!hasJsonContentType(request.header("content-type"))) {
+            throw new McpProtocolException(415, -32600, "MCP requests must use application/json");
+        }
+        if (!acceptsRequiredMediaTypes(request.header("accept"))) {
+            throw new McpProtocolException(406, -32600,
+                    "Accept must include application/json and text/event-stream");
+        }
+        // Mcp-Session-Id and Last-Event-ID are legacy transport metadata. 2026-07-28 servers
+        // ignore them rather than reviving session/resume semantics.
+
+        JsonNode rpc;
+        try {
+            rpc = json.readTree(request.body());
+        } catch (Exception e) {
+            throw new McpProtocolException(400, -32700, "Invalid JSON");
+        }
+        if (rpc == null || !rpc.isObject() || !"2.0".equals(text(rpc, "jsonrpc"))) {
+            throw new McpProtocolException(400, -32600, "Expected a JSON-RPC 2.0 object");
+        }
+
+        JsonNode id = rpc.get("id");
+        if (id != null && !(id.isTextual() || id.isNumber())) {
+            throw new McpProtocolException(400, -32600, "JSON-RPC id must be a string or number");
+        }
+        String method = text(rpc, "method");
+        boolean notification = method != null && id == null;
+        if (method == null || method.isBlank()) {
+            throw new McpProtocolException(400, -32600, "JSON-RPC request is missing method", id);
+        }
+
+        JsonNode params = rpc.get("params");
+        if (params == null) params = json.createObjectNode();
+        if (!params.isObject()) {
+            throw new McpProtocolException(400, -32602, "params must be an object", id);
+        }
+
+        // The core 2026-07-28 HTTP protocol has no client-to-server notifications, but the
+        // transport defines how an extension notification POST is accepted. Header requirements
+        // for notification POSTs are intentionally unspecified, so strict request metadata checks
+        // apply to JSON-RPC requests only.
+        if (!notification) {
+            validateRequestMetadataHeaders(request, params, method, id);
+            validatePerRequestMeta(params, id);
+        }
+
+        if ("initialize".equals(method) || "notifications/initialized".equals(method)) {
+            throw new McpProtocolException(404, -32601,
+                    method + " was removed in MCP 2026-07-28; use server/discover", id);
+        }
+
+        return new McpEnvelope(rpc, id, method, params, notification);
+    }
+
+    private void validateRequestMetadataHeaders(GatewayRequest request, JsonNode params,
+                                                String method, JsonNode id) throws McpProtocolException {
+        String headerVersion = request.header("mcp-protocol-version");
+        if (headerVersion == null || headerVersion.isBlank()) {
+            throw new McpProtocolException(400, HEADER_MISMATCH,
+                    "Missing required MCP-Protocol-Version header", id);
+        }
+
+        JsonNode metaVersion = params.path("_meta").path("io.modelcontextprotocol/protocolVersion");
+        if (!metaVersion.isTextual()) {
+            throw new McpProtocolException(400, HEADER_MISMATCH,
+                    "Missing required _meta.io.modelcontextprotocol/protocolVersion", id);
+        }
+        if (!headerVersion.equals(metaVersion.asText())) {
+            throw new McpProtocolException(400, HEADER_MISMATCH,
+                    "MCP-Protocol-Version header must match request _meta protocolVersion", id);
+        }
+        if (!protocolVersion.equals(headerVersion)) {
+            ObjectNode data = json.createObjectNode();
+            data.putArray("supported").add(protocolVersion);
+            data.put("requested", headerVersion);
+            throw new McpProtocolException(400, UNSUPPORTED_PROTOCOL_VERSION,
+                    "Unsupported MCP protocol version", id, data);
+        }
+
+        String headerMethod = request.header("mcp-method");
+        if (headerMethod == null || !method.equals(headerMethod)) {
+            throw new McpProtocolException(400, HEADER_MISMATCH,
+                    "Mcp-Method header must match JSON-RPC method", id);
+        }
+        if (NAMED_METHODS.contains(method)) {
+            String field = NAME_FIELDS.get(method);
+            String bodyName = params.path(field).isTextual() ? params.path(field).asText() : null;
+            String rawHeaderName = request.header("mcp-name");
+            String headerName;
+            try {
+                headerName = McpHeaderCodec.decodeHeaderValue(rawHeaderName);
+            } catch (IllegalArgumentException e) {
+                throw new McpProtocolException(400, HEADER_MISMATCH,
+                        "Malformed Mcp-Name header", id);
+            }
+            if (bodyName == null || headerName == null || !bodyName.equals(headerName)) {
+                throw new McpProtocolException(400, HEADER_MISMATCH,
+                        "Mcp-Name header must match params." + field, id);
+            }
+        }
+    }
+
+    private static void validatePerRequestMeta(JsonNode params, JsonNode id) throws McpProtocolException {
+        JsonNode meta = params.get("_meta");
+        if (meta == null || !meta.isObject()) {
+            throw new McpProtocolException(400, -32600, "Request params._meta is required", id);
+        }
+        JsonNode capabilities = meta.get("io.modelcontextprotocol/clientCapabilities");
+        if (capabilities == null || !capabilities.isObject()) {
+            throw new McpProtocolException(400, -32600,
+                    "_meta.io.modelcontextprotocol/clientCapabilities must be an object", id);
+        }
+        JsonNode clientInfo = meta.get("io.modelcontextprotocol/clientInfo");
+        if (clientInfo != null && !clientInfo.isNull()) {
+            if (!clientInfo.isObject()
+                    || !clientInfo.path("name").isTextual() || clientInfo.path("name").asText().isBlank()
+                    || !clientInfo.path("version").isTextual() || clientInfo.path("version").asText().isBlank()) {
+                throw new McpProtocolException(400, -32600,
+                        "_meta.io.modelcontextprotocol/clientInfo must contain name and version", id);
+            }
+        }
+    }
+
+    private static boolean hasJsonContentType(String header) {
+        if (header == null || header.isBlank()) return false;
+        int semicolon = header.indexOf(';');
+        String mediaType = (semicolon < 0 ? header : header.substring(0, semicolon)).trim();
+        return "application/json".equalsIgnoreCase(mediaType);
+    }
+
+    private static boolean acceptsRequiredMediaTypes(String header) {
+        if (header == null || header.isBlank()) return false;
+        boolean json = false;
+        boolean sse = false;
+        for (String part : header.split(",")) {
+            String token = part.trim();
+            int semicolon = token.indexOf(';');
+            String mediaType = (semicolon < 0 ? token : token.substring(0, semicolon)).trim()
+                    .toLowerCase(Locale.ROOT);
+            if ("application/json".equals(mediaType)) json = true;
+            if ("text/event-stream".equals(mediaType)) sse = true;
+        }
+        return json && sse;
+    }
+
+    private static String text(JsonNode node, String field) {
+        JsonNode value = node.get(field);
+        return value != null && value.isTextual() ? value.asText() : null;
+    }
+}

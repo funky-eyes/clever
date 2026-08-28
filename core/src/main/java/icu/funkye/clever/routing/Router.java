@@ -1,0 +1,153 @@
+package icu.funkye.clever.routing;
+
+import icu.funkye.clever.observability.PlatformRuntimeMetrics;
+import icu.funkye.clever.observability.TelemetryTracer;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.concurrent.CopyOnWriteArrayList;
+
+public final class Router {
+    private final List<Route> routes = new CopyOnWriteArrayList<>();
+    private final PlatformRuntimeMetrics metrics;
+    private final TelemetryTracer tracer;
+
+    public Router() {
+        this(PlatformRuntimeMetrics.disabled(), TelemetryTracer.disabled());
+    }
+
+    public Router(PlatformRuntimeMetrics metrics) {
+        this(metrics, TelemetryTracer.disabled());
+    }
+
+    public Router(PlatformRuntimeMetrics metrics, TelemetryTracer tracer) {
+        this.metrics = Objects.requireNonNull(metrics, "metrics");
+        this.tracer = Objects.requireNonNull(tracer, "tracer");
+    }
+
+    public void get(String path, GatewayHandler handler) { add("GET", path, handler); }
+    public void post(String path, GatewayHandler handler) { add("POST", path, handler); }
+    public void put(String path, GatewayHandler handler) { add("PUT", path, handler); }
+    public void patch(String path, GatewayHandler handler) { add("PATCH", path, handler); }
+    public void delete(String path, GatewayHandler handler) { add("DELETE", path, handler); }
+    public void options(String path, GatewayHandler handler) { add("OPTIONS", path, handler); }
+
+    public void getPrefix(String path, GatewayHandler handler) {
+        PathPattern pattern = PathPattern.prefix(path);
+        routes.add(new Route("GET", pattern, observed("GET", pattern.metricLabel(), handler)));
+    }
+
+    public RouteMatch lookup(String method, String path) {
+        for (Route route : routes) {
+            if (!route.method.equals(method)) continue;
+            Map<String, String> params = route.pattern.match(path);
+            if (params != null) return new RouteMatch(route.handler, params);
+        }
+        return null;
+    }
+
+    private void add(String method, String path, GatewayHandler handler) {
+        PathPattern pattern = PathPattern.exact(path);
+        routes.add(new Route(method, pattern, observed(method, pattern.metricLabel(), handler)));
+    }
+
+    private GatewayHandler observed(String method, String routeTemplate, GatewayHandler delegate) {
+        Objects.requireNonNull(delegate, "handler");
+        return request -> {
+            long started = metrics.startTimer();
+            TelemetryTracer.SpanScope span = tracer.startServerSpan(request, method, routeTemplate);
+            try {
+                GatewayResponse response = delegate.handle(request);
+                int status = response == null ? 500 : response.status();
+                span.setHttpStatus(status, false);
+                metrics.observeHttp(method, routeTemplate, status, started);
+                return response;
+            } catch (Exception | Error failure) {
+                span.markError();
+                span.setHttpStatus(500, false);
+                metrics.observeHttp(method, routeTemplate, 500, started);
+                throw failure;
+            } finally {
+                span.close();
+            }
+        };
+    }
+
+    private record Route(String method, PathPattern pattern, GatewayHandler handler) {
+        private Route {
+            Objects.requireNonNull(method, "method");
+            Objects.requireNonNull(pattern, "pattern");
+            Objects.requireNonNull(handler, "handler");
+        }
+    }
+
+    private static final class PathPattern {
+        private final String raw;
+        private final boolean prefix;
+        private final List<String> segments;
+
+        private PathPattern(String raw, boolean prefix) {
+            if (raw == null || raw.isBlank() || raw.charAt(0) != '/') {
+                throw new IllegalArgumentException("route path must start with '/'");
+            }
+            this.raw = normalize(raw);
+            this.prefix = prefix;
+            this.segments = split(this.raw);
+        }
+
+        static PathPattern exact(String raw) { return new PathPattern(raw, false); }
+        static PathPattern prefix(String raw) { return new PathPattern(raw, true); }
+
+        String metricLabel() {
+            if (!prefix) return raw;
+            return "/".equals(raw) ? "/{*path}" : raw + "/{*path}";
+        }
+
+        Map<String, String> match(String requestPath) {
+            String normalized = normalize(requestPath);
+            if (prefix && !(normalized.equals(raw) || normalized.startsWith(raw + "/"))) return null;
+            if (prefix) return Map.of();
+
+            List<String> requestSegments = split(normalized);
+            boolean wildcard = !segments.isEmpty() && isWildcard(segments.getLast());
+            if ((!wildcard && requestSegments.size() != segments.size())
+                    || (wildcard && requestSegments.size() < segments.size() - 1)) return null;
+            Map<String, String> params = new LinkedHashMap<>();
+            for (int i = 0; i < segments.size(); i++) {
+                String expected = segments.get(i);
+                if (isWildcard(expected)) {
+                    String name = expected.substring(2, expected.length() - 1);
+                    params.put(name, String.join("/", requestSegments.subList(i, requestSegments.size())));
+                    break;
+                }
+                String actual = requestSegments.get(i);
+                if (expected.startsWith("{") && expected.endsWith("}") && expected.length() > 2) {
+                    params.put(expected.substring(1, expected.length() - 1), actual);
+                } else if (!expected.equals(actual)) {
+                    return null;
+                }
+            }
+            return params;
+        }
+
+        private static boolean isWildcard(String segment) {
+            return segment.startsWith("{*") && segment.endsWith("}") && segment.length() > 3;
+        }
+
+        private static String normalize(String path) {
+            if (path == null || path.isBlank()) return "/";
+            if (path.length() > 1 && path.endsWith("/")) return path.substring(0, path.length() - 1);
+            return path;
+        }
+
+        private static List<String> split(String path) {
+            if ("/".equals(path)) return List.of();
+            String[] rawSegments = path.substring(1).split("/", -1);
+            List<String> result = new ArrayList<>(rawSegments.length);
+            for (String segment : rawSegments) result.add(segment);
+            return List.copyOf(result);
+        }
+    }
+}

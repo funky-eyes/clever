@@ -1,0 +1,174 @@
+package icu.funkye.clever.registry;
+
+import icu.funkye.clever.persistence.jdbc.JdbcRegistryStore;
+import icu.funkye.clever.config.CleverConfig;
+import icu.funkye.clever.upstream.McpUpstreamClient;
+import static org.assertj.core.api.Assertions.assertThat;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.zaxxer.hikari.HikariConfig;
+import com.zaxxer.hikari.HikariDataSource;
+import icu.funkye.clever.persistence.JdbcSchemaMigrator;
+import icu.funkye.clever.persistence.StandardDatabaseDialect;
+import icu.funkye.clever.security.SecretCipher;
+import java.sql.Connection;
+import java.sql.ResultSet;
+import java.sql.Statement;
+import java.util.Base64;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+class JdbcRegistryStoreRefreshTest {
+    private static final ObjectMapper JSON = new ObjectMapper();
+    private HikariDataSource dataSource;
+    private JdbcRegistryStore store;
+
+    @BeforeEach
+    void setUp() throws Exception {
+        HikariConfig config = new HikariConfig();
+        config.setJdbcUrl("jdbc:h2:mem:registry-refresh;MODE=PostgreSQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE");
+        config.setUsername("sa");
+        config.setPassword("");
+        config.setMaximumPoolSize(2);
+        dataSource = new HikariDataSource(config);
+        new JdbcSchemaMigrator(dataSource, StandardDatabaseDialect.POSTGRESQL).migrate();
+        store = new JdbcRegistryStore(dataSource, SecretCipher.fromBase64(Optional.of(
+                Base64.getEncoder().encodeToString(new byte[32]))));
+    }
+
+    @AfterEach
+    void tearDown() {
+        if (dataSource != null) dataSource.close();
+    }
+
+    @Test
+    void authorizationCodeGatewayCreationDefersAnonymousDiscoveryUntilUserConsent() throws Exception {
+        var oauth = JSON.createObjectNode();
+        oauth.put("grant_type", "authorization_code");
+        oauth.put("authorization_url", "https://idp.example/authorize");
+        oauth.put("token_url", "https://idp.example/token");
+        oauth.put("redirect_uri", "https://clever.example/oauth/callback");
+        oauth.put("client_id", "client");
+        oauth.put("client_secret", "secret");
+        GatewayRecord candidate = new GatewayRecord("oauth-gateway", "oauth-gateway",
+                "http://127.0.0.1:1/mcp", "STREAMABLEHTTP", "oauth", oauth, true,
+                Visibility.PRIVATE, null, "owner-1", Map.of(), List.of(), 10, 10, 0, 0, 0, 0);
+        GatewayRegistryService registry = new GatewayRegistryService(store, new McpUpstreamClient(CleverConfig.fromSystem()));
+
+        GatewayRecord created = registry.createAndRefresh(candidate);
+
+        assertThat(created.id()).isEqualTo("oauth-gateway");
+        assertThat(store.getGateway("oauth-gateway")).isPresent();
+        assertThat(created.toolCount()).isZero();
+        assertThat(registry.refresh("oauth-gateway").id()).isEqualTo("oauth-gateway");
+    }
+
+    @Test
+    void identicalRefreshPreservesVersionTimestampAndServerAssociation() throws Exception {
+        GatewayRecord gateway = gateway();
+        store.createGateway(gateway);
+        ToolRecord original = tool("Original description", 100, 100, 1);
+        store.replaceSnapshot(gateway.id(), List.of(original), List.of(), List.of());
+        createServerAssociation(original.id());
+
+        // Upstream discovery happened later, but the actual protocol-visible entity did not change.
+        ToolRecord semanticallyIdentical = tool("Original description", 100, 999, 999);
+        store.replaceSnapshot(gateway.id(), List.of(semanticallyIdentical), List.of(), List.of());
+
+        ToolRecord persisted = store.getTool(original.id()).orElseThrow();
+        assertThat(persisted.version()).isEqualTo(1);
+        assertThat(persisted.updatedAt()).isEqualTo(100);
+        assertThat(serverToolAssociationCount()).isEqualTo(1);
+    }
+
+    @Test
+    void unrelatedGatewayUpdateDoesNotChurnChildAuthorizationVersion() throws Exception {
+        GatewayRecord gateway = gateway();
+        store.createGateway(gateway);
+        ToolRecord original = tool("Original description", 100, 100, 1);
+        store.replaceSnapshot(gateway.id(), List.of(original), List.of(), List.of());
+
+        GatewayRecord persisted = store.getGateway(gateway.id()).orElseThrow();
+        GatewayRecord changedUrl = new GatewayRecord(persisted.id(), persisted.name(), "https://new.example.test/mcp",
+                persisted.transport(), persisted.authType(), persisted.oauthConfig(), persisted.enabled(),
+                persisted.visibility(), persisted.teamId(), persisted.ownerId(), persisted.addHeaders(),
+                persisted.removeHeaders(), persisted.createdAt(), 500, persisted.version(), persisted.toolCount(),
+                persisted.promptCount(), persisted.resourceCount());
+        store.updateGateway(changedUrl);
+
+        ToolRecord child = store.getTool(original.id()).orElseThrow();
+        assertThat(child.version()).isEqualTo(1);
+        assertThat(child.updatedAt()).isEqualTo(100);
+        assertThat(child.visibility()).isEqualTo(Visibility.PUBLIC);
+    }
+
+    @Test
+    void gatewayAuthorizationChangeRetargetsChildInSameTransaction() throws Exception {
+        GatewayRecord gateway = gateway();
+        store.createGateway(gateway);
+        ToolRecord original = tool("Original description", 100, 100, 1);
+        store.replaceSnapshot(gateway.id(), List.of(original), List.of(), List.of());
+
+        GatewayRecord persisted = store.getGateway(gateway.id()).orElseThrow();
+        GatewayRecord privateGateway = new GatewayRecord(persisted.id(), persisted.name(), persisted.url(),
+                persisted.transport(), persisted.authType(), persisted.oauthConfig(), persisted.enabled(),
+                Visibility.PRIVATE, null, "owner-1", persisted.addHeaders(), persisted.removeHeaders(),
+                persisted.createdAt(), 500, persisted.version(), persisted.toolCount(), persisted.promptCount(),
+                persisted.resourceCount());
+        store.updateGateway(privateGateway);
+
+        ToolRecord child = store.getTool(original.id()).orElseThrow();
+        assertThat(child.visibility()).isEqualTo(Visibility.PRIVATE);
+        assertThat(child.ownerId()).isEqualTo("owner-1");
+        assertThat(child.version()).isEqualTo(2);
+        assertThat(child.updatedAt()).isEqualTo(500);
+    }
+
+    @Test
+    void changedRefreshUpdatesInPlaceAndPreservesServerAssociation() throws Exception {
+        GatewayRecord gateway = gateway();
+        store.createGateway(gateway);
+        ToolRecord original = tool("Original description", 100, 100, 1);
+        store.replaceSnapshot(gateway.id(), List.of(original), List.of(), List.of());
+        createServerAssociation(original.id());
+
+        ToolRecord changed = tool("Changed description", 100, 250, 1);
+        store.replaceSnapshot(gateway.id(), List.of(changed), List.of(), List.of());
+
+        ToolRecord persisted = store.getTool(original.id()).orElseThrow();
+        assertThat(persisted.description()).isEqualTo("Changed description");
+        assertThat(persisted.version()).isEqualTo(2);
+        assertThat(persisted.updatedAt()).isEqualTo(250);
+        assertThat(serverToolAssociationCount()).isEqualTo(1);
+    }
+
+    private void createServerAssociation(String toolId) throws Exception {
+        try (Connection c = dataSource.getConnection(); Statement s = c.createStatement()) {
+            s.executeUpdate("INSERT INTO clever_server(id) VALUES ('server-1')");
+            s.executeUpdate("INSERT INTO clever_server_tool(server_id,tool_id) VALUES ('server-1','" + toolId + "')");
+        }
+    }
+
+    private int serverToolAssociationCount() throws Exception {
+        try (Connection c = dataSource.getConnection(); Statement s = c.createStatement();
+             ResultSet rs = s.executeQuery("SELECT COUNT(*) FROM clever_server_tool WHERE server_id='server-1'")) {
+            rs.next();
+            return rs.getInt(1);
+        }
+    }
+
+    private static GatewayRecord gateway() {
+        return new GatewayRecord("gateway-1", "gateway", "https://example.test/mcp", "STREAMABLEHTTP", "open", null,
+                true, Visibility.PUBLIC, null, null, Map.of(), List.of(), 10, 10, 1, 0, 0, 0);
+    }
+
+    private static ToolRecord tool(String description, long createdAt, long updatedAt, long version) {
+        return new ToolRecord("tool-1", "gateway-1", "demo", description,
+                JSON.createObjectNode().put("type", "object"), null, null, null,
+                true, Visibility.PUBLIC, null, null, createdAt, updatedAt, version);
+    }
+}

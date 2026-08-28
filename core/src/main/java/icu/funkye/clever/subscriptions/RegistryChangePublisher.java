@@ -1,0 +1,168 @@
+package icu.funkye.clever.subscriptions;
+
+import icu.funkye.clever.a2a.A2AAgentRecord;
+import icu.funkye.clever.localcatalog.LocalPromptRecord;
+import icu.funkye.clever.localcatalog.LocalResourceRecord;
+import icu.funkye.clever.localcatalog.LocalToolRecord;
+import icu.funkye.clever.registry.GatewayRecord;
+import icu.funkye.clever.registry.PromptRecord;
+import icu.funkye.clever.registry.RegistryStore;
+import icu.funkye.clever.registry.ResourceRecord;
+import icu.funkye.clever.registry.ToolRecord;
+import icu.funkye.clever.servers.ServerRecord;
+import icu.funkye.clever.servers.ServerStore;
+import java.util.LinkedHashSet;
+import java.util.Set;
+
+/** Publishes registry-view invalidations with enough scope data for safe multi-replica fan-out. */
+public final class RegistryChangePublisher {
+    private final NotificationJournal journal;
+    private final RegistryStore registry;
+    private final ServerStore servers;
+
+    public RegistryChangePublisher(NotificationJournal journal, RegistryStore registry, ServerStore servers) {
+        this.journal = journal;
+        this.registry = registry;
+        this.servers = servers;
+    }
+
+    public GatewayImpact captureGatewayImpact(String gatewayId) throws Exception {
+        Set<String> tools = new LinkedHashSet<>();
+        Set<String> resources = new LinkedHashSet<>();
+        Set<String> prompts = new LinkedHashSet<>();
+        for (ToolRecord value : registry.listTools(true)) if (gatewayId.equals(value.gatewayId())) tools.add(value.id());
+        for (ResourceRecord value : registry.listResources(true)) if (gatewayId.equals(value.gatewayId())) resources.add(value.id());
+        for (PromptRecord value : registry.listPrompts(true)) if (gatewayId.equals(value.gatewayId())) prompts.add(value.id());
+        return new GatewayImpact(Set.copyOf(tools), Set.copyOf(resources), Set.copyOf(prompts),
+                serverIdsForTools(tools), serverIdsForResources(resources), serverIdsForPrompts(prompts));
+    }
+
+    public Set<String> serverIdsForTools(Set<String> ids) throws Exception {
+        return serverIds(ids, Kind.TOOL);
+    }
+
+    public Set<String> serverIdsForResources(Set<String> ids) throws Exception {
+        return serverIds(ids, Kind.RESOURCE);
+    }
+
+    public Set<String> serverIdsForPrompts(Set<String> ids) throws Exception {
+        return serverIds(ids, Kind.PROMPT);
+    }
+
+    public void toolsChanged(GatewayRecord gateway, Set<String> serverIds) throws Exception {
+        publish(NotificationEventType.TOOLS_LIST_CHANGED, gateway, serverIds);
+    }
+
+    public void resourcesChanged(GatewayRecord gateway, Set<String> serverIds) throws Exception {
+        publish(NotificationEventType.RESOURCES_LIST_CHANGED, gateway, serverIds);
+    }
+
+    public void promptsChanged(GatewayRecord gateway, Set<String> serverIds) throws Exception {
+        publish(NotificationEventType.PROMPTS_LIST_CHANGED, gateway, serverIds);
+    }
+
+    /** Publish a locally-authored Tool change in the global catalog view. */
+    public void localToolChanged(LocalToolRecord tool) throws Exception {
+        publishLocal(NotificationEventType.TOOLS_LIST_CHANGED, tool.visibility(), tool.teamId(), tool.ownerId(),
+                tool.id(), tool.name(), serverIdsForTools(Set.of(tool.id())));
+    }
+
+    /** Publish a locally-authored Resource change in the global catalog view. */
+    public void localResourceChanged(LocalResourceRecord resource) throws Exception {
+        publishLocal(NotificationEventType.RESOURCES_LIST_CHANGED, resource.visibility(), resource.teamId(),
+                resource.ownerId(), resource.id(), resource.uri(), serverIdsForResources(Set.of(resource.id())));
+    }
+
+    /** Publish a locally-authored Prompt change in the global catalog view. */
+    public void localPromptChanged(LocalPromptRecord prompt) throws Exception {
+        publishLocal(NotificationEventType.PROMPTS_LIST_CHANGED, prompt.visibility(), prompt.teamId(), prompt.ownerId(),
+                prompt.id(), prompt.name(), serverIdsForPrompts(Set.of(prompt.id())));
+    }
+
+    /** Publish an A2A Agent change as an MCP Tool catalog invalidation. */
+    public void a2aAgentChanged(A2AAgentRecord agent) throws Exception {
+        publishLocal(NotificationEventType.TOOLS_LIST_CHANGED, agent.visibility(), agent.teamId(), agent.ownerId(),
+                agent.id(), agent.name(), serverIdsForA2AAgents(Set.of(agent.id())));
+    }
+
+    public Set<String> serverIdsForA2AAgents(Set<String> ids) throws Exception {
+        return serverIds(ids, Kind.A2A);
+    }
+
+    public void publishGatewayImpact(GatewayRecord gateway, GatewayImpact impact) throws Exception {
+        if (!impact.toolIds().isEmpty()) toolsChanged(gateway, impact.toolServerIds());
+        if (!impact.resourceIds().isEmpty()) resourcesChanged(gateway, impact.resourceServerIds());
+        if (!impact.promptIds().isEmpty()) promptsChanged(gateway, impact.promptServerIds());
+    }
+
+    /** Publish a change that exists only in one Virtual Server's association view. */
+    public void serverToolsChanged(ServerRecord server) throws Exception {
+        publishServer(NotificationEventType.TOOLS_LIST_CHANGED, server);
+    }
+
+    public void serverResourcesChanged(ServerRecord server) throws Exception {
+        publishServer(NotificationEventType.RESOURCES_LIST_CHANGED, server);
+    }
+
+    public void serverPromptsChanged(ServerRecord server) throws Exception {
+        publishServer(NotificationEventType.PROMPTS_LIST_CHANGED, server);
+    }
+
+    private void publish(NotificationEventType type, GatewayRecord gateway, Set<String> serverIds) throws Exception {
+        journal.publish(new NotificationEventDraft(type, type.defaultPermission(), gateway.visibility(),
+                gateway.teamId(), gateway.ownerId(), null, gateway.id(), null, null,
+                serverIds, null, System.currentTimeMillis()));
+    }
+
+    private void publishServer(NotificationEventType type, ServerRecord server) throws Exception {
+        journal.publish(new NotificationEventDraft(type, type.defaultPermission(), server.visibility(),
+                server.teamId(), server.ownerId(), null, null, null, null,
+                Set.of(server.id()), null, System.currentTimeMillis()));
+    }
+
+    private void publishLocal(NotificationEventType type, icu.funkye.clever.registry.Visibility visibility,
+                              String teamId, String ownerId, String entityId, String entityKey,
+                              Set<String> serverIds) throws Exception {
+        journal.publish(new NotificationEventDraft(type, type.defaultPermission(), visibility, teamId, ownerId,
+                null, null, entityId, entityKey, serverIds, null, System.currentTimeMillis()));
+    }
+
+    private Set<String> serverIds(Set<String> ids, Kind kind) throws Exception {
+        if (ids == null || ids.isEmpty()) return Set.of();
+        LinkedHashSet<String> result = new LinkedHashSet<>();
+        for (ServerRecord server : servers.list()) {
+            Set<String> associated = switch (kind) {
+                case TOOL -> server.toolIds();
+                case RESOURCE -> server.resourceIds();
+                case PROMPT -> server.promptIds();
+                case A2A -> server.a2aAgentIds();
+            };
+            for (String id : ids) {
+                if (associated.contains(id)) {
+                    result.add(server.id());
+                    break;
+                }
+            }
+        }
+        return Set.copyOf(result);
+    }
+
+    private enum Kind { TOOL, RESOURCE, PROMPT, A2A }
+
+    public record GatewayImpact(
+            Set<String> toolIds,
+            Set<String> resourceIds,
+            Set<String> promptIds,
+            Set<String> toolServerIds,
+            Set<String> resourceServerIds,
+            Set<String> promptServerIds) {
+        public GatewayImpact {
+            toolIds = Set.copyOf(toolIds);
+            resourceIds = Set.copyOf(resourceIds);
+            promptIds = Set.copyOf(promptIds);
+            toolServerIds = Set.copyOf(toolServerIds);
+            resourceServerIds = Set.copyOf(resourceServerIds);
+            promptServerIds = Set.copyOf(promptServerIds);
+        }
+    }
+}

@@ -1,0 +1,330 @@
+package icu.funkye.clever.localcatalog;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import org.junit.jupiter.api.Test;
+
+class OpenApiToolImportServiceTest {
+    private static final ObjectMapper JSON = new ObjectMapper();
+    private final OpenApiToolImportService service = new OpenApiToolImportService();
+
+    @Test
+    void mapsOpenApi31ParametersBodySchemasSecurityAndOutput() throws Exception {
+        JsonNode document = JSON.readTree("""
+                {
+                  "openapi":"3.1.0",
+                  "info":{"title":"Pets","version":"1"},
+                  "servers":[{"url":"https://api.example.com/v1"}],
+                  "components":{
+                    "schemas":{
+                      "PetCreate":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]},
+                      "Pet":{"allOf":[{"$ref":"#/components/schemas/PetCreate"},{"type":"object","properties":{"id":{"type":"string"}}}]}
+                    },
+                    "securitySchemes":{"apiKey":{"type":"apiKey","in":"query","name":"api_key"}}
+                  },
+                  "security":[{"apiKey":[]}],
+                  "paths":{
+                    "/pets/{pet-id}":{
+                      "parameters":[{"name":"pet-id","in":"path","required":true,"schema":{"type":"string"}}],
+                      "post":{
+                        "operationId":"createPet",
+                        "summary":"Create pet",
+                        "parameters":[
+                          {"name":"pet-id","in":"query","schema":{"type":"string"}},
+                          {"name":"X-Request-Id","in":"header","schema":{"type":"string"}},
+                          {"name":"session","in":"cookie","schema":{"type":"string"}}
+                        ],
+                        "requestBody":{"required":true,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/PetCreate"}}}},
+                        "responses":{"201":{"description":"created","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Pet"}}}}}
+                      }
+                    }
+                  }
+                }
+                """);
+
+        var result = service.generate(document, OpenApiToolImportService.Options.defaults());
+        assertThat(result.tools()).hasSize(1);
+        var tool = result.tools().getFirst();
+        assertThat(tool.name()).isEqualTo("createPet");
+        assertThat(tool.url()).isEqualTo("https://api.example.com/v1/pets/{pet-id}");
+        assertThat(tool.pathTemplate()).isEqualTo("/pets/{pet-id}");
+        assertThat(tool.queryMapping().path("query_pet-id").path("name").asText()).isEqualTo("pet-id");
+        assertThat(tool.queryMapping().path("query_pet-id").path("style").asText()).isEqualTo("form");
+        assertThat(tool.headerMapping().path("X-Request-Id").path("name").asText()).isEqualTo("X-Request-Id");
+        assertThat(tool.cookieMapping().path("session").path("name").asText()).isEqualTo("session");
+        assertThat(tool.bodyMode()).isEqualTo("json");
+        assertThat(tool.bodyArgument()).isEqualTo("body");
+        assertThat(tool.inputSchema().path("properties").path("body").path("$ref").asText())
+                .isEqualTo("#/$defs/PetCreate");
+        assertThat(tool.inputSchema().path("$defs").path("Pet").path("allOf").get(0).path("$ref").asText())
+                .isEqualTo("#/$defs/PetCreate");
+        assertThat(tool.outputSchema().path("$ref").asText()).isEqualTo("#/$defs/Pet");
+        assertThat(tool.authType()).isEqualTo("api_key");
+        assertThat(tool.authConfig().path("in").asText()).isEqualTo("query");
+        assertThat(tool.enabled()).isFalse();
+        assertThat(result.warnings()).anyMatch(v -> v.contains("requires an API key value"));
+    }
+
+    @Test
+    void authOverrideMakesImportedSecuredToolUsableWithoutLeakingIntoPreviewShape() throws Exception {
+        JsonNode document = JSON.readTree("""
+                {"openapi":"3.0.3","info":{"title":"x","version":"1"},"servers":[{"url":"https://api.example.com"}],
+                 "components":{"securitySchemes":{"bearer":{"type":"http","scheme":"bearer"}}},
+                 "security":[{"bearer":[]}],"paths":{"/me":{"get":{"operationId":"me","responses":{"200":{"description":"ok"}}}}}}
+                """);
+        ObjectNode overrides = JSON.createObjectNode();
+        overrides.putObject("bearer").put("auth_type", "bearer").putObject("auth_config").put("token", "secret");
+        var options = new OpenApiToolImportService.Options(null, "corp", false, overrides, null, 2500L, true);
+
+        var tool = service.generate(document, options).tools().getFirst();
+        assertThat(tool.name()).isEqualTo("corp_me");
+        assertThat(tool.enabled()).isTrue();
+        assertThat(tool.authConfig().path("token").asText()).isEqualTo("secret");
+        assertThat(tool.timeoutMs()).isEqualTo(2500L);
+    }
+
+    @Test
+    void parsesYamlAndMapsSwagger20FormData() {
+        JsonNode document = service.parse("""
+                swagger: '2.0'
+                info:
+                  title: Upload
+                  version: '1'
+                schemes: [https]
+                host: api.example.com
+                basePath: /v2
+                consumes: [application/x-www-form-urlencoded]
+                paths:
+                  /submit:
+                    post:
+                      operationId: submit
+                      parameters:
+                        - {name: q, in: formData, required: true, type: string}
+                      responses:
+                        '200': {description: ok, schema: {type: object}}
+                """, "application/yaml");
+
+        var tool = service.generate(document, OpenApiToolImportService.Options.defaults()).tools().getFirst();
+        assertThat(tool.url()).isEqualTo("https://api.example.com/v2/submit");
+        assertThat(tool.bodyMode()).isEqualTo("form");
+        assertThat(tool.inputSchema().path("properties").path("body").path("properties").path("q").path("type").asText())
+                .isEqualTo("string");
+    }
+
+    @Test
+    void externalRefsAreNeverFetched() throws Exception {
+        JsonNode document = JSON.readTree("""
+                {"openapi":"3.1.0","info":{"title":"x","version":"1"},"servers":[{"url":"https://api.example.com"}],
+                 "paths":{"/x":{"get":{"operationId":"x","parameters":[{"$ref":"https://evil.example/parameter.json"}],"responses":{"200":{"description":"ok"}}}}}}
+                """);
+        var result = service.generate(document, OpenApiToolImportService.Options.defaults());
+        assertThat(result.warnings()).anyMatch(v -> v.contains("external $ref"));
+        assertThat(result.tools()).hasSize(1);
+    }
+
+    @Test
+    void rejectsRelativeServerWithoutExplicitBaseUrl() throws Exception {
+        JsonNode document = JSON.readTree("""
+                {"openapi":"3.1.0","info":{"title":"x","version":"1"},"servers":[{"url":"/api"}],
+                 "paths":{"/x":{"get":{"operationId":"x","responses":{"200":{"description":"ok"}}}}}}
+                """);
+        var result = service.generate(document, OpenApiToolImportService.Options.defaults());
+        assertThat(result.tools()).isEmpty();
+        assertThat(result.warnings()).anyMatch(v -> v.contains("base_url override"));
+
+        var options = new OpenApiToolImportService.Options("https://api.example.com/base", "", false, null, null, null, true);
+        assertThat(service.generate(document, options).tools().getFirst().url()).isEqualTo("https://api.example.com/base/x");
+    }
+
+    @Test
+    void rejectsUnsupportedDocumentVersion() throws Exception {
+        JsonNode document = JSON.readTree("{\"openapi\":\"2.0\",\"paths\":{}}");
+        assertThatThrownBy(() -> service.generate(document, OpenApiToolImportService.Options.defaults()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("OpenAPI 3.0/3.1");
+    }
+    @Test
+    void stripsExternalSchemaRefsSoMcpClientsCannotDereferenceThem() throws Exception {
+        JsonNode document = JSON.readTree("""
+                {"openapi":"3.1.0","info":{"title":"x","version":"1"},"servers":[{"url":"https://api.example.com"}],
+                 "components":{"schemas":{"Unsafe":{"type":"object","properties":{"remote":{"$ref":"https://evil.example/schema.json"}}}}},
+                 "paths":{"/x":{"post":{"operationId":"x","requestBody":{"content":{"application/json":{"schema":{"$ref":"#/components/schemas/Unsafe"}}}},
+                 "responses":{"200":{"description":"ok","content":{"application/json":{"schema":{"$ref":"https://evil.example/output.json"}}}}}}}}}
+                """);
+
+        var result = service.generate(document, OpenApiToolImportService.Options.defaults());
+        var tool = result.tools().getFirst();
+        assertThat(tool.inputSchema().toString()).doesNotContain("evil.example");
+        assertThat(tool.outputSchema().toString()).doesNotContain("evil.example");
+        assertThat(result.warnings()).anyMatch(v -> v.contains("schema $ref") && v.contains("omitted"));
+    }
+
+    @Test
+    void keepsOnlyTransitivelyReferencedDefinitionsAndPreservesQuerySerialization() throws Exception {
+        JsonNode document = JSON.readTree("""
+                {"openapi":"3.1.0","info":{"title":"x","version":"1"},"servers":[{"url":"https://api.example.com"}],
+                 "components":{"schemas":{
+                   "Used":{"type":"object","properties":{"nested":{"$ref":"#/components/schemas/Nested"}}},
+                   "Nested":{"type":"string"},
+                   "Unused":{"type":"object","properties":{"large":{"type":"string"}}}
+                 }},
+                 "paths":{"/x":{"get":{"operationId":"x","parameters":[
+                   {"name":"filter","in":"query","style":"deepObject","explode":true,"schema":{"$ref":"#/components/schemas/Used"}}
+                 ],"responses":{"200":{"description":"ok"}}}}}}
+                """);
+
+        var result = service.generate(document, OpenApiToolImportService.Options.defaults());
+        var defs = result.tools().getFirst().inputSchema().path("$defs");
+        assertThat(defs.has("Used")).isTrue();
+        assertThat(defs.has("Nested")).isTrue();
+        assertThat(defs.has("Unused")).isFalse();
+        assertThat(result.tools().getFirst().queryMapping().path("filter").path("style").asText())
+                .isEqualTo("deepObject");
+        assertThat(result.tools().getFirst().queryMapping().path("filter").path("explode").asBoolean()).isTrue();
+    }
+
+    @Test
+    void securityAlternativesHonorAnonymousAndUsableLaterOrBranches() throws Exception {
+        JsonNode anonymousAlternative = JSON.readTree("""
+                {"openapi":"3.1.0","info":{"title":"x","version":"1"},"servers":[{"url":"https://api.example.com"}],
+                 "components":{"securitySchemes":{"key":{"type":"apiKey","in":"header","name":"X-Key"}}},
+                 "security":[{"key":[]},{}],
+                 "paths":{"/x":{"get":{"operationId":"x","responses":{"200":{"description":"ok"}}}}}}
+                """);
+        assertThat(service.generate(anonymousAlternative, OpenApiToolImportService.Options.defaults())
+                .tools().getFirst().enabled()).isTrue();
+
+        JsonNode twoSecuredAlternatives = JSON.readTree("""
+                {"openapi":"3.1.0","info":{"title":"x","version":"1"},"servers":[{"url":"https://api.example.com"}],
+                 "components":{"securitySchemes":{
+                   "key":{"type":"apiKey","in":"header","name":"X-Key"},
+                   "bearer":{"type":"http","scheme":"bearer"}}},
+                 "security":[{"key":[]},{"bearer":[]}],
+                 "paths":{"/x":{"get":{"operationId":"x","responses":{"200":{"description":"ok"}}}}}}
+                """);
+        ObjectNode overrides = JSON.createObjectNode();
+        overrides.putObject("bearer").put("auth_type", "bearer").putObject("auth_config").put("token", "secret");
+        var options = new OpenApiToolImportService.Options(null, "", false, overrides, null, null, true);
+        var tool = service.generate(twoSecuredAlternatives, options).tools().getFirst();
+        assertThat(tool.enabled()).isTrue();
+        assertThat(tool.authType()).isEqualTo("bearer");
+    }
+
+    @Test
+    void malformedOrOpenAuthOverrideCannotFailOpenSecuredOperation() throws Exception {
+        JsonNode document = JSON.readTree("""
+                {"openapi":"3.1.0","info":{"title":"x","version":"1"},"servers":[{"url":"https://api.example.com"}],
+                 "components":{"securitySchemes":{"key":{"type":"apiKey","in":"header","name":"X-Key"}}},
+                 "security":[{"key":[]}],
+                 "paths":{"/x":{"get":{"operationId":"x","responses":{"200":{"description":"ok"}}}}}}
+                """);
+        ObjectNode missingType = JSON.createObjectNode();
+        missingType.putObject("key").putObject("auth_config").put("value", "secret");
+        var missing = service.generate(document, new OpenApiToolImportService.Options(
+                null, "", false, missingType, null, null, true));
+        assertThat(missing.tools().getFirst().enabled()).isFalse();
+        assertThat(missing.warnings()).anyMatch(v -> v.contains("missing auth_type"));
+
+        ObjectNode open = JSON.createObjectNode();
+        open.putObject("key").put("auth_type", "open");
+        var downgraded = service.generate(document, new OpenApiToolImportService.Options(
+                null, "", false, open, null, null, true));
+        assertThat(downgraded.tools().getFirst().enabled()).isFalse();
+        assertThat(downgraded.warnings()).anyMatch(v -> v.contains("cannot downgrade"));
+    }
+
+    @Test
+    void normalizesOpenApi30NullableAndExclusiveBoundsToJsonSchema() throws Exception {
+        JsonNode document = JSON.readTree("""
+                {"openapi":"3.0.3","info":{"title":"x","version":"1"},"servers":[{"url":"https://api.example.com"}],
+                 "components":{"schemas":{"Maybe":{"nullable":true,"$ref":"#/components/schemas/Value"},
+                 "Value":{"type":"number","minimum":1,"exclusiveMinimum":true}}},
+                 "paths":{"/x":{"post":{"operationId":"x","requestBody":{"content":{"application/json":{"schema":{"$ref":"#/components/schemas/Maybe"}}}},
+                 "responses":{"200":{"description":"ok"}}}}}}
+                """);
+        var tool = service.generate(document, OpenApiToolImportService.Options.defaults()).tools().getFirst();
+        JsonNode maybe = tool.inputSchema().path("$defs").path("Maybe");
+        assertThat(maybe.path("anyOf").isArray()).isTrue();
+        assertThat(maybe.path("anyOf").get(1).path("type").asText()).isEqualTo("null");
+        JsonNode value = tool.inputSchema().path("$defs").path("Value");
+        assertThat(value.path("exclusiveMinimum").asInt()).isEqualTo(1);
+        assertThat(value.has("minimum")).isFalse();
+    }
+
+    @Test
+    void preservesRequestBodyEncodingMetadataForFormExecution() throws Exception {
+        JsonNode document = JSON.readTree("""
+                {"openapi":"3.1.0","info":{"title":"x","version":"1"},"servers":[{"url":"https://api.example.com"}],
+                 "paths":{"/x":{"post":{"operationId":"x","requestBody":{"content":{
+                   "application/x-www-form-urlencoded":{
+                     "schema":{"type":"object","properties":{"tags":{"type":"array","items":{"type":"string"}}}},
+                     "encoding":{"tags":{"style":"pipeDelimited","explode":false}}
+                   }}},"responses":{"200":{"description":"ok"}}}}}}
+                """);
+        var body = service.generate(document, OpenApiToolImportService.Options.defaults()).tools().getFirst()
+                .inputSchema().path("properties").path("body");
+        assertThat(body.path("x-clever-openapi-encoding").path("tags").path("style").asText())
+                .isEqualTo("pipeDelimited");
+        assertThat(body.path("x-clever-openapi-encoding").path("tags").path("explode").asBoolean()).isFalse();
+    }
+
+    @Test
+    void addsExplicitDefaultEncodingForFormAndMultipartBodies() throws Exception {
+        JsonNode document = JSON.readTree("""
+                {"openapi":"3.1.0","info":{"title":"x","version":"1"},"servers":[{"url":"https://api.example.com"}],
+                 "components":{"schemas":{"Form":{"type":"object","properties":{
+                   "prefs":{"type":"object","properties":{"theme":{"type":"string"}}},
+                   "tags":{"type":"array","items":{"type":"string"}},
+                   "file":{"type":"string","format":"binary"}}}}},
+                 "paths":{
+                   "/form":{"post":{"operationId":"form","requestBody":{"content":{
+                     "application/x-www-form-urlencoded":{"schema":{"$ref":"#/components/schemas/Form"}}}},
+                     "responses":{"200":{"description":"ok"}}}},
+                   "/upload":{"post":{"operationId":"upload","requestBody":{"content":{
+                     "multipart/form-data":{"schema":{"$ref":"#/components/schemas/Form"}}}},
+                     "responses":{"200":{"description":"ok"}}}}
+                 }}
+                """);
+        var result = service.generate(document, OpenApiToolImportService.Options.defaults());
+        var form = result.tools().stream().filter(v -> v.name().equals("form")).findFirst().orElseThrow();
+        JsonNode formEncoding = form.inputSchema().path("properties").path("body").path("x-clever-openapi-encoding");
+        assertThat(formEncoding.path("prefs").path("style").asText()).isEqualTo("form");
+        assertThat(formEncoding.path("prefs").path("explode").asBoolean()).isTrue();
+
+        var upload = result.tools().stream().filter(v -> v.name().equals("upload")).findFirst().orElseThrow();
+        JsonNode multipart = upload.inputSchema().path("properties").path("body").path("x-clever-openapi-encoding");
+        assertThat(multipart.path("prefs").path("content_type").asText()).isEqualTo("application/json");
+        assertThat(multipart.path("tags").path("content_type").asText()).isEqualTo("text/plain");
+        assertThat(multipart.path("file").path("content_type").asText()).isEqualTo("application/octet-stream");
+    }
+
+    @Test
+    void rejectsCredentialBearingServerUrlsAndIgnoresProtectedHeaderParameters() throws Exception {
+        JsonNode badServer = JSON.readTree("""
+                {"openapi":"3.1.0","info":{"title":"x","version":"1"},
+                 "servers":[{"url":"https://user:secret@api.example.com"}],
+                 "paths":{"/x":{"get":{"operationId":"x","responses":{"200":{"description":"ok"}}}}}}
+                """);
+        assertThatThrownBy(() -> service.generate(badServer, OpenApiToolImportService.Options.defaults()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("OpenAPI server URL");
+
+        JsonNode protectedHeader = JSON.readTree("""
+                {"openapi":"3.1.0","info":{"title":"x","version":"1"},"servers":[{"url":"https://api.example.com"}],
+                 "paths":{"/x":{"get":{"operationId":"x","parameters":[
+                   {"name":"Authorization","in":"header","schema":{"type":"string"}},
+                   {"name":"X-Safe","in":"header","schema":{"type":"string"}}],
+                   "responses":{"200":{"description":"ok"}}}}}}
+                """);
+        var result = service.generate(protectedHeader, OpenApiToolImportService.Options.defaults());
+        var tool = result.tools().getFirst();
+        assertThat(tool.headerMapping().has("Authorization")).isFalse();
+        assertThat(tool.headerMapping().has("X-Safe")).isTrue();
+        assertThat(result.warnings()).anyMatch(v -> v.contains("protected header") && v.contains("Authorization"));
+    }
+
+}

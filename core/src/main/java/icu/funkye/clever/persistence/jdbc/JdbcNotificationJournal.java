@@ -1,0 +1,127 @@
+package icu.funkye.clever.persistence.jdbc;
+
+import icu.funkye.clever.subscriptions.NotificationEvent;
+import icu.funkye.clever.subscriptions.NotificationEventDraft;
+import icu.funkye.clever.subscriptions.NotificationEventType;
+import icu.funkye.clever.subscriptions.NotificationJournal;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import icu.funkye.clever.registry.Visibility;
+import icu.funkye.clever.security.SecretCipher;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.Statement;
+import java.sql.Types;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
+import javax.sql.DataSource;
+
+/** JDBC-backed ordered event journal suitable for multi-replica notification fan-out. */
+public final class JdbcNotificationJournal implements NotificationJournal {
+    private static final ObjectMapper JSON = new ObjectMapper();
+    private final DataSource dataSource;
+    private final SecretCipher secretCipher;
+
+    public JdbcNotificationJournal(DataSource dataSource, SecretCipher secretCipher) {
+        this.dataSource = dataSource;
+        this.secretCipher = secretCipher;
+    }
+
+    @Override
+    public long publish(NotificationEventDraft value) throws Exception {
+        String sql = """
+                INSERT INTO clever_notification_event
+                (event_type,required_permission,visibility,team_id,owner_id,subject_id,gateway_id,entity_id,
+                 entity_key_enc,server_ids_json,payload_enc,created_at)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+                """;
+        try (Connection c = dataSource.getConnection();
+             PreparedStatement ps = c.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)) {
+            int i = 1;
+            ps.setString(i++, value.type().name());
+            ps.setString(i++, value.requiredPermission());
+            ps.setString(i++, value.visibility().wireValue());
+            nullable(ps, i++, value.teamId());
+            nullable(ps, i++, value.ownerId());
+            nullable(ps, i++, value.subjectId());
+            nullable(ps, i++, value.gatewayId());
+            nullable(ps, i++, value.entityId());
+            nullable(ps, i++, encryptNullable(value.entityKey()));
+            ps.setString(i++, JSON.writeValueAsString(value.serverIds()));
+            nullable(ps, i++, value.payload() == null ? null : secretCipher.encrypt(JSON.writeValueAsString(value.payload())));
+            ps.setLong(i, value.createdAt());
+            if (ps.executeUpdate() != 1) throw new IllegalStateException("notification event insert did not affect one row");
+            try (ResultSet keys = ps.getGeneratedKeys()) {
+                if (!keys.next()) throw new IllegalStateException("database did not return notification sequence");
+                return keys.getLong(1);
+            }
+        }
+    }
+
+    @Override
+    public List<NotificationEvent> readAfter(long sequence, int limit) throws Exception {
+        if (limit <= 0) return List.of();
+        String sql = "SELECT * FROM clever_notification_event WHERE sequence>? ORDER BY sequence";
+        List<NotificationEvent> result = new ArrayList<>(Math.min(limit, 256));
+        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setLong(1, sequence);
+            ps.setMaxRows(limit);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) result.add(read(rs));
+            }
+        }
+        return List.copyOf(result);
+    }
+
+    @Override
+    public long latestSequence() throws Exception {
+        try (Connection c = dataSource.getConnection(); Statement st = c.createStatement();
+             ResultSet rs = st.executeQuery("SELECT COALESCE(MAX(sequence),0) FROM clever_notification_event")) {
+            return rs.next() ? rs.getLong(1) : 0L;
+        }
+    }
+
+    @Override
+    public int deleteOlderThan(long createdAtExclusive) throws Exception {
+        try (Connection c = dataSource.getConnection();
+             PreparedStatement ps = c.prepareStatement("DELETE FROM clever_notification_event WHERE created_at<?")) {
+            ps.setLong(1, createdAtExclusive);
+            return ps.executeUpdate();
+        }
+    }
+
+    private NotificationEvent read(ResultSet rs) throws Exception {
+        String payloadEnc = rs.getString("payload_enc");
+        JsonNode payload = payloadEnc == null ? null : JSON.readTree(secretCipher.decrypt(payloadEnc));
+        return new NotificationEvent(
+                rs.getLong("sequence"), NotificationEventType.parse(rs.getString("event_type")),
+                rs.getString("required_permission"), Visibility.parse(rs.getString("visibility")),
+                rs.getString("team_id"), rs.getString("owner_id"), rs.getString("subject_id"),
+                rs.getString("gateway_id"), rs.getString("entity_id"), decryptNullable(rs.getString("entity_key_enc")),
+                parseServerIds(rs.getString("server_ids_json")), payload, rs.getLong("created_at"));
+    }
+
+    private Set<String> parseServerIds(String json) throws Exception {
+        if (json == null || json.isBlank()) return Set.of();
+        JsonNode node = JSON.readTree(json);
+        if (!node.isArray()) throw new IllegalStateException("invalid server_ids_json in notification journal");
+        LinkedHashSet<String> result = new LinkedHashSet<>();
+        for (JsonNode value : node) if (value.isTextual() && !value.asText().isBlank()) result.add(value.asText());
+        return Set.copyOf(result);
+    }
+
+    private String encryptNullable(String value) {
+        return value == null || value.isBlank() ? null : secretCipher.encrypt(value);
+    }
+
+    private String decryptNullable(String value) {
+        return value == null || value.isBlank() ? null : secretCipher.decrypt(value);
+    }
+
+    private static void nullable(PreparedStatement ps, int index, String value) throws Exception {
+        if (value == null) ps.setNull(index, Types.VARCHAR); else ps.setString(index, value);
+    }
+}

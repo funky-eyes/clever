@@ -1,0 +1,393 @@
+package icu.funkye.clever.persistence.jdbc;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import icu.funkye.clever.localcatalog.LocalCatalogBatchStore;
+import icu.funkye.clever.localcatalog.LocalCatalogStore;
+import icu.funkye.clever.localcatalog.LocalPromptRecord;
+import icu.funkye.clever.localcatalog.LocalResourceRecord;
+import icu.funkye.clever.localcatalog.LocalToolRecord;
+import icu.funkye.clever.persistence.StableKeyHash;
+import icu.funkye.clever.registry.Visibility;
+import icu.funkye.clever.security.SecretCipher;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+import javax.sql.DataSource;
+
+/** Portable JDBC implementation of the locally-authored catalog. */
+public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCatalogBatchStore {
+    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final String INSERT_TOOL_SQL = """
+            INSERT INTO clever_local_tool
+            (id,name,name_hash,display_name,url,request_type,description,headers_enc,input_schema,output_schema,
+             annotations_json,jsonpath_filter,tags_json,auth_type,auth_config_enc,rate_limit,timeout_ms,
+             base_url,path_template,query_mapping_json,header_mapping_json,cookie_mapping_json,body_mode,
+             body_argument,body_content_type,expose_passthrough,allowlist_json,
+             plugin_chain_pre_json,plugin_chain_post_json,enabled,visibility,team_id,owner_id,created_at,updated_at,version)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            """;
+    private static final String UPDATE_TOOL_SQL = """
+            UPDATE clever_local_tool SET
+            name=?,name_hash=?,display_name=?,url=?,request_type=?,description=?,headers_enc=?,input_schema=?,
+            output_schema=?,annotations_json=?,jsonpath_filter=?,tags_json=?,auth_type=?,auth_config_enc=?,
+            rate_limit=?,timeout_ms=?,base_url=?,path_template=?,query_mapping_json=?,header_mapping_json=?,
+            cookie_mapping_json=?,body_mode=?,body_argument=?,body_content_type=?,expose_passthrough=?,
+            allowlist_json=?,plugin_chain_pre_json=?,plugin_chain_post_json=?,
+            enabled=?,visibility=?,team_id=?,owner_id=?,updated_at=?,version=version+1
+            WHERE id=? AND version=?
+            """;
+    private final DataSource dataSource;
+    private final SecretCipher secretCipher;
+
+    public JdbcLocalCatalogStore(DataSource dataSource, SecretCipher secretCipher) {
+        this.dataSource = dataSource;
+        this.secretCipher = secretCipher;
+    }
+
+    @Override
+    public List<LocalToolRecord> listTools(boolean includeInactive) throws Exception {
+        String sql = "SELECT * FROM clever_local_tool" + (includeInactive ? "" : " WHERE enabled=TRUE") + " ORDER BY name,id";
+        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(sql); ResultSet rs = ps.executeQuery()) {
+            ArrayList<LocalToolRecord> result = new ArrayList<>();
+            while (rs.next()) result.add(readTool(rs));
+            return List.copyOf(result);
+        }
+    }
+
+    @Override
+    public Optional<LocalToolRecord> getTool(String id) throws Exception {
+        return oneTool("SELECT * FROM clever_local_tool WHERE id=?", id, null);
+    }
+
+    @Override
+    public Optional<LocalToolRecord> findToolByName(String name) throws Exception {
+        return oneTool("SELECT * FROM clever_local_tool WHERE name_hash=?", StableKeyHash.sha256(name), name);
+    }
+
+    @Override
+    public LocalToolRecord createTool(LocalToolRecord tool) throws Exception {
+        try (Connection c = dataSource.getConnection()) {
+            insertTool(c, tool);
+        }
+        return getTool(tool.id()).orElseThrow();
+    }
+
+    @Override
+    public LocalToolRecord updateTool(LocalToolRecord tool, long expectedVersion) throws Exception {
+        try (Connection c = dataSource.getConnection()) {
+            updateTool(c, tool, expectedVersion);
+        }
+        return getTool(tool.id()).orElseThrow();
+    }
+
+    @Override
+    public List<LocalToolRecord> writeToolsAtomically(List<LocalCatalogBatchStore.ToolWrite> writes) throws Exception {
+        if (writes == null || writes.isEmpty()) return List.of();
+        try (Connection c = dataSource.getConnection()) {
+            boolean originalAutoCommit = c.getAutoCommit();
+            try {
+                if (originalAutoCommit) c.setAutoCommit(false);
+                for (LocalCatalogBatchStore.ToolWrite write : writes) {
+                    if (write.create()) insertTool(c, write.value());
+                    else updateTool(c, write.value(), write.expectedVersion());
+                }
+                ArrayList<LocalToolRecord> committed = new ArrayList<>(writes.size());
+                for (LocalCatalogBatchStore.ToolWrite write : writes) {
+                    committed.add(toolById(c, write.value().id()).orElseThrow(() ->
+                            new IllegalStateException("Tool disappeared inside atomic write: " + write.value().id())));
+                }
+                c.commit();
+                return List.copyOf(committed);
+            } catch (Exception e) {
+                try { c.rollback(); } catch (SQLException rollback) { e.addSuppressed(rollback); }
+                throw e;
+            } finally {
+                if (originalAutoCommit) {
+                    try { c.setAutoCommit(true); } catch (SQLException ignored) { }
+                }
+            }
+        }
+    }
+
+    private void insertTool(Connection c, LocalToolRecord tool) throws Exception {
+        try (PreparedStatement ps = c.prepareStatement(INSERT_TOOL_SQL)) {
+            int i = 1;
+            ps.setString(i++, tool.id());
+            i = bindToolMutable(ps, tool, i);
+            ps.setLong(i++, tool.createdAt());
+            ps.setLong(i++, tool.updatedAt());
+            ps.setLong(i, tool.version());
+            ps.executeUpdate();
+        }
+    }
+
+    private void updateTool(Connection c, LocalToolRecord tool, long expectedVersion) throws Exception {
+        try (PreparedStatement ps = c.prepareStatement(UPDATE_TOOL_SQL)) {
+            int i = bindToolMutable(ps, tool, 1);
+            ps.setLong(i++, tool.updatedAt());
+            ps.setString(i++, tool.id());
+            ps.setLong(i, expectedVersion);
+            if (ps.executeUpdate() != 1) throw versionConflict("tool", tool.id(), expectedVersion);
+        }
+    }
+
+    private Optional<LocalToolRecord> toolById(Connection c, String id) throws Exception {
+        try (PreparedStatement ps = c.prepareStatement("SELECT * FROM clever_local_tool WHERE id=?")) {
+            ps.setString(1, id);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? Optional.of(readTool(rs)) : Optional.empty();
+            }
+        }
+    }
+
+    @Override public boolean deleteTool(String id) throws Exception { return delete("clever_local_tool", id); }
+
+    @Override
+    public List<LocalResourceRecord> listResources(boolean includeInactive) throws Exception {
+        String sql = "SELECT * FROM clever_local_resource" + (includeInactive ? "" : " WHERE enabled=TRUE") + " ORDER BY uri_hash,id";
+        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(sql); ResultSet rs = ps.executeQuery()) {
+            ArrayList<LocalResourceRecord> result = new ArrayList<>();
+            while (rs.next()) result.add(readResource(rs));
+            return List.copyOf(result);
+        }
+    }
+
+    @Override public Optional<LocalResourceRecord> getResource(String id) throws Exception {
+        return oneResource("SELECT * FROM clever_local_resource WHERE id=?", id, null);
+    }
+
+    @Override public Optional<LocalResourceRecord> findResourceByUri(String uri) throws Exception {
+        return oneResource("SELECT * FROM clever_local_resource WHERE uri_hash=?", StableKeyHash.sha256(uri), uri);
+    }
+
+    @Override
+    public LocalResourceRecord createResource(LocalResourceRecord resource) throws Exception {
+        String sql = """
+                INSERT INTO clever_local_resource
+                (id,uri,uri_hash,name,description,mime_type,content,tags_json,enabled,visibility,team_id,owner_id,
+                 created_at,updated_at,version) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                """;
+        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
+            bindResource(ps, resource, 1);
+            ps.executeUpdate();
+        }
+        return getResource(resource.id()).orElseThrow();
+    }
+
+    @Override
+    public LocalResourceRecord updateResource(LocalResourceRecord resource, long expectedVersion) throws Exception {
+        String sql = """
+                UPDATE clever_local_resource SET uri=?,uri_hash=?,name=?,description=?,mime_type=?,content=?,tags_json=?,
+                enabled=?,visibility=?,team_id=?,owner_id=?,updated_at=?,version=version+1 WHERE id=? AND version=?
+                """;
+        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
+            int i = 1;
+            ps.setString(i++, resource.uri()); ps.setString(i++, StableKeyHash.sha256(resource.uri()));
+            ps.setString(i++, resource.name()); ps.setString(i++, resource.description()); ps.setString(i++, resource.mimeType());
+            ps.setString(i++, resource.content()); ps.setString(i++, resource.tags() == null ? "[]" : json(resource.tags())); ps.setBoolean(i++, resource.enabled());
+            ps.setString(i++, resource.visibility().wireValue()); ps.setString(i++, resource.teamId()); ps.setString(i++, resource.ownerId());
+            ps.setLong(i++, resource.updatedAt()); ps.setString(i++, resource.id()); ps.setLong(i, expectedVersion);
+            if (ps.executeUpdate() != 1) throw versionConflict("resource", resource.id(), expectedVersion);
+        }
+        return getResource(resource.id()).orElseThrow();
+    }
+
+    @Override public boolean deleteResource(String id) throws Exception { return delete("clever_local_resource", id); }
+
+    @Override
+    public List<LocalPromptRecord> listPrompts(boolean includeInactive) throws Exception {
+        String sql = "SELECT * FROM clever_local_prompt" + (includeInactive ? "" : " WHERE enabled=TRUE") + " ORDER BY name,id";
+        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(sql); ResultSet rs = ps.executeQuery()) {
+            ArrayList<LocalPromptRecord> result = new ArrayList<>();
+            while (rs.next()) result.add(readPrompt(rs));
+            return List.copyOf(result);
+        }
+    }
+
+    @Override public Optional<LocalPromptRecord> getPrompt(String id) throws Exception {
+        return onePrompt("SELECT * FROM clever_local_prompt WHERE id=?", id, null);
+    }
+
+    @Override public Optional<LocalPromptRecord> findPromptByName(String name) throws Exception {
+        return onePrompt("SELECT * FROM clever_local_prompt WHERE name_hash=?", StableKeyHash.sha256(name), name);
+    }
+
+    @Override
+    public LocalPromptRecord createPrompt(LocalPromptRecord prompt) throws Exception {
+        String sql = """
+                INSERT INTO clever_local_prompt
+                (id,name,name_hash,display_name,description,template,arguments_json,tags_json,enabled,visibility,
+                 team_id,owner_id,created_at,updated_at,version) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                """;
+        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
+            bindPrompt(ps, prompt, 1);
+            ps.executeUpdate();
+        }
+        return getPrompt(prompt.id()).orElseThrow();
+    }
+
+    @Override
+    public LocalPromptRecord updatePrompt(LocalPromptRecord prompt, long expectedVersion) throws Exception {
+        String sql = """
+                UPDATE clever_local_prompt SET name=?,name_hash=?,display_name=?,description=?,template=?,arguments_json=?,
+                tags_json=?,enabled=?,visibility=?,team_id=?,owner_id=?,updated_at=?,version=version+1 WHERE id=? AND version=?
+                """;
+        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
+            int i = 1;
+            ps.setString(i++, prompt.name()); ps.setString(i++, StableKeyHash.sha256(prompt.name()));
+            ps.setString(i++, prompt.displayName()); ps.setString(i++, prompt.description()); ps.setString(i++, prompt.template());
+            ps.setString(i++, prompt.arguments() == null ? "[]" : json(prompt.arguments())); ps.setString(i++, prompt.tags() == null ? "[]" : json(prompt.tags())); ps.setBoolean(i++, prompt.enabled());
+            ps.setString(i++, prompt.visibility().wireValue()); ps.setString(i++, prompt.teamId()); ps.setString(i++, prompt.ownerId());
+            ps.setLong(i++, prompt.updatedAt()); ps.setString(i++, prompt.id()); ps.setLong(i, expectedVersion);
+            if (ps.executeUpdate() != 1) throw versionConflict("prompt", prompt.id(), expectedVersion);
+        }
+        return getPrompt(prompt.id()).orElseThrow();
+    }
+
+    @Override public boolean deletePrompt(String id) throws Exception { return delete("clever_local_prompt", id); }
+
+    private Optional<LocalToolRecord> oneTool(String sql, String argument, String exactName) throws Exception {
+        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setString(1, argument);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) return Optional.empty();
+                LocalToolRecord record = readTool(rs);
+                return exactName == null || exactName.equals(record.name()) ? Optional.of(record) : Optional.empty();
+            }
+        }
+    }
+
+    private Optional<LocalResourceRecord> oneResource(String sql, String argument, String exactUri) throws Exception {
+        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setString(1, argument);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) return Optional.empty();
+                LocalResourceRecord record = readResource(rs);
+                return exactUri == null || exactUri.equals(record.uri()) ? Optional.of(record) : Optional.empty();
+            }
+        }
+    }
+
+    private Optional<LocalPromptRecord> onePrompt(String sql, String argument, String exactName) throws Exception {
+        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setString(1, argument);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) return Optional.empty();
+                LocalPromptRecord record = readPrompt(rs);
+                return exactName == null || exactName.equals(record.name()) ? Optional.of(record) : Optional.empty();
+            }
+        }
+    }
+
+    private boolean delete(String table, String id) throws SQLException {
+        // table is an internal constant selected by callers above, never user input.
+        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement("DELETE FROM " + table + " WHERE id=?")) {
+            ps.setString(1, id);
+            return ps.executeUpdate() == 1;
+        }
+    }
+
+    private int bindToolMutable(PreparedStatement ps, LocalToolRecord tool, int i) throws Exception {
+        ps.setString(i++, tool.name()); ps.setString(i++, StableKeyHash.sha256(tool.name()));
+        ps.setString(i++, tool.displayName()); ps.setString(i++, tool.url()); ps.setString(i++, tool.requestType());
+        ps.setString(i++, tool.description()); ps.setString(i++, encryptedJson(tool.headers()));
+        ps.setString(i++, tool.inputSchema() == null ? "{}" : json(tool.inputSchema()));
+        ps.setString(i++, json(tool.outputSchema()));
+        ps.setString(i++, json(tool.annotations())); ps.setString(i++, tool.jsonPathFilter());
+        ps.setString(i++, tool.tags() == null ? "[]" : json(tool.tags()));
+        ps.setString(i++, tool.authType()); ps.setString(i++, encryptedJson(tool.authConfig()));
+        if (tool.rateLimit() == null) ps.setNull(i++, java.sql.Types.INTEGER); else ps.setInt(i++, tool.rateLimit());
+        if (tool.timeoutMs() == null) ps.setNull(i++, java.sql.Types.BIGINT); else ps.setLong(i++, tool.timeoutMs());
+        ps.setString(i++, tool.baseUrl()); ps.setString(i++, tool.pathTemplate());
+        ps.setString(i++, json(tool.queryMapping())); ps.setString(i++, json(tool.headerMapping()));
+        ps.setString(i++, json(tool.cookieMapping())); ps.setString(i++, tool.bodyMode());
+        ps.setString(i++, tool.bodyArgument()); ps.setString(i++, tool.bodyContentType());
+        ps.setBoolean(i++, tool.exposePassthrough()); ps.setString(i++, json(tool.allowlist()));
+        ps.setString(i++, json(tool.pluginChainPre())); ps.setString(i++, json(tool.pluginChainPost()));
+        ps.setBoolean(i++, tool.enabled()); ps.setString(i++, tool.visibility().wireValue()); ps.setString(i++, tool.teamId());
+        ps.setString(i++, tool.ownerId());
+        return i;
+    }
+
+    private void bindResource(PreparedStatement ps, LocalResourceRecord resource, int i) throws Exception {
+        ps.setString(i++, resource.id()); ps.setString(i++, resource.uri()); ps.setString(i++, StableKeyHash.sha256(resource.uri()));
+        ps.setString(i++, resource.name()); ps.setString(i++, resource.description()); ps.setString(i++, resource.mimeType());
+        ps.setString(i++, resource.content()); ps.setString(i++, resource.tags() == null ? "[]" : json(resource.tags())); ps.setBoolean(i++, resource.enabled());
+        ps.setString(i++, resource.visibility().wireValue()); ps.setString(i++, resource.teamId()); ps.setString(i++, resource.ownerId());
+        ps.setLong(i++, resource.createdAt()); ps.setLong(i++, resource.updatedAt()); ps.setLong(i, resource.version());
+    }
+
+    private void bindPrompt(PreparedStatement ps, LocalPromptRecord prompt, int i) throws Exception {
+        ps.setString(i++, prompt.id()); ps.setString(i++, prompt.name()); ps.setString(i++, StableKeyHash.sha256(prompt.name()));
+        ps.setString(i++, prompt.displayName()); ps.setString(i++, prompt.description()); ps.setString(i++, prompt.template());
+        ps.setString(i++, prompt.arguments() == null ? "[]" : json(prompt.arguments())); ps.setString(i++, prompt.tags() == null ? "[]" : json(prompt.tags())); ps.setBoolean(i++, prompt.enabled());
+        ps.setString(i++, prompt.visibility().wireValue()); ps.setString(i++, prompt.teamId()); ps.setString(i++, prompt.ownerId());
+        ps.setLong(i++, prompt.createdAt()); ps.setLong(i++, prompt.updatedAt()); ps.setLong(i, prompt.version());
+    }
+
+    private LocalToolRecord readTool(ResultSet rs) throws Exception {
+        return new LocalToolRecord(rs.getString("id"), rs.getString("name"), rs.getString("display_name"),
+                rs.getString("url"), rs.getString("request_type"), rs.getString("description"),
+                decryptedJson(rs.getString("headers_enc")), parseJson(rs.getString("input_schema")),
+                parseJson(rs.getString("output_schema")), parseJson(rs.getString("annotations_json")),
+                rs.getString("jsonpath_filter"), parseJson(rs.getString("tags_json")), rs.getString("auth_type"),
+                decryptedJson(rs.getString("auth_config_enc")), nullableInt(rs, "rate_limit"), nullableLong(rs, "timeout_ms"),
+                rs.getString("base_url"), rs.getString("path_template"), parseJson(rs.getString("query_mapping_json")),
+                parseJson(rs.getString("header_mapping_json")), parseJson(rs.getString("cookie_mapping_json")),
+                rs.getString("body_mode"), rs.getString("body_argument"), rs.getString("body_content_type"),
+                rs.getBoolean("expose_passthrough"),
+                parseJson(rs.getString("allowlist_json")), parseJson(rs.getString("plugin_chain_pre_json")),
+                parseJson(rs.getString("plugin_chain_post_json")),
+                rs.getBoolean("enabled"), Visibility.parse(rs.getString("visibility")), rs.getString("team_id"),
+                rs.getString("owner_id"), rs.getLong("created_at"), rs.getLong("updated_at"), rs.getLong("version"));
+    }
+
+    private static LocalResourceRecord readResource(ResultSet rs) throws Exception {
+        return new LocalResourceRecord(rs.getString("id"), rs.getString("uri"), rs.getString("name"),
+                rs.getString("description"), rs.getString("mime_type"), rs.getString("content"), parseJson(rs.getString("tags_json")),
+                rs.getBoolean("enabled"), Visibility.parse(rs.getString("visibility")), rs.getString("team_id"), rs.getString("owner_id"),
+                rs.getLong("created_at"), rs.getLong("updated_at"), rs.getLong("version"));
+    }
+
+    private static LocalPromptRecord readPrompt(ResultSet rs) throws Exception {
+        return new LocalPromptRecord(rs.getString("id"), rs.getString("name"), rs.getString("display_name"),
+                rs.getString("description"), rs.getString("template"), parseJson(rs.getString("arguments_json")),
+                parseJson(rs.getString("tags_json")), rs.getBoolean("enabled"), Visibility.parse(rs.getString("visibility")),
+                rs.getString("team_id"), rs.getString("owner_id"), rs.getLong("created_at"), rs.getLong("updated_at"), rs.getLong("version"));
+    }
+
+    private static Integer nullableInt(ResultSet rs, String column) throws SQLException {
+        int value = rs.getInt(column); return rs.wasNull() ? null : value;
+    }
+
+    private static Long nullableLong(ResultSet rs, String column) throws SQLException {
+        long value = rs.getLong(column); return rs.wasNull() ? null : value;
+    }
+
+    private String encryptedJson(JsonNode node) throws Exception {
+        if (node == null || node.isNull() || node.isEmpty()) return null;
+        return secretCipher.encrypt(JSON.writeValueAsString(node));
+    }
+
+    private JsonNode decryptedJson(String encrypted) throws Exception {
+        return encrypted == null || encrypted.isBlank() ? null : parseJson(secretCipher.decrypt(encrypted));
+    }
+
+    private static String json(JsonNode node) throws Exception {
+        return node == null || node.isNull() ? null : JSON.writeValueAsString(node);
+    }
+
+    private static JsonNode parseJson(String value) throws Exception {
+        return value == null || value.isBlank() ? null : JSON.readTree(value);
+    }
+
+    private static IllegalStateException versionConflict(String type, String id, long expectedVersion) {
+        return new IllegalStateException("Local " + type + " version conflict or missing entity: id=" + id
+                + ", expectedVersion=" + expectedVersion);
+    }
+}

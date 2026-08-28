@@ -1,0 +1,98 @@
+package icu.funkye.clever.mcp;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import icu.funkye.clever.routing.GatewayRequest;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.Map;
+import org.junit.jupiter.api.Test;
+
+class McpHeaderCodecTest {
+    private static final ObjectMapper JSON = new ObjectMapper();
+
+    @Test
+    void base64SentinelRoundTripsUnicodeAndLiteralSentinel() {
+        String unicode = "租户-你好";
+        assertThat(McpHeaderCodec.decodeHeaderValue(McpHeaderCodec.encodeHeaderValue(unicode))).isEqualTo(unicode);
+
+        String literal = "=?base64?not-a-token?=";
+        String encoded = McpHeaderCodec.encodeHeaderValue(literal);
+        assertThat(encoded).isNotEqualTo(literal);
+        assertThat(McpHeaderCodec.decodeHeaderValue(encoded)).isEqualTo(literal);
+    }
+
+    @Test
+    void nestedReachablePropertyMayMirrorIntoHeader() throws Exception {
+        JsonNode tool = JSON.readTree("""
+                {"inputSchema":{"type":"object","properties":{"auth":{"type":"object","properties":{"tenant":{"type":"string","x-mcp-header":"Tenant"}}}}}}
+                """);
+        JsonNode arguments = JSON.readTree("{\"auth\":{\"tenant\":\"acme\"}}");
+
+        assertThat(McpHeaderCodec.validToolDefinition(tool)).isTrue();
+        McpHeaderCodec.validateToolCall(tool, arguments, request(Map.of("mcp-param-tenant", List.of("acme"))));
+    }
+
+    @Test
+    void numberTypeAndDynamicallyReachableAnnotationsAreRejected() throws Exception {
+        JsonNode number = JSON.readTree("""
+                {"inputSchema":{"type":"object","properties":{"score":{"type":"number","x-mcp-header":"Score"}}}}
+                """);
+        JsonNode arrayItem = JSON.readTree("""
+                {"inputSchema":{"type":"object","properties":{"items":{"type":"array","items":{"type":"string","x-mcp-header":"Item"}}}}}
+                """);
+        JsonNode composed = JSON.readTree("""
+                {"inputSchema":{"type":"object","properties":{"value":{"allOf":[{"type":"string","x-mcp-header":"Value"}]}}}}
+                """);
+
+        assertThat(McpHeaderCodec.validToolDefinition(number)).isFalse();
+        assertThat(McpHeaderCodec.validToolDefinition(arrayItem)).isFalse();
+        assertThat(McpHeaderCodec.validToolDefinition(composed)).isFalse();
+    }
+
+    @Test
+    void headerNamesAreCaseInsensitivelyUniqueAndMustBeRfcTokens() throws Exception {
+        JsonNode duplicate = JSON.readTree("""
+                {"inputSchema":{"type":"object","properties":{"a":{"type":"string","x-mcp-header":"Tenant"},"b":{"type":"string","x-mcp-header":"tenant"}}}}
+                """);
+        JsonNode invalid = JSON.readTree("""
+                {"inputSchema":{"type":"object","properties":{"a":{"type":"string","x-mcp-header":"Bad Header"}}}}
+                """);
+
+        assertThat(McpHeaderCodec.validToolDefinition(duplicate)).isFalse();
+        assertThat(McpHeaderCodec.validToolDefinition(invalid)).isFalse();
+    }
+
+    @Test
+    void integerMirroringIsNumericButRestrictedToJavascriptSafeRange() throws Exception {
+        JsonNode tool = JSON.readTree("""
+                {"inputSchema":{"type":"object","properties":{"sequence":{"type":"integer","x-mcp-header":"Sequence"}}}}
+                """);
+        McpHeaderCodec.validateToolCall(tool, JSON.readTree("{\"sequence\":42}"),
+                request(Map.of("mcp-param-sequence", List.of("042"))));
+
+        assertThatThrownBy(() -> McpHeaderCodec.validateToolCall(
+                tool, JSON.readTree("{\"sequence\":9007199254740992}"),
+                request(Map.of("mcp-param-sequence", List.of("9007199254740992")))))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("safe integer range");
+    }
+
+    @Test
+    void missingMirroredHeaderIsHeaderMismatch() throws Exception {
+        JsonNode tool = JSON.readTree("""
+                {"inputSchema":{"type":"object","properties":{"tenant":{"type":"string","x-mcp-header":"Tenant"}}}}
+                """);
+        assertThatThrownBy(() -> McpHeaderCodec.validateToolCall(
+                tool, JSON.readTree("{\"tenant\":\"acme\"}"), request(Map.of())))
+                .isInstanceOf(McpServiceException.class)
+                .satisfies(error -> assertThat(((McpServiceException) error).code()).isEqualTo(-32020));
+    }
+
+    private static GatewayRequest request(Map<String, List<String>> headers) {
+        return new GatewayRequest("POST", "/mcp", "", headers, new byte[0], null);
+    }
+}

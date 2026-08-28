@@ -1,0 +1,2551 @@
+diff --git a/core/src/main/java/icu/funkye/clever/CleverApplication.java b/core/src/main/java/icu/funkye/clever/CleverApplication.java
+index 9d439a8..7945541 100644
+--- a/core/src/main/java/icu/funkye/clever/CleverApplication.java
++++ b/core/src/main/java/icu/funkye/clever/CleverApplication.java
+@@ -23,8 +23,19 @@ import icu.funkye.clever.roots.RootApi;
+ import icu.funkye.clever.roots.RootService;
+ import icu.funkye.clever.routing.Router;
+ import icu.funkye.clever.security.SecretCipher;
++import icu.funkye.clever.servers.JdbcServerStore;
++import icu.funkye.clever.servers.ServerManagementApi;
++import icu.funkye.clever.servers.ServerRegistryService;
++import icu.funkye.clever.servers.ServerStore;
++import icu.funkye.clever.servers.VirtualServerMcpHandler;
+ import icu.funkye.clever.search.SearchApi;
+ import icu.funkye.clever.server.CleverServer;
++import icu.funkye.clever.tasks.JdbcTaskStore;
++import icu.funkye.clever.tasks.TaskStore;
++import icu.funkye.clever.subscriptions.JdbcNotificationJournal;
++import icu.funkye.clever.subscriptions.NotificationJournal;
++import icu.funkye.clever.subscriptions.RegistryChangePublisher;
++import icu.funkye.clever.subscriptions.SubscriptionService;
+ import icu.funkye.clever.upstream.McpUpstreamClient;
+ import org.slf4j.Logger;
+ import org.slf4j.LoggerFactory;
+@@ -39,6 +50,11 @@ public final class CleverApplication {
+         CleverDatabase database = new CleverDatabase(config);
+         SecretCipher secretCipher = SecretCipher.fromBase64(config.encryptionKey());
+         RegistryStore store = new JdbcRegistryStore(database.dataSource(), secretCipher);
++        ServerStore serverStore = new JdbcServerStore(database.dataSource());
++        ServerRegistryService serverRegistry = new ServerRegistryService(serverStore, store);
++        TaskStore taskStore = new JdbcTaskStore(database.dataSource(), secretCipher);
++        NotificationJournal notificationJournal = new JdbcNotificationJournal(database.dataSource(), secretCipher);
++        RegistryChangePublisher registryChanges = new RegistryChangePublisher(notificationJournal, store, serverStore);
+         ApiTokenStore tokenStore = new JdbcApiTokenStore(database.dataSource());
+         JdbcIdentityStore identities = new JdbcIdentityStore(database.dataSource());
+         identities.ensureBuiltInRoles();
+@@ -46,7 +62,9 @@ public final class CleverApplication {
+         LocalJwtService jwt = new LocalJwtService(config.jwtSecret());
+         AuthService auth = new AuthService(config, jwt, tokenStore, identities);
+         McpUpstreamClient upstream = new McpUpstreamClient(config);
+-        GatewayRegistryService gatewayRegistry = new GatewayRegistryService(store, upstream);
++        GatewayRegistryService gatewayRegistry = new GatewayRegistryService(store, upstream, registryChanges);
++        SubscriptionService subscriptions = new SubscriptionService(auth, config.authRequired(), store, serverStore,
++                taskStore, upstream, notificationJournal, config);
+         RootService roots = new RootService(config);
+ 
+         Router router = new Router();
+@@ -54,8 +72,13 @@ public final class CleverApplication {
+                 "{\"status\":\"UP\",\"name\":\"clever\",\"protocol\":\"2026-07-28\"}"));
+         router.get("/", request -> GatewayResponse.redirect("/console/"));
+         router.getPrefix("/console/", request -> GatewayResponse.classpathAsset(request.path(), "/static/"));
+-        router.post("/mcp", new McpGatewayHandler(new JdbcMcpGatewayService(store, upstream), auth, config.authRequired()));
+-        new ManagementApi(store, gatewayRegistry, auth).register(router);
++        router.post("/mcp", new McpGatewayHandler(
++                new JdbcMcpGatewayService(store, upstream, taskStore, serverStore, null), auth,
++                config.authRequired(), subscriptions, null));
++        router.post("/servers/{id}/mcp", new VirtualServerMcpHandler(
++                serverStore, store, upstream, taskStore, auth, config.authRequired(), subscriptions));
++        new ManagementApi(store, gatewayRegistry, auth, registryChanges).register(router);
++        new ServerManagementApi(serverStore, serverRegistry, auth, identities, registryChanges).register(router);
+         new TokenApi(auth, tokenStore, jwt).register(router);
+         new AuthApi(identities, jwt, config).register(router);
+         new IdentityAdminApi(auth, identities).register(router);
+@@ -65,6 +88,7 @@ public final class CleverApplication {
+ 
+         CleverServer server = new CleverServer(config, router);
+         Runtime.getRuntime().addShutdownHook(Thread.ofPlatform().name("clever-shutdown").unstarted(() -> {
++            subscriptions.close();
+             try { server.close(); } finally { database.close(); }
+         }));
+         try {
+@@ -74,6 +98,7 @@ public final class CleverApplication {
+                     config.managementBootstrapToken().isPresent() ? "bootstrap-token" : "disabled");
+             server.await();
+         } catch (Throwable t) {
++            subscriptions.close();
+             server.close();
+             database.close();
+             throw t;
+diff --git a/core/src/main/java/icu/funkye/clever/config/CleverConfig.java b/core/src/main/java/icu/funkye/clever/config/CleverConfig.java
+index 270344a..5d2d123 100644
+--- a/core/src/main/java/icu/funkye/clever/config/CleverConfig.java
++++ b/core/src/main/java/icu/funkye/clever/config/CleverConfig.java
+@@ -48,7 +48,13 @@ public record CleverConfig(
+         Optional<String> oidcJwksUri,
+         boolean oidcJitProvisioning,
+         Duration oidcJwksCacheTtl,
+-        boolean oidcAllowHttp) {
++        boolean oidcAllowHttp,
++        int maxSubscriptions,
++        Duration subscriptionPollInterval,
++        Duration subscriptionHeartbeatInterval,
++        Duration subscriptionMaxLifetime,
++        Duration notificationJournalRetention,
++        Duration taskPollLease) {
+ 
+     public CleverConfig {
+         allowedOrigins = Set.copyOf(allowedOrigins);
+@@ -59,6 +65,24 @@ public record CleverConfig(
+         if (oidcIssuer.isPresent() != oidcAudience.isPresent()) {
+             throw new IllegalArgumentException("CLEVER_OIDC_ISSUER and CLEVER_OIDC_AUDIENCE must be configured together");
+         }
++        if (maxSubscriptions <= 0) {
++            throw new IllegalArgumentException("maxSubscriptions must be positive");
++        }
++        if (subscriptionPollInterval.isNegative() || subscriptionPollInterval.isZero()) {
++            throw new IllegalArgumentException("subscriptionPollInterval must be positive");
++        }
++        if (subscriptionHeartbeatInterval.isNegative() || subscriptionHeartbeatInterval.isZero()) {
++            throw new IllegalArgumentException("subscriptionHeartbeatInterval must be positive");
++        }
++        if (subscriptionMaxLifetime.isNegative() || subscriptionMaxLifetime.isZero()) {
++            throw new IllegalArgumentException("subscriptionMaxLifetime must be positive");
++        }
++        if (notificationJournalRetention.isNegative() || notificationJournalRetention.isZero()) {
++            throw new IllegalArgumentException("notificationJournalRetention must be positive");
++        }
++        if (taskPollLease.isNegative() || taskPollLease.isZero()) {
++            throw new IllegalArgumentException("taskPollLease must be positive");
++        }
+     }
+ 
+     public static CleverConfig fromSystem() {
+@@ -106,7 +130,13 @@ public record CleverConfig(
+                 optionalValue("CLEVER_OIDC_JWKS_URI"),
+                 boolValue("CLEVER_OIDC_JIT_PROVISIONING", true),
+                 Duration.ofSeconds(intValue("CLEVER_OIDC_JWKS_CACHE_TTL_SECONDS", 300)),
+-                boolValue("CLEVER_OIDC_ALLOW_HTTP", false));
++                boolValue("CLEVER_OIDC_ALLOW_HTTP", false),
++                intValue("CLEVER_MAX_SUBSCRIPTIONS", 1024),
++                Duration.ofMillis(intValue("CLEVER_SUBSCRIPTION_POLL_INTERVAL_MS", 500)),
++                Duration.ofSeconds(intValue("CLEVER_SUBSCRIPTION_HEARTBEAT_SECONDS", 15)),
++                Duration.ofSeconds(intValue("CLEVER_SUBSCRIPTION_MAX_LIFETIME_SECONDS", 30 * 60)),
++                Duration.ofSeconds(intValue("CLEVER_NOTIFICATION_JOURNAL_RETENTION_SECONDS", 60 * 60)),
++                Duration.ofMillis(intValue("CLEVER_TASK_POLL_LEASE_MS", 2_000)));
+     }
+ 
+     public boolean tlsEnabled() {
+diff --git a/core/src/main/java/icu/funkye/clever/execution/BusinessExecutor.java b/core/src/main/java/icu/funkye/clever/execution/BusinessExecutor.java
+index cb1951a..13cc144 100644
+--- a/core/src/main/java/icu/funkye/clever/execution/BusinessExecutor.java
++++ b/core/src/main/java/icu/funkye/clever/execution/BusinessExecutor.java
+@@ -4,19 +4,24 @@ import java.util.concurrent.Callable;
+ import java.util.concurrent.CompletableFuture;
+ import java.util.concurrent.ExecutorService;
+ import java.util.concurrent.Executors;
++import java.util.concurrent.RejectedExecutionException;
+ 
+ public final class BusinessExecutor implements AutoCloseable {
+     private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
+ 
+     public <T> CompletableFuture<T> submit(Callable<T> task) {
+         CompletableFuture<T> future = new CompletableFuture<>();
+-        executor.submit(() -> {
+-            try {
+-                future.complete(task.call());
+-            } catch (Throwable t) {
+-                future.completeExceptionally(t);
+-            }
+-        });
++        try {
++            executor.submit(() -> {
++                try {
++                    future.complete(task.call());
++                } catch (Throwable t) {
++                    future.completeExceptionally(t);
++                }
++            });
++        } catch (RejectedExecutionException e) {
++            future.completeExceptionally(e);
++        }
+         return future;
+     }
+ 
+diff --git a/core/src/main/java/icu/funkye/clever/management/ManagementApi.java b/core/src/main/java/icu/funkye/clever/management/ManagementApi.java
+index abee28a..b3d1f0f 100644
+--- a/core/src/main/java/icu/funkye/clever/management/ManagementApi.java
++++ b/core/src/main/java/icu/funkye/clever/management/ManagementApi.java
+@@ -21,7 +21,10 @@ import icu.funkye.clever.routing.GatewayHandler;
+ import icu.funkye.clever.routing.GatewayRequest;
+ import icu.funkye.clever.routing.GatewayResponse;
+ import icu.funkye.clever.routing.Router;
++import icu.funkye.clever.subscriptions.RegistryChangePublisher;
+ import java.nio.charset.StandardCharsets;
++import java.util.Base64;
++import java.util.ArrayList;
+ import java.util.List;
+ import java.util.Map;
+ import java.util.UUID;
+@@ -32,11 +35,18 @@ public final class ManagementApi {
+     private final RegistryStore store;
+     private final GatewayRegistryService registry;
+     private final AuthService auth;
++    private final RegistryChangePublisher changes;
+ 
+     public ManagementApi(RegistryStore store, GatewayRegistryService registry, AuthService auth) {
++        this(store, registry, auth, null);
++    }
++
++    public ManagementApi(RegistryStore store, GatewayRegistryService registry, AuthService auth,
++                         RegistryChangePublisher changes) {
+         this.store = store;
+         this.registry = registry;
+         this.auth = auth;
++        this.changes = changes;
+     }
+ 
+     public void register(Router router) {
+@@ -71,11 +81,17 @@ public final class ManagementApi {
+     }
+ 
+     private GatewayResponse listGateways(GatewayRequest request) throws Exception {
+-        ArrayNode array = JSON.createArrayNode();
++        boolean includeInactive = queryBoolean(request, "include_inactive", false);
++        String teamId = request.queryParam("team_id");
++        Visibility visibility = queryVisibility(request);
++        List<ObjectNode> values = new ArrayList<>();
+         for (GatewayRecord gateway : store.listGateways()) {
+-            if (can(request.principal(), "gateways.read", gateway)) array.add(gatewayJson(gateway));
++            if (!includeInactive && !gateway.enabled()) continue;
++            if (teamId != null && !java.util.Objects.equals(teamId, gateway.teamId())) continue;
++            if (visibility != null && visibility != gateway.visibility()) continue;
++            if (can(request.principal(), "gateways.read", gateway)) values.add(gatewayJson(gateway));
+         }
+-        return GatewayResponse.json(200, array.toString());
++        return paginated(request, "gateways", values);
+     }
+ 
+     private GatewayResponse getGateway(GatewayRequest request) throws Exception {
+@@ -103,7 +119,7 @@ public final class ManagementApi {
+                 bool(body, "enabled", true), visibility, teamId, ownerId, stringMap(body.get("add_headers")),
+                 stringList(body.get("remove_headers")), now, now, 0, 0, 0, 0);
+         GatewayRecord created = registry.createAndRefresh(candidate);
+-        return GatewayResponse.json(201, gatewayJson(created).toString());
++        return GatewayResponse.json(200, gatewayJson(created).toString());
+     }
+ 
+     private GatewayResponse updateGateway(GatewayRequest request) throws Exception {
+@@ -130,14 +146,25 @@ public final class ManagementApi {
+                 body.has("remove_headers") ? stringList(body.get("remove_headers")) : existing.removeHeaders(),
+                 existing.createdAt(), System.currentTimeMillis(), existing.version(), existing.toolCount(),
+                 existing.promptCount(), existing.resourceCount());
+-        return GatewayResponse.json(200, gatewayJson(store.updateGateway(update)).toString());
++        boolean listVisibilityChanged = existing.enabled() != update.enabled()
++                || existing.visibility() != update.visibility()
++                || !java.util.Objects.equals(existing.teamId(), update.teamId())
++                || !java.util.Objects.equals(existing.ownerId(), update.ownerId());
++        RegistryChangePublisher.GatewayImpact impact = listVisibilityChanged && changes != null
++                ? changes.captureGatewayImpact(existing.id()) : null;
++        GatewayRecord updated = store.updateGateway(update);
++        if (impact != null) changes.publishGatewayImpact(updated, impact);
++        return GatewayResponse.json(200, gatewayJson(updated).toString());
+     }
+ 
+     private GatewayResponse deleteGateway(GatewayRequest request) throws Exception {
+         GatewayRecord existing = store.getGateway(request.pathParam("id")).orElse(null);
+         if (existing == null || !visible(request.principal(), existing)) return error(404, "Gateway not found");
+         if (!can(request.principal(), "gateways.delete", existing)) return error(403, "Missing permission for Gateway scope");
+-        return store.deleteGateway(existing.id()) ? GatewayResponse.empty(204) : error(404, "Gateway not found");
++        RegistryChangePublisher.GatewayImpact impact = changes == null ? null : changes.captureGatewayImpact(existing.id());
++        if (!store.deleteGateway(existing.id())) return error(404, "Gateway not found");
++        if (impact != null) changes.publishGatewayImpact(existing, impact);
++        return GatewayResponse.empty(204);
+     }
+ 
+     private GatewayResponse refreshGateway(GatewayRequest request) throws Exception {
+@@ -149,21 +176,120 @@ public final class ManagementApi {
+     }
+ 
+     private GatewayResponse listTools(GatewayRequest request) throws Exception {
+-        ArrayNode array = JSON.createArrayNode();
+-        for (ToolRecord tool : store.listTools()) if (PermissionPolicy.can(request.principal(), "tools.read", tool.visibility(), tool.teamId(), tool.ownerId())) array.add(toolJson(tool));
+-        return GatewayResponse.json(200, array.toString());
++        boolean includeInactive = queryBoolean(request, "include_inactive", false);
++        String teamId = request.queryParam("team_id");
++        String gatewayId = request.queryParam("gateway_id");
++        Visibility visibility = queryVisibility(request);
++        List<ObjectNode> values = new ArrayList<>();
++        for (ToolRecord tool : store.listTools(includeInactive)) {
++            if (teamId != null && !java.util.Objects.equals(teamId, tool.teamId())) continue;
++            if (gatewayId != null && !gatewayId.equals(tool.gatewayId())) continue;
++            if (visibility != null && visibility != tool.visibility()) continue;
++            if (PermissionPolicy.can(request.principal(), "tools.read", tool.visibility(), tool.teamId(), tool.ownerId())) {
++                values.add(toolJson(tool));
++            }
++        }
++        return paginated(request, "tools", values);
+     }
+ 
+     private GatewayResponse listResources(GatewayRequest request) throws Exception {
+-        ArrayNode array = JSON.createArrayNode();
+-        for (ResourceRecord resource : store.listResources()) if (PermissionPolicy.can(request.principal(), "resources.read", resource.visibility(), resource.teamId(), resource.ownerId())) array.add(resourceJson(resource));
+-        return GatewayResponse.json(200, array.toString());
++        boolean includeInactive = queryBoolean(request, "include_inactive", false);
++        String teamId = request.queryParam("team_id");
++        Visibility visibility = queryVisibility(request);
++        List<ObjectNode> values = new ArrayList<>();
++        for (ResourceRecord resource : store.listResources(includeInactive)) {
++            if (teamId != null && !java.util.Objects.equals(teamId, resource.teamId())) continue;
++            if (visibility != null && visibility != resource.visibility()) continue;
++            if (PermissionPolicy.can(request.principal(), "resources.read", resource.visibility(), resource.teamId(), resource.ownerId())) {
++                values.add(resourceJson(resource));
++            }
++        }
++        return paginated(request, "resources", values);
+     }
+ 
+     private GatewayResponse listPrompts(GatewayRequest request) throws Exception {
+-        ArrayNode array = JSON.createArrayNode();
+-        for (PromptRecord prompt : store.listPrompts()) if (PermissionPolicy.can(request.principal(), "prompts.read", prompt.visibility(), prompt.teamId(), prompt.ownerId())) array.add(promptJson(prompt));
+-        return GatewayResponse.json(200, array.toString());
++        boolean includeInactive = queryBoolean(request, "include_inactive", false);
++        String teamId = request.queryParam("team_id");
++        Visibility visibility = queryVisibility(request);
++        List<ObjectNode> values = new ArrayList<>();
++        for (PromptRecord prompt : store.listPrompts(includeInactive)) {
++            if (teamId != null && !java.util.Objects.equals(teamId, prompt.teamId())) continue;
++            if (visibility != null && visibility != prompt.visibility()) continue;
++            if (PermissionPolicy.can(request.principal(), "prompts.read", prompt.visibility(), prompt.teamId(), prompt.ownerId())) {
++                values.add(promptJson(prompt));
++            }
++        }
++        return paginated(request, "prompts", values);
++    }
++
++    private static GatewayResponse paginated(GatewayRequest request, String field, List<ObjectNode> values) {
++        int start = 0;
++        String cursor = request.queryParam("cursor");
++        if (cursor != null && !cursor.isBlank()) {
++            String afterId = decodeCursor(cursor);
++            boolean found = false;
++            for (int i = 0; i < values.size(); i++) {
++                if (afterId.equals(values.get(i).path("id").asText())) {
++                    start = i + 1;
++                    found = true;
++                    break;
++                }
++            }
++            if (!found) throw new IllegalArgumentException("Invalid or stale cursor");
++        }
++        int limit = queryLimit(request);
++        int end = limit == 0 ? values.size() : Math.min(values.size(), start + limit);
++        ArrayNode page = JSON.createArrayNode();
++        for (int i = start; i < end; i++) page.add(values.get(i));
++        String nextCursor = end < values.size() && end > start
++                ? encodeCursor(values.get(end - 1).path("id").asText()) : null;
++        if (!queryBoolean(request, "include_pagination", false)) {
++            return GatewayResponse.json(200, page.toString());
++        }
++        ObjectNode result = JSON.createObjectNode();
++        result.set(field, page);
++        if (nextCursor == null) result.putNull("nextCursor"); else result.put("nextCursor", nextCursor);
++        return GatewayResponse.json(200, result.toString());
++    }
++
++    private static int queryLimit(GatewayRequest request) {
++        String raw = request.queryParam("limit");
++        if (raw == null || raw.isBlank()) return 0;
++        try {
++            int value = Integer.parseInt(raw);
++            if (value < 0) throw new IllegalArgumentException("limit must be >= 0");
++            return value;
++        } catch (NumberFormatException e) {
++            throw new IllegalArgumentException("limit must be an integer");
++        }
++    }
++
++    private static boolean queryBoolean(GatewayRequest request, String name, boolean fallback) {
++        String raw = request.queryParam(name);
++        if (raw == null || raw.isBlank()) return fallback;
++        if ("true".equalsIgnoreCase(raw)) return true;
++        if ("false".equalsIgnoreCase(raw)) return false;
++        throw new IllegalArgumentException(name + " must be true or false");
++    }
++
++    private static Visibility queryVisibility(GatewayRequest request) {
++        String raw = request.queryParam("visibility");
++        return raw == null || raw.isBlank() ? null : Visibility.parse(raw);
++    }
++
++    private static String encodeCursor(String id) {
++        return Base64.getUrlEncoder().withoutPadding()
++                .encodeToString(("v1:" + id).getBytes(StandardCharsets.UTF_8));
++    }
++
++    private static String decodeCursor(String cursor) {
++        try {
++            String value = new String(Base64.getUrlDecoder().decode(cursor), StandardCharsets.UTF_8);
++            if (!value.startsWith("v1:") || value.length() <= 3) throw new IllegalArgumentException("Invalid cursor");
++            return value.substring(3);
++        } catch (IllegalArgumentException e) {
++            throw new IllegalArgumentException("Invalid cursor");
++        }
+     }
+ 
+     private static boolean visible(Principal principal, GatewayRecord gateway) {
+diff --git a/core/src/main/java/icu/funkye/clever/mcp/JdbcMcpGatewayService.java b/core/src/main/java/icu/funkye/clever/mcp/JdbcMcpGatewayService.java
+index 44c19d8..23aac4c 100644
+--- a/core/src/main/java/icu/funkye/clever/mcp/JdbcMcpGatewayService.java
++++ b/core/src/main/java/icu/funkye/clever/mcp/JdbcMcpGatewayService.java
+@@ -12,6 +12,10 @@ import icu.funkye.clever.registry.RegistryStore;
+ import icu.funkye.clever.registry.ResourceRecord;
+ import icu.funkye.clever.registry.ToolRecord;
+ import icu.funkye.clever.routing.GatewayRequest;
++import icu.funkye.clever.servers.ServerRecord;
++import icu.funkye.clever.servers.ServerStore;
++import icu.funkye.clever.tasks.TaskProxyService;
++import icu.funkye.clever.tasks.TaskStore;
+ import icu.funkye.clever.upstream.McpUpstreamClient;
+ import java.util.List;
+ 
+@@ -20,18 +24,34 @@ public final class JdbcMcpGatewayService implements McpGatewayService {
+     private static final ObjectMapper JSON = new ObjectMapper();
+     private final RegistryStore store;
+     private final McpUpstreamClient upstream;
++    private final TaskProxyService tasks;
++    private final ServerRecord serverScope;
+ 
+-    public JdbcMcpGatewayService(RegistryStore store, McpUpstreamClient upstream) {
++    public JdbcMcpGatewayService(RegistryStore store, McpUpstreamClient upstream, TaskStore taskStore) {
++        this(store, upstream, taskStore, null, null);
++    }
++
++    public JdbcMcpGatewayService(RegistryStore store, McpUpstreamClient upstream, TaskStore taskStore,
++                                 ServerStore serverStore, ServerRecord serverScope) {
+         this.store = store;
+         this.upstream = upstream;
++        this.tasks = new TaskProxyService(store, taskStore, upstream, serverStore);
++        this.serverScope = serverScope;
+     }
+ 
+     @Override
+     public ObjectNode capabilities() {
+         ObjectNode capabilities = JSON.createObjectNode();
+-        capabilities.putObject("tools").put("listChanged", false);
+-        capabilities.putObject("resources").put("listChanged", false);
+-        capabilities.putObject("prompts").put("listChanged", false);
++        if (serverScope == null || !serverScope.toolIds().isEmpty()) {
++            capabilities.putObject("tools").put("listChanged", true);
++            capabilities.putObject("extensions").putObject("io.modelcontextprotocol/tasks");
++        }
++        if (serverScope == null || !serverScope.resourceIds().isEmpty()) {
++            capabilities.putObject("resources").put("listChanged", true);
++        }
++        if (serverScope == null || !serverScope.promptIds().isEmpty()) {
++            capabilities.putObject("prompts").put("listChanged", true);
++        }
+         return capabilities;
+     }
+ 
+@@ -40,6 +60,7 @@ public final class JdbcMcpGatewayService implements McpGatewayService {
+         ArrayNode result = JSON.createArrayNode();
+         requirePermission(request.principal(), "tools.read");
+         for (ToolRecord tool : store.listTools()) {
++            if (serverScope != null && !serverScope.toolIds().contains(tool.id())) continue;
+             if (!PermissionPolicy.can(request.principal(), "tools.read", tool.visibility(), tool.teamId(), tool.ownerId())) continue;
+             ObjectNode node = toolJson(tool);
+             if (McpHeaderCodec.validToolDefinition(node)) result.add(node);
+@@ -52,6 +73,7 @@ public final class JdbcMcpGatewayService implements McpGatewayService {
+         ArrayNode result = JSON.createArrayNode();
+         requirePermission(request.principal(), "resources.read");
+         for (ResourceRecord resource : store.listResources()) {
++            if (serverScope != null && !serverScope.resourceIds().contains(resource.id())) continue;
+             if (PermissionPolicy.can(request.principal(), "resources.read", resource.visibility(), resource.teamId(), resource.ownerId())) result.add(resourceJson(resource));
+         }
+         return result;
+@@ -62,6 +84,7 @@ public final class JdbcMcpGatewayService implements McpGatewayService {
+         ArrayNode result = JSON.createArrayNode();
+         requirePermission(request.principal(), "prompts.read");
+         for (PromptRecord prompt : store.listPrompts()) {
++            if (serverScope != null && !serverScope.promptIds().contains(prompt.id())) continue;
+             if (PermissionPolicy.can(request.principal(), "prompts.read", prompt.visibility(), prompt.teamId(), prompt.ownerId())) result.add(promptJson(prompt));
+         }
+         return result;
+@@ -71,18 +94,21 @@ public final class JdbcMcpGatewayService implements McpGatewayService {
+     public JsonNode callTool(String name, JsonNode params, GatewayRequest request) throws Exception {
+         requirePermission(request.principal(), "tools.execute");
+         ToolRecord tool = exactlyOne(store.findToolsByName(name).stream()
++                .filter(value -> serverScope == null || serverScope.toolIds().contains(value.id()))
+                 .filter(value -> PermissionPolicy.can(request.principal(), "tools.execute", value.visibility(), value.teamId(), value.ownerId())).toList(), "tool", name);
+         ObjectNode definition = toolJson(tool);
+         JsonNode arguments = params.path("arguments");
+         if (!arguments.isObject()) arguments = JSON.createObjectNode();
+         McpHeaderCodec.validateToolCall(definition, arguments, request);
+-        return upstream.invoke(gateway(tool.gatewayId()), "tools/call", name, params, request);
++        JsonNode result = upstream.invoke(gateway(tool.gatewayId()), "tools/call", name, params, request);
++        return tasks.bindToolResultIfTask(tool, result, request, serverScopeId());
+     }
+ 
+     @Override
+     public JsonNode readResource(String uri, JsonNode params, GatewayRequest request) throws Exception {
+         requirePermission(request.principal(), "resources.read");
+         ResourceRecord resource = exactlyOne(store.findResourcesByUri(uri).stream()
++                .filter(value -> serverScope == null || serverScope.resourceIds().contains(value.id()))
+                 .filter(value -> PermissionPolicy.can(request.principal(), "resources.read", value.visibility(), value.teamId(), value.ownerId())).toList(), "resource", uri);
+         return upstream.invoke(gateway(resource.gatewayId()), "resources/read", uri, params, request);
+     }
+@@ -91,10 +117,30 @@ public final class JdbcMcpGatewayService implements McpGatewayService {
+     public JsonNode getPrompt(String name, JsonNode params, GatewayRequest request) throws Exception {
+         requirePermission(request.principal(), "prompts.read");
+         PromptRecord prompt = exactlyOne(store.findPromptsByName(name).stream()
++                .filter(value -> serverScope == null || serverScope.promptIds().contains(value.id()))
+                 .filter(value -> PermissionPolicy.can(request.principal(), "prompts.read", value.visibility(), value.teamId(), value.ownerId())).toList(), "prompt", name);
+         return upstream.invoke(gateway(prompt.gatewayId()), "prompts/get", name, params, request);
+     }
+ 
++    @Override
++    public JsonNode getTask(JsonNode params, GatewayRequest request) throws Exception {
++        return tasks.get(params, request, serverScopeId());
++    }
++
++    @Override
++    public JsonNode updateTask(JsonNode params, GatewayRequest request) throws Exception {
++        return tasks.update(params, request, serverScopeId());
++    }
++
++    @Override
++    public JsonNode cancelTask(JsonNode params, GatewayRequest request) throws Exception {
++        return tasks.cancel(params, request, serverScopeId());
++    }
++
++    private String serverScopeId() {
++        return serverScope == null ? null : serverScope.id();
++    }
++
+     private GatewayRecord gateway(String gatewayId) throws Exception {
+         GatewayRecord gateway = store.getGateway(gatewayId)
+                 .orElseThrow(() -> new McpServiceException(-32603, "Registered backend no longer exists"));
+diff --git a/core/src/main/java/icu/funkye/clever/mcp/McpGatewayHandler.java b/core/src/main/java/icu/funkye/clever/mcp/McpGatewayHandler.java
+index 4b253f5..04d99d9 100644
+--- a/core/src/main/java/icu/funkye/clever/mcp/McpGatewayHandler.java
++++ b/core/src/main/java/icu/funkye/clever/mcp/McpGatewayHandler.java
+@@ -10,16 +10,19 @@ import icu.funkye.clever.auth.Principal;
+ import icu.funkye.clever.routing.GatewayHandler;
+ import icu.funkye.clever.routing.GatewayRequest;
+ import icu.funkye.clever.routing.GatewayResponse;
++import icu.funkye.clever.subscriptions.SubscriptionService;
+ 
+ public final class McpGatewayHandler implements GatewayHandler {
+     public static final String PROTOCOL_VERSION = "2026-07-28";
+-    private static final int CACHE_TTL_MS = 30_000;
++    private static final int CACHE_TTL_MS = 0;
+     private static final ObjectMapper JSON = new ObjectMapper();
+ 
+     private final McpRequestValidator validator = new McpRequestValidator(JSON, PROTOCOL_VERSION);
+     private final McpGatewayService service;
+     private final AuthService authService;
+     private final boolean authRequired;
++    private final SubscriptionService subscriptions;
++    private final String serverId;
+ 
+     public McpGatewayHandler() {
+         this(McpGatewayService.empty(JSON), null, false);
+@@ -30,9 +33,16 @@ public final class McpGatewayHandler implements GatewayHandler {
+     }
+ 
+     public McpGatewayHandler(McpGatewayService service, AuthService authService, boolean authRequired) {
++        this(service, authService, authRequired, null, null);
++    }
++
++    public McpGatewayHandler(McpGatewayService service, AuthService authService, boolean authRequired,
++                             SubscriptionService subscriptions, String serverId) {
+         this.service = service;
+         this.authService = authService;
+         this.authRequired = authRequired;
++        this.subscriptions = subscriptions;
++        this.serverId = serverId;
+     }
+ 
+     @Override
+@@ -51,11 +61,32 @@ public final class McpGatewayHandler implements GatewayHandler {
+         try {
+             envelope = validator.validate(request);
+         } catch (McpProtocolException e) {
+-            return GatewayResponse.json(e.httpStatus(), rpcError(e.id(), e.rpcCode(), e.getMessage()).toString());
++            ObjectNode error = rpcError(e.id(), e.rpcCode(), e.getMessage());
++            if (e.data() != null) ((ObjectNode) error.get("error")).set("data", e.data());
++            return GatewayResponse.json(e.httpStatus(), error.toString());
+         }
+ 
+         if (envelope.notification()) return GatewayResponse.empty(202);
+ 
++        if ("subscriptions/listen".equals(envelope.method())) {
++            if (subscriptions == null) {
++                return GatewayResponse.json(404,
++                        rpcError(envelope.id(), -32601, "Method not found: subscriptions/listen").toString());
++            }
++            try {
++                return subscriptions.listen(envelope.id(), envelope.params(), request, serverId);
++            } catch (McpServiceException e) {
++                ObjectNode error = rpcError(envelope.id(), e.code(), e.getMessage());
++                if (e.data() != null) ((ObjectNode) error.get("error")).set("data", e.data());
++                int httpStatus = e.code() == icu.funkye.clever.tasks.TaskCapability.MISSING_REQUIRED_CLIENT_CAPABILITY
++                        ? 400 : 200;
++                return GatewayResponse.json(httpStatus, error.toString());
++            } catch (Exception e) {
++                return GatewayResponse.json(200,
++                        rpcError(envelope.id(), -32603, "Unable to establish subscription").toString());
++            }
++        }
++
+         try {
+             ObjectNode response = switch (envelope.method()) {
+                 case "server/discover" -> discover(envelope.id());
+@@ -68,15 +99,25 @@ public final class McpGatewayHandler implements GatewayHandler {
+                         envelope.params().path("uri").asText(), envelope.params(), request));
+                 case "prompts/get" -> result(envelope.id(), service.getPrompt(
+                         envelope.params().path("name").asText(), envelope.params(), request));
+-                default -> rpcError(envelope.id(), -32601, "Method not found: " + envelope.method());
++                case "tasks/get" -> result(envelope.id(), service.getTask(envelope.params(), request));
++                case "tasks/update" -> result(envelope.id(), service.updateTask(envelope.params(), request));
++                case "tasks/cancel" -> result(envelope.id(), service.cancelTask(envelope.params(), request));
++                default -> null;
+             };
++            if (response == null) {
++                return GatewayResponse.json(404,
++                        rpcError(envelope.id(), -32601, "Method not found: " + envelope.method()).toString());
++            }
+             return GatewayResponse.json(200, response.toString());
+         } catch (McpServiceException e) {
+             ObjectNode error = rpcError(envelope.id(), e.code(), e.getMessage());
+             if (e.data() != null) ((ObjectNode) error.get("error")).set("data", e.data());
+-            return GatewayResponse.json(e.code() == McpRequestValidator.HEADER_MISMATCH ? 400 : 200, error.toString());
++            int httpStatus = (e.code() == McpRequestValidator.HEADER_MISMATCH
++                    || e.code() == icu.funkye.clever.tasks.TaskCapability.MISSING_REQUIRED_CLIENT_CAPABILITY)
++                    ? 400 : 200;
++            return GatewayResponse.json(httpStatus, error.toString());
+         } catch (UnsupportedOperationException e) {
+-            return GatewayResponse.json(200, rpcError(envelope.id(), -32601, e.getMessage()).toString());
++            return GatewayResponse.json(404, rpcError(envelope.id(), -32601, e.getMessage()).toString());
+         } catch (Exception e) {
+             return GatewayResponse.json(200, rpcError(envelope.id(), -32603, "Gateway execution failed").toString());
+         }
+@@ -89,10 +130,10 @@ public final class McpGatewayHandler implements GatewayHandler {
+         result.set("capabilities", service.capabilities());
+         result.put("instructions", "Clever MCP gateway: stateless 2026-07-28 data plane");
+         result.put("ttlMs", CACHE_TTL_MS);
+-        result.put("cacheScope", "public");
++        result.put("cacheScope", "private");
+         ObjectNode serverInfo = result.putObject("_meta").putObject("io.modelcontextprotocol/serverInfo");
+         serverInfo.put("name", "clever");
+-        serverInfo.put("version", "0.2.0-SNAPSHOT");
++        serverInfo.put("version", "0.3.0-SNAPSHOT");
+         return response;
+     }
+ 
+@@ -101,7 +142,7 @@ public final class McpGatewayHandler implements GatewayHandler {
+         ObjectNode result = (ObjectNode) response.get("result");
+         result.set(field, values);
+         result.put("ttlMs", CACHE_TTL_MS);
+-        result.put("cacheScope", "public");
++        result.put("cacheScope", "private");
+         return response;
+     }
+ 
+@@ -110,7 +151,7 @@ public final class McpGatewayHandler implements GatewayHandler {
+         JsonNode result = response.get("result");
+         if (result instanceof ObjectNode object) {
+             if (!object.has("ttlMs")) object.put("ttlMs", CACHE_TTL_MS);
+-            if (!object.has("cacheScope")) object.put("cacheScope", "public");
++            if (!object.has("cacheScope")) object.put("cacheScope", "private");
+         }
+         return response;
+     }
+@@ -120,6 +161,9 @@ public final class McpGatewayHandler implements GatewayHandler {
+         response.put("jsonrpc", "2.0");
+         if (id == null) response.putNull("id"); else response.set("id", id);
+         response.set("result", value == null ? JSON.nullNode() : value);
++        if (response.get("result") instanceof ObjectNode object && !object.has("resultType")) {
++            object.put("resultType", "complete");
++        }
+         stampServerInfo(response.get("result"));
+         return response;
+     }
+@@ -129,6 +173,7 @@ public final class McpGatewayHandler implements GatewayHandler {
+         response.put("jsonrpc", "2.0");
+         if (id == null) response.putNull("id"); else response.set("id", id);
+         ObjectNode result = response.putObject("result");
++        result.put("resultType", "complete");
+         stampServerInfo(result);
+         return response;
+     }
+@@ -136,11 +181,11 @@ public final class McpGatewayHandler implements GatewayHandler {
+     private static void stampServerInfo(JsonNode result) {
+         if (!(result instanceof ObjectNode object)) return;
+         ObjectNode meta = object.withObject("_meta");
+-        if (!meta.has("io.modelcontextprotocol/serverInfo")) {
+-            ObjectNode serverInfo = meta.putObject("io.modelcontextprotocol/serverInfo");
+-            serverInfo.put("name", "clever");
+-            serverInfo.put("version", "0.2.0-SNAPSHOT");
+-        }
++        // This result crosses Clever's downstream trust boundary. The immediate server identity is Clever,
++        // never an arbitrary upstream serverInfo value returned by a federated backend.
++        ObjectNode serverInfo = meta.putObject("io.modelcontextprotocol/serverInfo");
++        serverInfo.put("name", "clever");
++        serverInfo.put("version", "0.3.0-SNAPSHOT");
+     }
+ 
+     private static GatewayResponse unauthorized(String message) {
+diff --git a/core/src/main/java/icu/funkye/clever/mcp/McpGatewayService.java b/core/src/main/java/icu/funkye/clever/mcp/McpGatewayService.java
+index 74f2793..8769835 100644
+--- a/core/src/main/java/icu/funkye/clever/mcp/McpGatewayService.java
++++ b/core/src/main/java/icu/funkye/clever/mcp/McpGatewayService.java
+@@ -13,6 +13,9 @@ public interface McpGatewayService {
+     JsonNode callTool(String name, JsonNode params, GatewayRequest request) throws Exception;
+     JsonNode readResource(String uri, JsonNode params, GatewayRequest request) throws Exception;
+     JsonNode getPrompt(String name, JsonNode params, GatewayRequest request) throws Exception;
++    JsonNode getTask(JsonNode params, GatewayRequest request) throws Exception;
++    JsonNode updateTask(JsonNode params, GatewayRequest request) throws Exception;
++    JsonNode cancelTask(JsonNode params, GatewayRequest request) throws Exception;
+ 
+     static McpGatewayService empty(com.fasterxml.jackson.databind.ObjectMapper json) {
+         return new McpGatewayService() {
+@@ -35,6 +38,15 @@ public interface McpGatewayService {
+             @Override public JsonNode getPrompt(String name, JsonNode params, GatewayRequest request) {
+                 throw new UnsupportedOperationException("prompt registry is empty");
+             }
++            @Override public JsonNode getTask(JsonNode params, GatewayRequest request) {
++                throw new UnsupportedOperationException("tasks extension is not configured");
++            }
++            @Override public JsonNode updateTask(JsonNode params, GatewayRequest request) {
++                throw new UnsupportedOperationException("tasks extension is not configured");
++            }
++            @Override public JsonNode cancelTask(JsonNode params, GatewayRequest request) {
++                throw new UnsupportedOperationException("tasks extension is not configured");
++            }
+         };
+     }
+ }
+diff --git a/core/src/main/java/icu/funkye/clever/mcp/McpHeaderCodec.java b/core/src/main/java/icu/funkye/clever/mcp/McpHeaderCodec.java
+index 616fd0c..c4a9287 100644
+--- a/core/src/main/java/icu/funkye/clever/mcp/McpHeaderCodec.java
++++ b/core/src/main/java/icu/funkye/clever/mcp/McpHeaderCodec.java
+@@ -2,14 +2,25 @@ package icu.funkye.clever.mcp;
+ 
+ import com.fasterxml.jackson.databind.JsonNode;
+ import icu.funkye.clever.routing.GatewayRequest;
++import java.math.BigInteger;
++import java.nio.ByteBuffer;
++import java.nio.charset.CharacterCodingException;
++import java.nio.charset.CodingErrorAction;
+ import java.nio.charset.StandardCharsets;
++import java.util.ArrayList;
+ import java.util.Base64;
+ import java.util.HashMap;
++import java.util.List;
+ import java.util.Locale;
+ import java.util.Map;
+ 
+-/** SEP-2243 x-mcp-header validation and value encoding. */
++/** SEP-2243 x-mcp-header validation and request-header/body consistency checks. */
+ public final class McpHeaderCodec {
++    private static final String BASE64_PREFIX = "=?base64?";
++    private static final String BASE64_SUFFIX = "?=";
++    private static final BigInteger MAX_SAFE_INTEGER = BigInteger.valueOf(9_007_199_254_740_991L);
++    private static final BigInteger MIN_SAFE_INTEGER = MAX_SAFE_INTEGER.negate();
++
+     private McpHeaderCodec() {}
+ 
+     public static boolean validToolDefinition(JsonNode tool) {
+@@ -23,100 +34,203 @@ public final class McpHeaderCodec {
+ 
+     public static void validateToolCall(JsonNode tool, JsonNode arguments, GatewayRequest request)
+             throws McpServiceException {
+-        Map<String, Binding> bindings;
++        List<Binding> bindings;
+         try {
+             bindings = headerBindings(tool.path("inputSchema"));
+         } catch (IllegalArgumentException e) {
+             throw new McpServiceException(-32602, "Invalid tool x-mcp-header schema: " + e.getMessage());
+         }
+-        for (Map.Entry<String, Binding> entry : bindings.entrySet()) {
+-            String propertyName = entry.getKey();
+-            Binding binding = entry.getValue();
+-            JsonNode value = arguments.get(propertyName);
+-            String actual = request.header("mcp-param-" + binding.headerName());
++        if (arguments == null || !arguments.isObject()) {
++            throw new McpServiceException(-32602, "tools/call arguments must be an object");
++        }
++        for (Binding binding : bindings) {
++            JsonNode value = valueAt(arguments, binding.path());
++            String rawActual = request.header("mcp-param-" + binding.headerName());
+             if (value == null || value.isNull()) {
+-                if (actual != null) throw new McpServiceException(McpRequestValidator.HEADER_MISMATCH,
+-                        "Mcp-Param-" + binding.headerName() + " is present but arguments." + propertyName + " is absent");
++                if (rawActual != null) {
++                    throw new McpServiceException(McpRequestValidator.HEADER_MISMATCH,
++                            "Mcp-Param-" + binding.headerName() + " is present but the annotated argument is absent");
++                }
+                 continue;
+             }
+-            String expected = encodePrimitive(value, binding.type());
+-            if (actual == null || !actual.equals(expected)) {
++            if (rawActual == null) {
++                throw new McpServiceException(McpRequestValidator.HEADER_MISMATCH,
++                        "Missing required Mcp-Param-" + binding.headerName());
++            }
++            String actual;
++            try {
++                actual = decodeHeaderValue(rawActual);
++            } catch (IllegalArgumentException e) {
+                 throw new McpServiceException(McpRequestValidator.HEADER_MISMATCH,
+-                        "Mcp-Param-" + binding.headerName() + " must match arguments." + propertyName);
++                        "Malformed Mcp-Param-" + binding.headerName());
++            }
++            if (!matchesPrimitive(value, binding.type(), actual)) {
++                throw new McpServiceException(McpRequestValidator.HEADER_MISMATCH,
++                        "Mcp-Param-" + binding.headerName() + " does not match the annotated argument");
+             }
+         }
+     }
+ 
+-    private static Map<String, Binding> headerBindings(JsonNode inputSchema) {
+-        Map<String, Binding> result = new HashMap<>();
++    /** Encode a body value for an SEP-2243 mirrored HTTP header. */
++    public static String encodeHeaderValue(String value) {
++        if (value == null) return null;
++        if (requiresBase64(value)) {
++            return BASE64_PREFIX + Base64.getEncoder().encodeToString(value.getBytes(StandardCharsets.UTF_8))
++                    + BASE64_SUFFIX;
++        }
++        return value;
++    }
++
++    /** Decode SEP-2243's optional Base64 sentinel representation into the body-comparable string. */
++    public static String decodeHeaderValue(String value) {
++        if (value == null) return null;
++        if (value.startsWith(BASE64_PREFIX) && value.endsWith(BASE64_SUFFIX)) {
++            String encoded = value.substring(BASE64_PREFIX.length(), value.length() - BASE64_SUFFIX.length());
++            if (encoded.isEmpty()) throw new IllegalArgumentException("empty Base64 sentinel");
++            byte[] bytes;
++            try {
++                bytes = Base64.getDecoder().decode(encoded);
++            } catch (IllegalArgumentException e) {
++                throw new IllegalArgumentException("invalid Base64 sentinel", e);
++            }
++            try {
++                return StandardCharsets.UTF_8.newDecoder()
++                        .onMalformedInput(CodingErrorAction.REPORT)
++                        .onUnmappableCharacter(CodingErrorAction.REPORT)
++                        .decode(ByteBuffer.wrap(bytes)).toString();
++            } catch (CharacterCodingException e) {
++                throw new IllegalArgumentException("Base64 sentinel is not valid UTF-8", e);
++            }
++        }
++        for (int i = 0; i < value.length(); i++) {
++            char c = value.charAt(i);
++            if (!((c >= 0x20 && c <= 0x7E) || c == '\t')) {
++                throw new IllegalArgumentException("header contains a non-ASCII/control character");
++            }
++        }
++        // A literal string matching the sentinel pattern is required to be Base64 encoded. A malformed
++        // half-sentinel is ordinary ASCII and is compared literally.
++        return value;
++    }
++
++
++    private static boolean requiresBase64(String value) {
++        if (!value.equals(value.strip())) return true;
++        if (value.startsWith(BASE64_PREFIX) && value.endsWith(BASE64_SUFFIX)) return true;
++        for (int i = 0; i < value.length(); i++) {
++            char c = value.charAt(i);
++            if (!((c >= 0x20 && c <= 0x7E) || c == '\t')) return true;
++        }
++        return false;
++    }
++
++    private static List<Binding> headerBindings(JsonNode inputSchema) {
++        if (inputSchema == null || inputSchema.isMissingNode() || inputSchema.isNull()) return List.of();
++        if (!inputSchema.isObject()) throw new IllegalArgumentException("inputSchema must be an object");
++        List<Binding> result = new ArrayList<>();
+         Map<String, String> seenHeaders = new HashMap<>();
+-        JsonNode properties = inputSchema.path("properties");
+-        if (!properties.isObject()) return Map.of();
+-        properties.fields().forEachRemaining(entry -> {
+-            JsonNode schema = entry.getValue();
+-            JsonNode headerNode = schema.get("x-mcp-header");
+-            if (headerNode == null) return;
+-            if (!headerNode.isTextual()) throw new IllegalArgumentException("x-mcp-header must be a string");
+-            String header = headerNode.asText();
++        walkSchema(inputSchema, true, false, List.of(), result, seenHeaders);
++        return List.copyOf(result);
++    }
++
++    private static void walkSchema(JsonNode node, boolean reachable, boolean propertyNode, List<String> path,
++                                   List<Binding> result, Map<String, String> seenHeaders) {
++        if (node == null) return;
++        if (node.isArray()) {
++            for (JsonNode child : node) walkSchema(child, false, false, path, result, seenHeaders);
++            return;
++        }
++        if (!node.isObject()) return;
++
++        JsonNode annotation = node.get("x-mcp-header");
++        if (annotation != null) {
++            if (!reachable || !propertyNode || path.isEmpty()) {
++                throw new IllegalArgumentException("x-mcp-header is only valid on properties statically reachable from the schema root");
++            }
++            if (!annotation.isTextual()) throw new IllegalArgumentException("x-mcp-header must be a string");
++            String header = annotation.asText();
+             validateHeaderName(header);
+-            String type = schema.path("type").asText();
+-            if (!("string".equals(type) || "number".equals(type) || "integer".equals(type) || "boolean".equals(type))) {
+-                throw new IllegalArgumentException("x-mcp-header only supports primitive parameters");
++            String type = node.path("type").asText();
++            if (!("string".equals(type) || "integer".equals(type) || "boolean".equals(type))) {
++                throw new IllegalArgumentException("x-mcp-header only supports string, integer, or boolean properties");
+             }
+             String lower = header.toLowerCase(Locale.ROOT);
+-            if (seenHeaders.putIfAbsent(lower, entry.getKey()) != null) {
++            String displayPath = String.join(".", path);
++            if (seenHeaders.putIfAbsent(lower, displayPath) != null) {
+                 throw new IllegalArgumentException("x-mcp-header names must be case-insensitively unique");
+             }
+-            result.put(entry.getKey(), new Binding(header, type));
++            result.add(new Binding(List.copyOf(path), header, type));
++        }
++
++        node.fields().forEachRemaining(entry -> {
++            String key = entry.getKey();
++            JsonNode child = entry.getValue();
++            if (reachable && "properties".equals(key) && child.isObject()) {
++                child.fields().forEachRemaining(property -> {
++                    List<String> childPath = new ArrayList<>(path);
++                    childPath.add(property.getKey());
++                    walkSchema(property.getValue(), true, true, List.copyOf(childPath), result, seenHeaders);
++                });
++            } else if (!"x-mcp-header".equals(key)) {
++                // Crossing any keyword other than properties makes later annotations non-statically-reachable.
++                walkSchema(child, false, false, path, result, seenHeaders);
++            }
+         });
+-        return Map.copyOf(result);
+     }
+ 
+-    private static void validateHeaderName(String value) {
+-        if (value.isEmpty()) throw new IllegalArgumentException("x-mcp-header must not be empty");
+-        for (int i = 0; i < value.length(); i++) {
+-            char c = value.charAt(i);
+-            if (c < 0x21 || c > 0x7E || c == ':') {
+-                throw new IllegalArgumentException("x-mcp-header contains an invalid character");
+-            }
++    private static JsonNode valueAt(JsonNode root, List<String> path) {
++        JsonNode current = root;
++        for (String segment : path) {
++            if (current == null || !current.isObject()) return null;
++            current = current.get(segment);
+         }
++        return current;
+     }
+ 
+-    private static String encodePrimitive(JsonNode value, String type) throws McpServiceException {
+-        String raw;
+-        switch (type) {
++    private static boolean matchesPrimitive(JsonNode value, String type, String actual) throws McpServiceException {
++        return switch (type) {
+             case "string" -> {
+                 if (!value.isTextual()) throw invalidType(type);
+-                raw = value.asText();
++                yield value.asText().equals(actual);
+             }
+             case "boolean" -> {
+                 if (!value.isBoolean()) throw invalidType(type);
+-                raw = Boolean.toString(value.asBoolean());
++                yield Boolean.toString(value.asBoolean()).equals(actual);
+             }
+-            case "number", "integer" -> {
+-                if (!value.isNumber()) throw invalidType(type);
+-                raw = value.asText();
++            case "integer" -> {
++                if (!value.isIntegralNumber()) throw invalidType(type);
++                BigInteger expected = value.bigIntegerValue();
++                if (expected.compareTo(MIN_SAFE_INTEGER) < 0 || expected.compareTo(MAX_SAFE_INTEGER) > 0) {
++                    throw new McpServiceException(-32602, "MCP header integer exceeds JavaScript safe integer range");
++                }
++                try {
++                    yield expected.equals(new BigInteger(actual));
++                } catch (NumberFormatException e) {
++                    yield false;
++                }
+             }
+             default -> throw invalidType(type);
+-        }
+-        if (requiresBase64(raw)) {
+-            return "=?base64?" + Base64.getEncoder().encodeToString(raw.getBytes(StandardCharsets.UTF_8)) + "?=";
+-        }
+-        return raw;
++        };
+     }
+ 
+-    private static boolean requiresBase64(String value) {
+-        if (!value.equals(value.strip())) return true;
++    private static void validateHeaderName(String value) {
++        if (value.isEmpty()) throw new IllegalArgumentException("x-mcp-header must not be empty");
+         for (int i = 0; i < value.length(); i++) {
+             char c = value.charAt(i);
+-            if (c < 0x20 || c > 0x7E || c == 0x7F) return true;
++            if (!isTchar(c)) throw new IllegalArgumentException("x-mcp-header is not an RFC field-name token");
+         }
+-        return false;
++    }
++
++    private static boolean isTchar(char c) {
++        return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
++                || c == '!' || c == '#' || c == '$' || c == '%' || c == '&' || c == '\''
++                || c == '*' || c == '+' || c == '-' || c == '.' || c == '^' || c == '_'
++                || c == '`' || c == '|' || c == '~';
+     }
+ 
+     private static McpServiceException invalidType(String type) {
+         return new McpServiceException(-32602, "MCP header parameter does not match schema type " + type);
+     }
+ 
+-    private record Binding(String headerName, String type) {}
++    private record Binding(List<String> path, String headerName, String type) {}
+ }
+diff --git a/core/src/main/java/icu/funkye/clever/mcp/McpProtocolException.java b/core/src/main/java/icu/funkye/clever/mcp/McpProtocolException.java
+index c07e993..eb95884 100644
+--- a/core/src/main/java/icu/funkye/clever/mcp/McpProtocolException.java
++++ b/core/src/main/java/icu/funkye/clever/mcp/McpProtocolException.java
+@@ -6,19 +6,26 @@ final class McpProtocolException extends Exception {
+     private final int httpStatus;
+     private final int rpcCode;
+     private final JsonNode id;
++    private final JsonNode data;
+ 
+     McpProtocolException(int httpStatus, int rpcCode, String message) {
+-        this(httpStatus, rpcCode, message, null);
++        this(httpStatus, rpcCode, message, null, null);
+     }
+ 
+     McpProtocolException(int httpStatus, int rpcCode, String message, JsonNode id) {
++        this(httpStatus, rpcCode, message, id, null);
++    }
++
++    McpProtocolException(int httpStatus, int rpcCode, String message, JsonNode id, JsonNode data) {
+         super(message);
+         this.httpStatus = httpStatus;
+         this.rpcCode = rpcCode;
+         this.id = id;
++        this.data = data;
+     }
+ 
+     int httpStatus() { return httpStatus; }
+     int rpcCode() { return rpcCode; }
+     JsonNode id() { return id; }
++    JsonNode data() { return data; }
+ }
+diff --git a/core/src/main/java/icu/funkye/clever/mcp/McpRequestValidator.java b/core/src/main/java/icu/funkye/clever/mcp/McpRequestValidator.java
+index b69e933..c776893 100644
+--- a/core/src/main/java/icu/funkye/clever/mcp/McpRequestValidator.java
++++ b/core/src/main/java/icu/funkye/clever/mcp/McpRequestValidator.java
+@@ -2,18 +2,25 @@ package icu.funkye.clever.mcp;
+ 
+ import com.fasterxml.jackson.databind.JsonNode;
+ import com.fasterxml.jackson.databind.ObjectMapper;
++import com.fasterxml.jackson.databind.node.ObjectNode;
+ import icu.funkye.clever.routing.GatewayRequest;
++import java.util.Locale;
+ import java.util.Map;
+ import java.util.Set;
+ 
++/** Strict MCP 2026-07-28 Streamable HTTP envelope/header validation. */
+ final class McpRequestValidator {
+     static final int HEADER_MISMATCH = -32020;
+     static final int UNSUPPORTED_PROTOCOL_VERSION = -32022;
+-    private static final Set<String> NAMED_METHODS = Set.of("tools/call", "resources/read", "prompts/get");
++    private static final Set<String> NAMED_METHODS = Set.of(
++            "tools/call", "resources/read", "prompts/get", "tasks/get", "tasks/update", "tasks/cancel");
+     private static final Map<String, String> NAME_FIELDS = Map.of(
+             "tools/call", "name",
+             "resources/read", "uri",
+-            "prompts/get", "name");
++            "prompts/get", "name",
++            "tasks/get", "taskId",
++            "tasks/update", "taskId",
++            "tasks/cancel", "taskId");
+ 
+     private final ObjectMapper json;
+     private final String protocolVersion;
+@@ -27,13 +34,15 @@ final class McpRequestValidator {
+         if (!"POST".equals(request.method())) {
+             throw new McpProtocolException(405, -32600, "MCP endpoint only accepts POST in protocol 2026-07-28");
+         }
+-        String contentType = request.header("content-type");
+-        if (contentType != null && !contentType.toLowerCase().startsWith("application/json")) {
++        if (!hasJsonContentType(request.header("content-type"))) {
+             throw new McpProtocolException(415, -32600, "MCP requests must use application/json");
+         }
+-        if (request.header("mcp-session-id") != null) {
+-            throw new McpProtocolException(400, -32600, "Mcp-Session-Id was removed in MCP 2026-07-28");
++        if (!acceptsRequiredMediaTypes(request.header("accept"))) {
++            throw new McpProtocolException(406, -32600,
++                    "Accept must include application/json and text/event-stream");
+         }
++        // Mcp-Session-Id and Last-Event-ID are legacy transport metadata. 2026-07-28 servers
++        // ignore them rather than reviving session/resume semantics.
+ 
+         JsonNode rpc;
+         try {
+@@ -46,50 +55,127 @@ final class McpRequestValidator {
+         }
+ 
+         JsonNode id = rpc.get("id");
++        if (id != null && !(id.isTextual() || id.isNumber())) {
++            throw new McpProtocolException(400, -32600, "JSON-RPC id must be a string or number");
++        }
+         String method = text(rpc, "method");
+         boolean notification = method != null && id == null;
+-        if (method == null) {
++        if (method == null || method.isBlank()) {
+             throw new McpProtocolException(400, -32600, "JSON-RPC request is missing method", id);
+         }
+ 
+-        // 2026-07-28 defines no client-to-server notifications over Streamable HTTP.
+-        // If one is received, the transport accepts it with 202; header presence is not required.
++        JsonNode params = rpc.get("params");
++        if (params == null) params = json.createObjectNode();
++        if (!params.isObject()) {
++            throw new McpProtocolException(400, -32602, "params must be an object", id);
++        }
++
++        // The core 2026-07-28 HTTP protocol has no client-to-server notifications, but the
++        // transport defines how an extension notification POST is accepted. Header requirements
++        // for notification POSTs are intentionally unspecified, so strict request metadata checks
++        // apply to JSON-RPC requests only.
+         if (!notification) {
+-            String headerVersion = request.header("mcp-protocol-version");
+-            if (!protocolVersion.equals(headerVersion)) {
+-                throw new McpProtocolException(400, UNSUPPORTED_PROTOCOL_VERSION,
+-                        "Unsupported MCP protocol version; supported=" + protocolVersion, id);
+-            }
+-            String headerMethod = request.header("mcp-method");
+-            if (headerMethod == null || !method.equals(headerMethod)) {
++            validateRequestMetadataHeaders(request, params, method, id);
++            validatePerRequestMeta(params, id);
++        }
++
++        if ("initialize".equals(method) || "notifications/initialized".equals(method)) {
++            throw new McpProtocolException(404, -32601,
++                    method + " was removed in MCP 2026-07-28; use server/discover", id);
++        }
++
++        return new McpEnvelope(rpc, id, method, params, notification);
++    }
++
++    private void validateRequestMetadataHeaders(GatewayRequest request, JsonNode params,
++                                                String method, JsonNode id) throws McpProtocolException {
++        String headerVersion = request.header("mcp-protocol-version");
++        if (headerVersion == null || headerVersion.isBlank()) {
++            throw new McpProtocolException(400, HEADER_MISMATCH,
++                    "Missing required MCP-Protocol-Version header", id);
++        }
++
++        JsonNode metaVersion = params.path("_meta").path("io.modelcontextprotocol/protocolVersion");
++        if (!metaVersion.isTextual()) {
++            throw new McpProtocolException(400, HEADER_MISMATCH,
++                    "Missing required _meta.io.modelcontextprotocol/protocolVersion", id);
++        }
++        if (!headerVersion.equals(metaVersion.asText())) {
++            throw new McpProtocolException(400, HEADER_MISMATCH,
++                    "MCP-Protocol-Version header must match request _meta protocolVersion", id);
++        }
++        if (!protocolVersion.equals(headerVersion)) {
++            ObjectNode data = json.createObjectNode();
++            data.putArray("supported").add(protocolVersion);
++            data.put("requested", headerVersion);
++            throw new McpProtocolException(400, UNSUPPORTED_PROTOCOL_VERSION,
++                    "Unsupported MCP protocol version", id, data);
++        }
++
++        String headerMethod = request.header("mcp-method");
++        if (headerMethod == null || !method.equals(headerMethod)) {
++            throw new McpProtocolException(400, HEADER_MISMATCH,
++                    "Mcp-Method header must match JSON-RPC method", id);
++        }
++        if (NAMED_METHODS.contains(method)) {
++            String field = NAME_FIELDS.get(method);
++            String bodyName = params.path(field).isTextual() ? params.path(field).asText() : null;
++            String rawHeaderName = request.header("mcp-name");
++            String headerName;
++            try {
++                headerName = McpHeaderCodec.decodeHeaderValue(rawHeaderName);
++            } catch (IllegalArgumentException e) {
+                 throw new McpProtocolException(400, HEADER_MISMATCH,
+-                        "Mcp-Method header must match JSON-RPC method", id);
++                        "Malformed Mcp-Name header", id);
+             }
+-            if (NAMED_METHODS.contains(method)) {
+-                String field = NAME_FIELDS.get(method);
+-                String bodyName = rpc.path("params").path(field).isTextual()
+-                        ? rpc.path("params").path(field).asText() : null;
+-                String headerName = request.header("mcp-name");
+-                if (bodyName == null || headerName == null || !bodyName.equals(headerName)) {
+-                    throw new McpProtocolException(400, HEADER_MISMATCH,
+-                            "Mcp-Name header must match params." + field, id);
+-                }
++            if (bodyName == null || headerName == null || !bodyName.equals(headerName)) {
++                throw new McpProtocolException(400, HEADER_MISMATCH,
++                        "Mcp-Name header must match params." + field, id);
+             }
+         }
++    }
+ 
+-        JsonNode metaVersion = rpc.path("params").path("_meta")
+-                .path("io.modelcontextprotocol/protocolVersion");
+-        if (metaVersion.isTextual() && !protocolVersion.equals(metaVersion.asText())) {
+-            throw new McpProtocolException(400, HEADER_MISMATCH,
+-                    "_meta protocolVersion does not match MCP-Protocol-Version", id);
++    private static void validatePerRequestMeta(JsonNode params, JsonNode id) throws McpProtocolException {
++        JsonNode meta = params.get("_meta");
++        if (meta == null || !meta.isObject()) {
++            throw new McpProtocolException(400, -32600, "Request params._meta is required", id);
+         }
+-        if ("initialize".equals(method) || "notifications/initialized".equals(method)) {
+-            throw new McpProtocolException(400, -32601,
+-                    method + " was removed in MCP 2026-07-28; use server/discover", id);
++        JsonNode capabilities = meta.get("io.modelcontextprotocol/clientCapabilities");
++        if (capabilities == null || !capabilities.isObject()) {
++            throw new McpProtocolException(400, -32600,
++                    "_meta.io.modelcontextprotocol/clientCapabilities must be an object", id);
+         }
++        JsonNode clientInfo = meta.get("io.modelcontextprotocol/clientInfo");
++        if (clientInfo != null && !clientInfo.isNull()) {
++            if (!clientInfo.isObject()
++                    || !clientInfo.path("name").isTextual() || clientInfo.path("name").asText().isBlank()
++                    || !clientInfo.path("version").isTextual() || clientInfo.path("version").asText().isBlank()) {
++                throw new McpProtocolException(400, -32600,
++                        "_meta.io.modelcontextprotocol/clientInfo must contain name and version", id);
++            }
++        }
++    }
+ 
+-        JsonNode params = rpc.get("params");
+-        return new McpEnvelope(rpc, id, method, params == null ? json.createObjectNode() : params, notification);
++    private static boolean hasJsonContentType(String header) {
++        if (header == null || header.isBlank()) return false;
++        int semicolon = header.indexOf(';');
++        String mediaType = (semicolon < 0 ? header : header.substring(0, semicolon)).trim();
++        return "application/json".equalsIgnoreCase(mediaType);
++    }
++
++    private static boolean acceptsRequiredMediaTypes(String header) {
++        if (header == null || header.isBlank()) return false;
++        boolean json = false;
++        boolean sse = false;
++        for (String part : header.split(",")) {
++            String token = part.trim();
++            int semicolon = token.indexOf(';');
++            String mediaType = (semicolon < 0 ? token : token.substring(0, semicolon)).trim()
++                    .toLowerCase(Locale.ROOT);
++            if ("application/json".equals(mediaType)) json = true;
++            if ("text/event-stream".equals(mediaType)) sse = true;
++        }
++        return json && sse;
+     }
+ 
+     private static String text(JsonNode node, String field) {
+diff --git a/core/src/main/java/icu/funkye/clever/persistence/CleverDatabase.java b/core/src/main/java/icu/funkye/clever/persistence/CleverDatabase.java
+index ff286ba..3d45d59 100644
+--- a/core/src/main/java/icu/funkye/clever/persistence/CleverDatabase.java
++++ b/core/src/main/java/icu/funkye/clever/persistence/CleverDatabase.java
+@@ -33,9 +33,40 @@ public final class CleverDatabase implements AutoCloseable {
+     private void bootstrap() throws SQLException {
+         try (Connection connection = dataSource.getConnection(); Statement statement = connection.createStatement()) {
+             for (String sql : Schema.SQL) statement.execute(sql);
++            createNotificationJournal(connection, statement);
+         }
+     }
+ 
++    private static void createNotificationJournal(Connection connection, Statement statement) throws SQLException {
++        String product = connection.getMetaData().getDatabaseProductName().toLowerCase(java.util.Locale.ROOT);
++        String sequenceColumn;
++        if (product.contains("mysql") || product.contains("mariadb")) {
++            sequenceColumn = "BIGINT AUTO_INCREMENT PRIMARY KEY";
++        } else if (product.contains("sqlite")) {
++            sequenceColumn = "INTEGER PRIMARY KEY AUTOINCREMENT";
++        } else {
++            // H2 (the development default) and PostgreSQL both accept standard identity syntax.
++            sequenceColumn = "BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY";
++        }
++        statement.execute(("""
++                CREATE TABLE IF NOT EXISTS clever_notification_event (
++                  sequence %s,
++                  event_type VARCHAR(64) NOT NULL,
++                  required_permission VARCHAR(128) NOT NULL,
++                  visibility VARCHAR(16) NOT NULL,
++                  team_id VARCHAR(64),
++                  owner_id VARCHAR(64),
++                  subject_id VARCHAR(512),
++                  gateway_id VARCHAR(36),
++                  entity_id VARCHAR(64),
++                  entity_key_enc TEXT,
++                  server_ids_json TEXT NOT NULL,
++                  payload_enc TEXT,
++                  created_at BIGINT NOT NULL
++                )
++                """).formatted(sequenceColumn));
++    }
++
+     @Override
+     public void close() {
+         dataSource.close();
+@@ -129,6 +160,49 @@ public final class CleverDatabase implements AutoCloseable {
+                 )
+                 """,
+                 """
++                CREATE TABLE IF NOT EXISTS clever_server (
++                  id VARCHAR(36) PRIMARY KEY,
++                  name VARCHAR(255) NOT NULL,
++                  description TEXT,
++                  icon VARCHAR(2048),
++                  tags_json TEXT NOT NULL,
++                  enabled BOOLEAN NOT NULL,
++                  visibility VARCHAR(16) NOT NULL,
++                  team_id VARCHAR(64),
++                  owner_id VARCHAR(64),
++                  created_at BIGINT NOT NULL,
++                  updated_at BIGINT NOT NULL,
++                  version BIGINT NOT NULL
++                )
++                """,
++                """
++                CREATE TABLE IF NOT EXISTS clever_server_tool (
++                  server_id VARCHAR(36) NOT NULL,
++                  tool_id VARCHAR(36) NOT NULL,
++                  PRIMARY KEY(server_id,tool_id),
++                  FOREIGN KEY(server_id) REFERENCES clever_server(id) ON DELETE CASCADE,
++                  FOREIGN KEY(tool_id) REFERENCES clever_tool(id) ON DELETE CASCADE
++                )
++                """,
++                """
++                CREATE TABLE IF NOT EXISTS clever_server_resource (
++                  server_id VARCHAR(36) NOT NULL,
++                  resource_id VARCHAR(36) NOT NULL,
++                  PRIMARY KEY(server_id,resource_id),
++                  FOREIGN KEY(server_id) REFERENCES clever_server(id) ON DELETE CASCADE,
++                  FOREIGN KEY(resource_id) REFERENCES clever_resource(id) ON DELETE CASCADE
++                )
++                """,
++                """
++                CREATE TABLE IF NOT EXISTS clever_server_prompt (
++                  server_id VARCHAR(36) NOT NULL,
++                  prompt_id VARCHAR(36) NOT NULL,
++                  PRIMARY KEY(server_id,prompt_id),
++                  FOREIGN KEY(server_id) REFERENCES clever_server(id) ON DELETE CASCADE,
++                  FOREIGN KEY(prompt_id) REFERENCES clever_prompt(id) ON DELETE CASCADE
++                )
++                """,
++                """
+                 CREATE TABLE IF NOT EXISTS clever_user (
+                   id VARCHAR(36) PRIMARY KEY,
+                   username VARCHAR(255) NOT NULL UNIQUE,
+@@ -214,6 +288,31 @@ public final class CleverDatabase implements AutoCloseable {
+                   revoked_at BIGINT,
+                   UNIQUE(subject, name)
+                 )
++                """,
++                """
++                CREATE TABLE IF NOT EXISTS clever_task_binding (
++                  id VARCHAR(36) PRIMARY KEY,
++                  gateway_id VARCHAR(36) NOT NULL,
++                  upstream_task_id_enc TEXT NOT NULL,
++                  creator_subject VARCHAR(512),
++                  source_method VARCHAR(128) NOT NULL,
++                  source_name VARCHAR(512),
++                  source_entity_id VARCHAR(36),
++                  required_permission VARCHAR(128) NOT NULL,
++                  visibility VARCHAR(16) NOT NULL,
++                  team_id VARCHAR(64),
++                  owner_id VARCHAR(64),
++                  server_id VARCHAR(36),
++                  created_at BIGINT NOT NULL,
++                  expires_at BIGINT,
++                  updated_at BIGINT NOT NULL,
++                  poll_interval_ms BIGINT,
++                  next_poll_at BIGINT,
++                  status_fingerprint VARCHAR(128),
++                  poll_lease_owner VARCHAR(128),
++                  poll_lease_until BIGINT,
++                  FOREIGN KEY(gateway_id) REFERENCES clever_gateway(id) ON DELETE CASCADE
++                )
+                 """
+         };
+     }
+diff --git a/core/src/main/java/icu/funkye/clever/registry/GatewayRegistryService.java b/core/src/main/java/icu/funkye/clever/registry/GatewayRegistryService.java
+index a1e9778..4c96628 100644
+--- a/core/src/main/java/icu/funkye/clever/registry/GatewayRegistryService.java
++++ b/core/src/main/java/icu/funkye/clever/registry/GatewayRegistryService.java
+@@ -4,10 +4,13 @@ import com.fasterxml.jackson.databind.JsonNode;
+ import com.fasterxml.jackson.databind.node.ArrayNode;
+ import com.fasterxml.jackson.databind.node.ObjectNode;
+ import icu.funkye.clever.upstream.McpUpstreamClient;
++import icu.funkye.clever.subscriptions.RegistryChangePublisher;
+ import java.nio.charset.StandardCharsets;
+ import java.util.ArrayList;
+ import java.util.HashSet;
++import java.util.LinkedHashSet;
+ import java.util.List;
++import java.util.Objects;
+ import java.util.Set;
+ import java.util.UUID;
+ 
+@@ -15,10 +18,17 @@ import java.util.UUID;
+ public final class GatewayRegistryService {
+     private final RegistryStore store;
+     private final McpUpstreamClient upstream;
++    private final RegistryChangePublisher changes;
+ 
+     public GatewayRegistryService(RegistryStore store, McpUpstreamClient upstream) {
++        this(store, upstream, null);
++    }
++
++    public GatewayRegistryService(RegistryStore store, McpUpstreamClient upstream,
++                                  RegistryChangePublisher changes) {
+         this.store = store;
+         this.upstream = upstream;
++        this.changes = changes;
+     }
+ 
+     public GatewayRecord createAndRefresh(GatewayRecord gateway) throws Exception {
+@@ -43,12 +53,35 @@ public final class GatewayRegistryService {
+         JsonNode resourcesResult = upstream.invoke(gateway, "resources/list");
+         JsonNode promptsResult = upstream.invoke(gateway, "prompts/list");
+ 
++        List<ToolRecord> oldTools = store.listTools(true).stream()
++                .filter(value -> gateway.id().equals(value.gatewayId())).toList();
++        List<ResourceRecord> oldResources = store.listResources(true).stream()
++                .filter(value -> gateway.id().equals(value.gatewayId())).toList();
++        List<PromptRecord> oldPrompts = store.listPrompts(true).stream()
++                .filter(value -> gateway.id().equals(value.gatewayId())).toList();
++
+         long now = System.currentTimeMillis();
+         List<ToolRecord> tools = parseTools(gateway, toolsResult.path("tools"), now);
+         List<ResourceRecord> resources = parseResources(gateway, resourcesResult.path("resources"), now);
+         List<PromptRecord> prompts = parsePrompts(gateway, promptsResult.path("prompts"), now);
++        boolean toolsChanged = !sameTools(oldTools, tools);
++        boolean resourcesChanged = !sameResources(oldResources, resources);
++        boolean promptsChanged = !samePrompts(oldPrompts, prompts);
++        Set<String> toolServers = changes == null ? Set.of()
++                : changes.serverIdsForTools(unionIds(oldTools.stream().map(ToolRecord::id).toList(), tools.stream().map(ToolRecord::id).toList()));
++        Set<String> resourceServers = changes == null ? Set.of()
++                : changes.serverIdsForResources(unionIds(oldResources.stream().map(ResourceRecord::id).toList(), resources.stream().map(ResourceRecord::id).toList()));
++        Set<String> promptServers = changes == null ? Set.of()
++                : changes.serverIdsForPrompts(unionIds(oldPrompts.stream().map(PromptRecord::id).toList(), prompts.stream().map(PromptRecord::id).toList()));
++
+         store.replaceSnapshot(gateway.id(), tools, resources, prompts);
+-        return store.getGateway(gateway.id()).orElseThrow();
++        GatewayRecord refreshed = store.getGateway(gateway.id()).orElseThrow();
++        if (changes != null) {
++            if (toolsChanged) changes.toolsChanged(refreshed, toolServers);
++            if (resourcesChanged) changes.resourcesChanged(refreshed, resourceServers);
++            if (promptsChanged) changes.promptsChanged(refreshed, promptServers);
++        }
++        return refreshed;
+     }
+ 
+     private static void verifyDiscovery(JsonNode result) {
+@@ -144,4 +177,67 @@ public final class GatewayRegistryService {
+     private static String stableId(String gatewayId, String type, String key) {
+         return UUID.nameUUIDFromBytes((gatewayId + '\n' + type + '\n' + key).getBytes(StandardCharsets.UTF_8)).toString();
+     }
++    private static Set<String> unionIds(List<String> left, List<String> right) {
++        LinkedHashSet<String> result = new LinkedHashSet<>(left);
++        result.addAll(right);
++        return Set.copyOf(result);
++    }
++
++    private static boolean sameTools(List<ToolRecord> left, List<ToolRecord> right) {
++        if (left.size() != right.size()) return false;
++        java.util.Map<String, ToolRecord> byId = new java.util.HashMap<>();
++        left.forEach(value -> byId.put(value.id(), value));
++        for (ToolRecord value : right) {
++            ToolRecord old = byId.get(value.id());
++            if (old == null || !Objects.equals(old.name(), value.name())
++                    || !Objects.equals(old.description(), value.description())
++                    || !Objects.equals(old.inputSchema(), value.inputSchema())
++                    || !Objects.equals(old.outputSchema(), value.outputSchema())
++                    || !Objects.equals(old.annotations(), value.annotations())
++                    || !Objects.equals(old.meta(), value.meta())
++                    || old.enabled() != value.enabled()
++                    || old.visibility() != value.visibility()
++                    || !Objects.equals(old.teamId(), value.teamId())
++                    || !Objects.equals(old.ownerId(), value.ownerId())) return false;
++        }
++        return true;
++    }
++
++    private static boolean sameResources(List<ResourceRecord> left, List<ResourceRecord> right) {
++        if (left.size() != right.size()) return false;
++        java.util.Map<String, ResourceRecord> byId = new java.util.HashMap<>();
++        left.forEach(value -> byId.put(value.id(), value));
++        for (ResourceRecord value : right) {
++            ResourceRecord old = byId.get(value.id());
++            if (old == null || !Objects.equals(old.uri(), value.uri())
++                    || !Objects.equals(old.name(), value.name())
++                    || !Objects.equals(old.description(), value.description())
++                    || !Objects.equals(old.mimeType(), value.mimeType())
++                    || !Objects.equals(old.meta(), value.meta())
++                    || old.enabled() != value.enabled()
++                    || old.visibility() != value.visibility()
++                    || !Objects.equals(old.teamId(), value.teamId())
++                    || !Objects.equals(old.ownerId(), value.ownerId())) return false;
++        }
++        return true;
++    }
++
++    private static boolean samePrompts(List<PromptRecord> left, List<PromptRecord> right) {
++        if (left.size() != right.size()) return false;
++        java.util.Map<String, PromptRecord> byId = new java.util.HashMap<>();
++        left.forEach(value -> byId.put(value.id(), value));
++        for (PromptRecord value : right) {
++            PromptRecord old = byId.get(value.id());
++            if (old == null || !Objects.equals(old.name(), value.name())
++                    || !Objects.equals(old.description(), value.description())
++                    || !Objects.equals(old.arguments(), value.arguments())
++                    || !Objects.equals(old.meta(), value.meta())
++                    || old.enabled() != value.enabled()
++                    || old.visibility() != value.visibility()
++                    || !Objects.equals(old.teamId(), value.teamId())
++                    || !Objects.equals(old.ownerId(), value.ownerId())) return false;
++        }
++        return true;
++    }
++
+ }
+diff --git a/core/src/main/java/icu/funkye/clever/registry/JdbcRegistryStore.java b/core/src/main/java/icu/funkye/clever/registry/JdbcRegistryStore.java
+index 85b71d3..3c62d5b 100644
+--- a/core/src/main/java/icu/funkye/clever/registry/JdbcRegistryStore.java
++++ b/core/src/main/java/icu/funkye/clever/registry/JdbcRegistryStore.java
+@@ -80,24 +80,49 @@ public final class JdbcRegistryStore implements RegistryStore {
+                   remove_headers_json=?,updated_at=?,version=version+1
+                 WHERE id=? AND version=?
+                 """;
+-        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
+-            int i = 1;
+-            ps.setString(i++, gateway.name());
+-            ps.setString(i++, gateway.url());
+-            ps.setString(i++, gateway.transport());
+-            ps.setString(i++, gateway.authType());
+-            ps.setString(i++, encryptedJson(gateway.oauthConfig()));
+-            ps.setBoolean(i++, gateway.enabled());
+-            ps.setString(i++, gateway.visibility().wireValue());
+-            setNullable(ps, i++, gateway.teamId());
+-            setNullable(ps, i++, gateway.ownerId());
+-            ps.setString(i++, encryptedHeaders(gateway.addHeaders()));
+-            ps.setString(i++, JSON.writeValueAsString(gateway.removeHeaders()));
+-            ps.setLong(i++, gateway.updatedAt());
+-            ps.setString(i++, gateway.id());
+-            ps.setLong(i, gateway.version());
+-            if (ps.executeUpdate() != 1) throw new OptimisticLockException(
+-                    "Gateway was modified concurrently or does not exist: " + gateway.id());
++        try (Connection c = dataSource.getConnection()) {
++            boolean previousAutoCommit = c.getAutoCommit();
++            c.setAutoCommit(false);
++            try (PreparedStatement ps = c.prepareStatement(sql)) {
++                int i = 1;
++                ps.setString(i++, gateway.name());
++                ps.setString(i++, gateway.url());
++                ps.setString(i++, gateway.transport());
++                ps.setString(i++, gateway.authType());
++                ps.setString(i++, encryptedJson(gateway.oauthConfig()));
++                ps.setBoolean(i++, gateway.enabled());
++                ps.setString(i++, gateway.visibility().wireValue());
++                setNullable(ps, i++, gateway.teamId());
++                setNullable(ps, i++, gateway.ownerId());
++                ps.setString(i++, encryptedHeaders(gateway.addHeaders()));
++                ps.setString(i++, JSON.writeValueAsString(gateway.removeHeaders()));
++                ps.setLong(i++, gateway.updatedAt());
++                ps.setString(i++, gateway.id());
++                ps.setLong(i, gateway.version());
++                if (ps.executeUpdate() != 1) throw new OptimisticLockException(
++                        "Gateway was modified concurrently or does not exist: " + gateway.id());
++
++                // Children are imported from this Gateway and inherit its local authorization boundary.
++                // Tighten/retarget the child rows in the same transaction so a public->private/team change
++                // cannot leave a stale public child visible until the next upstream refresh.
++                for (String table : List.of("clever_tool", "clever_resource", "clever_prompt")) {
++                    try (PreparedStatement child = c.prepareStatement(
++                            "UPDATE " + table + " SET visibility=?,team_id=?,owner_id=?,updated_at=?,version=version+1 WHERE gateway_id=?")) {
++                        child.setString(1, gateway.visibility().wireValue());
++                        setNullable(child, 2, gateway.teamId());
++                        setNullable(child, 3, gateway.ownerId());
++                        child.setLong(4, gateway.updatedAt());
++                        child.setString(5, gateway.id());
++                        child.executeUpdate();
++                    }
++                }
++                c.commit();
++            } catch (Exception e) {
++                c.rollback();
++                throw e;
++            } finally {
++                c.setAutoCommit(previousAutoCommit);
++            }
+         }
+         return getGateway(gateway.id()).orElseThrow();
+     }
+@@ -114,14 +139,17 @@ public final class JdbcRegistryStore implements RegistryStore {
+     @Override
+     public void replaceSnapshot(String gatewayId, List<ToolRecord> tools,
+                                 List<ResourceRecord> resources, List<PromptRecord> prompts) throws Exception {
++        // Stable-ID synchronization is deliberate. Virtual Server association tables reference child IDs;
++        // deleting every child before re-inserting the same IDs would trigger ON DELETE CASCADE and silently
++        // destroy those associations. Update existing rows in place, insert newly discovered rows, and delete
++        // only records that actually disappeared upstream.
+         try (Connection c = dataSource.getConnection()) {
+             boolean previousAutoCommit = c.getAutoCommit();
+             c.setAutoCommit(false);
+             try {
+-                deleteChildren(c, gatewayId);
+-                insertTools(c, tools);
+-                insertResources(c, resources);
+-                insertPrompts(c, prompts);
++                syncTools(c, gatewayId, tools);
++                syncResources(c, gatewayId, resources);
++                syncPrompts(c, gatewayId, prompts);
+                 c.commit();
+             } catch (Exception e) {
+                 c.rollback();
+@@ -142,9 +170,21 @@ public final class JdbcRegistryStore implements RegistryStore {
+                 where + " ORDER BY t.name,t.id", null);
+     }
+ 
++    @Override
++    public Optional<ToolRecord> getTool(String id) throws Exception {
++        List<ToolRecord> values = queryTools("SELECT t.* FROM clever_tool t WHERE t.id=?", id);
++        return values.isEmpty() ? Optional.empty() : Optional.of(values.getFirst());
++    }
++
+     @Override
+     public List<ResourceRecord> listResources() throws Exception { return listResources(false); }
+ 
++    @Override
++    public Optional<ResourceRecord> getResource(String id) throws Exception {
++        List<ResourceRecord> values = queryResources("SELECT r.* FROM clever_resource r WHERE r.id=?", id);
++        return values.isEmpty() ? Optional.empty() : Optional.of(values.getFirst());
++    }
++
+     @Override
+     public List<ResourceRecord> listResources(boolean includeInactive) throws Exception {
+         String where = includeInactive ? "" : " WHERE r.enabled=TRUE AND g.enabled=TRUE";
+@@ -155,6 +195,12 @@ public final class JdbcRegistryStore implements RegistryStore {
+     @Override
+     public List<PromptRecord> listPrompts() throws Exception { return listPrompts(false); }
+ 
++    @Override
++    public Optional<PromptRecord> getPrompt(String id) throws Exception {
++        List<PromptRecord> values = queryPrompts("SELECT p.* FROM clever_prompt p WHERE p.id=?", id);
++        return values.isEmpty() ? Optional.empty() : Optional.of(values.getFirst());
++    }
++
+     @Override
+     public List<PromptRecord> listPrompts(boolean includeInactive) throws Exception {
+         String where = includeInactive ? "" : " WHERE p.enabled=TRUE AND g.enabled=TRUE";
+@@ -231,76 +277,129 @@ public final class JdbcRegistryStore implements RegistryStore {
+         return JSON.readTree(secretCipher.decrypt(encrypted));
+     }
+ 
+-    private static void deleteChildren(Connection c, String gatewayId) throws SQLException {
+-        for (String table : List.of("clever_tool", "clever_resource", "clever_prompt")) {
+-            try (PreparedStatement ps = c.prepareStatement("DELETE FROM " + table + " WHERE gateway_id=?")) {
+-                ps.setString(1, gatewayId);
+-                ps.executeUpdate();
+-            }
+-        }
+-    }
+-
+-    private static void insertTools(Connection c, List<ToolRecord> tools) throws Exception {
+-        String sql = """
++    private static void syncTools(Connection c, String gatewayId, List<ToolRecord> tools) throws Exception {
++        java.util.HashSet<String> incoming = new java.util.HashSet<>();
++        String update = """
++                UPDATE clever_tool SET name=?,description=?,input_schema=?,output_schema=?,annotations=?,meta=?,enabled=?,
++                  visibility=?,team_id=?,owner_id=?,updated_at=?,version=version+1
++                WHERE id=? AND gateway_id=?
++                """;
++        String insert = """
+                 INSERT INTO clever_tool
+                 (id,gateway_id,name,description,input_schema,output_schema,annotations,meta,enabled,visibility,
+                  team_id,owner_id,created_at,updated_at,version) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                 """;
+-        try (PreparedStatement ps = c.prepareStatement(sql)) {
++        try (PreparedStatement up = c.prepareStatement(update); PreparedStatement in = c.prepareStatement(insert)) {
+             for (ToolRecord r : tools) {
++                if (!gatewayId.equals(r.gatewayId())) throw new IllegalArgumentException("Tool gateway mismatch: " + r.id());
++                if (!incoming.add(r.id())) throw new IllegalArgumentException("Duplicate tool id in snapshot: " + r.id());
+                 int i = 1;
+-                ps.setString(i++, r.id()); ps.setString(i++, r.gatewayId()); ps.setString(i++, r.name());
+-                setNullable(ps, i++, r.description()); ps.setString(i++, json(r.inputSchema()));
+-                setNullable(ps, i++, jsonNullable(r.outputSchema())); setNullable(ps, i++, jsonNullable(r.annotations()));
+-                setNullable(ps, i++, jsonNullable(r.meta())); ps.setBoolean(i++, r.enabled());
+-                ps.setString(i++, r.visibility().wireValue()); setNullable(ps, i++, r.teamId());
+-                setNullable(ps, i++, r.ownerId()); ps.setLong(i++, r.createdAt()); ps.setLong(i++, r.updatedAt());
+-                ps.setLong(i, r.version()); ps.addBatch();
++                up.setString(i++, r.name()); setNullable(up, i++, r.description()); up.setString(i++, json(r.inputSchema()));
++                setNullable(up, i++, jsonNullable(r.outputSchema())); setNullable(up, i++, jsonNullable(r.annotations()));
++                setNullable(up, i++, jsonNullable(r.meta())); up.setBoolean(i++, r.enabled());
++                up.setString(i++, r.visibility().wireValue()); setNullable(up, i++, r.teamId()); setNullable(up, i++, r.ownerId());
++                up.setLong(i++, r.updatedAt()); up.setString(i++, r.id()); up.setString(i, gatewayId);
++                if (up.executeUpdate() == 0) bindToolInsert(in, r);
+             }
+-            ps.executeBatch();
+         }
++        deleteMissing(c, "clever_tool", gatewayId, incoming);
+     }
+ 
+-    private static void insertResources(Connection c, List<ResourceRecord> resources) throws Exception {
+-        String sql = """
++    private static void syncResources(Connection c, String gatewayId, List<ResourceRecord> resources) throws Exception {
++        java.util.HashSet<String> incoming = new java.util.HashSet<>();
++        String update = """
++                UPDATE clever_resource SET uri=?,name=?,description=?,mime_type=?,meta=?,enabled=?,visibility=?,team_id=?,
++                  owner_id=?,updated_at=?,version=version+1 WHERE id=? AND gateway_id=?
++                """;
++        String insert = """
+                 INSERT INTO clever_resource
+                 (id,gateway_id,uri,name,description,mime_type,meta,enabled,visibility,team_id,owner_id,created_at,updated_at,version)
+                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                 """;
+-        try (PreparedStatement ps = c.prepareStatement(sql)) {
++        try (PreparedStatement up = c.prepareStatement(update); PreparedStatement in = c.prepareStatement(insert)) {
+             for (ResourceRecord r : resources) {
++                if (!gatewayId.equals(r.gatewayId())) throw new IllegalArgumentException("Resource gateway mismatch: " + r.id());
++                if (!incoming.add(r.id())) throw new IllegalArgumentException("Duplicate resource id in snapshot: " + r.id());
+                 int i = 1;
+-                ps.setString(i++, r.id()); ps.setString(i++, r.gatewayId()); ps.setString(i++, r.uri());
+-                setNullable(ps, i++, r.name()); setNullable(ps, i++, r.description()); setNullable(ps, i++, r.mimeType());
+-                setNullable(ps, i++, jsonNullable(r.meta())); ps.setBoolean(i++, r.enabled());
+-                ps.setString(i++, r.visibility().wireValue()); setNullable(ps, i++, r.teamId());
+-                setNullable(ps, i++, r.ownerId()); ps.setLong(i++, r.createdAt()); ps.setLong(i++, r.updatedAt());
+-                ps.setLong(i, r.version()); ps.addBatch();
++                up.setString(i++, r.uri()); setNullable(up, i++, r.name()); setNullable(up, i++, r.description());
++                setNullable(up, i++, r.mimeType()); setNullable(up, i++, jsonNullable(r.meta())); up.setBoolean(i++, r.enabled());
++                up.setString(i++, r.visibility().wireValue()); setNullable(up, i++, r.teamId()); setNullable(up, i++, r.ownerId());
++                up.setLong(i++, r.updatedAt()); up.setString(i++, r.id()); up.setString(i, gatewayId);
++                if (up.executeUpdate() == 0) bindResourceInsert(in, r);
+             }
+-            ps.executeBatch();
+         }
++        deleteMissing(c, "clever_resource", gatewayId, incoming);
+     }
+ 
+-    private static void insertPrompts(Connection c, List<PromptRecord> prompts) throws Exception {
+-        String sql = """
++    private static void syncPrompts(Connection c, String gatewayId, List<PromptRecord> prompts) throws Exception {
++        java.util.HashSet<String> incoming = new java.util.HashSet<>();
++        String update = """
++                UPDATE clever_prompt SET name=?,description=?,arguments_json=?,meta=?,enabled=?,visibility=?,team_id=?,owner_id=?,
++                  updated_at=?,version=version+1 WHERE id=? AND gateway_id=?
++                """;
++        String insert = """
+                 INSERT INTO clever_prompt
+                 (id,gateway_id,name,description,arguments_json,meta,enabled,visibility,team_id,owner_id,created_at,updated_at,version)
+                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+                 """;
+-        try (PreparedStatement ps = c.prepareStatement(sql)) {
++        try (PreparedStatement up = c.prepareStatement(update); PreparedStatement in = c.prepareStatement(insert)) {
+             for (PromptRecord r : prompts) {
++                if (!gatewayId.equals(r.gatewayId())) throw new IllegalArgumentException("Prompt gateway mismatch: " + r.id());
++                if (!incoming.add(r.id())) throw new IllegalArgumentException("Duplicate prompt id in snapshot: " + r.id());
+                 int i = 1;
+-                ps.setString(i++, r.id()); ps.setString(i++, r.gatewayId()); ps.setString(i++, r.name());
+-                setNullable(ps, i++, r.description()); ps.setString(i++, json(r.arguments()));
+-                setNullable(ps, i++, jsonNullable(r.meta())); ps.setBoolean(i++, r.enabled());
+-                ps.setString(i++, r.visibility().wireValue()); setNullable(ps, i++, r.teamId());
+-                setNullable(ps, i++, r.ownerId()); ps.setLong(i++, r.createdAt()); ps.setLong(i++, r.updatedAt());
+-                ps.setLong(i, r.version()); ps.addBatch();
++                up.setString(i++, r.name()); setNullable(up, i++, r.description()); up.setString(i++, json(r.arguments()));
++                setNullable(up, i++, jsonNullable(r.meta())); up.setBoolean(i++, r.enabled());
++                up.setString(i++, r.visibility().wireValue()); setNullable(up, i++, r.teamId()); setNullable(up, i++, r.ownerId());
++                up.setLong(i++, r.updatedAt()); up.setString(i++, r.id()); up.setString(i, gatewayId);
++                if (up.executeUpdate() == 0) bindPromptInsert(in, r);
++            }
++        }
++        deleteMissing(c, "clever_prompt", gatewayId, incoming);
++    }
++
++    private static void deleteMissing(Connection c, String table, String gatewayId, java.util.Set<String> incoming) throws SQLException {
++        java.util.ArrayList<String> existing = new java.util.ArrayList<>();
++        try (PreparedStatement ps = c.prepareStatement("SELECT id FROM " + table + " WHERE gateway_id=?")) {
++            ps.setString(1, gatewayId);
++            try (ResultSet rs = ps.executeQuery()) { while (rs.next()) existing.add(rs.getString(1)); }
++        }
++        try (PreparedStatement ps = c.prepareStatement("DELETE FROM " + table + " WHERE gateway_id=? AND id=?")) {
++            for (String id : existing) {
++                if (incoming.contains(id)) continue;
++                ps.setString(1, gatewayId); ps.setString(2, id); ps.addBatch();
+             }
+             ps.executeBatch();
+         }
+     }
+ 
++    private static void bindToolInsert(PreparedStatement ps, ToolRecord r) throws Exception {
++        int i = 1;
++        ps.setString(i++, r.id()); ps.setString(i++, r.gatewayId()); ps.setString(i++, r.name());
++        setNullable(ps, i++, r.description()); ps.setString(i++, json(r.inputSchema()));
++        setNullable(ps, i++, jsonNullable(r.outputSchema())); setNullable(ps, i++, jsonNullable(r.annotations()));
++        setNullable(ps, i++, jsonNullable(r.meta())); ps.setBoolean(i++, r.enabled());
++        ps.setString(i++, r.visibility().wireValue()); setNullable(ps, i++, r.teamId()); setNullable(ps, i++, r.ownerId());
++        ps.setLong(i++, r.createdAt()); ps.setLong(i++, r.updatedAt()); ps.setLong(i, r.version()); ps.executeUpdate();
++    }
++
++    private static void bindResourceInsert(PreparedStatement ps, ResourceRecord r) throws Exception {
++        int i = 1;
++        ps.setString(i++, r.id()); ps.setString(i++, r.gatewayId()); ps.setString(i++, r.uri());
++        setNullable(ps, i++, r.name()); setNullable(ps, i++, r.description()); setNullable(ps, i++, r.mimeType());
++        setNullable(ps, i++, jsonNullable(r.meta())); ps.setBoolean(i++, r.enabled());
++        ps.setString(i++, r.visibility().wireValue()); setNullable(ps, i++, r.teamId()); setNullable(ps, i++, r.ownerId());
++        ps.setLong(i++, r.createdAt()); ps.setLong(i++, r.updatedAt()); ps.setLong(i, r.version()); ps.executeUpdate();
++    }
++
++    private static void bindPromptInsert(PreparedStatement ps, PromptRecord r) throws Exception {
++        int i = 1;
++        ps.setString(i++, r.id()); ps.setString(i++, r.gatewayId()); ps.setString(i++, r.name());
++        setNullable(ps, i++, r.description()); ps.setString(i++, json(r.arguments())); setNullable(ps, i++, jsonNullable(r.meta()));
++        ps.setBoolean(i++, r.enabled()); ps.setString(i++, r.visibility().wireValue()); setNullable(ps, i++, r.teamId());
++        setNullable(ps, i++, r.ownerId()); ps.setLong(i++, r.createdAt()); ps.setLong(i++, r.updatedAt()); ps.setLong(i, r.version());
++        ps.executeUpdate();
++    }
++
+     private List<ToolRecord> queryTools(String sql, String parameter) throws Exception {
+         try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
+             if (parameter != null) ps.setString(1, parameter);
+diff --git a/core/src/main/java/icu/funkye/clever/registry/RegistryStore.java b/core/src/main/java/icu/funkye/clever/registry/RegistryStore.java
+index acf364e..09cfebc 100644
+--- a/core/src/main/java/icu/funkye/clever/registry/RegistryStore.java
++++ b/core/src/main/java/icu/funkye/clever/registry/RegistryStore.java
+@@ -15,9 +15,12 @@ public interface RegistryStore {
+ 
+     List<ToolRecord> listTools() throws Exception;
+     List<ToolRecord> listTools(boolean includeInactive) throws Exception;
++    Optional<ToolRecord> getTool(String id) throws Exception;
+     List<ResourceRecord> listResources() throws Exception;
++    Optional<ResourceRecord> getResource(String id) throws Exception;
+     List<ResourceRecord> listResources(boolean includeInactive) throws Exception;
+     List<PromptRecord> listPrompts() throws Exception;
++    Optional<PromptRecord> getPrompt(String id) throws Exception;
+     List<PromptRecord> listPrompts(boolean includeInactive) throws Exception;
+     List<ToolRecord> findToolsByName(String name) throws Exception;
+     List<ResourceRecord> findResourcesByUri(String uri) throws Exception;
+diff --git a/core/src/main/java/icu/funkye/clever/routing/GatewayResponse.java b/core/src/main/java/icu/funkye/clever/routing/GatewayResponse.java
+index 41e91a6..a4ddf8e 100644
+--- a/core/src/main/java/icu/funkye/clever/routing/GatewayResponse.java
++++ b/core/src/main/java/icu/funkye/clever/routing/GatewayResponse.java
+@@ -3,15 +3,41 @@ package icu.funkye.clever.routing;
+ import java.io.IOException;
+ import java.io.InputStream;
+ import java.nio.charset.StandardCharsets;
+-import java.util.LinkedHashMap;
+ import java.util.Map;
++import java.util.Objects;
+ 
+-public record GatewayResponse(int status, Map<String, String> headers, byte[] body) {
+-    public GatewayResponse {
+-        headers = Map.copyOf(headers);
+-        body = body.clone();
++/** Immutable response metadata with either a bounded byte body or a streaming body producer. */
++public final class GatewayResponse {
++    private final int status;
++    private final Map<String, String> headers;
++    private final byte[] body;
++    private final GatewayBodyStream stream;
++    private final Runnable streamAbort;
++
++    public GatewayResponse(int status, Map<String, String> headers, byte[] body) {
++        this(status, headers, body, null, null);
++    }
++
++    private GatewayResponse(int status, Map<String, String> headers, byte[] body,
++                            GatewayBodyStream stream, Runnable streamAbort) {
++        if (status < 100 || status > 999) throw new IllegalArgumentException("invalid HTTP status: " + status);
++        this.status = status;
++        this.headers = Map.copyOf(headers == null ? Map.of() : headers);
++        this.body = body == null ? new byte[0] : body.clone();
++        this.stream = stream;
++        this.streamAbort = streamAbort;
++        if (stream != null && this.body.length != 0) {
++            throw new IllegalArgumentException("streaming response cannot also have a buffered body");
++        }
+     }
+ 
++    public int status() { return status; }
++    public Map<String, String> headers() { return headers; }
++    public byte[] body() { return body; }
++    public boolean streaming() { return stream != null; }
++    public GatewayBodyStream stream() { return stream; }
++    public void abortStream() { if (streamAbort != null) streamAbort.run(); }
++
+     public static GatewayResponse empty(int status) {
+         return new GatewayResponse(status, Map.of(), new byte[0]);
+     }
+@@ -28,6 +54,30 @@ public record GatewayResponse(int status, Map<String, String> headers, byte[] bo
+         return new GatewayResponse(status, Map.of("content-type", contentType), body);
+     }
+ 
++    public static GatewayResponse stream(int status, Map<String, String> headers, GatewayBodyStream stream) {
++        Objects.requireNonNull(stream, "stream");
++        for (String name : headers.keySet()) {
++            String lower = name.toLowerCase(java.util.Locale.ROOT);
++            if ("content-length".equals(lower) || "transfer-encoding".equals(lower)) {
++                throw new IllegalArgumentException("streaming response must not set " + name);
++            }
++        }
++        return new GatewayResponse(status, headers, new byte[0], stream, null);
++    }
++
++    public static GatewayResponse stream(int status, Map<String, String> headers,
++                                         GatewayBodyStream stream, Runnable onAbort) {
++        Objects.requireNonNull(stream, "stream");
++        Objects.requireNonNull(onAbort, "onAbort");
++        for (String name : headers.keySet()) {
++            String lower = name.toLowerCase(java.util.Locale.ROOT);
++            if ("content-length".equals(lower) || "transfer-encoding".equals(lower)) {
++                throw new IllegalArgumentException("streaming response must not set " + name);
++            }
++        }
++        return new GatewayResponse(status, headers, new byte[0], stream, onAbort);
++    }
++
+     public static GatewayResponse redirect(String location) {
+         return new GatewayResponse(302, Map.of("location", location), new byte[0]);
+     }
+@@ -39,7 +89,6 @@ public record GatewayResponse(int status, Map<String, String> headers, byte[] bo
+         String resource = resourceRoot + relative;
+         try (InputStream in = GatewayResponse.class.getResourceAsStream(resource)) {
+             if (in == null) {
+-                // SPA fallback.
+                 try (InputStream index = GatewayResponse.class.getResourceAsStream(resourceRoot + "index.html")) {
+                     if (index == null) return text(404, "console not built");
+                     return of(200, "text/html; charset=utf-8", index.readAllBytes());
+diff --git a/core/src/main/java/icu/funkye/clever/server/Http3RequestDispatcher.java b/core/src/main/java/icu/funkye/clever/server/Http3RequestDispatcher.java
+index 32993f3..452b1ba 100644
+--- a/core/src/main/java/icu/funkye/clever/server/Http3RequestDispatcher.java
++++ b/core/src/main/java/icu/funkye/clever/server/Http3RequestDispatcher.java
+@@ -3,6 +3,7 @@ package icu.funkye.clever.server;
+ import icu.funkye.clever.execution.BusinessExecutor;
+ import icu.funkye.clever.routing.GatewayRequest;
+ import icu.funkye.clever.routing.GatewayResponse;
++import icu.funkye.clever.routing.GatewayStreamSink;
+ import icu.funkye.clever.routing.HttpSecurityGuard;
+ import icu.funkye.clever.routing.RouteMatch;
+ import icu.funkye.clever.routing.Router;
+@@ -17,11 +18,15 @@ import io.netty.handler.codec.http3.Http3RequestStreamInboundHandler;
+ import io.netty.handler.codec.quic.QuicStreamChannel;
+ import io.netty.util.ReferenceCountUtil;
+ import java.io.ByteArrayOutputStream;
++import java.io.IOException;
+ import java.util.ArrayList;
+ import java.util.LinkedHashMap;
+ import java.util.List;
+ import java.util.Locale;
+ import java.util.Map;
++import java.util.concurrent.CompletableFuture;
++import java.util.concurrent.ExecutionException;
++import java.util.concurrent.RejectedExecutionException;
+ 
+ final class Http3RequestDispatcher extends Http3RequestStreamInboundHandler {
+     private final int maxRequestBytes;
+@@ -93,17 +98,114 @@ final class Http3RequestDispatcher extends Http3RequestStreamInboundHandler {
+             return;
+         }
+         businessExecutor.submit(() -> route.handler().handle(request.withPathParams(route.pathParams())))
+-                .whenComplete((response, error) -> ctx.executor().execute(() ->
++                .whenComplete((response, error) -> executeOnEventLoop(ctx, () ->
+                         write(ctx, error == null ? response : GatewayResponse.text(500, "internal server error"))));
+     }
+ 
+-    private static void write(ChannelHandlerContext ctx, GatewayResponse response) {
++    private void write(ChannelHandlerContext ctx, GatewayResponse response) {
++        if (response.streaming()) {
++            writeStream(ctx, response);
++            return;
++        }
+         DefaultHttp3HeadersFrame headersFrame = new DefaultHttp3HeadersFrame();
+         headersFrame.headers().status(Integer.toString(response.status()));
+-        response.headers().forEach((k, v) -> headersFrame.headers().add(k, v));
+-        headersFrame.headers().addInt("content-length", response.body().length);
++        response.headers().forEach((k, v) -> headersFrame.headers().add(k.toLowerCase(Locale.ROOT), v));
++        headersFrame.headers().setInt("content-length", response.body().length);
+         ctx.write(headersFrame);
+         ctx.writeAndFlush(new DefaultHttp3DataFrame(Unpooled.wrappedBuffer(response.body())))
+                 .addListener(QuicStreamChannel.SHUTDOWN_OUTPUT);
+     }
++
++    private void writeStream(ChannelHandlerContext ctx, GatewayResponse response) {
++        DefaultHttp3HeadersFrame headersFrame = new DefaultHttp3HeadersFrame();
++        headersFrame.headers().status(Integer.toString(response.status()));
++        response.headers().forEach((k, v) -> {
++            String name = k.toLowerCase(Locale.ROOT);
++            if (!"content-length".equals(name) && !"transfer-encoding".equals(name)) {
++                headersFrame.headers().add(name, v);
++            }
++        });
++        ctx.writeAndFlush(headersFrame).addListener(headerFuture -> {
++            if (!headerFuture.isSuccess()) {
++                response.abortStream();
++                ctx.close();
++                return;
++            }
++            businessExecutor.submit(() -> {
++                response.stream().produce(new Http3StreamSink(ctx));
++                return null;
++            }).whenComplete((ignored, error) -> executeOnEventLoop(ctx, () -> {
++                if (error != null) response.abortStream();
++                if (!ctx.channel().isActive()) return;
++                if (error != null) {
++                    ctx.close();
++                    return;
++                }
++                ctx.writeAndFlush(new DefaultHttp3DataFrame(Unpooled.EMPTY_BUFFER))
++                        .addListener(QuicStreamChannel.SHUTDOWN_OUTPUT);
++            }));
++        });
++    }
++
++    private static void executeOnEventLoop(ChannelHandlerContext ctx, Runnable action) {
++        try {
++            if (ctx.executor().inEventLoop()) action.run(); else ctx.executor().execute(action);
++        } catch (RejectedExecutionException ignored) {
++            // Event-loop shutdown raced the business completion.
++        }
++    }
++
++    private static final class Http3StreamSink implements GatewayStreamSink {
++        private final ChannelHandlerContext ctx;
++
++        private Http3StreamSink(ChannelHandlerContext ctx) {
++            this.ctx = ctx;
++        }
++
++        @Override
++        public void write(byte[] chunk) throws Exception {
++            if (chunk == null || chunk.length == 0) return;
++            if (!isOpen()) throw new IOException("HTTP/3 stream is closed");
++            if (ctx.executor().inEventLoop()) {
++                throw new IllegalStateException("stream producer must not block the Netty event loop");
++            }
++            byte[] copy = chunk.clone();
++            CompletableFuture<Void> completion = new CompletableFuture<>();
++            try {
++                ctx.executor().execute(() -> {
++                    if (!ctx.channel().isActive()) {
++                        completion.completeExceptionally(new IOException("HTTP/3 stream is closed"));
++                        return;
++                    }
++                    ctx.writeAndFlush(new DefaultHttp3DataFrame(Unpooled.wrappedBuffer(copy)))
++                            .addListener(future -> {
++                                if (future.isSuccess()) completion.complete(null);
++                                else completion.completeExceptionally(future.cause());
++                            });
++                });
++            } catch (RejectedExecutionException e) {
++                completion.completeExceptionally(e);
++            }
++            await(completion);
++        }
++
++        @Override
++        public boolean isOpen() {
++            return ctx.channel().isActive();
++        }
++
++        private static void await(CompletableFuture<Void> future) throws Exception {
++            try {
++                future.get();
++            } catch (InterruptedException e) {
++                Thread.currentThread().interrupt();
++                throw e;
++            } catch (ExecutionException e) {
++                Throwable cause = e.getCause();
++                if (cause instanceof Exception exception) throw exception;
++                if (cause instanceof Error error) throw error;
++                throw new IOException("HTTP/3 stream write failed", cause);
++            }
++        }
++    }
+ }
+diff --git a/core/src/main/java/icu/funkye/clever/server/HttpRequestDispatcher.java b/core/src/main/java/icu/funkye/clever/server/HttpRequestDispatcher.java
+index dbcc432..38b7782 100644
+--- a/core/src/main/java/icu/funkye/clever/server/HttpRequestDispatcher.java
++++ b/core/src/main/java/icu/funkye/clever/server/HttpRequestDispatcher.java
+@@ -3,19 +3,29 @@ package icu.funkye.clever.server;
+ import icu.funkye.clever.execution.BusinessExecutor;
+ import icu.funkye.clever.routing.GatewayRequest;
+ import icu.funkye.clever.routing.GatewayResponse;
++import icu.funkye.clever.routing.GatewayStreamSink;
+ import icu.funkye.clever.routing.HttpSecurityGuard;
+ import icu.funkye.clever.routing.RouteMatch;
+ import icu.funkye.clever.routing.Router;
+ import io.netty.buffer.Unpooled;
++import io.netty.channel.ChannelFutureListener;
+ import io.netty.channel.ChannelHandlerContext;
+ import io.netty.channel.SimpleChannelInboundHandler;
+ import io.netty.handler.codec.http.DefaultFullHttpResponse;
++import io.netty.handler.codec.http.DefaultHttpContent;
++import io.netty.handler.codec.http.DefaultHttpResponse;
+ import io.netty.handler.codec.http.FullHttpRequest;
+ import io.netty.handler.codec.http.FullHttpResponse;
+ import io.netty.handler.codec.http.HttpHeaderNames;
+ import io.netty.handler.codec.http.HttpResponseStatus;
+ import io.netty.handler.codec.http.HttpUtil;
+ import io.netty.handler.codec.http.HttpVersion;
++import io.netty.handler.codec.http.LastHttpContent;
++import io.netty.handler.codec.http2.Http2StreamFrameToHttpObjectCodec;
++import java.io.IOException;
++import java.util.concurrent.CompletableFuture;
++import java.util.concurrent.ExecutionException;
++import java.util.concurrent.RejectedExecutionException;
+ 
+ final class HttpRequestDispatcher extends SimpleChannelInboundHandler<FullHttpRequest> {
+     private final BusinessExecutor businessExecutor;
+@@ -43,7 +53,7 @@ final class HttpRequestDispatcher extends SimpleChannelInboundHandler<FullHttpRe
+         }
+         boolean keepAlive = HttpUtil.isKeepAlive(nettyRequest);
+         businessExecutor.submit(() -> route.handler().handle(request.withPathParams(route.pathParams())))
+-                .whenComplete((response, error) -> ctx.executor().execute(() -> {
++                .whenComplete((response, error) -> executeOnEventLoop(ctx, () -> {
+                     if (error != null) {
+                         write(ctx, GatewayResponse.text(500, "internal server error"), keepAlive);
+                     } else {
+@@ -52,14 +62,110 @@ final class HttpRequestDispatcher extends SimpleChannelInboundHandler<FullHttpRe
+                 }));
+     }
+ 
+-    static void write(ChannelHandlerContext ctx, GatewayResponse response, boolean keepAlive) {
++    private void write(ChannelHandlerContext ctx, GatewayResponse response, boolean keepAlive) {
++        if (response.streaming()) {
++            writeStream(ctx, response, keepAlive);
++            return;
++        }
+         FullHttpResponse nettyResponse = new DefaultFullHttpResponse(
+                 HttpVersion.HTTP_1_1,
+                 HttpResponseStatus.valueOf(response.status()),
+                 Unpooled.wrappedBuffer(response.body()));
+         response.headers().forEach(nettyResponse.headers()::set);
+         nettyResponse.headers().setInt(HttpHeaderNames.CONTENT_LENGTH, response.body().length);
++        HttpUtil.setKeepAlive(nettyResponse, keepAlive);
+         var future = ctx.writeAndFlush(nettyResponse);
+-        if (!keepAlive) future.addListener(io.netty.channel.ChannelFutureListener.CLOSE);
++        if (!keepAlive) future.addListener(ChannelFutureListener.CLOSE);
++    }
++
++    private void writeStream(ChannelHandlerContext ctx, GatewayResponse response, boolean keepAlive) {
++        DefaultHttpResponse head = new DefaultHttpResponse(
++                HttpVersion.HTTP_1_1, HttpResponseStatus.valueOf(response.status()));
++        response.headers().forEach(head.headers()::set);
++        head.headers().remove(HttpHeaderNames.CONTENT_LENGTH);
++        head.headers().remove(HttpHeaderNames.TRANSFER_ENCODING);
++        boolean http2Stream = ctx.pipeline().get(Http2StreamFrameToHttpObjectCodec.class) != null;
++        if (!http2Stream) HttpUtil.setTransferEncodingChunked(head, true);
++        HttpUtil.setKeepAlive(head, keepAlive);
++
++        ctx.writeAndFlush(head).addListener(headerFuture -> {
++            if (!headerFuture.isSuccess()) {
++                response.abortStream();
++                ctx.close();
++                return;
++            }
++            businessExecutor.submit(() -> {
++                response.stream().produce(new HttpStreamSink(ctx));
++                return null;
++            }).whenComplete((ignored, error) -> executeOnEventLoop(ctx, () -> {
++                if (error != null) response.abortStream();
++                if (!ctx.channel().isActive()) return;
++                var end = ctx.writeAndFlush(LastHttpContent.EMPTY_LAST_CONTENT);
++                if (error != null || !keepAlive) end.addListener(ChannelFutureListener.CLOSE);
++            }));
++        });
++    }
++
++    private static void executeOnEventLoop(ChannelHandlerContext ctx, Runnable action) {
++        try {
++            if (ctx.executor().inEventLoop()) action.run(); else ctx.executor().execute(action);
++        } catch (RejectedExecutionException ignored) {
++            // Channel/event-loop shutdown raced the business completion. There is nothing left to write.
++        }
++    }
++
++    /** Each write waits for Netty's write future on a virtual thread, providing bounded producer backpressure. */
++    private static final class HttpStreamSink implements GatewayStreamSink {
++        private final ChannelHandlerContext ctx;
++
++        private HttpStreamSink(ChannelHandlerContext ctx) {
++            this.ctx = ctx;
++        }
++
++        @Override
++        public void write(byte[] chunk) throws Exception {
++            if (chunk == null || chunk.length == 0) return;
++            if (!isOpen()) throw new IOException("HTTP stream is closed");
++            if (ctx.executor().inEventLoop()) {
++                throw new IllegalStateException("stream producer must not block the Netty event loop");
++            }
++            byte[] copy = chunk.clone();
++            CompletableFuture<Void> completion = new CompletableFuture<>();
++            try {
++                ctx.executor().execute(() -> {
++                    if (!ctx.channel().isActive()) {
++                        completion.completeExceptionally(new IOException("HTTP stream is closed"));
++                        return;
++                    }
++                    ctx.writeAndFlush(new DefaultHttpContent(Unpooled.wrappedBuffer(copy)))
++                            .addListener(future -> {
++                                if (future.isSuccess()) completion.complete(null);
++                                else completion.completeExceptionally(future.cause());
++                            });
++                });
++            } catch (RejectedExecutionException e) {
++                completion.completeExceptionally(e);
++            }
++            await(completion);
++        }
++
++        @Override
++        public boolean isOpen() {
++            return ctx.channel().isActive();
++        }
++
++        private static void await(CompletableFuture<Void> future) throws Exception {
++            try {
++                future.get();
++            } catch (InterruptedException e) {
++                Thread.currentThread().interrupt();
++                throw e;
++            } catch (ExecutionException e) {
++                Throwable cause = e.getCause();
++                if (cause instanceof Exception exception) throw exception;
++                if (cause instanceof Error error) throw error;
++                throw new IOException("stream write failed", cause);
++            }
++        }
+     }
+ }
+diff --git a/core/src/main/java/icu/funkye/clever/upstream/McpUpstreamClient.java b/core/src/main/java/icu/funkye/clever/upstream/McpUpstreamClient.java
+index eb6ce67..6fda20f 100644
+--- a/core/src/main/java/icu/funkye/clever/upstream/McpUpstreamClient.java
++++ b/core/src/main/java/icu/funkye/clever/upstream/McpUpstreamClient.java
+@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
+ import com.fasterxml.jackson.databind.node.ObjectNode;
+ import icu.funkye.clever.config.CleverConfig;
+ import icu.funkye.clever.mcp.McpGatewayHandler;
++import icu.funkye.clever.mcp.McpHeaderCodec;
+ import icu.funkye.clever.mcp.McpServiceException;
+ import icu.funkye.clever.registry.GatewayRecord;
+ import icu.funkye.clever.routing.GatewayRequest;
+@@ -12,6 +13,7 @@ import java.net.URI;
+ import java.net.http.HttpClient;
+ import java.net.http.HttpRequest;
+ import java.net.http.HttpResponse;
++import java.nio.charset.StandardCharsets;
+ import java.time.Duration;
+ import java.util.HashSet;
+ import java.util.Locale;
+@@ -24,7 +26,7 @@ public final class McpUpstreamClient {
+     private static final ObjectMapper JSON = new ObjectMapper();
+     private static final Set<String> PROTECTED_HEADERS = Set.of(
+             "host", "content-length", "content-type", "accept",
+-            "mcp-protocol-version", "mcp-method", "mcp-name", "mcp-session-id");
++            "mcp-protocol-version", "mcp-method", "mcp-name", "mcp-session-id", "last-event-id");
+     private static final Set<String> PASSTHROUGH_HEADERS = Set.of("traceparent", "tracestate", "baggage");
+ 
+     private final HttpClient client;
+@@ -43,28 +45,37 @@ public final class McpUpstreamClient {
+     public JsonNode invoke(GatewayRecord gateway, String method, String name, JsonNode params,
+                            GatewayRequest inbound) throws Exception {
+         URI uri = validateEndpoint(gateway.url());
++        String requestId = Long.toString(ids.incrementAndGet());
+         ObjectNode body = JSON.createObjectNode();
+         body.put("jsonrpc", "2.0");
+-        body.put("id", Long.toString(ids.incrementAndGet()));
++        body.put("id", requestId);
+         body.put("method", method);
+         ObjectNode requestParams = params != null && params.isObject()
+                 ? ((ObjectNode) params).deepCopy() : JSON.createObjectNode();
+         ObjectNode meta = requestParams.withObject("_meta");
+         meta.put("io.modelcontextprotocol/protocolVersion", McpGatewayHandler.PROTOCOL_VERSION);
+-        ObjectNode clientInfo = meta.putObject("io.modelcontextprotocol/clientInfo");
+-        clientInfo.put("name", "clever");
+-        clientInfo.put("version", "0.2.0-SNAPSHOT");
+-        meta.putObject("io.modelcontextprotocol/clientCapabilities");
++        if (!meta.path("io.modelcontextprotocol/clientInfo").isObject()) {
++            ObjectNode clientInfo = meta.putObject("io.modelcontextprotocol/clientInfo");
++            clientInfo.put("name", "clever");
++            clientInfo.put("version", "0.4.0-SNAPSHOT");
++        }
++        // Per-request capabilities are security-sensitive extension opt-ins. Preserve the caller's
++        // declaration; only synthesize an empty object when absent.
++        if (!meta.path("io.modelcontextprotocol/clientCapabilities").isObject()) {
++            meta.putObject("io.modelcontextprotocol/clientCapabilities");
++        }
+         body.set("params", requestParams);
+ 
+         HttpRequest.Builder builder = HttpRequest.newBuilder(uri)
+                 .timeout(requestTimeout)
+                 .version(HttpClient.Version.HTTP_2)
+                 .header("content-type", "application/json")
+-                .header("accept", "application/json")
++                .header("accept", "application/json, text/event-stream")
+                 .header("MCP-Protocol-Version", McpGatewayHandler.PROTOCOL_VERSION)
+                 .header("Mcp-Method", method);
+-        if (name != null && !name.isBlank()) builder.header("Mcp-Name", name);
++        if (name != null && !name.isBlank()) {
++            builder.header("Mcp-Name", McpHeaderCodec.encodeHeaderValue(name));
++        }
+ 
+         Set<String> removed = lowerSet(gateway.removeHeaders());
+         if (inbound != null) {
+@@ -82,24 +93,21 @@ public final class McpUpstreamClient {
+         }
+ 
+         HttpResponse<String> response = client.send(
+-                builder.POST(HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(body))).build(),
+-                HttpResponse.BodyHandlers.ofString());
+-        if (response.statusCode() < 200 || response.statusCode() >= 300) {
+-            throw new McpServiceException(-32001,
+-                    "Upstream gateway returned HTTP " + response.statusCode());
+-        }
+-        JsonNode envelope;
+-        try {
+-            envelope = JSON.readTree(response.body());
+-        } catch (Exception e) {
+-            throw new McpServiceException(-32603, "Upstream returned invalid JSON");
+-        }
++                builder.POST(HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(body), StandardCharsets.UTF_8))
++                        .build(),
++                HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
++
++        JsonNode envelope = parseResponseEnvelope(response, requestId);
+         JsonNode error = envelope.path("error");
+         if (error.isObject()) {
+             int code = error.path("code").canConvertToInt() ? error.path("code").asInt() : -32000;
+             String message = error.path("message").asText("Upstream MCP error");
+             throw new McpServiceException(code, message, error.get("data"));
+         }
++        if (response.statusCode() < 200 || response.statusCode() >= 300) {
++            throw new McpServiceException(-32001,
++                    "Upstream gateway returned HTTP " + response.statusCode());
++        }
+         if (!envelope.has("result")) {
+             throw new McpServiceException(-32603, "Upstream JSON-RPC response has no result");
+         }
+@@ -110,6 +118,73 @@ public final class McpUpstreamClient {
+         return invoke(gateway, method, null, JSON.createObjectNode(), null);
+     }
+ 
++    private static JsonNode parseResponseEnvelope(HttpResponse<String> response, String requestId)
++            throws McpServiceException {
++        String contentType = response.headers().firstValue("content-type").orElse("");
++        String mediaType = mediaType(contentType);
++        JsonNode envelope;
++        try {
++            if ("text/event-stream".equals(mediaType)) {
++                envelope = finalSseResponse(response.body(), requestId);
++            } else if ("application/json".equals(mediaType) || mediaType.isEmpty()) {
++                envelope = JSON.readTree(response.body());
++            } else {
++                throw new McpServiceException(-32603,
++                        "Upstream returned unsupported Content-Type " + contentType);
++            }
++        } catch (McpServiceException e) {
++            throw e;
++        } catch (Exception e) {
++            throw new McpServiceException(-32603, "Upstream returned invalid MCP response");
++        }
++        if (envelope == null || !envelope.isObject() || !"2.0".equals(envelope.path("jsonrpc").asText())) {
++            throw new McpServiceException(-32603, "Upstream returned invalid JSON-RPC envelope");
++        }
++        JsonNode id = envelope.get("id");
++        if (id == null || !(id.isTextual() || id.isNumber()) || !requestId.equals(id.asText())) {
++            throw new McpServiceException(-32603, "Upstream JSON-RPC response id mismatch");
++        }
++        return envelope;
++    }
++
++    /** Extract the final JSON-RPC response from a finite request-scoped SSE body. */
++    private static JsonNode finalSseResponse(String body, String requestId) throws Exception {
++        StringBuilder data = new StringBuilder();
++        JsonNode finalResponse = null;
++        String normalized = body.replace("\r\n", "\n").replace('\r', '\n');
++        String[] lines = normalized.split("\n", -1);
++        for (int i = 0; i <= lines.length; i++) {
++            String line = i == lines.length ? "" : lines[i];
++            if (line.isEmpty()) {
++                if (data.length() != 0) {
++                    JsonNode event = JSON.readTree(data.toString());
++                    if (event != null && event.isObject() && event.has("id")
++                            && requestId.equals(event.path("id").asText())
++                            && (event.has("result") || event.has("error"))) {
++                        finalResponse = event;
++                    }
++                    data.setLength(0);
++                }
++                continue;
++            }
++            if (line.startsWith(":")) continue;
++            if (line.startsWith("data:")) {
++                String value = line.length() > 5 && line.charAt(5) == ' ' ? line.substring(6) : line.substring(5);
++                if (data.length() != 0) data.append('\n');
++                data.append(value);
++            }
++        }
++        if (finalResponse == null) {
++            throw new McpServiceException(-32603, "Upstream SSE stream ended without final JSON-RPC response");
++        }
++        return finalResponse;
++    }
++
++    private static String mediaType(String value) {
++        int semicolon = value.indexOf(';');
++        return (semicolon < 0 ? value : value.substring(0, semicolon)).trim().toLowerCase(Locale.ROOT);
++    }
++
+     private static URI validateEndpoint(String value) {
+         URI uri = URI.create(value);
+         String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
+diff --git a/core/src/test/java/icu/funkye/clever/mcp/McpGatewayHandlerTest.java b/core/src/test/java/icu/funkye/clever/mcp/McpGatewayHandlerTest.java
+index 7e30457..dd8c5b2 100644
+--- a/core/src/test/java/icu/funkye/clever/mcp/McpGatewayHandlerTest.java
++++ b/core/src/test/java/icu/funkye/clever/mcp/McpGatewayHandlerTest.java
+@@ -2,22 +2,124 @@ package icu.funkye.clever.mcp;
+ 
+ import static org.assertj.core.api.Assertions.assertThat;
+ 
++import com.fasterxml.jackson.databind.JsonNode;
++import com.fasterxml.jackson.databind.ObjectMapper;
+ import icu.funkye.clever.routing.GatewayRequest;
+ import icu.funkye.clever.routing.GatewayResponse;
+ import java.nio.charset.StandardCharsets;
++import java.util.LinkedHashMap;
+ import java.util.List;
+ import java.util.Map;
+ import org.junit.jupiter.api.Test;
+ 
+ class McpGatewayHandlerTest {
++    private static final ObjectMapper JSON = new ObjectMapper();
++
+     @Test
+     void discoverUsesModernStatelessProtocol() throws Exception {
+-        String body = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"server/discover\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}";
+-        GatewayRequest request = new GatewayRequest("POST", "/mcp", "",
+-                Map.of("mcp-protocol-version", List.of("2026-07-28"), "mcp-method", List.of("server/discover")),
+-                body.getBytes(StandardCharsets.UTF_8), null);
+-        GatewayResponse response = new McpGatewayHandler().handle(request);
++        GatewayResponse response = new McpGatewayHandler().handle(request(
++                "server/discover", Map.of(), Map.of(), "2026-07-28"));
++
++        assertThat(response.status()).isEqualTo(200);
++        JsonNode body = JSON.readTree(response.body());
++        assertThat(body.path("result").path("resultType").asText()).isEqualTo("complete");
++        assertThat(body.path("result").path("supportedVersions").get(0).asText()).isEqualTo("2026-07-28");
++        assertThat(body.path("result").path("cacheScope").asText()).isEqualTo("private");
++        assertThat(body.path("result").path("ttlMs").asInt()).isZero();
++        assertThat(body.path("result").path("_meta")
++                .path("io.modelcontextprotocol/serverInfo").path("name").asText()).isEqualTo("clever");
++    }
++
++    @Test
++    void missingProtocolHeaderUsesHeaderMismatchError() throws Exception {
++        Map<String, List<String>> headers = baseHeaders("server/discover");
++        headers.remove("mcp-protocol-version");
++        GatewayResponse response = new McpGatewayHandler().handle(request(
++                "server/discover", Map.of(), headers, "2026-07-28"));
++
++        assertThat(response.status()).isEqualTo(400);
++        assertThat(JSON.readTree(response.body()).path("error").path("code").asInt()).isEqualTo(-32020);
++    }
++
++    @Test
++    void unsupportedProtocolVersionReturnsFinalGaErrorShape() throws Exception {
++        GatewayResponse response = new McpGatewayHandler().handle(request(
++                "server/discover", Map.of(), Map.of(), "2026-06-01"));
++
++        JsonNode body = JSON.readTree(response.body());
++        assertThat(response.status()).isEqualTo(400);
++        assertThat(body.path("error").path("code").asInt()).isEqualTo(-32022);
++        assertThat(body.path("error").path("data").path("requested").asText()).isEqualTo("2026-06-01");
++        assertThat(body.path("error").path("data").path("supported").get(0).asText())
++                .isEqualTo("2026-07-28");
++    }
++
++    @Test
++    void unknownMethodUsesHttp404AndJsonRpcMethodNotFound() throws Exception {
++        GatewayResponse response = new McpGatewayHandler().handle(request(
++                "clever/unknown", Map.of(), Map.of(), "2026-07-28"));
++
++        assertThat(response.status()).isEqualTo(404);
++        assertThat(JSON.readTree(response.body()).path("error").path("code").asInt()).isEqualTo(-32601);
++    }
++
++    @Test
++    void legacySessionHeaderIsIgnoredFor2026Requests() throws Exception {
++        GatewayResponse response = new McpGatewayHandler().handle(request(
++                "server/discover", Map.of(), Map.of("mcp-session-id", List.of("legacy-session")),
++                "2026-07-28"));
++
+         assertThat(response.status()).isEqualTo(200);
+-        assertThat(new String(response.body(), StandardCharsets.UTF_8)).contains("supportedVersions", "2026-07-28");
++    }
++
++    @Test
++    void namedHeaderMayUseBase64Sentinel() throws Exception {
++        String uri = "clever://资源/你好";
++        String encoded = McpHeaderCodec.encodeHeaderValue(uri);
++        GatewayResponse response = new McpGatewayHandler().handle(request(
++                "resources/read", Map.of("uri", uri), Map.of("mcp-name", List.of(encoded)),
++                "2026-07-28"));
++
++        // The empty registry cannot serve the resource, but reaching dispatch proves header/body validation passed.
++        assertThat(response.status()).isEqualTo(404);
++        assertThat(JSON.readTree(response.body()).path("error").path("code").asInt()).isEqualTo(-32601);
++    }
++
++    @Test
++    void acceptMustAdvertiseJsonAndSse() throws Exception {
++        Map<String, List<String>> headers = baseHeaders("server/discover");
++        headers.put("accept", List.of("application/json"));
++        GatewayResponse response = new McpGatewayHandler().handle(request(
++                "server/discover", Map.of(), headers, "2026-07-28"));
++
++        assertThat(response.status()).isEqualTo(406);
++    }
++
++    private static GatewayRequest request(String method, Map<String, ?> params,
++                                          Map<String, List<String>> extraHeaders, String version) throws Exception {
++        Map<String, Object> mergedParams = new LinkedHashMap<>(params);
++        mergedParams.put("_meta", Map.of(
++                "io.modelcontextprotocol/protocolVersion", version,
++                "io.modelcontextprotocol/clientCapabilities", Map.of()));
++        String body = JSON.writeValueAsString(Map.of(
++                "jsonrpc", "2.0",
++                "id", 1,
++                "method", method,
++                "params", mergedParams));
++
++        Map<String, List<String>> headers = baseHeaders(method);
++        headers.put("mcp-protocol-version", List.of(version));
++        headers.putAll(extraHeaders);
++        return new GatewayRequest("POST", "/mcp", "", headers,
++                body.getBytes(StandardCharsets.UTF_8), null);
++    }
++
++    private static Map<String, List<String>> baseHeaders(String method) {
++        Map<String, List<String>> headers = new LinkedHashMap<>();
++        headers.put("content-type", List.of("application/json; charset=utf-8"));
++        headers.put("accept", List.of("application/json, text/event-stream"));
++        headers.put("mcp-protocol-version", List.of("2026-07-28"));
++        headers.put("mcp-method", List.of(method));
++        return headers;
+     }
+ }

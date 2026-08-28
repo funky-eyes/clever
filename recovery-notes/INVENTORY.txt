@@ -1,0 +1,4 @@
+Recovery checkpoint generated: 2026-08-26
+Source baseline: clever-checkpoint-20260826-0.2.zip
+Total files in bundle source tree: 103
+Java source files: 81

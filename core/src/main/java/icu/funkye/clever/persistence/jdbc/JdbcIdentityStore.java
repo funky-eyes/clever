@@ -1,0 +1,639 @@
+package icu.funkye.clever.persistence.jdbc;
+
+import icu.funkye.clever.auth.AuthenticationException;
+import icu.funkye.clever.auth.CredentialType;
+import icu.funkye.clever.auth.IdentityStore;
+import icu.funkye.clever.auth.MemberSeed;
+import icu.funkye.clever.auth.Principal;
+import icu.funkye.clever.auth.RoleAssignmentSeed;
+import icu.funkye.clever.auth.RoleCatalog;
+import icu.funkye.clever.auth.TeamMemberRecord;
+import icu.funkye.clever.auth.TeamRecord;
+import icu.funkye.clever.auth.UserRecord;
+import icu.funkye.clever.persistence.StableKeyHash;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Savepoint;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+import javax.sql.DataSource;
+
+/** JDBC authority for users, memberships, roles and scoped role assignments. */
+public final class JdbcIdentityStore implements IdentityStore {
+    private final DataSource dataSource;
+
+    public JdbcIdentityStore(DataSource dataSource) {
+        this.dataSource = dataSource;
+    }
+
+    /**
+     * Idempotent and replica-race-safe built-in seeding. PostgreSQL constraint errors abort a
+     * transaction, so every optimistic insert is protected by a savepoint and then re-read.
+     */
+    @Override
+    public void ensureBuiltInRoles() throws Exception {
+        inTransaction(connection -> {
+            for (RoleCatalog.RoleDefinition definition : RoleCatalog.builtIns().values()) {
+                insertRoleIfAbsent(connection, definition);
+                verifyRole(connection, definition);
+                for (String permission : definition.permissions()) {
+                    insertPermissionIfAbsent(connection, definition.name(), permission);
+                }
+            }
+            return null;
+        });
+    }
+
+    @Override
+    public UserRecord ensureBootstrapAdmin(String username, String email, String passwordHash) throws Exception {
+        if (username == null || username.isBlank()) throw new IllegalArgumentException("bootstrap admin username is required");
+        String normalizedUser = normalizeRequired(username, "username");
+        String normalizedEmail = normalizeOptional(email);
+        return inTransaction(connection -> {
+            UserRecord existing = findByLogin(connection, normalizedUser).orElse(null);
+            if (existing != null) {
+                if (!existing.admin()) {
+                    throw new IllegalStateException("Configured bootstrap username already exists but is not an administrator");
+                }
+                ensureRoleAssignment(connection, existing.id(), "platform_admin", RoleCatalog.Scope.GLOBAL, "");
+                return existing;
+            }
+
+            long now = System.currentTimeMillis();
+            String id = UUID.randomUUID().toString();
+            Savepoint savepoint = connection.setSavepoint();
+            try (PreparedStatement ps = connection.prepareStatement(
+                    "INSERT INTO clever_user (id,username,email,display_name,password_hash,enabled,is_admin,created_at,updated_at,version) VALUES (?,?,?,?,?,?,?,?,?,?)")) {
+                ps.setString(1, id);
+                ps.setString(2, normalizedUser);
+                ps.setString(3, normalizedEmail);
+                ps.setString(4, normalizedUser);
+                ps.setString(5, passwordHash);
+                ps.setBoolean(6, true);
+                ps.setBoolean(7, true);
+                ps.setLong(8, now);
+                ps.setLong(9, now);
+                ps.setLong(10, 0);
+                ps.executeUpdate();
+            } catch (SQLException e) {
+                if (!isIntegrityViolation(e)) throw e;
+                connection.rollback(savepoint);
+                UserRecord raced = findByLogin(connection, normalizedUser).orElseThrow(() -> e);
+                if (!raced.admin()) throw new IllegalStateException("Bootstrap user creation raced with a non-admin user");
+                id = raced.id();
+            }
+            ensureRoleAssignment(connection, id, "platform_admin", RoleCatalog.Scope.GLOBAL, "");
+            return findById(connection, id).orElseThrow();
+        });
+    }
+
+    @Override
+    public Optional<UserRecord> findUserByLogin(String login) throws Exception {
+        try (Connection connection = dataSource.getConnection()) {
+            return findByLogin(connection, login);
+        }
+    }
+
+    @Override
+    public Optional<UserRecord> findUserById(String id) throws Exception {
+        try (Connection connection = dataSource.getConnection()) {
+            return findById(connection, id);
+        }
+    }
+
+    @Override
+    public List<UserRecord> listUsers() throws Exception {
+        try (Connection connection = dataSource.getConnection();
+             PreparedStatement ps = connection.prepareStatement("SELECT * FROM clever_user ORDER BY username,id");
+             ResultSet rs = ps.executeQuery()) {
+            List<UserRecord> result = new ArrayList<>();
+            while (rs.next()) result.add(readUser(rs));
+            return List.copyOf(result);
+        }
+    }
+
+    @Override
+    public UserRecord createUser(String username, String email, String displayName, String passwordHash, boolean admin,
+                                 List<RoleAssignmentSeed> assignments) throws Exception {
+        String normalizedUser = normalizeRequired(username, "username");
+        String normalizedEmail = normalizeOptional(email);
+        String display = displayName == null || displayName.isBlank() ? normalizedUser : displayName.trim();
+        List<RoleAssignmentSeed> roleAssignments = assignments == null ? List.of() : List.copyOf(assignments);
+        return inTransaction(connection -> {
+            if (findByLogin(connection, normalizedUser).isPresent()) throw new IllegalArgumentException("User already exists");
+            if (normalizedEmail != null && findByLogin(connection, normalizedEmail).isPresent()) {
+                throw new IllegalArgumentException("Email already exists");
+            }
+            String id = UUID.randomUUID().toString();
+            long now = System.currentTimeMillis();
+            try (PreparedStatement ps = connection.prepareStatement(
+                    "INSERT INTO clever_user (id,username,email,display_name,password_hash,enabled,is_admin,created_at,updated_at,version) VALUES (?,?,?,?,?,?,?,?,?,?)")) {
+                ps.setString(1, id); ps.setString(2, normalizedUser); ps.setString(3, normalizedEmail);
+                ps.setString(4, display); ps.setString(5, passwordHash); ps.setBoolean(6, true);
+                ps.setBoolean(7, admin); ps.setLong(8, now); ps.setLong(9, now); ps.setLong(10, 0);
+                ps.executeUpdate();
+            }
+            ensureRoleAssignment(connection, id, admin ? "platform_admin" : "platform_viewer",
+                    RoleCatalog.Scope.GLOBAL, "");
+            for (RoleAssignmentSeed assignment : roleAssignments) {
+                if (assignment.scope() == RoleCatalog.Scope.TEAM) {
+                    requireTeam(connection, assignment.scopeId());
+                    addMembership(connection, assignment.scopeId(), id);
+                }
+                ensureRoleAssignment(connection, id, assignment.role(), assignment.scope(), assignment.scopeId());
+            }
+            return findById(connection, id).orElseThrow();
+        });
+    }
+
+    @Override
+    public UserRecord findOrCreateOidcUser(String issuer, String subject, String preferredUsername, String email,
+                                           boolean emailVerified, String displayName, boolean jitProvisioning) throws Exception {
+        if (issuer == null || issuer.isBlank() || issuer.length() > 1024) throw new AuthenticationException("Invalid OIDC issuer");
+        if (subject == null || subject.isBlank() || subject.length() > 1024) throw new AuthenticationException("Invalid OIDC subject");
+        return inTransaction(connection -> {
+            Optional<String> mapped = findExternalUserId(connection, issuer, subject);
+            if (mapped.isPresent()) return requireUser(connection, mapped.orElseThrow());
+            if (!jitProvisioning) throw new AuthenticationException("OIDC identity is not provisioned");
+
+            Savepoint provision = connection.setSavepoint();
+            String suffix = stableSuffix(issuer + "\n" + subject);
+            String username = uniqueOidcUsername(connection, preferredUsername, emailVerified ? email : null, suffix);
+            String storedEmail = normalizeOptional(emailVerified ? email : null);
+            if (storedEmail != null && findByLogin(connection, storedEmail).isPresent()) storedEmail = null;
+            String display = displayName == null || displayName.isBlank() ? username : truncate(displayName.trim(), 512);
+            try {
+                String userId = insertOidcUser(connection, issuer, subject, username, storedEmail, display);
+                return requireUser(connection, userId);
+            } catch (SQLException e) {
+                if (!isIntegrityViolation(e)) throw e;
+                connection.rollback(provision);
+                Optional<String> raced = findExternalUserId(connection, issuer, subject);
+                if (raced.isPresent()) return requireUser(connection, raced.orElseThrow());
+                // Never auto-link by email/username. A collision retries with a guaranteed distinct local identity.
+                Savepoint retry = connection.setSavepoint();
+                String retryName = "oidc-" + suffix + "-" + UUID.randomUUID().toString().substring(0, 8);
+                try {
+                    String userId = insertOidcUser(connection, issuer, subject, retryName, null, display);
+                    return requireUser(connection, userId);
+                } catch (SQLException second) {
+                    if (!isIntegrityViolation(second)) throw second;
+                    connection.rollback(retry);
+                    Optional<String> secondRace = findExternalUserId(connection, issuer, subject);
+                    if (secondRace.isPresent()) return requireUser(connection, secondRace.orElseThrow());
+                    throw second;
+                }
+            }
+        });
+    }
+
+    @Override
+    public List<TeamRecord> listTeams() throws Exception {
+        try (Connection connection = dataSource.getConnection();
+             PreparedStatement ps = connection.prepareStatement("SELECT * FROM clever_team ORDER BY name,id");
+             ResultSet rs = ps.executeQuery()) {
+            List<TeamRecord> result = new ArrayList<>();
+            while (rs.next()) result.add(readTeam(rs));
+            return List.copyOf(result);
+        }
+    }
+
+    @Override
+    public Optional<TeamRecord> findTeam(String id) throws Exception {
+        try (Connection connection = dataSource.getConnection()) {
+            return findTeam(connection, id);
+        }
+    }
+
+    @Override
+    public TeamRecord createTeam(String name, String description, String creatorUserId, List<MemberSeed> members)
+            throws Exception {
+        if (name == null || name.isBlank()) throw new IllegalArgumentException("team name is required");
+        String normalizedName = name.trim();
+        List<MemberSeed> seeds = members == null ? List.of() : List.copyOf(members);
+        return inTransaction(connection -> {
+            String id = UUID.randomUUID().toString();
+            long now = System.currentTimeMillis();
+            try (PreparedStatement ps = connection.prepareStatement(
+                    "INSERT INTO clever_team (id,name,description,created_at,updated_at,version) VALUES (?,?,?,?,?,?)")) {
+                ps.setString(1, id); ps.setString(2, normalizedName); ps.setString(3, emptyToNull(description));
+                ps.setLong(4, now); ps.setLong(5, now); ps.setLong(6, 0); ps.executeUpdate();
+            }
+
+            // Local interactive creator becomes a team admin. Transitional bootstrap-token identity is not a DB user.
+            if (creatorUserId != null && findById(connection, creatorUserId).isPresent()) {
+                addMembership(connection, id, creatorUserId);
+                ensureRoleAssignment(connection, creatorUserId, "team_admin", RoleCatalog.Scope.TEAM, id);
+            }
+            for (MemberSeed seed : seeds) addSeed(connection, id, seed);
+            return findTeam(connection, id).orElseThrow();
+        });
+    }
+
+    @Override
+    public List<TeamMemberRecord> listTeamMembers(String teamId) throws Exception {
+        try (Connection connection = dataSource.getConnection()) {
+            requireTeam(connection, teamId);
+            return listMembers(connection, teamId);
+        }
+    }
+
+    @Override
+    public List<TeamMemberRecord> addTeamMembers(String teamId, List<MemberSeed> members) throws Exception {
+        if (members == null || members.isEmpty()) throw new IllegalArgumentException("members must not be empty");
+        return inTransaction(connection -> {
+            requireTeam(connection, teamId);
+            for (MemberSeed seed : members) addSeed(connection, teamId, seed);
+            return listMembers(connection, teamId);
+        });
+    }
+
+    @Override
+    public boolean removeTeamMember(String teamId, String userId) throws Exception {
+        return inTransaction(connection -> {
+            requireTeam(connection, teamId);
+            try (PreparedStatement roles = connection.prepareStatement(
+                    "DELETE FROM clever_user_role WHERE user_id=? AND scope_type=? AND scope_id=?")) {
+                roles.setString(1, userId); roles.setString(2, RoleCatalog.Scope.TEAM.name()); roles.setString(3, teamId);
+                roles.executeUpdate();
+            }
+            try (PreparedStatement ps = connection.prepareStatement(
+                    "DELETE FROM clever_team_member WHERE team_id=? AND user_id=?")) {
+                ps.setString(1, teamId); ps.setString(2, userId); return ps.executeUpdate() == 1;
+            }
+        });
+    }
+
+    @Override
+    public void assignRole(String userId, String role, RoleCatalog.Scope scope, String scopeId) throws Exception {
+        RoleCatalog.RoleDefinition definition = RoleCatalog.require(role);
+        if (definition.scope() != scope) throw new IllegalArgumentException("Role scope mismatch for " + role);
+        inTransaction(connection -> {
+            requireUser(connection, userId);
+            if (scope == RoleCatalog.Scope.TEAM) {
+                requireTeam(connection, scopeId);
+                if (!isMember(connection, scopeId, userId)) {
+                    throw new IllegalArgumentException("User must be a team member before a team-scoped role can be assigned");
+                }
+            }
+            ensureRoleAssignment(connection, userId, role, scope, scope == RoleCatalog.Scope.GLOBAL ? "" : scopeId);
+            return null;
+        });
+    }
+
+    @Override
+    public Principal resolveSessionPrincipal(String userId, Set<String> narrowedTeams, boolean narrowingRequested)
+            throws Exception {
+        return resolvePrincipal(userId, CredentialType.SESSION, narrowedTeams, narrowingRequested);
+    }
+
+    @Override
+    public Principal resolveOidcPrincipal(String userId) throws Exception {
+        return resolvePrincipal(userId, CredentialType.OIDC, null, false);
+    }
+
+    private Principal resolvePrincipal(String userId, CredentialType credentialType, Set<String> narrowedTeams,
+                                       boolean narrowingRequested) throws Exception {
+        try (Connection connection = dataSource.getConnection()) {
+            UserRecord user = findById(connection, userId)
+                    .orElseThrow(() -> new AuthenticationException("Authenticated user no longer exists"));
+            if (!user.enabled()) throw new AuthenticationException("Authenticated user is disabled");
+
+            Set<String> memberships = memberships(connection, user.id());
+            Set<String> effectiveTeams;
+            if (user.admin()) {
+                effectiveTeams = null;
+            } else if (!narrowingRequested || narrowedTeams == null || narrowedTeams.isEmpty()) {
+                effectiveTeams = memberships;
+            } else {
+                LinkedHashSet<String> intersection = new LinkedHashSet<>(memberships);
+                intersection.retainAll(narrowedTeams);
+                effectiveTeams = Set.copyOf(intersection);
+            }
+
+            LinkedHashSet<String> globalPermissions = new LinkedHashSet<>();
+            Map<String, LinkedHashSet<String>> scoped = new LinkedHashMap<>();
+            String sql = "SELECT ur.scope_type,ur.scope_id,rp.permission FROM clever_user_role ur "
+                    + "JOIN clever_role_permission rp ON rp.role_name=ur.role_name WHERE ur.user_id=?";
+            try (PreparedStatement ps = connection.prepareStatement(sql)) {
+                ps.setString(1, user.id());
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        String scope = rs.getString("scope_type");
+                        String scopeId = rs.getString("scope_id");
+                        String permission = rs.getString("permission");
+                        if (RoleCatalog.Scope.GLOBAL.name().equals(scope)) globalPermissions.add(permission);
+                        else if (RoleCatalog.Scope.TEAM.name().equals(scope) && effectiveTeams != null && effectiveTeams.contains(scopeId))
+                            scoped.computeIfAbsent(scopeId, ignored -> new LinkedHashSet<>()).add(permission);
+                    }
+                }
+            }
+            if (user.admin()) globalPermissions.add("*");
+            Map<String, Set<String>> frozenScoped = new LinkedHashMap<>();
+            scoped.forEach((key, value) -> frozenScoped.put(key, Set.copyOf(value)));
+            return new Principal(user.id(), credentialType, Set.copyOf(globalPermissions),
+                    Map.copyOf(frozenScoped), effectiveTeams, user.admin());
+        }
+    }
+
+    private static void addSeed(Connection connection, String teamId, MemberSeed seed) throws Exception {
+        UserRecord user = findByLogin(connection, seed.identifier()).orElse(null);
+        if (user == null) user = findById(connection, seed.identifier()).orElse(null);
+        if (user == null) throw new IllegalArgumentException("Unknown team member: " + seed.identifier());
+        addMembership(connection, teamId, user.id());
+        ensureRoleAssignment(connection, user.id(), seed.role(), RoleCatalog.Scope.TEAM, teamId);
+    }
+
+    private static void addMembership(Connection connection, String teamId, String userId) throws SQLException {
+        Savepoint savepoint = connection.setSavepoint();
+        try (PreparedStatement ps = connection.prepareStatement(
+                "INSERT INTO clever_team_member (team_id,user_id,created_at) VALUES (?,?,?)")) {
+            ps.setString(1, teamId); ps.setString(2, userId); ps.setLong(3, System.currentTimeMillis()); ps.executeUpdate();
+        } catch (SQLException e) {
+            if (!isIntegrityViolation(e)) throw e;
+            connection.rollback(savepoint);
+            if (!isMember(connection, teamId, userId)) throw e;
+        }
+    }
+
+    private static List<TeamMemberRecord> listMembers(Connection connection, String teamId) throws SQLException {
+        String sql = "SELECT tm.team_id,tm.user_id,tm.created_at,u.username,u.email,ur.role_name FROM clever_team_member tm "
+                + "JOIN clever_user u ON u.id=tm.user_id LEFT JOIN clever_user_role ur ON ur.user_id=tm.user_id "
+                + "AND ur.scope_type=? AND ur.scope_id=tm.team_id WHERE tm.team_id=? ORDER BY u.username,u.id";
+        try (PreparedStatement ps = connection.prepareStatement(sql)) {
+            ps.setString(1, RoleCatalog.Scope.TEAM.name());
+            ps.setString(2, teamId);
+            try (ResultSet rs = ps.executeQuery()) {
+                java.util.LinkedHashMap<String, MutableMember> grouped = new java.util.LinkedHashMap<>();
+                while (rs.next()) {
+                    String userId = rs.getString("user_id");
+                    MutableMember member = grouped.computeIfAbsent(userId, ignored -> new MutableMember(
+                            rsString(rs, "team_id"), userId, rsString(rs, "username"), rsString(rs, "email"),
+                            rsLong(rs, "created_at")));
+                    member.role = preferRole(member.role, rs.getString("role_name"));
+                }
+                List<TeamMemberRecord> result = new ArrayList<>();
+                for (MutableMember member : grouped.values()) {
+                    result.add(new TeamMemberRecord(member.teamId, member.userId, member.username, member.email,
+                            member.role == null ? "viewer" : member.role, member.joinedAt));
+                }
+                return List.copyOf(result);
+            }
+        }
+    }
+
+    private static String preferRole(String current, String candidate) {
+        if (candidate == null) return current;
+        return roleRank(candidate) > roleRank(current) ? candidate : current;
+    }
+
+    private static int roleRank(String role) {
+        if (role == null) return -1;
+        return switch (role) {
+            case "team_admin" -> 3;
+            case "developer" -> 2;
+            case "viewer" -> 1;
+            default -> 0;
+        };
+    }
+
+    private static String rsString(ResultSet rs, String column) {
+        try { return rs.getString(column); } catch (SQLException e) { throw new IllegalStateException(e); }
+    }
+
+    private static long rsLong(ResultSet rs, String column) {
+        try { return rs.getLong(column); } catch (SQLException e) { throw new IllegalStateException(e); }
+    }
+
+    private static final class MutableMember {
+        final String teamId; final String userId; final String username; final String email; final long joinedAt;
+        String role;
+        MutableMember(String teamId, String userId, String username, String email, long joinedAt) {
+            this.teamId = teamId; this.userId = userId; this.username = username; this.email = email; this.joinedAt = joinedAt;
+        }
+    }
+
+    private static boolean isMember(Connection connection, String teamId, String userId) throws SQLException {
+        try (PreparedStatement ps = connection.prepareStatement(
+                "SELECT 1 FROM clever_team_member WHERE team_id=? AND user_id=?")) {
+            ps.setString(1, teamId); ps.setString(2, userId);
+            try (ResultSet rs = ps.executeQuery()) { return rs.next(); }
+        }
+    }
+
+    private static void insertRoleIfAbsent(Connection connection, RoleCatalog.RoleDefinition definition)
+            throws SQLException {
+        Savepoint savepoint = connection.setSavepoint();
+        try (PreparedStatement ps = connection.prepareStatement(
+                "INSERT INTO clever_role (name,scope_type,built_in,version) VALUES (?,?,?,?)")) {
+            ps.setString(1, definition.name()); ps.setString(2, definition.scope().name());
+            ps.setBoolean(3, true); ps.setLong(4, 0); ps.executeUpdate();
+        } catch (SQLException e) {
+            if (!isIntegrityViolation(e)) throw e;
+            connection.rollback(savepoint);
+        }
+    }
+
+    private static void verifyRole(Connection connection, RoleCatalog.RoleDefinition definition) throws SQLException {
+        try (PreparedStatement ps = connection.prepareStatement("SELECT scope_type,built_in FROM clever_role WHERE name=?")) {
+            ps.setString(1, definition.name());
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) throw new SQLException("Built-in role disappeared during seed: " + definition.name());
+                if (!definition.scope().name().equals(rs.getString(1)) || !rs.getBoolean(2)) {
+                    throw new SQLException("Built-in role conflicts with persisted definition: " + definition.name());
+                }
+            }
+        }
+    }
+
+    private static void insertPermissionIfAbsent(Connection connection, String role, String permission)
+            throws SQLException {
+        Savepoint savepoint = connection.setSavepoint();
+        try (PreparedStatement ps = connection.prepareStatement(
+                "INSERT INTO clever_role_permission (role_name,permission) VALUES (?,?)")) {
+            ps.setString(1, role); ps.setString(2, permission); ps.executeUpdate();
+        } catch (SQLException e) {
+            if (!isIntegrityViolation(e)) throw e;
+            connection.rollback(savepoint);
+        }
+    }
+
+    private static void ensureRoleAssignment(Connection connection, String userId, String role,
+                                             RoleCatalog.Scope scope, String scopeId) throws SQLException {
+        Savepoint savepoint = connection.setSavepoint();
+        try (PreparedStatement ps = connection.prepareStatement(
+                "INSERT INTO clever_user_role (id,user_id,role_name,scope_type,scope_id,granted_at) VALUES (?,?,?,?,?,?)")) {
+            ps.setString(1, UUID.randomUUID().toString()); ps.setString(2, userId); ps.setString(3, role);
+            ps.setString(4, scope.name()); ps.setString(5, scopeId == null ? "" : scopeId);
+            ps.setLong(6, System.currentTimeMillis()); ps.executeUpdate();
+        } catch (SQLException e) {
+            if (!isIntegrityViolation(e)) throw e;
+            connection.rollback(savepoint);
+        }
+    }
+
+    private static String insertOidcUser(Connection connection, String issuer, String subject, String username,
+                                         String email, String display) throws SQLException {
+        String userId = UUID.randomUUID().toString(); long now = System.currentTimeMillis();
+        try (PreparedStatement ps = connection.prepareStatement(
+                "INSERT INTO clever_user (id,username,email,display_name,password_hash,enabled,is_admin,created_at,updated_at,version) VALUES (?,?,?,?,?,?,?,?,?,?)")) {
+            ps.setString(1, userId); ps.setString(2, username); ps.setString(3, email); ps.setString(4, display);
+            ps.setString(5, null); ps.setBoolean(6, true); ps.setBoolean(7, false); ps.setLong(8, now);
+            ps.setLong(9, now); ps.setLong(10, 0); ps.executeUpdate();
+        }
+        ensureRoleAssignment(connection, userId, "platform_viewer", RoleCatalog.Scope.GLOBAL, "");
+        try (PreparedStatement ps = connection.prepareStatement(
+                "INSERT INTO clever_external_identity (identity_hash,issuer,subject,user_id,created_at) VALUES (?,?,?,?,?)")) {
+            ps.setString(1, StableKeyHash.composite(issuer, subject));
+            ps.setString(2, issuer); ps.setString(3, subject); ps.setString(4, userId); ps.setLong(5, now); ps.executeUpdate();
+        }
+        return userId;
+    }
+
+    private static Optional<String> findExternalUserId(Connection connection, String issuer, String subject) throws SQLException {
+        try (PreparedStatement ps = connection.prepareStatement(
+                "SELECT issuer,subject,user_id FROM clever_external_identity WHERE identity_hash=?")) {
+            ps.setString(1, StableKeyHash.composite(issuer, subject));
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    // Do not delegate security-sensitive issuer/subject equality to database collation. MySQL
+                    // installations commonly use case-insensitive collations while PostgreSQL defaults to exact text.
+                    if (issuer.equals(rs.getString("issuer")) && subject.equals(rs.getString("subject"))) {
+                        return Optional.of(rs.getString("user_id"));
+                    }
+                }
+                return Optional.empty();
+            }
+        }
+    }
+
+    private static String uniqueOidcUsername(Connection connection, String preferred, String verifiedEmail, String suffix) throws SQLException {
+        String base = preferred;
+        if (base == null || base.isBlank()) base = verifiedEmail;
+        if (base == null || base.isBlank()) base = "oidc-" + suffix;
+        base = base.trim().toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9._@-]+", "-");
+        if (base.isBlank()) base = "oidc-" + suffix;
+        base = truncate(base, 220);
+        if (findByLogin(connection, base).isEmpty()) return base;
+        String candidate = truncate(base, Math.max(1, 220 - suffix.length() - 1)) + "-" + suffix;
+        if (findByLogin(connection, candidate).isEmpty()) return candidate;
+        return "oidc-" + suffix + "-" + UUID.randomUUID().toString().substring(0, 8);
+    }
+
+    private static String stableSuffix(String value) {
+        try {
+            byte[] hash = MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8));
+            return java.util.HexFormat.of().formatHex(hash, 0, 8);
+        } catch (java.security.NoSuchAlgorithmException e) { throw new IllegalStateException(e); }
+    }
+
+    private static String truncate(String value, int max) { return value.length() <= max ? value : value.substring(0, max); }
+
+    private static Optional<UserRecord> findByLogin(Connection connection, String login) throws SQLException {
+        if (login == null || login.isBlank()) return Optional.empty();
+        String sql = "SELECT * FROM clever_user WHERE LOWER(username)=LOWER(?) OR LOWER(email)=LOWER(?)";
+        try (PreparedStatement ps = connection.prepareStatement(sql)) {
+            ps.setString(1, login.trim()); ps.setString(2, login.trim());
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) return Optional.empty();
+                UserRecord first = readUser(rs);
+                if (rs.next()) throw new SQLException("Ambiguous login identifier");
+                return Optional.of(first);
+            }
+        }
+    }
+
+    private static Optional<UserRecord> findById(Connection connection, String id) throws SQLException {
+        if (id == null || id.isBlank()) return Optional.empty();
+        try (PreparedStatement ps = connection.prepareStatement("SELECT * FROM clever_user WHERE id=?")) {
+            ps.setString(1, id);
+            try (ResultSet rs = ps.executeQuery()) { return rs.next() ? Optional.of(readUser(rs)) : Optional.empty(); }
+        }
+    }
+
+    private static Optional<TeamRecord> findTeam(Connection connection, String id) throws SQLException {
+        if (id == null || id.isBlank()) return Optional.empty();
+        try (PreparedStatement ps = connection.prepareStatement("SELECT * FROM clever_team WHERE id=?")) {
+            ps.setString(1, id);
+            try (ResultSet rs = ps.executeQuery()) { return rs.next() ? Optional.of(readTeam(rs)) : Optional.empty(); }
+        }
+    }
+
+    private static Set<String> memberships(Connection connection, String userId) throws SQLException {
+        HashSet<String> teams = new HashSet<>();
+        try (PreparedStatement ps = connection.prepareStatement("SELECT team_id FROM clever_team_member WHERE user_id=?")) {
+            ps.setString(1, userId);
+            try (ResultSet rs = ps.executeQuery()) { while (rs.next()) teams.add(rs.getString(1)); }
+        }
+        return Set.copyOf(teams);
+    }
+
+    private static UserRecord requireUser(Connection connection, String id) throws SQLException {
+        return findById(connection, id).orElseThrow(() -> new IllegalArgumentException("User not found"));
+    }
+
+    private static TeamRecord requireTeam(Connection connection, String id) throws SQLException {
+        return findTeam(connection, id).orElseThrow(() -> new IllegalArgumentException("Team not found"));
+    }
+
+    private static UserRecord readUser(ResultSet rs) throws SQLException {
+        return new UserRecord(rs.getString("id"), rs.getString("username"), rs.getString("email"),
+                rs.getString("display_name"), rs.getString("password_hash"), rs.getBoolean("enabled"),
+                rs.getBoolean("is_admin"), rs.getLong("created_at"), rs.getLong("updated_at"), rs.getLong("version"));
+    }
+
+    private static TeamRecord readTeam(ResultSet rs) throws SQLException {
+        return new TeamRecord(rs.getString("id"), rs.getString("name"), rs.getString("description"),
+                rs.getLong("created_at"), rs.getLong("updated_at"), rs.getLong("version"));
+    }
+
+    private static boolean isIntegrityViolation(SQLException e) {
+        String state = e.getSQLState();
+        return state != null && state.startsWith("23");
+    }
+
+    private static String normalizeRequired(String value, String field) {
+        if (value == null || value.isBlank()) throw new IllegalArgumentException(field + " is required");
+        return value.trim().toLowerCase(Locale.ROOT);
+    }
+
+    private static String normalizeOptional(String value) {
+        return value == null || value.isBlank() ? null : value.trim().toLowerCase(Locale.ROOT);
+    }
+
+    private static String emptyToNull(String value) {
+        return value == null || value.isBlank() ? null : value.trim();
+    }
+
+    private <T> T inTransaction(SqlWork<T> work) throws Exception {
+        try (Connection connection = dataSource.getConnection()) {
+            boolean autoCommit = connection.getAutoCommit();
+            connection.setAutoCommit(false);
+            try {
+                T result = work.apply(connection);
+                connection.commit();
+                return result;
+            } catch (Exception e) {
+                connection.rollback();
+                throw e;
+            } finally {
+                connection.setAutoCommit(autoCommit);
+            }
+        }
+    }
+
+    @FunctionalInterface
+    private interface SqlWork<T> { T apply(Connection connection) throws Exception; }
+}

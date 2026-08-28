@@ -1,0 +1,143 @@
+package icu.funkye.clever.persistence.jdbc;
+
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import icu.funkye.clever.a2a.A2AAgentRecord;
+import icu.funkye.clever.a2a.A2AAgentStore;
+import icu.funkye.clever.persistence.StableKeyHash;
+import icu.funkye.clever.registry.Visibility;
+import icu.funkye.clever.security.SecretCipher;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+import javax.sql.DataSource;
+
+/** Portable JDBC A2A agent store; sensitive auth configuration is encrypted at rest. */
+public final class JdbcA2AAgentStore implements A2AAgentStore {
+    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final TypeReference<List<String>> STRING_LIST = new TypeReference<>() {};
+    private final DataSource dataSource;
+    private final SecretCipher cipher;
+
+    public JdbcA2AAgentStore(DataSource dataSource, SecretCipher cipher) {
+        this.dataSource = dataSource;
+        this.cipher = cipher;
+    }
+
+    @Override
+    public List<A2AAgentRecord> list(boolean includeInactive) throws Exception {
+        String sql = "SELECT * FROM clever_a2a_agent" + (includeInactive ? "" : " WHERE enabled=TRUE") + " ORDER BY name,id";
+        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(sql); ResultSet rs = ps.executeQuery()) {
+            ArrayList<A2AAgentRecord> out = new ArrayList<>();
+            while (rs.next()) out.add(read(rs));
+            return List.copyOf(out);
+        }
+    }
+
+    @Override public Optional<A2AAgentRecord> get(String id) throws Exception {
+        return one("SELECT * FROM clever_a2a_agent WHERE id=?", id, null);
+    }
+
+    @Override public Optional<A2AAgentRecord> findByName(String name) throws Exception {
+        return one("SELECT * FROM clever_a2a_agent WHERE name_hash=?", StableKeyHash.sha256(name), name);
+    }
+
+    @Override
+    public A2AAgentRecord create(A2AAgentRecord agent) throws Exception {
+        String sql = """
+                INSERT INTO clever_a2a_agent
+                (id,name,name_hash,endpoint_url,agent_type,protocol_version,description,passthrough_headers_json,
+                 auth_type,auth_config_enc,tags_json,timeout_ms,enabled,visibility,team_id,owner_id,created_at,updated_at,version)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                """;
+        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setString(1, agent.id());
+            int i = bindMutable(ps, agent, 2);
+            ps.setLong(i++, agent.createdAt());
+            ps.setLong(i++, agent.updatedAt());
+            ps.setLong(i, agent.version());
+            ps.executeUpdate();
+        }
+        return get(agent.id()).orElseThrow();
+    }
+
+    @Override
+    public A2AAgentRecord update(A2AAgentRecord agent, long expectedVersion) throws Exception {
+        String sql = """
+                UPDATE clever_a2a_agent SET name=?,name_hash=?,endpoint_url=?,agent_type=?,protocol_version=?,description=?,
+                passthrough_headers_json=?,auth_type=?,auth_config_enc=?,tags_json=?,timeout_ms=?,enabled=?,visibility=?,
+                team_id=?,owner_id=?,updated_at=?,version=version+1 WHERE id=? AND version=?
+                """;
+        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
+            int i = bindMutable(ps, agent, 1);
+            ps.setLong(i++, agent.updatedAt());
+            ps.setString(i++, agent.id());
+            ps.setLong(i, expectedVersion);
+            if (ps.executeUpdate() != 1) throw new IllegalStateException(
+                    "A2A agent version conflict or missing entity: id=" + agent.id() + ", expectedVersion=" + expectedVersion);
+        }
+        return get(agent.id()).orElseThrow();
+    }
+
+    @Override public boolean delete(String id) throws Exception {
+        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement("DELETE FROM clever_a2a_agent WHERE id=?")) {
+            ps.setString(1, id);
+            return ps.executeUpdate() == 1;
+        }
+    }
+
+    private Optional<A2AAgentRecord> one(String sql, String value, String exactName) throws Exception {
+        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setString(1, value);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) return Optional.empty();
+                A2AAgentRecord record = read(rs);
+                return exactName == null || exactName.equals(record.name()) ? Optional.of(record) : Optional.empty();
+            }
+        }
+    }
+
+    private int bindMutable(PreparedStatement ps, A2AAgentRecord a, int i) throws Exception {
+        ps.setString(i++, a.name());
+        ps.setString(i++, StableKeyHash.sha256(a.name()));
+        ps.setString(i++, a.endpointUrl());
+        ps.setString(i++, a.agentType());
+        ps.setString(i++, a.protocolVersion());
+        ps.setString(i++, a.description());
+        ps.setString(i++, JSON.writeValueAsString(a.passthroughHeaders()));
+        ps.setString(i++, a.authType());
+        ps.setString(i++, encryptJson(a.authConfig()));
+        ps.setString(i++, JSON.writeValueAsString(a.tags()));
+        if (a.timeoutMs() == null) ps.setNull(i++, java.sql.Types.BIGINT); else ps.setLong(i++, a.timeoutMs());
+        ps.setBoolean(i++, a.enabled());
+        ps.setString(i++, a.visibility().wireValue());
+        ps.setString(i++, a.teamId());
+        ps.setString(i++, a.ownerId());
+        return i;
+    }
+
+    private A2AAgentRecord read(ResultSet rs) throws Exception {
+        long timeout = rs.getLong("timeout_ms");
+        Long timeoutMs = rs.wasNull() ? null : timeout;
+        return new A2AAgentRecord(
+                rs.getString("id"), rs.getString("name"), rs.getString("endpoint_url"), rs.getString("agent_type"),
+                rs.getString("protocol_version"), rs.getString("description"),
+                JSON.readValue(rs.getString("passthrough_headers_json"), STRING_LIST), rs.getString("auth_type"),
+                decryptJson(rs.getString("auth_config_enc")), JSON.readValue(rs.getString("tags_json"), STRING_LIST),
+                timeoutMs, rs.getBoolean("enabled"), Visibility.parse(rs.getString("visibility")),
+                rs.getString("team_id"), rs.getString("owner_id"), rs.getLong("created_at"),
+                rs.getLong("updated_at"), rs.getLong("version"));
+    }
+
+    private String encryptJson(JsonNode value) throws Exception {
+        return value == null || value.isNull() || value.isEmpty() ? null : cipher.encrypt(JSON.writeValueAsString(value));
+    }
+
+    private JsonNode decryptJson(String value) throws Exception {
+        return value == null || value.isBlank() ? null : JSON.readTree(cipher.decrypt(value));
+    }
+}

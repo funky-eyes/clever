@@ -1,0 +1,183 @@
+package icu.funkye.clever;
+
+import icu.funkye.clever.a2a.A2AAgentStore;
+import icu.funkye.clever.a2a.A2AExecutor;
+import icu.funkye.clever.a2a.A2AManagementApi;
+import icu.funkye.clever.auth.ApiTokenStore;
+import icu.funkye.clever.auth.AuthApi;
+import icu.funkye.clever.auth.AuthService;
+import icu.funkye.clever.auth.IdentityAdminApi;
+import icu.funkye.clever.auth.IdentityStore;
+import icu.funkye.clever.auth.LocalJwtService;
+import icu.funkye.clever.auth.PasswordHasher;
+import icu.funkye.clever.auth.TokenApi;
+import icu.funkye.clever.audit.AuditApi;
+import icu.funkye.clever.audit.AuditTrailService;
+import icu.funkye.clever.audit.AuditTrailStore;
+import icu.funkye.clever.catalog.CatalogApi;
+import icu.funkye.clever.config.CleverConfig;
+import icu.funkye.clever.configuration.ConfigurationApi;
+import icu.funkye.clever.configuration.ConfigurationExportService;
+import icu.funkye.clever.configuration.ConfigurationImportService;
+import icu.funkye.clever.configuration.ImportStatusStore;
+import icu.funkye.clever.localcatalog.LocalCatalogStore;
+import icu.funkye.clever.localcatalog.LocalCatalogManagementApi;
+import icu.funkye.clever.localcatalog.LocalToolExecutor;
+import icu.funkye.clever.management.ManagementApi;
+import icu.funkye.clever.mcp.RegistryMcpGatewayService;
+import icu.funkye.clever.mcp.McpGatewayHandler;
+import icu.funkye.clever.oauth.GatewayOAuthApi;
+import icu.funkye.clever.oauth.GatewayOAuthStore;
+import icu.funkye.clever.observability.MetricsApi;
+import icu.funkye.clever.observability.OAuthRuntimeMetrics;
+import icu.funkye.clever.observability.PlatformRuntimeMetrics;
+import icu.funkye.clever.observability.TelemetryTracer;
+import icu.funkye.clever.persistence.StorageBackend;
+import icu.funkye.clever.persistence.StorageBackendFactory;
+import icu.funkye.clever.persistence.StoreRegistry;
+import icu.funkye.clever.registry.GatewayRegistryService;
+import icu.funkye.clever.registry.RegistryStore;
+import icu.funkye.clever.routing.GatewayResponse;
+import icu.funkye.clever.roots.RootApi;
+import icu.funkye.clever.roots.RootService;
+import icu.funkye.clever.routing.Router;
+import icu.funkye.clever.security.SecretCipher;
+import icu.funkye.clever.servers.ServerManagementApi;
+import icu.funkye.clever.servers.ServerRegistryService;
+import icu.funkye.clever.servers.ServerStore;
+import icu.funkye.clever.servers.VirtualServerMcpHandler;
+import icu.funkye.clever.search.SearchApi;
+import icu.funkye.clever.server.CleverServer;
+import icu.funkye.clever.tasks.TaskStore;
+import icu.funkye.clever.subscriptions.NotificationJournal;
+import icu.funkye.clever.subscriptions.RegistryChangePublisher;
+import icu.funkye.clever.subscriptions.SubscriptionService;
+import icu.funkye.clever.upstream.GatewayOAuthTokenProvider;
+import icu.funkye.clever.upstream.McpUpstreamClient;
+import icu.funkye.clever.upstream.UpstreamTargetPolicy;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+public final class CleverApplication {
+    private static final Logger LOG = LoggerFactory.getLogger(CleverApplication.class);
+
+    private CleverApplication() {}
+
+    public static void main(String[] args) throws Exception {
+        CleverConfig config = CleverConfig.fromSystem();
+        SecretCipher secretCipher = SecretCipher.fromBase64(config.encryptionKey());
+        PlatformRuntimeMetrics platformMetrics = new PlatformRuntimeMetrics();
+        StorageBackend storage = StorageBackendFactory.open(config, secretCipher, platformMetrics);
+        StoreRegistry stores = storage.stores();
+        RegistryStore store = stores.require(RegistryStore.class);
+        ServerStore serverStore = stores.require(ServerStore.class);
+        LocalCatalogStore localCatalog = stores.find(LocalCatalogStore.class).orElse(null);
+        A2AAgentStore a2aAgents = stores.find(A2AAgentStore.class).orElse(null);
+        ServerRegistryService serverRegistry = new ServerRegistryService(serverStore, store, localCatalog, a2aAgents);
+        TaskStore taskStore = stores.require(TaskStore.class);
+        NotificationJournal notificationJournal = stores.require(NotificationJournal.class);
+        RegistryChangePublisher registryChanges = new RegistryChangePublisher(notificationJournal, store, serverStore);
+        ApiTokenStore tokenStore = stores.require(ApiTokenStore.class);
+        IdentityStore identities = stores.require(IdentityStore.class);
+        identities.ensureBuiltInRoles();
+        seedBootstrapAdmin(config, identities);
+        LocalJwtService jwt = new LocalJwtService(config.jwtSecret());
+        AuthService auth = new AuthService(config, jwt, tokenStore, identities);
+        TelemetryTracer telemetry = TelemetryTracer.fromSystem(platformMetrics);
+        AuditTrailStore auditStore = stores.require(AuditTrailStore.class);
+        AuditTrailService audit = new AuditTrailService(auditStore, identities, platformMetrics);
+        GatewayOAuthStore gatewayOAuthStore = stores.find(GatewayOAuthStore.class).orElse(null);
+        OAuthRuntimeMetrics oauthMetrics = new OAuthRuntimeMetrics();
+        GatewayOAuthTokenProvider gatewayOAuth = new GatewayOAuthTokenProvider(config, gatewayOAuthStore, oauthMetrics);
+        McpUpstreamClient upstream = new McpUpstreamClient(config, gatewayOAuth, platformMetrics, telemetry);
+        GatewayRegistryService gatewayRegistry = new GatewayRegistryService(store, upstream, registryChanges);
+        SubscriptionService subscriptions = new SubscriptionService(auth, config.authRequired(), store, serverStore,
+                taskStore, upstream, notificationJournal, config, platformMetrics);
+        RootService roots = new RootService(config);
+        LocalToolExecutor localToolExecutor = localCatalog == null ? null : new LocalToolExecutor(config);
+        A2AExecutor a2aExecutor = a2aAgents == null ? null : new A2AExecutor(config, platformMetrics, telemetry);
+
+        Router router = new Router(platformMetrics, telemetry);
+        router.get("/health", request -> GatewayResponse.json(200,
+                "{\"status\":\"UP\",\"name\":\"clever\",\"protocol\":\"2026-07-28\"}"));
+        router.get("/", request -> GatewayResponse.redirect("/console/"));
+        router.getPrefix("/console/", request -> GatewayResponse.classpathAsset(request.path(), "/static/"));
+        router.post("/mcp", new McpGatewayHandler(
+                new RegistryMcpGatewayService(store, upstream, taskStore, serverStore, null, localCatalog,
+                        localToolExecutor, a2aAgents, a2aExecutor, platformMetrics), auth,
+                config.authRequired(), subscriptions, null, platformMetrics));
+        router.post("/servers/{id}/mcp", new VirtualServerMcpHandler(
+                serverStore, store, upstream, taskStore, auth, config.authRequired(), subscriptions, localCatalog,
+                localToolExecutor, a2aAgents, a2aExecutor, platformMetrics));
+        new ManagementApi(store, gatewayRegistry, auth, identities, registryChanges, localCatalog, audit).register(router);
+        if (localCatalog != null) {
+            new LocalCatalogManagementApi(localCatalog, serverStore, auth, identities, registryChanges, audit).register(router);
+        }
+        if (a2aAgents != null) {
+            UpstreamTargetPolicy a2aTargets = new UpstreamTargetPolicy(
+                    config.upstreamAllowedPrivateHosts(), config.upstreamAllowPrivateNetworks());
+            new A2AManagementApi(a2aAgents, serverStore, auth, identities, a2aExecutor, a2aTargets, registryChanges, audit).register(router);
+        }
+        new ServerManagementApi(serverStore, serverRegistry, auth, identities, registryChanges, audit).register(router);
+        new TokenApi(auth, tokenStore, jwt, audit).register(router);
+        new AuthApi(identities, jwt, config).register(router);
+        new GatewayOAuthApi(auth, store, gatewayOAuth, gatewayOAuthStore, gatewayRegistry, audit).register(router);
+        new IdentityAdminApi(auth, identities, audit).register(router);
+        new SearchApi(auth, store, identities, serverStore, roots, localCatalog, a2aAgents).register(router);
+        new CatalogApi(auth, store, config).register(router);
+        new RootApi(auth, roots, audit).register(router);
+        new MetricsApi(auth, platformMetrics, oauthMetrics).register(router);
+        new AuditApi(auth, auditStore).register(router);
+        String sourceGateway = (config.tlsEnabled() ? "https" : "http") + "://" + config.host() + ":" + config.tcpPort();
+        ConfigurationExportService configurationExports = new ConfigurationExportService(
+                store, serverStore, identities, roots, localCatalog, a2aAgents, config.mcpProtocolVersion(), sourceGateway,
+                config.effectiveExportSecret());
+        ImportStatusStore importStatuses = stores.require(ImportStatusStore.class);
+        int expiredImports = importStatuses.deleteCompletedOlderThan(
+                System.currentTimeMillis() - java.time.Duration.ofHours(24).toMillis());
+        if (expiredImports > 0) LOG.info("Removed {} completed import status records older than 24h", expiredImports);
+        ConfigurationImportService configurationImports = new ConfigurationImportService(
+                store, serverStore, identities, roots, config.effectiveExportSecret(), gatewayRegistry, serverRegistry,
+                registryChanges, importStatuses, localCatalog, a2aAgents);
+        new ConfigurationApi(auth, configurationExports, configurationImports, audit).register(router);
+
+        CleverServer server = new CleverServer(config, router, platformMetrics);
+        Runtime.getRuntime().addShutdownHook(Thread.ofPlatform().name("clever-shutdown").unstarted(() -> {
+            subscriptions.close();
+            try { server.close(); } finally {
+                try { telemetry.close(); } finally { storage.close(); }
+            }
+        }));
+        try {
+            server.start();
+            LOG.info("Clever started: tcpPort={}, http3Port={}, workerThreads={}, protocol={}, storage={}/{}, management={}",
+                    config.tcpPort(), config.http3Port(), config.workerThreads(), config.mcpProtocolVersion(),
+                    storage.backendType(), storage.dialect(),
+                    config.managementBootstrapToken().isPresent() ? "bootstrap-token" : "disabled");
+            server.await();
+        } catch (Throwable t) {
+            subscriptions.close();
+            try { server.close(); } finally {
+                try { telemetry.close(); } finally { storage.close(); }
+            }
+            throw t;
+        }
+    }
+
+    private static void seedBootstrapAdmin(CleverConfig config, IdentityStore identities) throws Exception {
+        boolean hasUsername = config.bootstrapAdminUsername().isPresent();
+        boolean hasPassword = config.bootstrapAdminPassword().isPresent();
+        if (hasUsername != hasPassword) {
+            throw new IllegalArgumentException(
+                    "CLEVER_BOOTSTRAP_ADMIN_USERNAME and CLEVER_BOOTSTRAP_ADMIN_PASSWORD must be configured together");
+        }
+        if (!hasUsername) return;
+        char[] password = config.bootstrapAdminPassword().orElseThrow().toCharArray();
+        try {
+            identities.ensureBootstrapAdmin(config.bootstrapAdminUsername().orElseThrow(),
+                    config.bootstrapAdminEmail().orElse(null), PasswordHasher.hash(password));
+        } finally {
+            java.util.Arrays.fill(password, '\0');
+        }
+    }
+}

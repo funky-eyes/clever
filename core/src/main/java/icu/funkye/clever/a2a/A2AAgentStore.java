@@ -1,0 +1,14 @@
+package icu.funkye.clever.a2a;
+
+import java.util.List;
+import java.util.Optional;
+
+/** Durable boundary for A2A agent registration, independent from the concrete storage backend. */
+public interface A2AAgentStore {
+    List<A2AAgentRecord> list(boolean includeInactive) throws Exception;
+    Optional<A2AAgentRecord> get(String id) throws Exception;
+    Optional<A2AAgentRecord> findByName(String name) throws Exception;
+    A2AAgentRecord create(A2AAgentRecord agent) throws Exception;
+    A2AAgentRecord update(A2AAgentRecord agent, long expectedVersion) throws Exception;
+    boolean delete(String id) throws Exception;
+}

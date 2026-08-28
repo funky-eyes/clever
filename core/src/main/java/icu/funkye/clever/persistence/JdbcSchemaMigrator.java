@@ -1,0 +1,822 @@
+package icu.funkye.clever.persistence;
+
+import java.sql.Connection;
+import java.sql.DatabaseMetaData;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Savepoint;
+import java.sql.Statement;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.ServiceLoader;
+import javax.sql.DataSource;
+
+/**
+ * Idempotent JDBC schema bootstrap kept behind the JDBC adapter.
+ *
+ * <p>DDL deliberately avoids vendor-only CREATE INDEX IF NOT EXISTS / ALTER COLUMN IF NOT EXISTS syntax.
+ * Metadata checks make the same migration path usable on PostgreSQL, MySQL/MariaDB and H2.</p>
+ */
+public final class JdbcSchemaMigrator {
+    private final DataSource dataSource;
+    private final DatabaseDialect dialect;
+    private final List<JdbcMigrationModule> configuredExtensionModules;
+
+    public JdbcSchemaMigrator(DataSource dataSource, DatabaseDialect dialect) {
+        this(dataSource, dialect, null);
+    }
+
+    JdbcSchemaMigrator(DataSource dataSource, DatabaseDialect dialect, Iterable<JdbcMigrationModule> extensionModules) {
+        this.dataSource = dataSource;
+        this.dialect = dialect;
+        if (extensionModules == null) {
+            this.configuredExtensionModules = null;
+        } else {
+            ArrayList<JdbcMigrationModule> copy = new ArrayList<>();
+            extensionModules.forEach(copy::add);
+            this.configuredExtensionModules = List.copyOf(copy);
+        }
+    }
+
+    public void migrate() throws SQLException {
+        try (Connection connection = dataSource.getConnection()) {
+            ensureSchemaHistory(connection);
+            ensureModuleSchemaHistory(connection);
+            for (JdbcMigrationModule module : migrationModules()) {
+                String moduleId = normalizeModuleId(module.id());
+                for (JdbcMigration migration : normalizedMigrations(module)) {
+                    if (migrationApplied(connection, moduleId, migration.version())) continue;
+                    runMigration(connection, moduleId, migration);
+                }
+            }
+        }
+    }
+
+    private List<JdbcMigrationModule> migrationModules() {
+        LinkedHashMap<String, JdbcMigrationModule> modules = new LinkedHashMap<>();
+        registerModule(modules, coreMigrationModule());
+        if (configuredExtensionModules == null) {
+            for (JdbcMigrationModule module : ServiceLoader.load(JdbcMigrationModule.class)) registerModule(modules, module);
+        } else {
+            for (JdbcMigrationModule module : configuredExtensionModules) registerModule(modules, module);
+        }
+        return List.copyOf(modules.values());
+    }
+
+    private JdbcMigrationModule coreMigrationModule() {
+        return new JdbcMigrationModule() {
+            @Override public String id() { return "core"; }
+            @Override public List<JdbcMigration> migrations(DatabaseDialect ignored) {
+                return List.of(
+                        new JdbcMigration(1, "portable JDBC base tables", JdbcSchemaMigrator.this::createTables),
+                        new JdbcMigration(2, "portable JDBC hashes, indexes and foreign keys", connection -> {
+                            addCompatibilityColumns(connection);
+                            backfillPortableHashes(connection);
+                            createIndexes(connection);
+                            ensureForeignKeys(connection);
+                        }),
+                        new JdbcMigration(3, "case-stable MCP protocol identifier keys", connection -> {
+                            addProtocolIdentifierHashColumns(connection);
+                            backfillProtocolIdentifierHashes(connection);
+                            createProtocolIdentifierIndexes(connection);
+                        }),
+                        new JdbcMigration(4, "provider-neutral virtual server associations",
+                                JdbcSchemaMigrator.this::migrateProviderNeutralServerAssociations));
+            }
+        };
+    }
+
+    private List<JdbcMigration> normalizedMigrations(JdbcMigrationModule module) {
+        List<JdbcMigration> supplied = module.migrations(dialect);
+        if (supplied == null) throw new IllegalStateException("JDBC migration module '" + module.id() + "' returned null migrations");
+        ArrayList<JdbcMigration> sorted = new ArrayList<>(supplied);
+        sorted.sort(java.util.Comparator.comparingInt(JdbcMigration::version));
+        int previous = -1;
+        for (JdbcMigration migration : sorted) {
+            if (migration.version() == previous) {
+                throw new IllegalStateException("Duplicate JDBC migration version " + migration.version()
+                        + " in module '" + module.id() + "'");
+            }
+            previous = migration.version();
+        }
+        return List.copyOf(sorted);
+    }
+
+    private static void registerModule(Map<String, JdbcMigrationModule> modules, JdbcMigrationModule module) {
+        if (module == null) throw new IllegalStateException("JDBC migration module must not be null");
+        String id = normalizeModuleId(module.id());
+        JdbcMigrationModule previous = modules.putIfAbsent(id, module);
+        if (previous != null && previous.getClass() != module.getClass()) {
+            throw new IllegalStateException("Duplicate JDBC migration module id '" + id + "': "
+                    + previous.getClass().getName() + " and " + module.getClass().getName());
+        }
+    }
+
+    private static String normalizeModuleId(String value) {
+        String id = value == null ? "" : value.trim().toLowerCase(Locale.ROOT);
+        if (id.isBlank() || id.length() > 128 || !id.matches("[a-z0-9][a-z0-9._-]*")) {
+            throw new IllegalStateException("Invalid JDBC migration module id: " + value);
+        }
+        return id;
+    }
+
+    private static void runMigration(Connection connection, String moduleId, JdbcMigration migration) throws SQLException {
+        boolean oldAutoCommit = connection.getAutoCommit();
+        connection.setAutoCommit(false);
+        try {
+            migration.step().apply(connection);
+            recordModuleMigration(connection, moduleId, migration.version(), migration.description());
+            if ("core".equals(moduleId)) recordLegacyCoreMigration(connection, migration.version(), migration.description());
+            connection.commit();
+        } catch (SQLException | RuntimeException e) {
+            connection.rollback();
+            throw e;
+        } finally {
+            connection.setAutoCommit(oldAutoCommit);
+        }
+    }
+
+    private static void ensureSchemaHistory(Connection connection) throws SQLException {
+        // Legacy core history retained for backward compatibility with 0.4.0 and earlier checkpoints.
+        execute(connection, """
+                CREATE TABLE IF NOT EXISTS clever_schema_version (
+                  version INTEGER PRIMARY KEY,
+                  description VARCHAR(512) NOT NULL,
+                  applied_at BIGINT NOT NULL
+                )
+                """);
+    }
+
+    private static void ensureModuleSchemaHistory(Connection connection) throws SQLException {
+        execute(connection, """
+                CREATE TABLE IF NOT EXISTS clever_schema_migration (
+                  module_id VARCHAR(128) NOT NULL,
+                  version INTEGER NOT NULL,
+                  description VARCHAR(512) NOT NULL,
+                  applied_at BIGINT NOT NULL,
+                  PRIMARY KEY(module_id,version)
+                )
+                """);
+    }
+
+    private static boolean migrationApplied(Connection connection, String moduleId, int version) throws SQLException {
+        if (moduleMigrationApplied(connection, moduleId, version)) return true;
+        if ("core".equals(moduleId) && legacyCoreMigrationApplied(connection, version)) {
+            // Bridge an existing pre-module schema history without re-running already applied DDL.
+            recordModuleMigration(connection, moduleId, version, "bridged legacy core migration");
+            return true;
+        }
+        return false;
+    }
+
+    private static boolean moduleMigrationApplied(Connection connection, String moduleId, int version) throws SQLException {
+        try (PreparedStatement ps = connection.prepareStatement(
+                "SELECT version FROM clever_schema_migration WHERE module_id=? AND version=?")) {
+            ps.setString(1, moduleId);
+            ps.setInt(2, version);
+            try (ResultSet rs = ps.executeQuery()) { return rs.next(); }
+        }
+    }
+
+    private static boolean legacyCoreMigrationApplied(Connection connection, int version) throws SQLException {
+        try (PreparedStatement ps = connection.prepareStatement(
+                "SELECT version FROM clever_schema_version WHERE version=?")) {
+            ps.setInt(1, version);
+            try (ResultSet rs = ps.executeQuery()) { return rs.next(); }
+        }
+    }
+
+    private static void recordModuleMigration(Connection connection, String moduleId, int version, String description)
+            throws SQLException {
+        if (moduleMigrationApplied(connection, moduleId, version)) return;
+        insertHistoryRow(connection,
+                "INSERT INTO clever_schema_migration(module_id,version,description,applied_at) VALUES (?,?,?,?)",
+                ps -> {
+                    ps.setString(1, moduleId); ps.setInt(2, version); ps.setString(3, description);
+                    ps.setLong(4, System.currentTimeMillis());
+                }, () -> moduleMigrationApplied(connection, moduleId, version));
+    }
+
+    private static void recordLegacyCoreMigration(Connection connection, int version, String description)
+            throws SQLException {
+        if (legacyCoreMigrationApplied(connection, version)) return;
+        insertHistoryRow(connection,
+                "INSERT INTO clever_schema_version(version,description,applied_at) VALUES (?,?,?)",
+                ps -> { ps.setInt(1, version); ps.setString(2, description); ps.setLong(3, System.currentTimeMillis()); },
+                () -> legacyCoreMigrationApplied(connection, version));
+    }
+
+    private static void insertHistoryRow(Connection connection, String sql, PreparedStatementBinder binder,
+                                         SqlBooleanSupplier alreadyExists) throws SQLException {
+        Savepoint savepoint = connection.getAutoCommit() ? null : connection.setSavepoint();
+        try (PreparedStatement ps = connection.prepareStatement(sql)) {
+            binder.bind(ps);
+            try {
+                ps.executeUpdate();
+            } catch (SQLException e) {
+                // In an explicit PostgreSQL transaction a constraint violation poisons the transaction until rollback.
+                // In auto-commit mode the failed statement is already isolated and no savepoint is legal/required.
+                if (savepoint != null) connection.rollback(savepoint);
+                if (!alreadyExists.getAsBoolean()) throw e;
+            }
+        }
+    }
+
+    private void createTables(Connection connection) throws SQLException {
+        for (String sql : tableDdls()) execute(connection, sql);
+    }
+
+    /**
+     * Decouple Virtual Server associations from the concrete federated-registry tables.
+     *
+     * <p>The old clever_server_tool/resource/prompt tables have child foreign keys and therefore cannot
+     * reference entities supplied by another catalog module (for example locally authored tools). The
+     * provider-neutral table keeps only the Server FK; entity existence and authorization are enforced by
+     * the service-layer catalog resolver. The copy is deliberately row-by-row/idempotent because MySQL DDL
+     * auto-commits and a failed migration must be safely retryable.</p>
+     */
+    private void migrateProviderNeutralServerAssociations(Connection connection) throws SQLException {
+        execute(connection, """
+                CREATE TABLE IF NOT EXISTS clever_server_entity (
+                  server_id VARCHAR(36) NOT NULL,
+                  entity_type VARCHAR(16) NOT NULL,
+                  entity_id VARCHAR(255) NOT NULL,
+                  PRIMARY KEY(server_id,entity_type,entity_id),
+                  FOREIGN KEY(server_id) REFERENCES clever_server(id) ON DELETE CASCADE
+                )
+                """);
+        copyLegacyServerAssociations(connection, "clever_server_tool", "tool_id", "tool");
+        copyLegacyServerAssociations(connection, "clever_server_resource", "resource_id", "resource");
+        copyLegacyServerAssociations(connection, "clever_server_prompt", "prompt_id", "prompt");
+        ensureIndex(connection, "idx_server_entity_lookup", "clever_server_entity", false,
+                "entity_type", "entity_id");
+    }
+
+    private static void copyLegacyServerAssociations(Connection connection, String table, String column, String type)
+            throws SQLException {
+        if (!tableExists(connection, table)) return;
+        String selectSql = "SELECT server_id," + column + " FROM " + table;
+        try (PreparedStatement select = connection.prepareStatement(selectSql);
+             ResultSet rows = select.executeQuery();
+             PreparedStatement exists = connection.prepareStatement(
+                     "SELECT 1 FROM clever_server_entity WHERE server_id=? AND entity_type=? AND entity_id=?");
+             PreparedStatement insert = connection.prepareStatement(
+                     "INSERT INTO clever_server_entity(server_id,entity_type,entity_id) VALUES (?,?,?)")) {
+            while (rows.next()) {
+                String serverId = rows.getString(1);
+                String entityId = rows.getString(2);
+                exists.setString(1, serverId);
+                exists.setString(2, type);
+                exists.setString(3, entityId);
+                try (ResultSet found = exists.executeQuery()) {
+                    if (found.next()) continue;
+                }
+                insert.setString(1, serverId);
+                insert.setString(2, type);
+                insert.setString(3, entityId);
+                insert.executeUpdate();
+            }
+        }
+    }
+
+    List<String> tableDdls() {
+        List<String> sql = new ArrayList<>();
+        sql.add("""
+                CREATE TABLE IF NOT EXISTS clever_gateway (
+                  id VARCHAR(36) PRIMARY KEY,
+                  name VARCHAR(255) NOT NULL UNIQUE,
+                  url VARCHAR(2048) NOT NULL,
+                  transport VARCHAR(64) NOT NULL,
+                  auth_type VARCHAR(64) NOT NULL DEFAULT 'open',
+                  oauth_config_enc TEXT,
+                  enabled BOOLEAN NOT NULL,
+                  visibility VARCHAR(16) NOT NULL,
+                  team_id VARCHAR(64),
+                  owner_id VARCHAR(64),
+                  add_headers_enc TEXT,
+                  remove_headers_json TEXT NOT NULL,
+                  created_at BIGINT NOT NULL,
+                  updated_at BIGINT NOT NULL,
+                  version BIGINT NOT NULL
+                )
+                """);
+        sql.add("""
+                CREATE TABLE IF NOT EXISTS clever_tool (
+                  id VARCHAR(36) PRIMARY KEY,
+                  gateway_id VARCHAR(36) NOT NULL,
+                  name VARCHAR(512) NOT NULL,
+                  name_hash CHAR(64) NOT NULL,
+                  description TEXT,
+                  input_schema TEXT NOT NULL,
+                  output_schema TEXT,
+                  annotations TEXT,
+                  meta TEXT,
+                  enabled BOOLEAN NOT NULL,
+                  visibility VARCHAR(16) NOT NULL,
+                  team_id VARCHAR(64),
+                  owner_id VARCHAR(64),
+                  created_at BIGINT NOT NULL,
+                  updated_at BIGINT NOT NULL,
+                  version BIGINT NOT NULL,
+                  FOREIGN KEY(gateway_id) REFERENCES clever_gateway(id) ON DELETE CASCADE
+                )
+                """);
+        sql.add("""
+                CREATE TABLE IF NOT EXISTS clever_resource (
+                  id VARCHAR(36) PRIMARY KEY,
+                  gateway_id VARCHAR(36) NOT NULL,
+                  uri TEXT NOT NULL,
+                  uri_hash CHAR(64) NOT NULL,
+                  name VARCHAR(512),
+                  description TEXT,
+                  mime_type VARCHAR(255),
+                  meta TEXT,
+                  enabled BOOLEAN NOT NULL,
+                  visibility VARCHAR(16) NOT NULL,
+                  team_id VARCHAR(64),
+                  owner_id VARCHAR(64),
+                  created_at BIGINT NOT NULL,
+                  updated_at BIGINT NOT NULL,
+                  version BIGINT NOT NULL,
+                  FOREIGN KEY(gateway_id) REFERENCES clever_gateway(id) ON DELETE CASCADE
+                )
+                """);
+        sql.add("""
+                CREATE TABLE IF NOT EXISTS clever_prompt (
+                  id VARCHAR(36) PRIMARY KEY,
+                  gateway_id VARCHAR(36) NOT NULL,
+                  name VARCHAR(512) NOT NULL,
+                  name_hash CHAR(64) NOT NULL,
+                  description TEXT,
+                  arguments_json TEXT NOT NULL,
+                  meta TEXT,
+                  enabled BOOLEAN NOT NULL,
+                  visibility VARCHAR(16) NOT NULL,
+                  team_id VARCHAR(64),
+                  owner_id VARCHAR(64),
+                  created_at BIGINT NOT NULL,
+                  updated_at BIGINT NOT NULL,
+                  version BIGINT NOT NULL,
+                  FOREIGN KEY(gateway_id) REFERENCES clever_gateway(id) ON DELETE CASCADE
+                )
+                """);
+        sql.add("""
+                CREATE TABLE IF NOT EXISTS clever_server (
+                  id VARCHAR(36) PRIMARY KEY,
+                  name VARCHAR(255) NOT NULL,
+                  description TEXT,
+                  icon VARCHAR(2048),
+                  tags_json TEXT NOT NULL,
+                  enabled BOOLEAN NOT NULL,
+                  visibility VARCHAR(16) NOT NULL,
+                  team_id VARCHAR(64),
+                  owner_id VARCHAR(64),
+                  created_at BIGINT NOT NULL,
+                  updated_at BIGINT NOT NULL,
+                  version BIGINT NOT NULL
+                )
+                """);
+        sql.add("""
+                CREATE TABLE IF NOT EXISTS clever_server_tool (
+                  server_id VARCHAR(36) NOT NULL,
+                  tool_id VARCHAR(36) NOT NULL,
+                  PRIMARY KEY(server_id,tool_id),
+                  FOREIGN KEY(server_id) REFERENCES clever_server(id) ON DELETE CASCADE,
+                  FOREIGN KEY(tool_id) REFERENCES clever_tool(id) ON DELETE CASCADE
+                )
+                """);
+        sql.add("""
+                CREATE TABLE IF NOT EXISTS clever_server_resource (
+                  server_id VARCHAR(36) NOT NULL,
+                  resource_id VARCHAR(36) NOT NULL,
+                  PRIMARY KEY(server_id,resource_id),
+                  FOREIGN KEY(server_id) REFERENCES clever_server(id) ON DELETE CASCADE,
+                  FOREIGN KEY(resource_id) REFERENCES clever_resource(id) ON DELETE CASCADE
+                )
+                """);
+        sql.add("""
+                CREATE TABLE IF NOT EXISTS clever_server_prompt (
+                  server_id VARCHAR(36) NOT NULL,
+                  prompt_id VARCHAR(36) NOT NULL,
+                  PRIMARY KEY(server_id,prompt_id),
+                  FOREIGN KEY(server_id) REFERENCES clever_server(id) ON DELETE CASCADE,
+                  FOREIGN KEY(prompt_id) REFERENCES clever_prompt(id) ON DELETE CASCADE
+                )
+                """);
+        sql.add("""
+                CREATE TABLE IF NOT EXISTS clever_user (
+                  id VARCHAR(36) PRIMARY KEY,
+                  username VARCHAR(255) NOT NULL UNIQUE,
+                  email VARCHAR(512) UNIQUE,
+                  display_name VARCHAR(512),
+                  password_hash TEXT,
+                  enabled BOOLEAN NOT NULL,
+                  is_admin BOOLEAN NOT NULL,
+                  created_at BIGINT NOT NULL,
+                  updated_at BIGINT NOT NULL,
+                  version BIGINT NOT NULL
+                )
+                """);
+        sql.add("""
+                CREATE TABLE IF NOT EXISTS clever_external_identity (
+                  identity_hash CHAR(64) PRIMARY KEY,
+                  issuer TEXT NOT NULL,
+                  subject TEXT NOT NULL,
+                  user_id VARCHAR(36) NOT NULL,
+                  created_at BIGINT NOT NULL,
+                  FOREIGN KEY(user_id) REFERENCES clever_user(id) ON DELETE CASCADE
+                )
+                """);
+        sql.add("""
+                CREATE TABLE IF NOT EXISTS clever_team (
+                  id VARCHAR(36) PRIMARY KEY,
+                  name VARCHAR(255) NOT NULL UNIQUE,
+                  description TEXT,
+                  created_at BIGINT NOT NULL,
+                  updated_at BIGINT NOT NULL,
+                  version BIGINT NOT NULL
+                )
+                """);
+        sql.add("""
+                CREATE TABLE IF NOT EXISTS clever_team_member (
+                  team_id VARCHAR(36) NOT NULL,
+                  user_id VARCHAR(36) NOT NULL,
+                  created_at BIGINT NOT NULL,
+                  PRIMARY KEY(team_id,user_id),
+                  FOREIGN KEY(team_id) REFERENCES clever_team(id) ON DELETE CASCADE,
+                  FOREIGN KEY(user_id) REFERENCES clever_user(id) ON DELETE CASCADE
+                )
+                """);
+        sql.add("""
+                CREATE TABLE IF NOT EXISTS clever_role (
+                  name VARCHAR(64) PRIMARY KEY,
+                  scope_type VARCHAR(16) NOT NULL,
+                  built_in BOOLEAN NOT NULL,
+                  version BIGINT NOT NULL
+                )
+                """);
+        sql.add("""
+                CREATE TABLE IF NOT EXISTS clever_role_permission (
+                  role_name VARCHAR(64) NOT NULL,
+                  permission VARCHAR(128) NOT NULL,
+                  PRIMARY KEY(role_name,permission),
+                  FOREIGN KEY(role_name) REFERENCES clever_role(name) ON DELETE CASCADE
+                )
+                """);
+        sql.add("""
+                CREATE TABLE IF NOT EXISTS clever_user_role (
+                  id VARCHAR(36) PRIMARY KEY,
+                  user_id VARCHAR(36) NOT NULL,
+                  role_name VARCHAR(64) NOT NULL,
+                  scope_type VARCHAR(16) NOT NULL,
+                  scope_id VARCHAR(64) NOT NULL,
+                  granted_at BIGINT NOT NULL,
+                  UNIQUE(user_id,role_name,scope_type,scope_id),
+                  FOREIGN KEY(user_id) REFERENCES clever_user(id) ON DELETE CASCADE,
+                  FOREIGN KEY(role_name) REFERENCES clever_role(name) ON DELETE CASCADE
+                )
+                """);
+        sql.add("""
+                CREATE TABLE IF NOT EXISTS clever_api_token (
+                  jti VARCHAR(64) PRIMARY KEY,
+                  subject VARCHAR(512) NOT NULL,
+                  name VARCHAR(255) NOT NULL,
+                  subject_name_hash CHAR(64) NOT NULL,
+                  permissions_json TEXT NOT NULL,
+                  teams_json TEXT,
+                  is_admin BOOLEAN NOT NULL,
+                  issued_at BIGINT NOT NULL,
+                  expires_at BIGINT NOT NULL,
+                  revoked_at BIGINT
+                )
+                """);
+        sql.add("""
+                CREATE TABLE IF NOT EXISTS clever_task_binding (
+                  id VARCHAR(36) PRIMARY KEY,
+                  gateway_id VARCHAR(36) NOT NULL,
+                  upstream_task_id_enc TEXT NOT NULL,
+                  creator_subject VARCHAR(512),
+                  source_method VARCHAR(128) NOT NULL,
+                  source_name VARCHAR(512),
+                  source_entity_id VARCHAR(36),
+                  required_permission VARCHAR(128) NOT NULL,
+                  visibility VARCHAR(16) NOT NULL,
+                  team_id VARCHAR(64),
+                  owner_id VARCHAR(64),
+                  server_id VARCHAR(36),
+                  created_at BIGINT NOT NULL,
+                  expires_at BIGINT,
+                  updated_at BIGINT NOT NULL,
+                  poll_interval_ms BIGINT,
+                  next_poll_at BIGINT,
+                  status_fingerprint VARCHAR(128),
+                  poll_lease_owner VARCHAR(128),
+                  poll_lease_until BIGINT,
+                  FOREIGN KEY(gateway_id) REFERENCES clever_gateway(id) ON DELETE CASCADE,
+                  FOREIGN KEY(server_id) REFERENCES clever_server(id) ON DELETE CASCADE
+                )
+                """);
+        sql.add("""
+                CREATE TABLE IF NOT EXISTS clever_import_status (
+                  import_id VARCHAR(36) PRIMARY KEY,
+                  subject_id VARCHAR(512) NOT NULL,
+                  status VARCHAR(32) NOT NULL,
+                  dry_run BOOLEAN NOT NULL,
+                  conflict_strategy VARCHAR(16) NOT NULL,
+                  total INTEGER NOT NULL,
+                  processed INTEGER NOT NULL,
+                  created_count INTEGER NOT NULL,
+                  updated_count INTEGER NOT NULL,
+                  skipped_count INTEGER NOT NULL,
+                  failed_count INTEGER NOT NULL,
+                  errors_json TEXT NOT NULL,
+                  warnings_json TEXT NOT NULL,
+                  started_at BIGINT NOT NULL,
+                  updated_at BIGINT NOT NULL,
+                  completed_at BIGINT
+                )
+                """);
+        sql.add("""
+                CREATE TABLE IF NOT EXISTS clever_audit_trail (
+                  id VARCHAR(36) PRIMARY KEY,
+                  timestamp BIGINT NOT NULL,
+                  correlation_id VARCHAR(128) NOT NULL,
+                  action VARCHAR(32) NOT NULL,
+                  resource_type VARCHAR(64) NOT NULL,
+                  resource_id VARCHAR(512),
+                  resource_name VARCHAR(512),
+                  user_id VARCHAR(512),
+                  user_email VARCHAR(512),
+                  team_id VARCHAR(64),
+                  client_ip VARCHAR(255),
+                  user_agent TEXT,
+                  request_path VARCHAR(2048),
+                  request_method VARCHAR(16),
+                  auth_method VARCHAR(64),
+                  data_classification VARCHAR(32),
+                  requires_review BOOLEAN NOT NULL,
+                  success BOOLEAN NOT NULL,
+                  error_message TEXT,
+                  context_json TEXT
+                )
+                """);
+        sql.add(("""
+                CREATE TABLE IF NOT EXISTS clever_notification_event (
+                  sequence %s,
+                  event_type VARCHAR(64) NOT NULL,
+                  required_permission VARCHAR(128) NOT NULL,
+                  visibility VARCHAR(16) NOT NULL,
+                  team_id VARCHAR(64),
+                  owner_id VARCHAR(64),
+                  subject_id VARCHAR(512),
+                  gateway_id VARCHAR(36),
+                  entity_id VARCHAR(64),
+                  entity_key_enc TEXT,
+                  server_ids_json TEXT NOT NULL,
+                  payload_enc TEXT,
+                  created_at BIGINT NOT NULL
+                )
+                """).formatted(dialect.generatedBigintPrimaryKey()));
+        return List.copyOf(sql);
+    }
+
+    private void addCompatibilityColumns(Connection connection) throws SQLException {
+        ensureColumn(connection, "clever_gateway", "auth_type", "VARCHAR(64) NOT NULL DEFAULT 'open'");
+        ensureColumn(connection, "clever_gateway", "oauth_config_enc", "TEXT");
+        ensureColumn(connection, "clever_resource", "uri_hash", "CHAR(64)");
+        ensureColumn(connection, "clever_external_identity", "identity_hash", "CHAR(64)");
+        ensureColumn(connection, "clever_api_token", "subject_name_hash", "CHAR(64)");
+        ensureColumn(connection, "clever_task_binding", "server_id", "VARCHAR(36)");
+        ensureColumn(connection, "clever_task_binding", "poll_interval_ms", "BIGINT");
+        ensureColumn(connection, "clever_task_binding", "next_poll_at", "BIGINT");
+        ensureColumn(connection, "clever_task_binding", "status_fingerprint", "VARCHAR(128)");
+        ensureColumn(connection, "clever_task_binding", "poll_lease_owner", "VARCHAR(128)");
+        ensureColumn(connection, "clever_task_binding", "poll_lease_until", "BIGINT");
+    }
+
+    private static void addProtocolIdentifierHashColumns(Connection connection) throws SQLException {
+        ensureColumn(connection, "clever_tool", "name_hash", "CHAR(64)");
+        ensureColumn(connection, "clever_prompt", "name_hash", "CHAR(64)");
+    }
+
+    private void backfillPortableHashes(Connection connection) throws SQLException {
+        try (PreparedStatement select = connection.prepareStatement(
+                "SELECT id,uri FROM clever_resource WHERE uri_hash IS NULL OR uri_hash=''");
+             ResultSet rs = select.executeQuery();
+             PreparedStatement update = connection.prepareStatement(
+                     "UPDATE clever_resource SET uri_hash=? WHERE id=?")) {
+            while (rs.next()) {
+                update.setString(1, StableKeyHash.sha256(rs.getString("uri")));
+                update.setString(2, rs.getString("id"));
+                update.addBatch();
+            }
+            update.executeBatch();
+        }
+
+        try (PreparedStatement select = connection.prepareStatement(
+                "SELECT issuer,subject FROM clever_external_identity WHERE identity_hash IS NULL OR identity_hash=''");
+             ResultSet rs = select.executeQuery();
+             PreparedStatement update = connection.prepareStatement(
+                     "UPDATE clever_external_identity SET identity_hash=? WHERE issuer=? AND subject=?")) {
+            while (rs.next()) {
+                String issuer = rs.getString("issuer");
+                String subject = rs.getString("subject");
+                update.setString(1, StableKeyHash.composite(issuer, subject));
+                update.setString(2, issuer);
+                update.setString(3, subject);
+                update.addBatch();
+            }
+            update.executeBatch();
+        }
+
+        try (PreparedStatement select = connection.prepareStatement(
+                "SELECT jti,subject,name FROM clever_api_token WHERE subject_name_hash IS NULL OR subject_name_hash=''" );
+             ResultSet rs = select.executeQuery();
+             PreparedStatement update = connection.prepareStatement(
+                     "UPDATE clever_api_token SET subject_name_hash=? WHERE jti=?")) {
+            while (rs.next()) {
+                update.setString(1, StableKeyHash.composite(rs.getString("subject"), rs.getString("name")));
+                update.setString(2, rs.getString("jti"));
+                update.addBatch();
+            }
+            update.executeBatch();
+        }
+    }
+
+    private static void backfillProtocolIdentifierHashes(Connection connection) throws SQLException {
+        backfillTextHash(connection, "clever_tool", "name", "name_hash");
+        backfillTextHash(connection, "clever_prompt", "name", "name_hash");
+    }
+
+    private static void backfillTextHash(Connection connection, String table, String sourceColumn, String hashColumn)
+            throws SQLException {
+        String selectSql = "SELECT id," + sourceColumn + " FROM " + table
+                + " WHERE " + hashColumn + " IS NULL OR " + hashColumn + "=''";
+        String updateSql = "UPDATE " + table + " SET " + hashColumn + "=? WHERE id=?";
+        try (PreparedStatement select = connection.prepareStatement(selectSql);
+             ResultSet rs = select.executeQuery();
+             PreparedStatement update = connection.prepareStatement(updateSql)) {
+            while (rs.next()) {
+                update.setString(1, StableKeyHash.sha256(rs.getString(sourceColumn)));
+                update.setString(2, rs.getString("id"));
+                update.addBatch();
+            }
+            update.executeBatch();
+        }
+    }
+
+    private void createIndexes(Connection connection) throws SQLException {
+        ensureIndex(connection, "idx_clever_tool_gateway", "clever_tool", false, "gateway_id");
+        ensureIndex(connection, "idx_clever_resource_gateway", "clever_resource", false, "gateway_id");
+        ensureIndex(connection, "uq_clever_resource_gateway_uri_hash", "clever_resource", true, "gateway_id", "uri_hash");
+        ensureIndex(connection, "idx_clever_prompt_gateway", "clever_prompt", false, "gateway_id");
+        ensureIndex(connection, "uq_clever_external_identity_hash", "clever_external_identity", true, "identity_hash");
+        ensureIndex(connection, "uq_clever_api_token_subject_name_hash", "clever_api_token", true, "subject_name_hash");
+        ensureIndex(connection, "idx_clever_import_subject_updated", "clever_import_status", false, "subject_id", "updated_at");
+        ensureIndex(connection, "idx_clever_import_completed", "clever_import_status", false, "completed_at");
+        ensureIndex(connection, "idx_clever_audit_timestamp", "clever_audit_trail", false, "timestamp");
+        ensureIndex(connection, "idx_clever_audit_actor", "clever_audit_trail", false, "user_id", "timestamp");
+        ensureIndex(connection, "idx_clever_audit_resource", "clever_audit_trail", false, "resource_type", "resource_id", "timestamp");
+        ensureIndex(connection, "idx_clever_audit_action", "clever_audit_trail", false, "action", "timestamp");
+        ensureIndex(connection, "idx_clever_task_poll", "clever_task_binding", false, "next_poll_at", "poll_lease_until");
+        ensureIndex(connection, "idx_clever_notification_created", "clever_notification_event", false, "created_at");
+        ensureIndex(connection, "idx_clever_notification_scope", "clever_notification_event", false,
+                "event_type", "visibility", "team_id");
+    }
+
+    private static void createProtocolIdentifierIndexes(Connection connection) throws SQLException {
+        ensureIndex(connection, "uq_clever_tool_gateway_name_hash", "clever_tool", true,
+                "gateway_id", "name_hash");
+        ensureIndex(connection, "uq_clever_prompt_gateway_name_hash", "clever_prompt", true,
+                "gateway_id", "name_hash");
+    }
+
+    private static void ensureForeignKeys(Connection connection) throws SQLException {
+        ensureForeignKey(connection, "fk_clever_task_server", "clever_task_binding", "server_id",
+                "clever_server", "id", "CASCADE");
+    }
+
+    private static void ensureForeignKey(Connection connection, String constraint, String table, String column,
+                                         String referencedTable, String referencedColumn, String deleteRule)
+            throws SQLException {
+        if (foreignKeyExists(connection, table, column, referencedTable)) return;
+        String sql = "ALTER TABLE " + table + " ADD CONSTRAINT " + constraint + " FOREIGN KEY(" + column
+                + ") REFERENCES " + referencedTable + "(" + referencedColumn + ") ON DELETE " + deleteRule;
+        try {
+            execute(connection, sql);
+        } catch (SQLException e) {
+            if (!foreignKeyExists(connection, table, column, referencedTable)) throw e;
+        }
+    }
+
+    private static boolean foreignKeyExists(Connection connection, String table, String column, String referencedTable)
+            throws SQLException {
+        DatabaseMetaData metadata = connection.getMetaData();
+        String schema = metadataSchema(connection, metadata);
+        for (String tableName : candidates(table)) {
+            try (ResultSet rs = metadata.getImportedKeys(connection.getCatalog(), schema, tableName)) {
+                while (rs.next()) {
+                    if (column.equalsIgnoreCase(rs.getString("FKCOLUMN_NAME"))
+                            && referencedTable.equalsIgnoreCase(rs.getString("PKTABLE_NAME"))) return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static void ensureColumn(Connection connection, String table, String column, String definition)
+            throws SQLException {
+        if (columnExists(connection, table, column)) return;
+        String sql = "ALTER TABLE " + table + " ADD COLUMN " + column + " " + definition;
+        try {
+            execute(connection, sql);
+        } catch (SQLException e) {
+            if (!columnExists(connection, table, column)) throw e;
+        }
+    }
+
+    private static void ensureIndex(Connection connection, String index, String table, boolean unique,
+                                    String... columns) throws SQLException {
+        if (indexExists(connection, table, index)) return;
+        String sql = "CREATE " + (unique ? "UNIQUE " : "") + "INDEX " + index + " ON " + table
+                + "(" + String.join(",", columns) + ")";
+        try {
+            execute(connection, sql);
+        } catch (SQLException e) {
+            if (!indexExists(connection, table, index)) throw e;
+        }
+    }
+
+    private static boolean tableExists(Connection connection, String table) throws SQLException {
+        DatabaseMetaData metadata = connection.getMetaData();
+        String schema = metadataSchema(connection, metadata);
+        for (String tableName : candidates(table)) {
+            try (ResultSet rs = metadata.getTables(connection.getCatalog(), schema, tableName, new String[]{"TABLE"})) {
+                while (rs.next()) {
+                    String found = rs.getString("TABLE_NAME");
+                    if (found != null && table.equalsIgnoreCase(found)) return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean columnExists(Connection connection, String table, String column) throws SQLException {
+        DatabaseMetaData metadata = connection.getMetaData();
+        String schema = metadataSchema(connection, metadata);
+        for (String tableName : candidates(table)) {
+            try (ResultSet rs = metadata.getColumns(connection.getCatalog(), schema, tableName, null)) {
+                while (rs.next()) {
+                    if (column.equalsIgnoreCase(rs.getString("COLUMN_NAME"))) return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean indexExists(Connection connection, String table, String index) throws SQLException {
+        DatabaseMetaData metadata = connection.getMetaData();
+        String schema = metadataSchema(connection, metadata);
+        for (String tableName : candidates(table)) {
+            try (ResultSet rs = metadata.getIndexInfo(connection.getCatalog(), schema, tableName, false, false)) {
+                while (rs.next()) {
+                    String found = rs.getString("INDEX_NAME");
+                    if (found != null && index.equalsIgnoreCase(found)) return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static String metadataSchema(Connection connection, DatabaseMetaData metadata) throws SQLException {
+        // MySQL models a database as a JDBC catalog and reports no useful schema. PostgreSQL/H2 use schemas;
+        // constraining metadata to the active schema avoids falsely matching an identically named table elsewhere.
+        if (!metadata.supportsSchemasInTableDefinitions()) return null;
+        String schema = connection.getSchema();
+        return schema == null || schema.isBlank() ? null : schema;
+    }
+
+    private static List<String> candidates(String identifier) {
+        return List.of(identifier, identifier.toUpperCase(Locale.ROOT), identifier.toLowerCase(Locale.ROOT));
+    }
+
+    private static void execute(Connection connection, String sql) throws SQLException {
+        try (Statement statement = connection.createStatement()) {
+            statement.execute(sql);
+        }
+    }
+
+    @FunctionalInterface
+    private interface PreparedStatementBinder {
+        void bind(PreparedStatement statement) throws SQLException;
+    }
+
+    @FunctionalInterface
+    private interface SqlBooleanSupplier {
+        boolean getAsBoolean() throws SQLException;
+    }
+}

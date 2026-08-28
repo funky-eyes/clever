@@ -1,0 +1,64 @@
+package icu.funkye.clever.observability;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import org.junit.jupiter.api.Test;
+
+class PlatformRuntimeMetricsTest {
+    @Test
+    void exportsBoundedLabelsHistogramsAndJvmGauges() {
+        PlatformRuntimeMetrics metrics = new PlatformRuntimeMetrics();
+
+        long http = metrics.startTimer();
+        metrics.observeHttp("post", "/servers/{id}/mcp", 200, http);
+        long mcp = metrics.startTimer();
+        metrics.observeMcp("tools/call", "success", mcp);
+        long unknownMcp = metrics.startTimer();
+        metrics.observeMcp("attacker-controlled-" + System.nanoTime(), "weird", unknownMcp);
+        long upstream = metrics.startTimer();
+        metrics.observeUpstreamMcp("tools/call", 503, "upstream_error", upstream);
+        metrics.subscriptionOpened();
+        metrics.subscriptionEventDelivered();
+        metrics.subscriptionHeartbeat();
+        metrics.subscriptionClosed();
+        metrics.telemetrySpanEnqueued();
+        metrics.telemetrySpansExported(1);
+        metrics.observeJdbcConnectionAcquire("success", metrics.startTimer());
+        metrics.observeJdbcStatement("select", "success", metrics.startTimer());
+        metrics.registerJdbcPoolSnapshotSupplier(() -> new PlatformRuntimeMetrics.JdbcPoolSnapshot(1, 2, 3, 4));
+        metrics.nettyChannelOpened("tcp");
+        metrics.nettyChannelException("tcp");
+        metrics.nettyChannelClosed("tcp");
+        metrics.registerNettyEventLoopSnapshotSupplier(() -> java.util.List.of(
+                new PlatformRuntimeMetrics.NettyEventLoopSnapshot("boss", 1, 0),
+                new PlatformRuntimeMetrics.NettyEventLoopSnapshot("worker", 8, 3)));
+
+        String text = metrics.prometheus();
+
+        assertThat(text).contains("clever_http_requests_total{method=\"POST\",route=\"/servers/{id}/mcp\",status_class=\"2xx\"} 1");
+        assertThat(text).contains("clever_http_request_duration_seconds_bucket{method=\"POST\",route=\"/servers/{id}/mcp\",le=\"+Inf\"} 1");
+        assertThat(text).contains("clever_mcp_requests_total{method=\"tools/call\",outcome=\"success\"} 1");
+        assertThat(text).contains("clever_mcp_requests_total{method=\"other\",outcome=\"internal_error\"} 1");
+        assertThat(text).doesNotContain("attacker-controlled-");
+        assertThat(text).contains("clever_upstream_mcp_requests_total{method=\"tools/call\",status_class=\"5xx\",outcome=\"upstream_error\"} 1");
+        assertThat(text).contains("clever_subscriptions_active 0");
+        assertThat(text).contains("clever_subscription_events_delivered_total 1");
+        assertThat(text).contains("clever_telemetry_spans_enqueued_total 1");
+        assertThat(text).contains("clever_telemetry_spans_exported_total 1");
+        assertThat(text).contains("clever_jdbc_connection_acquires_total{outcome=\"success\"} 1");
+        assertThat(text).contains("clever_jdbc_statements_total{operation=\"select\",outcome=\"success\"} 1");
+        assertThat(text).contains("clever_jdbc_pool_pending_threads 4");
+        assertThat(text).contains("clever_netty_channels_opened_total{kind=\"tcp\"} 1");
+        assertThat(text).contains("clever_netty_channels_active{kind=\"tcp\"} 0");
+        assertThat(text).contains("clever_netty_event_loop_pending_tasks{group=\"worker\"} 3");
+        assertThat(text).contains("clever_jvm_memory_used_bytes");
+        assertThat(text).contains("clever_process_uptime_seconds");
+    }
+
+    @Test
+    void disabledMetricsExposeNothing() {
+        PlatformRuntimeMetrics metrics = PlatformRuntimeMetrics.disabled();
+        metrics.observeMcp("tools/list", "success", metrics.startTimer());
+        assertThat(metrics.prometheus()).isEmpty();
+    }
+}

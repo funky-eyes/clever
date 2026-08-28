@@ -1,0 +1,283 @@
+package icu.funkye.clever.localcatalog;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sun.net.httpserver.HttpServer;
+import icu.funkye.clever.mcp.McpServiceException;
+import icu.funkye.clever.registry.Visibility;
+import icu.funkye.clever.upstream.UpstreamTargetPolicy;
+import java.net.InetSocketAddress;
+import java.net.http.HttpClient;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
+import org.junit.jupiter.api.Test;
+
+class LocalToolExecutorTest {
+    private static final ObjectMapper JSON = new ObjectMapper();
+
+    @Test
+    void executesContextForgeStylePathQueryHeaderAndBodyMappings() throws Exception {
+        AtomicReference<String> rawPath = new AtomicReference<>();
+        AtomicReference<String> rawQuery = new AtomicReference<>();
+        AtomicReference<String> requestId = new AtomicReference<>();
+        AtomicReference<String> body = new AtomicReference<>();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            rawPath.set(exchange.getRequestURI().getRawPath());
+            rawQuery.set(exchange.getRequestURI().getRawQuery());
+            requestId.set(exchange.getRequestHeaders().getFirst("X-Request-Id"));
+            body.set(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            byte[] response = "{\"ok\":true}".getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, response.length);
+            exchange.getResponseBody().write(response);
+            exchange.close();
+        });
+        server.start();
+        try {
+            int port = server.getAddress().getPort();
+            LocalToolRecord tool = tool("http://127.0.0.1:" + port + "/ignored/{id}",
+                    "http://127.0.0.1:" + port, "/v1/users/{id}",
+                    JSON.createObjectNode().put("searchTerm", "q"),
+                    JSON.createObjectNode().put("requestId", "X-Request-Id"),
+                    JSON.createArrayNode().add("127.0.0.1:" + port), JSON.createArrayNode(), JSON.createArrayNode());
+            var arguments = JSON.createObjectNode();
+            arguments.put("id", "a b"); arguments.put("searchTerm", "hello world");
+            arguments.put("requestId", "req-1"); arguments.put("payload", "kept-in-body");
+
+            var result = executor().execute(tool, arguments);
+
+            assertThat(rawPath.get()).isEqualTo("/v1/users/a%20b");
+            assertThat(rawQuery.get()).isEqualTo("q=hello+world");
+            assertThat(requestId.get()).isEqualTo("req-1");
+            assertThat(JSON.readTree(body.get())).isEqualTo(JSON.createObjectNode().put("payload", "kept-in-body"));
+            assertThat(result.path("isError").asBoolean()).isFalse();
+            assertThat(result.path("structuredContent").path("ok").asBoolean()).isTrue();
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void rejectsTargetOutsideToolAllowlist() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> { throw new AssertionError("request must not reach upstream"); });
+        server.start();
+        try {
+            int port = server.getAddress().getPort();
+            LocalToolRecord tool = tool("http://127.0.0.1:" + port + "/tool", null, null,
+                    JSON.createObjectNode(), JSON.createObjectNode(), JSON.createArrayNode().add("example.com"),
+                    JSON.createArrayNode(), JSON.createArrayNode());
+            assertThatThrownBy(() -> executor().execute(tool, JSON.createObjectNode()))
+                    .isInstanceOf(McpServiceException.class)
+                    .hasMessageContaining("allowlist");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void rejectsConfiguredPluginChainUntilCpexExecutionExists() {
+        LocalToolRecord tool = tool("https://example.com/tool", null, null,
+                JSON.createObjectNode(), JSON.createObjectNode(), JSON.createArrayNode(),
+                JSON.createArrayNode().add("rate_limit"), JSON.createArrayNode());
+        assertThatThrownBy(() -> executor().execute(tool, JSON.createObjectNode()))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("CPEX execution is not implemented");
+    }
+
+    @Test
+    void executesOpenApiJsonBodyCookieAndQueryApiKeyMappings() throws Exception {
+        AtomicReference<String> rawQuery = new AtomicReference<>();
+        AtomicReference<String> cookie = new AtomicReference<>();
+        AtomicReference<String> contentType = new AtomicReference<>();
+        AtomicReference<String> body = new AtomicReference<>();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            rawQuery.set(exchange.getRequestURI().getRawQuery());
+            cookie.set(exchange.getRequestHeaders().getFirst("Cookie"));
+            contentType.set(exchange.getRequestHeaders().getFirst("Content-Type"));
+            body.set(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            byte[] response = "{\"ok\":true}".getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, response.length);
+            exchange.getResponseBody().write(response);
+            exchange.close();
+        });
+        server.start();
+        try {
+            int port = server.getAddress().getPort();
+            var auth = JSON.createObjectNode().put("in", "query").put("name", "api_key").put("value", "s e c");
+            LocalToolRecord tool = new LocalToolRecord("tool-openapi", "create", null,
+                    "http://127.0.0.1:" + port + "/pets/{id}", "POST", null, null,
+                    JSON.createObjectNode().put("type", "object"), null, null, null, JSON.createArrayNode(),
+                    "api_key", auth, null, 5_000L, "http://127.0.0.1:" + port, "/pets/{id}",
+                    JSON.createObjectNode().put("filter", "q"), JSON.createObjectNode(),
+                    JSON.createObjectNode().put("session", "sid"), "json", "body", "application/json",
+                    true, JSON.createArrayNode().add("127.0.0.1:" + port), JSON.createArrayNode(), JSON.createArrayNode(),
+                    true, Visibility.PUBLIC, null, null, 1, 1, 0);
+            var arguments = JSON.createObjectNode();
+            arguments.put("id", "p 1"); arguments.put("filter", "new"); arguments.put("session", "a;b");
+            arguments.set("body", JSON.createObjectNode().put("name", "Milo"));
+
+            var result = executor().execute(tool, arguments);
+
+            assertThat(rawQuery.get()).contains("q=new").contains("api_key=s+e+c");
+            assertThat(cookie.get()).isEqualTo("sid=a%3Bb");
+            assertThat(contentType.get()).startsWith("application/json");
+            assertThat(JSON.readTree(body.get()).path("name").asText()).isEqualTo("Milo");
+            assertThat(result.path("isError").asBoolean()).isFalse();
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void executesOpenApiFormBodyWithoutLeakingMappedArgumentsIntoBody() throws Exception {
+        AtomicReference<String> body = new AtomicReference<>();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            body.set(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            byte[] response = "ok".getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, response.length);
+            exchange.getResponseBody().write(response);
+            exchange.close();
+        });
+        server.start();
+        try {
+            int port = server.getAddress().getPort();
+            LocalToolRecord tool = new LocalToolRecord("tool-form", "submit", null,
+                    "http://127.0.0.1:" + port + "/submit", "POST", null, null,
+                    JSON.createObjectNode().put("type", "object"), null, null, null, JSON.createArrayNode(),
+                    null, null, null, 5_000L, "http://127.0.0.1:" + port, "/submit",
+                    JSON.createObjectNode(), JSON.createObjectNode().put("requestId", "X-Request-Id"),
+                    JSON.createObjectNode(), "form", "body", "application/x-www-form-urlencoded",
+                    true, JSON.createArrayNode().add("127.0.0.1:" + port), JSON.createArrayNode(), JSON.createArrayNode(),
+                    true, Visibility.PUBLIC, null, null, 1, 1, 0);
+            var arguments = JSON.createObjectNode(); arguments.put("requestId", "r1");
+            var formBody = JSON.createObjectNode().put("name", "a b"); formBody.putArray("tag").add("x").add("y");
+            arguments.set("body", formBody);
+
+            executor().execute(tool, arguments);
+            assertThat(body.get()).isEqualTo("name=a+b&tag=x&tag=y");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void preservesOpenApiParameterSerializationStyles() throws Exception {
+        AtomicReference<String> rawPath = new AtomicReference<>();
+        AtomicReference<String> rawQuery = new AtomicReference<>();
+        AtomicReference<String> header = new AtomicReference<>();
+        AtomicReference<String> cookie = new AtomicReference<>();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            rawPath.set(exchange.getRequestURI().getRawPath());
+            rawQuery.set(exchange.getRequestURI().getRawQuery());
+            header.set(exchange.getRequestHeaders().getFirst("X-Ids"));
+            cookie.set(exchange.getRequestHeaders().getFirst("Cookie"));
+            byte[] response = "ok".getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, response.length);
+            exchange.getResponseBody().write(response);
+            exchange.close();
+        });
+        server.start();
+        try {
+            int port = server.getAddress().getPort();
+            var input = JSON.createObjectNode().put("type", "object");
+            input.putObject("properties").putObject("coords")
+                    .put("type", "object")
+                    .put("x-clever-openapi-style", "matrix")
+                    .put("x-clever-openapi-explode", true);
+            var query = JSON.createObjectNode();
+            query.putObject("filter").put("name", "filter").put("style", "deepObject").put("explode", true);
+            query.putObject("ids").put("name", "ids").put("style", "pipeDelimited").put("explode", false);
+            var headers = JSON.createObjectNode();
+            headers.putObject("headerIds").put("name", "X-Ids").put("style", "simple").put("explode", false);
+            var cookies = JSON.createObjectNode();
+            cookies.putObject("prefs").put("name", "prefs").put("style", "form").put("explode", true);
+            LocalToolRecord tool = new LocalToolRecord("tool-styles", "styles", null,
+                    "http://127.0.0.1:" + port + "/items/{coords}", "POST", null, null,
+                    input, null, null, null, JSON.createArrayNode(), null, null, null, 5_000L,
+                    "http://127.0.0.1:" + port, "/items/{coords}", query, headers, cookies,
+                    "none", null, null, true, JSON.createArrayNode().add("127.0.0.1:" + port),
+                    JSON.createArrayNode(), JSON.createArrayNode(), true, Visibility.PUBLIC, null, null, 1, 1, 0);
+            var arguments = JSON.createObjectNode();
+            arguments.set("coords", JSON.createObjectNode().put("x", "1").put("y", "2"));
+            arguments.set("filter", JSON.createObjectNode().put("color", "red blue").put("size", "L"));
+            arguments.putArray("ids").add("a").add("b c");
+            arguments.putArray("headerIds").add("h1").add("h2");
+            arguments.set("prefs", JSON.createObjectNode().put("theme", "dark").put("lang", "en"));
+
+            executor().execute(tool, arguments);
+
+            assertThat(rawPath.get()).isEqualTo("/items/;x=1;y=2");
+            assertThat(rawQuery.get()).contains("filter%5Bcolor%5D=red%20blue")
+                    .contains("filter%5Bsize%5D=L")
+                    .contains("ids=a%7Cb%20c");
+            assertThat(header.get()).isEqualTo("h1,h2");
+            assertThat(cookie.get()).contains("theme=dark").contains("lang=en");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void executesOpenApiFormEncodingMetadata() throws Exception {
+        AtomicReference<String> body = new AtomicReference<>();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            body.set(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            byte[] response = "ok".getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, response.length);
+            exchange.getResponseBody().write(response);
+            exchange.close();
+        });
+        server.start();
+        try {
+            int port = server.getAddress().getPort();
+            var input = JSON.createObjectNode().put("type", "object");
+            var bodySchema = input.putObject("properties").putObject("body").put("type", "object");
+            bodySchema.putObject("x-clever-openapi-encoding").putObject("tags")
+                    .put("name", "tags").put("style", "pipeDelimited").put("explode", false);
+            LocalToolRecord tool = new LocalToolRecord("tool-form-encoding", "submit", null,
+                    "http://127.0.0.1:" + port + "/submit", "POST", null, null, input, null, null, null,
+                    JSON.createArrayNode(), null, null, null, 5_000L, "http://127.0.0.1:" + port, "/submit",
+                    JSON.createObjectNode(), JSON.createObjectNode(), JSON.createObjectNode(),
+                    "form", "body", "application/x-www-form-urlencoded", true,
+                    JSON.createArrayNode().add("127.0.0.1:" + port), JSON.createArrayNode(), JSON.createArrayNode(),
+                    true, Visibility.PUBLIC, null, null, 1, 1, 0);
+            var arguments = JSON.createObjectNode();
+            arguments.set("body", JSON.createObjectNode().set("tags", JSON.createArrayNode().add("a").add("b c")));
+
+            executor().execute(tool, arguments);
+            assertThat(body.get()).isEqualTo("tags=a%7Cb%20c");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    private static LocalToolExecutor executor() {
+        HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2))
+                .followRedirects(HttpClient.Redirect.NEVER).build();
+        return new LocalToolExecutor(client, Duration.ofSeconds(5), 1024 * 1024,
+                new UpstreamTargetPolicy(Set.of("127.0.0.1"), false));
+    }
+
+    private static LocalToolRecord tool(String url, String baseUrl, String pathTemplate,
+                                        com.fasterxml.jackson.databind.JsonNode queryMapping,
+                                        com.fasterxml.jackson.databind.JsonNode headerMapping,
+                                        com.fasterxml.jackson.databind.JsonNode allowlist,
+                                        com.fasterxml.jackson.databind.JsonNode pluginPre,
+                                        com.fasterxml.jackson.databind.JsonNode pluginPost) {
+        return new LocalToolRecord("tool-1", "tool", null, url, "POST", null, null,
+                JSON.createObjectNode().put("type", "object"), null, null, null, JSON.createArrayNode(),
+                null, null, null, 5_000L, baseUrl, pathTemplate, queryMapping, headerMapping, true,
+                allowlist, pluginPre, pluginPost, true, Visibility.PUBLIC, null, null, 1, 1, 0);
+    }
+}
