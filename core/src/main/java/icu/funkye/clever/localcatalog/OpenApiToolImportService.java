@@ -6,7 +6,9 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
 import java.net.URI;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -22,12 +24,15 @@ public final class OpenApiToolImportService {
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final ObjectMapper YAML = new ObjectMapper(new YAMLFactory());
     private static final Set<String> METHODS = Set.of("get", "post", "put", "patch", "delete", "head", "options");
+    private static final int MAX_DOCUMENT_DEPTH = 256;
+    private static final int MAX_DOCUMENT_NODES = 250_000;
     private static final Set<String> PROTECTED_HEADERS = Set.of(
             "host", "content-length", "connection", "transfer-encoding", "upgrade",
             "authorization", "proxy-authorization", "cookie", "accept-encoding");
 
     public Result generate(JsonNode document, Options options) {
         if (document == null || !document.isObject()) throw new IllegalArgumentException("OpenAPI document must be an object");
+        validateDocumentComplexity(document);
         Options resolved = options == null ? Options.defaults() : options;
         String openApi = text(document, "openapi");
         String swagger = text(document, "swagger");
@@ -116,12 +121,40 @@ public final class OpenApiToolImportService {
         if (raw == null || raw.isBlank()) throw new IllegalArgumentException("OpenAPI document is empty");
         String type = contentType == null ? "" : contentType.toLowerCase(Locale.ROOT);
         try {
-            if (type.contains("yaml") || type.contains("yml")) return YAML.readTree(raw);
-            String trimmed = raw.stripLeading();
-            if (trimmed.startsWith("{") || trimmed.startsWith("[")) return JSON.readTree(raw);
-            return YAML.readTree(raw);
+            JsonNode parsed;
+            if (type.contains("yaml") || type.contains("yml")) parsed = YAML.readTree(raw);
+            else {
+                String trimmed = raw.stripLeading();
+                parsed = trimmed.startsWith("{") || trimmed.startsWith("[") ? JSON.readTree(raw) : YAML.readTree(raw);
+            }
+            validateDocumentComplexity(parsed);
+            return parsed;
+        } catch (IllegalArgumentException e) {
+            throw e;
         } catch (Exception e) {
             throw new IllegalArgumentException("OpenAPI document is not valid JSON/YAML", e);
+        }
+    }
+
+    static void validateDocumentComplexity(JsonNode root) {
+        if (root == null) return;
+        ArrayDeque<NodeDepth> stack = new ArrayDeque<>();
+        IdentityHashMap<JsonNode, Boolean> seen = new IdentityHashMap<>();
+        stack.push(new NodeDepth(root, 0));
+        int nodes = 0;
+        while (!stack.isEmpty()) {
+            NodeDepth current = stack.pop();
+            if (current.depth() > MAX_DOCUMENT_DEPTH) {
+                throw new IllegalArgumentException("OpenAPI document exceeds maximum nesting depth " + MAX_DOCUMENT_DEPTH);
+            }
+            if (seen.put(current.node(), Boolean.TRUE) != null) {
+                throw new IllegalArgumentException("OpenAPI document contains cyclic/shared node references");
+            }
+            if (++nodes > MAX_DOCUMENT_NODES) {
+                throw new IllegalArgumentException("OpenAPI document exceeds maximum node count " + MAX_DOCUMENT_NODES);
+            }
+            var children = current.node().elements();
+            while (children.hasNext()) stack.push(new NodeDepth(children.next(), current.depth() + 1));
         }
     }
 
@@ -1074,6 +1107,8 @@ public final class OpenApiToolImportService {
         for (JsonNode existing : target) if (value.equals(existing.asText())) return;
         target.add(value);
     }
+
+    private record NodeDepth(JsonNode node, int depth) { }
 
     public record Options(String baseUrlOverride, String namePrefix, boolean includeDeprecated, JsonNode authOverrides,
                           ArrayNode tags, Long timeoutMs, boolean exposePassthrough, int maxTools,

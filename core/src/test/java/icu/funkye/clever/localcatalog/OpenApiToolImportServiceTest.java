@@ -176,6 +176,18 @@ class OpenApiToolImportServiceTest {
     }
 
     @Test
+    void rejectsPathologicallyDeepDocumentsBeforeRecursiveNormalization() {
+        StringBuilder json = new StringBuilder("{\"openapi\":\"3.1.0\",\"paths\":{},\"x\":");
+        for (int i = 0; i < 300; i++) json.append("{\"x\":");
+        json.append("null");
+        for (int i = 0; i < 300; i++) json.append('}');
+        json.append('}');
+        assertThatThrownBy(() -> service.parse(json.toString(), "application/json"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("nesting depth");
+    }
+
+    @Test
     void rejectsUnsupportedDocumentVersion() throws Exception {
         JsonNode document = JSON.readTree("{\"openapi\":\"2.0\",\"paths\":{}}");
         assertThatThrownBy(() -> service.generate(document, OpenApiToolImportService.Options.defaults()))
