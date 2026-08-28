@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.mcp.McpServiceException;
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
 import java.net.URLDecoder;
@@ -87,16 +88,26 @@ public final class OAuthTokenEndpointClient {
         for (int attempt = 0; attempt <= maxRetries; attempt++) {
             HttpRequest request = template.POST(HttpRequest.BodyPublishers.ofString(
                     encodeForm(fields), StandardCharsets.UTF_8)).build();
-            HttpResponse<InputStream> response = client.send(request, HttpResponse.BodyHandlers.ofInputStream());
+            HttpResponse<InputStream> response;
             String responseBody;
-            try (InputStream raw = response.body(); InputStream stream = decode(raw,
-                    response.headers().firstValue("content-encoding").orElse(null))) {
-                responseBody = readBounded(stream, maxResponseBytes);
+            try {
+                response = client.send(request, HttpResponse.BodyHandlers.ofInputStream());
+                try (InputStream raw = response.body(); InputStream stream = decode(raw,
+                        response.headers().firstValue("content-encoding").orElse(null))) {
+                    responseBody = readBounded(stream, maxResponseBytes);
+                }
+            } catch (IOException transientFailure) {
+                if (attempt == maxRetries) throw transientFailure;
+                sleepBeforeRetry(attempt);
+                continue;
             }
-            JsonNode parsed = parseTokenResponse(response, responseBody);
+            boolean success = response.statusCode() >= 200 && response.statusCode() < 300;
+            JsonNode parsed = success
+                    ? parseTokenResponse(response, responseBody)
+                    : parseNonSuccessTokenResponse(response, responseBody);
             last = new Response(response.statusCode(), parsed);
             if (!retryable(response.statusCode()) || attempt == maxRetries) break;
-            Thread.sleep(Math.min(1_000L, 100L * (attempt + 1L)));
+            sleepBeforeRetry(attempt);
         }
         if (last == null) throw new McpServiceException(-32001, "OAuth token request failed");
         return last;
@@ -113,26 +124,36 @@ public final class OAuthTokenEndpointClient {
     }
 
     private static JsonNode parseTokenResponse(HttpResponse<?> response, String body) throws McpServiceException {
-        String contentType = response.headers().firstValue("content-type").orElse("").toLowerCase(Locale.ROOT);
-        if (contentType.contains("application/x-www-form-urlencoded")) {
-            ObjectNode parsed = JSON.createObjectNode();
-            if (body != null && !body.isBlank()) {
-                for (String pair : body.split("&")) {
-                    if (pair.isBlank()) continue;
-                    String[] pieces = pair.split("=", 2);
-                    String key = URLDecoder.decode(pieces[0], StandardCharsets.UTF_8);
-                    String value = pieces.length == 1 ? "" : URLDecoder.decode(pieces[1], StandardCharsets.UTF_8);
-                    parsed.put(key, value);
-                }
-            }
-            return parsed;
-        }
-        if (body == null || body.isBlank()) return JSON.createObjectNode();
         try {
+            String contentType = response.headers().firstValue("content-type").orElse("").toLowerCase(Locale.ROOT);
+            if (contentType.contains("application/x-www-form-urlencoded")) {
+                ObjectNode parsed = JSON.createObjectNode();
+                if (body != null && !body.isBlank()) {
+                    for (String pair : body.split("&")) {
+                        if (pair.isBlank()) continue;
+                        String[] pieces = pair.split("=", 2);
+                        String key = URLDecoder.decode(pieces[0], StandardCharsets.UTF_8);
+                        String value = pieces.length == 1 ? "" : URLDecoder.decode(pieces[1], StandardCharsets.UTF_8);
+                        parsed.put(key, value);
+                    }
+                }
+                return parsed;
+            }
+            if (body == null || body.isBlank()) return JSON.createObjectNode();
             JsonNode parsed = JSON.readTree(body);
             return parsed == null ? JSON.createObjectNode() : parsed;
         } catch (Exception e) {
             throw new McpServiceException(-32001, "OAuth token endpoint returned an invalid token response");
+        }
+    }
+
+    private static JsonNode parseNonSuccessTokenResponse(HttpResponse<?> response, String body) {
+        try {
+            return parseTokenResponse(response, body);
+        } catch (McpServiceException malformed) {
+            // The HTTP status is authoritative for OAuth failures. Reverse proxies frequently emit HTML/plain text
+            // on 4xx/5xx; an unparsable error body must not hide a retryable 429/5xx or the final HTTP status.
+            return JSON.createObjectNode();
         }
     }
 
@@ -160,7 +181,11 @@ public final class OAuthTokenEndpointClient {
         return out.toString(StandardCharsets.UTF_8);
     }
 
-    private static boolean retryable(int status) { return status == 429 || status >= 500; }
+    private static boolean retryable(int status) { return status == 429 || (status >= 500 && status <= 599); }
+
+    private static void sleepBeforeRetry(int attempt) throws InterruptedException {
+        Thread.sleep(Math.min(1_000L, 100L * (attempt + 1L)));
+    }
 
     private static String requiredText(JsonNode node, String field, String message) throws McpServiceException {
         JsonNode value = node.get(field);

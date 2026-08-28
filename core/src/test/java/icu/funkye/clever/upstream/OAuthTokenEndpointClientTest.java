@@ -1,0 +1,93 @@
+package icu.funkye.clever.upstream;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sun.net.httpserver.HttpServer;
+import java.net.InetSocketAddress;
+import java.net.http.HttpClient;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
+import org.junit.jupiter.api.Test;
+
+class OAuthTokenEndpointClientTest {
+    private static final ObjectMapper JSON = new ObjectMapper();
+
+    @Test
+    void retriesMalformed503BeforeStrictTokenParsing() throws Exception {
+        AtomicInteger requests = new AtomicInteger();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/token", exchange -> {
+            int request = requests.incrementAndGet();
+            byte[] body;
+            if (request == 1) {
+                body = "<html>temporarily unavailable</html>".getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().add("Content-Type", "text/html");
+                exchange.sendResponseHeaders(503, body.length);
+            } else {
+                body = "{\"access_token\":\"retried-token\",\"token_type\":\"Bearer\"}"
+                        .getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().add("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, body.length);
+            }
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        server.start();
+        try {
+            int port = server.getAddress().getPort();
+            OAuthTokenEndpointClient client = client(1);
+            var config = JSON.createObjectNode()
+                    .put("token_url", "http://127.0.0.1:" + port + "/token")
+                    .put("client_id", "client")
+                    .put("client_secret", "secret");
+
+            var response = client.request(config,
+                    List.of(new OAuthTokenEndpointClient.FormField("grant_type", "client_credentials")));
+
+            assertThat(response.status()).isEqualTo(200);
+            assertThat(response.body().path("access_token").asText()).isEqualTo("retried-token");
+            assertThat(requests.get()).isEqualTo(2);
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void malformedNonSuccessBodyPreservesHttpStatus() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/token", exchange -> {
+            byte[] body = "not-json".getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "text/plain");
+            exchange.sendResponseHeaders(400, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        server.start();
+        try {
+            int port = server.getAddress().getPort();
+            var config = JSON.createObjectNode()
+                    .put("token_url", "http://127.0.0.1:" + port + "/token")
+                    .put("client_id", "client")
+                    .put("client_secret", "secret");
+
+            var response = client(2).request(config,
+                    List.of(new OAuthTokenEndpointClient.FormField("grant_type", "client_credentials")));
+
+            assertThat(response.status()).isEqualTo(400);
+            assertThat(response.body().isObject()).isTrue();
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    private static OAuthTokenEndpointClient client(int retries) {
+        HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2))
+                .followRedirects(HttpClient.Redirect.NEVER).build();
+        return new OAuthTokenEndpointClient(http, Duration.ofSeconds(2), 1024 * 1024, retries,
+                new UpstreamTargetPolicy(Set.of("127.0.0.1"), false));
+    }
+}
