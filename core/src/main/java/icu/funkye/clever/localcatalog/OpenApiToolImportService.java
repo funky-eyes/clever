@@ -449,6 +449,8 @@ public final class OpenApiToolImportService {
             }
             JsonNode authConfig = override.get("auth_config");
             if (authConfig == null) authConfig = override.get("config");
+            authConfig = mergeOAuthClientCredentialsMetadata(document, schemes, schemeName, requiredScopes,
+                    authType, authConfig, warnings, toolName, swagger2, baseUrl);
             boolean usable = hasUsableAuth(authType, authConfig);
             if (!usable) warnings.add(toolName + ": auth override for scheme '" + schemeName
                     + "' is incomplete; imported Tool remains disabled");
@@ -515,6 +517,33 @@ public final class OpenApiToolImportService {
             return new SecurityPlan("bearer", JSON.createObjectNode(), false);
         }
         return null;
+    }
+
+    private static JsonNode mergeOAuthClientCredentialsMetadata(JsonNode document, JsonNode schemes,
+                                                                 String schemeName, JsonNode requiredScopes,
+                                                                 String authType, JsonNode authConfig,
+                                                                 List<String> warnings, String toolName,
+                                                                 boolean swagger2, String baseUrl) {
+        String normalized = authType == null ? "" : authType.trim().toLowerCase(Locale.ROOT);
+        if (!("oauth_client_credentials".equals(normalized) || "client_credentials".equals(normalized))) {
+            return authConfig;
+        }
+        JsonNode scheme = resolveObjectRef(document, schemes.get(schemeName), warnings,
+                toolName + " security scheme " + schemeName);
+        if (scheme == null || !scheme.isObject() || !"oauth2".equals(text(scheme, "type"))) return authConfig;
+        JsonNode clientCredentials = swagger2
+                ? ("application".equalsIgnoreCase(text(scheme, "flow")) ? scheme : null)
+                : scheme.path("flows").path("clientCredentials");
+        if (clientCredentials == null || !clientCredentials.isObject()) return authConfig;
+
+        ObjectNode merged = JSON.createObjectNode();
+        String tokenUrl = resolveOAuthUrl(text(clientCredentials, "tokenUrl"), baseUrl);
+        if (tokenUrl != null) merged.put("token_url", tokenUrl);
+        ArrayNode scopes = merged.putArray("scopes");
+        appendRequiredScopes(scopes, requiredScopes, clientCredentials.path("scopes"),
+                warnings, toolName, schemeName);
+        if (authConfig != null && authConfig.isObject()) merged.setAll((ObjectNode) authConfig);
+        return merged;
     }
 
     private static boolean hasUsableAuth(String rawType, JsonNode config) {

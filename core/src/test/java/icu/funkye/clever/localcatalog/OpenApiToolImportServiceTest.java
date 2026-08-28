@@ -524,4 +524,31 @@ class OpenApiToolImportServiceTest {
         assertThat(result.warnings()).anyMatch(v -> v.contains("client credentials") && v.contains("machine"));
     }
 
+    @Test
+    void oauthClientCredentialsOverrideMergesSecretsOntoSpecMetadata() throws Exception {
+        JsonNode document = JSON.readTree("""
+                {
+                  "openapi":"3.1.0","info":{"title":"machine-api","version":"1"},
+                  "servers":[{"url":"https://api.example.com/v1/"}],
+                  "components":{"securitySchemes":{"machine":{"type":"oauth2","flows":{"clientCredentials":{
+                    "tokenUrl":"../oauth/token","scopes":{"read":"Read access"}
+                  }}}}},
+                  "paths":{"/items":{"get":{"operationId":"listItems","security":[{"machine":["read"]}],
+                    "responses":{"200":{"description":"ok"}}}}}
+                }
+                """);
+        ObjectNode overrides = JSON.createObjectNode();
+        overrides.putObject("machine").put("auth_type", "oauth_client_credentials").putObject("auth_config")
+                .put("client_id", "service-client").put("client_secret", "service-secret");
+
+        var options = new OpenApiToolImportService.Options(null, "", false, overrides, null, null, true);
+        var tool = service.generate(document, options).tools().getFirst();
+
+        assertThat(tool.enabled()).isTrue();
+        assertThat(tool.authConfig().path("token_url").asText()).isEqualTo("https://api.example.com/oauth/token");
+        assertThat(tool.authConfig().path("scopes").get(0).asText()).isEqualTo("read");
+        assertThat(tool.authConfig().path("client_id").asText()).isEqualTo("service-client");
+        assertThat(tool.authConfig().path("client_secret").asText()).isEqualTo("service-secret");
+    }
+
 }
