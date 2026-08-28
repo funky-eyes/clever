@@ -37,27 +37,37 @@ public final class LocalCatalogManagementApi {
     private final RegistryChangePublisher changes;
     private final AuditTrailService audit;
     private final OpenApiToolImportService openApi = new OpenApiToolImportService();
+    private final OpenApiSchemaCompatibilityService openApiSchemas;
 
     public LocalCatalogManagementApi(LocalCatalogStore catalog, ServerStore servers, AuthService auth,
                                      IdentityStore identities, RegistryChangePublisher changes) {
-        this(catalog, servers, auth, identities, changes, null);
+        this(catalog, servers, auth, identities, changes, null, null);
     }
 
     public LocalCatalogManagementApi(LocalCatalogStore catalog, ServerStore servers, AuthService auth,
                                      IdentityStore identities, RegistryChangePublisher changes, AuditTrailService audit) {
+        this(catalog, servers, auth, identities, changes, audit, null);
+    }
+
+    public LocalCatalogManagementApi(LocalCatalogStore catalog, ServerStore servers, AuthService auth,
+                                     IdentityStore identities, RegistryChangePublisher changes, AuditTrailService audit,
+                                     OpenApiSchemaCompatibilityService openApiSchemas) {
         this.catalog = catalog;
         this.servers = servers;
         this.auth = auth;
         this.identities = identities;
         this.changes = changes;
         this.audit = audit;
+        this.openApiSchemas = openApiSchemas;
     }
 
     public void register(Router router) {
         router.post("/tools", secure("tools.create", AuditAction.CREATE, "local_tool", this::createTool));
         router.post("/tools/import-openapi", secure("tools.create", AuditAction.IMPORT, "openapi_tools", this::importOpenApi));
         router.post("/v1/tools/import-openapi", secure("tools.create", AuditAction.IMPORT, "openapi_tools", this::importOpenApi));
-        router.post("/v1/tools/generate-schemas-from-openapi", secure("tools.create", this::previewOpenApi));
+        router.post("/tools/generate-schemas-from-openapi", secure("tools.create", this::generateSchemasFromOpenApi));
+        router.post("/v1/tools/generate-schemas-from-openapi", secure("tools.create", this::generateSchemasFromOpenApi));
+        router.post("/admin/tools/generate-schemas-from-openapi", secure("tools.create", this::generateSchemasFromOpenApi));
         router.get("/tools/{id}", secure("tools.read", this::getTool));
         router.put("/tools/{id}", secure("tools.update", AuditAction.UPDATE, "local_tool", this::updateTool));
         router.delete("/tools/{id}", secure("tools.delete", AuditAction.DELETE, "local_tool", this::deleteTool));
@@ -231,6 +241,58 @@ public final class LocalCatalogManagementApi {
         generated.warnings().forEach(warnings::add);
         response.put("count", generated.tools().size());
         return GatewayResponse.json(200, response.toString());
+    }
+
+    private GatewayResponse generateSchemasFromOpenApi(GatewayRequest request) throws Exception {
+        JsonNode parsedBody;
+        try {
+            parsedBody = openApi.parse(request.bodyUtf8(), request.header("content-type"));
+        } catch (IllegalArgumentException invalid) {
+            return compatibilitySchemaError(400, invalid.getMessage());
+        }
+        if (!(parsedBody instanceof ObjectNode body)) return compatibilitySchemaError(400, "JSON object body required");
+
+        // Preserve Clever's richer inline-spec preview that originally occupied this route. ContextForge-compatible
+        // requests are selected by url/request_type without an embedded OpenAPI document.
+        if (body.has("openapi") || body.has("swagger") || hasAny(body, "spec", "document", "openapi_document")) {
+            return previewOpenApi(request);
+        }
+        if (openApiSchemas == null) {
+            return compatibilitySchemaError(501, "Remote OpenAPI schema generation is not configured");
+        }
+        String toolUrl = nullableText(body, "url");
+        String requestType = text(body, "request_type", "GET");
+        String openApiUrl = nullableText(body, "openapi_url");
+        try {
+            OpenApiSchemaCompatibilityService.Result result = openApiSchemas.fetchAndExtract(toolUrl, requestType, openApiUrl);
+            ObjectNode response = JSON.createObjectNode();
+            response.put("message", "Schemas generated successfully from OpenAPI spec");
+            response.put("success", true);
+            if (result.inputSchema() == null) response.putNull("input_schema"); else response.set("input_schema", result.inputSchema());
+            if (result.outputSchema() == null) response.putNull("output_schema"); else response.set("output_schema", result.outputSchema());
+            response.put("spec_url", result.specUrl());
+            return GatewayResponse.json(200, response.toString());
+        } catch (OpenApiSchemaCompatibilityService.OperationNotFoundException missing) {
+            return compatibilitySchemaError(404, missing.getMessage());
+        } catch (OpenApiSchemaCompatibilityService.SpecFetchException upstream) {
+            return compatibilitySchemaError(502, upstream.getMessage());
+        } catch (java.io.IOException upstream) {
+            return compatibilitySchemaError(502, "Failed to fetch OpenAPI spec from the provided URL");
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return compatibilitySchemaError(502, "Failed to fetch OpenAPI spec from the provided URL");
+        } catch (IllegalArgumentException invalid) {
+            return compatibilitySchemaError(400, "Security validation failed: " + invalid.getMessage());
+        } catch (Exception unexpected) {
+            return compatibilitySchemaError(500, "An unexpected error occurred while processing the OpenAPI spec");
+        }
+    }
+
+    private static GatewayResponse compatibilitySchemaError(int status, String message) {
+        ObjectNode body = JSON.createObjectNode();
+        body.put("message", message == null ? "error" : message);
+        body.put("success", false);
+        return GatewayResponse.json(status, body.toString());
     }
 
     private GatewayResponse importOpenApi(GatewayRequest request) throws Exception {

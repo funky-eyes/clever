@@ -1,0 +1,208 @@
+package icu.funkye.clever.localcatalog;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import icu.funkye.clever.config.CleverConfig;
+import icu.funkye.clever.upstream.UpstreamTargetPolicy;
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.Locale;
+import java.util.Set;
+
+/**
+ * ContextForge-compatible single-operation OpenAPI schema resolver.
+ *
+ * <p>Remote specifications are fetched with the same outbound SSRF policy as other Clever upstream calls,
+ * redirects are disabled, and the response is bounded before parsing. The service never follows external schema
+ * references.</p>
+ */
+public final class OpenApiSchemaCompatibilityService {
+    static final int DEFAULT_MAX_SPEC_BYTES = 10 * 1024 * 1024;
+    private static final Set<String> METHODS = Set.of("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS");
+
+    private final HttpClient client;
+    private final UpstreamTargetPolicy targetPolicy;
+    private final OpenApiToolImportService parser;
+    private final Duration timeout;
+    private final int maxSpecBytes;
+
+    public OpenApiSchemaCompatibilityService(CleverConfig config) {
+        this(HttpClient.newBuilder()
+                        .connectTimeout(config.upstreamConnectTimeout())
+                        .followRedirects(HttpClient.Redirect.NEVER)
+                        .version(HttpClient.Version.HTTP_2)
+                        .build(),
+                new UpstreamTargetPolicy(config.upstreamAllowedPrivateHosts(), config.upstreamAllowPrivateNetworks()),
+                config.upstreamRequestTimeout().compareTo(Duration.ofSeconds(10)) > 0
+                        ? Duration.ofSeconds(10) : config.upstreamRequestTimeout(),
+                DEFAULT_MAX_SPEC_BYTES);
+    }
+
+    OpenApiSchemaCompatibilityService(HttpClient client, UpstreamTargetPolicy targetPolicy,
+                                      Duration timeout, int maxSpecBytes) {
+        this.client = java.util.Objects.requireNonNull(client, "client");
+        this.targetPolicy = java.util.Objects.requireNonNull(targetPolicy, "targetPolicy");
+        this.parser = new OpenApiToolImportService();
+        this.timeout = java.util.Objects.requireNonNull(timeout, "timeout");
+        if (timeout.isZero() || timeout.isNegative()) throw new IllegalArgumentException("timeout must be positive");
+        if (maxSpecBytes <= 0) throw new IllegalArgumentException("maxSpecBytes must be positive");
+        this.maxSpecBytes = maxSpecBytes;
+    }
+
+    public Result fetchAndExtract(String toolUrl, String rawMethod, String explicitOpenApiUrl) throws Exception {
+        URI tool = validateAbsoluteHttp(toolUrl, "Tool URL");
+        targetPolicy.validate(tool.toString());
+        String method = rawMethod == null || rawMethod.isBlank() ? "GET" : rawMethod.trim().toUpperCase(Locale.ROOT);
+        if (!METHODS.contains(method)) throw new IllegalArgumentException("request_type is not a supported HTTP method");
+
+        URI spec = explicitOpenApiUrl == null || explicitOpenApiUrl.isBlank()
+                ? defaultSpecUrl(tool)
+                : validateAbsoluteHttp(explicitOpenApiUrl, "OpenAPI spec URL");
+        spec = targetPolicy.validate(spec.toString());
+        JsonNode document = fetchSpec(spec);
+        SchemaPair schemas = extract(document, tool.getRawPath() == null || tool.getRawPath().isEmpty() ? "/" : tool.getRawPath(), method);
+        return new Result(schemas.inputSchema(), schemas.outputSchema(), spec.toASCIIString());
+    }
+
+    SchemaPair extract(JsonNode document, String path, String rawMethod) {
+        if (document == null || !document.isObject()) throw new IllegalArgumentException("OpenAPI specification must be an object");
+        JsonNode paths = document.path("paths");
+        if (!paths.isObject() || !paths.has(path)) throw new OperationNotFoundException("Path '" + path + "' not found in OpenAPI spec");
+        String method = rawMethod.toLowerCase(Locale.ROOT);
+        JsonNode operation = paths.path(path).get(method);
+        if (operation == null || !operation.isObject()) {
+            throw new OperationNotFoundException("Method '" + method + "' not found for path '" + path + "'");
+        }
+        JsonNode components = document.path("components").path("schemas");
+        JsonNode input = null;
+        JsonNode requestBody = operation.path("requestBody");
+        JsonNode jsonRequest = requestBody.path("content").path("application/json");
+        if (jsonRequest.isObject() && jsonRequest.has("schema")) input = resolveTopLevelSchema(jsonRequest.get("schema"), components);
+
+        JsonNode output = null;
+        JsonNode responses = operation.path("responses");
+        JsonNode success = responses.has("200") ? responses.get("200") : responses.get("201");
+        if (success != null && success.isObject()) {
+            JsonNode jsonResponse = success.path("content").path("application/json");
+            if (jsonResponse.isObject() && jsonResponse.has("schema")) output = resolveTopLevelSchema(jsonResponse.get("schema"), components);
+        }
+        return new SchemaPair(sanitizeSchema(input), sanitizeSchema(output));
+    }
+
+    private JsonNode fetchSpec(URI spec) throws Exception {
+        HttpRequest request = HttpRequest.newBuilder(spec).timeout(timeout).GET().build();
+        HttpResponse<InputStream> response = client.send(request, HttpResponse.BodyHandlers.ofInputStream());
+        if (response.statusCode() < 200 || response.statusCode() >= 300) {
+            try (InputStream ignored = response.body()) { }
+            throw new SpecFetchException("OpenAPI spec server returned HTTP " + response.statusCode());
+        }
+        long contentLength = response.headers().firstValueAsLong("content-length").orElse(-1L);
+        if (contentLength > maxSpecBytes) {
+            try (InputStream ignored = response.body()) { }
+            throw new IllegalArgumentException("OpenAPI spec response too large (" + contentLength + " bytes, max " + maxSpecBytes + ")");
+        }
+        byte[] body;
+        try (InputStream stream = response.body()) {
+            body = readBounded(stream, maxSpecBytes);
+        }
+        String contentType = response.headers().firstValue("content-type").orElse("application/json");
+        try {
+            return parser.parse(new String(body, StandardCharsets.UTF_8), contentType);
+        } catch (IllegalArgumentException invalid) {
+            throw new IllegalArgumentException("Response is not a valid OpenAPI JSON/YAML specification", invalid);
+        }
+    }
+
+    private static URI validateAbsoluteHttp(String raw, String field) {
+        if (raw == null || raw.isBlank()) throw new IllegalArgumentException(field + " is required");
+        try {
+            URI uri = URI.create(raw);
+            if (uri.getHost() == null || !("http".equalsIgnoreCase(uri.getScheme()) || "https".equalsIgnoreCase(uri.getScheme()))
+                    || uri.getRawUserInfo() != null || uri.getRawFragment() != null) {
+                throw new IllegalArgumentException();
+            }
+            return uri;
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException(field + " must be an absolute http/https URL");
+        }
+    }
+
+    private static URI defaultSpecUrl(URI tool) {
+        try {
+            return new URI(tool.getScheme(), tool.getRawAuthority(), "/openapi.json", null, null);
+        } catch (Exception e) {
+            throw new IllegalArgumentException("Tool URL cannot be converted to an OpenAPI spec URL", e);
+        }
+    }
+
+    private static JsonNode resolveTopLevelSchema(JsonNode schema, JsonNode components) {
+        if (schema == null || schema.isNull()) return null;
+        if (!schema.isObject()) return schema.deepCopy();
+        JsonNode ref = schema.get("$ref");
+        if (ref == null || !ref.isTextual()) return schema.deepCopy();
+        String value = ref.asText();
+        String prefix = "#/components/schemas/";
+        if (!value.startsWith(prefix)) return null;
+        String name = pointerDecode(value.substring(prefix.length()));
+        JsonNode resolved = components == null ? null : components.get(name);
+        return resolved == null ? null : resolved.deepCopy();
+    }
+
+    /** Removes external references recursively so returned schemas cannot instruct a downstream UI/client to fetch URLs. */
+    private static JsonNode sanitizeSchema(JsonNode schema) {
+        if (schema == null || schema.isNull()) return null;
+        JsonNode copy = schema.deepCopy();
+        sanitizeNode(copy);
+        return copy;
+    }
+
+    private static void sanitizeNode(JsonNode node) {
+        if (node == null) return;
+        if (node.isObject()) {
+            ObjectNode object = (ObjectNode) node;
+            JsonNode ref = object.get("$ref");
+            if (ref != null && ref.isTextual() && !ref.asText().startsWith("#/")) object.remove("$ref");
+            JsonNode dynamicRef = object.get("$dynamicRef");
+            if (dynamicRef != null && dynamicRef.isTextual() && !dynamicRef.asText().startsWith("#/")) object.remove("$dynamicRef");
+            var fields = object.fields();
+            while (fields.hasNext()) sanitizeNode(fields.next().getValue());
+        } else if (node.isArray()) {
+            for (JsonNode child : node) sanitizeNode(child);
+        }
+    }
+
+    private static byte[] readBounded(InputStream input, int limit) throws Exception {
+        ByteArrayOutputStream out = new ByteArrayOutputStream(Math.min(limit, 8192));
+        byte[] buffer = new byte[8192];
+        int total = 0;
+        while (true) {
+            int read = input.read(buffer);
+            if (read < 0) break;
+            total += read;
+            if (total > limit) throw new IllegalArgumentException("OpenAPI spec response too large (>" + limit + " bytes)");
+            out.write(buffer, 0, read);
+        }
+        return out.toByteArray();
+    }
+
+    private static String pointerDecode(String value) {
+        return value.replace("~1", "/").replace("~0", "~");
+    }
+
+    public record Result(JsonNode inputSchema, JsonNode outputSchema, String specUrl) { }
+    record SchemaPair(JsonNode inputSchema, JsonNode outputSchema) { }
+
+    public static final class OperationNotFoundException extends IllegalArgumentException {
+        public OperationNotFoundException(String message) { super(message); }
+    }
+
+    public static final class SpecFetchException extends Exception {
+        public SpecFetchException(String message) { super(message); }
+    }
+}

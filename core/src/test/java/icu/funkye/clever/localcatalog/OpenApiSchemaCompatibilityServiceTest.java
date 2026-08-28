@@ -1,0 +1,146 @@
+package icu.funkye.clever.localcatalog;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.sun.net.httpserver.HttpServer;
+import icu.funkye.clever.upstream.UpstreamTargetPolicy;
+import java.net.InetSocketAddress;
+import java.net.http.HttpClient;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
+import org.junit.jupiter.api.Test;
+
+class OpenApiSchemaCompatibilityServiceTest {
+    @Test
+    void fetchesDefaultOpenApiJsonAndMatchesContextForgeResponseSemantics() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/openapi.json", exchange -> {
+            byte[] body = """
+                    {"openapi":"3.0.3","components":{"schemas":{
+                      "Input":{"type":"object","properties":{"x":{"type":"number"}}},
+                      "Output":{"type":"object","properties":{"value":{"type":"number"},"remote":{"$ref":"https://evil.example/schema.json"}}}
+                    }},"paths":{"/calculate":{"post":{
+                      "requestBody":{"content":{"application/json":{"schema":{"$ref":"#/components/schemas/Input"}}}},
+                      "responses":{"200":{"content":{"application/json":{"schema":{"$ref":"#/components/schemas/Output"}}}}}
+                    }}}}
+                    """.getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        server.start();
+        try {
+            int port = server.getAddress().getPort();
+            OpenApiSchemaCompatibilityService service = service(port, 1024 * 1024);
+            var result = service.fetchAndExtract("http://127.0.0.1:" + port + "/calculate", "POST", null);
+
+            assertThat(result.specUrl()).isEqualTo("http://127.0.0.1:" + port + "/openapi.json");
+            assertThat(result.inputSchema().path("properties").path("x").path("type").asText()).isEqualTo("number");
+            assertThat(result.outputSchema().path("properties").path("value").path("type").asText()).isEqualTo("number");
+            assertThat(result.outputSchema().toString()).doesNotContain("evil.example");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void neverFollowsOpenApiRedirects() throws Exception {
+        AtomicInteger redirectedHits = new AtomicInteger();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/spec", exchange -> {
+            exchange.getResponseHeaders().add("Location", "/actual");
+            exchange.sendResponseHeaders(302, -1);
+            exchange.close();
+        });
+        server.createContext("/actual", exchange -> {
+            redirectedHits.incrementAndGet();
+            exchange.sendResponseHeaders(200, -1);
+            exchange.close();
+        });
+        server.start();
+        try {
+            int port = server.getAddress().getPort();
+            OpenApiSchemaCompatibilityService service = service(port, 1024 * 1024);
+            assertThatThrownBy(() -> service.fetchAndExtract(
+                    "http://127.0.0.1:" + port + "/calculate", "POST", "http://127.0.0.1:" + port + "/spec"))
+                    .isInstanceOf(OpenApiSchemaCompatibilityService.SpecFetchException.class)
+                    .hasMessageContaining("302");
+            assertThat(redirectedHits.get()).isZero();
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void rejectsOversizedSpecWithoutParsingIt() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/openapi.json", exchange -> {
+            byte[] body = "0123456789abcdef".getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        server.start();
+        try {
+            int port = server.getAddress().getPort();
+            OpenApiSchemaCompatibilityService service = service(port, 8);
+            assertThatThrownBy(() -> service.fetchAndExtract(
+                    "http://127.0.0.1:" + port + "/calculate", "POST", null))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("too large");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void returnsOperationNotFoundForUnknownPathOrMethod() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/openapi.json", exchange -> {
+            byte[] body = """
+                    {"openapi":"3.0.3","paths":{"/calculate":{"post":{"responses":{"200":{"description":"ok"}}}}}}
+                    """.getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        server.start();
+        try {
+            int port = server.getAddress().getPort();
+            OpenApiSchemaCompatibilityService service = service(port, 1024 * 1024);
+            assertThatThrownBy(() -> service.fetchAndExtract(
+                    "http://127.0.0.1:" + port + "/missing", "POST", null))
+                    .isInstanceOf(OpenApiSchemaCompatibilityService.OperationNotFoundException.class)
+                    .hasMessageContaining("Path '/missing'");
+            assertThatThrownBy(() -> service.fetchAndExtract(
+                    "http://127.0.0.1:" + port + "/calculate", "GET", null))
+                    .isInstanceOf(OpenApiSchemaCompatibilityService.OperationNotFoundException.class)
+                    .hasMessageContaining("Method 'get'");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void rejectsPrivateToolUrlWithoutExplicitAllowlistBeforeFetch() {
+        HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2))
+                .followRedirects(HttpClient.Redirect.NEVER).build();
+        OpenApiSchemaCompatibilityService service = new OpenApiSchemaCompatibilityService(client,
+                new UpstreamTargetPolicy(Set.of(), false), Duration.ofSeconds(2), 1024 * 1024);
+        assertThatThrownBy(() -> service.fetchAndExtract("http://127.0.0.1:8080/calculate", "POST", null))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("allowlist");
+    }
+
+    private static OpenApiSchemaCompatibilityService service(int port, int maxBytes) {
+        HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2))
+                .followRedirects(HttpClient.Redirect.NEVER).build();
+        return new OpenApiSchemaCompatibilityService(client,
+                new UpstreamTargetPolicy(Set.of("127.0.0.1"), false), Duration.ofSeconds(2), maxBytes);
+    }
+}
