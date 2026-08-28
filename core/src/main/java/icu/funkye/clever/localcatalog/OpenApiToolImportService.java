@@ -543,11 +543,15 @@ public final class OpenApiToolImportService {
                 && firstText(authConfig, "token_url") != null;
         boolean trustedByOperator = authConfig != null && authConfig.isObject()
                 && authConfig.path("trust_token_url").asBoolean(false);
-        if (tokenUrl != null && !explicitTokenUrl && !trustedByOperator && !sameOrigin(tokenUrl, baseUrl)) {
+        boolean crossOrigin = tokenUrl != null && !sameOrigin(tokenUrl, baseUrl);
+        boolean insecureTransport = tokenUrl != null && !isHttps(tokenUrl);
+        if (tokenUrl != null && !explicitTokenUrl && !trustedByOperator && (crossOrigin || insecureTransport)) {
             merged.put("_clever_token_url_requires_trust", true);
-            warnings.add(toolName + ": OAuth clientCredentials scheme '" + schemeName
-                    + "' uses a cross-origin tokenUrl; imported Tool remains disabled until auth_overrides explicitly "
-                    + "sets token_url or trust_token_url=true");
+            String reason = crossOrigin && insecureTransport ? "cross-origin, non-HTTPS"
+                    : crossOrigin ? "cross-origin" : "non-HTTPS";
+            warnings.add(toolName + ": OAuth clientCredentials scheme '" + schemeName + "' uses a " + reason
+                    + " tokenUrl; imported Tool remains disabled until auth_overrides explicitly sets token_url or "
+                    + "trust_token_url=true");
         }
         ArrayNode scopes = merged.putArray("scopes");
         appendRequiredScopes(scopes, requiredScopes, clientCredentials.path("scopes"),
@@ -610,6 +614,14 @@ public final class OpenApiToolImportService {
     private static int effectivePort(URI uri) {
         if (uri.getPort() >= 0) return uri.getPort();
         return "https".equalsIgnoreCase(uri.getScheme()) ? 443 : "http".equalsIgnoreCase(uri.getScheme()) ? 80 : -1;
+    }
+
+    private static boolean isHttps(String raw) {
+        try {
+            return "https".equalsIgnoreCase(URI.create(raw).getScheme());
+        } catch (IllegalArgumentException invalid) {
+            return false;
+        }
     }
 
     private static String resolveOAuthUrl(String raw, String baseUrl) {

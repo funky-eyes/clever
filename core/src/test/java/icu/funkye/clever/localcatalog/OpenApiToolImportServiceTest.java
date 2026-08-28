@@ -583,4 +583,55 @@ class OpenApiToolImportServiceTest {
         assertThat(trusted.authConfig().path("_clever_token_url_requires_trust").asBoolean(false)).isFalse();
     }
 
+    @Test
+    void swagger2ApplicationOAuthMapsToClientCredentials() throws Exception {
+        JsonNode document = JSON.readTree("""
+                {
+                  "swagger":"2.0","info":{"title":"legacy-machine-api","version":"1"},
+                  "host":"api.example.com","basePath":"/v1","schemes":["https"],
+                  "securityDefinitions":{"machine":{
+                    "type":"oauth2","flow":"application","tokenUrl":"https://api.example.com/oauth/token",
+                    "scopes":{"read":"Read access"}
+                  }},
+                  "security":[{"machine":["read"]}],
+                  "paths":{"/items":{"get":{"operationId":"listItems","responses":{"200":{"description":"ok"}}}}}
+                }
+                """);
+        ObjectNode overrides = JSON.createObjectNode();
+        overrides.putObject("machine").put("auth_type", "oauth_client_credentials").putObject("auth_config")
+                .put("client_id", "service-client").put("client_secret", "service-secret");
+
+        var options = new OpenApiToolImportService.Options(null, "", false, overrides, null, null, true);
+        var tool = service.generate(document, options).tools().getFirst();
+
+        assertThat(tool.authType()).isEqualTo("oauth_client_credentials");
+        assertThat(tool.authConfig().path("token_url").asText()).isEqualTo("https://api.example.com/oauth/token");
+        assertThat(tool.authConfig().path("scopes").get(0).asText()).isEqualTo("read");
+        assertThat(tool.enabled()).isTrue();
+    }
+
+    @Test
+    void specDerivedNonHttpsOAuthTokenUrlRequiresExplicitTrust() throws Exception {
+        JsonNode document = JSON.readTree("""
+                {
+                  "openapi":"3.1.0","info":{"title":"dev-api","version":"1"},
+                  "servers":[{"url":"http://api.example.com/"}],
+                  "components":{"securitySchemes":{"machine":{"type":"oauth2","flows":{"clientCredentials":{
+                    "tokenUrl":"http://api.example.com/oauth/token","scopes":{}
+                  }}}}},
+                  "paths":{"/items":{"get":{"operationId":"listItems","security":[{"machine":[]}],
+                    "responses":{"200":{"description":"ok"}}}}}
+                }
+                """);
+        ObjectNode overrides = JSON.createObjectNode();
+        overrides.putObject("machine").put("auth_type", "oauth_client_credentials").putObject("auth_config")
+                .put("client_id", "service-client").put("client_secret", "service-secret");
+
+        var options = new OpenApiToolImportService.Options(null, "", false, overrides, null, null, true);
+        var result = service.generate(document, options);
+
+        assertThat(result.tools().getFirst().enabled()).isFalse();
+        assertThat(result.warnings()).anyMatch(v -> v.contains("non-HTTPS") && v.contains("trust_token_url"));
+    }
+
 }
