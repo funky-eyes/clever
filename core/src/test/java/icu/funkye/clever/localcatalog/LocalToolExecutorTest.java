@@ -15,6 +15,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Set;
 import java.util.zip.GZIPOutputStream;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 
@@ -298,6 +299,75 @@ class LocalToolExecutorTest {
 
             assertThat(authorization.get()).isEqualTo("Bearer access-token");
             assertThat(rawQuery.get()).isEqualTo("api_key=secret+key");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void obtainsCachesAndAppliesOAuthClientCredentialsToken() throws Exception {
+        AtomicInteger tokenRequests = new AtomicInteger();
+        AtomicInteger toolRequests = new AtomicInteger();
+        AtomicReference<String> tokenAuthorization = new AtomicReference<>();
+        AtomicReference<String> tokenForm = new AtomicReference<>();
+        AtomicReference<String> toolAuthorization = new AtomicReference<>();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/token", exchange -> {
+            tokenRequests.incrementAndGet();
+            tokenAuthorization.set(exchange.getRequestHeaders().getFirst("Authorization"));
+            tokenForm.set(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            byte[] response = "{\"access_token\":\"machine-token\",\"token_type\":\"Bearer\",\"expires_in\":3600}"
+                    .getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, response.length);
+            exchange.getResponseBody().write(response);
+            exchange.close();
+        });
+        server.createContext("/oauth-tool", exchange -> {
+            toolRequests.incrementAndGet();
+            toolAuthorization.set(exchange.getRequestHeaders().getFirst("Authorization"));
+            byte[] response = "{\"ok\":true}".getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, response.length);
+            exchange.getResponseBody().write(response);
+            exchange.close();
+        });
+        server.start();
+        try {
+            int port = server.getAddress().getPort();
+            UpstreamTargetPolicy policy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
+            HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2))
+                    .followRedirects(HttpClient.Redirect.NEVER).build();
+            var endpoint = new icu.funkye.clever.upstream.OAuthTokenEndpointClient(
+                    client, Duration.ofSeconds(2), 1024 * 1024, 0, policy);
+            var tokenProvider = new LocalToolOAuthTokenProvider(endpoint, Duration.ofSeconds(60));
+            LocalToolExecutor executor = new LocalToolExecutor(client, Duration.ofSeconds(2),
+                    1024 * 1024, 1024 * 1024, policy, tokenProvider);
+
+            var auth = JSON.createObjectNode()
+                    .put("token_url", "http://127.0.0.1:" + port + "/token")
+                    .put("client_id", "client")
+                    .put("client_secret", "secret")
+                    .put("token_endpoint_auth_method", "client_secret_basic");
+            auth.putArray("scopes").add("read");
+            LocalToolRecord tool = new LocalToolRecord("oauth-tool", "oauth-tool", null,
+                    "http://127.0.0.1:" + port + "/oauth-tool", "GET", null, null,
+                    JSON.createObjectNode().put("type", "object"), null, null, null, JSON.createArrayNode(),
+                    "oauth_client_credentials", auth, null, 5_000L,
+                    "http://127.0.0.1:" + port, "/oauth-tool", JSON.createObjectNode(),
+                    JSON.createObjectNode(), JSON.createObjectNode(), "none", null, null, true,
+                    JSON.createArrayNode().add("127.0.0.1:" + port), JSON.createArrayNode(), JSON.createArrayNode(),
+                    true, Visibility.PUBLIC, null, null, 1, 1, 0);
+
+            assertThat(executor.execute(tool, JSON.createObjectNode()).path("isError").asBoolean()).isFalse();
+            assertThat(executor.execute(tool, JSON.createObjectNode()).path("isError").asBoolean()).isFalse();
+
+            assertThat(tokenRequests.get()).isEqualTo(1);
+            assertThat(toolRequests.get()).isEqualTo(2);
+            assertThat(tokenAuthorization.get()).isEqualTo(
+                    icu.funkye.clever.upstream.OAuthTokenEndpointClient.basic("client", "secret"));
+            assertThat(tokenForm.get()).contains("grant_type=client_credentials").contains("scope=read");
+            assertThat(toolAuthorization.get()).isEqualTo("Bearer machine-token");
         } finally {
             server.stop(0);
         }

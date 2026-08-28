@@ -578,6 +578,12 @@ public final class LocalCatalogManagementApi {
                     && firstNonBlank(config, "password", "pass") != null;
             case "api_key", "apikey" -> firstNonBlank(config, "name", "header") != null
                     && firstNonBlank(config, "value", "key", "token") != null;
+            case "oauth_client_credentials", "client_credentials" -> {
+                String method = firstNonBlank(config, "token_endpoint_auth_method");
+                if (method == null) method = "client_secret_basic";
+                yield firstNonBlank(config, "token_url") != null && firstNonBlank(config, "client_id") != null
+                        && ("none".equalsIgnoreCase(method) || firstNonBlank(config, "client_secret") != null);
+            }
             case "composite" -> {
                 JsonNode schemes = config.get("schemes");
                 if (schemes == null || !schemes.isArray() || schemes.isEmpty() || schemes.size() > 8) yield false;

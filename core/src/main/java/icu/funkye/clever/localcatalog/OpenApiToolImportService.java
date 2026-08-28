@@ -232,7 +232,7 @@ public final class OpenApiToolImportService {
             if (outputSchema instanceof ObjectNode outputObject) outputObject.set("$defs", operationDefs.deepCopy());
         }
 
-        SecurityPlan security = securityPlan(document, operation, swagger2, options.authOverrides(), warnings, name);
+        SecurityPlan security = securityPlan(document, operation, swagger2, options.authOverrides(), warnings, name, baseUrl);
         boolean enabled = security.usable();
         if (operation.path("deprecated").asBoolean(false)) enabled = false;
 
@@ -352,7 +352,7 @@ public final class OpenApiToolImportService {
     }
 
     private static SecurityPlan securityPlan(JsonNode document, JsonNode operation, boolean swagger2,
-                                             JsonNode overrides, List<String> warnings, String toolName) {
+                                             JsonNode overrides, List<String> warnings, String toolName, String baseUrl) {
         JsonNode security = operation.has("security") ? operation.get("security") : document.get("security");
         if (security == null || security.isNull() || (security.isArray() && security.isEmpty())) return SecurityPlan.open();
         if (!security.isArray()) return SecurityPlan.open();
@@ -364,7 +364,8 @@ public final class OpenApiToolImportService {
         SecurityPlan fallback = null;
         for (JsonNode requirement : security) {
             if (!requirement.isObject()) continue;
-            SecurityPlan plan = securityPlanForRequirement(document, schemes, requirement, overrides, warnings, toolName);
+            SecurityPlan plan = securityPlanForRequirement(document, schemes, requirement, overrides, warnings, toolName,
+                    swagger2, baseUrl);
             if (plan == null) continue;
             if (plan.usable()) return plan;
             if (fallback == null) fallback = plan;
@@ -375,12 +376,14 @@ public final class OpenApiToolImportService {
     }
 
     private static SecurityPlan securityPlanForRequirement(JsonNode document, JsonNode schemes, JsonNode requirement,
-                                                           JsonNode overrides, List<String> warnings, String toolName) {
+                                                           JsonNode overrides, List<String> warnings, String toolName,
+                                                           boolean swagger2, String baseUrl) {
         ArrayList<SchemePlan> resolved = new ArrayList<>();
         var fields = requirement.fields();
         while (fields.hasNext()) {
             var entry = fields.next();
-            SecurityPlan plan = securityPlanForScheme(document, schemes, entry.getKey(), overrides, warnings, toolName);
+            SecurityPlan plan = securityPlanForScheme(document, schemes, entry.getKey(), entry.getValue(), overrides,
+                    warnings, toolName, swagger2, baseUrl);
             if (plan == null) {
                 warnings.add(toolName + ": security scheme '" + entry.getKey()
                         + "' could not be resolved; this security alternative is unusable");
@@ -425,7 +428,8 @@ public final class OpenApiToolImportService {
     }
 
     private static SecurityPlan securityPlanForScheme(JsonNode document, JsonNode schemes, String schemeName,
-                                                       JsonNode overrides, List<String> warnings, String toolName) {
+                                                       JsonNode requiredScopes, JsonNode overrides, List<String> warnings,
+                                                       String toolName, boolean swagger2, String baseUrl) {
         JsonNode override = overrides != null && overrides.isObject() ? overrides.get(schemeName) : null;
         if (override != null && !override.isObject()) {
             warnings.add(toolName + ": auth_overrides['" + schemeName + "'] must be an object; secured Tool remains disabled");
@@ -475,7 +479,36 @@ public final class OpenApiToolImportService {
                     + "' requires Basic credentials; imported Tool is disabled until credentials are configured");
             return new SecurityPlan("basic", JSON.createObjectNode(), false);
         }
-        if ("oauth2".equals(type) || "openIdConnect".equals(type)
+        if ("oauth2".equals(type)) {
+            JsonNode clientCredentials = swagger2
+                    ? ("application".equalsIgnoreCase(text(scheme, "flow")) ? scheme : null)
+                    : scheme.path("flows").path("clientCredentials");
+            if (clientCredentials != null && clientCredentials.isObject()) {
+                String rawTokenUrl = text(clientCredentials, "tokenUrl");
+                String tokenUrl = resolveOAuthUrl(rawTokenUrl, baseUrl);
+                ObjectNode config = JSON.createObjectNode();
+                if (tokenUrl != null) config.put("token_url", tokenUrl);
+                ArrayNode scopes = config.putArray("scopes");
+                boolean validScopes = appendRequiredScopes(scopes, requiredScopes, clientCredentials.path("scopes"),
+                        warnings, toolName, schemeName);
+                if (!validScopes) {
+                    warnings.add(toolName + ": OAuth clientCredentials scheme '" + schemeName
+                            + "' has an invalid required-scope declaration; imported Tool is disabled");
+                }
+                if (tokenUrl == null) {
+                    warnings.add(toolName + ": OAuth clientCredentials scheme '" + schemeName
+                            + "' has no resolvable tokenUrl; imported Tool is disabled");
+                } else {
+                    warnings.add(toolName + ": OAuth clientCredentials scheme '" + schemeName
+                            + "' requires client_id/client_secret; imported Tool is disabled until credentials are configured");
+                }
+                return new SecurityPlan("oauth_client_credentials", config, false);
+            }
+            warnings.add(toolName + ": OAuth2 scheme '" + schemeName
+                    + "' does not expose a supported clientCredentials flow; imported Tool is disabled until an auth override is configured");
+            return new SecurityPlan("bearer", JSON.createObjectNode(), false);
+        }
+        if ("openIdConnect".equals(type)
                 || ("http".equals(type) && "bearer".equalsIgnoreCase(text(scheme, "scheme")))) {
             warnings.add(toolName + ": security scheme '" + schemeName
                     + "' requires a bearer token; imported Tool is disabled until credentials are configured");
@@ -493,6 +526,7 @@ public final class OpenApiToolImportService {
             case "basic" -> firstText(config, "username", "user") != null && firstText(config, "password", "pass") != null;
             case "api_key", "apikey" -> firstText(config, "name", "header") != null
                     && firstText(config, "value", "key", "token") != null;
+            case "oauth_client_credentials", "client_credentials" -> hasUsableClientCredentials(config);
             case "composite" -> {
                 JsonNode schemes = config.get("schemes");
                 if (schemes == null || !schemes.isArray() || schemes.isEmpty()) yield false;
@@ -508,6 +542,52 @@ public final class OpenApiToolImportService {
             }
             default -> false;
         };
+    }
+
+    private static boolean hasUsableClientCredentials(JsonNode config) {
+        if (firstText(config, "token_url") == null || firstText(config, "client_id") == null) return false;
+        String method = firstText(config, "token_endpoint_auth_method");
+        if (method == null) method = "client_secret_basic";
+        return "none".equalsIgnoreCase(method) || firstText(config, "client_secret") != null;
+    }
+
+    private static String resolveOAuthUrl(String raw, String baseUrl) {
+        if (raw == null || raw.isBlank()) return null;
+        try {
+            URI candidate = URI.create(raw);
+            if (!candidate.isAbsolute()) {
+                if (baseUrl == null || baseUrl.isBlank()) return null;
+                candidate = URI.create(baseUrl).resolve(candidate);
+            }
+            if (candidate.getHost() == null || !("http".equalsIgnoreCase(candidate.getScheme())
+                    || "https".equalsIgnoreCase(candidate.getScheme()))
+                    || candidate.getRawUserInfo() != null || candidate.getRawFragment() != null) return null;
+            return candidate.toASCIIString();
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private static boolean appendRequiredScopes(ArrayNode target, JsonNode requiredScopes, JsonNode declaredScopes,
+                                                List<String> warnings, String toolName, String schemeName) {
+        if (requiredScopes == null || requiredScopes.isNull()) return true;
+        if (!requiredScopes.isArray()) {
+            warnings.add(toolName + ": OAuth security requirement for '" + schemeName + "' has invalid scopes");
+            return false;
+        }
+        boolean valid = true;
+        for (JsonNode scope : requiredScopes) {
+            if (!scope.isTextual() || scope.asText().isBlank()) {
+                valid = false;
+                continue;
+            }
+            String value = scope.asText().trim();
+            target.add(value);
+            if (declaredScopes != null && declaredScopes.isObject() && !declaredScopes.has(value)) {
+                warnings.add(toolName + ": OAuth required scope '" + value + "' is not declared by scheme '" + schemeName + "'");
+            }
+        }
+        return valid;
     }
 
     private static List<JsonNode> mergedParameters(JsonNode document, JsonNode pathParameters, JsonNode operationParameters,

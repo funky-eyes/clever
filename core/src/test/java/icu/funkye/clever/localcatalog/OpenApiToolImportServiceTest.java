@@ -491,4 +491,37 @@ class OpenApiToolImportServiceTest {
                 .containsExactlyInAnyOrder("listPets", "get_health");
     }
 
+    @Test
+    void mapsOAuthClientCredentialsTokenUrlAndRequiredScopesFailClosedUntilConfigured() throws Exception {
+        JsonNode document = JSON.readTree("""
+                {
+                  "openapi":"3.1.0",
+                  "info":{"title":"machine-api","version":"1"},
+                  "servers":[{"url":"https://api.example.com/v1/"}],
+                  "components":{"securitySchemes":{"machine":{
+                    "type":"oauth2",
+                    "flows":{"clientCredentials":{
+                      "tokenUrl":"../oauth/token",
+                      "scopes":{"read":"Read access","write":"Write access"}
+                    }}
+                  }}},
+                  "paths":{"/items":{"get":{
+                    "operationId":"listItems",
+                    "security":[{"machine":["read"]}],
+                    "responses":{"200":{"description":"ok"}}
+                  }}}
+                }
+                """);
+
+        var result = service.generate(document, OpenApiToolImportService.Options.defaults());
+        var tool = result.tools().getFirst();
+
+        assertThat(tool.authType()).isEqualTo("oauth_client_credentials");
+        assertThat(tool.authConfig().path("token_url").asText()).isEqualTo("https://api.example.com/oauth/token");
+        assertThat(tool.authConfig().path("scopes")).hasSize(1);
+        assertThat(tool.authConfig().path("scopes").get(0).asText()).isEqualTo("read");
+        assertThat(tool.enabled()).isFalse();
+        assertThat(result.warnings()).anyMatch(v -> v.contains("client credentials") && v.contains("machine"));
+    }
+
 }

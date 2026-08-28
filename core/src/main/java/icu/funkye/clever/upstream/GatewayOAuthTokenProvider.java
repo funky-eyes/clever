@@ -13,14 +13,9 @@ import icu.funkye.clever.oauth.GatewayOAuthStore;
 import icu.funkye.clever.oauth.GatewayOAuthToken;
 import icu.funkye.clever.observability.OAuthRuntimeMetrics;
 import icu.funkye.clever.registry.GatewayRecord;
-import java.io.ByteArrayOutputStream;
-import java.io.InputStream;
 import java.net.URI;
-import java.net.URLDecoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpHeaders;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
@@ -45,6 +40,7 @@ public final class GatewayOAuthTokenProvider {
     private final int maxResponseBytes;
     private final int maxRetries;
     private final UpstreamTargetPolicy targetPolicy;
+    private final OAuthTokenEndpointClient tokenEndpointClient;
     private final GatewayOAuthStore store;
     private final Duration stateTtl;
     private final Duration refreshSkew;
@@ -75,6 +71,8 @@ public final class GatewayOAuthTokenProvider {
         this.maxResponseBytes = config.oauthMaxResponseBytes();
         this.maxRetries = config.oauthMaxRetries();
         this.targetPolicy = policy;
+        this.tokenEndpointClient = new OAuthTokenEndpointClient(httpClient, this.requestTimeout,
+                this.maxResponseBytes, this.maxRetries, policy);
         this.store = store;
         this.stateTtl = config.oauthStateTtl();
         this.refreshSkew = config.oauthRefreshSkew();
@@ -101,6 +99,8 @@ public final class GatewayOAuthTokenProvider {
         this.maxResponseBytes = maxResponseBytes;
         this.maxRetries = maxRetries;
         this.targetPolicy = targetPolicy;
+        this.tokenEndpointClient = new OAuthTokenEndpointClient(client, requestTimeout, maxResponseBytes,
+                maxRetries, targetPolicy);
         this.store = store;
         this.stateTtl = stateTtl;
         this.refreshSkew = refreshSkew;
@@ -783,45 +783,10 @@ public final class GatewayOAuthTokenProvider {
 
     private TokenEndpointResponse tokenRequest(GatewayRecord gateway, JsonNode config, List<FormField> baseFields)
             throws Exception {
-        URI tokenUri = targetPolicy.validate(requiredText(config, "token_url", "OAuth token_url is required"));
-        String clientId = requiredText(config, "client_id", "OAuth client_id is required");
-        String authMethod = text(config, "token_endpoint_auth_method", "client_secret_basic")
-                .toLowerCase(Locale.ROOT);
-        List<FormField> fields = new ArrayList<>(baseFields);
-
-        HttpRequest.Builder template = HttpRequest.newBuilder(tokenUri)
-                .timeout(requestTimeout)
-                .version(HttpClient.Version.HTTP_2)
-                .header("accept", "application/json, application/x-www-form-urlencoded")
-                .header("content-type", "application/x-www-form-urlencoded");
-        switch (authMethod) {
-            case "client_secret_basic" -> template.header("authorization", basic(clientId,
-                    requiredText(config, "client_secret", "OAuth client_secret is required")));
-            case "client_secret_post" -> {
-                fields.add(new FormField("client_id", clientId));
-                fields.add(new FormField("client_secret",
-                        requiredText(config, "client_secret", "OAuth client_secret is required")));
-            }
-            case "none" -> fields.add(new FormField("client_id", clientId));
-            default -> throw new McpServiceException(-32001, "Unsupported OAuth token_endpoint_auth_method");
-        }
-
-        TokenEndpointResponse last = null;
-        for (int attempt = 0; attempt <= maxRetries; attempt++) {
-            HttpRequest request = template.POST(HttpRequest.BodyPublishers.ofString(
-                    encodeForm(fields), StandardCharsets.UTF_8)).build();
-            HttpResponse<InputStream> response = client.send(request, HttpResponse.BodyHandlers.ofInputStream());
-            String responseBody;
-            try (InputStream stream = response.body()) {
-                responseBody = readBounded(stream, maxResponseBytes);
-            }
-            JsonNode parsed = parseTokenResponse(response, responseBody);
-            last = new TokenEndpointResponse(response.statusCode(), parsed);
-            if (!retryable(response.statusCode()) || attempt == maxRetries) break;
-            Thread.sleep(Math.min(1_000L, 100L * (attempt + 1L)));
-        }
-        if (last == null) throw new McpServiceException(-32001, "OAuth token request failed");
-        return last;
+        List<OAuthTokenEndpointClient.FormField> fields = new ArrayList<>(baseFields.size());
+        for (FormField field : baseFields) fields.add(new OAuthTokenEndpointClient.FormField(field.name(), field.value()));
+        OAuthTokenEndpointClient.Response response = tokenEndpointClient.request(config, fields);
+        return new TokenEndpointResponse(response.status(), response.body());
     }
 
     private GatewayOAuthToken tokenFromResponse(String gatewayId, String userId, String issuer, JsonNode envelope,
@@ -976,8 +941,7 @@ public final class GatewayOAuthTokenProvider {
     }
 
     static String basic(String clientId, String clientSecret) {
-        String credentials = percentEncode(clientId) + ":" + percentEncode(clientSecret);
-        return "Basic " + Base64.getEncoder().encodeToString(credentials.getBytes(StandardCharsets.UTF_8));
+        return OAuthTokenEndpointClient.basic(clientId, clientSecret);
     }
 
     static String origin(URI uri) {
@@ -1015,29 +979,6 @@ public final class GatewayOAuthTokenProvider {
         }
     }
 
-    private static JsonNode parseTokenResponse(HttpResponse<?> response, String body) throws McpServiceException {
-        String contentType = response.headers().firstValue("content-type").orElse("").toLowerCase(Locale.ROOT);
-        if (contentType.contains("application/x-www-form-urlencoded")) {
-            ObjectNode parsed = JSON.createObjectNode();
-            if (!body.isBlank()) {
-                for (String pair : body.split("&")) {
-                    if (pair.isBlank()) continue;
-                    String[] pieces = pair.split("=", 2);
-                    String key = URLDecoder.decode(pieces[0], StandardCharsets.UTF_8);
-                    String value = pieces.length == 1 ? "" : URLDecoder.decode(pieces[1], StandardCharsets.UTF_8);
-                    parsed.put(key, value);
-                }
-            }
-            return parsed;
-        }
-        if (body == null || body.isBlank()) return JSON.createObjectNode();
-        try {
-            JsonNode parsed = JSON.readTree(body);
-            return parsed == null ? JSON.createObjectNode() : parsed;
-        } catch (Exception e) {
-            throw new McpServiceException(-32001, "OAuth token endpoint returned an invalid token response");
-        }
-    }
 
     private static List<String> resources(JsonNode value) throws McpServiceException {
         if (value == null || value.isNull()) return List.of();
@@ -1098,24 +1039,6 @@ public final class GatewayOAuthTokenProvider {
         return value != null && value.isTextual() ? value.asText() : null;
     }
 
-    private static boolean retryable(int status) {
-        return status == 429 || status >= 500;
-    }
-
-    private static String readBounded(InputStream stream, int maxBytes) throws Exception {
-        ByteArrayOutputStream out = new ByteArrayOutputStream(Math.min(maxBytes, 16 * 1024));
-        byte[] buffer = new byte[8192];
-        int total = 0;
-        for (int read; (read = stream.read(buffer)) >= 0; ) {
-            total += read;
-            if (total > maxBytes) {
-                throw new McpServiceException(-32001,
-                        "OAuth token endpoint response exceeded CLEVER_OAUTH_MAX_RESPONSE_BYTES");
-            }
-            out.write(buffer, 0, read);
-        }
-        return out.toString(StandardCharsets.UTF_8);
-    }
 
     private static String percentEncode(String value) {
         StringBuilder encoded = new StringBuilder();

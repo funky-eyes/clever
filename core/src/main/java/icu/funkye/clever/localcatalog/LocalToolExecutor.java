@@ -40,19 +40,26 @@ public final class LocalToolExecutor {
     private final int maxRequestBytes;
     private final int maxResponseBytes;
     private final UpstreamTargetPolicy targetPolicy;
+    private final LocalToolOAuthTokenProvider oauthTokens;
 
     public LocalToolExecutor(CleverConfig config) {
         this(newHttpClient(config), config.upstreamRequestTimeout(), config.maxRequestBytes(), config.upstreamMaxResponseBytes(),
-                new UpstreamTargetPolicy(config.upstreamAllowedPrivateHosts(), config.upstreamAllowPrivateNetworks()));
+                new UpstreamTargetPolicy(config.upstreamAllowedPrivateHosts(), config.upstreamAllowPrivateNetworks()),
+                new LocalToolOAuthTokenProvider(config));
     }
 
     LocalToolExecutor(HttpClient client, Duration defaultTimeout, int maxResponseBytes,
                       UpstreamTargetPolicy targetPolicy) {
-        this(client, defaultTimeout, maxResponseBytes, maxResponseBytes, targetPolicy);
+        this(client, defaultTimeout, maxResponseBytes, maxResponseBytes, targetPolicy, null);
     }
 
     LocalToolExecutor(HttpClient client, Duration defaultTimeout, int maxRequestBytes, int maxResponseBytes,
                       UpstreamTargetPolicy targetPolicy) {
+        this(client, defaultTimeout, maxRequestBytes, maxResponseBytes, targetPolicy, null);
+    }
+
+    LocalToolExecutor(HttpClient client, Duration defaultTimeout, int maxRequestBytes, int maxResponseBytes,
+                      UpstreamTargetPolicy targetPolicy, LocalToolOAuthTokenProvider oauthTokens) {
         this.client = java.util.Objects.requireNonNull(client, "client");
         this.defaultTimeout = java.util.Objects.requireNonNull(defaultTimeout, "defaultTimeout");
         if (maxRequestBytes <= 0) throw new IllegalArgumentException("maxRequestBytes must be positive");
@@ -60,6 +67,7 @@ public final class LocalToolExecutor {
         this.maxRequestBytes = maxRequestBytes;
         this.maxResponseBytes = maxResponseBytes;
         this.targetPolicy = java.util.Objects.requireNonNull(targetPolicy, "targetPolicy");
+        this.oauthTokens = oauthTokens;
     }
 
     private static HttpClient newHttpClient(CleverConfig config) {
@@ -198,12 +206,12 @@ public final class LocalToolExecutor {
         if (!cookies.isEmpty()) request.header("Cookie", cookies.toString());
     }
 
-    private static void applyAuth(HttpRequest.Builder request, String rawType, JsonNode config) throws McpServiceException {
+    private void applyAuth(HttpRequest.Builder request, String rawType, JsonNode config) throws Exception {
         applyAuth(request, rawType, config, 0);
     }
 
-    private static void applyAuth(HttpRequest.Builder request, String rawType, JsonNode config, int depth)
-            throws McpServiceException {
+    private void applyAuth(HttpRequest.Builder request, String rawType, JsonNode config, int depth)
+            throws Exception {
         if (depth > 1) throw new McpServiceException(-32603, "Nested composite Tool authentication is not supported");
         String type = rawType == null ? "open" : rawType.trim().toLowerCase(Locale.ROOT);
         if (type.isBlank() || "open".equals(type) || "none".equals(type)) return;
@@ -235,6 +243,11 @@ public final class LocalToolExecutor {
                     request.header(name, value);
                 }
             }
+            case "oauth_client_credentials", "client_credentials" -> {
+                if (oauthTokens == null) throw new McpServiceException(-32603,
+                        "OAuth client_credentials runtime is not configured");
+                request.header("Authorization", "Bearer " + oauthTokens.accessToken(config));
+            }
             case "composite" -> {
                 JsonNode schemes = config.get("schemes");
                 if (schemes == null || !schemes.isArray() || schemes.isEmpty() || schemes.size() > 8) {
@@ -246,7 +259,10 @@ public final class LocalToolExecutor {
                     String childType = firstText(scheme, "auth_type", "type");
                     if (childType == null) throw new McpServiceException(-32603, "Composite Tool authentication entry has no auth_type");
                     String normalized = childType.trim().toLowerCase(Locale.ROOT);
-                    if ("bearer".equals(normalized) || "basic".equals(normalized)) authorizationHeaders++;
+                    if ("bearer".equals(normalized) || "basic".equals(normalized)
+                            || "oauth_client_credentials".equals(normalized) || "client_credentials".equals(normalized)) {
+                        authorizationHeaders++;
+                    }
                     if ("composite".equals(normalized)) {
                         throw new McpServiceException(-32603, "Nested composite Tool authentication is not supported");
                     }
