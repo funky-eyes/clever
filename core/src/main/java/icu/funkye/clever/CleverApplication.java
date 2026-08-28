@@ -95,7 +95,7 @@ public final class CleverApplication {
         SubscriptionService subscriptions = new SubscriptionService(auth, config.authRequired(), store, serverStore,
                 taskStore, upstream, notificationJournal, config, platformMetrics);
         RootService roots = new RootService(config);
-        LocalToolExecutor localToolExecutor = localCatalog == null ? null : new LocalToolExecutor(config);
+        LocalToolExecutor localToolExecutor = localCatalog == null ? null : new LocalToolExecutor(config, platformMetrics);
         A2AExecutor a2aExecutor = a2aAgents == null ? null : new A2AExecutor(config, platformMetrics, telemetry);
 
         Router router = new Router(platformMetrics, telemetry);

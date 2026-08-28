@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.mcp.McpServiceException;
+import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
@@ -41,25 +42,39 @@ public final class LocalToolExecutor {
     private final int maxResponseBytes;
     private final UpstreamTargetPolicy targetPolicy;
     private final LocalToolOAuthTokenProvider oauthTokens;
+    private final PlatformRuntimeMetrics metrics;
 
     public LocalToolExecutor(CleverConfig config) {
+        this(config, PlatformRuntimeMetrics.disabled());
+    }
+
+    public LocalToolExecutor(CleverConfig config, PlatformRuntimeMetrics metrics) {
         this(newHttpClient(config), config.upstreamRequestTimeout(), config.maxRequestBytes(), config.upstreamMaxResponseBytes(),
                 new UpstreamTargetPolicy(config.upstreamAllowedPrivateHosts(), config.upstreamAllowPrivateNetworks()),
-                new LocalToolOAuthTokenProvider(config));
+                new LocalToolOAuthTokenProvider(config, metrics), metrics);
     }
 
     LocalToolExecutor(HttpClient client, Duration defaultTimeout, int maxResponseBytes,
                       UpstreamTargetPolicy targetPolicy) {
-        this(client, defaultTimeout, maxResponseBytes, maxResponseBytes, targetPolicy, null);
+        this(client, defaultTimeout, maxResponseBytes, maxResponseBytes, targetPolicy, null,
+                PlatformRuntimeMetrics.disabled());
     }
 
     LocalToolExecutor(HttpClient client, Duration defaultTimeout, int maxRequestBytes, int maxResponseBytes,
                       UpstreamTargetPolicy targetPolicy) {
-        this(client, defaultTimeout, maxRequestBytes, maxResponseBytes, targetPolicy, null);
+        this(client, defaultTimeout, maxRequestBytes, maxResponseBytes, targetPolicy, null,
+                PlatformRuntimeMetrics.disabled());
     }
 
     LocalToolExecutor(HttpClient client, Duration defaultTimeout, int maxRequestBytes, int maxResponseBytes,
                       UpstreamTargetPolicy targetPolicy, LocalToolOAuthTokenProvider oauthTokens) {
+        this(client, defaultTimeout, maxRequestBytes, maxResponseBytes, targetPolicy, oauthTokens,
+                PlatformRuntimeMetrics.disabled());
+    }
+
+    LocalToolExecutor(HttpClient client, Duration defaultTimeout, int maxRequestBytes, int maxResponseBytes,
+                      UpstreamTargetPolicy targetPolicy, LocalToolOAuthTokenProvider oauthTokens,
+                      PlatformRuntimeMetrics metrics) {
         this.client = java.util.Objects.requireNonNull(client, "client");
         this.defaultTimeout = java.util.Objects.requireNonNull(defaultTimeout, "defaultTimeout");
         if (maxRequestBytes <= 0) throw new IllegalArgumentException("maxRequestBytes must be positive");
@@ -68,6 +83,7 @@ public final class LocalToolExecutor {
         this.maxResponseBytes = maxResponseBytes;
         this.targetPolicy = java.util.Objects.requireNonNull(targetPolicy, "targetPolicy");
         this.oauthTokens = oauthTokens;
+        this.metrics = java.util.Objects.requireNonNull(metrics, "metrics");
     }
 
     private static HttpClient newHttpClient(CleverConfig config) {
@@ -102,13 +118,13 @@ public final class LocalToolExecutor {
         }
 
         ObjectNode requestRemaining = remaining.deepCopy();
-        HttpResponse<InputStream> response = client.send(
-                buildRequest(tool, args, requestRemaining, target, method, timeout),
-                HttpResponse.BodyHandlers.ofInputStream());
+        HttpResponse<InputStream> response = sendObserved(method,
+                buildRequest(tool, args, requestRemaining, target, method, timeout));
         if (response.statusCode() == 401 && invalidateOAuthClientCredentials(tool.authType(), tool.authConfig())) {
             try (InputStream ignored = response.body()) { }
-            response = client.send(buildRequest(tool, args, requestRemaining, target, method, timeout),
-                    HttpResponse.BodyHandlers.ofInputStream());
+            metrics.restToolOauth401Retry();
+            response = sendObserved(method, buildRequest(tool, args, requestRemaining, target, method, timeout));
+            if (response.statusCode() == 401) metrics.restToolOauth401RetryFailed();
         }
         long contentLength = parseContentLength(response.headers().firstValue("content-length").orElse(null));
         if (contentLength > maxResponseBytes) {
@@ -138,6 +154,19 @@ public final class LocalToolExecutor {
         meta.put("httpStatus", response.statusCode());
         response.headers().firstValue("content-type").ifPresent(value -> meta.put("contentType", value));
         return result;
+    }
+
+    private HttpResponse<InputStream> sendObserved(String method, HttpRequest request) throws Exception {
+        long started = metrics.startTimer();
+        try {
+            HttpResponse<InputStream> response = client.send(request, HttpResponse.BodyHandlers.ofInputStream());
+            metrics.observeRestTool(method, response.statusCode(),
+                    PlatformRuntimeMetrics.outcomeForHttpStatus(response.statusCode()), started);
+            return response;
+        } catch (Exception failure) {
+            metrics.observeRestTool(method, 0, "internal_error", started);
+            throw failure;
+        }
     }
 
     private HttpRequest buildRequest(LocalToolRecord tool, ObjectNode arguments, ObjectNode originalRemaining,

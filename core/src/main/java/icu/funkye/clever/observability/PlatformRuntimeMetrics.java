@@ -49,8 +49,18 @@ public final class PlatformRuntimeMetrics {
     private final Map<String, Histogram> upstreamLatency = new ConcurrentHashMap<>();
     private final Map<UpstreamKey, LongAdder> a2aRequests = new ConcurrentHashMap<>();
     private final Map<String, Histogram> a2aLatency = new ConcurrentHashMap<>();
+    private final Map<UpstreamKey, LongAdder> restToolRequests = new ConcurrentHashMap<>();
+    private final Map<String, Histogram> restToolLatency = new ConcurrentHashMap<>();
     private final Map<OperationKey, LongAdder> taskOperations = new ConcurrentHashMap<>();
     private final Map<String, Histogram> taskLatency = new ConcurrentHashMap<>();
+
+    private final LongAdder restToolOauthCacheHits = new LongAdder();
+    private final LongAdder restToolOauthCacheMisses = new LongAdder();
+    private final LongAdder restToolOauthInvalidations = new LongAdder();
+    private final LongAdder restToolOauth401Retries = new LongAdder();
+    private final LongAdder restToolOauth401RetryFailures = new LongAdder();
+    private final Map<String, LongAdder> restToolOauthTokenAcquisitions = new ConcurrentHashMap<>();
+    private final Histogram restToolOauthTokenAcquisitionLatency = new Histogram();
 
     private final LongAdder subscriptionsOpened = new LongAdder();
     private final LongAdder subscriptionsRejected = new LongAdder();
@@ -134,6 +144,42 @@ public final class PlatformRuntimeMetrics {
         a2aRequests.computeIfAbsent(
                 new UpstreamKey(safeMethod, safeOutcome, statusClass(status)), ignored -> new LongAdder()).increment();
         a2aLatency.computeIfAbsent(safeMethod, ignored -> new Histogram()).observe(elapsedSeconds(startedNanos));
+    }
+
+    public void observeRestTool(String method, int status, String outcome, long startedNanos) {
+        if (!enabled) return;
+        String safeMethod = normalizeHttpMethod(method);
+        String safeOutcome = normalizeOutcome(outcome);
+        restToolRequests.computeIfAbsent(
+                new UpstreamKey(safeMethod, safeOutcome, statusClass(status)), ignored -> new LongAdder()).increment();
+        restToolLatency.computeIfAbsent(safeMethod, ignored -> new Histogram()).observe(elapsedSeconds(startedNanos));
+    }
+
+    public void restToolOauthCacheHit() {
+        if (enabled) restToolOauthCacheHits.increment();
+    }
+
+    public void restToolOauthCacheMiss() {
+        if (enabled) restToolOauthCacheMisses.increment();
+    }
+
+    public void restToolOauthInvalidated() {
+        if (enabled) restToolOauthInvalidations.increment();
+    }
+
+    public void restToolOauth401Retry() {
+        if (enabled) restToolOauth401Retries.increment();
+    }
+
+    public void restToolOauth401RetryFailed() {
+        if (enabled) restToolOauth401RetryFailures.increment();
+    }
+
+    public void observeRestToolOauthTokenAcquisition(String outcome, long startedNanos) {
+        if (!enabled) return;
+        String safeOutcome = JDBC_OUTCOMES.contains(outcome) ? outcome : "error";
+        restToolOauthTokenAcquisitions.computeIfAbsent(safeOutcome, ignored -> new LongAdder()).increment();
+        restToolOauthTokenAcquisitionLatency.observe(elapsedSeconds(startedNanos));
     }
 
     public void observeTask(String operation, String outcome, long startedNanos) {
@@ -273,6 +319,8 @@ public final class PlatformRuntimeMetrics {
         appendMcp(out);
         appendUpstream(out, "clever_upstream_mcp", "Upstream MCP", upstreamRequests, upstreamLatency);
         appendUpstream(out, "clever_a2a", "A2A outbound", a2aRequests, a2aLatency);
+        appendUpstream(out, "clever_rest_tool", "REST Tool outbound", restToolRequests, restToolLatency);
+        appendRestToolOauth(out);
         appendTasks(out);
         appendSubscriptions(out);
         appendExecutor(out);
@@ -338,6 +386,26 @@ public final class PlatformRuntimeMetrics {
         });
         histogramFamily(out, "clever_task_operation_duration_seconds", "Task operation latency in seconds.",
                 taskLatency, key -> "operation=\"" + key + "\"");
+    }
+
+    private void appendRestToolOauth(StringBuilder out) {
+        scalarCounter(out, "clever_rest_tool_oauth_cache_hits_total",
+                "REST Tool OAuth client-credentials cache hits.", restToolOauthCacheHits.sum());
+        scalarCounter(out, "clever_rest_tool_oauth_cache_misses_total",
+                "REST Tool OAuth client-credentials cache misses.", restToolOauthCacheMisses.sum());
+        scalarCounter(out, "clever_rest_tool_oauth_invalidations_total",
+                "Cached REST Tool OAuth credentials invalidated after rejection.", restToolOauthInvalidations.sum());
+        scalarCounter(out, "clever_rest_tool_oauth_401_retries_total",
+                "REST Tool requests retried once after an OAuth-authenticated upstream 401.", restToolOauth401Retries.sum());
+        scalarCounter(out, "clever_rest_tool_oauth_401_retry_failures_total",
+                "REST Tool OAuth 401 retries that were rejected with a second 401.", restToolOauth401RetryFailures.sum());
+        helpType(out, "clever_rest_tool_oauth_token_acquisitions_total",
+                "Logical REST Tool OAuth token acquisitions by outcome.", "counter");
+        sortedEntries(restToolOauthTokenAcquisitions).forEach(entry -> out
+                .append("clever_rest_tool_oauth_token_acquisitions_total{outcome=\"")
+                .append(entry.getKey()).append("\"} ").append(entry.getValue().sum()).append('\n'));
+        histogram(out, "clever_rest_tool_oauth_token_acquisition_duration_seconds",
+                "REST Tool OAuth logical token acquisition latency in seconds.", restToolOauthTokenAcquisitionLatency);
     }
 
     private void appendSubscriptions(StringBuilder out) {

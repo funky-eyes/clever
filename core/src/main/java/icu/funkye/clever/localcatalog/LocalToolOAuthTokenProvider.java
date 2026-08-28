@@ -3,6 +3,7 @@ package icu.funkye.clever.localcatalog;
 import com.fasterxml.jackson.databind.JsonNode;
 import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.mcp.McpServiceException;
+import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.upstream.OAuthTokenEndpointClient;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -21,16 +22,27 @@ public final class LocalToolOAuthTokenProvider {
 
     private final OAuthTokenEndpointClient endpoint;
     private final Duration refreshSkew;
+    private final PlatformRuntimeMetrics metrics;
     private final ConcurrentHashMap<String, CachedToken> cache = new ConcurrentHashMap<>();
     private final Object[] locks = new Object[LOCK_STRIPES];
 
     public LocalToolOAuthTokenProvider(CleverConfig config) {
-        this(new OAuthTokenEndpointClient(config), config.oauthRefreshSkew());
+        this(config, PlatformRuntimeMetrics.disabled());
+    }
+
+    public LocalToolOAuthTokenProvider(CleverConfig config, PlatformRuntimeMetrics metrics) {
+        this(new OAuthTokenEndpointClient(config), config.oauthRefreshSkew(), metrics);
     }
 
     public LocalToolOAuthTokenProvider(OAuthTokenEndpointClient endpoint, Duration refreshSkew) {
+        this(endpoint, refreshSkew, PlatformRuntimeMetrics.disabled());
+    }
+
+    public LocalToolOAuthTokenProvider(OAuthTokenEndpointClient endpoint, Duration refreshSkew,
+                                       PlatformRuntimeMetrics metrics) {
         this.endpoint = java.util.Objects.requireNonNull(endpoint, "endpoint");
         this.refreshSkew = java.util.Objects.requireNonNull(refreshSkew, "refreshSkew");
+        this.metrics = java.util.Objects.requireNonNull(metrics, "metrics");
         if (refreshSkew.isNegative()) throw new IllegalArgumentException("refreshSkew must not be negative");
         for (int i = 0; i < locks.length; i++) locks[i] = new Object();
     }
@@ -40,7 +52,11 @@ public final class LocalToolOAuthTokenProvider {
         String key = fingerprint(config);
         long now = Instant.now().getEpochSecond();
         CachedToken cached = cache.get(key);
-        if (fresh(cached, now)) return cached.accessToken();
+        if (fresh(cached, now)) {
+            metrics.restToolOauthCacheHit();
+            return cached.accessToken();
+        }
+        metrics.restToolOauthCacheMiss();
 
         Object lock = locks[(key.hashCode() & 0x7fffffff) % locks.length];
         synchronized (lock) {
@@ -58,33 +74,40 @@ public final class LocalToolOAuthTokenProvider {
                 fields.add(new OAuthTokenEndpointClient.FormField("resource", resource));
             }
 
-            OAuthTokenEndpointClient.Response response = endpoint.request(config, fields);
-            if (!response.success()) {
-                String error = response.body() != null && response.body().path("error").isTextual()
-                        ? response.body().path("error").asText() : null;
-                throw new McpServiceException(-32001, "OAuth client_credentials failed with HTTP " + response.status()
-                        + (error == null || error.isBlank() ? "" : " (" + sanitize(error) + ")"));
+            long started = metrics.startTimer();
+            try {
+                OAuthTokenEndpointClient.Response response = endpoint.request(config, fields);
+                if (!response.success()) {
+                    String error = response.body() != null && response.body().path("error").isTextual()
+                            ? response.body().path("error").asText() : null;
+                    throw new McpServiceException(-32001, "OAuth client_credentials failed with HTTP " + response.status()
+                            + (error == null || error.isBlank() ? "" : " (" + sanitize(error) + ")"));
+                }
+                JsonNode body = response.body();
+                String accessToken = requiredText(body, "access_token", "OAuth token endpoint omitted access_token");
+                if (accessToken.length() > MAX_TOKEN_CHARS) throw new McpServiceException(-32001, "OAuth access_token exceeds maximum supported length");
+                String tokenType = optionalText(body, "token_type");
+                if (tokenType != null && !"bearer".equalsIgnoreCase(tokenType)) {
+                    throw new McpServiceException(-32001, "OAuth token endpoint returned unsupported token_type");
+                }
+                Long expiresAt = expiresAt(body.get("expires_in"), now);
+                if (expiresAt != null && expiresAt > now + refreshSkew.toSeconds()) {
+                    cacheToken(key, new CachedToken(accessToken, expiresAt), now);
+                } else {
+                    cache.remove(key);
+                }
+                metrics.observeRestToolOauthTokenAcquisition("success", started);
+                return accessToken;
+            } catch (Exception failure) {
+                metrics.observeRestToolOauthTokenAcquisition("error", started);
+                throw failure;
             }
-            JsonNode body = response.body();
-            String accessToken = requiredText(body, "access_token", "OAuth token endpoint omitted access_token");
-            if (accessToken.length() > MAX_TOKEN_CHARS) throw new McpServiceException(-32001, "OAuth access_token exceeds maximum supported length");
-            String tokenType = optionalText(body, "token_type");
-            if (tokenType != null && !"bearer".equalsIgnoreCase(tokenType)) {
-                throw new McpServiceException(-32001, "OAuth token endpoint returned unsupported token_type");
-            }
-            Long expiresAt = expiresAt(body.get("expires_in"), now);
-            if (expiresAt != null && expiresAt > now + refreshSkew.toSeconds()) {
-                cacheToken(key, new CachedToken(accessToken, expiresAt), now);
-            } else {
-                cache.remove(key);
-            }
-            return accessToken;
         }
     }
 
     public void invalidate(JsonNode config) {
         if (config == null) return;
-        cache.remove(fingerprint(config));
+        if (cache.remove(fingerprint(config)) != null) metrics.restToolOauthInvalidated();
     }
 
     private void cacheToken(String key, CachedToken token, long now) {
