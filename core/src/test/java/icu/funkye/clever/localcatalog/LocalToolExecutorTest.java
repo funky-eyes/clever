@@ -373,6 +373,77 @@ class LocalToolExecutorTest {
         }
     }
 
+    @Test
+    void invalidatesOAuthClientCredentialsAndRetriesOneUpstream401() throws Exception {
+        AtomicInteger tokenRequests = new AtomicInteger();
+        AtomicInteger toolRequests = new AtomicInteger();
+        AtomicReference<String> lastQuery = new AtomicReference<>();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/retry-token", exchange -> {
+            int request = tokenRequests.incrementAndGet();
+            String token = request == 1 ? "stale-token" : "fresh-token";
+            byte[] response = ("{\"access_token\":\"" + token
+                    + "\",\"token_type\":\"Bearer\",\"expires_in\":3600}").getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, response.length);
+            exchange.getResponseBody().write(response);
+            exchange.close();
+        });
+        server.createContext("/retry-tool", exchange -> {
+            toolRequests.incrementAndGet();
+            lastQuery.set(exchange.getRequestURI().getRawQuery());
+            String authorization = exchange.getRequestHeaders().getFirst("Authorization");
+            if ("Bearer stale-token".equals(authorization)) {
+                exchange.sendResponseHeaders(401, -1);
+            } else {
+                assertThat(authorization).isEqualTo("Bearer fresh-token");
+                byte[] response = "{\"ok\":true}".getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().add("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, response.length);
+                exchange.getResponseBody().write(response);
+            }
+            exchange.close();
+        });
+        server.start();
+        try {
+            int port = server.getAddress().getPort();
+            UpstreamTargetPolicy policy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
+            HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2))
+                    .followRedirects(HttpClient.Redirect.NEVER).build();
+            var endpoint = new icu.funkye.clever.upstream.OAuthTokenEndpointClient(
+                    client, Duration.ofSeconds(2), 1024 * 1024, 0, policy);
+            var tokenProvider = new LocalToolOAuthTokenProvider(endpoint, Duration.ofSeconds(60));
+            LocalToolExecutor executor = new LocalToolExecutor(client, Duration.ofSeconds(2),
+                    1024 * 1024, 1024 * 1024, policy, tokenProvider);
+
+            var oauth = JSON.createObjectNode()
+                    .put("token_url", "http://127.0.0.1:" + port + "/retry-token")
+                    .put("client_id", "client")
+                    .put("client_secret", "secret");
+            var auth = JSON.createObjectNode();
+            var schemes = auth.putArray("schemes");
+            schemes.addObject().put("auth_type", "oauth_client_credentials").set("auth_config", oauth);
+            schemes.addObject().put("auth_type", "api_key").putObject("auth_config")
+                    .put("in", "query").put("name", "api_key").put("value", "k");
+            LocalToolRecord tool = new LocalToolRecord("retry-tool", "retry-tool", null,
+                    "http://127.0.0.1:" + port + "/retry-tool", "GET", null, null,
+                    JSON.createObjectNode().put("type", "object"), null, null, null, JSON.createArrayNode(),
+                    "composite", auth, null, 5_000L, "http://127.0.0.1:" + port, "/retry-tool",
+                    JSON.createObjectNode(), JSON.createObjectNode(), JSON.createObjectNode(),
+                    "none", null, null, true, JSON.createArrayNode().add("127.0.0.1:" + port),
+                    JSON.createArrayNode(), JSON.createArrayNode(), true, Visibility.PUBLIC, null, null, 1, 1, 0);
+
+            var result = executor.execute(tool, JSON.createObjectNode());
+
+            assertThat(result.path("isError").asBoolean()).isFalse();
+            assertThat(tokenRequests.get()).isEqualTo(2);
+            assertThat(toolRequests.get()).isEqualTo(2);
+            assertThat(lastQuery.get()).isEqualTo("api_key=k");
+        } finally {
+            server.stop(0);
+        }
+    }
+
     private static LocalToolExecutor executor() {
         HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2))
                 .followRedirects(HttpClient.Redirect.NEVER).build();

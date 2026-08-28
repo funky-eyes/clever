@@ -101,28 +101,15 @@ public final class LocalToolExecutor {
             timeout = Duration.ofMillis(Math.min(defaultTimeout.toMillis(), tool.timeoutMs()));
         }
 
-        HttpRequest.Builder request = HttpRequest.newBuilder(target).timeout(timeout).version(HttpClient.Version.HTTP_2);
-        applyHeaders(request, tool.headers());
-        applyHeaderMapping(request, args, remaining, tool.headerMapping());
-        applyCookieMapping(request, args, remaining, tool.cookieMapping());
-        applyAuth(request, tool.authType(), tool.authConfig());
-        request.setHeader("Accept-Encoding", "gzip, deflate");
-        if (isNoBodyMethod(method)) {
-            request.method(method, HttpRequest.BodyPublishers.noBody());
-        } else {
-            BodyPayload payload = buildBody(tool, args, remaining);
-            if (payload.bytes().length > maxRequestBytes) {
-                throw new McpServiceException(-32602, "Local Tool request exceeds CLEVER_MAX_REQUEST_BYTES");
-            }
-            if (payload.contentType() != null && !payload.contentType().isBlank()) {
-                request.setHeader("content-type", payload.contentType());
-            }
-            request.method(method, payload.bytes().length == 0
-                    ? HttpRequest.BodyPublishers.noBody()
-                    : HttpRequest.BodyPublishers.ofByteArray(payload.bytes()));
+        ObjectNode requestRemaining = remaining.deepCopy();
+        HttpResponse<InputStream> response = client.send(
+                buildRequest(tool, args, requestRemaining, target, method, timeout),
+                HttpResponse.BodyHandlers.ofInputStream());
+        if (response.statusCode() == 401 && invalidateOAuthClientCredentials(tool.authType(), tool.authConfig())) {
+            try (InputStream ignored = response.body()) { }
+            response = client.send(buildRequest(tool, args, requestRemaining, target, method, timeout),
+                    HttpResponse.BodyHandlers.ofInputStream());
         }
-
-        HttpResponse<InputStream> response = client.send(request.build(), HttpResponse.BodyHandlers.ofInputStream());
         long contentLength = parseContentLength(response.headers().firstValue("content-length").orElse(null));
         if (contentLength > maxResponseBytes) {
             try (InputStream ignored = response.body()) { }
@@ -151,6 +138,56 @@ public final class LocalToolExecutor {
         meta.put("httpStatus", response.statusCode());
         response.headers().firstValue("content-type").ifPresent(value -> meta.put("contentType", value));
         return result;
+    }
+
+    private HttpRequest buildRequest(LocalToolRecord tool, ObjectNode arguments, ObjectNode originalRemaining,
+                                     URI target, String method, Duration timeout) throws Exception {
+        ObjectNode remaining = originalRemaining.deepCopy();
+        HttpRequest.Builder request = HttpRequest.newBuilder(target).timeout(timeout).version(HttpClient.Version.HTTP_2);
+        applyHeaders(request, tool.headers());
+        applyHeaderMapping(request, arguments, remaining, tool.headerMapping());
+        applyCookieMapping(request, arguments, remaining, tool.cookieMapping());
+        applyAuth(request, tool.authType(), tool.authConfig());
+        request.setHeader("Accept-Encoding", "gzip, deflate");
+        if (isNoBodyMethod(method)) {
+            request.method(method, HttpRequest.BodyPublishers.noBody());
+        } else {
+            BodyPayload payload = buildBody(tool, arguments, remaining);
+            if (payload.bytes().length > maxRequestBytes) {
+                throw new McpServiceException(-32602, "Local Tool request exceeds CLEVER_MAX_REQUEST_BYTES");
+            }
+            if (payload.contentType() != null && !payload.contentType().isBlank()) {
+                request.setHeader("content-type", payload.contentType());
+            }
+            request.method(method, payload.bytes().length == 0
+                    ? HttpRequest.BodyPublishers.noBody()
+                    : HttpRequest.BodyPublishers.ofByteArray(payload.bytes()));
+        }
+        return request.build();
+    }
+
+    private boolean invalidateOAuthClientCredentials(String rawType, JsonNode config) {
+        if (oauthTokens == null) return false;
+        String type = rawType == null ? "open" : rawType.trim().toLowerCase(Locale.ROOT);
+        if ("oauth_client_credentials".equals(type) || "client_credentials".equals(type)) {
+            oauthTokens.invalidate(config);
+            return true;
+        }
+        if (!"composite".equals(type) || config == null || !config.isObject()) return false;
+        JsonNode schemes = config.get("schemes");
+        if (schemes == null || !schemes.isArray()) return false;
+        boolean invalidated = false;
+        for (JsonNode scheme : schemes) {
+            String childType = firstText(scheme, "auth_type", "type");
+            if (childType == null) continue;
+            String normalized = childType.trim().toLowerCase(Locale.ROOT);
+            if (!("oauth_client_credentials".equals(normalized) || "client_credentials".equals(normalized))) continue;
+            JsonNode childConfig = scheme.get("auth_config");
+            if (childConfig == null) childConfig = scheme.get("config");
+            oauthTokens.invalidate(childConfig);
+            invalidated = true;
+        }
+        return invalidated;
     }
 
     private static void applyHeaders(HttpRequest.Builder request, JsonNode headers) throws McpServiceException {
