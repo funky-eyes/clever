@@ -42,16 +42,19 @@ jobs:
         run: |
           set -euo pipefail
           test -x core/target/clever
-          core/target/clever --help >/tmp/clever-native-help.txt 2>&1 || status=$?
-          status=${status:-0}
-          # A CLI help path may return a non-zero code today; the gate is that the
-          # produced ELF launches instead of failing during image initialization.
-          if grep -Eqi 'UnsupportedFeatureError|NoClassDefFoundError|ExceptionInInitializerError' /tmp/clever-native-help.txt; then
-            cat /tmp/clever-native-help.txt
+          set +e
+          timeout 8s core/target/clever >/tmp/clever-native-startup.txt 2>&1
+          status=$?
+          set -e
+          # 124 means the server stayed alive for the bounded smoke window.
+          # An earlier exit is acceptable only when it is normal application/config
+          # behavior; closed-world/image-initialization failures are never acceptable.
+          if grep -Eqi 'UnsupportedFeatureError|NoClassDefFoundError|ExceptionInInitializerError|MissingReflectionRegistrationError|MissingResourceRegistrationError' /tmp/clever-native-startup.txt; then
+            cat /tmp/clever-native-startup.txt
             exit 1
           fi
           if [ "$status" -eq 126 ] || [ "$status" -eq 127 ]; then
-            cat /tmp/clever-native-help.txt
+            cat /tmp/clever-native-startup.txt
             exit "$status"
           fi
 
