@@ -1,0 +1,86 @@
+package icu.funkye.clever.upstream;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.sun.net.httpserver.HttpServer;
+import icu.funkye.clever.mcp.McpServiceException;
+import icu.funkye.clever.observability.PlatformRuntimeMetrics;
+import icu.funkye.clever.observability.SpanData;
+import icu.funkye.clever.observability.TelemetryTracer;
+import icu.funkye.clever.registry.GatewayRecord;
+import icu.funkye.clever.registry.Visibility;
+import icu.funkye.clever.routing.GatewayRequest;
+import java.io.ByteArrayInputStream;
+import java.net.InetSocketAddress;
+import java.net.http.HttpClient;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
+import org.junit.jupiter.api.Test;
+
+class McpUpstreamClientTest {
+    @Test
+    void boundedReaderAcceptsExactLimitAndRejectsOverflow() throws Exception {
+        byte[] exact = "12345678".getBytes(StandardCharsets.UTF_8);
+        assertThat(McpUpstreamClient.readBounded(new ByteArrayInputStream(exact), exact.length))
+                .isEqualTo("12345678");
+
+        assertThatThrownBy(() -> McpUpstreamClient.readBounded(new ByteArrayInputStream(exact), exact.length - 1))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("CLEVER_UPSTREAM_MAX_RESPONSE_BYTES");
+    }
+
+    @Test
+    void tracingOverridesInboundTraceHeadersForEachMcpHttpAttempt() throws Exception {
+        AtomicReference<String> traceparent = new AtomicReference<>();
+        AtomicReference<String> tracestate = new AtomicReference<>();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/mcp", exchange -> {
+            try {
+                traceparent.set(exchange.getRequestHeaders().getFirst("traceparent"));
+                tracestate.set(exchange.getRequestHeaders().getFirst("tracestate"));
+                byte[] response = "{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"result\":{\"resultType\":\"complete\",\"tools\":[]}}"
+                        .getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("content-type", "application/json");
+                exchange.sendResponseHeaders(200, response.length);
+                exchange.getResponseBody().write(response);
+            } finally {
+                exchange.close();
+            }
+        });
+        server.start();
+        try {
+            HttpClient http = HttpClient.newHttpClient();
+            UpstreamTargetPolicy policy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
+            GatewayOAuthTokenProvider oauth = new GatewayOAuthTokenProvider(
+                    http, Duration.ofSeconds(5), 64 * 1024, 0, policy);
+            List<SpanData> spans = new ArrayList<>();
+            TelemetryTracer tracer = new TelemetryTracer(true, 1.0, spans::add);
+            McpUpstreamClient client = new McpUpstreamClient(http, Duration.ofSeconds(5), 64 * 1024,
+                    policy, oauth, PlatformRuntimeMetrics.disabled(), tracer);
+            GatewayRecord gateway = new GatewayRecord("g1", "gateway",
+                    "http://127.0.0.1:" + server.getAddress().getPort() + "/mcp", "streamable-http", "open", null,
+                    true, Visibility.PUBLIC, null, null, Map.of(), List.of(), 1, 1, 1, 0, 0, 0);
+            String incomingTraceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+            GatewayRequest incoming = new GatewayRequest("POST", "/mcp", null,
+                    Map.of("traceparent", List.of(incomingTraceparent), "tracestate", List.of("vendor=value")),
+                    new byte[0], null);
+
+            try (TelemetryTracer.SpanScope ignored = tracer.startServerSpan(incoming, "POST", "/mcp")) {
+                assertThat(client.invoke(gateway, "tools/list", null, null, incoming)).isNotNull();
+            }
+
+            assertThat(traceparent.get()).startsWith("00-4bf92f3577b34da6a3ce929d0e0e4736-").endsWith("-01");
+            assertThat(traceparent.get()).isNotEqualTo(incomingTraceparent);
+            assertThat(tracestate.get()).isEqualTo("vendor=value");
+            assertThat(spans).hasSize(2);
+        } finally {
+            server.stop(0);
+        }
+    }
+}

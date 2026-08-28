@@ -1,0 +1,144 @@
+package icu.funkye.clever.mcp;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import icu.funkye.clever.observability.PlatformRuntimeMetrics;
+import icu.funkye.clever.routing.GatewayRequest;
+import icu.funkye.clever.routing.GatewayResponse;
+import java.nio.charset.StandardCharsets;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import org.junit.jupiter.api.Test;
+
+class McpGatewayHandlerTest {
+    private static final ObjectMapper JSON = new ObjectMapper();
+
+    @Test
+    void discoverUsesModernStatelessProtocol() throws Exception {
+        GatewayResponse response = new McpGatewayHandler().handle(request(
+                "server/discover", Map.of(), Map.of(), "2026-07-28"));
+
+        assertThat(response.status()).isEqualTo(200);
+        JsonNode body = JSON.readTree(response.body());
+        assertThat(body.path("result").path("resultType").asText()).isEqualTo("complete");
+        assertThat(body.path("result").path("supportedVersions").get(0).asText()).isEqualTo("2026-07-28");
+        assertThat(body.path("result").path("cacheScope").asText()).isEqualTo("private");
+        assertThat(body.path("result").path("ttlMs").asInt()).isZero();
+        assertThat(body.path("result").path("_meta")
+                .path("io.modelcontextprotocol/serverInfo").path("name").asText()).isEqualTo("clever");
+    }
+
+    @Test
+    void missingProtocolHeaderUsesHeaderMismatchError() throws Exception {
+        Map<String, List<String>> headers = baseHeaders("server/discover");
+        headers.remove("mcp-protocol-version");
+        GatewayResponse response = new McpGatewayHandler().handle(request(
+                "server/discover", Map.of(), headers, "2026-07-28"));
+
+        assertThat(response.status()).isEqualTo(400);
+        assertThat(JSON.readTree(response.body()).path("error").path("code").asInt()).isEqualTo(-32020);
+    }
+
+    @Test
+    void unsupportedProtocolVersionReturnsFinalGaErrorShape() throws Exception {
+        GatewayResponse response = new McpGatewayHandler().handle(request(
+                "server/discover", Map.of(), Map.of(), "2026-06-01"));
+
+        JsonNode body = JSON.readTree(response.body());
+        assertThat(response.status()).isEqualTo(400);
+        assertThat(body.path("error").path("code").asInt()).isEqualTo(-32022);
+        assertThat(body.path("error").path("data").path("requested").asText()).isEqualTo("2026-06-01");
+        assertThat(body.path("error").path("data").path("supported").get(0).asText())
+                .isEqualTo("2026-07-28");
+    }
+
+    @Test
+    void unknownMethodUsesHttp404AndJsonRpcMethodNotFound() throws Exception {
+        GatewayResponse response = new McpGatewayHandler().handle(request(
+                "clever/unknown", Map.of(), Map.of(), "2026-07-28"));
+
+        assertThat(response.status()).isEqualTo(404);
+        assertThat(JSON.readTree(response.body()).path("error").path("code").asInt()).isEqualTo(-32601);
+    }
+
+    @Test
+    void legacySessionHeaderIsIgnoredFor2026Requests() throws Exception {
+        GatewayResponse response = new McpGatewayHandler().handle(request(
+                "server/discover", Map.of(), Map.of("mcp-session-id", List.of("legacy-session")),
+                "2026-07-28"));
+
+        assertThat(response.status()).isEqualTo(200);
+    }
+
+    @Test
+    void namedHeaderMayUseBase64Sentinel() throws Exception {
+        String uri = "clever://资源/你好";
+        String encoded = McpHeaderCodec.encodeHeaderValue(uri);
+        GatewayResponse response = new McpGatewayHandler().handle(request(
+                "resources/read", Map.of("uri", uri), Map.of("mcp-name", List.of(encoded)),
+                "2026-07-28"));
+
+        // The empty registry cannot serve the resource, but reaching dispatch proves header/body validation passed.
+        assertThat(response.status()).isEqualTo(404);
+        assertThat(JSON.readTree(response.body()).path("error").path("code").asInt()).isEqualTo(-32601);
+    }
+
+    @Test
+    void acceptMustAdvertiseJsonAndSse() throws Exception {
+        Map<String, List<String>> headers = baseHeaders("server/discover");
+        headers.put("accept", List.of("application/json"));
+        GatewayResponse response = new McpGatewayHandler().handle(request(
+                "server/discover", Map.of(), headers, "2026-07-28"));
+
+        assertThat(response.status()).isEqualTo(406);
+    }
+
+
+    @Test
+    void recordsBoundedMcpMethodOutcomeMetrics() throws Exception {
+        PlatformRuntimeMetrics metrics = new PlatformRuntimeMetrics();
+        McpGatewayHandler handler = new McpGatewayHandler(
+                McpGatewayService.empty(JSON), null, false, null, null, metrics);
+
+        handler.handle(request("server/discover", Map.of(), Map.of(), "2026-07-28"));
+        handler.handle(request("attacker/method/" + System.nanoTime(), Map.of(), Map.of(), "2026-07-28"));
+
+        String exposition = metrics.prometheus();
+        assertThat(exposition).contains(
+                "clever_mcp_requests_total{method=\"server/discover\",outcome=\"success\"} 1");
+        assertThat(exposition).contains(
+                "clever_mcp_requests_total{method=\"other\",outcome=\"client_error\"} 1");
+        assertThat(exposition).doesNotContain("attacker/method/");
+    }
+
+    private static GatewayRequest request(String method, Map<String, ?> params,
+                                          Map<String, List<String>> extraHeaders, String version) throws Exception {
+        Map<String, Object> mergedParams = new LinkedHashMap<>(params);
+        mergedParams.put("_meta", Map.of(
+                "io.modelcontextprotocol/protocolVersion", version,
+                "io.modelcontextprotocol/clientCapabilities", Map.of()));
+        String body = JSON.writeValueAsString(Map.of(
+                "jsonrpc", "2.0",
+                "id", 1,
+                "method", method,
+                "params", mergedParams));
+
+        Map<String, List<String>> headers = baseHeaders(method);
+        headers.put("mcp-protocol-version", List.of(version));
+        headers.putAll(extraHeaders);
+        return new GatewayRequest("POST", "/mcp", "", headers,
+                body.getBytes(StandardCharsets.UTF_8), null);
+    }
+
+    private static Map<String, List<String>> baseHeaders(String method) {
+        Map<String, List<String>> headers = new LinkedHashMap<>();
+        headers.put("content-type", List.of("application/json; charset=utf-8"));
+        headers.put("accept", List.of("application/json, text/event-stream"));
+        headers.put("mcp-protocol-version", List.of("2026-07-28"));
+        headers.put("mcp-method", List.of(method));
+        return headers;
+    }
+}

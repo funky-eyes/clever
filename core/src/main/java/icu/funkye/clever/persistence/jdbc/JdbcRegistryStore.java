@@ -1,0 +1,622 @@
+package icu.funkye.clever.persistence.jdbc;
+
+import icu.funkye.clever.registry.GatewayRecord;
+import icu.funkye.clever.registry.OptimisticLockException;
+import icu.funkye.clever.registry.PromptRecord;
+import icu.funkye.clever.registry.RegistryStore;
+import icu.funkye.clever.registry.ResourceRecord;
+import icu.funkye.clever.registry.ToolRecord;
+import icu.funkye.clever.registry.Visibility;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import icu.funkye.clever.persistence.StableKeyHash;
+import icu.funkye.clever.security.SecretCipher;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Types;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
+import javax.sql.DataSource;
+
+public final class JdbcRegistryStore implements RegistryStore {
+    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final TypeReference<Map<String, String>> STRING_MAP = new TypeReference<>() {};
+    private static final TypeReference<List<String>> STRING_LIST = new TypeReference<>() {};
+    private static final String GATEWAY_SELECT = """
+            SELECT g.*,
+              (SELECT COUNT(*) FROM clever_tool t WHERE t.gateway_id=g.id AND t.enabled=TRUE) AS tool_count,
+              (SELECT COUNT(*) FROM clever_prompt p WHERE p.gateway_id=g.id AND p.enabled=TRUE) AS prompt_count,
+              (SELECT COUNT(*) FROM clever_resource r WHERE r.gateway_id=g.id AND r.enabled=TRUE) AS resource_count
+            FROM clever_gateway g
+            """;
+
+    private final DataSource dataSource;
+    private final SecretCipher secretCipher;
+
+    public JdbcRegistryStore(DataSource dataSource, SecretCipher secretCipher) {
+        this.dataSource = dataSource;
+        this.secretCipher = secretCipher;
+    }
+
+    @Override
+    public List<GatewayRecord> listGateways() throws Exception {
+        try (Connection c = dataSource.getConnection();
+             PreparedStatement ps = c.prepareStatement(GATEWAY_SELECT + " ORDER BY g.name, g.id");
+             ResultSet rs = ps.executeQuery()) {
+            List<GatewayRecord> result = new ArrayList<>();
+            while (rs.next()) result.add(readGateway(rs));
+            return List.copyOf(result);
+        }
+    }
+
+    @Override
+    public Optional<GatewayRecord> getGateway(String id) throws Exception {
+        try (Connection c = dataSource.getConnection();
+             PreparedStatement ps = c.prepareStatement(GATEWAY_SELECT + " WHERE g.id=?")) {
+            ps.setString(1, id);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? Optional.of(readGateway(rs)) : Optional.empty();
+            }
+        }
+    }
+
+    @Override
+    public GatewayRecord createGateway(GatewayRecord gateway) throws Exception {
+        String sql = """
+                INSERT INTO clever_gateway
+                (id,name,url,transport,auth_type,oauth_config_enc,enabled,visibility,team_id,owner_id,add_headers_enc,remove_headers_json,
+                 created_at,updated_at,version)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                """;
+        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
+            bindGateway(ps, gateway);
+            ps.executeUpdate();
+        }
+        return getGateway(gateway.id()).orElseThrow();
+    }
+
+    @Override
+    public GatewayRecord updateGateway(GatewayRecord gateway) throws Exception {
+        String sql = """
+                UPDATE clever_gateway SET
+                  name=?,url=?,transport=?,auth_type=?,oauth_config_enc=?,enabled=?,visibility=?,team_id=?,owner_id=?,add_headers_enc=?,
+                  remove_headers_json=?,updated_at=?,version=version+1
+                WHERE id=? AND version=?
+                """;
+        try (Connection c = dataSource.getConnection()) {
+            boolean previousAutoCommit = c.getAutoCommit();
+            c.setAutoCommit(false);
+            String oldVisibility = null;
+            String oldTeamId = null;
+            String oldOwnerId = null;
+            try (PreparedStatement old = c.prepareStatement(
+                    "SELECT visibility,team_id,owner_id FROM clever_gateway WHERE id=?")) {
+                old.setString(1, gateway.id());
+                try (ResultSet rs = old.executeQuery()) {
+                    if (rs.next()) {
+                        oldVisibility = rs.getString(1);
+                        oldTeamId = rs.getString(2);
+                        oldOwnerId = rs.getString(3);
+                    }
+                }
+            }
+            try (PreparedStatement ps = c.prepareStatement(sql)) {
+                int i = 1;
+                ps.setString(i++, gateway.name());
+                ps.setString(i++, gateway.url());
+                ps.setString(i++, gateway.transport());
+                ps.setString(i++, gateway.authType());
+                ps.setString(i++, encryptedJson(gateway.oauthConfig()));
+                ps.setBoolean(i++, gateway.enabled());
+                ps.setString(i++, gateway.visibility().wireValue());
+                setNullable(ps, i++, gateway.teamId());
+                setNullable(ps, i++, gateway.ownerId());
+                ps.setString(i++, encryptedHeaders(gateway.addHeaders()));
+                ps.setString(i++, JSON.writeValueAsString(gateway.removeHeaders()));
+                ps.setLong(i++, gateway.updatedAt());
+                ps.setString(i++, gateway.id());
+                ps.setLong(i, gateway.version());
+                if (ps.executeUpdate() != 1) throw new OptimisticLockException(
+                        "Gateway was modified concurrently or does not exist: " + gateway.id());
+
+                // Children inherit only the Gateway authorization boundary. Updating unrelated Gateway
+                // configuration must not churn child versions/timestamps. When the boundary really changes,
+                // retarget children in the same transaction so public->private/team cannot leave stale rows.
+                boolean authorizationBoundaryChanged = !Objects.equals(oldVisibility, gateway.visibility().wireValue())
+                        || !Objects.equals(oldTeamId, gateway.teamId())
+                        || !Objects.equals(oldOwnerId, gateway.ownerId());
+                if (authorizationBoundaryChanged) {
+                    for (String table : List.of("clever_tool", "clever_resource", "clever_prompt")) {
+                        try (PreparedStatement child = c.prepareStatement(
+                                "UPDATE " + table + " SET visibility=?,team_id=?,owner_id=?,updated_at=?,version=version+1 WHERE gateway_id=?")) {
+                            child.setString(1, gateway.visibility().wireValue());
+                            setNullable(child, 2, gateway.teamId());
+                            setNullable(child, 3, gateway.ownerId());
+                            child.setLong(4, gateway.updatedAt());
+                            child.setString(5, gateway.id());
+                            child.executeUpdate();
+                        }
+                    }
+                }
+                c.commit();
+            } catch (Exception e) {
+                c.rollback();
+                throw e;
+            } finally {
+                c.setAutoCommit(previousAutoCommit);
+            }
+        }
+        return getGateway(gateway.id()).orElseThrow();
+    }
+
+    @Override
+    public boolean deleteGateway(String id) throws Exception {
+        try (Connection c = dataSource.getConnection();
+             PreparedStatement ps = c.prepareStatement("DELETE FROM clever_gateway WHERE id=?")) {
+            ps.setString(1, id);
+            return ps.executeUpdate() == 1;
+        }
+    }
+
+    @Override
+    public void replaceSnapshot(String gatewayId, List<ToolRecord> tools,
+                                List<ResourceRecord> resources, List<PromptRecord> prompts) throws Exception {
+        // Stable-ID synchronization is deliberate. Virtual Server association tables reference child IDs;
+        // deleting every child before re-inserting the same IDs would trigger ON DELETE CASCADE and silently
+        // destroy those associations. Update existing rows in place, insert newly discovered rows, and delete
+        // only records that actually disappeared upstream.
+        try (Connection c = dataSource.getConnection()) {
+            boolean previousAutoCommit = c.getAutoCommit();
+            c.setAutoCommit(false);
+            try {
+                syncTools(c, gatewayId, tools);
+                syncResources(c, gatewayId, resources);
+                syncPrompts(c, gatewayId, prompts);
+                c.commit();
+            } catch (Exception e) {
+                c.rollback();
+                throw e;
+            } finally {
+                c.setAutoCommit(previousAutoCommit);
+            }
+        }
+    }
+
+    @Override
+    public List<ToolRecord> listTools() throws Exception { return listTools(false); }
+
+    @Override
+    public List<ToolRecord> listTools(boolean includeInactive) throws Exception {
+        String where = includeInactive ? "" : " WHERE t.enabled=TRUE AND g.enabled=TRUE";
+        return queryTools("SELECT t.* FROM clever_tool t JOIN clever_gateway g ON g.id=t.gateway_id" +
+                where + " ORDER BY t.name,t.id", null);
+    }
+
+    @Override
+    public Optional<ToolRecord> getTool(String id) throws Exception {
+        List<ToolRecord> values = queryTools("SELECT t.* FROM clever_tool t WHERE t.id=?", id);
+        return values.isEmpty() ? Optional.empty() : Optional.of(values.getFirst());
+    }
+
+    @Override
+    public List<ResourceRecord> listResources() throws Exception { return listResources(false); }
+
+    @Override
+    public Optional<ResourceRecord> getResource(String id) throws Exception {
+        List<ResourceRecord> values = queryResources("SELECT r.* FROM clever_resource r WHERE r.id=?", id);
+        return values.isEmpty() ? Optional.empty() : Optional.of(values.getFirst());
+    }
+
+    @Override
+    public List<ResourceRecord> listResources(boolean includeInactive) throws Exception {
+        String where = includeInactive ? "" : " WHERE r.enabled=TRUE AND g.enabled=TRUE";
+        return queryResources("SELECT r.* FROM clever_resource r JOIN clever_gateway g ON g.id=r.gateway_id" +
+                where + " ORDER BY r.uri,r.id", null);
+    }
+
+    @Override
+    public List<PromptRecord> listPrompts() throws Exception { return listPrompts(false); }
+
+    @Override
+    public Optional<PromptRecord> getPrompt(String id) throws Exception {
+        List<PromptRecord> values = queryPrompts("SELECT p.* FROM clever_prompt p WHERE p.id=?", id);
+        return values.isEmpty() ? Optional.empty() : Optional.of(values.getFirst());
+    }
+
+    @Override
+    public List<PromptRecord> listPrompts(boolean includeInactive) throws Exception {
+        String where = includeInactive ? "" : " WHERE p.enabled=TRUE AND g.enabled=TRUE";
+        return queryPrompts("SELECT p.* FROM clever_prompt p JOIN clever_gateway g ON g.id=p.gateway_id" +
+                where + " ORDER BY p.name,p.id", null);
+    }
+
+    @Override
+    public List<ToolRecord> findToolsByName(String name) throws Exception {
+        return queryTools("SELECT t.* FROM clever_tool t JOIN clever_gateway g ON g.id=t.gateway_id " +
+                "WHERE t.enabled=TRUE AND g.enabled=TRUE AND t.name_hash=? ORDER BY t.id", StableKeyHash.sha256(name))
+                .stream().filter(value -> value.name().equals(name)).toList();
+    }
+
+    @Override
+    public List<ResourceRecord> findResourcesByUri(String uri) throws Exception {
+        return queryResources("SELECT r.* FROM clever_resource r JOIN clever_gateway g ON g.id=r.gateway_id " +
+                "WHERE r.enabled=TRUE AND g.enabled=TRUE AND r.uri_hash=? ORDER BY r.id", StableKeyHash.sha256(uri))
+                .stream().filter(value -> value.uri().equals(uri)).toList();
+    }
+
+    @Override
+    public List<PromptRecord> findPromptsByName(String name) throws Exception {
+        return queryPrompts("SELECT p.* FROM clever_prompt p JOIN clever_gateway g ON g.id=p.gateway_id " +
+                "WHERE p.enabled=TRUE AND g.enabled=TRUE AND p.name_hash=? ORDER BY p.id", StableKeyHash.sha256(name))
+                .stream().filter(value -> value.name().equals(name)).toList();
+    }
+
+    private GatewayRecord readGateway(ResultSet rs) throws Exception {
+        String encrypted = rs.getString("add_headers_enc");
+        Map<String, String> addHeaders = Map.of();
+        if (encrypted != null && !encrypted.isBlank()) {
+            addHeaders = JSON.readValue(secretCipher.decrypt(encrypted), STRING_MAP);
+        }
+        List<String> removeHeaders = JSON.readValue(rs.getString("remove_headers_json"), STRING_LIST);
+        JsonNode oauthConfig = decryptedJson(rs.getString("oauth_config_enc"));
+        return new GatewayRecord(
+                rs.getString("id"), rs.getString("name"), rs.getString("url"), rs.getString("transport"),
+                rs.getString("auth_type"), oauthConfig, rs.getBoolean("enabled"),
+                Visibility.parse(rs.getString("visibility")), rs.getString("team_id"),
+                rs.getString("owner_id"), addHeaders, removeHeaders, rs.getLong("created_at"),
+                rs.getLong("updated_at"), rs.getLong("version"), rs.getInt("tool_count"),
+                rs.getInt("prompt_count"), rs.getInt("resource_count"));
+    }
+
+    private void bindGateway(PreparedStatement ps, GatewayRecord gateway) throws Exception {
+        int i = 1;
+        ps.setString(i++, gateway.id());
+        ps.setString(i++, gateway.name());
+        ps.setString(i++, gateway.url());
+        ps.setString(i++, gateway.transport());
+        ps.setString(i++, gateway.authType());
+        ps.setString(i++, encryptedJson(gateway.oauthConfig()));
+        ps.setBoolean(i++, gateway.enabled());
+        ps.setString(i++, gateway.visibility().wireValue());
+        setNullable(ps, i++, gateway.teamId());
+        setNullable(ps, i++, gateway.ownerId());
+        ps.setString(i++, encryptedHeaders(gateway.addHeaders()));
+        ps.setString(i++, JSON.writeValueAsString(gateway.removeHeaders()));
+        ps.setLong(i++, gateway.createdAt());
+        ps.setLong(i++, gateway.updatedAt());
+        ps.setLong(i, gateway.version());
+    }
+
+    private String encryptedHeaders(Map<String, String> headers) throws Exception {
+        if (headers == null || headers.isEmpty()) return null;
+        return secretCipher.encrypt(JSON.writeValueAsString(headers));
+    }
+
+    private String encryptedJson(JsonNode value) throws Exception {
+        if (value == null || value.isNull() || value.isEmpty()) return null;
+        return secretCipher.encrypt(JSON.writeValueAsString(value));
+    }
+
+    private JsonNode decryptedJson(String encrypted) throws Exception {
+        if (encrypted == null || encrypted.isBlank()) return null;
+        return JSON.readTree(secretCipher.decrypt(encrypted));
+    }
+
+    private static void syncTools(Connection c, String gatewayId, List<ToolRecord> tools) throws Exception {
+        Map<String, ToolRecord> existing = loadTools(c, gatewayId);
+        Set<String> incoming = new HashSet<>();
+        String update = """
+                UPDATE clever_tool SET name=?,name_hash=?,description=?,input_schema=?,output_schema=?,annotations=?,meta=?,enabled=?,
+                  visibility=?,team_id=?,owner_id=?,updated_at=?,version=version+1
+                WHERE id=? AND gateway_id=?
+                """;
+        String insert = """
+                INSERT INTO clever_tool
+                (id,gateway_id,name,name_hash,description,input_schema,output_schema,annotations,meta,enabled,visibility,
+                 team_id,owner_id,created_at,updated_at,version) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                """;
+        try (PreparedStatement up = c.prepareStatement(update); PreparedStatement in = c.prepareStatement(insert)) {
+            for (ToolRecord r : tools) {
+                if (!gatewayId.equals(r.gatewayId())) throw new IllegalArgumentException("Tool gateway mismatch: " + r.id());
+                if (!incoming.add(r.id())) throw new IllegalArgumentException("Duplicate tool id in snapshot: " + r.id());
+                ToolRecord current = existing.get(r.id());
+                if (current != null && sameToolContent(current, r)) continue;
+                if (current == null) {
+                    bindToolInsert(in, r);
+                    continue;
+                }
+                int i = 1;
+                up.setString(i++, r.name()); up.setString(i++, StableKeyHash.sha256(r.name()));
+                setNullable(up, i++, r.description()); up.setString(i++, json(r.inputSchema()));
+                setNullable(up, i++, jsonNullable(r.outputSchema())); setNullable(up, i++, jsonNullable(r.annotations()));
+                setNullable(up, i++, jsonNullable(r.meta())); up.setBoolean(i++, r.enabled());
+                up.setString(i++, r.visibility().wireValue()); setNullable(up, i++, r.teamId()); setNullable(up, i++, r.ownerId());
+                up.setLong(i++, r.updatedAt()); up.setString(i++, r.id()); up.setString(i, gatewayId);
+                if (up.executeUpdate() != 1) throw new IllegalStateException("Tool disappeared during snapshot sync: " + r.id());
+            }
+        }
+        deleteMissing(c, "clever_tool", gatewayId, incoming);
+    }
+
+    private static void syncResources(Connection c, String gatewayId, List<ResourceRecord> resources) throws Exception {
+        Map<String, ResourceRecord> existing = loadResources(c, gatewayId);
+        Set<String> incoming = new HashSet<>();
+        String update = """
+                UPDATE clever_resource SET uri=?,uri_hash=?,name=?,description=?,mime_type=?,meta=?,enabled=?,visibility=?,team_id=?,
+                  owner_id=?,updated_at=?,version=version+1 WHERE id=? AND gateway_id=?
+                """;
+        String insert = """
+                INSERT INTO clever_resource
+                (id,gateway_id,uri,uri_hash,name,description,mime_type,meta,enabled,visibility,team_id,owner_id,created_at,updated_at,version)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                """;
+        try (PreparedStatement up = c.prepareStatement(update); PreparedStatement in = c.prepareStatement(insert)) {
+            for (ResourceRecord r : resources) {
+                if (!gatewayId.equals(r.gatewayId())) throw new IllegalArgumentException("Resource gateway mismatch: " + r.id());
+                if (!incoming.add(r.id())) throw new IllegalArgumentException("Duplicate resource id in snapshot: " + r.id());
+                ResourceRecord current = existing.get(r.id());
+                if (current != null && sameResourceContent(current, r)) continue;
+                if (current == null) {
+                    bindResourceInsert(in, r);
+                    continue;
+                }
+                int i = 1;
+                up.setString(i++, r.uri()); up.setString(i++, StableKeyHash.sha256(r.uri()));
+                setNullable(up, i++, r.name()); setNullable(up, i++, r.description());
+                setNullable(up, i++, r.mimeType()); setNullable(up, i++, jsonNullable(r.meta())); up.setBoolean(i++, r.enabled());
+                up.setString(i++, r.visibility().wireValue()); setNullable(up, i++, r.teamId()); setNullable(up, i++, r.ownerId());
+                up.setLong(i++, r.updatedAt()); up.setString(i++, r.id()); up.setString(i, gatewayId);
+                if (up.executeUpdate() != 1) throw new IllegalStateException("Resource disappeared during snapshot sync: " + r.id());
+            }
+        }
+        deleteMissing(c, "clever_resource", gatewayId, incoming);
+    }
+
+    private static void syncPrompts(Connection c, String gatewayId, List<PromptRecord> prompts) throws Exception {
+        Map<String, PromptRecord> existing = loadPrompts(c, gatewayId);
+        Set<String> incoming = new HashSet<>();
+        String update = """
+                UPDATE clever_prompt SET name=?,name_hash=?,description=?,arguments_json=?,meta=?,enabled=?,visibility=?,team_id=?,owner_id=?,
+                  updated_at=?,version=version+1 WHERE id=? AND gateway_id=?
+                """;
+        String insert = """
+                INSERT INTO clever_prompt
+                (id,gateway_id,name,name_hash,description,arguments_json,meta,enabled,visibility,team_id,owner_id,created_at,updated_at,version)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                """;
+        try (PreparedStatement up = c.prepareStatement(update); PreparedStatement in = c.prepareStatement(insert)) {
+            for (PromptRecord r : prompts) {
+                if (!gatewayId.equals(r.gatewayId())) throw new IllegalArgumentException("Prompt gateway mismatch: " + r.id());
+                if (!incoming.add(r.id())) throw new IllegalArgumentException("Duplicate prompt id in snapshot: " + r.id());
+                PromptRecord current = existing.get(r.id());
+                if (current != null && samePromptContent(current, r)) continue;
+                if (current == null) {
+                    bindPromptInsert(in, r);
+                    continue;
+                }
+                int i = 1;
+                up.setString(i++, r.name()); up.setString(i++, StableKeyHash.sha256(r.name()));
+                setNullable(up, i++, r.description()); up.setString(i++, json(r.arguments()));
+                setNullable(up, i++, jsonNullable(r.meta())); up.setBoolean(i++, r.enabled());
+                up.setString(i++, r.visibility().wireValue()); setNullable(up, i++, r.teamId()); setNullable(up, i++, r.ownerId());
+                up.setLong(i++, r.updatedAt()); up.setString(i++, r.id()); up.setString(i, gatewayId);
+                if (up.executeUpdate() != 1) throw new IllegalStateException("Prompt disappeared during snapshot sync: " + r.id());
+            }
+        }
+        deleteMissing(c, "clever_prompt", gatewayId, incoming);
+    }
+
+    private static Map<String, ToolRecord> loadTools(Connection c, String gatewayId) throws Exception {
+        Map<String, ToolRecord> result = new HashMap<>();
+        try (PreparedStatement ps = c.prepareStatement("SELECT * FROM clever_tool WHERE gateway_id=?")) {
+            ps.setString(1, gatewayId);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    ToolRecord value = readTool(rs);
+                    result.put(value.id(), value);
+                }
+            }
+        }
+        return result;
+    }
+
+    private static Map<String, ResourceRecord> loadResources(Connection c, String gatewayId) throws Exception {
+        Map<String, ResourceRecord> result = new HashMap<>();
+        try (PreparedStatement ps = c.prepareStatement("SELECT * FROM clever_resource WHERE gateway_id=?")) {
+            ps.setString(1, gatewayId);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    ResourceRecord value = readResource(rs);
+                    result.put(value.id(), value);
+                }
+            }
+        }
+        return result;
+    }
+
+    private static Map<String, PromptRecord> loadPrompts(Connection c, String gatewayId) throws Exception {
+        Map<String, PromptRecord> result = new HashMap<>();
+        try (PreparedStatement ps = c.prepareStatement("SELECT * FROM clever_prompt WHERE gateway_id=?")) {
+            ps.setString(1, gatewayId);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    PromptRecord value = readPrompt(rs);
+                    result.put(value.id(), value);
+                }
+            }
+        }
+        return result;
+    }
+
+    private static boolean sameToolContent(ToolRecord left, ToolRecord right) {
+        return Objects.equals(left.gatewayId(), right.gatewayId())
+                && Objects.equals(left.name(), right.name())
+                && Objects.equals(left.description(), right.description())
+                && Objects.equals(left.inputSchema(), right.inputSchema())
+                && Objects.equals(left.outputSchema(), right.outputSchema())
+                && Objects.equals(left.annotations(), right.annotations())
+                && Objects.equals(left.meta(), right.meta())
+                && left.enabled() == right.enabled()
+                && left.visibility() == right.visibility()
+                && Objects.equals(left.teamId(), right.teamId())
+                && Objects.equals(left.ownerId(), right.ownerId());
+    }
+
+    private static boolean sameResourceContent(ResourceRecord left, ResourceRecord right) {
+        return Objects.equals(left.gatewayId(), right.gatewayId())
+                && Objects.equals(left.uri(), right.uri())
+                && Objects.equals(left.name(), right.name())
+                && Objects.equals(left.description(), right.description())
+                && Objects.equals(left.mimeType(), right.mimeType())
+                && Objects.equals(left.meta(), right.meta())
+                && left.enabled() == right.enabled()
+                && left.visibility() == right.visibility()
+                && Objects.equals(left.teamId(), right.teamId())
+                && Objects.equals(left.ownerId(), right.ownerId());
+    }
+
+    private static boolean samePromptContent(PromptRecord left, PromptRecord right) {
+        return Objects.equals(left.gatewayId(), right.gatewayId())
+                && Objects.equals(left.name(), right.name())
+                && Objects.equals(left.description(), right.description())
+                && Objects.equals(left.arguments(), right.arguments())
+                && Objects.equals(left.meta(), right.meta())
+                && left.enabled() == right.enabled()
+                && left.visibility() == right.visibility()
+                && Objects.equals(left.teamId(), right.teamId())
+                && Objects.equals(left.ownerId(), right.ownerId());
+    }
+
+    private static void deleteMissing(Connection c, String table, String gatewayId, java.util.Set<String> incoming) throws SQLException {
+        java.util.ArrayList<String> existing = new java.util.ArrayList<>();
+        try (PreparedStatement ps = c.prepareStatement("SELECT id FROM " + table + " WHERE gateway_id=?")) {
+            ps.setString(1, gatewayId);
+            try (ResultSet rs = ps.executeQuery()) { while (rs.next()) existing.add(rs.getString(1)); }
+        }
+        try (PreparedStatement ps = c.prepareStatement("DELETE FROM " + table + " WHERE gateway_id=? AND id=?")) {
+            for (String id : existing) {
+                if (incoming.contains(id)) continue;
+                ps.setString(1, gatewayId); ps.setString(2, id); ps.addBatch();
+            }
+            ps.executeBatch();
+        }
+    }
+
+    private static void bindToolInsert(PreparedStatement ps, ToolRecord r) throws Exception {
+        int i = 1;
+        ps.setString(i++, r.id()); ps.setString(i++, r.gatewayId()); ps.setString(i++, r.name());
+        ps.setString(i++, StableKeyHash.sha256(r.name()));
+        setNullable(ps, i++, r.description()); ps.setString(i++, json(r.inputSchema()));
+        setNullable(ps, i++, jsonNullable(r.outputSchema())); setNullable(ps, i++, jsonNullable(r.annotations()));
+        setNullable(ps, i++, jsonNullable(r.meta())); ps.setBoolean(i++, r.enabled());
+        ps.setString(i++, r.visibility().wireValue()); setNullable(ps, i++, r.teamId()); setNullable(ps, i++, r.ownerId());
+        ps.setLong(i++, r.createdAt()); ps.setLong(i++, r.updatedAt()); ps.setLong(i, r.version()); ps.executeUpdate();
+    }
+
+    private static void bindResourceInsert(PreparedStatement ps, ResourceRecord r) throws Exception {
+        int i = 1;
+        ps.setString(i++, r.id()); ps.setString(i++, r.gatewayId()); ps.setString(i++, r.uri());
+        ps.setString(i++, StableKeyHash.sha256(r.uri()));
+        setNullable(ps, i++, r.name()); setNullable(ps, i++, r.description()); setNullable(ps, i++, r.mimeType());
+        setNullable(ps, i++, jsonNullable(r.meta())); ps.setBoolean(i++, r.enabled());
+        ps.setString(i++, r.visibility().wireValue()); setNullable(ps, i++, r.teamId()); setNullable(ps, i++, r.ownerId());
+        ps.setLong(i++, r.createdAt()); ps.setLong(i++, r.updatedAt()); ps.setLong(i, r.version()); ps.executeUpdate();
+    }
+
+    private static void bindPromptInsert(PreparedStatement ps, PromptRecord r) throws Exception {
+        int i = 1;
+        ps.setString(i++, r.id()); ps.setString(i++, r.gatewayId()); ps.setString(i++, r.name());
+        ps.setString(i++, StableKeyHash.sha256(r.name()));
+        setNullable(ps, i++, r.description()); ps.setString(i++, json(r.arguments())); setNullable(ps, i++, jsonNullable(r.meta()));
+        ps.setBoolean(i++, r.enabled()); ps.setString(i++, r.visibility().wireValue()); setNullable(ps, i++, r.teamId());
+        setNullable(ps, i++, r.ownerId()); ps.setLong(i++, r.createdAt()); ps.setLong(i++, r.updatedAt()); ps.setLong(i, r.version());
+        ps.executeUpdate();
+    }
+
+    private List<ToolRecord> queryTools(String sql, String parameter) throws Exception {
+        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
+            if (parameter != null) ps.setString(1, parameter);
+            try (ResultSet rs = ps.executeQuery()) {
+                List<ToolRecord> result = new ArrayList<>();
+                while (rs.next()) result.add(readTool(rs));
+                return List.copyOf(result);
+            }
+        }
+    }
+
+    private List<ResourceRecord> queryResources(String sql, String parameter) throws Exception {
+        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
+            if (parameter != null) ps.setString(1, parameter);
+            try (ResultSet rs = ps.executeQuery()) {
+                List<ResourceRecord> result = new ArrayList<>();
+                while (rs.next()) result.add(readResource(rs));
+                return List.copyOf(result);
+            }
+        }
+    }
+
+    private List<PromptRecord> queryPrompts(String sql, String parameter) throws Exception {
+        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
+            if (parameter != null) ps.setString(1, parameter);
+            try (ResultSet rs = ps.executeQuery()) {
+                List<PromptRecord> result = new ArrayList<>();
+                while (rs.next()) result.add(readPrompt(rs));
+                return List.copyOf(result);
+            }
+        }
+    }
+
+    private static ToolRecord readTool(ResultSet rs) throws Exception {
+        return new ToolRecord(
+                rs.getString("id"), rs.getString("gateway_id"), rs.getString("name"),
+                rs.getString("description"), parse(rs.getString("input_schema")), parseNullable(rs.getString("output_schema")),
+                parseNullable(rs.getString("annotations")), parseNullable(rs.getString("meta")), rs.getBoolean("enabled"),
+                Visibility.parse(rs.getString("visibility")), rs.getString("team_id"), rs.getString("owner_id"),
+                rs.getLong("created_at"), rs.getLong("updated_at"), rs.getLong("version"));
+    }
+
+    private static ResourceRecord readResource(ResultSet rs) throws Exception {
+        return new ResourceRecord(
+                rs.getString("id"), rs.getString("gateway_id"), rs.getString("uri"), rs.getString("name"),
+                rs.getString("description"), rs.getString("mime_type"), parseNullable(rs.getString("meta")),
+                rs.getBoolean("enabled"), Visibility.parse(rs.getString("visibility")), rs.getString("team_id"),
+                rs.getString("owner_id"), rs.getLong("created_at"), rs.getLong("updated_at"), rs.getLong("version"));
+    }
+
+    private static PromptRecord readPrompt(ResultSet rs) throws Exception {
+        return new PromptRecord(
+                rs.getString("id"), rs.getString("gateway_id"), rs.getString("name"), rs.getString("description"),
+                parse(rs.getString("arguments_json")), parseNullable(rs.getString("meta")), rs.getBoolean("enabled"),
+                Visibility.parse(rs.getString("visibility")), rs.getString("team_id"), rs.getString("owner_id"),
+                rs.getLong("created_at"), rs.getLong("updated_at"), rs.getLong("version"));
+    }
+
+    private static String json(JsonNode node) throws Exception {
+        return JSON.writeValueAsString(node == null ? JSON.createObjectNode() : node);
+    }
+
+    private static String jsonNullable(JsonNode node) throws Exception {
+        return node == null || node.isNull() || node.isMissingNode() ? null : JSON.writeValueAsString(node);
+    }
+
+    private static JsonNode parse(String value) throws Exception {
+        return JSON.readTree(value);
+    }
+
+    private static JsonNode parseNullable(String value) throws Exception {
+        return value == null ? null : JSON.readTree(value);
+    }
+
+    private static void setNullable(PreparedStatement ps, int index, String value) throws SQLException {
+        if (value == null) ps.setNull(index, Types.VARCHAR); else ps.setString(index, value);
+    }
+}

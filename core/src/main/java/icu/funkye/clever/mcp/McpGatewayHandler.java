@@ -1,0 +1,245 @@
+package icu.funkye.clever.mcp;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import icu.funkye.clever.auth.AuthService;
+import icu.funkye.clever.auth.AuthenticationException;
+import icu.funkye.clever.auth.Principal;
+import icu.funkye.clever.observability.PlatformRuntimeMetrics;
+import icu.funkye.clever.routing.GatewayHandler;
+import icu.funkye.clever.routing.GatewayRequest;
+import icu.funkye.clever.routing.GatewayResponse;
+import icu.funkye.clever.subscriptions.SubscriptionService;
+
+public final class McpGatewayHandler implements GatewayHandler {
+    public static final String PROTOCOL_VERSION = "2026-07-28";
+    private static final int CACHE_TTL_MS = 0;
+    private static final ObjectMapper JSON = new ObjectMapper();
+
+    private final McpRequestValidator validator = new McpRequestValidator(JSON, PROTOCOL_VERSION);
+    private final McpGatewayService service;
+    private final AuthService authService;
+    private final boolean authRequired;
+    private final SubscriptionService subscriptions;
+    private final String serverId;
+    private final PlatformRuntimeMetrics metrics;
+
+    public McpGatewayHandler() {
+        this(McpGatewayService.empty(JSON), null, false);
+    }
+
+    public McpGatewayHandler(McpGatewayService service) {
+        this(service, null, false);
+    }
+
+    public McpGatewayHandler(McpGatewayService service, AuthService authService, boolean authRequired) {
+        this(service, authService, authRequired, null, null);
+    }
+
+    public McpGatewayHandler(McpGatewayService service, AuthService authService, boolean authRequired,
+                             SubscriptionService subscriptions, String serverId) {
+        this(service, authService, authRequired, subscriptions, serverId, PlatformRuntimeMetrics.disabled());
+    }
+
+    public McpGatewayHandler(McpGatewayService service, AuthService authService, boolean authRequired,
+                             SubscriptionService subscriptions, String serverId, PlatformRuntimeMetrics metrics) {
+        this.service = service;
+        this.authService = authService;
+        this.authRequired = authRequired;
+        this.subscriptions = subscriptions;
+        this.serverId = serverId;
+        this.metrics = java.util.Objects.requireNonNull(metrics, "metrics");
+    }
+
+    @Override
+    public GatewayResponse handle(GatewayRequest request) {
+        long started = metrics.startTimer();
+        if (authService != null) {
+            Principal principal;
+            try {
+                principal = authService.authenticate(request);
+            } catch (AuthenticationException e) {
+                return observed("other", "client_error", started, unauthorized(e.getMessage()));
+            }
+            if (authRequired && !principal.authenticated()) {
+                return observed("other", "client_error", started, unauthorized("Authentication required"));
+            }
+            request = request.withPrincipal(principal);
+        }
+        McpEnvelope envelope;
+        try {
+            envelope = validator.validate(request);
+        } catch (McpProtocolException e) {
+            ObjectNode error = rpcError(e.id(), e.rpcCode(), e.getMessage());
+            if (e.data() != null) ((ObjectNode) error.get("error")).set("data", e.data());
+            return observed("other", "client_error", started, GatewayResponse.json(e.httpStatus(), error.toString()));
+        }
+
+        String method = envelope.method();
+        if (envelope.notification()) {
+            return observed(method, "success", started, GatewayResponse.empty(202));
+        }
+
+        if ("subscriptions/listen".equals(method)) {
+            if (subscriptions == null) {
+                return observed(method, "client_error", started, GatewayResponse.json(404,
+                        rpcError(envelope.id(), -32601, "Method not found: subscriptions/listen").toString()));
+            }
+            try {
+                return observed(method, "success", started,
+                        subscriptions.listen(envelope.id(), envelope.params(), request, serverId));
+            } catch (McpServiceException e) {
+                ObjectNode error = rpcError(envelope.id(), e.code(), e.getMessage());
+                if (e.data() != null) ((ObjectNode) error.get("error")).set("data", e.data());
+                int httpStatus = isMissingRequiredCapability(e) ? 400 : 200;
+                return observed(method, mcpOutcome(e), started, GatewayResponse.json(httpStatus, error.toString()));
+            } catch (Exception e) {
+                return observed(method, "internal_error", started, GatewayResponse.json(200,
+                        rpcError(envelope.id(), -32603, "Unable to establish subscription").toString()));
+            }
+        }
+
+        try {
+            ObjectNode response = switch (method) {
+                case "server/discover" -> discover(envelope.id());
+                case "tools/list" -> list(envelope.id(), "tools", service.listTools(request));
+                case "resources/list" -> list(envelope.id(), "resources", service.listResources(request));
+                case "prompts/list" -> list(envelope.id(), "prompts", service.listPrompts(request));
+                case "tools/call" -> result(envelope.id(), service.callTool(
+                        envelope.params().path("name").asText(), envelope.params(), request));
+                case "resources/read" -> cacheableResult(envelope.id(), service.readResource(
+                        envelope.params().path("uri").asText(), envelope.params(), request));
+                case "prompts/get" -> result(envelope.id(), service.getPrompt(
+                        envelope.params().path("name").asText(), envelope.params(), request));
+                case "tasks/get" -> result(envelope.id(), service.getTask(envelope.params(), request));
+                case "tasks/update" -> result(envelope.id(), service.updateTask(envelope.params(), request));
+                case "tasks/cancel" -> result(envelope.id(), service.cancelTask(envelope.params(), request));
+                default -> null;
+            };
+            if (response == null) {
+                return observed(method, "client_error", started, GatewayResponse.json(404,
+                        rpcError(envelope.id(), -32601, "Method not found: " + method).toString()));
+            }
+            return observed(method, "success", started, GatewayResponse.json(200, response.toString()));
+        } catch (McpServiceException e) {
+            ObjectNode error = rpcError(envelope.id(), e.code(), e.getMessage());
+            if (e.data() != null) ((ObjectNode) error.get("error")).set("data", e.data());
+            int httpStatus = (e.code() == McpRequestValidator.HEADER_MISMATCH
+                    || isMissingRequiredCapability(e))
+                    ? 400 : 200;
+            return observed(method, mcpOutcome(e), started, GatewayResponse.json(httpStatus, error.toString()));
+        } catch (UnsupportedOperationException e) {
+            return observed(method, "client_error", started,
+                    GatewayResponse.json(404, rpcError(envelope.id(), -32601, e.getMessage()).toString()));
+        } catch (Exception e) {
+            return observed(method, "internal_error", started,
+                    GatewayResponse.json(200, rpcError(envelope.id(), -32603, "Gateway execution failed").toString()));
+        }
+    }
+
+    private GatewayResponse observed(String method, String outcome, long started, GatewayResponse response) {
+        metrics.observeMcp(method, outcome, started);
+        return response;
+    }
+
+    private static String mcpOutcome(McpServiceException error) {
+        if (error.code() == -32600 || error.code() == -32601 || error.code() == -32602
+                || error.code() == McpRequestValidator.HEADER_MISMATCH
+                || isMissingRequiredCapability(error)) {
+            return "client_error";
+        }
+        if (error.code() == -32001) return "upstream_error";
+        return "internal_error";
+    }
+
+    private ObjectNode discover(JsonNode id) {
+        ObjectNode response = rpcResult(id);
+        ObjectNode result = (ObjectNode) response.get("result");
+        result.putArray("supportedVersions").add(PROTOCOL_VERSION);
+        result.set("capabilities", service.capabilities());
+        result.put("instructions", "Clever MCP gateway: stateless 2026-07-28 data plane");
+        result.put("ttlMs", CACHE_TTL_MS);
+        result.put("cacheScope", "private");
+        ObjectNode serverInfo = result.putObject("_meta").putObject("io.modelcontextprotocol/serverInfo");
+        serverInfo.put("name", "clever");
+        serverInfo.put("version", "0.3.0-SNAPSHOT");
+        return response;
+    }
+
+    private static ObjectNode list(JsonNode id, String field, ArrayNode values) {
+        ObjectNode response = rpcResult(id);
+        ObjectNode result = (ObjectNode) response.get("result");
+        result.set(field, values);
+        result.put("ttlMs", CACHE_TTL_MS);
+        result.put("cacheScope", "private");
+        return response;
+    }
+
+    private static ObjectNode cacheableResult(JsonNode id, JsonNode value) {
+        ObjectNode response = result(id, value);
+        JsonNode result = response.get("result");
+        if (result instanceof ObjectNode object) {
+            if (!object.has("ttlMs")) object.put("ttlMs", CACHE_TTL_MS);
+            if (!object.has("cacheScope")) object.put("cacheScope", "private");
+        }
+        return response;
+    }
+
+    private static ObjectNode result(JsonNode id, JsonNode value) {
+        ObjectNode response = JSON.createObjectNode();
+        response.put("jsonrpc", "2.0");
+        if (id == null) response.putNull("id"); else response.set("id", id);
+        response.set("result", value == null ? JSON.nullNode() : value);
+        if (response.get("result") instanceof ObjectNode object && !object.has("resultType")) {
+            object.put("resultType", "complete");
+        }
+        stampServerInfo(response.get("result"));
+        return response;
+    }
+
+    private static ObjectNode rpcResult(JsonNode id) {
+        ObjectNode response = JSON.createObjectNode();
+        response.put("jsonrpc", "2.0");
+        if (id == null) response.putNull("id"); else response.set("id", id);
+        ObjectNode result = response.putObject("result");
+        result.put("resultType", "complete");
+        stampServerInfo(result);
+        return response;
+    }
+
+    private static void stampServerInfo(JsonNode result) {
+        if (!(result instanceof ObjectNode object)) return;
+        ObjectNode meta = object.withObject("_meta");
+        // This result crosses Clever's downstream trust boundary. The immediate server identity is Clever,
+        // never an arbitrary upstream serverInfo value returned by a federated backend.
+        ObjectNode serverInfo = meta.putObject("io.modelcontextprotocol/serverInfo");
+        serverInfo.put("name", "clever");
+        serverInfo.put("version", "0.3.0-SNAPSHOT");
+    }
+
+    private static GatewayResponse unauthorized(String message) {
+        ObjectNode body = JSON.createObjectNode().put("detail", message == null ? "Unauthorized" : message);
+        return new GatewayResponse(401, java.util.Map.of(
+                "content-type", "application/json; charset=utf-8",
+                "www-authenticate", "Bearer realm=\"clever-mcp\""),
+                body.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    }
+
+    private static ObjectNode rpcError(JsonNode id, int code, String message) {
+        ObjectNode response = JSON.createObjectNode();
+        response.put("jsonrpc", "2.0");
+        if (id == null) response.putNull("id"); else response.set("id", id);
+        ObjectNode error = response.putObject("error");
+        error.put("code", code);
+        error.put("message", message == null ? "MCP error" : message);
+        return response;
+    }
+
+    private static boolean isMissingRequiredCapability(McpServiceException error) {
+        return error.code() == icu.funkye.clever.tasks.TaskCapability.MISSING_REQUIRED_CLIENT_CAPABILITY
+                && error.data() != null
+                && error.data().path("requiredCapabilities").isObject();
+    }
+}

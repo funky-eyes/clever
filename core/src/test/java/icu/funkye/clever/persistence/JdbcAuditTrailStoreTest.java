@@ -1,0 +1,59 @@
+package icu.funkye.clever.persistence;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import icu.funkye.clever.audit.AuditAction;
+import icu.funkye.clever.audit.AuditQuery;
+import icu.funkye.clever.audit.AuditRecord;
+import icu.funkye.clever.persistence.jdbc.JdbcAuditTrailStore;
+import java.io.PrintWriter;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.SQLException;
+import java.sql.SQLFeatureNotSupportedException;
+import java.util.logging.Logger;
+import javax.sql.DataSource;
+import org.junit.jupiter.api.Test;
+
+class JdbcAuditTrailStoreTest {
+    @Test
+    void searchesWithBoundedFiltersAndNewestFirstOrdering() throws Exception {
+        DataSource ds = new DriverManagerDataSource(
+                "jdbc:h2:mem:audit-store;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1");
+        new JdbcSchemaMigrator(ds, StandardDatabaseDialect.MYSQL).migrate();
+        JdbcAuditTrailStore store = new JdbcAuditTrailStore(ds);
+
+        store.append(record("a1", 100, AuditAction.CREATE, "gateway", "g1", "u1", true));
+        store.append(record("a2", 200, AuditAction.UPDATE, "gateway", "g1", "u1", false));
+        store.append(record("a3", 300, AuditAction.UPDATE, "server", "s1", "u2", true));
+
+        assertThat(store.get("a2")).isPresent();
+        assertThat(store.search(new AuditQuery("u1", null, "gateway", null, null, 100L, 250L, 10, 0)))
+                .extracting(AuditRecord::id)
+                .containsExactly("a2", "a1");
+        assertThat(store.search(new AuditQuery(null, AuditAction.UPDATE, null, null, true, null, null, 10, 0)))
+                .extracting(AuditRecord::id)
+                .containsExactly("a3");
+    }
+
+    private static AuditRecord record(String id, long timestamp, AuditAction action, String type,
+                                      String resourceId, String userId, boolean success) {
+        return new AuditRecord(id, timestamp, "corr-" + id, action, type, resourceId, resourceId,
+                userId, userId + "@example.test", null, "127.0.0.1", "test", "/test", "POST",
+                "session", "restricted", false, success, success ? null : "failed", "{\"safe\":true}");
+    }
+
+    private record DriverManagerDataSource(String url) implements DataSource {
+        @Override public Connection getConnection() throws SQLException { return DriverManager.getConnection(url, "sa", ""); }
+        @Override public Connection getConnection(String username, String password) throws SQLException {
+            return DriverManager.getConnection(url, username, password);
+        }
+        @Override public PrintWriter getLogWriter() { return DriverManager.getLogWriter(); }
+        @Override public void setLogWriter(PrintWriter out) { DriverManager.setLogWriter(out); }
+        @Override public void setLoginTimeout(int seconds) { DriverManager.setLoginTimeout(seconds); }
+        @Override public int getLoginTimeout() { return DriverManager.getLoginTimeout(); }
+        @Override public Logger getParentLogger() throws SQLFeatureNotSupportedException { throw new SQLFeatureNotSupportedException(); }
+        @Override public <T> T unwrap(Class<T> iface) throws SQLException { throw new SQLException("not a wrapper"); }
+        @Override public boolean isWrapperFor(Class<?> iface) { return false; }
+    }
+}

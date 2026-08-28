@@ -1,0 +1,26 @@
+package icu.funkye.clever.tasks;
+
+import java.util.Optional;
+
+public interface TaskStore {
+    /** Whether this store can safely persist opaque upstream task handles. */
+    default boolean available() { return true; }
+
+    TaskBinding create(TaskBinding binding) throws Exception;
+    Optional<TaskBinding> get(String id) throws Exception;
+    boolean delete(String id) throws Exception;
+
+    /** Claim an in-flight poll lease only when the task is due. Expired leases can be stolen by another replica. */
+    boolean acquirePollLease(String id, String owner, long leaseUntil, long now) throws Exception;
+
+    /** Persist mutable upstream runtime hints learned from an explicit tasks/get response. */
+    void updateRuntimeHints(String id, Long expiresAt, Long pollIntervalMs, long now) throws Exception;
+
+    /** Release the caller-owned poll lease and schedule the next due time. */
+    void completePoll(String id, String owner, Long pollIntervalMs, Long nextPollAt, long now) throws Exception;
+
+    /** Release a caller-owned lease after a failed upstream poll and delay the next retry. */
+    void failPoll(String id, String owner, Long nextPollAt, long now) throws Exception;
+
+    void updateStatusFingerprint(String id, String fingerprint, long now) throws Exception;
+}

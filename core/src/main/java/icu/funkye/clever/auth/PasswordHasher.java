@@ -1,0 +1,59 @@
+package icu.funkye.clever.auth;
+
+import java.nio.charset.StandardCharsets;
+import java.security.GeneralSecurityException;
+import java.security.MessageDigest;
+import java.security.SecureRandom;
+import java.util.Base64;
+import javax.crypto.SecretKeyFactory;
+import javax.crypto.spec.PBEKeySpec;
+
+/** Native-image-friendly password hashing using PBKDF2-HMAC-SHA-256 from the JDK. */
+public final class PasswordHasher {
+    private static final String PREFIX = "pbkdf2-sha256";
+    private static final int ITERATIONS = 310_000;
+    private static final int SALT_BYTES = 16;
+    private static final int KEY_BITS = 256;
+    private static final SecureRandom RANDOM = new SecureRandom();
+    private static final Base64.Encoder B64 = Base64.getUrlEncoder().withoutPadding();
+    private static final Base64.Decoder B64D = Base64.getUrlDecoder();
+
+    private PasswordHasher() {}
+
+    public static String hash(char[] password) {
+        if (password == null || password.length < 12) {
+            throw new IllegalArgumentException("bootstrap password must contain at least 12 characters");
+        }
+        byte[] salt = new byte[SALT_BYTES];
+        RANDOM.nextBytes(salt);
+        byte[] derived = derive(password, salt, ITERATIONS);
+        return PREFIX + "$" + ITERATIONS + "$" + B64.encodeToString(salt) + "$" + B64.encodeToString(derived);
+    }
+
+    public static boolean verify(char[] password, String encoded) {
+        if (password == null || encoded == null) return false;
+        try {
+            String[] parts = encoded.split("\\$", -1);
+            if (parts.length != 4 || !PREFIX.equals(parts[0])) return false;
+            int iterations = Integer.parseInt(parts[1]);
+            if (iterations < 100_000 || iterations > 2_000_000) return false;
+            byte[] salt = B64D.decode(parts[2]);
+            byte[] expected = B64D.decode(parts[3]);
+            byte[] actual = derive(password, salt, iterations);
+            return actual.length == expected.length && MessageDigest.isEqual(actual, expected);
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    private static byte[] derive(char[] password, byte[] salt, int iterations) {
+        PBEKeySpec spec = new PBEKeySpec(password, salt, iterations, KEY_BITS);
+        try {
+            return SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).getEncoded();
+        } catch (GeneralSecurityException e) {
+            throw new IllegalStateException("PBKDF2WithHmacSHA256 unavailable", e);
+        } finally {
+            spec.clearPassword();
+        }
+    }
+}

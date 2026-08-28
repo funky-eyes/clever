@@ -1,0 +1,247 @@
+package icu.funkye.clever.auth;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import icu.funkye.clever.config.CleverConfig;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.math.BigInteger;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.security.KeyFactory;
+import java.security.MessageDigest;
+import java.security.Signature;
+import java.security.interfaces.RSAPublicKey;
+import java.security.spec.RSAPublicKeySpec;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.Base64;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+
+/** Strict RS256 OIDC JWT verifier. IdP claims prove identity only; local JDBC remains the authorization authority. */
+public final class OidcAuthenticator {
+    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final Base64.Decoder B64 = Base64.getUrlDecoder();
+    private static final long CLOCK_SKEW_SECONDS = 30;
+    private static final int MAX_TOKEN_CHARS = 64 * 1024;
+    private static final int MAX_METADATA_BYTES = 2 * 1024 * 1024;
+    private static final long UNKNOWN_KID_REFRESH_FLOOR_MILLIS = 10_000;
+
+    private final Optional<String> issuer;
+    private final Optional<String> audience;
+    private final Optional<URI> configuredJwksUri;
+    private final Optional<URI> issuerUri;
+    private final Set<String> allowedDiscoveredJwksHosts;
+    private final boolean allowHttp;
+    private final long cacheTtlMillis;
+    private final HttpClient http;
+    private volatile URI discoveredJwksUri;
+    private volatile KeyCache keyCache = new KeyCache(Map.of(), 0, 0);
+
+    public OidcAuthenticator(CleverConfig config) {
+        this.issuer = config.oidcIssuer();
+        this.audience = config.oidcAudience();
+        this.allowHttp = config.oidcAllowHttp();
+        this.cacheTtlMillis = Math.max(1_000, config.oidcJwksCacheTtl().toMillis());
+        this.configuredJwksUri = config.oidcJwksUri().map(this::validatedEndpoint);
+        this.allowedDiscoveredJwksHosts = OidcEndpointPolicy.normalizeAllowedHosts(config.oidcAllowedJwksHosts());
+        this.issuerUri = issuer.map(this::validatedEndpoint);
+        if (issuerUri.isPresent()) {
+            URI value = issuerUri.orElseThrow();
+            if (value.getRawQuery() != null) throw new IllegalArgumentException("OIDC issuer must not contain a query");
+        }
+        this.http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5))
+                .followRedirects(HttpClient.Redirect.NEVER).version(HttpClient.Version.HTTP_2).build();
+    }
+
+    public boolean configured() { return issuer.isPresent() && audience.isPresent(); }
+
+    public OidcIdentity verify(String token) throws AuthenticationException {
+        if (!configured()) throw new AuthenticationException("OIDC authentication is not configured");
+        if (token == null || token.length() > MAX_TOKEN_CHARS) throw new AuthenticationException("Malformed OIDC JWT");
+        String[] parts = token.split("\\.", -1);
+        if (parts.length != 3 || parts[0].isEmpty() || parts[1].isEmpty() || parts[2].isEmpty()) {
+            throw new AuthenticationException("Malformed OIDC JWT");
+        }
+        try {
+            JsonNode header = JSON.readTree(B64.decode(parts[0]));
+            if (header == null || !header.isObject()) throw new AuthenticationException("Malformed OIDC JWT header");
+            if (!"RS256".equals(requiredText(header, "alg"))) throw new AuthenticationException("OIDC JWT algorithm must be RS256");
+            String kid = requiredText(header, "kid");
+            JsonNode typ = header.get("typ");
+            if (typ != null && (!typ.isTextual() || !"JWT".equalsIgnoreCase(typ.asText()))) {
+                throw new AuthenticationException("Invalid OIDC JWT type");
+            }
+            RSAPublicKey key = key(kid);
+            Signature verifier = Signature.getInstance("SHA256withRSA");
+            verifier.initVerify(key);
+            verifier.update((parts[0] + "." + parts[1]).getBytes(StandardCharsets.US_ASCII));
+            byte[] signature = B64.decode(parts[2]);
+            if (!verifier.verify(signature)) throw new AuthenticationException("Invalid OIDC JWT signature");
+
+            JsonNode claims = JSON.readTree(B64.decode(parts[1]));
+            if (claims == null || !claims.isObject()) throw new AuthenticationException("Malformed OIDC JWT claims");
+            if (!issuer.orElseThrow().equals(requiredText(claims, "iss"))) throw new AuthenticationException("Invalid OIDC issuer");
+            if (!hasAudience(claims.get("aud"), audience.orElseThrow())) throw new AuthenticationException("Invalid OIDC audience");
+            String subject = requiredText(claims, "sub");
+            long exp = requiredIntegral(claims, "exp");
+            long now = Instant.now().getEpochSecond();
+            if (exp <= now - CLOCK_SKEW_SECONDS) throw new AuthenticationException("OIDC JWT expired");
+            JsonNode nbf = claims.get("nbf");
+            if (nbf != null && (!nbf.isIntegralNumber() || nbf.longValue() > now + CLOCK_SKEW_SECONDS)) {
+                throw new AuthenticationException("OIDC JWT is not active");
+            }
+            JsonNode iat = claims.get("iat");
+            if (iat != null && (!iat.isIntegralNumber() || iat.longValue() > now + CLOCK_SKEW_SECONDS)) {
+                throw new AuthenticationException("OIDC JWT issue time is invalid");
+            }
+            return new OidcIdentity(issuer.orElseThrow(), subject, optionalText(claims, "preferred_username"),
+                    optionalText(claims, "email"), booleanClaim(claims, "email_verified"), optionalText(claims, "name"));
+        } catch (AuthenticationException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new AuthenticationException("Malformed or unverifiable OIDC JWT");
+        }
+    }
+
+    private RSAPublicKey key(String kid) throws AuthenticationException {
+        long now = System.currentTimeMillis();
+        KeyCache current = keyCache;
+        RSAPublicKey found = current.keys.get(kid);
+        if (found != null && now < current.expiresAt) return found;
+        boolean unknownKid = found == null && !current.keys.isEmpty();
+        if (unknownKid && now - current.refreshedAt < UNKNOWN_KID_REFRESH_FLOOR_MILLIS) {
+            throw new AuthenticationException("Unknown OIDC signing key");
+        }
+        KeyCache refreshed = refreshKeys();
+        found = refreshed.keys.get(kid);
+        if (found == null) throw new AuthenticationException("Unknown OIDC signing key");
+        return found;
+    }
+
+    private synchronized KeyCache refreshKeys() throws AuthenticationException {
+        long now = System.currentTimeMillis();
+        URI jwks = configuredJwksUri.orElseGet(() -> {
+            URI value = discoveredJwksUri;
+            if (value != null) return value;
+            try {
+                value = discoverJwksUri(); discoveredJwksUri = value; return value;
+            } catch (AuthenticationException e) { throw new DiscoveryRuntimeException(e); }
+        });
+        try {
+            JsonNode root = fetchJson(jwks);
+            JsonNode keys = root.get("keys");
+            if (keys == null || !keys.isArray()) throw new AuthenticationException("OIDC JWKS has no keys array");
+            LinkedHashMap<String, RSAPublicKey> parsed = new LinkedHashMap<>();
+            for (JsonNode key : keys) {
+                if (!key.isObject() || !"RSA".equals(key.path("kty").asText())) continue;
+                if (key.has("use") && !"sig".equals(key.path("use").asText())) continue;
+                if (key.has("alg") && !"RS256".equals(key.path("alg").asText())) continue;
+                String kid = optionalText(key, "kid");
+                String n = optionalText(key, "n"); String e = optionalText(key, "e");
+                if (kid == null || n == null || e == null) continue;
+                parsed.put(kid, rsaKey(n, e));
+            }
+            if (parsed.isEmpty()) throw new AuthenticationException("OIDC JWKS contains no usable RS256 keys");
+            KeyCache refreshed = new KeyCache(Map.copyOf(parsed), now + cacheTtlMillis, now);
+            keyCache = refreshed; return refreshed;
+        } catch (DiscoveryRuntimeException e) {
+            throw e.cause;
+        } catch (AuthenticationException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new AuthenticationException("Unable to refresh OIDC signing keys");
+        }
+    }
+
+    private URI discoverJwksUri() throws AuthenticationException {
+        String base = issuer.orElseThrow();
+        URI discovery = validatedEndpoint(base.endsWith("/")
+                ? base + ".well-known/openid-configuration"
+                : base + "/.well-known/openid-configuration");
+        JsonNode metadata = fetchJson(discovery);
+        if (!issuer.orElseThrow().equals(optionalText(metadata, "issuer"))) {
+            throw new AuthenticationException("OIDC discovery issuer mismatch");
+        }
+        String value = optionalText(metadata, "jwks_uri");
+        if (value == null) throw new AuthenticationException("OIDC discovery has no jwks_uri");
+        URI jwks = validatedEndpoint(value);
+        if (!OidcEndpointPolicy.trustedDiscoveredJwksHost(issuerUri.orElseThrow(), jwks,
+                allowedDiscoveredJwksHosts)) {
+            throw new AuthenticationException("OIDC discovery jwks_uri host is not trusted");
+        }
+        return jwks;
+    }
+
+    private JsonNode fetchJson(URI uri) throws AuthenticationException {
+        try {
+            HttpRequest request = HttpRequest.newBuilder(uri).GET().timeout(Duration.ofSeconds(10))
+                    .header("Accept", "application/json").build();
+            HttpResponse<InputStream> response = http.send(request, HttpResponse.BodyHandlers.ofInputStream());
+            if (response.statusCode() < 200 || response.statusCode() >= 300) {
+                try (InputStream ignored = response.body()) { }
+                throw new AuthenticationException("OIDC metadata endpoint returned HTTP " + response.statusCode());
+            }
+            try (InputStream body = response.body()) {
+                return JSON.readTree(readLimited(body, MAX_METADATA_BYTES));
+            }
+        } catch (AuthenticationException e) {
+            throw e;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt(); throw new AuthenticationException("OIDC metadata request interrupted");
+        } catch (Exception e) {
+            throw new AuthenticationException("OIDC metadata endpoint unavailable");
+        }
+    }
+
+    private URI validatedEndpoint(String value) {
+        URI uri;
+        try { uri = URI.create(value); } catch (IllegalArgumentException e) { throw new IllegalArgumentException("Invalid OIDC endpoint URI", e); }
+        String scheme = uri.getScheme();
+        if (scheme == null || uri.getHost() == null || uri.getUserInfo() != null || uri.getFragment() != null) {
+            throw new IllegalArgumentException("OIDC endpoint must be an absolute network URI without userinfo/fragment");
+        }
+        if (!"https".equalsIgnoreCase(scheme) && !(allowHttp && "http".equalsIgnoreCase(scheme))) {
+            throw new IllegalArgumentException("OIDC endpoints must use HTTPS unless CLEVER_OIDC_ALLOW_HTTP=true");
+        }
+        return uri;
+    }
+
+    private static byte[] readLimited(InputStream input, int max) throws IOException, AuthenticationException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream(); byte[] buffer = new byte[8192]; int total = 0;
+        for (int read; (read = input.read(buffer)) >= 0;) {
+            total += read; if (total > max) throw new AuthenticationException("OIDC metadata response is too large");
+            out.write(buffer, 0, read);
+        }
+        return out.toByteArray();
+    }
+
+    private static RSAPublicKey rsaKey(String n, String e) throws Exception {
+        BigInteger modulus = new BigInteger(1, B64.decode(n)); BigInteger exponent = new BigInteger(1, B64.decode(e));
+        if (modulus.bitLength() < 2048 || exponent.signum() <= 0) throw new AuthenticationException("OIDC RSA key is too weak or invalid");
+        return (RSAPublicKey) KeyFactory.getInstance("RSA").generatePublic(new RSAPublicKeySpec(modulus, exponent));
+    }
+
+    private static boolean hasAudience(JsonNode aud, String expected) throws AuthenticationException {
+        if (aud == null) throw new AuthenticationException("OIDC JWT missing aud");
+        if (aud.isTextual()) return MessageDigest.isEqual(aud.asText().getBytes(StandardCharsets.UTF_8), expected.getBytes(StandardCharsets.UTF_8));
+        if (!aud.isArray()) throw new AuthenticationException("OIDC aud must be a string or array");
+        for (JsonNode value : aud) if (value.isTextual() && value.asText().equals(expected)) return true;
+        return false;
+    }
+    private static String requiredText(JsonNode node,String field) throws AuthenticationException {String v=optionalText(node,field);if(v==null||v.isBlank())throw new AuthenticationException("OIDC JWT missing "+field);return v;}
+    private static String optionalText(JsonNode node,String field){JsonNode v=node.get(field);return v!=null&&v.isTextual()?v.asText():null;}
+    private static long requiredIntegral(JsonNode node,String field) throws AuthenticationException {JsonNode v=node.get(field);if(v==null||!v.isIntegralNumber())throw new AuthenticationException("OIDC JWT "+field+" must be an integer");return v.longValue();}
+    private static boolean booleanClaim(JsonNode node,String field){JsonNode v=node.get(field);return v!=null&&v.isBoolean()&&v.booleanValue();}
+
+    private record KeyCache(Map<String, RSAPublicKey> keys, long expiresAt, long refreshedAt) {}
+    private static final class DiscoveryRuntimeException extends RuntimeException { final AuthenticationException cause; DiscoveryRuntimeException(AuthenticationException cause){this.cause=cause;} }
+    public record OidcIdentity(String issuer, String subject, String preferredUsername, String email, boolean emailVerified, String name) {}
+}

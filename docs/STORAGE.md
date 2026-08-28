@@ -1,0 +1,61 @@
+# Clever storage backends
+
+Clever core depends on store interfaces and opens persistence through `StorageBackendProvider`.
+The built-in backend is JDBC; additional backends can be supplied with Java `ServiceLoader` without
+changing MCP, authentication, management, or Virtual Server services.
+
+## MySQL (release acceptance target)
+
+```bash
+export CLEVER_STORAGE_BACKEND=jdbc
+export CLEVER_DB_DIALECT=mysql
+export CLEVER_DB_URL='jdbc:mysql://127.0.0.1:3306/clever?useUnicode=true&characterEncoding=utf8&serverTimezone=UTC'
+export CLEVER_DB_USER=clever
+export CLEVER_DB_PASSWORD='replace-me'
+```
+
+The schema avoids database-specific upsert syntax and long `utf8mb4` unique indexes. Protocol keys
+that can exceed InnoDB index limits use SHA-256 stable-key columns plus application-level original-value
+verification. Virtual Server associations are stored in the provider-neutral `clever_server_entity` table
+and are not foreign-keyed to the federated Gateway snapshot tables.
+
+A real MySQL smoke test can be enabled with:
+
+```bash
+export CLEVER_TEST_MYSQL_URL='jdbc:mysql://127.0.0.1:3306/clever_test?serverTimezone=UTC'
+export CLEVER_TEST_MYSQL_USER=clever
+export CLEVER_TEST_MYSQL_PASSWORD='replace-me'
+mvn -pl core -Dtest=JdbcCrossDatabaseIntegrationTest#mysqlSchemaAndGeneratedKeysWhenConfigured test
+```
+
+The test database must be disposable because schema migrations are applied to it.
+
+
+## OAuth token-exchange cache
+
+The OAuth JDBC module optionally acts as a multi-replica RFC 8693 cache backend. `clever_oauth_exchange_token`
+stores only SHA-256 lookup keys plus AES-GCM-encrypted exchanged access tokens; raw subject JWTs and OAuth client
+secrets are not persisted as cache keys. `clever_oauth_exchange_lease` provides distributed single-flight ownership.
+Fenced writes require the same unexpired lease owner, and scope invalidation deletes leases before tokens so a slow
+replica cannot republish a credential after an upstream 401. Expired rows are cleaned opportunistically by the OAuth
+runtime. If an OAuth backend does not implement this optional capability, token exchange remains functional with the
+bounded process-local cache and does not require Redis.
+
+## PostgreSQL
+
+The current JDBC dialect remains best-effort compatible with PostgreSQL, but PostgreSQL is not a release
+acceptance gate for this development milestone. Do not infer PostgreSQL certification from the presence of
+the driver or dialect implementation.
+
+## Development H2
+
+The zero-configuration development URL uses H2 in MySQL compatibility mode so common MySQL portability
+problems are exposed earlier. H2 compatibility mode is not a substitute for the real MySQL smoke test.
+
+## Observability and audit note
+
+Runtime metrics are process-local and exported through the RBAC-protected `/metrics` Prometheus endpoint. They intentionally do not persist tenant/token dimensions into JDBC; durable token-exchange cache state remains separate from observability aggregation. Platform metrics include bounded HTTP/MCP/upstream/A2A/task/subscription/executor/JVM families in addition to OAuth token-exchange counters. Runtime JDBC stores receive a provider-neutral instrumented `DataSource` that measures connection acquisition and statement execution while classifying SQL only into fixed operation families; SQL text, table names and bind values are never retained. The built-in Hikari backend additionally exposes active/idle/total/pending pool gauges. Bootstrap dialect detection and schema migration use the raw pool so startup DDL does not pollute runtime query metrics.
+
+Distributed traces are also process-local until exported and do not add a JDBC tracing table. The optional OTLP/HTTP JSON exporter uses a bounded in-memory queue; collector headers are configuration-only secrets and are never written to the audit store or metric labels. Trace/span IDs and low-cardinality protocol/route/status attributes are exported, while user/gateway/task identifiers, request bodies, response bodies, credentials and target URLs are excluded by the core span sanitizer. Export failure never changes database or business-request semantics.
+
+Compliance audit records are durable in `clever_audit_trail`. JDBC provides bounded prepared-statement search by actor/action/resource/result/time and uses indexes on timestamp, actor+timestamp, resource+timestamp and action+timestamp. Audit context is recursively secret-redacted before append. Retention/archival is not automated yet and remains a release-hardening item for high-volume deployments.

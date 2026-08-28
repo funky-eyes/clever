@@ -1,0 +1,312 @@
+package icu.funkye.clever.auth;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import icu.funkye.clever.audit.AuditAction;
+import icu.funkye.clever.audit.AuditTrailService;
+import icu.funkye.clever.audit.ManagementAuditSupport;
+import icu.funkye.clever.routing.GatewayHandler;
+import icu.funkye.clever.routing.GatewayRequest;
+import icu.funkye.clever.routing.GatewayResponse;
+import icu.funkye.clever.routing.Router;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
+
+/** Minimal JDBC user/team/RBAC management surface needed to operate interactive sessions without Redis. */
+public final class IdentityAdminApi {
+    private static final ObjectMapper JSON = new ObjectMapper();
+    private final AuthService auth;
+    private final IdentityStore identities;
+    private final AuditTrailService audit;
+
+    public IdentityAdminApi(AuthService auth, IdentityStore identities) {
+        this(auth, identities, null);
+    }
+
+    public IdentityAdminApi(AuthService auth, IdentityStore identities, AuditTrailService audit) {
+        this.auth = auth;
+        this.identities = identities;
+        this.audit = audit;
+    }
+
+    public void register(Router router) {
+        router.get("/users", secure("users.read", this::listUsers));
+        router.post("/users", secure("users.create", AuditAction.CREATE, "user", this::createUser));
+        router.post("/users/{id}/roles", secure("users.update", AuditAction.UPDATE, "user", this::assignRole));
+
+        router.get("/teams", secure("teams.read", this::listTeams));
+        router.post("/teams", secure("teams.create", AuditAction.CREATE, "team", this::createTeam));
+        router.get("/teams/{id}", secure("teams.read", this::getTeam));
+        router.get("/teams/{id}/members", secure("teams.read", this::listMembers));
+        router.post("/teams/{id}/members", secure("teams.manage_members", AuditAction.UPDATE, "team", this::addMembers));
+        router.delete("/teams/{id}/members/{user}", secure("teams.manage_members", AuditAction.UPDATE, "team", this::removeMember));
+    }
+
+    private GatewayHandler secure(String permission, GatewayHandler delegate) {
+        return secure(permission, null, null, delegate);
+    }
+
+    private GatewayHandler secure(String permission, AuditAction auditAction, String resourceType, GatewayHandler delegate) {
+        return request -> {
+            Principal principal;
+            try { principal = auth.authenticate(request); }
+            catch (AuthenticationException e) { return unauthorized(e.getMessage()); }
+            if (!principal.authenticated()) return unauthorized("Authentication required");
+            GatewayRequest authenticated = request.withPrincipal(principal);
+            if (!principal.hasPermission(permission)) {
+                GatewayResponse denied = error(403, "Missing permission: " + permission);
+                ManagementAuditSupport.record(audit, authenticated, auditAction, resourceType, permission, denied);
+                return denied;
+            }
+            GatewayResponse response;
+            try { response = delegate.handle(authenticated); }
+            catch (IllegalArgumentException e) { response = error(400, e.getMessage()); }
+            catch (Exception e) { response = error(500, "Identity operation failed"); }
+            ManagementAuditSupport.record(audit, authenticated, auditAction, resourceType, permission, response);
+            return response;
+        };
+    }
+
+    private GatewayResponse listUsers(GatewayRequest request) throws Exception {
+        // No built-in non-admin role in v1.0.7 has users.*; wildcard platform admin is the intended caller.
+        if (!request.principal().adminBypass()) return error(403, "Platform administrator required");
+        ArrayNode users = JSON.createArrayNode();
+        for (UserRecord user : identities.listUsers()) users.add(userJson(user));
+        ObjectNode body = JSON.createObjectNode(); body.set("users", users); body.put("total", users.size());
+        return GatewayResponse.json(200, body.toString());
+    }
+
+    private GatewayResponse createUser(GatewayRequest request) throws Exception {
+        if (!request.principal().adminBypass()) return error(403, "Platform administrator required");
+        ObjectNode body = objectBody(request);
+        String username = requiredText(body, "username");
+        String email = nullableText(body, "email");
+        String displayName = nullableText(body, "display_name");
+        JsonNode passwordNode = body.get("password");
+        if (passwordNode == null || !passwordNode.isTextual()) throw new IllegalArgumentException("password is required");
+        char[] password = passwordNode.asText().toCharArray();
+        List<RoleAssignmentSeed> assignments = roleAssignments(body.get("role_assignments"));
+        UserRecord user;
+        try {
+            user = identities.createUser(username, email, displayName, PasswordHasher.hash(password),
+                    booleanValue(body, "is_admin", false), assignments);
+        } finally {
+            Arrays.fill(password, '\0');
+        }
+        return GatewayResponse.json(201, userJson(user).toString());
+    }
+
+    private GatewayResponse assignRole(GatewayRequest request) throws Exception {
+        if (!request.principal().adminBypass()) return error(403, "Platform administrator required");
+        UserRecord user = identities.findUserById(request.pathParam("id")).orElse(null);
+        if (user == null) return error(404, "User not found");
+        applyRoleAssignment(user.id(), objectBody(request));
+        return GatewayResponse.json(200, userJson(user).toString());
+    }
+
+    private void applyRoleAssignment(String userId, JsonNode assignment) throws Exception {
+        RoleAssignmentSeed seed = roleAssignment(assignment);
+        if (seed.scope() == RoleCatalog.Scope.TEAM) {
+            identities.addTeamMembers(seed.scopeId(), List.of(new MemberSeed(userId, seed.role())));
+        } else {
+            identities.assignRole(userId, seed.role(), seed.scope(), seed.scopeId());
+        }
+    }
+
+    private static List<RoleAssignmentSeed> roleAssignments(JsonNode node) {
+        if (node == null || node.isNull()) return List.of();
+        if (!node.isArray()) throw new IllegalArgumentException("role_assignments must be an array");
+        List<RoleAssignmentSeed> result = new ArrayList<>();
+        for (JsonNode assignment : node) result.add(roleAssignment(assignment));
+        return List.copyOf(result);
+    }
+
+    private static RoleAssignmentSeed roleAssignment(JsonNode assignment) {
+        if (assignment == null || !assignment.isObject()) throw new IllegalArgumentException("role assignment must be an object");
+        String role = requiredText(assignment, "role");
+        String scopeText = requiredText(assignment, "scope").toUpperCase(java.util.Locale.ROOT);
+        RoleCatalog.Scope scope;
+        try { scope = RoleCatalog.Scope.valueOf(scopeText); }
+        catch (IllegalArgumentException e) { throw new IllegalArgumentException("scope must be global or team"); }
+        return new RoleAssignmentSeed(role, scope, nullableText(assignment, "scope_id"));
+    }
+
+    private GatewayResponse listTeams(GatewayRequest request) throws Exception {
+        Principal principal = request.principal();
+        ArrayNode teams = JSON.createArrayNode();
+        for (TeamRecord team : identities.listTeams()) {
+            if (principal.adminBypass() || (principal.teams() != null && principal.teams().contains(team.id()))) {
+                teams.add(teamJson(team, identities.listTeamMembers(team.id()).size()));
+            }
+        }
+        ObjectNode body = JSON.createObjectNode(); body.set("teams", teams); body.put("total", teams.size());
+        return GatewayResponse.json(200, body.toString());
+    }
+
+    private GatewayResponse createTeam(GatewayRequest request) throws Exception {
+        ObjectNode body = objectBody(request);
+        List<MemberSeed> members = memberSeeds(body.get("members"));
+        TeamRecord team = identities.createTeam(requiredText(body, "name"), nullableText(body, "description"),
+                request.principal().subject(), members);
+        ObjectNode response = teamJson(team, identities.listTeamMembers(team.id()).size());
+        ArrayNode added = response.putArray("members_added");
+        for (TeamMemberRecord member : identities.listTeamMembers(team.id())) added.add(memberJson(member));
+        // Clever intentionally has no invitation subsystem: every seeded member must already exist locally.
+        response.putArray("invitations_sent");
+        return GatewayResponse.json(201, response.toString());
+    }
+
+    private GatewayResponse getTeam(GatewayRequest request) throws Exception {
+        TeamRecord team = identities.findTeam(request.pathParam("id")).orElse(null);
+        if (team == null) return error(404, "Team not found");
+        if (!teamVisible(request.principal(), team.id())) return error(403, "Team access denied");
+        return GatewayResponse.json(200, teamJson(team, identities.listTeamMembers(team.id()).size()).toString());
+    }
+
+    private GatewayResponse listMembers(GatewayRequest request) throws Exception {
+        String teamId = request.pathParam("id");
+        if (identities.findTeam(teamId).isEmpty()) return error(404, "Team not found");
+        if (!teamVisible(request.principal(), teamId)) return error(403, "Team access denied");
+        ArrayNode members = JSON.createArrayNode();
+        for (TeamMemberRecord member : identities.listTeamMembers(teamId)) members.add(memberJson(member));
+        return GatewayResponse.json(200, members.toString());
+    }
+
+    private GatewayResponse addMembers(GatewayRequest request) throws Exception {
+        String teamId = request.pathParam("id");
+        if (!hasTeamPermission(request.principal(), "teams.manage_members", teamId)) {
+            return error(403, "Missing permission for team scope");
+        }
+        ObjectNode body = objectBody(request);
+        List<MemberSeed> seeds = body.has("members") ? memberSeeds(body.get("members")) : List.of(memberSeed(body));
+        List<TeamMemberRecord> added = identities.addTeamMembers(teamId, seeds);
+        if (seeds.size() == 1) {
+            if (added.isEmpty()) throw new IllegalArgumentException("Team member was not added");
+            return GatewayResponse.json(201, memberJson(added.getFirst()).toString());
+        }
+        ArrayNode members = JSON.createArrayNode();
+        for (TeamMemberRecord member : added) members.add(memberJson(member));
+        ObjectNode response = JSON.createObjectNode(); response.set("members", members); response.put("total", members.size());
+        return GatewayResponse.json(200, response.toString());
+    }
+
+    private GatewayResponse removeMember(GatewayRequest request) throws Exception {
+        String teamId = request.pathParam("id");
+        if (!hasTeamPermission(request.principal(), "teams.manage_members", teamId)) {
+            return error(403, "Missing permission for team scope");
+        }
+        String identifier = request.pathParam("user");
+        UserRecord user = identities.findUserByLogin(identifier).orElse(null);
+        if (user == null) user = identities.findUserById(identifier).orElse(null);
+        if (user == null) return error(404, "User not found");
+        return identities.removeTeamMember(teamId, user.id())
+                ? GatewayResponse.json(200, "{\"message\":\"Team member removed\"}")
+                : error(404, "Team member not found");
+    }
+
+    private static boolean hasTeamPermission(Principal principal, String permission, String teamId) {
+        if (principal.adminBypass()) return true;
+        return principal.teams() != null && principal.teams().contains(teamId)
+                && principal.hasPermission(permission, teamId);
+    }
+
+    private static boolean teamVisible(Principal principal, String teamId) {
+        return principal.adminBypass() || (principal.teams() != null && principal.teams().contains(teamId));
+    }
+
+    private static List<MemberSeed> memberSeeds(JsonNode node) {
+        if (node == null || node.isNull()) return List.of();
+        if (!node.isArray()) throw new IllegalArgumentException("members must be an array");
+        List<MemberSeed> result = new ArrayList<>();
+        for (JsonNode member : node) result.add(memberSeed(member));
+        return List.copyOf(result);
+    }
+
+    private static MemberSeed memberSeed(JsonNode node) {
+        if (node == null) throw new IllegalArgumentException("member is required");
+        if (node.isTextual()) return new MemberSeed(node.asText(), "viewer");
+        if (!node.isObject()) throw new IllegalArgumentException("member must be a string or object");
+        String identifier = firstText(node, "user_id", "email", "username", "identifier");
+        if (identifier == null) throw new IllegalArgumentException("member requires user_id, email, username, or identifier");
+        return new MemberSeed(identifier, nullableText(node, "role"));
+    }
+
+    private static String firstText(JsonNode node, String... names) {
+        for (String name : names) {
+            String value = nullableText(node, name);
+            if (value != null && !value.isBlank()) return value;
+        }
+        return null;
+    }
+
+    private static ObjectNode userJson(UserRecord user) {
+        ObjectNode node = JSON.createObjectNode();
+        node.put("id", user.id()); node.put("username", user.username());
+        if (user.email() == null) node.putNull("email"); else node.put("email", user.email());
+        if (user.displayName() != null) node.put("display_name", user.displayName());
+        node.put("enabled", user.enabled()); node.put("is_admin", user.admin());
+        node.put("created_at", user.createdAt()); node.put("updated_at", user.updatedAt()); node.put("version", user.version());
+        return node;
+    }
+
+    private static ObjectNode teamJson(TeamRecord team, int memberCount) {
+        ObjectNode node = JSON.createObjectNode();
+        node.put("id", team.id()); node.put("name", team.name());
+        if (team.description() == null) node.putNull("description"); else node.put("description", team.description());
+        node.put("member_count", memberCount); node.put("created_at", team.createdAt());
+        node.put("updated_at", team.updatedAt()); node.put("version", team.version());
+        return node;
+    }
+
+    private static ObjectNode memberJson(TeamMemberRecord member) {
+        ObjectNode node = JSON.createObjectNode();
+        node.put("team_id", member.teamId()); node.put("user_id", member.userId());
+        node.put("username", member.username()); if (member.email() != null) node.put("email", member.email());
+        node.put("role", member.role()); node.put("joined_at", member.joinedAt()); return node;
+    }
+
+    private static ObjectNode objectBody(GatewayRequest request) throws Exception {
+        JsonNode body = JSON.readTree(request.body());
+        if (body == null || !body.isObject()) throw new IllegalArgumentException("JSON object body required");
+        return (ObjectNode) body;
+    }
+
+    private static String requiredText(JsonNode body, String field) {
+        String value = nullableText(body, field);
+        if (value == null || value.isBlank()) throw new IllegalArgumentException(field + " is required");
+        return value;
+    }
+
+    private static String nullableText(JsonNode body, String field) {
+        JsonNode value = body.get(field);
+        if (value == null || value.isNull()) return null;
+        if (!value.isTextual()) throw new IllegalArgumentException(field + " must be a string");
+        return value.asText();
+    }
+
+    private static boolean booleanValue(JsonNode body, String field, boolean fallback) {
+        JsonNode value = body.get(field);
+        if (value == null || value.isNull()) return fallback;
+        if (!value.isBoolean()) throw new IllegalArgumentException(field + " must be boolean");
+        return value.booleanValue();
+    }
+
+    private static GatewayResponse unauthorized(String message) {
+        return new GatewayResponse(401, Map.of("content-type", "application/json; charset=utf-8",
+                "www-authenticate", "Bearer realm=\"clever-management\""), errorBytes(message));
+    }
+
+    private static GatewayResponse error(int status, String message) {
+        return GatewayResponse.json(status, new String(errorBytes(message), StandardCharsets.UTF_8));
+    }
+
+    private static byte[] errorBytes(String message) {
+        return JSON.createObjectNode().put("detail", message == null ? "error" : message)
+                .toString().getBytes(StandardCharsets.UTF_8);
+    }
+}

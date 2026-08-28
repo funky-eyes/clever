@@ -1,0 +1,5 @@
+Validation performed before this checkpoint:
+- git diff --check: PASS
+- JDK 21 javac for CleverConfig + UpstreamTargetPolicy: PASS
+- pure-JDK UpstreamTargetPolicy smoke test: PASS
+- full Maven reactor: NOT RUN (Maven/dependency download unavailable in this container)

@@ -1,0 +1,45 @@
+package icu.funkye.clever.server;
+
+import icu.funkye.clever.config.CleverConfig;
+import icu.funkye.clever.execution.BusinessExecutor;
+import icu.funkye.clever.observability.PlatformRuntimeMetrics;
+import icu.funkye.clever.routing.HttpSecurityGuard;
+import icu.funkye.clever.routing.Router;
+import io.netty.channel.ChannelHandlerContext;
+import io.netty.handler.codec.http.HttpObjectAggregator;
+import io.netty.handler.codec.http.HttpServerCodec;
+import io.netty.handler.ssl.ApplicationProtocolNames;
+import io.netty.handler.ssl.ApplicationProtocolNegotiationHandler;
+
+final class HttpProtocolNegotiationHandler extends ApplicationProtocolNegotiationHandler {
+    private final CleverConfig config;
+    private final BusinessExecutor businessExecutor;
+    private final HttpSecurityGuard securityGuard;
+    private final Router router;
+    private final PlatformRuntimeMetrics metrics;
+
+    HttpProtocolNegotiationHandler(CleverConfig config, BusinessExecutor businessExecutor,
+                                   HttpSecurityGuard securityGuard, Router router, PlatformRuntimeMetrics metrics) {
+        super(ApplicationProtocolNames.HTTP_1_1);
+        this.config = config;
+        this.businessExecutor = businessExecutor;
+        this.securityGuard = securityGuard;
+        this.router = router;
+        this.metrics = metrics;
+    }
+
+    @Override
+    protected void configurePipeline(ChannelHandlerContext ctx, String protocol) {
+        if (ApplicationProtocolNames.HTTP_2.equals(protocol)) {
+            ctx.pipeline().addLast("h2", Http2Pipeline.newServerHandler(config, businessExecutor, securityGuard, router, metrics));
+            return;
+        }
+        if (ApplicationProtocolNames.HTTP_1_1.equals(protocol)) {
+            ctx.pipeline().addLast("http1-codec", new HttpServerCodec());
+            ctx.pipeline().addLast("http1-aggregate", new HttpObjectAggregator(config.maxRequestBytes()));
+            ctx.pipeline().addLast("dispatch", new HttpRequestDispatcher(businessExecutor, securityGuard, router));
+            return;
+        }
+        throw new IllegalStateException("Unsupported ALPN protocol: " + protocol);
+    }
+}

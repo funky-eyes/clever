@@ -1,0 +1,52 @@
+package icu.funkye.clever.mcp;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import icu.funkye.clever.routing.GatewayRequest;
+
+public interface McpGatewayService {
+    ObjectNode capabilities();
+    ArrayNode listTools(GatewayRequest request) throws Exception;
+    ArrayNode listResources(GatewayRequest request) throws Exception;
+    ArrayNode listPrompts(GatewayRequest request) throws Exception;
+    JsonNode callTool(String name, JsonNode params, GatewayRequest request) throws Exception;
+    JsonNode readResource(String uri, JsonNode params, GatewayRequest request) throws Exception;
+    JsonNode getPrompt(String name, JsonNode params, GatewayRequest request) throws Exception;
+    JsonNode getTask(JsonNode params, GatewayRequest request) throws Exception;
+    JsonNode updateTask(JsonNode params, GatewayRequest request) throws Exception;
+    JsonNode cancelTask(JsonNode params, GatewayRequest request) throws Exception;
+
+    static McpGatewayService empty(com.fasterxml.jackson.databind.ObjectMapper json) {
+        return new McpGatewayService() {
+            @Override public ObjectNode capabilities() {
+                ObjectNode capabilities = json.createObjectNode();
+                capabilities.putObject("tools").put("listChanged", true);
+                capabilities.putObject("resources").put("listChanged", true);
+                capabilities.putObject("prompts").put("listChanged", true);
+                return capabilities;
+            }
+            @Override public ArrayNode listTools(GatewayRequest request) { return json.createArrayNode(); }
+            @Override public ArrayNode listResources(GatewayRequest request) { return json.createArrayNode(); }
+            @Override public ArrayNode listPrompts(GatewayRequest request) { return json.createArrayNode(); }
+            @Override public JsonNode callTool(String name, JsonNode params, GatewayRequest request) {
+                throw new UnsupportedOperationException("tool registry is empty");
+            }
+            @Override public JsonNode readResource(String uri, JsonNode params, GatewayRequest request) {
+                throw new UnsupportedOperationException("resource registry is empty");
+            }
+            @Override public JsonNode getPrompt(String name, JsonNode params, GatewayRequest request) {
+                throw new UnsupportedOperationException("prompt registry is empty");
+            }
+            @Override public JsonNode getTask(JsonNode params, GatewayRequest request) {
+                throw new UnsupportedOperationException("tasks extension is not configured");
+            }
+            @Override public JsonNode updateTask(JsonNode params, GatewayRequest request) {
+                throw new UnsupportedOperationException("tasks extension is not configured");
+            }
+            @Override public JsonNode cancelTask(JsonNode params, GatewayRequest request) {
+                throw new UnsupportedOperationException("tasks extension is not configured");
+            }
+        };
+    }
+}

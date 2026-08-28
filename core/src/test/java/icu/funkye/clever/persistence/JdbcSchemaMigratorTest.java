@@ -1,0 +1,223 @@
+package icu.funkye.clever.persistence;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import java.io.PrintWriter;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.SQLFeatureNotSupportedException;
+import java.sql.Statement;
+import java.util.logging.Logger;
+import javax.sql.DataSource;
+import org.junit.jupiter.api.Test;
+
+class JdbcSchemaMigratorTest {
+    @Test
+    void schemaIsIdempotentInPostgresCompatibilityMode() throws Exception {
+        DataSource ds = dataSource("jdbc:h2:mem:schema-pg;MODE=PostgreSQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE");
+        JdbcSchemaMigrator migrator = new JdbcSchemaMigrator(ds, StandardDatabaseDialect.POSTGRESQL);
+        migrator.migrate();
+        migrator.migrate();
+        assertPortableHashColumns(ds);
+        assertProviderNeutralServerAssociation(ds);
+        assertMigrationHistory(ds);
+    }
+
+    @Test
+    void schemaIsIdempotentInMysqlCompatibilityMode() throws Exception {
+        DataSource ds = dataSource("jdbc:h2:mem:schema-mysql;MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE");
+        JdbcSchemaMigrator migrator = new JdbcSchemaMigrator(ds, StandardDatabaseDialect.MYSQL);
+        migrator.migrate();
+        migrator.migrate();
+        assertPortableHashColumns(ds);
+        assertProviderNeutralServerAssociation(ds);
+        assertMigrationHistory(ds);
+    }
+
+    @Test
+    void longResourceUriUniquenessUsesFixedWidthHash() throws Exception {
+        DataSource ds = dataSource("jdbc:h2:mem:schema-long-uri;MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE");
+        new JdbcSchemaMigrator(ds, StandardDatabaseDialect.MYSQL).migrate();
+        String uri = "https://example.test/" + "x".repeat(6000);
+        try (Connection c = ds.getConnection(); Statement s = c.createStatement()) {
+            s.executeUpdate("INSERT INTO clever_gateway(id,name,url,transport,auth_type,enabled,visibility,remove_headers_json,created_at,updated_at,version) "
+                    + "VALUES('g1','g1','https://upstream','streamable_http','open',TRUE,'private','[]',1,1,0)");
+            String hash = StableKeyHash.sha256(uri);
+            s.executeUpdate("INSERT INTO clever_resource(id,gateway_id,uri,uri_hash,enabled,visibility,created_at,updated_at,version) VALUES "
+                    + "('r1','g1','" + uri + "','" + hash + "',TRUE,'private',1,1,0)");
+            assertThatThrownBy(() -> s.executeUpdate(
+                    "INSERT INTO clever_resource(id,gateway_id,uri,uri_hash,enabled,visibility,created_at,updated_at,version) VALUES "
+                            + "('r2','g1','" + uri + "','" + hash + "',TRUE,'private',1,1,0)"))
+                    .isInstanceOf(SQLException.class);
+        }
+    }
+
+    @Test
+    void protocolNamesUseCaseStableHashesInsteadOfDatabaseCollation() throws Exception {
+        DataSource ds = dataSource("jdbc:h2:mem:schema-protocol-names;MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE");
+        new JdbcSchemaMigrator(ds, StandardDatabaseDialect.MYSQL).migrate();
+        try (Connection c = ds.getConnection(); Statement s = c.createStatement()) {
+            s.executeUpdate("INSERT INTO clever_gateway(id,name,url,transport,auth_type,enabled,visibility,remove_headers_json,created_at,updated_at,version) "
+                    + "VALUES('g1','g1','https://upstream','streamable_http','open',TRUE,'private','[]',1,1,0)");
+            insertTool(c, "t1", "CaseTool");
+            insertTool(c, "t2", "casetool");
+            assertThatThrownBy(() -> insertTool(c, "t3", "CaseTool")).isInstanceOf(SQLException.class);
+        }
+    }
+
+    private static void assertPortableHashColumns(DataSource ds) throws Exception {
+        try (Connection c = ds.getConnection(); Statement s = c.createStatement()) {
+            try (ResultSet rs = s.executeQuery("SELECT uri_hash FROM clever_resource WHERE 1=0")) {
+                assertThat(rs.getMetaData().getColumnCount()).isEqualTo(1);
+            }
+            try (ResultSet rs = s.executeQuery("SELECT identity_hash FROM clever_external_identity WHERE 1=0")) {
+                assertThat(rs.getMetaData().getColumnCount()).isEqualTo(1);
+            }
+            try (ResultSet rs = s.executeQuery("SELECT subject_name_hash FROM clever_api_token WHERE 1=0")) {
+                assertThat(rs.getMetaData().getColumnCount()).isEqualTo(1);
+            }
+            try (ResultSet rs = s.executeQuery("SELECT name_hash FROM clever_tool WHERE 1=0")) {
+                assertThat(rs.getMetaData().getColumnCount()).isEqualTo(1);
+            }
+            try (ResultSet rs = s.executeQuery("SELECT name_hash FROM clever_prompt WHERE 1=0")) {
+                assertThat(rs.getMetaData().getColumnCount()).isEqualTo(1);
+            }
+        }
+    }
+
+    private static void insertTool(Connection c, String id, String name) throws SQLException {
+        try (var ps = c.prepareStatement("""
+                INSERT INTO clever_tool
+                (id,gateway_id,name,name_hash,input_schema,enabled,visibility,created_at,updated_at,version)
+                VALUES (?,?,?,?,?,?,?,?,?,?)
+                """)) {
+            ps.setString(1, id);
+            ps.setString(2, "g1");
+            ps.setString(3, name);
+            ps.setString(4, StableKeyHash.sha256(name));
+            ps.setString(5, "{}");
+            ps.setBoolean(6, true);
+            ps.setString(7, "private");
+            ps.setLong(8, 1L);
+            ps.setLong(9, 1L);
+            ps.setLong(10, 0L);
+            ps.executeUpdate();
+        }
+    }
+
+    private static void assertMigrationHistory(DataSource ds) throws Exception {
+        try (Connection c = ds.getConnection(); Statement s = c.createStatement();
+             ResultSet rs = s.executeQuery("SELECT version FROM clever_schema_version ORDER BY version")) {
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getInt(1)).isEqualTo(1);
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getInt(1)).isEqualTo(2);
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getInt(1)).isEqualTo(3);
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getInt(1)).isEqualTo(4);
+            assertThat(rs.next()).isFalse();
+        }
+    }
+
+    private static void assertProviderNeutralServerAssociation(DataSource ds) throws Exception {
+        String entityId = "provider-" + "x".repeat(120);
+        try (Connection c = ds.getConnection(); Statement s = c.createStatement()) {
+            s.executeUpdate("DELETE FROM clever_server_entity WHERE server_id='server-provider-test'");
+            s.executeUpdate("DELETE FROM clever_server WHERE id='server-provider-test'");
+            s.executeUpdate("INSERT INTO clever_server(id,name,tags_json,enabled,visibility,owner_id,created_at,updated_at,version) "
+                    + "VALUES('server-provider-test','provider-test','[]',TRUE,'private','u1',1,1,0)");
+            s.executeUpdate("INSERT INTO clever_server_entity(server_id,entity_type,entity_id) VALUES "
+                    + "('server-provider-test','tool','" + entityId + "')");
+            try (ResultSet rs = s.executeQuery(
+                    "SELECT entity_id FROM clever_server_entity WHERE server_id='server-provider-test' AND entity_type='tool'")) {
+                assertThat(rs.next()).isTrue();
+                assertThat(rs.getString(1)).isEqualTo(entityId);
+            }
+            s.executeUpdate("DELETE FROM clever_server WHERE id='server-provider-test'");
+            try (ResultSet rs = s.executeQuery(
+                    "SELECT COUNT(*) FROM clever_server_entity WHERE server_id='server-provider-test'")) {
+                assertThat(rs.next()).isTrue();
+                assertThat(rs.getInt(1)).isZero();
+            }
+        }
+    }
+
+    private static DataSource dataSource(String url) {
+        return new DriverManagerDataSource(url);
+    }
+
+    private record DriverManagerDataSource(String url) implements DataSource {
+        @Override public Connection getConnection() throws SQLException { return DriverManager.getConnection(url, "sa", ""); }
+        @Override public Connection getConnection(String username, String password) throws SQLException {
+            return DriverManager.getConnection(url, username, password);
+        }
+        @Override public PrintWriter getLogWriter() { return DriverManager.getLogWriter(); }
+        @Override public void setLogWriter(PrintWriter out) { DriverManager.setLogWriter(out); }
+        @Override public void setLoginTimeout(int seconds) { DriverManager.setLoginTimeout(seconds); }
+        @Override public int getLoginTimeout() { return DriverManager.getLoginTimeout(); }
+        @Override public Logger getParentLogger() throws SQLFeatureNotSupportedException { throw new SQLFeatureNotSupportedException(); }
+        @Override public <T> T unwrap(Class<T> iface) throws SQLException { throw new SQLException("not a wrapper"); }
+        @Override public boolean isWrapperFor(Class<?> iface) { return false; }
+    }
+    @Test
+    void baseTableDdlsDoNotDeclareDuplicateColumns() {
+        for (StandardDatabaseDialect dialect : StandardDatabaseDialect.values()) {
+            JdbcSchemaMigrator migrator = new JdbcSchemaMigrator(null, dialect);
+            for (String ddl : migrator.tableDdls()) {
+                assertNoDuplicateColumns(ddl);
+            }
+        }
+    }
+
+    private static void assertNoDuplicateColumns(String ddl) {
+        int open = ddl.indexOf('(');
+        int close = ddl.lastIndexOf(')');
+        if (open < 0 || close <= open) return;
+        java.util.HashSet<String> columns = new java.util.HashSet<>();
+        for (String raw : ddl.substring(open + 1, close).split("\\R")) {
+            String line = raw.trim();
+            if (line.isEmpty()) continue;
+            String upper = line.toUpperCase(java.util.Locale.ROOT);
+            if (upper.startsWith("PRIMARY KEY") || upper.startsWith("FOREIGN KEY")
+                    || upper.startsWith("UNIQUE") || upper.startsWith("CONSTRAINT")) continue;
+            String name = line.split("\\s+", 2)[0].replace(",", "").toLowerCase(java.util.Locale.ROOT);
+            assertThat(columns.add(name)).as("duplicate column %s in DDL:%n%s", name, ddl).isTrue();
+        }
+    }
+
+    @Test
+    void extensionMigrationModuleOwnsIndependentHistoryWithoutEditingCoreRunner() throws Exception {
+        DataSource ds = dataSource("jdbc:h2:mem:migration_module;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1");
+        JdbcMigrationModule extension = new JdbcMigrationModule() {
+            @Override public String id() { return "test.extension"; }
+            @Override public java.util.List<JdbcMigration> migrations(DatabaseDialect dialect) {
+                return java.util.List.of(new JdbcMigration(1, "extension probe", connection -> {
+                    try (Statement statement = connection.createStatement()) {
+                        statement.execute("CREATE TABLE IF NOT EXISTS clever_extension_probe (id VARCHAR(36) PRIMARY KEY)");
+                    }
+                }));
+            }
+        };
+
+        JdbcSchemaMigrator migrator = new JdbcSchemaMigrator(ds, StandardDatabaseDialect.H2, java.util.List.of(extension));
+        migrator.migrate();
+        migrator.migrate();
+
+        try (Connection c = ds.getConnection(); Statement statement = c.createStatement()) {
+            try (ResultSet rs = statement.executeQuery(
+                    "SELECT COUNT(*) FROM clever_schema_migration WHERE module_id='test.extension' AND version=1")) {
+                assertThat(rs.next()).isTrue();
+                assertThat(rs.getInt(1)).isEqualTo(1);
+            }
+            try (ResultSet rs = statement.executeQuery("SELECT COUNT(*) FROM clever_extension_probe")) {
+                assertThat(rs.next()).isTrue();
+                assertThat(rs.getInt(1)).isZero();
+            }
+        }
+    }
+
+}

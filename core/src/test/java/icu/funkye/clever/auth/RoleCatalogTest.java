@@ -1,0 +1,16 @@
+package icu.funkye.clever.auth;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import org.junit.jupiter.api.Test;
+
+class RoleCatalogTest {
+    @Test
+    void matchesCriticalContextForgeV107RoleDifferences() {
+        assertThat(RoleCatalog.require("platform_admin").permissions()).containsExactly("*");
+        assertThat(RoleCatalog.require("viewer").permissions()).contains("tools.execute");
+        assertThat(RoleCatalog.require("platform_viewer").permissions()).doesNotContain("tools.execute");
+        assertThat(RoleCatalog.require("team_admin").permissions()).contains("teams.manage_members");
+        assertThat(RoleCatalog.require("developer").permissions()).doesNotContain("teams.manage_members");
+    }
+}

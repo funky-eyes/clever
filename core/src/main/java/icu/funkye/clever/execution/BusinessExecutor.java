@@ -1,0 +1,48 @@
+package icu.funkye.clever.execution;
+
+import icu.funkye.clever.observability.PlatformRuntimeMetrics;
+import java.util.Objects;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+
+public final class BusinessExecutor implements AutoCloseable {
+    private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
+    private final PlatformRuntimeMetrics metrics;
+
+    public BusinessExecutor() {
+        this(PlatformRuntimeMetrics.disabled());
+    }
+
+    public BusinessExecutor(PlatformRuntimeMetrics metrics) {
+        this.metrics = Objects.requireNonNull(metrics, "metrics");
+    }
+
+    public <T> CompletableFuture<T> submit(Callable<T> task) {
+        CompletableFuture<T> future = new CompletableFuture<>();
+        metrics.executorSubmitted();
+        try {
+            executor.submit(() -> {
+                metrics.executorStarted();
+                try {
+                    future.complete(task.call());
+                    metrics.executorCompleted();
+                } catch (Throwable t) {
+                    future.completeExceptionally(t);
+                    metrics.executorFailed();
+                }
+            });
+        } catch (RejectedExecutionException e) {
+            metrics.executorRejected();
+            future.completeExceptionally(e);
+        }
+        return future;
+    }
+
+    @Override
+    public void close() {
+        executor.close();
+    }
+}

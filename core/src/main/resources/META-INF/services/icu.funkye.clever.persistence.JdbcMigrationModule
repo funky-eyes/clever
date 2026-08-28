@@ -1,0 +1,4 @@
+icu.funkye.clever.persistence.LocalCatalogJdbcModule
+icu.funkye.clever.persistence.A2AJdbcModule
+
+icu.funkye.clever.persistence.OAuthJdbcModule

@@ -1,0 +1,193 @@
+package icu.funkye.clever.persistence.jdbc;
+
+import icu.funkye.clever.servers.ServerRecord;
+import icu.funkye.clever.servers.ServerStore;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import icu.funkye.clever.registry.OptimisticLockException;
+import icu.funkye.clever.registry.Visibility;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.Types;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Optional;
+import java.util.Set;
+import javax.sql.DataSource;
+
+public final class JdbcServerStore implements ServerStore {
+    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final TypeReference<List<String>> STRING_LIST = new TypeReference<>() {};
+    private final DataSource dataSource;
+
+    public JdbcServerStore(DataSource dataSource) {
+        this.dataSource = dataSource;
+    }
+
+    @Override
+    public List<ServerRecord> list() throws Exception {
+        try (Connection c = dataSource.getConnection();
+             PreparedStatement ps = c.prepareStatement("SELECT * FROM clever_server ORDER BY name,id");
+             ResultSet rs = ps.executeQuery()) {
+            List<ServerRecord> result = new ArrayList<>();
+            while (rs.next()) result.add(read(c, rs));
+            return List.copyOf(result);
+        }
+    }
+
+    @Override
+    public Optional<ServerRecord> get(String id) throws Exception {
+        try (Connection c = dataSource.getConnection();
+             PreparedStatement ps = c.prepareStatement("SELECT * FROM clever_server WHERE id=?")) {
+            ps.setString(1, id);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? Optional.of(read(c, rs)) : Optional.empty();
+            }
+        }
+    }
+
+    @Override
+    public ServerRecord create(ServerRecord server) throws Exception {
+        String sql = """
+                INSERT INTO clever_server
+                (id,name,description,icon,tags_json,enabled,visibility,team_id,owner_id,created_at,updated_at,version)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+                """;
+        try (Connection c = dataSource.getConnection()) {
+            boolean ac = c.getAutoCommit();
+            c.setAutoCommit(false);
+            try (PreparedStatement ps = c.prepareStatement(sql)) {
+                bindCreate(ps, server);
+                ps.executeUpdate();
+                replaceAssociations(c, server);
+                c.commit();
+            } catch (Exception e) {
+                c.rollback();
+                throw e;
+            } finally {
+                c.setAutoCommit(ac);
+            }
+        }
+        return get(server.id()).orElseThrow();
+    }
+
+    @Override
+    public ServerRecord update(ServerRecord server) throws Exception {
+        String sql = """
+                UPDATE clever_server SET name=?,description=?,icon=?,tags_json=?,enabled=?,visibility=?,team_id=?,owner_id=?,
+                  updated_at=?,version=version+1 WHERE id=? AND version=?
+                """;
+        try (Connection c = dataSource.getConnection()) {
+            boolean ac = c.getAutoCommit();
+            c.setAutoCommit(false);
+            try (PreparedStatement ps = c.prepareStatement(sql)) {
+                int i = 1;
+                ps.setString(i++, server.name());
+                nullable(ps, i++, server.description());
+                nullable(ps, i++, server.icon());
+                ps.setString(i++, JSON.writeValueAsString(server.tags()));
+                ps.setBoolean(i++, server.enabled());
+                ps.setString(i++, server.visibility().wireValue());
+                nullable(ps, i++, server.teamId());
+                nullable(ps, i++, server.ownerId());
+                ps.setLong(i++, server.updatedAt());
+                ps.setString(i++, server.id());
+                ps.setLong(i, server.version());
+                if (ps.executeUpdate() != 1) {
+                    throw new OptimisticLockException("Server was modified concurrently or does not exist: " + server.id());
+                }
+                replaceAssociations(c, server);
+                c.commit();
+            } catch (Exception e) {
+                c.rollback();
+                throw e;
+            } finally {
+                c.setAutoCommit(ac);
+            }
+        }
+        return get(server.id()).orElseThrow();
+    }
+
+    @Override
+    public boolean delete(String id) throws Exception {
+        try (Connection c = dataSource.getConnection();
+             PreparedStatement ps = c.prepareStatement("DELETE FROM clever_server WHERE id=?")) {
+            ps.setString(1, id);
+            return ps.executeUpdate() == 1;
+        }
+    }
+
+    private static void bindCreate(PreparedStatement ps, ServerRecord s) throws Exception {
+        int i = 1;
+        ps.setString(i++, s.id());
+        ps.setString(i++, s.name());
+        nullable(ps, i++, s.description());
+        nullable(ps, i++, s.icon());
+        ps.setString(i++, JSON.writeValueAsString(s.tags()));
+        ps.setBoolean(i++, s.enabled());
+        ps.setString(i++, s.visibility().wireValue());
+        nullable(ps, i++, s.teamId());
+        nullable(ps, i++, s.ownerId());
+        ps.setLong(i++, s.createdAt());
+        ps.setLong(i++, s.updatedAt());
+        ps.setLong(i, s.version());
+    }
+
+    private static void replaceAssociations(Connection c, ServerRecord server) throws Exception {
+        try (PreparedStatement delete = c.prepareStatement(
+                "DELETE FROM clever_server_entity WHERE server_id=?")) {
+            delete.setString(1, server.id());
+            delete.executeUpdate();
+        }
+        try (PreparedStatement insert = c.prepareStatement(
+                "INSERT INTO clever_server_entity(server_id,entity_type,entity_id) VALUES (?,?,?)")) {
+            addAssociations(insert, server.id(), "tool", server.toolIds());
+            addAssociations(insert, server.id(), "resource", server.resourceIds());
+            addAssociations(insert, server.id(), "prompt", server.promptIds());
+            addAssociations(insert, server.id(), "a2a", server.a2aAgentIds());
+            insert.executeBatch();
+        }
+    }
+
+    private static void addAssociations(PreparedStatement insert, String serverId, String type, Set<String> ids)
+            throws Exception {
+        for (String id : ids) {
+            insert.setString(1, serverId);
+            insert.setString(2, type);
+            insert.setString(3, id);
+            insert.addBatch();
+        }
+    }
+
+    private static ServerRecord read(Connection c, ResultSet rs) throws Exception {
+        String id = rs.getString("id");
+        List<String> tags = JSON.readValue(rs.getString("tags_json"), STRING_LIST);
+        return new ServerRecord(
+                id, rs.getString("name"), rs.getString("description"), rs.getString("icon"), tags,
+                rs.getBoolean("enabled"), Visibility.parse(rs.getString("visibility")), rs.getString("team_id"),
+                rs.getString("owner_id"), associations(c, id, "tool"),
+                associations(c, id, "resource"),
+                associations(c, id, "prompt"),
+                associations(c, id, "a2a"),
+                rs.getLong("created_at"), rs.getLong("updated_at"), rs.getLong("version"));
+    }
+
+    private static Set<String> associations(Connection c, String serverId, String type) throws Exception {
+        try (PreparedStatement ps = c.prepareStatement(
+                "SELECT entity_id FROM clever_server_entity WHERE server_id=? AND entity_type=? ORDER BY entity_id")) {
+            ps.setString(1, serverId);
+            ps.setString(2, type);
+            try (ResultSet rs = ps.executeQuery()) {
+                LinkedHashSet<String> result = new LinkedHashSet<>();
+                while (rs.next()) result.add(rs.getString(1));
+                return Set.copyOf(result);
+            }
+        }
+    }
+
+    private static void nullable(PreparedStatement ps, int index, String value) throws Exception {
+        if (value == null) ps.setNull(index, Types.VARCHAR); else ps.setString(index, value);
+    }
+}
