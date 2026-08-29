@@ -241,5 +241,5 @@ CLEVER_OTEL_HEADERS=authorization=Bearer%20collector-token
 
 Exporter queues, request/response bodies, retries and span attributes are bounded. OTLP failures are best-effort and never fail a Clever business request. Retry is limited to transient OTLP/HTTP statuses/connection failures and honors `Retry-After`; graceful shutdown drains queued spans without interrupting an already in-flight collector request.
 
-Audit retention/archival, trace events/links, richer database/Netty saturation diagnostics and full OpenTelemetry SDK parity remain follow-up work.
+Audit archival, trace events/links, richer database/Netty saturation diagnostics and full OpenTelemetry SDK parity remain follow-up work.
 
