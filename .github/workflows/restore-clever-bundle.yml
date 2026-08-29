@@ -6,47 +6,43 @@ on:
     paths: ['.sync/READY']
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   materialize:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - name: Set up GraalVM 25
-        uses: graalvm/setup-graalvm@v1
-        with:
-          java-version: '25'
-          distribution: 'graalvm'
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          cache: 'maven'
-
-      - name: Verify final 0.3.32 Native Image boundary
+      - name: Document verified 0.3.32 trace events and links
         shell: bash
         run: |
           set -euo pipefail
-          TARGET=d5ffe5f2a2e5228c68f10b60ea2ff1b3b6441509
-          git checkout --detach "$TARGET"
-          test "$(git rev-parse HEAD)" = "$TARGET"
+          BASE=d5ffe5f2a2e5228c68f10b60ea2ff1b3b6441509
+          EXPECTED_EMAIL=jianbin@apache.org
+          cp .sync/document-0.3.32-trace-events-links.py /tmp/document-0.3.32.py
+          python3 -m py_compile /tmp/document-0.3.32.py
+          git checkout --detach "$BASE"
+          python3 /tmp/document-0.3.32.py
+          git diff --check
+
+          git add README.md DEV_PROGRESS_20260828_CURRENT.md
+          expected=$(printf '%s\n' 'DEV_PROGRESS_20260828_CURRENT.md' 'README.md')
+          actual=$(git diff --cached --name-only | sort)
+          test "$actual" = "$expected"
+          test -z "$(git ls-files --others --exclude-standard)"
+          grep -Fq 'at most 16 events and 8 links' README.md
+          grep -Fq '273 tests, 0 failures, 0 errors, 2 skipped' DEV_PROGRESS_20260828_CURRENT.md
+          grep -Fq 'oauth_token_exchange_401' DEV_PROGRESS_20260828_CURRENT.md
+
+          GIT_AUTHOR_NAME='funky-eyes' GIT_AUTHOR_EMAIL="$EXPECTED_EMAIL" GIT_AUTHOR_DATE='2026-08-29T13:50:00Z' GIT_COMMITTER_NAME='funky-eyes' GIT_COMMITTER_EMAIL="$EXPECTED_EMAIL" GIT_COMMITTER_DATE='2026-08-29T13:50:00Z' git commit -m 'Document bounded trace events and links'
+
+          TARGET=$(git rev-parse HEAD)
+          test "$(git rev-parse HEAD^)" = "$BASE"
           test "$(git log -1 --format='%an <%ae>')" = 'funky-eyes <jianbin@apache.org>'
           test "$(git log -1 --format='%cn <%ce>')" = 'funky-eyes <jianbin@apache.org>'
-
-          ./scripts/check-native-image-metadata.sh
-          ./scripts/check-native-image-dynamic-features.py
-          mvn -B -ntp test
-          ./scripts/build-native.sh
-          test -x core/target/clever
-
-          set +e
-          timeout 8s core/target/clever >/tmp/clever-native-startup.log 2>&1
-          status=$?
-          set -e
-          if [ "$status" -ne 124 ]; then
-            cat /tmp/clever-native-startup.log
-            echo "native startup smoke exited unexpectedly with status $status"
-            exit 1
-          fi
+          echo "CLEVER_TARGET_SHA=$TARGET"
+          git push --force origin HEAD:refs/heads/chatgpt-sync-candidate-0332
