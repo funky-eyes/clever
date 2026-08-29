@@ -10,7 +10,6 @@ import com.zaxxer.hikari.HikariDataSource;
 import icu.funkye.clever.auth.CredentialType;
 import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.mcp.McpServiceException;
-import icu.funkye.clever.persistence.GrpcJdbcModule;
 import icu.funkye.clever.persistence.JdbcSchemaMigrator;
 import icu.funkye.clever.persistence.StandardDatabaseDialect;
 import icu.funkye.clever.persistence.jdbc.JdbcGrpcServiceStore;
@@ -49,7 +48,7 @@ class GrpcStreamTaskServiceTest {
                 + ";MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1");
         config.setUsername("sa"); config.setPassword(""); config.setMaximumPoolSize(3);
         dataSource = new HikariDataSource(config);
-        new JdbcSchemaMigrator(dataSource, StandardDatabaseDialect.H2, List.of(new GrpcJdbcModule())).migrate();
+        new JdbcSchemaMigrator(dataSource, StandardDatabaseDialect.H2).migrate();
         SecretCipher cipher = cipher();
         tasks = new JdbcTaskStore(dataSource, cipher);
         states = new JdbcGrpcStreamTaskStateStore(dataSource, cipher);
