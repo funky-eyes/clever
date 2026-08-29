@@ -43,7 +43,8 @@ jobs:
             'core/src/test/java/icu/funkye/clever/audit/AuditRetentionServiceTest.java' \
             'core/src/test/java/icu/funkye/clever/audit/AuditRetentionSettingsTest.java' \
             'core/src/test/java/icu/funkye/clever/persistence/JdbcAuditTrailStoreTest.java')
-          actual=$(git diff --name-only | sort)
+          actual=$({ git diff --name-only; git ls-files --others --exclude-standard; } | sort -u)
+          printf 'Expected product diff:\n%s\nActual product diff:\n%s\n' "$expected" "$actual"
           test "$actual" = "$expected"
 
           git add README.md core/src/main/java core/src/test/java
