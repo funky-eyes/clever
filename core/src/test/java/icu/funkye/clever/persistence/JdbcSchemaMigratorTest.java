@@ -193,6 +193,13 @@ class JdbcSchemaMigratorTest {
         @Override public boolean isWrapperFor(Class<?> iface) { return false; }
     }
     @Test
+    void builtInDialectsExposePortableLargeTextForBoundedExtensionPayloads() {
+        assertThat(StandardDatabaseDialect.MYSQL.largeTextType()).isEqualTo("LONGTEXT");
+        assertThat(StandardDatabaseDialect.POSTGRESQL.largeTextType()).isEqualTo("TEXT");
+        assertThat(StandardDatabaseDialect.H2.largeTextType()).isEqualTo("CLOB");
+    }
+
+    @Test
     void baseTableDdlsDoNotDeclareDuplicateColumns() {
         for (StandardDatabaseDialect dialect : StandardDatabaseDialect.values()) {
             JdbcSchemaMigrator migrator = new JdbcSchemaMigrator(null, dialect);

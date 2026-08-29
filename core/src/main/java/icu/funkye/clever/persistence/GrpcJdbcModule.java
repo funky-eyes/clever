@@ -6,7 +6,7 @@ import java.sql.Connection;
 import java.sql.Statement;
 import java.util.List;
 
-/** Portable JDBC extension module for gRPC service registrations. */
+/** Portable JDBC extension module for gRPC service registrations and reflection snapshots. */
 public final class GrpcJdbcModule implements JdbcStoreModule, JdbcMigrationModule {
     @Override public String id() { return "grpc"; }
 
@@ -17,10 +17,12 @@ public final class GrpcJdbcModule implements JdbcStoreModule, JdbcMigrationModul
 
     @Override
     public List<JdbcMigration> migrations(DatabaseDialect dialect) {
-        return List.of(new JdbcMigration(1, "gRPC service registrations", GrpcJdbcModule::createTables));
+        return List.of(
+                new JdbcMigration(1, "gRPC service registrations", GrpcJdbcModule::createServiceTable),
+                new JdbcMigration(2, "gRPC reflection snapshots", connection -> createDiscoveryTable(connection, dialect)));
     }
 
-    private static void createTables(Connection connection) throws java.sql.SQLException {
+    private static void createServiceTable(Connection connection) throws java.sql.SQLException {
         try (Statement statement = connection.createStatement()) {
             statement.execute("""
                     CREATE TABLE IF NOT EXISTS clever_grpc_service (
@@ -46,6 +48,24 @@ public final class GrpcJdbcModule implements JdbcStoreModule, JdbcMigrationModul
                       version BIGINT NOT NULL
                     )
                     """);
+        }
+    }
+
+    private static void createDiscoveryTable(Connection connection, DatabaseDialect dialect) throws java.sql.SQLException {
+        String largeText = dialect.largeTextType();
+        try (Statement statement = connection.createStatement()) {
+            statement.execute("""
+                    CREATE TABLE IF NOT EXISTS clever_grpc_discovery (
+                      service_id VARCHAR(36) PRIMARY KEY,
+                      config_version BIGINT NOT NULL,
+                      reachable BOOLEAN NOT NULL,
+                      service_count INTEGER NOT NULL,
+                      method_count INTEGER NOT NULL,
+                      descriptor_set_b64 %s,
+                      methods_json %s NOT NULL,
+                      last_reflection BIGINT NOT NULL
+                    )
+                    """.formatted(largeText, largeText));
         }
     }
 }

@@ -5,6 +5,7 @@ import java.net.Inet6Address;
 import java.net.InetAddress;
 import java.net.URI;
 import java.net.UnknownHostException;
+import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 
@@ -30,20 +31,37 @@ public final class UpstreamTargetPolicy {
 
     /** Applies the same SSRF policy to non-HTTP upstreams addressed as host + port, such as gRPC. */
     public void validateHostPort(String host, int port) {
+        resolveHostPort(host, port);
+    }
+
+    /** Returns the exact addresses that passed policy so transports can pin the connection and avoid DNS rebinding. */
+    public ValidatedHostPort resolveHostPort(String host, int port) {
         if (host == null || host.isBlank()) throw new IllegalArgumentException("Upstream host is required");
         if (port < 1 || port > 65535) throw new IllegalArgumentException("Upstream port must be between 1 and 65535");
-        String value = host.trim();
-        if (value.startsWith("[") && value.endsWith("]") && value.length() > 2) {
-            value = value.substring(1, value.length() - 1);
-        }
+        String value = canonicalHost(host);
         for (int i = 0; i < value.length(); i++) {
             char c = value.charAt(i);
             if (Character.isWhitespace(c) || c == '/' || c == '\\' || c == '@' || c == '?' || c == '#') {
                 throw new IllegalArgumentException("Upstream host is invalid");
             }
         }
-        String authority = value.indexOf(':') >= 0 ? "[" + value + "]:" + port : value + ":" + port;
-        validate("http://" + authority);
+        boolean explicitlyAllowed = matchesAllowedPrivateHost(value);
+        InetAddress[] addresses;
+        try { addresses = InetAddress.getAllByName(unbracket(value)); }
+        catch (UnknownHostException e) { throw new IllegalArgumentException("Upstream host could not be resolved", e); }
+        if (addresses.length == 0) throw new IllegalArgumentException("Upstream host resolved to no addresses");
+        for (InetAddress address : addresses) {
+            AddressClass addressClass = classify(address);
+            if (addressClass == AddressClass.PUBLIC) continue;
+            if (addressClass == AddressClass.UNROUTABLE) throw new IllegalArgumentException("Upstream host resolves to an unroutable address");
+            if (addressClass == AddressClass.EXPLICIT_ONLY && !explicitlyAllowed) {
+                throw new IllegalArgumentException("Upstream host requires an exact private-host allowlist entry");
+            }
+            if (addressClass == AddressClass.PRIVATE && !allowPrivateNetworks && !explicitlyAllowed) {
+                throw new IllegalArgumentException("Upstream host resolves to a private address that is not allowed");
+            }
+        }
+        return new ValidatedHostPort(value, port, List.of(addresses));
     }
 
     public URI validate(String value) {
@@ -164,6 +182,10 @@ public final class UpstreamTargetPolicy {
     private static String unbracket(String host) {
         return host.length() >= 2 && host.charAt(0) == '[' && host.charAt(host.length() - 1) == ']'
                 ? host.substring(1, host.length() - 1) : host;
+    }
+
+    public record ValidatedHostPort(String host, int port, List<InetAddress> addresses) {
+        public ValidatedHostPort { addresses = List.copyOf(addresses); }
     }
 
     enum AddressClass { PUBLIC, PRIVATE, EXPLICIT_ONLY, UNROUTABLE }

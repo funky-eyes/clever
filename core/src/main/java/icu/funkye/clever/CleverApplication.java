@@ -23,6 +23,8 @@ import icu.funkye.clever.configuration.ConfigurationExportService;
 import icu.funkye.clever.configuration.ConfigurationImportService;
 import icu.funkye.clever.configuration.ImportStatusStore;
 import icu.funkye.clever.grpc.GrpcManagementApi;
+import icu.funkye.clever.grpc.GrpcReflectionClient;
+import icu.funkye.clever.grpc.GrpcReflectionService;
 import icu.funkye.clever.grpc.GrpcServiceStore;
 import icu.funkye.clever.localcatalog.LocalCatalogStore;
 import icu.funkye.clever.localcatalog.LocalCatalogManagementApi;
@@ -129,7 +131,9 @@ public final class CleverApplication {
         if (grpcServices != null) {
             UpstreamTargetPolicy grpcTargets = new UpstreamTargetPolicy(
                     config.upstreamAllowedPrivateHosts(), config.upstreamAllowPrivateNetworks());
-            new GrpcManagementApi(grpcServices, auth, identities, grpcTargets, audit).register(router);
+            GrpcReflectionService grpcReflection = new GrpcReflectionService(
+                    grpcServices, new GrpcReflectionClient(grpcTargets));
+            new GrpcManagementApi(grpcServices, auth, identities, grpcTargets, grpcReflection, audit).register(router);
         }
         new ServerManagementApi(serverStore, serverRegistry, auth, identities, registryChanges, audit).register(router);
         new TokenApi(auth, tokenStore, jwt, audit).register(router);

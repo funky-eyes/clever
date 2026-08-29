@@ -3,6 +3,8 @@ package icu.funkye.clever.persistence.jdbc;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import icu.funkye.clever.grpc.GrpcDiscoverySnapshot;
+import icu.funkye.clever.grpc.GrpcMethodDefinition;
 import icu.funkye.clever.grpc.GrpcServiceRecord;
 import icu.funkye.clever.grpc.GrpcServiceStore;
 import icu.funkye.clever.persistence.StableKeyHash;
@@ -11,6 +13,7 @@ import icu.funkye.clever.security.SecretCipher;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -20,6 +23,7 @@ import javax.sql.DataSource;
 public final class JdbcGrpcServiceStore implements GrpcServiceStore {
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final TypeReference<List<String>> STRING_LIST = new TypeReference<>() {};
+    private static final TypeReference<List<GrpcMethodDefinition>> METHOD_LIST = new TypeReference<>() {};
     private final DataSource dataSource;
     private final SecretCipher cipher;
 
@@ -85,9 +89,102 @@ public final class JdbcGrpcServiceStore implements GrpcServiceStore {
     }
 
     @Override public boolean delete(String id) throws Exception {
-        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement("DELETE FROM clever_grpc_service WHERE id=?")) {
+        try (Connection c = dataSource.getConnection()) {
+            boolean auto = c.getAutoCommit();
+            c.setAutoCommit(false);
+            try {
+                try (PreparedStatement ps = c.prepareStatement("DELETE FROM clever_grpc_discovery WHERE service_id=?")) {
+                    ps.setString(1, id); ps.executeUpdate();
+                }
+                int deleted;
+                try (PreparedStatement ps = c.prepareStatement("DELETE FROM clever_grpc_service WHERE id=?")) {
+                    ps.setString(1, id); deleted = ps.executeUpdate();
+                }
+                c.commit();
+                return deleted == 1;
+            } catch (Exception e) {
+                c.rollback(); throw e;
+            } finally { c.setAutoCommit(auto); }
+        }
+    }
+
+    @Override
+    public Optional<GrpcDiscoverySnapshot> discovery(String serviceId) throws Exception {
+        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(
+                "SELECT * FROM clever_grpc_discovery WHERE service_id=?")) {
+            ps.setString(1, serviceId);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) return Optional.empty();
+                return Optional.of(new GrpcDiscoverySnapshot(
+                        rs.getString("service_id"), rs.getLong("config_version"), rs.getBoolean("reachable"),
+                        rs.getInt("service_count"), JSON.readValue(rs.getString("methods_json"), METHOD_LIST),
+                        rs.getString("descriptor_set_b64"), rs.getLong("last_reflection")));
+            }
+        }
+    }
+
+    @Override
+    public GrpcDiscoverySnapshot saveDiscovery(GrpcDiscoverySnapshot snapshot) throws Exception {
+        try (Connection c = dataSource.getConnection()) {
+            boolean auto = c.getAutoCommit();
+            c.setAutoCommit(false);
+            try {
+                assertConfigVersion(c, snapshot.serviceId(), snapshot.configVersion());
+                String methodsJson = JSON.writeValueAsString(snapshot.methods());
+                int updated;
+                try (PreparedStatement ps = c.prepareStatement("""
+                        UPDATE clever_grpc_discovery SET config_version=?,reachable=?,service_count=?,method_count=?,
+                        descriptor_set_b64=?,methods_json=?,last_reflection=? WHERE service_id=?
+                        """)) {
+                    bindDiscovery(ps, snapshot, methodsJson, false);
+                    updated = ps.executeUpdate();
+                }
+                if (updated == 0) {
+                    try (PreparedStatement ps = c.prepareStatement("""
+                            INSERT INTO clever_grpc_discovery
+                            (service_id,config_version,reachable,service_count,method_count,descriptor_set_b64,methods_json,last_reflection)
+                            VALUES (?,?,?,?,?,?,?,?)
+                            """)) {
+                        ps.setString(1, snapshot.serviceId());
+                        ps.setLong(2, snapshot.configVersion());
+                        ps.setBoolean(3, snapshot.reachable());
+                        ps.setInt(4, snapshot.serviceCount());
+                        ps.setInt(5, snapshot.methodCount());
+                        ps.setString(6, snapshot.descriptorSetBase64());
+                        ps.setString(7, methodsJson);
+                        ps.setLong(8, snapshot.lastReflection());
+                        ps.executeUpdate();
+                    }
+                }
+                c.commit();
+            } catch (Exception e) {
+                c.rollback(); throw e;
+            } finally { c.setAutoCommit(auto); }
+        }
+        return discovery(snapshot.serviceId()).orElseThrow();
+    }
+
+    private static void bindDiscovery(PreparedStatement ps, GrpcDiscoverySnapshot snapshot, String methodsJson,
+                                      boolean includeServiceIdFirst) throws SQLException {
+        int i = 1;
+        if (includeServiceIdFirst) ps.setString(i++, snapshot.serviceId());
+        ps.setLong(i++, snapshot.configVersion());
+        ps.setBoolean(i++, snapshot.reachable());
+        ps.setInt(i++, snapshot.serviceCount());
+        ps.setInt(i++, snapshot.methodCount());
+        ps.setString(i++, snapshot.descriptorSetBase64());
+        ps.setString(i++, methodsJson);
+        ps.setLong(i++, snapshot.lastReflection());
+        if (!includeServiceIdFirst) ps.setString(i, snapshot.serviceId());
+    }
+
+    private static void assertConfigVersion(Connection c, String id, long expected) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement("SELECT version FROM clever_grpc_service WHERE id=?")) {
             ps.setString(1, id);
-            return ps.executeUpdate() == 1;
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) throw new IllegalStateException("gRPC service no longer exists: " + id);
+                if (rs.getLong(1) != expected) throw new IllegalStateException("gRPC reflection result is stale for current service configuration");
+            }
         }
     }
 

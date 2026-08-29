@@ -40,14 +40,22 @@ public final class GrpcManagementApi {
     private final AuthService auth;
     private final IdentityStore identities;
     private final UpstreamTargetPolicy targetPolicy;
+    private final GrpcReflectionService reflection;
     private final AuditTrailService audit;
 
     public GrpcManagementApi(GrpcServiceStore store, AuthService auth, IdentityStore identities,
                              UpstreamTargetPolicy targetPolicy, AuditTrailService audit) {
+        this(store, auth, identities, targetPolicy, null, audit);
+    }
+
+    public GrpcManagementApi(GrpcServiceStore store, AuthService auth, IdentityStore identities,
+                             UpstreamTargetPolicy targetPolicy, GrpcReflectionService reflection,
+                             AuditTrailService audit) {
         this.store = Objects.requireNonNull(store, "store");
         this.auth = Objects.requireNonNull(auth, "auth");
         this.identities = Objects.requireNonNull(identities, "identities");
         this.targetPolicy = Objects.requireNonNull(targetPolicy, "targetPolicy");
+        this.reflection = reflection;
         this.audit = audit;
     }
 
@@ -57,6 +65,8 @@ public final class GrpcManagementApi {
         router.get("/grpc/{id}", secure("grpc.read", this::get));
         router.put("/grpc/{id}", secure("grpc.update", AuditAction.UPDATE, "grpc_service", this::update));
         router.delete("/grpc/{id}", secure("grpc.delete", AuditAction.DELETE, "grpc_service", this::delete));
+        router.post("/grpc/{id}/reflect", secure("grpc.update", AuditAction.UPDATE, "grpc_service", this::reflect));
+        router.get("/grpc/{id}/methods", secure("grpc.read", this::methods));
     }
 
     private GatewayHandler secure(String permission, GatewayHandler delegate) {
@@ -125,6 +135,7 @@ public final class GrpcManagementApi {
                 boundedLong(body.get("max_message_bytes"), "max_message_bytes", 1, MAX_MESSAGE_BYTES, DEFAULT_MAX_MESSAGE_BYTES),
                 bool(body, "enabled", bool(body, "is_active", true)), scope.visibility(), scope.teamId(), scope.ownerId(),
                 now, now, 0L));
+        refreshBestEffort(created);
         return GatewayResponse.json(201, json(created).toString());
     }
 
@@ -158,7 +169,37 @@ public final class GrpcManagementApi {
                 body.has("max_message_bytes") ? boundedLong(body.get("max_message_bytes"), "max_message_bytes", 1, MAX_MESSAGE_BYTES, null) : existing.maxMessageBytes(),
                 bool(body, "enabled", existing.enabled()), scope.visibility(), scope.teamId(), scope.ownerId(),
                 existing.createdAt(), System.currentTimeMillis(), existing.version()), existing.version());
+        refreshBestEffort(updated);
         return GatewayResponse.json(200, json(updated).toString());
+    }
+
+    private GatewayResponse reflect(GatewayRequest request) throws Exception {
+        GrpcServiceRecord service = findByIdOrName(request.pathParam("id"));
+        if (service == null || !PermissionPolicy.can(request.principal(), "grpc.update", service.visibility(), service.teamId(), service.ownerId())) {
+            return error(404, "gRPC service not found");
+        }
+        if (!service.enabled()) return error(409, "gRPC service is disabled");
+        if (!service.reflectionEnabled()) return error(409, "gRPC reflection is disabled");
+        if (reflection == null) return error(503, "gRPC reflection runtime is unavailable");
+        try {
+            GrpcDiscoverySnapshot snapshot = reflection.refresh(service);
+            return GatewayResponse.json(200, discoveryJson(service, snapshot).toString());
+        } catch (GrpcReflectionException e) {
+            return error(502, "gRPC reflection failed");
+        }
+    }
+
+    private GatewayResponse methods(GatewayRequest request) throws Exception {
+        GrpcServiceRecord service = findByIdOrName(request.pathParam("id"));
+        if (service == null || !PermissionPolicy.can(request.principal(), "grpc.read", service.visibility(), service.teamId(), service.ownerId())) {
+            return error(404, "gRPC service not found");
+        }
+        ArrayNode methods = JSON.createArrayNode();
+        Optional<GrpcDiscoverySnapshot> snapshot = store.discovery(service.id());
+        if (snapshot.isPresent() && snapshot.get().configVersion() == service.version()) {
+            for (GrpcMethodDefinition method : snapshot.get().methods()) methods.add(methodJson(method));
+        }
+        return GatewayResponse.json(200, JSON.createObjectNode().set("methods", methods).toString());
     }
 
     private GatewayResponse delete(GatewayRequest request) throws Exception {
@@ -229,9 +270,41 @@ public final class GrpcManagementApi {
             if (owner.isPresent() && owner.get().email() != null) node.put("owner_email", owner.get().email());
             else node.putNull("owner_email");
         }
+        Optional<GrpcDiscoverySnapshot> discovery = store.discovery(service.id());
+        if (discovery.isPresent() && discovery.get().configVersion() == service.version()) {
+            GrpcDiscoverySnapshot value = discovery.get();
+            node.put("reachable", value.reachable());
+            node.put("service_count", value.serviceCount());
+            node.put("method_count", value.methodCount());
+            node.put("last_reflection", value.lastReflection());
+        } else {
+            node.put("reachable", false); node.put("service_count", 0); node.put("method_count", 0); node.putNull("last_reflection");
+        }
         node.put("created_at", service.createdAt());
         node.put("updated_at", service.updatedAt());
         node.put("version", service.version());
+        return node;
+    }
+
+    private void refreshBestEffort(GrpcServiceRecord service) {
+        if (reflection != null) reflection.refreshBestEffort(service);
+    }
+
+    private static ObjectNode discoveryJson(GrpcServiceRecord service, GrpcDiscoverySnapshot snapshot) {
+        ObjectNode node = JSON.createObjectNode();
+        node.put("id", service.id()); node.put("name", service.name()); node.put("reachable", snapshot.reachable());
+        node.put("service_count", snapshot.serviceCount()); node.put("method_count", snapshot.methodCount());
+        node.put("last_reflection", snapshot.lastReflection());
+        return node;
+    }
+
+    private static ObjectNode methodJson(GrpcMethodDefinition method) {
+        ObjectNode node = JSON.createObjectNode();
+        node.put("service", method.serviceName()); node.put("method", method.methodName()); node.put("full_name", method.fullName());
+        node.put("input_type", method.inputType()); node.put("output_type", method.outputType());
+        node.put("client_streaming", method.clientStreaming()); node.put("server_streaming", method.serverStreaming());
+        if (method.inputSchema() != null) node.set("input_schema", method.inputSchema());
+        if (method.outputSchema() != null) node.set("output_schema", method.outputSchema());
         return node;
     }
 
@@ -255,6 +328,11 @@ public final class GrpcManagementApi {
             if (key.endsWith("-bin")) {
                 try { Base64.getDecoder().decode(text); }
                 catch (IllegalArgumentException e) { throw new IllegalArgumentException("binary grpc_metadata values must be base64: " + key); }
+            } else {
+                for (int i = 0; i < text.length(); i++) {
+                    char c = text.charAt(i);
+                    if (c < 0x20 || c > 0x7e) throw new IllegalArgumentException("ASCII grpc_metadata contains invalid characters: " + key);
+                }
             }
             out.put(key, text);
         }

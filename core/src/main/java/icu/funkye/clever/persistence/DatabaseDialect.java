@@ -9,4 +9,7 @@ public interface DatabaseDialect {
 
     /** SQL fragment used for an automatically generated BIGINT primary key column. */
     String generatedBigintPrimaryKey();
+
+    /** Large text payload suitable for multi-megabyte bounded metadata such as protobuf descriptor sets. */
+    default String largeTextType() { return "TEXT"; }
 }

@@ -4,6 +4,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import icu.funkye.clever.grpc.GrpcDiscoverySnapshot;
+import icu.funkye.clever.grpc.GrpcMethodDefinition;
 import icu.funkye.clever.grpc.GrpcServiceRecord;
 import icu.funkye.clever.persistence.jdbc.JdbcGrpcServiceStore;
 import icu.funkye.clever.registry.Visibility;
@@ -60,14 +62,24 @@ class JdbcGrpcServiceStoreTest {
                 created.tlsCertPath(), created.tlsKeyPath(), created.grpcMetadata(), created.tags(), created.timeoutMs(),
                 created.maxMessageBytes(), false, created.visibility(), created.teamId(), created.ownerId(), created.createdAt(),
                 11L, created.version());
+        GrpcDiscoverySnapshot snapshot = new GrpcDiscoverySnapshot(created.id(), created.version(), true, 1,
+                List.of(new GrpcMethodDefinition("demo.Service", "Ping", "demo.Service.Ping", "demo.Request", "demo.Response",
+                        false, false, JSON.createObjectNode().put("type", "object"), JSON.createObjectNode().put("type", "object"))),
+                Base64.getEncoder().encodeToString("descriptor".getBytes(java.nio.charset.StandardCharsets.UTF_8)), 20L);
+        assertThat(store.saveDiscovery(snapshot).methodCount()).isEqualTo(1);
+        assertThat(store.discovery(created.id())).get().extracting(GrpcDiscoverySnapshot::reachable).isEqualTo(true);
+
         GrpcServiceRecord updated = store.update(disabled, 0L);
         assertThat(updated.version()).isEqualTo(1L);
+        assertThatThrownBy(() -> store.saveDiscovery(snapshot)).isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("stale");
         assertThat(store.list(false)).isEmpty();
         assertThat(store.list(true)).hasSize(1);
         assertThatThrownBy(() -> store.update(disabled, 0L)).isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("version conflict");
         assertThat(store.delete("grpc-1")).isTrue();
         assertThat(store.get("grpc-1")).isEmpty();
+        assertThat(store.discovery("grpc-1")).isEmpty();
     }
 
     private record DriverManagerDataSource(String url) implements DataSource {
