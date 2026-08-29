@@ -11,38 +11,84 @@ permissions:
 jobs:
   materialize:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - name: Document verified 0.3.32 trace events and links
+      - name: Set up GraalVM 25
+        uses: graalvm/setup-graalvm@v1
+        with:
+          java-version: '25'
+          distribution: 'graalvm'
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          cache: 'maven'
+
+      - name: Add gRPC service control plane
         shell: bash
         run: |
           set -euo pipefail
-          BASE=d5ffe5f2a2e5228c68f10b60ea2ff1b3b6441509
+          BASE=1e49332c22392463c50dc72eea2c41969a0fe120
           EXPECTED_EMAIL=jianbin@apache.org
-          cp .sync/document-0.3.32-trace-events-links.py /tmp/document-0.3.32.py
-          python3 -m py_compile /tmp/document-0.3.32.py
+          cp .sync/implement-0.3.33-grpc-control-plane.py /tmp/implement-0.3.33-grpc-control-plane.py
+          python3 -m py_compile /tmp/implement-0.3.33-grpc-control-plane.py
           git checkout --detach "$BASE"
-          python3 /tmp/document-0.3.32.py
+          python3 /tmp/implement-0.3.33-grpc-control-plane.py
           git diff --check
 
-          git add README.md DEV_PROGRESS_20260828_CURRENT.md
-          expected=$(printf '%s\n' 'DEV_PROGRESS_20260828_CURRENT.md' 'README.md')
+          git add \
+            core/src/main/java/icu/funkye/clever/CleverApplication.java \
+            core/src/main/java/icu/funkye/clever/auth/RoleCatalog.java \
+            core/src/main/java/icu/funkye/clever/grpc/GrpcManagementApi.java \
+            core/src/main/java/icu/funkye/clever/grpc/GrpcServiceRecord.java \
+            core/src/main/java/icu/funkye/clever/grpc/GrpcServiceStore.java \
+            core/src/main/java/icu/funkye/clever/grpc/GrpcTarget.java \
+            core/src/main/java/icu/funkye/clever/persistence/GrpcJdbcModule.java \
+            core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcGrpcServiceStore.java \
+            core/src/main/java/icu/funkye/clever/upstream/UpstreamTargetPolicy.java \
+            core/src/main/resources/META-INF/services/icu.funkye.clever.persistence.JdbcMigrationModule \
+            core/src/main/resources/META-INF/services/icu.funkye.clever.persistence.JdbcStoreModule \
+            core/src/test/java/icu/funkye/clever/auth/RoleCatalogTest.java \
+            core/src/test/java/icu/funkye/clever/grpc/GrpcTargetTest.java \
+            core/src/test/java/icu/funkye/clever/persistence/JdbcGrpcServiceStoreTest.java \
+            core/src/test/java/icu/funkye/clever/upstream/UpstreamTargetPolicyTest.java
+
+          expected=$(printf '%s\n' \
+            'core/src/main/java/icu/funkye/clever/CleverApplication.java' \
+            'core/src/main/java/icu/funkye/clever/auth/RoleCatalog.java' \
+            'core/src/main/java/icu/funkye/clever/grpc/GrpcManagementApi.java' \
+            'core/src/main/java/icu/funkye/clever/grpc/GrpcServiceRecord.java' \
+            'core/src/main/java/icu/funkye/clever/grpc/GrpcServiceStore.java' \
+            'core/src/main/java/icu/funkye/clever/grpc/GrpcTarget.java' \
+            'core/src/main/java/icu/funkye/clever/persistence/GrpcJdbcModule.java' \
+            'core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcGrpcServiceStore.java' \
+            'core/src/main/java/icu/funkye/clever/upstream/UpstreamTargetPolicy.java' \
+            'core/src/main/resources/META-INF/services/icu.funkye.clever.persistence.JdbcMigrationModule' \
+            'core/src/main/resources/META-INF/services/icu.funkye.clever.persistence.JdbcStoreModule' \
+            'core/src/test/java/icu/funkye/clever/auth/RoleCatalogTest.java' \
+            'core/src/test/java/icu/funkye/clever/grpc/GrpcTargetTest.java' \
+            'core/src/test/java/icu/funkye/clever/persistence/JdbcGrpcServiceStoreTest.java' \
+            'core/src/test/java/icu/funkye/clever/upstream/UpstreamTargetPolicyTest.java')
           actual=$(git diff --cached --name-only | sort)
           test "$actual" = "$expected"
           test -z "$(git ls-files --others --exclude-standard)"
-          grep -Fq 'at most 16 events and 8 links' README.md
-          grep -Fq '273 tests, 0 failures, 0 errors, 2 skipped' DEV_PROGRESS_20260828_CURRENT.md
-          grep -Fq 'oauth_token_exchange_401' DEV_PROGRESS_20260828_CURRENT.md
+          grep -Fq 'public void validateHostPort' core/src/main/java/icu/funkye/clever/upstream/UpstreamTargetPolicy.java
+          grep -Fq 'CREATE TABLE IF NOT EXISTS clever_grpc_service' core/src/main/java/icu/funkye/clever/persistence/GrpcJdbcModule.java
+          grep -Fq 'grpc_metadata_enc' core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcGrpcServiceStore.java
+          grep -Fq 'router.post("/grpc"' core/src/main/java/icu/funkye/clever/grpc/GrpcManagementApi.java
+          grep -Fxq 'icu.funkye.clever.persistence.GrpcJdbcModule' core/src/main/resources/META-INF/services/icu.funkye.clever.persistence.JdbcStoreModule
+          grep -Fxq 'icu.funkye.clever.persistence.GrpcJdbcModule' core/src/main/resources/META-INF/services/icu.funkye.clever.persistence.JdbcMigrationModule
 
-          GIT_AUTHOR_NAME='funky-eyes' GIT_AUTHOR_EMAIL="$EXPECTED_EMAIL" GIT_AUTHOR_DATE='2026-08-29T13:50:00Z' GIT_COMMITTER_NAME='funky-eyes' GIT_COMMITTER_EMAIL="$EXPECTED_EMAIL" GIT_COMMITTER_DATE='2026-08-29T13:50:00Z' git commit -m 'Document bounded trace events and links'
+          GIT_AUTHOR_NAME='funky-eyes' GIT_AUTHOR_EMAIL="$EXPECTED_EMAIL" GIT_AUTHOR_DATE='2026-08-29T14:15:00Z' GIT_COMMITTER_NAME='funky-eyes' GIT_COMMITTER_EMAIL="$EXPECTED_EMAIL" GIT_COMMITTER_DATE='2026-08-29T14:15:00Z' git commit -m 'Add gRPC service control plane'
 
           TARGET=$(git rev-parse HEAD)
           test "$(git rev-parse HEAD^)" = "$BASE"
           test "$(git log -1 --format='%an <%ae>')" = 'funky-eyes <jianbin@apache.org>'
           test "$(git log -1 --format='%cn <%ce>')" = 'funky-eyes <jianbin@apache.org>'
           echo "CLEVER_TARGET_SHA=$TARGET"
-          git push --force origin HEAD:refs/heads/chatgpt-sync-candidate-0332
+          git push --force origin HEAD:refs/heads/chatgpt-sync-candidate-0333
+
+          ./scripts/check-native-image-metadata.sh
+          ./scripts/check-native-image-dynamic-features.py
+          mvn -B -ntp test
