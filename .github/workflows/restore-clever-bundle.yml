@@ -32,6 +32,7 @@ jobs:
           BASE=bd15ebdea499e4c6db3fb7aa4373582c26ea828f
           EXPECTED_EMAIL=jianbin@apache.org
           cp .sync/implement-0.3.33-grpc-reflection.py /tmp/implement-0.3.33-grpc-reflection.py
+          python3 .sync/fix-0.3.33-grpc-reflection-materializer.py
           python3 -m py_compile /tmp/implement-0.3.33-grpc-reflection.py
           git checkout --detach "$BASE"
           python3 /tmp/implement-0.3.33-grpc-reflection.py
