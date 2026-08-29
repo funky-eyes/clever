@@ -1,4 +1,4 @@
-base=64cfc173f8d99fe839eed0a6ff67b29a6b9a8497
+base=bbaf3575b37f420bd7cc36d67f938c1f155e3e45
 expected_email=jianbin@apache.org
-trigger=20260829T2310+0800
-mode=0.3.33-grpc-shaded-netty-native-init
+trigger=20260829T2316+0800
+mode=0.3.33-grpc-unary-runtime-jvm
