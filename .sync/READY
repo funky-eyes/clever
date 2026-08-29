@@ -1,4 +1,4 @@
-base=42e5673276460fb8427f138c4cb37e747804af4e
+base=707004c1a896e2b610db6559ffac2f2207a99e8b
 expected_email=jianbin@apache.org
-trigger=20260829T1247+0800
-mode=materialize-0.3.28-reactor-fixes-v3
+trigger=20260829T1250+0800
+mode=materialize-0.3.28-final-reactor-fixes
