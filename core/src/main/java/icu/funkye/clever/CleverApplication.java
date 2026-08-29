@@ -151,8 +151,8 @@ public final class CleverApplication {
         new AuditApi(auth, auditStore, audit).register(router);
         String sourceGateway = (config.tlsEnabled() ? "https" : "http") + "://" + config.host() + ":" + config.tcpPort();
         ConfigurationExportService configurationExports = new ConfigurationExportService(
-                store, serverStore, identities, roots, localCatalog, a2aAgents, config.mcpProtocolVersion(), sourceGateway,
-                config.effectiveExportSecret());
+                store, serverStore, identities, roots, localCatalog, a2aAgents, grpcServices,
+                config.mcpProtocolVersion(), sourceGateway, config.effectiveExportSecret());
         ImportStatusStore importStatuses = stores.require(ImportStatusStore.class);
         int expiredImports = importStatuses.deleteCompletedOlderThan(
                 System.currentTimeMillis() - java.time.Duration.ofHours(24).toMillis());

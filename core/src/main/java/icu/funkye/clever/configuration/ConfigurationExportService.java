@@ -9,6 +9,8 @@ import icu.funkye.clever.auth.IdentityStore;
 import icu.funkye.clever.auth.PermissionPolicy;
 import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.auth.UserRecord;
+import icu.funkye.clever.grpc.GrpcServiceRecord;
+import icu.funkye.clever.grpc.GrpcServiceStore;
 import icu.funkye.clever.localcatalog.LocalCatalogStore;
 import icu.funkye.clever.localcatalog.LocalPromptRecord;
 import icu.funkye.clever.localcatalog.LocalResourceRecord;
@@ -71,6 +73,7 @@ public final class ConfigurationExportService {
     private final RootService roots;
     private final LocalCatalogStore localCatalog;
     private final A2AAgentStore a2aAgents;
+    private final GrpcServiceStore grpcServices;
     private final String protocolVersion;
     private final String sourceGateway;
     private final ConfigurationExportCrypto crypto;
@@ -78,24 +81,33 @@ public final class ConfigurationExportService {
     public ConfigurationExportService(RegistryStore registry, ServerStore servers, IdentityStore identities,
                                       RootService roots, String protocolVersion, String sourceGateway,
                                       Optional<String> exportSecret) {
-        this(registry, servers, identities, roots, null, null, protocolVersion, sourceGateway, exportSecret);
+        this(registry, servers, identities, roots, null, null, null, protocolVersion, sourceGateway, exportSecret);
     }
 
     public ConfigurationExportService(RegistryStore registry, ServerStore servers, IdentityStore identities,
                                       RootService roots, LocalCatalogStore localCatalog, String protocolVersion,
                                       String sourceGateway, Optional<String> exportSecret) {
-        this(registry, servers, identities, roots, localCatalog, null, protocolVersion, sourceGateway, exportSecret);
+        this(registry, servers, identities, roots, localCatalog, null, null, protocolVersion, sourceGateway, exportSecret);
     }
 
     public ConfigurationExportService(RegistryStore registry, ServerStore servers, IdentityStore identities,
                                       RootService roots, LocalCatalogStore localCatalog, A2AAgentStore a2aAgents,
                                       String protocolVersion, String sourceGateway, Optional<String> exportSecret) {
+        this(registry, servers, identities, roots, localCatalog, a2aAgents, null,
+                protocolVersion, sourceGateway, exportSecret);
+    }
+
+    public ConfigurationExportService(RegistryStore registry, ServerStore servers, IdentityStore identities,
+                                      RootService roots, LocalCatalogStore localCatalog, A2AAgentStore a2aAgents,
+                                      GrpcServiceStore grpcServices, String protocolVersion, String sourceGateway,
+                                      Optional<String> exportSecret) {
         this.registry = registry;
         this.servers = servers;
         this.identities = identities;
         this.roots = roots;
         this.localCatalog = localCatalog;
         this.a2aAgents = a2aAgents;
+        this.grpcServices = grpcServices;
         this.protocolVersion = protocolVersion;
         this.sourceGateway = sourceGateway;
         this.crypto = exportSecret == null || exportSecret.isEmpty()
@@ -122,6 +134,8 @@ public final class ConfigurationExportService {
         boolean fullConfigurationExport = options.includeTypes().isEmpty() && options.excludeTypes().isEmpty();
         List<A2AAgentRecord> visibleA2AAgents = selected.contains("servers") && a2aAgents != null
                 ? visibleA2AAgents(principal, options, visibleServers, fullConfigurationExport) : List.of();
+        List<GrpcServiceRecord> visibleGrpcServices = selected.contains("servers") && grpcServices != null
+                ? visibleGrpcServices(principal, options, visibleServers, fullConfigurationExport) : List.of();
 
         ObjectNode result = JSON.createObjectNode();
         result.put("version", protocolVersion);
@@ -159,11 +173,17 @@ public final class ConfigurationExportService {
                 if (root.name() == null) node.putNull("name"); else node.put("name", root.name());
             }
         }
-        if (!visibleA2AAgents.isEmpty()) {
+        if (!visibleA2AAgents.isEmpty() || !visibleGrpcServices.isEmpty()) {
             ObjectNode extensions = result.putObject("clever_extensions");
             extensions.put("format_version", 1);
-            ArrayNode target = extensions.putArray("a2a_agents");
-            for (A2AAgentRecord agent : visibleA2AAgents) target.add(exportA2AAgent(agent));
+            if (!visibleA2AAgents.isEmpty()) {
+                ArrayNode target = extensions.putArray("a2a_agents");
+                for (A2AAgentRecord agent : visibleA2AAgents) target.add(exportA2AAgent(agent));
+            }
+            if (!visibleGrpcServices.isEmpty()) {
+                ArrayNode target = extensions.putArray("grpc_services");
+                for (GrpcServiceRecord service : visibleGrpcServices) target.add(exportGrpcService(service));
+            }
         }
 
         ObjectNode metadata = result.putObject("metadata");
@@ -185,6 +205,8 @@ public final class ConfigurationExportService {
         compatibility.put("server_symbolic_associations", true);
         compatibility.put("a2a_extension", !visibleA2AAgents.isEmpty());
         compatibility.put("a2a_extension_count", visibleA2AAgents.size());
+        compatibility.put("grpc_extension", !visibleGrpcServices.isEmpty());
+        compatibility.put("grpc_extension_count", visibleGrpcServices.size());
         return result;
     }
 
@@ -321,6 +343,7 @@ public final class ConfigurationExportService {
         ids(node, "associated_resources", server.resourceIds());
         ids(node, "associated_prompts", server.promptIds());
         ids(node, "associated_a2a_agents", server.a2aAgentIds());
+        ids(node, "associated_grpc_services", server.grpcServiceIds());
         ObjectNode endpoints = node.putObject("clever_endpoints");
         endpoints.put("mcp", "/servers/" + server.id() + "/mcp");
         node.set("clever_associations", symbolicAssociations(server));
@@ -377,6 +400,15 @@ public final class ConfigurationExportService {
             descriptor.put("id", agent.id());
             descriptor.put("name", agent.name());
         }
+        ArrayNode grpc = root.putArray("grpc_services");
+        for (String id : server.grpcServiceIds()) {
+            GrpcServiceRecord service = grpcServices == null ? null : grpcServices.get(id).orElse(null);
+            if (service == null) throw new IllegalStateException("Virtual Server references an unresolved gRPC Service: " + id);
+            ObjectNode descriptor = grpc.addObject();
+            descriptor.put("provider", "grpc");
+            descriptor.put("id", service.id());
+            descriptor.put("name", service.name());
+        }
         return root;
     }
 
@@ -417,6 +449,52 @@ public final class ConfigurationExportService {
             result.add(agent);
         }
         return List.copyOf(result);
+    }
+
+    private List<GrpcServiceRecord> visibleGrpcServices(Principal principal, Options options,
+                                                       List<ServerRecord> selectedServers,
+                                                       boolean fullConfigurationExport) throws Exception {
+        if (grpcServices == null) return List.of();
+        LinkedHashSet<String> dependencyIds = new LinkedHashSet<>();
+        if (!fullConfigurationExport && options.includeDependencies()) {
+            for (ServerRecord server : selectedServers) dependencyIds.addAll(server.grpcServiceIds());
+        }
+        List<GrpcServiceRecord> result = new ArrayList<>();
+        for (GrpcServiceRecord service : grpcServices.list(options.includeInactive())) {
+            if (!fullConfigurationExport && !dependencyIds.contains(service.id())) continue;
+            if (!matchesTags(service.tags(), options.tags())) continue;
+            if (!PermissionPolicy.can(principal, "grpc.read", service.visibility(), service.teamId(), service.ownerId())) continue;
+            result.add(service);
+        }
+        return List.copyOf(result);
+    }
+
+    private ObjectNode exportGrpcService(GrpcServiceRecord service) throws Exception {
+        ObjectNode node = JSON.createObjectNode();
+        node.put("id", service.id());
+        node.put("name", service.name());
+        node.put("target", service.target());
+        nullable(node, "description", service.description());
+        node.put("reflection_enabled", service.reflectionEnabled());
+        node.put("tls_enabled", service.tlsEnabled());
+        nullable(node, "tls_cert_path", service.tlsCertPath());
+        nullable(node, "tls_key_path", service.tlsKeyPath());
+        ArrayNode tags = node.putArray("tags");
+        service.tags().forEach(tags::add);
+        if (service.timeoutMs() == null) node.putNull("timeout_ms"); else node.put("timeout_ms", service.timeoutMs());
+        if (service.maxMessageBytes() == null) node.putNull("max_message_bytes"); else node.put("max_message_bytes", service.maxMessageBytes());
+        node.put("enabled", service.enabled());
+        node.put("is_active", service.enabled());
+        node.put("visibility", service.visibility().wireValue());
+        nullable(node, "team_id", service.teamId());
+        appendOwner(node, service.ownerId());
+        if (service.metadataConfigured()) {
+            ObjectNode secret = JSON.createObjectNode();
+            secret.set("grpc_metadata", service.grpcMetadata());
+            node.put("clever_secret_format", "clever-grpc-service-v1");
+            node.put("clever_secret_envelope", requireCrypto().encrypt(secret.toString()));
+        }
+        return node;
     }
 
     private ObjectNode exportA2AAgent(A2AAgentRecord agent) throws Exception {

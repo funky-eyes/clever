@@ -9,6 +9,9 @@ import icu.funkye.clever.a2a.A2AAgentRecord;
 import icu.funkye.clever.a2a.A2AAgentStore;
 import icu.funkye.clever.auth.CredentialType;
 import icu.funkye.clever.auth.Principal;
+import icu.funkye.clever.grpc.GrpcDiscoverySnapshot;
+import icu.funkye.clever.grpc.GrpcServiceRecord;
+import icu.funkye.clever.grpc.GrpcServiceStore;
 import icu.funkye.clever.localcatalog.LocalPromptRecord;
 import icu.funkye.clever.localcatalog.LocalResourceRecord;
 import icu.funkye.clever.localcatalog.LocalToolRecord;
@@ -197,6 +200,50 @@ class ConfigurationExportServiceTest {
     }
 
     @Test
+    void grpcServerDependencyUsesExtensionAndEncryptsMetadata() throws Exception {
+        GrpcServiceRecord grpc = grpc("grpc-1", "payments", JSON.createObjectNode().put("authorization", "Bearer grpc-super-secret"));
+        ServerRecord server = new ServerRecord("s1", "grpc-server", null, null, List.of(), true, Visibility.PRIVATE,
+                null, "bootstrap", Set.of(), Set.of(), Set.of(), Set.of(), Set.of("grpc-1"), 1, 1, 0);
+        ConfigurationExportService service = service(
+                new TestRegistry(List.of(), List.of(), List.of(), List.of()), List.of(server), Optional.of("portable-secret"),
+                null, null, new TestGrpcServices(List.of(grpc)));
+
+        ObjectNode export = service.export(Principal.bootstrap(), options("servers"));
+        assertThat(export.path("entities").has("grpc_services")).isFalse();
+        assertThat(export.path("clever_extensions").path("grpc_services")).hasSize(1);
+        ObjectNode item = (ObjectNode) export.path("clever_extensions").path("grpc_services").get(0);
+        assertThat(item.path("target").asText()).isEqualTo("grpc.example:443");
+        assertThat(item.has("grpc_metadata")).isFalse();
+        assertThat(export.toString()).doesNotContain("grpc-super-secret");
+        assertThat(item.path("clever_secret_format").asText()).isEqualTo("clever-grpc-service-v1");
+        assertThat(new ConfigurationExportCrypto("portable-secret").decrypt(item.path("clever_secret_envelope").asText()))
+                .contains("grpc-super-secret");
+        ObjectNode association = (ObjectNode) export.path("entities").path("servers").get(0)
+                .path("clever_associations").path("grpc_services").get(0);
+        assertThat(association.path("provider").asText()).isEqualTo("grpc");
+        assertThat(association.path("name").asText()).isEqualTo("payments");
+        assertThat(export.path("metadata").path("clever_compatibility").path("grpc_extension_count").asInt()).isEqualTo(1);
+    }
+
+    @Test
+    void selectiveServerExportDoesNotTouchUnreferencedGrpcSecrets() throws Exception {
+        GrpcServiceRecord selectedGrpc = grpc("grpc-1", "selected", null);
+        GrpcServiceRecord secretGrpc = grpc("grpc-2", "ignored", JSON.createObjectNode().put("x-api-key", "unselected-grpc-secret"));
+        ServerRecord selected = new ServerRecord("s1", "selected-server", null, null, List.of(), true, Visibility.PRIVATE,
+                null, "bootstrap", Set.of(), Set.of(), Set.of(), Set.of(), Set.of("grpc-1"), 1, 1, 0);
+        ServerRecord ignored = new ServerRecord("s2", "ignored-server", null, null, List.of(), true, Visibility.PRIVATE,
+                null, "bootstrap", Set.of(), Set.of(), Set.of(), Set.of(), Set.of("grpc-2"), 1, 1, 0);
+        ConfigurationExportService service = service(
+                new TestRegistry(List.of(), List.of(), List.of(), List.of()), List.of(selected, ignored), Optional.empty(),
+                null, null, new TestGrpcServices(List.of(selectedGrpc, secretGrpc)));
+
+        ObjectNode export = service.exportSelective(Principal.bootstrap(), Map.of("servers", Set.of("s1")), true);
+        assertThat(export.path("clever_extensions").path("grpc_services")).hasSize(1);
+        assertThat(export.path("clever_extensions").path("grpc_services").get(0).path("name").asText()).isEqualTo("selected");
+        assertThat(export.toString()).doesNotContain("ignored").doesNotContain("unselected-grpc-secret");
+    }
+
+    @Test
     void rootsRequireInteractiveUnrestrictedAdministrator() {
         ConfigurationExportService service = service(new TestRegistry(List.of(), List.of(), List.of(), List.of()),
                 List.of(), Optional.of("secret"));
@@ -221,8 +268,21 @@ class ConfigurationExportServiceTest {
                                                        Optional<String> secret,
                                                        icu.funkye.clever.localcatalog.LocalCatalogStore localCatalog,
                                                        A2AAgentStore a2aAgents) {
+        return service(registry, servers, secret, localCatalog, a2aAgents, null);
+    }
+
+    private static ConfigurationExportService service(TestRegistry registry, List<ServerRecord> servers,
+                                                       Optional<String> secret,
+                                                       icu.funkye.clever.localcatalog.LocalCatalogStore localCatalog,
+                                                       A2AAgentStore a2aAgents, GrpcServiceStore grpcServices) {
         return new ConfigurationExportService(registry, new TestServers(servers), null, null, localCatalog, a2aAgents,
-                "2026-07-28", "https://clever.example", secret);
+                grpcServices, "2026-07-28", "https://clever.example", secret);
+    }
+
+    private static GrpcServiceRecord grpc(String id, String name, ObjectNode metadata) {
+        return new GrpcServiceRecord(id, name, "grpc.example:443", "grpc service", true, true,
+                null, null, metadata, List.of("grpc"), 5_000L, 4L * 1024 * 1024, true,
+                Visibility.PRIVATE, null, "bootstrap", 1, 1, 0);
     }
 
     private static ConfigurationExportService.Options options(String... types) {
@@ -263,6 +323,19 @@ class ConfigurationExportServiceTest {
         public List<ToolRecord> findToolsByName(String name) { return tools.stream().filter(v -> v.name().equals(name)).toList(); }
         public List<ResourceRecord> findResourcesByUri(String uri) { return resources.stream().filter(v -> v.uri().equals(uri)).toList(); }
         public List<PromptRecord> findPromptsByName(String name) { return prompts.stream().filter(v -> v.name().equals(name)).toList(); }
+    }
+
+    private record TestGrpcServices(List<GrpcServiceRecord> values) implements GrpcServiceStore {
+        public List<GrpcServiceRecord> list(boolean includeInactive) {
+            return values.stream().filter(v -> includeInactive || v.enabled()).toList();
+        }
+        public Optional<GrpcServiceRecord> get(String id) { return values.stream().filter(v -> v.id().equals(id)).findFirst(); }
+        public Optional<GrpcServiceRecord> findByName(String name) { return values.stream().filter(v -> v.name().equals(name)).findFirst(); }
+        public GrpcServiceRecord create(GrpcServiceRecord value) { throw new UnsupportedOperationException(); }
+        public GrpcServiceRecord update(GrpcServiceRecord value, long expectedVersion) { throw new UnsupportedOperationException(); }
+        public boolean delete(String id) { throw new UnsupportedOperationException(); }
+        public Optional<GrpcDiscoverySnapshot> discovery(String serviceId) { return Optional.empty(); }
+        public GrpcDiscoverySnapshot saveDiscovery(GrpcDiscoverySnapshot value) { throw new UnsupportedOperationException(); }
     }
 
     private record TestServers(List<ServerRecord> values) implements ServerStore {
