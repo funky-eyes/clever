@@ -35,6 +35,20 @@ class AuditRetentionServiceTest {
     }
 
     @Test
+    void usesReceiptGatedDeletionWhenAnArchiveDestinationIsRequired() throws Exception {
+        RecordingStore store = new RecordingStore(50, 0);
+        AuditRetentionSettings settings = new AuditRetentionSettings(
+                true, Duration.ofSeconds(60), Duration.ofMinutes(5), 50, 3, "compliance-primary");
+        try (AuditRetentionService service = new AuditRetentionService(store, settings, () -> 1_000_000L)) {
+            assertThat(service.runOnce()).isEqualTo(50);
+        }
+        assertThat(store.cutoffs).isEmpty();
+        assertThat(store.archivedCutoffs).containsExactly(940_000L, 940_000L);
+        assertThat(store.archiveDestinations).containsExactly("compliance-primary", "compliance-primary");
+        assertThat(store.limits).containsExactly(50, 50);
+    }
+
+    @Test
     void closeInterruptsAndWaitsForAnActiveCleanup() throws Exception {
         BlockingStore store = new BlockingStore();
         AuditRetentionSettings settings = new AuditRetentionSettings(
@@ -85,6 +99,8 @@ class AuditRetentionServiceTest {
         private final int[] responses;
         private int next;
         private final List<Long> cutoffs = new ArrayList<>();
+        private final List<Long> archivedCutoffs = new ArrayList<>();
+        private final List<String> archiveDestinations = new ArrayList<>();
         private final List<Integer> limits = new ArrayList<>();
 
         private RecordingStore(int... responses) {
@@ -98,6 +114,14 @@ class AuditRetentionServiceTest {
         @Override
         public int deleteOlderThan(long cutoffExclusive, int limit) {
             cutoffs.add(cutoffExclusive);
+            limits.add(limit);
+            return next < responses.length ? responses[next++] : 0;
+        }
+
+        @Override
+        public int deleteArchivedOlderThan(long cutoffExclusive, String destination, int limit) {
+            archivedCutoffs.add(cutoffExclusive);
+            archiveDestinations.add(destination);
             limits.add(limit);
             return next < responses.length ? responses[next++] : 0;
         }

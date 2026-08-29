@@ -10,11 +10,17 @@ public record AuditRetentionSettings(
         Duration retention,
         Duration interval,
         int batchSize,
-        int maxBatchesPerRun) {
+        int maxBatchesPerRun,
+        String requiredArchiveDestination) {
 
     private static final Duration MAX_RETENTION = Duration.ofDays(3650);
     private static final Duration MIN_INTERVAL = Duration.ofSeconds(1);
     private static final Duration MAX_INTERVAL = Duration.ofDays(1);
+
+    public AuditRetentionSettings(boolean enabled, Duration retention, Duration interval,
+                                  int batchSize, int maxBatchesPerRun) {
+        this(enabled, retention, interval, batchSize, maxBatchesPerRun, null);
+    }
 
     public AuditRetentionSettings {
         Objects.requireNonNull(retention, "retention");
@@ -35,6 +41,9 @@ public record AuditRetentionSettings(
         if (maxBatchesPerRun <= 0 || maxBatchesPerRun > 100) {
             throw new IllegalArgumentException("Audit retention max batches must be between 1 and 100");
         }
+        if (requiredArchiveDestination != null) {
+            requiredArchiveDestination = AuditArchiveReceipt.normalizeDestination(requiredArchiveDestination);
+        }
     }
 
     public static AuditRetentionSettings fromSystem() {
@@ -52,12 +61,13 @@ public record AuditRetentionSettings(
         int intervalSeconds = integer(env, "CLEVER_AUDIT_RETENTION_INTERVAL_SECONDS", 300);
         int batchSize = integer(env, "CLEVER_AUDIT_RETENTION_BATCH_SIZE", 500);
         int maxBatches = integer(env, "CLEVER_AUDIT_RETENTION_MAX_BATCHES", 20);
+        String requiredArchiveDestination = nonBlank(env.get("CLEVER_AUDIT_RETENTION_REQUIRED_ARCHIVE_DESTINATION"));
         return new AuditRetentionSettings(true, Duration.ofDays(days), Duration.ofSeconds(intervalSeconds),
-                batchSize, maxBatches);
+                batchSize, maxBatches, requiredArchiveDestination);
     }
 
     public static AuditRetentionSettings disabled() {
-        return new AuditRetentionSettings(false, Duration.ZERO, Duration.ofMinutes(5), 500, 20);
+        return new AuditRetentionSettings(false, Duration.ZERO, Duration.ofMinutes(5), 500, 20, null);
     }
 
     private static int integer(Map<String, String> env, String name, int fallback) {

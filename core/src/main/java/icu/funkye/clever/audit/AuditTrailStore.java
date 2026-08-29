@@ -13,6 +13,19 @@ public interface AuditTrailStore {
         throw new UnsupportedOperationException("Audit export is not supported by this store");
     }
 
+    /** Persist a bounded batch of already validated archive acknowledgements atomically and idempotently. */
+    default AuditArchiveReceiptWriteResult acknowledgeArchiveReceipts(List<AuditArchiveReceipt> receipts) throws Exception {
+        throw new UnsupportedOperationException("Audit archive receipts are not supported by this store");
+    }
+
+    /**
+     * Retention-only destructive operation gated by a durable receipt for one required archive destination.
+     * Delete at most {@code limit} records strictly older than {@code cutoffExclusive}.
+     */
+    default int deleteArchivedOlderThan(long cutoffExclusive, String destination, int limit) throws Exception {
+        throw new UnsupportedOperationException("Archive-gated audit retention is not supported by this store");
+    }
+
     /**
      * Retention-only destructive operation; normal audit mutation remains append-only.
      * Delete at most {@code limit} records whose timestamp is strictly older than {@code cutoffExclusive}.

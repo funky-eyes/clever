@@ -37,8 +37,9 @@ public final class AuditRetentionService implements AutoCloseable {
         if (!settings.enabled() || !started.compareAndSet(false, true)) return;
         long delayMillis = settings.interval().toMillis();
         scheduler.scheduleWithFixedDelay(this::runSafely, delayMillis, delayMillis, TimeUnit.MILLISECONDS);
-        LOG.info("Audit retention enabled: retention={}, interval={}, batchSize={}, maxBatchesPerRun={}",
-                settings.retention(), settings.interval(), settings.batchSize(), settings.maxBatchesPerRun());
+        LOG.info("Audit retention enabled: retention={}, interval={}, batchSize={}, maxBatchesPerRun={}, requiredArchiveDestination={}",
+                settings.retention(), settings.interval(), settings.batchSize(), settings.maxBatchesPerRun(),
+                settings.requiredArchiveDestination() == null ? "none" : settings.requiredArchiveDestination());
     }
 
     int runOnce() throws Exception {
@@ -48,7 +49,9 @@ public final class AuditRetentionService implements AutoCloseable {
         long cutoff = now <= retentionMillis ? 0L : now - retentionMillis;
         int total = 0;
         for (int batch = 0; batch < settings.maxBatchesPerRun(); batch++) {
-            int deleted = store.deleteOlderThan(cutoff, settings.batchSize());
+            int deleted = settings.requiredArchiveDestination() == null
+                    ? store.deleteOlderThan(cutoff, settings.batchSize())
+                    : store.deleteArchivedOlderThan(cutoff, settings.requiredArchiveDestination(), settings.batchSize());
             if (deleted < 0 || deleted > settings.batchSize()) {
                 throw new IllegalStateException("Audit store returned an invalid retention delete count: " + deleted);
             }

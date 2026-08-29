@@ -1,8 +1,11 @@
 package icu.funkye.clever.persistence;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import icu.funkye.clever.audit.AuditAction;
+import icu.funkye.clever.audit.AuditArchiveReceipt;
+import icu.funkye.clever.audit.AuditArchiveReceiptWriteResult;
 import icu.funkye.clever.audit.AuditExportPage;
 import icu.funkye.clever.audit.AuditExportQuery;
 import icu.funkye.clever.audit.AuditQuery;
@@ -13,6 +16,7 @@ import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.sql.SQLFeatureNotSupportedException;
+import java.util.List;
 import java.util.logging.Logger;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.Test;
@@ -70,6 +74,48 @@ class JdbcAuditTrailStoreTest {
                 "u1", AuditAction.UPDATE, "gateway", null, true,
                 null, 300L, null, null, 10));
         assertThat(filtered.items()).extracting(AuditRecord::id).containsExactly("e2");
+    }
+
+    @Test
+    void persistsReceiptsIdempotentlyAndGatesDeletionByDestination() throws Exception {
+        DataSource ds = new DriverManagerDataSource(
+                "jdbc:h2:mem:audit-archive-receipts;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1");
+        new JdbcSchemaMigrator(ds, StandardDatabaseDialect.MYSQL).migrate();
+        JdbcAuditTrailStore store = new JdbcAuditTrailStore(ds);
+
+        store.append(record("r1", 100, AuditAction.CREATE, "gateway", "g1", "u1", true));
+        store.append(record("r2", 150, AuditAction.UPDATE, "gateway", "g2", "u1", true));
+        store.append(record("r3", 200, AuditAction.DELETE, "gateway", "g3", "u1", true));
+        store.append(record("r4", 250, AuditAction.UPDATE, "gateway", "g4", "u1", true));
+
+        String h1 = "1".repeat(64);
+        String h2 = "2".repeat(64);
+        String h3 = "3".repeat(64);
+        AuditArchiveReceiptWriteResult first = store.acknowledgeArchiveReceipts(List.of(
+                new AuditArchiveReceipt("primary", "r1", h1, "obj/r1", 1_000),
+                new AuditArchiveReceipt("primary", "r2", h2, "obj/r2", 1_001),
+                new AuditArchiveReceipt("secondary", "r3", h3, "obj/r3", 1_002)));
+        assertThat(first.acknowledged()).isEqualTo(3);
+        assertThat(first.existing()).isZero();
+
+        AuditArchiveReceiptWriteResult retry = store.acknowledgeArchiveReceipts(List.of(
+                new AuditArchiveReceipt("primary", "r1", h1, "obj/r1", 9_999)));
+        assertThat(retry.acknowledged()).isZero();
+        assertThat(retry.existing()).isEqualTo(1);
+
+        assertThatThrownBy(() -> store.acknowledgeArchiveReceipts(List.of(
+                new AuditArchiveReceipt("primary", "r1", "f".repeat(64), "obj/r1", 2_000))))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("different immutable metadata");
+
+        assertThat(store.deleteArchivedOlderThan(250, "primary", 10)).isEqualTo(2);
+        assertThat(store.get("r1")).isEmpty();
+        assertThat(store.get("r2")).isEmpty();
+        assertThat(store.get("r3")).isPresent();
+        assertThat(store.get("r4")).isPresent();
+
+        // The receipt on another destination never authorizes primary retention, and timestamp == cutoff is preserved.
+        assertThat(store.deleteArchivedOlderThan(250, "primary", 10)).isZero();
     }
 
     @Test

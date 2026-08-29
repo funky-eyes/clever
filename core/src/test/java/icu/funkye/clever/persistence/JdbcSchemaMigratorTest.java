@@ -23,6 +23,7 @@ class JdbcSchemaMigratorTest {
         migrator.migrate();
         assertPortableHashColumns(ds);
         assertProviderNeutralServerAssociation(ds);
+        assertAuditArchiveReceiptSchema(ds);
         assertMigrationHistory(ds);
     }
 
@@ -34,6 +35,7 @@ class JdbcSchemaMigratorTest {
         migrator.migrate();
         assertPortableHashColumns(ds);
         assertProviderNeutralServerAssociation(ds);
+        assertAuditArchiveReceiptSchema(ds);
         assertMigrationHistory(ds);
     }
 
@@ -119,7 +121,17 @@ class JdbcSchemaMigratorTest {
             assertThat(rs.getInt(1)).isEqualTo(3);
             assertThat(rs.next()).isTrue();
             assertThat(rs.getInt(1)).isEqualTo(4);
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getInt(1)).isEqualTo(5);
             assertThat(rs.next()).isFalse();
+        }
+    }
+
+    private static void assertAuditArchiveReceiptSchema(DataSource ds) throws Exception {
+        try (Connection c = ds.getConnection(); Statement s = c.createStatement();
+             ResultSet rs = s.executeQuery(
+                     "SELECT destination,audit_id,content_sha256,archive_ref,archived_at FROM clever_audit_archive_receipt WHERE 1=0")) {
+            assertThat(rs.getMetaData().getColumnCount()).isEqualTo(5);
         }
     }
 

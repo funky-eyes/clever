@@ -85,7 +85,9 @@ public final class JdbcSchemaMigrator {
                             createProtocolIdentifierIndexes(connection);
                         }),
                         new JdbcMigration(4, "provider-neutral virtual server associations",
-                                JdbcSchemaMigrator.this::migrateProviderNeutralServerAssociations));
+                                JdbcSchemaMigrator.this::migrateProviderNeutralServerAssociations),
+                        new JdbcMigration(5, "durable audit archive receipts",
+                                JdbcSchemaMigrator.this::createAuditArchiveReceiptTable));
             }
         };
     }
@@ -582,6 +584,22 @@ public final class JdbcSchemaMigrator {
                 )
                 """).formatted(dialect.generatedBigintPrimaryKey()));
         return List.copyOf(sql);
+    }
+
+    private void createAuditArchiveReceiptTable(Connection connection) throws SQLException {
+        execute(connection, """
+                CREATE TABLE IF NOT EXISTS clever_audit_archive_receipt (
+                  destination VARCHAR(128) NOT NULL,
+                  audit_id VARCHAR(36) NOT NULL,
+                  content_sha256 CHAR(64) NOT NULL,
+                  archive_ref VARCHAR(2048),
+                  archived_at BIGINT NOT NULL,
+                  PRIMARY KEY(destination,audit_id),
+                  FOREIGN KEY(audit_id) REFERENCES clever_audit_trail(id) ON DELETE CASCADE
+                )
+                """);
+        ensureIndex(connection, "idx_clever_audit_archive_receipt_audit",
+                "clever_audit_archive_receipt", false, "audit_id");
     }
 
     private void addCompatibilityColumns(Connection connection) throws SQLException {

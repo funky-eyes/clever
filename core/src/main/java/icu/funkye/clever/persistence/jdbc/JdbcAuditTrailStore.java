@@ -1,6 +1,8 @@
 package icu.funkye.clever.persistence.jdbc;
 
 import icu.funkye.clever.audit.AuditAction;
+import icu.funkye.clever.audit.AuditArchiveReceipt;
+import icu.funkye.clever.audit.AuditArchiveReceiptWriteResult;
 import icu.funkye.clever.audit.AuditExportPage;
 import icu.funkye.clever.audit.AuditExportQuery;
 import icu.funkye.clever.audit.AuditQuery;
@@ -9,8 +11,12 @@ import icu.funkye.clever.audit.AuditTrailStore;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
+import java.sql.Savepoint;
+import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import javax.sql.DataSource;
 
@@ -137,6 +143,145 @@ public final class JdbcAuditTrailStore implements AuditTrailStore {
             }
         }
     }
+
+    @Override
+    public AuditArchiveReceiptWriteResult acknowledgeArchiveReceipts(List<AuditArchiveReceipt> receipts) throws Exception {
+        if (receipts == null || receipts.isEmpty() || receipts.size() > 500) {
+            throw new IllegalArgumentException("archive receipt batch must contain between 1 and 500 items");
+        }
+        Map<ReceiptKey, AuditArchiveReceipt> unique = new LinkedHashMap<>();
+        for (AuditArchiveReceipt receipt : receipts) {
+            if (receipt == null) throw new IllegalArgumentException("archive receipt must not be null");
+            ReceiptKey key = new ReceiptKey(receipt.destination(), receipt.auditId());
+            AuditArchiveReceipt previous = unique.putIfAbsent(key, receipt);
+            if (previous != null && (!previous.contentSha256().equals(receipt.contentSha256())
+                    || !java.util.Objects.equals(previous.archiveRef(), receipt.archiveRef()))) {
+                throw new IllegalArgumentException("conflicting archive receipts for audit_id " + receipt.auditId());
+            }
+        }
+
+        try (Connection connection = dataSource.getConnection()) {
+            boolean originalAutoCommit = connection.getAutoCommit();
+            if (originalAutoCommit) connection.setAutoCommit(false);
+            try {
+                int acknowledged = 0;
+                int existing = 0;
+                for (AuditArchiveReceipt receipt : unique.values()) {
+                    ExistingReceipt current = findReceipt(connection, receipt.destination(), receipt.auditId());
+                    if (current != null) {
+                        assertCompatible(receipt, current);
+                        existing++;
+                        continue;
+                    }
+                    Savepoint savepoint = connection.setSavepoint();
+                    try (PreparedStatement insertReceipt = connection.prepareStatement("""
+                            INSERT INTO clever_audit_archive_receipt(
+                              destination,audit_id,content_sha256,archive_ref,archived_at
+                            ) VALUES (?,?,?,?,?)
+                            """)) {
+                        insertReceipt.setString(1, receipt.destination());
+                        insertReceipt.setString(2, receipt.auditId());
+                        insertReceipt.setString(3, receipt.contentSha256());
+                        insertReceipt.setString(4, receipt.archiveRef());
+                        insertReceipt.setLong(5, receipt.archivedAt());
+                        insertReceipt.executeUpdate();
+                        acknowledged++;
+                    } catch (SQLException duplicateOrFailure) {
+                        connection.rollback(savepoint);
+                        ExistingReceipt raced = findReceipt(connection, receipt.destination(), receipt.auditId());
+                        if (raced == null) throw duplicateOrFailure;
+                        assertCompatible(receipt, raced);
+                        existing++;
+                    } finally {
+                        try { connection.releaseSavepoint(savepoint); } catch (SQLException ignored) { }
+                    }
+                }
+                connection.commit();
+                return new AuditArchiveReceiptWriteResult(acknowledged, existing);
+            } catch (Exception e) {
+                try { connection.rollback(); } catch (Exception rollbackFailure) { e.addSuppressed(rollbackFailure); }
+                throw e;
+            } finally {
+                if (originalAutoCommit && !connection.getAutoCommit()) connection.setAutoCommit(true);
+            }
+        }
+    }
+
+    @Override
+    public int deleteArchivedOlderThan(long cutoffExclusive, String destination, int limit) throws Exception {
+        if (cutoffExclusive < 0) throw new IllegalArgumentException("cutoffExclusive must be >= 0");
+        String requiredDestination = AuditArchiveReceipt.normalizeDestination(destination);
+        if (limit <= 0 || limit > 5000) throw new IllegalArgumentException("limit must be between 1 and 5000");
+        try (Connection connection = dataSource.getConnection()) {
+            boolean originalAutoCommit = connection.getAutoCommit();
+            if (originalAutoCommit) connection.setAutoCommit(false);
+            try {
+                List<String> ids = new ArrayList<>(limit);
+                try (PreparedStatement select = connection.prepareStatement("""
+                        SELECT a.id
+                        FROM clever_audit_trail a
+                        WHERE a.timestamp<?
+                          AND EXISTS (
+                            SELECT 1 FROM clever_audit_archive_receipt r
+                            WHERE r.destination=? AND r.audit_id=a.id
+                          )
+                        ORDER BY a.timestamp ASC,a.id ASC
+                        LIMIT ?
+                        """)) {
+                    select.setLong(1, cutoffExclusive);
+                    select.setString(2, requiredDestination);
+                    select.setInt(3, limit);
+                    try (ResultSet rows = select.executeQuery()) {
+                        while (rows.next()) ids.add(rows.getString(1));
+                    }
+                }
+                if (ids.isEmpty()) {
+                    connection.commit();
+                    return 0;
+                }
+                String placeholders = String.join(",", java.util.Collections.nCopies(ids.size(), "?"));
+                String deleteSql = "DELETE FROM clever_audit_trail WHERE timestamp<? AND id IN (" + placeholders + ")";
+                int deleted;
+                try (PreparedStatement delete = connection.prepareStatement(deleteSql)) {
+                    delete.setLong(1, cutoffExclusive);
+                    for (int i = 0; i < ids.size(); i++) delete.setString(i + 2, ids.get(i));
+                    deleted = delete.executeUpdate();
+                }
+                connection.commit();
+                return deleted;
+            } catch (Exception e) {
+                try { connection.rollback(); } catch (Exception rollbackFailure) { e.addSuppressed(rollbackFailure); }
+                throw e;
+            } finally {
+                if (originalAutoCommit && !connection.getAutoCommit()) connection.setAutoCommit(true);
+            }
+        }
+    }
+
+    private static ExistingReceipt findReceipt(Connection connection, String destination, String auditId) throws Exception {
+        try (PreparedStatement statement = connection.prepareStatement("""
+                SELECT content_sha256,archive_ref
+                FROM clever_audit_archive_receipt
+                WHERE destination=? AND audit_id=?
+                """)) {
+            statement.setString(1, destination);
+            statement.setString(2, auditId);
+            try (ResultSet result = statement.executeQuery()) {
+                return result.next() ? new ExistingReceipt(result.getString(1), result.getString(2)) : null;
+            }
+        }
+    }
+
+    private static void assertCompatible(AuditArchiveReceipt requested, ExistingReceipt existing) {
+        if (!requested.contentSha256().equals(existing.contentSha256())
+                || !java.util.Objects.equals(requested.archiveRef(), existing.archiveRef())) {
+            throw new IllegalStateException("Archive receipt already exists with different immutable metadata for audit_id "
+                    + requested.auditId());
+        }
+    }
+
+    private record ReceiptKey(String destination, String auditId) { }
+    private record ExistingReceipt(String contentSha256, String archiveRef) { }
 
     @Override
     public int deleteOlderThan(long cutoffExclusive, int limit) throws Exception {
