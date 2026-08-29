@@ -1,4 +1,4 @@
-base=9e9aa830edf5ee3c377d3d4bbce8d195edb18a65
+base=a68e14f89a0fee2080c6c86d14d219cd0f78915c
 expected_email=jianbin@apache.org
-trigger=20260829T1331+0800
-mode=document-verified-0.3.28-native-boundary
+trigger=20260829T1333+0800
+mode=bound-native-smoke-shutdown
