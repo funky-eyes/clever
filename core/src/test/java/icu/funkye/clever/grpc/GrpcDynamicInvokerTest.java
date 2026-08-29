@@ -13,6 +13,9 @@ import io.grpc.protobuf.services.HealthStatusManager;
 import io.grpc.protobuf.services.ProtoReflectionServiceV1;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 
 class GrpcDynamicInvokerTest {
@@ -50,6 +53,32 @@ class GrpcDynamicInvokerTest {
             assertThat(watch.serverStreaming()).isTrue();
             assertThatThrownBy(() -> invoker.invokeUnary(service, snapshot, watch, JSON.createObjectNode()))
                     .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("Only unary");
+
+            CountDownLatch firstMessage = new CountDownLatch(1);
+            AtomicReference<JsonNode> streamed = new AtomicReference<>();
+            AtomicReference<String> streamFailure = new AtomicReference<>();
+            GrpcServerStreamingInvoker.StreamCall stream = invoker.invokeServerStream(
+                    service, snapshot, watch, JSON.createObjectNode().put("service", "payments"),
+                    new GrpcServerStreamingInvoker.Listener() {
+                        @Override public void onNext(JsonNode message) { streamed.set(message); firstMessage.countDown(); }
+                        @Override public void onCompleted() { }
+                        @Override public void onError(String statusCode) { streamFailure.set(statusCode); firstMessage.countDown(); }
+                    });
+            try {
+                assertThat(firstMessage.await(3, TimeUnit.SECONDS)).isTrue();
+                assertThat(streamFailure.get()).isNull();
+                assertThat(streamed.get()).isNotNull();
+                assertThat(streamed.get().path("status").asText()).isEqualTo("SERVING");
+            } finally {
+                stream.cancel();
+            }
+
+            assertThatThrownBy(() -> invoker.invokeServerStream(service, snapshot, check, JSON.createObjectNode(),
+                    new GrpcServerStreamingInvoker.Listener() {
+                        @Override public void onNext(JsonNode message) { }
+                        @Override public void onCompleted() { }
+                        @Override public void onError(String statusCode) { }
+                    })).isInstanceOf(IllegalArgumentException.class).hasMessageContaining("server-streaming");
 
             GrpcDiscoverySnapshot stale = new GrpcDiscoverySnapshot(snapshot.serviceId(), 6L, true,
                     snapshot.serviceCount(), snapshot.methods(), snapshot.descriptorSetBase64(), snapshot.lastReflection());
