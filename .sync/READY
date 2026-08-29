@@ -1,4 +1,4 @@
 base=331c441614d7bbeff75b32036c33583f8392e36a
 expected_email=jianbin@apache.org
-trigger=20260829T1310+0800
-mode=netty-nio-runtime-init-native-smoke-v2
+trigger=20260829T1315+0800
+mode=netty-full-runtime-init-native-smoke
