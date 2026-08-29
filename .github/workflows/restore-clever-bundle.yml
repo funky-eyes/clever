@@ -11,32 +11,46 @@ permissions:
 jobs:
   materialize:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Build exact 0.3.28 CI fix commit
+      - name: Build and validate 0.3.28 reactor lifecycle fix
         shell: bash
         run: |
           set -euo pipefail
-          BASE=8c68343d34a1fea1ba0bac91f0305f23538f9643
+          BASE=a3558b464a89654a9db1a7404b402a8654b88202
           EXPECTED_EMAIL=jianbin@apache.org
           git checkout --detach "$BASE"
-          mkdir -p console/src/main/frontend/src
-          printf '%s\n' '/// <reference types="vite/client" />' > console/src/main/frontend/src/vite-env.d.ts
-          git add console/src/main/frontend/src/vite-env.d.ts
+
+          python3 - <<'PY'
+          from pathlib import Path
+          path = Path('core/pom.xml')
+          text = path.read_text()
+          old = '''          <execution>\n            <id>unpack-console-into-core-target</id>\n            <phase>process-resources</phase>'''
+          new = '''          <execution>\n            <id>unpack-console-into-core-target</id>\n            <phase>prepare-package</phase>'''
+          if text.count(old) != 1:
+              raise SystemExit(f'expected exactly one lifecycle block, found {text.count(old)}')
+          path.write_text(text.replace(old, new))
+          PY
+
+          git add core/pom.xml
           GIT_AUTHOR_NAME='funky-eyes' \
           GIT_AUTHOR_EMAIL="$EXPECTED_EMAIL" \
-          GIT_AUTHOR_DATE='2026-08-29T04:20:00Z' \
+          GIT_AUTHOR_DATE='2026-08-29T04:25:00Z' \
           GIT_COMMITTER_NAME='funky-eyes' \
           GIT_COMMITTER_EMAIL="$EXPECTED_EMAIL" \
-          GIT_COMMITTER_DATE='2026-08-29T04:20:00Z' \
-            git commit -m 'Fix TypeScript CSS asset typing'
+          GIT_COMMITTER_DATE='2026-08-29T04:25:00Z' \
+            git commit -m 'Fix console asset unpack lifecycle'
+
           TARGET=$(git rev-parse HEAD)
           test "$(git log -1 --format='%ae')" = "$EXPECTED_EMAIL"
           test "$(git log -1 --format='%ce')" = "$EXPECTED_EMAIL"
           echo "CLEVER_TARGET_SHA=$TARGET"
-          # Upload the commit object. Creating the temporary ref may be rejected
-          # because the inherited history contains workflow files; the object is
-          # still transferred and main is moved separately through the GitHub API.
-          git push --force origin HEAD:refs/heads/chatgpt-sync-candidate-0328 || true
+
+          # Publish the exact candidate before validation so any subsequent
+          # failure can be fixed on top without losing the authored commit.
+          git push --force origin HEAD:refs/heads/chatgpt-sync-candidate-0328
+
+          mvn -B -ntp test
