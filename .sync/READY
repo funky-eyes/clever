@@ -1,4 +1,4 @@
-target=625d5e99b00656e5b7ff28b937c0fda89319f13a
+base=625d5e99b00656e5b7ff28b937c0fda89319f13a
 expected_email=jianbin@apache.org
-trigger=20260829T1520+0800
-mode=0.3.31-final-native-image-gate
+trigger=20260829T2058+0800
+mode=0.3.31-audit-archive-provenance-jvm-gate
