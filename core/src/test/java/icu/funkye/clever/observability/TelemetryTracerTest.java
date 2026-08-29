@@ -65,6 +65,51 @@ class TelemetryTracerTest {
     }
 
     @Test
+    void sampledSpanExportsBoundedEventsAndValidatedLinks() {
+        RecordingExporter exporter = new RecordingExporter();
+        TelemetryTracer tracer = new TelemetryTracer(true, 1.0, exporter);
+
+        try (TelemetryTracer.SpanScope span = tracer.startInternalSpan("batch", Map.of())) {
+            for (int i = 0; i < 20; i++) {
+                span.addEvent("retry", Map.of("retry.attempt", i + 1, "authorization", "secret"));
+            }
+            span.addLink(
+                    "00-11111111111111111111111111111111-2222222222222222-01",
+                    "vendor=linked",
+                    Map.of("messaging.operation", "receive", "task.id", "private"));
+            span.addLink("invalid", null, Map.of("ignored", true));
+        }
+
+        SpanData exported = exporter.spans.getFirst();
+        assertThat(exported.events()).hasSize(16);
+        assertThat(exported.events()).allSatisfy(event -> assertThat(event.attributes())
+                .containsKey("retry.attempt").doesNotContainKey("authorization"));
+        assertThat(exported.links()).hasSize(1);
+        assertThat(exported.links().getFirst().traceId()).isEqualTo("11111111111111111111111111111111");
+        assertThat(exported.links().getFirst().spanId()).isEqualTo("2222222222222222");
+        assertThat(exported.links().getFirst().traceState()).isEqualTo("vendor=linked");
+        assertThat(exported.links().getFirst().flags()).isEqualTo(1);
+        assertThat(exported.links().getFirst().attributes())
+                .containsEntry("messaging.operation", "receive")
+                .doesNotContainKey("task.id");
+    }
+
+    @Test
+    void propagationOnlySpanIgnoresEventAndLinkEnrichment() {
+        RecordingExporter exporter = new RecordingExporter();
+        TelemetryTracer tracer = new TelemetryTracer(true, 0.0, exporter);
+        GatewayRequest request = request(Map.of("traceparent", List.of(
+                "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")));
+
+        try (TelemetryTracer.SpanScope span = tracer.startServerSpan(request, "POST", "/mcp")) {
+            span.addEvent("retry", Map.of("retry.attempt", 1));
+            span.addLink("00-11111111111111111111111111111111-2222222222222222-01", null, Map.of());
+        }
+
+        assertThat(exporter.spans).isEmpty();
+    }
+
+    @Test
     void sensitiveAttributesAreDroppedBeforeExport() {
         RecordingExporter exporter = new RecordingExporter();
         TelemetryTracer tracer = new TelemetryTracer(true, 1.0, exporter);

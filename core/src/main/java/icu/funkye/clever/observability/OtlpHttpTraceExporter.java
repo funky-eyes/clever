@@ -206,6 +206,7 @@ public final class OtlpHttpTraceExporter implements TraceSpanExporter {
                 if (link.traceState() != null) {
                     out.append(",\"traceState\":\"").append(json(link.traceState())).append('"');
                 }
+                if (link.flags() != 0) out.append(",\"flags\":").append(link.flags());
                 if (!link.attributes().isEmpty()) {
                     out.append(',');
                     appendAttributes(out, link.attributes());

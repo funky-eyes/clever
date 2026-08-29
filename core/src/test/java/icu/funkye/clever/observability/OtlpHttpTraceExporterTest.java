@@ -49,7 +49,8 @@ class OtlpHttpTraceExporterTest {
                 "11111111111111111111111111111111",
                 "2222222222222222",
                 "vendor=linked",
-                Map.of("messaging.operation", "receive", "gateway.id", "private"));
+                Map.of("messaging.operation", "receive", "gateway.id", "private"),
+                1);
         SpanData span = new SpanData(
                 "4bf92f3577b34da6a3ce929d0e0e4736",
                 "00f067aa0ba902b7",
@@ -75,6 +76,7 @@ class OtlpHttpTraceExporterTest {
                 .contains("\"traceId\":\"11111111111111111111111111111111\"")
                 .contains("\"spanId\":\"2222222222222222\"")
                 .contains("\"traceState\":\"vendor=linked\"")
+                .contains("\"flags\":1")
                 .contains("\"messaging.operation\"")
                 .doesNotContain("Bearer must-not-export", "gateway.id", "private");
     }

@@ -3,7 +3,9 @@ package icu.funkye.clever.observability;
 import icu.funkye.clever.routing.GatewayRequest;
 import java.security.SecureRandom;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
@@ -118,7 +120,8 @@ public final class TelemetryTracer implements AutoCloseable {
         try {
             exporter.export(new SpanData(scope.context.traceId(), scope.context.spanId(), scope.parentSpanId,
                     scope.context.traceState(), scope.name, scope.kind, scope.startedUnixNanos, ended,
-                    scope.attributes, scope.error));
+                    scope.attributes, scope.events == null ? List.of() : scope.events,
+                    scope.links == null ? List.of() : scope.links, scope.error));
         } catch (RuntimeException ignored) {
             // Export is deliberately best-effort and must never affect a business request.
         }
@@ -197,6 +200,8 @@ public final class TelemetryTracer implements AutoCloseable {
         private final long startedUnixNanos;
         private final long startedMonotonicNanos;
         private final Map<String, Object> attributes;
+        private List<SpanEvent> events;
+        private List<SpanLink> links;
         private boolean error;
         private boolean closed;
 
@@ -230,6 +235,34 @@ public final class TelemetryTracer implements AutoCloseable {
             safe.forEach((safeKey, safeValue) -> {
                 if (attributes.size() < 32 || attributes.containsKey(safeKey)) attributes.put(safeKey, safeValue);
             });
+        }
+
+        /** Adds a bounded event to sampled spans. Invalid attributes are filtered by SpanEvent. */
+        public void addEvent(String name, Map<String, ?> eventAttributes) {
+            if (owner == null || closed || !context.sampled()) return;
+            if (events != null && events.size() >= 16) return;
+            long elapsed = Math.max(0L, System.nanoTime() - startedMonotonicNanos);
+            long eventTime = safeAdd(startedUnixNanos, elapsed);
+            SpanEvent event = new SpanEvent(eventTime, name,
+                    eventAttributes == null ? Map.of() : new LinkedHashMap<>(eventAttributes));
+            if (events == null) events = new ArrayList<>(4);
+            events.add(event);
+        }
+
+        /**
+         * Adds a bounded link from a W3C traceparent/tracestate pair. Invalid remote context is ignored
+         * because telemetry enrichment must never change the business request result.
+         */
+        public void addLink(String traceparent, String tracestate, Map<String, ?> linkAttributes) {
+            if (owner == null || closed || !context.sampled()) return;
+            if (links != null && links.size() >= 8) return;
+            TraceContext linked = TraceContext.parse(traceparent, tracestate);
+            if (linked == null) return;
+            SpanLink link = new SpanLink(linked.traceId(), linked.spanId(), linked.traceState(),
+                    linkAttributes == null ? Map.of() : new LinkedHashMap<>(linkAttributes),
+                    linked.traceFlags() & 0x01);
+            if (links == null) links = new ArrayList<>(2);
+            links.add(link);
         }
 
         public void setHttpStatus(int statusCode, boolean clientSpan) {
