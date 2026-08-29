@@ -28,6 +28,8 @@ import icu.funkye.clever.grpc.GrpcMcpToolProvider;
 import icu.funkye.clever.grpc.GrpcReflectionClient;
 import icu.funkye.clever.grpc.GrpcReflectionService;
 import icu.funkye.clever.grpc.GrpcServiceStore;
+import icu.funkye.clever.grpc.GrpcStreamTaskService;
+import icu.funkye.clever.grpc.GrpcStreamTaskStateStore;
 import icu.funkye.clever.localcatalog.LocalCatalogStore;
 import icu.funkye.clever.localcatalog.LocalCatalogManagementApi;
 import icu.funkye.clever.localcatalog.OpenApiSchemaCompatibilityService;
@@ -83,6 +85,7 @@ public final class CleverApplication {
         LocalCatalogStore localCatalog = stores.find(LocalCatalogStore.class).orElse(null);
         A2AAgentStore a2aAgents = stores.find(A2AAgentStore.class).orElse(null);
         GrpcServiceStore grpcServices = stores.find(GrpcServiceStore.class).orElse(null);
+        GrpcStreamTaskStateStore grpcStreamStates = stores.find(GrpcStreamTaskStateStore.class).orElse(null);
         ServerRegistryService serverRegistry = new ServerRegistryService(serverStore, store, localCatalog, a2aAgents, grpcServices);
         TaskStore taskStore = stores.require(TaskStore.class);
         NotificationJournal notificationJournal = stores.require(NotificationJournal.class);
@@ -102,15 +105,17 @@ public final class CleverApplication {
         GatewayOAuthTokenProvider gatewayOAuth = new GatewayOAuthTokenProvider(config, gatewayOAuthStore, oauthMetrics);
         McpUpstreamClient upstream = new McpUpstreamClient(config, gatewayOAuth, platformMetrics, telemetry);
         GatewayRegistryService gatewayRegistry = new GatewayRegistryService(store, upstream, registryChanges);
+        UpstreamTargetPolicy grpcTargets = grpcServices == null ? null : new UpstreamTargetPolicy(
+                config.upstreamAllowedPrivateHosts(), config.upstreamAllowPrivateNetworks());
+        GrpcDynamicInvoker grpcInvoker = grpcServices == null ? null : new GrpcDynamicInvoker(grpcTargets);
+        GrpcMcpToolProvider grpcTools = grpcServices == null ? null : new GrpcMcpToolProvider(grpcServices, grpcInvoker);
+        GrpcStreamTaskService grpcStreamTasks = grpcServices == null || grpcStreamStates == null ? null
+                : new GrpcStreamTaskService(taskStore, grpcStreamStates, grpcServices, serverStore, grpcInvoker);
         SubscriptionService subscriptions = new SubscriptionService(auth, config.authRequired(), store, serverStore,
-                taskStore, upstream, notificationJournal, config, platformMetrics);
+                taskStore, upstream, notificationJournal, config, platformMetrics, grpcStreamTasks);
         RootService roots = new RootService(config);
         LocalToolExecutor localToolExecutor = localCatalog == null ? null : new LocalToolExecutor(config, platformMetrics);
         A2AExecutor a2aExecutor = a2aAgents == null ? null : new A2AExecutor(config, platformMetrics, telemetry);
-        UpstreamTargetPolicy grpcTargets = grpcServices == null ? null : new UpstreamTargetPolicy(
-                config.upstreamAllowedPrivateHosts(), config.upstreamAllowPrivateNetworks());
-        GrpcMcpToolProvider grpcTools = grpcServices == null ? null
-                : new GrpcMcpToolProvider(grpcServices, new GrpcDynamicInvoker(grpcTargets));
 
         Router router = new Router(platformMetrics, telemetry);
         router.get("/health", request -> GatewayResponse.json(200,
@@ -119,11 +124,11 @@ public final class CleverApplication {
         router.getPrefix("/console/", request -> GatewayResponse.classpathAsset(request.path(), "/static/"));
         router.post("/mcp", new McpGatewayHandler(
                 new RegistryMcpGatewayService(store, upstream, taskStore, serverStore, null, localCatalog,
-                        localToolExecutor, a2aAgents, a2aExecutor, platformMetrics, grpcTools), auth,
+                        localToolExecutor, a2aAgents, a2aExecutor, platformMetrics, grpcTools, grpcStreamTasks), auth,
                 config.authRequired(), subscriptions, null, platformMetrics));
         router.post("/servers/{id}/mcp", new VirtualServerMcpHandler(
                 serverStore, store, upstream, taskStore, auth, config.authRequired(), subscriptions, localCatalog,
-                localToolExecutor, a2aAgents, a2aExecutor, platformMetrics, grpcTools));
+                localToolExecutor, a2aAgents, a2aExecutor, platformMetrics, grpcTools, grpcStreamTasks));
         new ManagementApi(store, gatewayRegistry, auth, identities, registryChanges, localCatalog, audit).register(router);
         if (localCatalog != null) {
             new LocalCatalogManagementApi(localCatalog, serverStore, auth, identities, registryChanges, audit,
