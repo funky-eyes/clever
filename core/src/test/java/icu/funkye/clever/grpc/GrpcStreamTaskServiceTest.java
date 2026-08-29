@@ -109,6 +109,22 @@ class GrpcStreamTaskServiceTest {
     }
 
     @Test
+    void activeStreamCapacityRejectsExcessAndIsReclaimedAfterCompletion() throws Exception {
+        GrpcStreamTaskService bounded = new GrpcStreamTaskService(tasks, states, services, null, invoker, 1);
+        JsonNode first = bounded.start(binding, JSON.createObjectNode(), taskParams(), request("user-1"), null);
+        assertThat(first.path("status").asText()).isEqualTo("working");
+
+        assertThatThrownBy(() -> bounded.start(binding, JSON.createObjectNode(), taskParams(), request("user-1"), null))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessage("gRPC stream task capacity exceeded");
+
+        invoker.complete();
+        JsonNode next = bounded.start(binding, JSON.createObjectNode(), taskParams(), request("user-1"), null);
+        assertThat(next.path("status").asText()).isEqualTo("working");
+        bounded.cancel(taskParams(next.path("taskId").asText()), request("user-1"), null);
+    }
+
+    @Test
     void cancelIsIdempotentAndTaskHandleCannotCrossCreatorBoundary() throws Exception {
         JsonNode created = service.start(binding, JSON.createObjectNode(), taskParams(), request("user-1"), null);
         String taskId = created.path("taskId").asText();
