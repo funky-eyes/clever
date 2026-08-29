@@ -23,39 +23,26 @@ jobs:
           distribution: 'graalvm'
           github-token: ${{ secrets.GITHUB_TOKEN }}
           cache: 'maven'
-      - name: Build and verify bounded audit retention
+      - name: Harden and verify audit retention shutdown
         shell: bash
         run: |
           set -euo pipefail
-          BASE=58c48b5106616b8d2a6579b9a43a85845f713afe
+          BASE=d6066dc63f21c3e3f4d6643809a57d479a51b13f
           EXPECTED_EMAIL=jianbin@apache.org
-          cp .sync/implement-audit-retention.py /tmp/implement-audit-retention.py
-          cp .sync/refine-audit-retention.py /tmp/refine-audit-retention.py
-          cp .sync/clarify-audit-retention-boundary.py /tmp/clarify-audit-retention-boundary.py
-          cp .sync/refine-audit-retention-tests.py /tmp/refine-audit-retention-tests.py
+          cp .sync/harden-audit-retention-shutdown.py /tmp/harden-audit-retention-shutdown.py
           git checkout --detach "$BASE"
-          python3 /tmp/implement-audit-retention.py
-          python3 /tmp/refine-audit-retention.py
-          python3 /tmp/clarify-audit-retention-boundary.py
-          python3 /tmp/refine-audit-retention-tests.py
+          python3 /tmp/harden-audit-retention-shutdown.py
           git diff --check
 
           expected=$(printf '%s\n' \
-            'README.md' \
-            'core/src/main/java/icu/funkye/clever/CleverApplication.java' \
             'core/src/main/java/icu/funkye/clever/audit/AuditRetentionService.java' \
-            'core/src/main/java/icu/funkye/clever/audit/AuditRetentionSettings.java' \
-            'core/src/main/java/icu/funkye/clever/audit/AuditTrailStore.java' \
-            'core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcAuditTrailStore.java' \
-            'core/src/test/java/icu/funkye/clever/audit/AuditRetentionServiceTest.java' \
-            'core/src/test/java/icu/funkye/clever/audit/AuditRetentionSettingsTest.java' \
-            'core/src/test/java/icu/funkye/clever/persistence/JdbcAuditTrailStoreTest.java')
-          actual=$({ git diff --name-only; git ls-files --others --exclude-standard; } | sort -u)
-          printf 'Expected product diff:\n%s\nActual product diff:\n%s\n' "$expected" "$actual"
+            'core/src/test/java/icu/funkye/clever/audit/AuditRetentionServiceTest.java')
+          actual=$(git diff --name-only | sort)
           test "$actual" = "$expected"
 
-          git add README.md core/src/main/java core/src/test/java
-          GIT_AUTHOR_NAME='funky-eyes' GIT_AUTHOR_EMAIL="$EXPECTED_EMAIL" GIT_AUTHOR_DATE='2026-08-29T05:34:00Z' GIT_COMMITTER_NAME='funky-eyes' GIT_COMMITTER_EMAIL="$EXPECTED_EMAIL" GIT_COMMITTER_DATE='2026-08-29T05:34:00Z' git commit -m 'Add bounded audit retention'
+          git add core/src/main/java/icu/funkye/clever/audit/AuditRetentionService.java \
+                  core/src/test/java/icu/funkye/clever/audit/AuditRetentionServiceTest.java
+          GIT_AUTHOR_NAME='funky-eyes' GIT_AUTHOR_EMAIL="$EXPECTED_EMAIL" GIT_AUTHOR_DATE='2026-08-29T05:40:00Z' GIT_COMMITTER_NAME='funky-eyes' GIT_COMMITTER_EMAIL="$EXPECTED_EMAIL" GIT_COMMITTER_DATE='2026-08-29T05:40:00Z' git commit -m 'Bound audit retention shutdown'
 
           TARGET=$(git rev-parse HEAD)
           test "$(git log -1 --format='%ae')" = "$EXPECTED_EMAIL"
