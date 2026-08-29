@@ -34,9 +34,6 @@
       "glob": "META-INF/services/**"
     },
     {
-      "glob": "**/**.sql"
-    },
-    {
       "glob": "logback.xml"
     },
     {

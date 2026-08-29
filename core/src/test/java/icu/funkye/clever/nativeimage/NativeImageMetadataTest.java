@@ -25,7 +25,6 @@ class NativeImageMetadataTest {
     void runtimeResourcesNeededByClosedWorldBuildAreRegistered() throws IOException {
         String metadata = resource("reachability-metadata.json");
         assertTrue(metadata.contains("META-INF/services/**"));
-        assertTrue(metadata.contains("**/**.sql"));
         assertTrue(metadata.contains("logback.xml"));
         assertTrue(metadata.contains("static/**"));
     }
