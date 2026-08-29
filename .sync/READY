@@ -1,4 +1,4 @@
-base=58c48b5106616b8d2a6579b9a43a85845f713afe
+base=d6066dc63f21c3e3f4d6643809a57d479a51b13f
 expected_email=jianbin@apache.org
-trigger=20260829T1344+0800
-mode=validate-0.3.29-audit-retention-graalvm25
+trigger=20260829T1347+0800
+mode=bound-0.3.29-audit-retention-shutdown
