@@ -25,36 +25,30 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           cache: 'maven'
 
-      - name: Harden gRPC reflection snapshots and run exact native gate
+      - name: Initialize shaded Netty at native runtime
         shell: bash
         run: |
           set -euo pipefail
-          BASE=eda959c684f49310a5186a663f39acbf94ca79d4
+          BASE=64cfc173f8d99fe839eed0a6ff67b29a6b9a8497
           EXPECTED_EMAIL=jianbin@apache.org
-          cp .sync/harden-0.3.33-grpc-reflection.py /tmp/harden-0.3.33-grpc-reflection.py
-          python3 -m py_compile /tmp/harden-0.3.33-grpc-reflection.py
+          cp .sync/fix-0.3.33-grpc-native-init.py /tmp/fix-0.3.33-grpc-native-init.py
+          python3 -m py_compile /tmp/fix-0.3.33-grpc-native-init.py
           git checkout --detach "$BASE"
-          python3 /tmp/harden-0.3.33-grpc-reflection.py
+          python3 /tmp/fix-0.3.33-grpc-native-init.py
           git diff --check
 
           git add \
-            core/src/main/java/icu/funkye/clever/grpc/GrpcReflectionClient.java \
-            core/src/main/java/icu/funkye/clever/persistence/GrpcJdbcModule.java \
-            core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcGrpcServiceStore.java \
-            core/src/test/java/icu/funkye/clever/persistence/JdbcGrpcServiceStoreTest.java
+            core/src/main/resources/META-INF/native-image/icu.funkye/clever/native-image.properties \
+            core/src/test/java/icu/funkye/clever/nativeimage/NativeImageMetadataTest.java
           expected=$(printf '%s\n' \
-            'core/src/main/java/icu/funkye/clever/grpc/GrpcReflectionClient.java' \
-            'core/src/main/java/icu/funkye/clever/persistence/GrpcJdbcModule.java' \
-            'core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcGrpcServiceStore.java' \
-            'core/src/test/java/icu/funkye/clever/persistence/JdbcGrpcServiceStoreTest.java')
+            'core/src/main/resources/META-INF/native-image/icu.funkye/clever/native-image.properties' \
+            'core/src/test/java/icu/funkye/clever/nativeimage/NativeImageMetadataTest.java')
           actual=$(git diff --cached --name-only | sort)
           test "$actual" = "$expected"
           test -z "$(git ls-files --others --exclude-standard)"
-          grep -Fq 'FOR UPDATE' core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcGrpcServiceStore.java
-          grep -Fq 'conflicting descriptors' core/src/main/java/icu/funkye/clever/grpc/GrpcReflectionClient.java
-          grep -Fq 'ON DELETE CASCADE' core/src/main/java/icu/funkye/clever/persistence/GrpcJdbcModule.java
+          grep -Fq -- '--initialize-at-run-time=io.grpc.netty.shaded.io.netty' core/src/main/resources/META-INF/native-image/icu.funkye/clever/native-image.properties
 
-          GIT_AUTHOR_NAME='funky-eyes' GIT_AUTHOR_EMAIL="$EXPECTED_EMAIL" GIT_AUTHOR_DATE='2026-08-29T14:45:00Z' GIT_COMMITTER_NAME='funky-eyes' GIT_COMMITTER_EMAIL="$EXPECTED_EMAIL" GIT_COMMITTER_DATE='2026-08-29T14:45:00Z' git commit -m 'Harden gRPC reflection snapshots'
+          GIT_AUTHOR_NAME='funky-eyes' GIT_AUTHOR_EMAIL="$EXPECTED_EMAIL" GIT_AUTHOR_DATE='2026-08-29T14:55:00Z' GIT_COMMITTER_NAME='funky-eyes' GIT_COMMITTER_EMAIL="$EXPECTED_EMAIL" GIT_COMMITTER_DATE='2026-08-29T14:55:00Z' git commit -m 'Initialize shaded Netty at native runtime'
 
           TARGET=$(git rev-parse HEAD)
           test "$(git rev-parse HEAD^)" = "$BASE"
