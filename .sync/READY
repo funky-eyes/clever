@@ -1,4 +1,4 @@
-base=dbaf57652a56165c68a8bd6be17600c0738eb4d9
+base=a583c5959b583d1a7ea1ea917be727d6ca0eb095
 expected_email=jianbin@apache.org
-trigger=20260829T2112+0800
-mode=0.3.31-document-archive-gated-retention
+trigger=20260829T2118+0800
+mode=0.3.32-span-events-links-jvm-gate
