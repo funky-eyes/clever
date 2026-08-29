@@ -637,7 +637,7 @@ public final class OpenApiToolImportService {
             URI candidate = URI.create(raw);
             if (!candidate.isAbsolute()) {
                 if (baseUrl == null || baseUrl.isBlank()) return null;
-                candidate = URI.create(baseUrl).resolve(candidate);
+                candidate = URI.create(baseUrl.endsWith("/") ? baseUrl : baseUrl + "/").resolve(candidate);
             }
             candidate = candidate.normalize();
             if (candidate.getHost() == null || !("http".equalsIgnoreCase(candidate.getScheme())
