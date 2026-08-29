@@ -16,14 +16,17 @@ public final class AuditApi {
     private static final ObjectMapper JSON = new ObjectMapper();
     private final AuthService auth;
     private final AuditTrailStore store;
+    private final AuditTrailService audit;
 
-    public AuditApi(AuthService auth, AuditTrailStore store) {
+    public AuditApi(AuthService auth, AuditTrailStore store, AuditTrailService audit) {
         this.auth = auth;
         this.store = store;
+        this.audit = audit;
     }
 
     public void register(Router router) {
         router.get("/audit", ApiSecurity.permission(auth, "audit.read", this::search));
+        router.get("/audit/export", ApiSecurity.permission(auth, "audit.export", this::export));
         router.get("/audit/{id}", ApiSecurity.permission(auth, "audit.read", this::get));
     }
 
@@ -33,6 +36,62 @@ public final class AuditApi {
         AuditRecord record = store.get(id).orElse(null);
         if (record == null) return ApiSecurity.error(404, "Audit record not found");
         return GatewayResponse.json(200, json(record).toString());
+    }
+
+    private GatewayResponse export(GatewayRequest request) throws Exception {
+        long requestStartedAt = System.currentTimeMillis();
+        Long requestedTo = number(request.queryParam("to"), "to");
+        long snapshotTo = requestedTo == null ? Math.max(0L, requestStartedAt - 1L) : requestedTo;
+        if (snapshotTo >= requestStartedAt) {
+            throw new IllegalArgumentException("to must be earlier than the export request start");
+        }
+        AuditExportQuery query = new AuditExportQuery(
+                trim(request.queryParam("user_id")),
+                action(request.queryParam("action")),
+                trim(request.queryParam("resource_type")),
+                trim(request.queryParam("resource_id")),
+                bool(request.queryParam("success")),
+                number(request.queryParam("from"), "from"),
+                snapshotTo,
+                number(request.queryParam("after_timestamp"), "after_timestamp"),
+                trim(request.queryParam("after_id")),
+                boundedInt(request.queryParam("limit"), "limit", 250, 1, 500));
+
+        ObjectNode auditContext = AuditTrailService.context();
+        if (query.fromTimestamp() != null) auditContext.put("from", query.fromTimestamp());
+        auditContext.put("snapshot_to", query.toTimestamp());
+        auditContext.put("limit", query.limit());
+        try {
+            AuditExportPage page = store.exportPage(query);
+            ArrayNode items = JSON.createArrayNode();
+            for (AuditRecord record : page.items()) items.add(json(record));
+            ObjectNode response = JSON.createObjectNode();
+            response.put("schema", "clever.audit.export.v1");
+            response.put("order", "timestamp_asc_id_asc");
+            response.put("snapshot_to", query.toTimestamp());
+            response.set("items", items);
+            response.put("count", items.size());
+            response.put("limit", query.limit());
+            response.put("has_more", page.hasMore());
+            if (page.hasMore()) {
+                ObjectNode next = response.putObject("next_cursor");
+                next.put("to", query.toTimestamp());
+                next.put("after_timestamp", page.nextAfterTimestamp());
+                next.put("after_id", page.nextAfterId());
+            } else {
+                response.putNull("next_cursor");
+            }
+            auditContext.put("record_count", items.size());
+            auditContext.put("has_more", page.hasMore());
+            audit.log(request, AuditAction.EXPORT, "audit", null, "compliance-audit-export",
+                    true, null, auditContext);
+            return GatewayResponse.json(200, response.toString());
+        } catch (Exception e) {
+            auditContext.put("error_type", e.getClass().getSimpleName());
+            audit.log(request, AuditAction.EXPORT, "audit", null, "compliance-audit-export",
+                    false, "Audit export failed", auditContext);
+            throw e;
+        }
     }
 
     private GatewayResponse search(GatewayRequest request) throws Exception {

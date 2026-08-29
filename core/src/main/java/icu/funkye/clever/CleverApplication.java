@@ -132,7 +132,7 @@ public final class CleverApplication {
         new CatalogApi(auth, store, config).register(router);
         new RootApi(auth, roots, audit).register(router);
         new MetricsApi(auth, platformMetrics, oauthMetrics).register(router);
-        new AuditApi(auth, auditStore).register(router);
+        new AuditApi(auth, auditStore, audit).register(router);
         String sourceGateway = (config.tlsEnabled() ? "https" : "http") + "://" + config.host() + ":" + config.tcpPort();
         ConfigurationExportService configurationExports = new ConfigurationExportService(
                 store, serverStore, identities, roots, localCatalog, a2aAgents, config.mcpProtocolVersion(), sourceGateway,

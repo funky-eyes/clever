@@ -8,6 +8,11 @@ public interface AuditTrailStore {
     Optional<AuditRecord> get(String id) throws Exception;
     List<AuditRecord> search(AuditQuery query) throws Exception;
 
+    /** Stable, read-only oldest-first export page. Implementations must not mutate audit state. */
+    default AuditExportPage exportPage(AuditExportQuery query) throws Exception {
+        throw new UnsupportedOperationException("Audit export is not supported by this store");
+    }
+
     /**
      * Retention-only destructive operation; normal audit mutation remains append-only.
      * Delete at most {@code limit} records whose timestamp is strictly older than {@code cutoffExclusive}.

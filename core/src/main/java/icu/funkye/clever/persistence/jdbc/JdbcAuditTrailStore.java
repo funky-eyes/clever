@@ -1,6 +1,8 @@
 package icu.funkye.clever.persistence.jdbc;
 
 import icu.funkye.clever.audit.AuditAction;
+import icu.funkye.clever.audit.AuditExportPage;
+import icu.funkye.clever.audit.AuditExportQuery;
 import icu.funkye.clever.audit.AuditQuery;
 import icu.funkye.clever.audit.AuditRecord;
 import icu.funkye.clever.audit.AuditTrailStore;
@@ -97,6 +99,41 @@ public final class JdbcAuditTrailStore implements AuditTrailStore {
                 List<AuditRecord> records = new ArrayList<>();
                 while (result.next()) records.add(read(result));
                 return List.copyOf(records);
+            }
+        }
+    }
+
+    @Override
+    public AuditExportPage exportPage(AuditExportQuery query) throws Exception {
+        StringBuilder sql = new StringBuilder("SELECT ").append(SELECT_COLUMNS)
+                .append(" FROM clever_audit_trail WHERE 1=1");
+        List<Object> params = new ArrayList<>();
+        if (query.userId() != null) { sql.append(" AND user_id=?"); params.add(query.userId()); }
+        if (query.action() != null) { sql.append(" AND action=?"); params.add(query.action().name()); }
+        if (query.resourceType() != null) { sql.append(" AND resource_type=?"); params.add(query.resourceType()); }
+        if (query.resourceId() != null) { sql.append(" AND resource_id=?"); params.add(query.resourceId()); }
+        if (query.success() != null) { sql.append(" AND success=?"); params.add(query.success()); }
+        if (query.fromTimestamp() != null) { sql.append(" AND timestamp>=?"); params.add(query.fromTimestamp()); }
+        sql.append(" AND timestamp<=?");
+        params.add(query.toTimestamp());
+        if (query.afterTimestamp() != null) {
+            sql.append(" AND (timestamp>? OR (timestamp=? AND id>?))");
+            params.add(query.afterTimestamp());
+            params.add(query.afterTimestamp());
+            params.add(query.afterId());
+        }
+        sql.append(" ORDER BY timestamp ASC,id ASC LIMIT ?");
+        params.add(query.limit() + 1);
+
+        try (Connection connection = dataSource.getConnection();
+             PreparedStatement statement = connection.prepareStatement(sql.toString())) {
+            for (int i = 0; i < params.size(); i++) bind(statement, i + 1, params.get(i));
+            try (ResultSet result = statement.executeQuery()) {
+                List<AuditRecord> records = new ArrayList<>(query.limit() + 1);
+                while (result.next()) records.add(read(result));
+                boolean hasMore = records.size() > query.limit();
+                if (hasMore) records.remove(records.size() - 1);
+                return new AuditExportPage(records, hasMore);
             }
         }
     }
