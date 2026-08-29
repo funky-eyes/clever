@@ -9,6 +9,7 @@ import icu.funkye.clever.auth.AuthenticationException;
 import icu.funkye.clever.auth.PermissionPolicy;
 import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.config.CleverConfig;
+import icu.funkye.clever.grpc.GrpcStreamTaskService;
 import icu.funkye.clever.mcp.McpServiceException;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.registry.RegistryStore;
@@ -20,6 +21,7 @@ import icu.funkye.clever.servers.ServerStore;
 import icu.funkye.clever.tasks.TaskBinding;
 import icu.funkye.clever.tasks.TaskCapability;
 import icu.funkye.clever.tasks.TaskProxyService;
+import icu.funkye.clever.tasks.TaskRouterService;
 import icu.funkye.clever.tasks.TaskStatusFingerprint;
 import icu.funkye.clever.tasks.TaskStore;
 import icu.funkye.clever.upstream.McpUpstreamClient;
@@ -46,7 +48,7 @@ public final class SubscriptionService implements AutoCloseable {
     private final RegistryStore registry;
     private final ServerStore servers;
     private final TaskStore tasks;
-    private final TaskProxyService taskProxy;
+    private final TaskRouterService taskRouter;
     private final NotificationJournal journal;
     private final CleverConfig config;
     private final PlatformRuntimeMetrics metrics;
@@ -62,13 +64,21 @@ public final class SubscriptionService implements AutoCloseable {
     public SubscriptionService(AuthService auth, boolean authRequired, RegistryStore registry, ServerStore servers,
                                TaskStore tasks, McpUpstreamClient upstream, NotificationJournal journal,
                                CleverConfig config, PlatformRuntimeMetrics metrics) {
+        this(auth, authRequired, registry, servers, tasks, upstream, journal, config, metrics, null);
+    }
+
+    public SubscriptionService(AuthService auth, boolean authRequired, RegistryStore registry, ServerStore servers,
+                               TaskStore tasks, McpUpstreamClient upstream, NotificationJournal journal,
+                               CleverConfig config, PlatformRuntimeMetrics metrics,
+                               GrpcStreamTaskService grpcStreamTasks) {
         this.auth = auth;
         this.authRequired = authRequired;
         this.registry = registry;
         this.servers = servers;
         this.tasks = tasks;
         this.metrics = java.util.Objects.requireNonNull(metrics, "metrics");
-        this.taskProxy = new TaskProxyService(registry, tasks, upstream, servers, metrics);
+        TaskProxyService mcpTasks = new TaskProxyService(registry, tasks, upstream, servers, metrics);
+        this.taskRouter = new TaskRouterService(tasks, mcpTasks, grpcStreamTasks);
         this.journal = journal;
         this.config = config;
     }
@@ -198,7 +208,7 @@ public final class SubscriptionService implements AutoCloseable {
                 }
                 String id = item.asText();
                 ObjectNode taskParams = taskParams(id, params.path("_meta"));
-                taskProxy.requireAuthorized(taskParams, request, server == null ? null : server.id());
+                taskRouter.requireAuthorized(taskParams, request, server == null ? null : server.id());
                 taskIds.add(id);
             }
         }
@@ -212,7 +222,7 @@ public final class SubscriptionService implements AutoCloseable {
                     .orElseThrow(() -> new McpServiceException(-32602, "Task not found"));
             // Reauthorization happens even when another replica currently owns the poll lease.
             ObjectNode params = taskParams(taskId, requestMeta);
-            taskProxy.requireAuthorized(params, request, serverId);
+            taskRouter.requireAuthorized(params, request, serverId);
             long requestLease = saturatingAdd(config.upstreamRequestTimeout().toMillis(), 5_000L);
             long leaseDuration = Math.max(config.taskPollLease().toMillis(), requestLease);
             if (!tasks.acquirePollLease(taskId, leaseOwner, saturatingAdd(now, leaseDuration), now)) {
@@ -220,7 +230,7 @@ public final class SubscriptionService implements AutoCloseable {
             }
             long pollStarted = metrics.startTimer();
             try {
-                JsonNode current = taskProxy.get(params, request, serverId);
+                JsonNode current = taskRouter.get(params, request, serverId);
                 metrics.observeTask("poll", "success", pollStarted);
                 long completedAt = System.currentTimeMillis();
                 String fingerprint = TaskStatusFingerprint.of(current);
