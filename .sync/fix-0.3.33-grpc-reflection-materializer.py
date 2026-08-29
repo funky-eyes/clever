@@ -11,6 +11,16 @@ policy_path.write_text(policy_text[:policy_start] + new_host_port + policy_text[
 if needle not in text:
     raise SystemExit('reflection materializer replacement anchor not found')
 text = text.replace(needle, replacement, 1)
+
+# The replacement body is a Python triple-quoted string. It needs four source backslashes to
+# materialize the two-backslash Java character literal ('\\\\'); two source backslashes would
+# materialize the invalid Java literal ('\\'). Patch both source snippets defensively.
+java_backslash_source = r"c == '\\' || c == '@'"
+java_backslash_fixed = r"c == '\\\\' || c == '@'"
+if java_backslash_source not in text:
+    raise SystemExit('Java backslash literal repair anchor not found')
+text = text.replace(java_backslash_source, java_backslash_fixed)
+
 # The Native dynamic-feature scanner deliberately treats generic getField(...) calls as possible reflection.
 # This is protobuf generated-list access, not java.lang.reflect; use the equivalent list accessor so the
 # inventory stays strict without adding a false allowlist entry.
