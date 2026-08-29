@@ -37,6 +37,17 @@ class UpstreamTargetPolicyTest {
     }
 
     @Test
+    void hostPortValidationReusesPrivateNetworkPolicyForGrpcTargets() {
+        UpstreamTargetPolicy policy = new UpstreamTargetPolicy(Set.of("10.0.0.1", "localhost"), false);
+        policy.validateHostPort("10.0.0.1", 50051);
+        policy.validateHostPort("localhost", 50051);
+        assertThatThrownBy(() -> policy.validateHostPort("10.0.0.2", 50051)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> policy.validateHostPort("0.0.0.0", 50051)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> policy.validateHostPort("example.com/path", 50051)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> policy.validateHostPort("example.com", 0)).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
     void rejectsCredentialBearingAndFragmentUrls() {
         UpstreamTargetPolicy policy = new UpstreamTargetPolicy(Set.of(), true);
         assertThatThrownBy(() -> policy.validate("http://user:pass@10.0.0.2/mcp"))

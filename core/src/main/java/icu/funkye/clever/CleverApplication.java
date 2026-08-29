@@ -22,6 +22,8 @@ import icu.funkye.clever.configuration.ConfigurationApi;
 import icu.funkye.clever.configuration.ConfigurationExportService;
 import icu.funkye.clever.configuration.ConfigurationImportService;
 import icu.funkye.clever.configuration.ImportStatusStore;
+import icu.funkye.clever.grpc.GrpcManagementApi;
+import icu.funkye.clever.grpc.GrpcServiceStore;
 import icu.funkye.clever.localcatalog.LocalCatalogStore;
 import icu.funkye.clever.localcatalog.LocalCatalogManagementApi;
 import icu.funkye.clever.localcatalog.OpenApiSchemaCompatibilityService;
@@ -76,6 +78,7 @@ public final class CleverApplication {
         ServerStore serverStore = stores.require(ServerStore.class);
         LocalCatalogStore localCatalog = stores.find(LocalCatalogStore.class).orElse(null);
         A2AAgentStore a2aAgents = stores.find(A2AAgentStore.class).orElse(null);
+        GrpcServiceStore grpcServices = stores.find(GrpcServiceStore.class).orElse(null);
         ServerRegistryService serverRegistry = new ServerRegistryService(serverStore, store, localCatalog, a2aAgents);
         TaskStore taskStore = stores.require(TaskStore.class);
         NotificationJournal notificationJournal = stores.require(NotificationJournal.class);
@@ -122,6 +125,11 @@ public final class CleverApplication {
             UpstreamTargetPolicy a2aTargets = new UpstreamTargetPolicy(
                     config.upstreamAllowedPrivateHosts(), config.upstreamAllowPrivateNetworks());
             new A2AManagementApi(a2aAgents, serverStore, auth, identities, a2aExecutor, a2aTargets, registryChanges, audit).register(router);
+        }
+        if (grpcServices != null) {
+            UpstreamTargetPolicy grpcTargets = new UpstreamTargetPolicy(
+                    config.upstreamAllowedPrivateHosts(), config.upstreamAllowPrivateNetworks());
+            new GrpcManagementApi(grpcServices, auth, identities, grpcTargets, audit).register(router);
         }
         new ServerManagementApi(serverStore, serverRegistry, auth, identities, registryChanges, audit).register(router);
         new TokenApi(auth, tokenStore, jwt, audit).register(router);

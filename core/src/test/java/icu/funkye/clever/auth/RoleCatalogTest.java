@@ -12,5 +12,9 @@ class RoleCatalogTest {
         assertThat(RoleCatalog.require("platform_viewer").permissions()).doesNotContain("tools.execute");
         assertThat(RoleCatalog.require("team_admin").permissions()).contains("teams.manage_members");
         assertThat(RoleCatalog.require("developer").permissions()).doesNotContain("teams.manage_members");
+        assertThat(RoleCatalog.require("team_admin").permissions()).contains("grpc.read", "grpc.create", "grpc.update", "grpc.delete", "grpc.invoke");
+        assertThat(RoleCatalog.require("developer").permissions()).contains("grpc.read", "grpc.invoke");
+        assertThat(RoleCatalog.require("viewer").permissions()).contains("grpc.read").doesNotContain("grpc.invoke");
+        assertThat(RoleCatalog.require("platform_viewer").permissions()).contains("grpc.read").doesNotContain("grpc.invoke");
     }
 }

@@ -28,6 +28,24 @@ public final class UpstreamTargetPolicy {
         this.allowPrivateNetworks = allowPrivateNetworks;
     }
 
+    /** Applies the same SSRF policy to non-HTTP upstreams addressed as host + port, such as gRPC. */
+    public void validateHostPort(String host, int port) {
+        if (host == null || host.isBlank()) throw new IllegalArgumentException("Upstream host is required");
+        if (port < 1 || port > 65535) throw new IllegalArgumentException("Upstream port must be between 1 and 65535");
+        String value = host.trim();
+        if (value.startsWith("[") && value.endsWith("]") && value.length() > 2) {
+            value = value.substring(1, value.length() - 1);
+        }
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (Character.isWhitespace(c) || c == '/' || c == '\\' || c == '@' || c == '?' || c == '#') {
+                throw new IllegalArgumentException("Upstream host is invalid");
+            }
+        }
+        String authority = value.indexOf(':') >= 0 ? "[" + value + "]:" + port : value + ":" + port;
+        validate("http://" + authority);
+    }
+
     public URI validate(String value) {
         final URI uri;
         try {

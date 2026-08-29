@@ -22,6 +22,7 @@ public final class RoleCatalog {
             "resources.read", "resources.create", "resources.update", "resources.delete",
             "prompts.read", "prompts.create", "prompts.update", "prompts.delete",
             "a2a.read", "a2a.create", "a2a.update", "a2a.delete", "a2a.invoke",
+            "grpc.read", "grpc.create", "grpc.update", "grpc.delete", "grpc.invoke",
             "llm.read", "llm.invoke",
             "tokens.create", "tokens.read", "tokens.update", "tokens.revoke");
 
@@ -34,18 +35,19 @@ public final class RoleCatalog {
             "resources.read", "resources.create", "resources.update", "resources.delete",
             "prompts.read", "prompts.create", "prompts.update", "prompts.delete",
             "a2a.read", "a2a.create", "a2a.update", "a2a.delete", "a2a.invoke",
+            "grpc.read", "grpc.create", "grpc.update", "grpc.delete", "grpc.invoke",
             "llm.read", "llm.invoke",
             "tokens.create", "tokens.read", "tokens.update", "tokens.revoke");
 
     private static final Set<String> VIEWER = Set.of(
             "admin.dashboard", "admin.overview", "gateways.read", "servers.read", "servers.use",
             "teams.read", "teams.join", "tools.read", "tools.execute", "resources.read", "prompts.read",
-            "a2a.read", "llm.read", "tokens.create", "tokens.read", "tokens.update", "tokens.revoke");
+            "a2a.read", "grpc.read", "llm.read", "tokens.create", "tokens.read", "tokens.update", "tokens.revoke");
 
     private static final Set<String> PLATFORM_VIEWER = Set.of(
             "admin.dashboard", "admin.overview", "gateways.read", "servers.read", "servers.use",
             "teams.read", "teams.join", "tools.read", "resources.read", "prompts.read",
-            "a2a.read", "llm.read", "tokens.create", "tokens.read", "tokens.update", "tokens.revoke");
+            "a2a.read", "grpc.read", "llm.read", "tokens.create", "tokens.read", "tokens.update", "tokens.revoke");
 
     private static final Map<String, RoleDefinition> BUILT_INS;
     static {
