@@ -67,6 +67,7 @@ class JdbcGrpcServiceStoreTest {
                         false, false, JSON.createObjectNode().put("type", "object"), JSON.createObjectNode().put("type", "object"))),
                 Base64.getEncoder().encodeToString("descriptor".getBytes(java.nio.charset.StandardCharsets.UTF_8)), 20L);
         assertThat(store.saveDiscovery(snapshot).methodCount()).isEqualTo(1);
+        assertThat(store.saveDiscovery(snapshot).methodCount()).isEqualTo(1);
         assertThat(store.discovery(created.id())).get().extracting(GrpcDiscoverySnapshot::reachable).isEqualTo(true);
 
         GrpcServiceRecord updated = store.update(disabled, 0L);

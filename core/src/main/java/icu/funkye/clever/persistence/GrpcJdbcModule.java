@@ -63,7 +63,8 @@ public final class GrpcJdbcModule implements JdbcStoreModule, JdbcMigrationModul
                       method_count INTEGER NOT NULL,
                       descriptor_set_b64 %s,
                       methods_json %s NOT NULL,
-                      last_reflection BIGINT NOT NULL
+                      last_reflection BIGINT NOT NULL,
+                      FOREIGN KEY(service_id) REFERENCES clever_grpc_service(id) ON DELETE CASCADE
                     )
                     """.formatted(largeText, largeText));
         }

@@ -20,6 +20,7 @@ import java.net.InetSocketAddress;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -57,7 +58,7 @@ public final class GrpcReflectionClient {
             List<String> services = listing.getListServicesResponse().getServiceList().stream()
                     .map(v -> v.getName())
                     .filter(name -> !isReflectionService(name))
-                    .distinct().toList();
+                    .distinct().sorted().toList();
             if (services.size() > MAX_SERVICES) throw new GrpcReflectionException("gRPC reflection service limit exceeded");
 
             LinkedHashMap<String, FileDescriptorProto> files = new LinkedHashMap<>();
@@ -67,23 +68,33 @@ public final class GrpcReflectionClient {
                         ServerReflectionRequest.newBuilder().setFileContainingSymbol(serviceName).build(), deadlineNanos);
                 if (!response.hasFileDescriptorResponse()) throw new GrpcReflectionException("gRPC reflection did not return descriptors");
                 for (ByteString encoded : response.getFileDescriptorResponse().getFileDescriptorProtoList()) {
-                    if (encoded.size() > MAX_DESCRIPTOR_BYTES || totalBytes + encoded.size() > MAX_DESCRIPTOR_BYTES) {
+                    if (encoded.size() > MAX_DESCRIPTOR_BYTES) {
                         throw new GrpcReflectionException("gRPC reflection descriptor limit exceeded");
                     }
                     FileDescriptorProto file;
                     try { file = FileDescriptorProto.parseFrom(encoded); }
                     catch (Exception e) { throw new GrpcReflectionException("gRPC reflection returned an invalid descriptor", e); }
-                    if (!files.containsKey(file.getName())) {
-                        files.put(file.getName(), file);
+                    FileDescriptorProto previous = files.putIfAbsent(file.getName(), file);
+                    if (previous != null && !previous.equals(file)) {
+                        throw new GrpcReflectionException("gRPC reflection returned conflicting descriptors");
+                    }
+                    if (previous == null) {
+                        if (totalBytes + encoded.size() > MAX_DESCRIPTOR_BYTES) {
+                            throw new GrpcReflectionException("gRPC reflection descriptor limit exceeded");
+                        }
                         totalBytes += encoded.size();
                     }
                 }
             }
-            FileDescriptorSet set = FileDescriptorSet.newBuilder().addAllFile(files.values()).build();
+            List<FileDescriptorProto> orderedFiles = files.values().stream()
+                    .sorted(Comparator.comparing(FileDescriptorProto::getName)).toList();
+            FileDescriptorSet set = FileDescriptorSet.newBuilder().addAllFile(orderedFiles).build();
             GrpcDescriptorCatalog.CatalogResult catalog = GrpcDescriptorCatalog.build(set);
+            List<GrpcMethodDefinition> orderedMethods = catalog.methods().stream()
+                    .sorted(Comparator.comparing(GrpcMethodDefinition::fullName)).toList();
             String descriptorSet = Base64.getEncoder().encodeToString(set.toByteArray());
             return new GrpcDiscoverySnapshot(service.id(), service.version(), true,
-                    catalog.serviceCount(), catalog.methods(), descriptorSet, System.currentTimeMillis());
+                    catalog.serviceCount(), orderedMethods, descriptorSet, System.currentTimeMillis());
         } catch (GrpcReflectionException e) {
             throw e;
         } catch (Exception e) {

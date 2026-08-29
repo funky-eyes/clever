@@ -179,7 +179,7 @@ public final class JdbcGrpcServiceStore implements GrpcServiceStore {
     }
 
     private static void assertConfigVersion(Connection c, String id, long expected) throws SQLException {
-        try (PreparedStatement ps = c.prepareStatement("SELECT version FROM clever_grpc_service WHERE id=?")) {
+        try (PreparedStatement ps = c.prepareStatement("SELECT version FROM clever_grpc_service WHERE id=? FOR UPDATE")) {
             ps.setString(1, id);
             try (ResultSet rs = ps.executeQuery()) {
                 if (!rs.next()) throw new IllegalStateException("gRPC service no longer exists: " + id);
