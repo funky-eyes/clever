@@ -1,4 +1,4 @@
 base=8c68343d34a1fea1ba0bac91f0305f23538f9643
 expected_email=jianbin@apache.org
-trigger=20260829T1220+0800
+trigger=20260829T1222+0800
 mode=materialize-0.3.28-css-typing-fix
