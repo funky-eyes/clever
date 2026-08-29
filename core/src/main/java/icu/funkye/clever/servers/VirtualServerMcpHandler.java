@@ -9,6 +9,7 @@ import icu.funkye.clever.auth.AuthService;
 import icu.funkye.clever.auth.AuthenticationException;
 import icu.funkye.clever.auth.PermissionPolicy;
 import icu.funkye.clever.auth.Principal;
+import icu.funkye.clever.grpc.GrpcMcpToolProvider;
 import icu.funkye.clever.mcp.RegistryMcpGatewayService;
 import icu.funkye.clever.localcatalog.LocalCatalogStore;
 import icu.funkye.clever.localcatalog.LocalToolExecutor;
@@ -40,6 +41,7 @@ public final class VirtualServerMcpHandler implements GatewayHandler {
     private final A2AAgentStore a2aAgents;
     private final A2AExecutor a2aExecutor;
     private final PlatformRuntimeMetrics metrics;
+    private final GrpcMcpToolProvider grpcTools;
 
     public VirtualServerMcpHandler(ServerStore servers, RegistryStore registry, McpUpstreamClient upstream,
                                    TaskStore tasks, AuthService auth, boolean authRequired,
@@ -67,6 +69,15 @@ public final class VirtualServerMcpHandler implements GatewayHandler {
                                    SubscriptionService subscriptions, LocalCatalogStore localCatalog,
                                    LocalToolExecutor localToolExecutor, A2AAgentStore a2aAgents, A2AExecutor a2aExecutor,
                                    PlatformRuntimeMetrics metrics) {
+        this(servers, registry, upstream, tasks, auth, authRequired, subscriptions, localCatalog, localToolExecutor,
+                a2aAgents, a2aExecutor, metrics, null);
+    }
+
+    public VirtualServerMcpHandler(ServerStore servers, RegistryStore registry, McpUpstreamClient upstream,
+                                   TaskStore tasks, AuthService auth, boolean authRequired,
+                                   SubscriptionService subscriptions, LocalCatalogStore localCatalog,
+                                   LocalToolExecutor localToolExecutor, A2AAgentStore a2aAgents, A2AExecutor a2aExecutor,
+                                   PlatformRuntimeMetrics metrics, GrpcMcpToolProvider grpcTools) {
         this.servers = servers;
         this.registry = registry;
         this.upstream = upstream;
@@ -79,6 +90,7 @@ public final class VirtualServerMcpHandler implements GatewayHandler {
         this.a2aAgents = a2aAgents;
         this.a2aExecutor = a2aExecutor;
         this.metrics = java.util.Objects.requireNonNull(metrics, "metrics");
+        this.grpcTools = grpcTools;
     }
 
     @Override
@@ -107,7 +119,7 @@ public final class VirtualServerMcpHandler implements GatewayHandler {
         // associations takes effect immediately without connection-affinity or in-memory session state.
         McpGatewayHandler scoped = new McpGatewayHandler(
                 new RegistryMcpGatewayService(registry, upstream, tasks, servers, server, localCatalog, localToolExecutor,
-                        a2aAgents, a2aExecutor, metrics),
+                        a2aAgents, a2aExecutor, metrics, grpcTools),
                 null, false, subscriptions, server.id(), metrics);
         return scoped.handle(request.withPrincipal(principal));
     }

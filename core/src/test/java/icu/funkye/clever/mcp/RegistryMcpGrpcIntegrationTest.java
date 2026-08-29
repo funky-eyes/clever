@@ -21,12 +21,14 @@ import icu.funkye.clever.registry.ResourceRecord;
 import icu.funkye.clever.registry.ToolRecord;
 import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.routing.GatewayRequest;
+import icu.funkye.clever.servers.ServerRecord;
 import icu.funkye.clever.tasks.TaskBinding;
 import icu.funkye.clever.tasks.TaskStore;
 import java.net.InetSocketAddress;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
 
 class RegistryMcpGrpcIntegrationTest {
@@ -76,8 +78,30 @@ class RegistryMcpGrpcIntegrationTest {
         assertThat(result.toString()).doesNotContain("do not expose upstream description");
     }
 
+    @Test
+    void virtualServerOnlyExposesAssociatedGrpcServices() throws Exception {
+        Fixture fixture = fixture((service, snapshot, method, arguments) -> JSON.createObjectNode().put("status", "SERVING"));
+        String name = service(fixture.provider()).listTools(request()).get(0).path("name").asText();
+        ServerRecord associated = new ServerRecord("server-1", "server", null, null, List.of(), true,
+                Visibility.PRIVATE, null, "bootstrap", Set.of(), Set.of(), Set.of(), Set.of(), Set.of("g1"), 1, 2, 0);
+        ServerRecord empty = new ServerRecord("server-2", "server-empty", null, null, List.of(), true,
+                Visibility.PRIVATE, null, "bootstrap", Set.of(), Set.of(), Set.of(), Set.of(), Set.of(), 1, 2, 0);
+
+        RegistryMcpGatewayService scoped = service(fixture.provider(), associated);
+        assertThat(scoped.listTools(request())).hasSize(1);
+        ObjectNode params = JSON.createObjectNode();
+        params.put("name", name);
+        params.set("arguments", JSON.createObjectNode());
+        assertThat(scoped.callTool(name, params, request()).path("isError").asBoolean()).isFalse();
+        assertThat(service(fixture.provider(), empty).listTools(request())).isEmpty();
+    }
+
     private static RegistryMcpGatewayService service(GrpcMcpToolProvider grpc) {
-        return new RegistryMcpGatewayService(emptyRegistry(), null, disabledTasks(), null, null,
+        return service(grpc, null);
+    }
+
+    private static RegistryMcpGatewayService service(GrpcMcpToolProvider grpc, ServerRecord server) {
+        return new RegistryMcpGatewayService(emptyRegistry(), null, disabledTasks(), null, server,
                 null, null, null, null, PlatformRuntimeMetrics.disabled(), grpc);
     }
 

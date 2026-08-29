@@ -147,6 +147,7 @@ public final class JdbcServerStore implements ServerStore {
             addAssociations(insert, server.id(), "resource", server.resourceIds());
             addAssociations(insert, server.id(), "prompt", server.promptIds());
             addAssociations(insert, server.id(), "a2a", server.a2aAgentIds());
+            addAssociations(insert, server.id(), "grpc", server.grpcServiceIds());
             insert.executeBatch();
         }
     }
@@ -171,6 +172,7 @@ public final class JdbcServerStore implements ServerStore {
                 associations(c, id, "resource"),
                 associations(c, id, "prompt"),
                 associations(c, id, "a2a"),
+                associations(c, id, "grpc"),
                 rs.getLong("created_at"), rs.getLong("updated_at"), rs.getLong("version"));
     }
 

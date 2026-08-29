@@ -159,6 +159,7 @@ public final class ServerManagementApi {
                 idSet(body.get("associated_resources"), "associated_resources"),
                 idSet(body.get("associated_prompts"), "associated_prompts"),
                 idSet(body.get("associated_a2a_agents"), "associated_a2a_agents"),
+                idSet(body.get("associated_grpc_services"), "associated_grpc_services"),
                 now,
                 now,
                 0);
@@ -208,6 +209,8 @@ public final class ServerManagementApi {
                         ? idSet(body.get("associated_prompts"), "associated_prompts") : existing.promptIds(),
                 body.has("associated_a2a_agents")
                         ? idSet(body.get("associated_a2a_agents"), "associated_a2a_agents") : existing.a2aAgentIds(),
+                body.has("associated_grpc_services")
+                        ? idSet(body.get("associated_grpc_services"), "associated_grpc_services") : existing.grpcServiceIds(),
                 existing.createdAt(),
                 System.currentTimeMillis(),
                 existing.version());
@@ -217,7 +220,8 @@ public final class ServerManagementApi {
                     || existing.visibility() != updated.visibility()
                     || !Objects.equals(existing.teamId(), updated.teamId())
                     || !Objects.equals(existing.ownerId(), updated.ownerId());
-            if (scopeChanged || !existing.toolIds().equals(updated.toolIds())) changes.serverToolsChanged(updated);
+            if (scopeChanged || !existing.toolIds().equals(updated.toolIds())
+                    || !existing.grpcServiceIds().equals(updated.grpcServiceIds())) changes.serverToolsChanged(updated);
             if (scopeChanged || !existing.resourceIds().equals(updated.resourceIds())) changes.serverResourcesChanged(updated);
             if (scopeChanged || !existing.promptIds().equals(updated.promptIds())) changes.serverPromptsChanged(updated);
         }
@@ -264,11 +268,13 @@ public final class ServerManagementApi {
         Set<String> visibleResources = registry.visibleResourceIds(server, principal);
         Set<String> visiblePrompts = registry.visiblePromptIds(server, principal);
         Set<String> visibleA2A = registry.visibleA2AAgentIds(server, principal);
+        Set<String> visibleGrpc = registry.visibleGrpcServiceIds(server, principal);
         appendIds(node, "associated_tools", visibleTools);
         appendIds(node, "associated_tool_ids", visibleTools);
         appendIds(node, "associated_resources", visibleResources);
         appendIds(node, "associated_prompts", visiblePrompts);
         appendIds(node, "associated_a2a_agents", visibleA2A);
+        appendIds(node, "associated_grpc_services", visibleGrpc);
         node.put("created_at", server.createdAt());
         node.put("updated_at", server.updatedAt());
         node.put("version", server.version());

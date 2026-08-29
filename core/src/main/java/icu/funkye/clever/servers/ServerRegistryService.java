@@ -4,6 +4,8 @@ import icu.funkye.clever.a2a.A2AAgentRecord;
 import icu.funkye.clever.a2a.A2AAgentStore;
 import icu.funkye.clever.auth.PermissionPolicy;
 import icu.funkye.clever.auth.Principal;
+import icu.funkye.clever.grpc.GrpcServiceRecord;
+import icu.funkye.clever.grpc.GrpcServiceStore;
 import icu.funkye.clever.localcatalog.LocalCatalogStore;
 import icu.funkye.clever.localcatalog.LocalPromptRecord;
 import icu.funkye.clever.localcatalog.LocalResourceRecord;
@@ -29,21 +31,28 @@ public final class ServerRegistryService {
     private final RegistryStore registry;
     private final LocalCatalogStore localCatalog;
     private final A2AAgentStore a2aAgents;
+    private final GrpcServiceStore grpcServices;
 
     public ServerRegistryService(ServerStore servers, RegistryStore registry) {
-        this(servers, registry, null, null);
+        this(servers, registry, null, null, null);
     }
 
     public ServerRegistryService(ServerStore servers, RegistryStore registry, LocalCatalogStore localCatalog) {
-        this(servers, registry, localCatalog, null);
+        this(servers, registry, localCatalog, null, null);
     }
 
     public ServerRegistryService(ServerStore servers, RegistryStore registry, LocalCatalogStore localCatalog,
                                  A2AAgentStore a2aAgents) {
+        this(servers, registry, localCatalog, a2aAgents, null);
+    }
+
+    public ServerRegistryService(ServerStore servers, RegistryStore registry, LocalCatalogStore localCatalog,
+                                 A2AAgentStore a2aAgents, GrpcServiceStore grpcServices) {
         this.servers = servers;
         this.registry = registry;
         this.localCatalog = localCatalog;
         this.a2aAgents = a2aAgents;
+        this.grpcServices = grpcServices;
     }
 
     public ServerRecord create(ServerRecord candidate, Principal caller) throws Exception {
@@ -83,6 +92,10 @@ public final class ServerRegistryService {
             ScopedEntity child = a2aScope(id).orElseThrow(() -> new IllegalArgumentException("Unknown A2A agent id: " + id));
             validateChild(server, caller, "a2a.read", child, "A2A agent", id);
         }
+        for (String id : server.grpcServiceIds()) {
+            ScopedEntity child = grpcScope(id).orElseThrow(() -> new IllegalArgumentException("Unknown gRPC service id: " + id));
+            validateChild(server, caller, "grpc.read", child, "gRPC service", id);
+        }
     }
 
     private void validateUniqueName(ServerRecord candidate) throws Exception {
@@ -113,6 +126,10 @@ public final class ServerRegistryService {
         return visibleIds(server.a2aAgentIds(), caller, "a2a.read", EntityKind.A2A);
     }
 
+    public Set<String> visibleGrpcServiceIds(ServerRecord server, Principal caller) throws Exception {
+        return visibleIds(server.grpcServiceIds(), caller, "grpc.read", EntityKind.GRPC);
+    }
+
     private Set<String> visibleIds(Set<String> ids, Principal caller, String permission, EntityKind kind) throws Exception {
         LinkedHashSet<String> result = new LinkedHashSet<>();
         for (String id : ids) {
@@ -121,6 +138,7 @@ public final class ServerRegistryService {
                 case RESOURCE -> resourceScope(id);
                 case PROMPT -> promptScope(id);
                 case A2A -> a2aScope(id);
+                case GRPC -> grpcScope(id);
             };
             if (child.isPresent() && PermissionPolicy.can(caller, permission, child.get().visibility(),
                     child.get().teamId(), child.get().ownerId())) {
@@ -168,6 +186,12 @@ public final class ServerRegistryService {
         if (a2aAgents == null) return Optional.empty();
         Optional<A2AAgentRecord> agent = a2aAgents.get(id);
         return agent.map(value -> new ScopedEntity(value.visibility(), value.teamId(), value.ownerId()));
+    }
+
+    private Optional<ScopedEntity> grpcScope(String id) throws Exception {
+        if (grpcServices == null) return Optional.empty();
+        Optional<GrpcServiceRecord> service = grpcServices.get(id);
+        return service.map(value -> new ScopedEntity(value.visibility(), value.teamId(), value.ownerId()));
     }
 
     private static void rejectAmbiguousProviderId(String type, String id, boolean federated, boolean local) {
@@ -218,6 +242,6 @@ public final class ServerRegistryService {
         return Set.copyOf(result);
     }
 
-    private enum EntityKind { TOOL, RESOURCE, PROMPT, A2A }
+    private enum EntityKind { TOOL, RESOURCE, PROMPT, A2A, GRPC }
     private record ScopedEntity(Visibility visibility, String teamId, String ownerId) {}
 }

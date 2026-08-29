@@ -19,6 +19,7 @@ public record ServerRecord(
         Set<String> resourceIds,
         Set<String> promptIds,
         Set<String> a2aAgentIds,
+        Set<String> grpcServiceIds,
         long createdAt,
         long updatedAt,
         long version) {
@@ -28,6 +29,16 @@ public record ServerRecord(
         resourceIds = Set.copyOf(resourceIds == null ? Set.of() : resourceIds);
         promptIds = Set.copyOf(promptIds == null ? Set.of() : promptIds);
         a2aAgentIds = Set.copyOf(a2aAgentIds == null ? Set.of() : a2aAgentIds);
+        grpcServiceIds = Set.copyOf(grpcServiceIds == null ? Set.of() : grpcServiceIds);
+    }
+
+    /** Compatibility constructor for callers created before gRPC Server associations. */
+    public ServerRecord(
+            String id, String name, String description, String icon, List<String> tags, boolean enabled,
+            Visibility visibility, String teamId, String ownerId, Set<String> toolIds, Set<String> resourceIds,
+            Set<String> promptIds, Set<String> a2aAgentIds, long createdAt, long updatedAt, long version) {
+        this(id, name, description, icon, tags, enabled, visibility, teamId, ownerId, toolIds, resourceIds,
+                promptIds, a2aAgentIds, Set.of(), createdAt, updatedAt, version);
     }
 
     /** Compatibility constructor for pre-A2A callers. */
@@ -36,6 +47,6 @@ public record ServerRecord(
             Visibility visibility, String teamId, String ownerId, Set<String> toolIds, Set<String> resourceIds,
             Set<String> promptIds, long createdAt, long updatedAt, long version) {
         this(id, name, description, icon, tags, enabled, visibility, teamId, ownerId, toolIds, resourceIds,
-                promptIds, Set.of(), createdAt, updatedAt, version);
+                promptIds, Set.of(), Set.of(), createdAt, updatedAt, version);
     }
 }

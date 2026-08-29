@@ -98,7 +98,8 @@ public final class RegistryMcpGatewayService implements McpGatewayService {
     @Override
     public ObjectNode capabilities() {
         ObjectNode capabilities = JSON.createObjectNode();
-        if (serverScope == null || !serverScope.toolIds().isEmpty() || !serverScope.a2aAgentIds().isEmpty()) {
+        if (serverScope == null || !serverScope.toolIds().isEmpty() || !serverScope.a2aAgentIds().isEmpty()
+                || !serverScope.grpcServiceIds().isEmpty()) {
             capabilities.putObject("tools").put("listChanged", true);
             if (tasksAvailable) capabilities.putObject("extensions").putObject("io.modelcontextprotocol/tasks");
         }
@@ -139,8 +140,9 @@ public final class RegistryMcpGatewayService implements McpGatewayService {
                 if (McpHeaderCodec.validToolDefinition(node)) result.add(node);
             }
         }
-        if (grpcTools != null && serverScope == null && request.principal().hasPermission("grpc.read")) {
+        if (grpcTools != null && request.principal().hasPermission("grpc.read")) {
             for (GrpcMcpToolProvider.Binding binding : grpcTools.list(request.principal())) {
+                if (!inServer(binding.service().id(), EntityKind.GRPC)) continue;
                 ObjectNode node = grpcTools.toolJson(binding);
                 if (McpHeaderCodec.validToolDefinition(node)) result.add(node);
             }
@@ -213,8 +215,9 @@ public final class RegistryMcpGatewayService implements McpGatewayService {
                     .filter(value -> inServer(value.id(), EntityKind.A2A))
                     .filter(value -> PermissionPolicy.can(request.principal(), "a2a.invoke", value.visibility(), value.teamId(), value.ownerId()));
         }
-        Optional<GrpcMcpToolProvider.Binding> grpc = grpcTools == null || serverScope != null
-                ? Optional.empty() : grpcTools.findForInvoke(name, request.principal());
+        Optional<GrpcMcpToolProvider.Binding> grpc = grpcTools == null
+                ? Optional.empty() : grpcTools.findForInvoke(name, request.principal())
+                        .filter(value -> inServer(value.service().id(), EntityKind.GRPC));
         requireExactlyOne(federated.size() + (local.isPresent() ? 1 : 0) + (a2a.isPresent() ? 1 : 0)
                 + (grpc.isPresent() ? 1 : 0), "tool", name);
         JsonNode arguments = params.path("arguments");
@@ -335,6 +338,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService {
             case RESOURCE -> serverScope.resourceIds().contains(id);
             case PROMPT -> serverScope.promptIds().contains(id);
             case A2A -> serverScope.a2aAgentIds().contains(id);
+            case GRPC -> serverScope.grpcServiceIds().contains(id);
         };
     }
 
@@ -465,5 +469,5 @@ public final class RegistryMcpGatewayService implements McpGatewayService {
         node.set("arguments", prompt.arguments() == null ? JSON.createArrayNode() : prompt.arguments()); return node;
     }
 
-    private enum EntityKind { TOOL, RESOURCE, PROMPT, A2A }
+    private enum EntityKind { TOOL, RESOURCE, PROMPT, A2A, GRPC }
 }

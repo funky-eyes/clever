@@ -83,7 +83,7 @@ public final class CleverApplication {
         LocalCatalogStore localCatalog = stores.find(LocalCatalogStore.class).orElse(null);
         A2AAgentStore a2aAgents = stores.find(A2AAgentStore.class).orElse(null);
         GrpcServiceStore grpcServices = stores.find(GrpcServiceStore.class).orElse(null);
-        ServerRegistryService serverRegistry = new ServerRegistryService(serverStore, store, localCatalog, a2aAgents);
+        ServerRegistryService serverRegistry = new ServerRegistryService(serverStore, store, localCatalog, a2aAgents, grpcServices);
         TaskStore taskStore = stores.require(TaskStore.class);
         NotificationJournal notificationJournal = stores.require(NotificationJournal.class);
         RegistryChangePublisher registryChanges = new RegistryChangePublisher(notificationJournal, store, serverStore);
@@ -123,7 +123,7 @@ public final class CleverApplication {
                 config.authRequired(), subscriptions, null, platformMetrics));
         router.post("/servers/{id}/mcp", new VirtualServerMcpHandler(
                 serverStore, store, upstream, taskStore, auth, config.authRequired(), subscriptions, localCatalog,
-                localToolExecutor, a2aAgents, a2aExecutor, platformMetrics));
+                localToolExecutor, a2aAgents, a2aExecutor, platformMetrics, grpcTools));
         new ManagementApi(store, gatewayRegistry, auth, identities, registryChanges, localCatalog, audit).register(router);
         if (localCatalog != null) {
             new LocalCatalogManagementApi(localCatalog, serverStore, auth, identities, registryChanges, audit,
