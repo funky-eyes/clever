@@ -1,4 +1,4 @@
 base=24ebacef7f8d33cfd37d6633c9b90929a1f8590b
 expected_email=jianbin@apache.org
-trigger=20260830T0031+0800
-mode=0.3.33-document-grpc
+trigger=20260830T0035+0800
+mode=0.3.33-document-grpc-diagnostic
