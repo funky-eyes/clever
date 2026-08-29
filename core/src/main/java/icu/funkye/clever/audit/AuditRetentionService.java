@@ -69,6 +69,15 @@ public final class AuditRetentionService implements AutoCloseable {
 
     @Override
     public void close() {
-        if (scheduler != null) scheduler.shutdownNow();
+        if (scheduler == null) return;
+        scheduler.shutdownNow();
+        try {
+            if (!scheduler.awaitTermination(5, TimeUnit.SECONDS)) {
+                LOG.warn("Audit retention worker did not stop within 5 seconds");
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            LOG.warn("Interrupted while waiting for the audit retention worker to stop");
+        }
     }
 }

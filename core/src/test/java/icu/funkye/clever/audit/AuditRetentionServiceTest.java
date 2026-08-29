@@ -6,6 +6,8 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 
 class AuditRetentionServiceTest {
@@ -33,6 +35,21 @@ class AuditRetentionServiceTest {
     }
 
     @Test
+    void closeInterruptsAndWaitsForAnActiveCleanup() throws Exception {
+        BlockingStore store = new BlockingStore();
+        AuditRetentionSettings settings = new AuditRetentionSettings(
+                true, Duration.ofSeconds(60), Duration.ofSeconds(1), 1, 1);
+        AuditRetentionService service = new AuditRetentionService(store, settings, () -> 1_000_000L);
+        service.start();
+        try {
+            assertThat(store.started.await(2, TimeUnit.SECONDS)).isTrue();
+        } finally {
+            service.close();
+        }
+        assertThat(store.interrupted.await(1, TimeUnit.SECONDS)).isTrue();
+    }
+
+    @Test
     void disabledRetentionPerformsNoStoreDeletes() throws Exception {
         RecordingStore store = new RecordingStore(100);
         try (AuditRetentionService service = new AuditRetentionService(
@@ -40,6 +57,28 @@ class AuditRetentionServiceTest {
             assertThat(service.runOnce()).isZero();
         }
         assertThat(store.cutoffs).isEmpty();
+    }
+
+    private static final class BlockingStore implements AuditTrailStore {
+        private final CountDownLatch started = new CountDownLatch(1);
+        private final CountDownLatch interrupted = new CountDownLatch(1);
+        private final CountDownLatch block = new CountDownLatch(1);
+
+        @Override public void append(AuditRecord record) {}
+        @Override public Optional<AuditRecord> get(String id) { return Optional.empty(); }
+        @Override public List<AuditRecord> search(AuditQuery query) { return List.of(); }
+
+        @Override
+        public int deleteOlderThan(long cutoffExclusive, int limit) {
+            started.countDown();
+            try {
+                block.await();
+            } catch (InterruptedException e) {
+                interrupted.countDown();
+                Thread.currentThread().interrupt();
+            }
+            return 0;
+        }
     }
 
     private static final class RecordingStore implements AuditTrailStore {
