@@ -30,7 +30,7 @@ class JdbcRegistryStoreRefreshTest {
     @BeforeEach
     void setUp() throws Exception {
         HikariConfig config = new HikariConfig();
-        config.setJdbcUrl("jdbc:h2:mem:registry-refresh;MODE=PostgreSQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE");
+        config.setJdbcUrl("jdbc:h2:mem:registry-refresh;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE");
         config.setUsername("sa");
         config.setPassword("");
         config.setMaximumPoolSize(2);
@@ -55,7 +55,7 @@ class JdbcRegistryStoreRefreshTest {
         oauth.put("client_id", "client");
         oauth.put("client_secret", "secret");
         GatewayRecord candidate = new GatewayRecord("oauth-gateway", "oauth-gateway",
-                "http://127.0.0.1:1/mcp", "STREAMABLEHTTP", "oauth", oauth, true,
+                "https://8.8.8.8/mcp", "STREAMABLEHTTP", "oauth", oauth, true,
                 Visibility.PRIVATE, null, "owner-1", Map.of(), List.of(), 10, 10, 0, 0, 0, 0);
         GatewayRegistryService registry = new GatewayRegistryService(store, new McpUpstreamClient(CleverConfig.fromSystem()));
 

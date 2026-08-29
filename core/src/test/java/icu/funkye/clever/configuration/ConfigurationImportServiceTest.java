@@ -78,14 +78,16 @@ class ConfigurationImportServiceTest {
     }
 
     @Test
-    void nonEmptyFederatedEntityPayloadIsRejectedInsteadOfSilentlyDropped() throws Exception {
+    void malformedLocalToolPayloadIsRejectedInsteadOfSilentlyDropped() throws Exception {
         ObjectNode data = base();
         data.with("entities").withArray("tools").addObject().put("name", "local-tool");
         ConfigurationImportService service = new ConfigurationImportService(
                 new TestRegistry(), new TestServers(), null, null, Optional.of("secret"));
         var plan = service.dryRun(Principal.bootstrap(), data, ConfigurationImportService.ConflictStrategy.UPDATE, null);
         assertThat(plan.valid()).isFalse();
-        assertThat(plan.errors()).anyMatch(v -> v.contains("not enabled yet"));
+        assertThat(plan.errors()).anyMatch(v -> v.contains("'tools'") && v.contains("required field: url"));
+        assertThat(plan.errors()).anyMatch(v -> v.contains("'tools'") && v.contains("required field: integration_type"));
+        assertThat(plan.errors()).anyMatch(v -> v.contains("LocalCatalogStore"));
     }
 
     @Test

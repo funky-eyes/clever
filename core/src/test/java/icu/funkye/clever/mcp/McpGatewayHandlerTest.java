@@ -33,10 +33,12 @@ class McpGatewayHandlerTest {
 
     @Test
     void missingProtocolHeaderUsesHeaderMismatchError() throws Exception {
-        Map<String, List<String>> headers = baseHeaders("server/discover");
+        GatewayRequest complete = request("server/discover", Map.of(), Map.of(), "2026-07-28");
+        Map<String, List<String>> headers = new LinkedHashMap<>(complete.headers());
         headers.remove("mcp-protocol-version");
-        GatewayResponse response = new McpGatewayHandler().handle(request(
-                "server/discover", Map.of(), headers, "2026-07-28"));
+        GatewayRequest missingHeader = new GatewayRequest(complete.method(), complete.path(), complete.query(),
+                headers, complete.body(), complete.remoteAddress(), complete.pathParams());
+        GatewayResponse response = new McpGatewayHandler().handle(missingHeader);
 
         assertThat(response.status()).isEqualTo(400);
         assertThat(JSON.readTree(response.body()).path("error").path("code").asInt()).isEqualTo(-32020);

@@ -14,7 +14,7 @@ class NativeImageMetadataTest {
 
     @Test
     void jdbcProxyInterfacesAreExplicitlyRegistered() throws IOException {
-        String metadata = resource("proxy-config.json");
+        String metadata = resource("reachability-metadata.json");
         assertTrue(metadata.contains("java.sql.Connection"));
         assertTrue(metadata.contains("java.sql.Statement"));
         assertTrue(metadata.contains("java.sql.PreparedStatement"));
@@ -23,10 +23,11 @@ class NativeImageMetadataTest {
 
     @Test
     void runtimeResourcesNeededByClosedWorldBuildAreRegistered() throws IOException {
-        String metadata = resource("resource-config.json");
-        assertTrue(metadata.contains("META-INF/services/.*"));
-        assertTrue(metadata.contains(".*\\\\.sql"));
-        assertTrue(metadata.contains("static/.*"));
+        String metadata = resource("reachability-metadata.json");
+        assertTrue(metadata.contains("META-INF/services/**"));
+        assertTrue(metadata.contains("**/**.sql"));
+        assertTrue(metadata.contains("logback.xml"));
+        assertTrue(metadata.contains("static/**"));
     }
 
     @Test
