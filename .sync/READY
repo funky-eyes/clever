@@ -1,4 +1,4 @@
 base=722b9bc9d066ff1369ded99ba946a61c252265c8
 expected_email=jianbin@apache.org
-trigger=20260829T2330+0800
-mode=0.3.33-grpc-exact-native-gate
+trigger=20260829T2346+0800
+mode=0.3.33-grpc-mcp-tools-jvm-gate
