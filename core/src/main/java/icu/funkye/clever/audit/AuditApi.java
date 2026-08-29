@@ -38,11 +38,11 @@ public final class AuditApi {
     }
 
     public void register(Router router) {
-        router.get("/audit", ApiSecurity.permission(auth, "audit.read", this::search));
-        router.get("/audit/export", ApiSecurity.permission(auth, "audit.export", this::export));
+        router.get("/audit", ApiSecurity.globalPermission(auth, "audit.read", this::search));
+        router.get("/audit/export", ApiSecurity.globalPermission(auth, "audit.export", this::export));
         router.post("/audit/archive/receipts",
-                ApiSecurity.permission(auth, "audit.archive.ack", this::acknowledgeArchiveReceipts));
-        router.get("/audit/{id}", ApiSecurity.permission(auth, "audit.read", this::get));
+                ApiSecurity.globalPermission(auth, "audit.archive.ack", this::acknowledgeArchiveReceipts));
+        router.get("/audit/{id}", ApiSecurity.globalPermission(auth, "audit.read", this::get));
     }
 
     private GatewayResponse get(GatewayRequest request) throws Exception {

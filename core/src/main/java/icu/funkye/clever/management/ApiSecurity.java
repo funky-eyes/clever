@@ -43,6 +43,16 @@ public final class ApiSecurity {
         });
     }
 
+    /** Global-only gate for control-plane resources that have no team-addressable scope. */
+    public static GatewayHandler globalPermission(AuthService auth, String permission, GatewayHandler delegate) {
+        return authenticated(auth, request -> {
+            if (!request.principal().hasGlobalPermission(permission)) {
+                return error(403, "Missing global permission: " + permission);
+            }
+            return delegate.handle(request);
+        });
+    }
+
     public static GatewayResponse error(int status, String message) {
         ObjectNode body = JSON.createObjectNode();
         body.put("detail", message == null ? "error" : message);

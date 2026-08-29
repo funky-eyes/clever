@@ -52,6 +52,16 @@ public record Principal(
                 .anyMatch(values -> values.contains("*") || values.contains(permission));
     }
 
+    /**
+     * Global-only control-plane permission. Team-role assignments never satisfy this gate. API-token
+     * permissions are flattened into {@code permissions}, so any token with an explicit scope
+     * ({@code teams != null}, including public-only and team-scoped tokens) is intentionally rejected.
+     */
+    public boolean hasGlobalPermission(String permission) {
+        if (credentialType == CredentialType.API_TOKEN && teams != null) return false;
+        return permissions.contains("*") || permissions.contains(permission);
+    }
+
     /** Resource-aware gate: global permission or the exact team-scoped assignment. */
     public boolean hasPermission(String permission, String teamId) {
         if (permissions.contains("*") || permissions.contains(permission)) return true;

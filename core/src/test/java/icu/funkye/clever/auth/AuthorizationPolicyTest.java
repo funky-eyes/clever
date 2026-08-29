@@ -19,6 +19,32 @@ class AuthorizationPolicyTest {
     }
 
     @Test
+    void globalPermissionsRejectTeamAssignmentsAndScopedApiTokens() {
+        Principal teamSession = new Principal("user-1", CredentialType.SESSION, Set.of(),
+                Map.of("team-a", Set.of("audit.export")), Set.of("team-a", "team-b"), false);
+        assertThat(teamSession.hasPermission("audit.export")).isTrue();
+        assertThat(teamSession.hasGlobalPermission("audit.export")).isFalse();
+
+        Principal teamToken = new Principal("user-1", CredentialType.API_TOKEN,
+                Set.of("audit.export"), Set.of("team-a"), false);
+        assertThat(teamToken.hasPermission("audit.export")).isTrue();
+        assertThat(teamToken.hasGlobalPermission("audit.export")).isFalse();
+
+        Principal publicOnlyToken = new Principal("user-1", CredentialType.API_TOKEN,
+                Set.of("audit.export"), Set.of(), false);
+        assertThat(publicOnlyToken.hasGlobalPermission("audit.export")).isFalse();
+
+        Principal globalSession = new Principal("user-1", CredentialType.SESSION,
+                Set.of("audit.export"), Map.of("team-a", Set.of("tools.read")), Set.of("team-a"), false);
+        assertThat(globalSession.hasGlobalPermission("audit.export")).isTrue();
+
+        Principal unrestrictedToken = new Principal("archiver", CredentialType.API_TOKEN,
+                Set.of("audit.archive.ack"), (Set<String>) null, true);
+        assertThat(unrestrictedToken.hasGlobalPermission("audit.archive.ack")).isTrue();
+        assertThat(Principal.bootstrap().hasGlobalPermission("audit.archive.ack")).isTrue();
+    }
+
+    @Test
     void publicOnlyApiTokenCannotRecoverPrivateOwnerAccess() {
         Principal principal = new Principal("user-1", CredentialType.API_TOKEN,
                 Set.of("tools.read"), Set.of(), false);
