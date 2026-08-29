@@ -1,4 +1,4 @@
-base=a68e14f89a0fee2080c6c86d14d219cd0f78915c
+base=58c48b5106616b8d2a6579b9a43a85845f713afe
 expected_email=jianbin@apache.org
-trigger=20260829T1333+0800
-mode=bound-native-smoke-shutdown
+trigger=20260829T1337+0800
+mode=build-0.3.29-audit-retention
