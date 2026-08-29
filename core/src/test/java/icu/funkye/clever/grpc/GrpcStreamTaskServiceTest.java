@@ -124,7 +124,7 @@ class GrpcStreamTaskServiceTest {
     }
 
     private static GatewayRequest request(String subject) {
-        Principal principal = new Principal(subject, CredentialType.SESSION, Set.of("grpc.invoke"), null, false);
+        Principal principal = new Principal(subject, CredentialType.SESSION, Set.of("grpc.invoke"), Set.of("team-a"), false);
         return new GatewayRequest("POST", "/mcp", null, Map.of(), new byte[0], null).withPrincipal(principal);
     }
 
