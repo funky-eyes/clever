@@ -1,4 +1,5 @@
-base=8216f33db887957a521242f657dff6e149322966
+base=ca3322c8d91f4d1abaa59a07835a20dd1ae0477e
+patch=b04ba968163c44dc1cab052a2109096751369ebc
 expected_email=jianbin@apache.org
-trigger=20260829T1453+0800
-mode=0.3.30-document-verified-audit-export
+trigger=20260829T1456+0800
+mode=0.3.31-final-audit-archive-receipt-jvm-gate
