@@ -1,5 +1,6 @@
 package icu.funkye.clever.nativeimage;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -25,6 +26,7 @@ class NativeImageMetadataTest {
     void runtimeResourcesNeededByClosedWorldBuildAreRegistered() throws IOException {
         String metadata = resource("reachability-metadata.json");
         assertTrue(metadata.contains("META-INF/services/**"));
+        assertFalse(metadata.contains("**/**.sql"));
         assertTrue(metadata.contains("logback.xml"));
         assertTrue(metadata.contains("static/**"));
     }

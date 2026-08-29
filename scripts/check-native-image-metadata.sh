@@ -23,9 +23,11 @@ if missing:
     raise SystemExit(f"missing proxy registrations: {sorted(missing)}")
 resources = data.get("resources", [])
 globs = {x.get("glob") for x in resources if isinstance(x, dict)}
-for required in ("META-INF/services/**", "**/**.sql", "logback.xml", "static/**"):
+for required in ("META-INF/services/**", "logback.xml", "static/**"):
     if required not in globs:
         raise SystemExit(f"missing resource glob: {required}")
+if "**/**.sql" in globs:
+    raise SystemExit("stale SQL resource glob must not be present; migrations are embedded in Java")
 legacy = [p.parent / "proxy-config.json", p.parent / "resource-config.json"]
 if any(x.exists() for x in legacy):
     raise SystemExit("legacy split native metadata must not coexist with reachability-metadata.json")
