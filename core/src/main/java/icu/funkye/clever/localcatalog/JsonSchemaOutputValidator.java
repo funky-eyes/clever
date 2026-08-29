@@ -394,15 +394,17 @@ final class JsonSchemaOutputValidator {
             if (length > MAX_REGEX_INPUT_CODEPOINTS) {
                 return state.fail(path, "pattern", "pattern input exceeds validation limit", recordErrors);
             }
+            final Pattern compiled;
+            try {
+                compiled = Pattern.compile(expression);
+            } catch (PatternSyntaxException invalid) {
+                return state.fail(path, "pattern", "schema contains an invalid regular expression", recordErrors);
+            }
             if (!safeRegexSubset(expression)) {
                 return state.fail(path, "pattern", "pattern uses a regex construct that is not allowed by the bounded validator", recordErrors);
             }
-            try {
-                if (!Pattern.compile(expression).matcher(text).find()) {
-                    return state.fail(path, "pattern", "string does not match pattern", recordErrors);
-                }
-            } catch (PatternSyntaxException invalid) {
-                return state.fail(path, "pattern", "schema contains an invalid regular expression", recordErrors);
+            if (!compiled.matcher(text).find()) {
+                return state.fail(path, "pattern", "string does not match pattern", recordErrors);
             }
         }
         return true;

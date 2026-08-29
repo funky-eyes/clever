@@ -188,6 +188,21 @@ class OpenApiToolImportServiceTest {
     }
 
     @Test
+    void complexityGuardAllowsSharedNodesButRejectsActualCycles() {
+        ObjectNode shared = JSON.createObjectNode().put("type", "string");
+        ObjectNode dag = JSON.createObjectNode();
+        dag.set("left", shared);
+        dag.set("right", shared);
+        OpenApiToolImportService.validateDocumentComplexity(dag);
+
+        ObjectNode cycle = JSON.createObjectNode();
+        cycle.set("self", cycle);
+        assertThatThrownBy(() -> OpenApiToolImportService.validateDocumentComplexity(cycle))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("cyclic");
+    }
+
+    @Test
     void rejectsUnsupportedDocumentVersion() throws Exception {
         JsonNode document = JSON.readTree("{\"openapi\":\"2.0\",\"paths\":{}}");
         assertThatThrownBy(() -> service.generate(document, OpenApiToolImportService.Options.defaults()))

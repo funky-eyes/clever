@@ -138,23 +138,30 @@ public final class OpenApiToolImportService {
 
     static void validateDocumentComplexity(JsonNode root) {
         if (root == null) return;
-        ArrayDeque<NodeDepth> stack = new ArrayDeque<>();
-        IdentityHashMap<JsonNode, Boolean> seen = new IdentityHashMap<>();
-        stack.push(new NodeDepth(root, 0));
+        ArrayDeque<NodeFrame> stack = new ArrayDeque<>();
+        IdentityHashMap<JsonNode, Boolean> ancestors = new IdentityHashMap<>();
+        stack.push(new NodeFrame(root, 0, false));
         int nodes = 0;
         while (!stack.isEmpty()) {
-            NodeDepth current = stack.pop();
+            NodeFrame current = stack.pop();
+            JsonNode node = current.node();
+            if (current.exit()) {
+                if (node.isContainerNode()) ancestors.remove(node);
+                continue;
+            }
             if (current.depth() > MAX_DOCUMENT_DEPTH) {
                 throw new IllegalArgumentException("OpenAPI document exceeds maximum nesting depth " + MAX_DOCUMENT_DEPTH);
-            }
-            if (seen.put(current.node(), Boolean.TRUE) != null) {
-                throw new IllegalArgumentException("OpenAPI document contains cyclic/shared node references");
             }
             if (++nodes > MAX_DOCUMENT_NODES) {
                 throw new IllegalArgumentException("OpenAPI document exceeds maximum node count " + MAX_DOCUMENT_NODES);
             }
-            var children = current.node().elements();
-            while (children.hasNext()) stack.push(new NodeDepth(children.next(), current.depth() + 1));
+            if (!node.isContainerNode()) continue;
+            if (ancestors.put(node, Boolean.TRUE) != null) {
+                throw new IllegalArgumentException("OpenAPI document contains cyclic node references");
+            }
+            stack.push(new NodeFrame(node, current.depth(), true));
+            var children = node.elements();
+            while (children.hasNext()) stack.push(new NodeFrame(children.next(), current.depth() + 1, false));
         }
     }
 
@@ -632,6 +639,7 @@ public final class OpenApiToolImportService {
                 if (baseUrl == null || baseUrl.isBlank()) return null;
                 candidate = URI.create(baseUrl).resolve(candidate);
             }
+            candidate = candidate.normalize();
             if (candidate.getHost() == null || !("http".equalsIgnoreCase(candidate.getScheme())
                     || "https".equalsIgnoreCase(candidate.getScheme()))
                     || candidate.getRawUserInfo() != null || candidate.getRawFragment() != null) return null;
@@ -1261,7 +1269,7 @@ public final class OpenApiToolImportService {
         target.add(value);
     }
 
-    private record NodeDepth(JsonNode node, int depth) { }
+    private record NodeFrame(JsonNode node, int depth, boolean exit) { }
 
     public record Options(String baseUrlOverride, String namePrefix, boolean includeDeprecated, JsonNode authOverrides,
                           ArrayNode tags, Long timeoutMs, boolean exposePassthrough, int maxTools,
