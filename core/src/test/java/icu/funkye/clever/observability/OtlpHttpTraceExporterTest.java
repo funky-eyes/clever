@@ -41,6 +41,45 @@ class OtlpHttpTraceExporterTest {
     }
 
     @Test
+    void encodesBoundedEventsAndLinksInOtlpJson() {
+        SpanEvent event = new SpanEvent(1_700_000_000_000_500_000L, "retry", Map.of(
+                "retry.attempt", 2,
+                "authorization", "Bearer must-not-export"));
+        SpanLink link = new SpanLink(
+                "11111111111111111111111111111111",
+                "2222222222222222",
+                "vendor=linked",
+                Map.of("messaging.operation", "receive", "gateway.id", "private"));
+        SpanData span = new SpanData(
+                "4bf92f3577b34da6a3ce929d0e0e4736",
+                "00f067aa0ba902b7",
+                null,
+                null,
+                "linked-operation",
+                TelemetryTracer.SPAN_KIND_INTERNAL,
+                1_700_000_000_000_000_000L,
+                1_700_000_000_001_000_000L,
+                Map.of("rpc.system", "mcp"),
+                List.of(event),
+                List.of(link),
+                false);
+
+        String json = OtlpHttpTraceExporter.encodeJson("clever", List.of(span));
+
+        assertThat(json)
+                .contains("\"events\":[{")
+                .contains("\"timeUnixNano\":\"1700000000000500000\"")
+                .contains("\"name\":\"retry\"")
+                .contains("\"retry.attempt\"")
+                .contains("\"links\":[{")
+                .contains("\"traceId\":\"11111111111111111111111111111111\"")
+                .contains("\"spanId\":\"2222222222222222\"")
+                .contains("\"traceState\":\"vendor=linked\"")
+                .contains("\"messaging.operation\"")
+                .doesNotContain("Bearer must-not-export", "gateway.id", "private");
+    }
+
+    @Test
     void recognizesNumericRetryAfterAndCapsIt() {
         assertThat(OtlpHttpTraceExporter.parseRetryAfterMillis("2")).isEqualTo(2000L);
         assertThat(OtlpHttpTraceExporter.parseRetryAfterMillis("999999")).isEqualTo(30_000L);

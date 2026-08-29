@@ -178,18 +178,56 @@ public final class OtlpHttpTraceExporter implements TraceSpanExporter {
                 .append(",\"startTimeUnixNano\":\"").append(span.startTimeUnixNano())
                 .append("\",\"endTimeUnixNano\":\"").append(span.endTimeUnixNano()).append('"');
         if (!span.attributes().isEmpty()) {
-            out.append(",\"attributes\":[");
-            int index = 0;
-            for (Map.Entry<String, Object> entry : span.attributes().entrySet()) {
-                if (index++ > 0) out.append(',');
-                out.append("{\"key\":\"").append(json(entry.getKey())).append("\",\"value\":{");
-                appendAnyValue(out, entry.getValue());
-                out.append("}}");
+            out.append(',');
+            appendAttributes(out, span.attributes());
+        }
+        if (!span.events().isEmpty()) {
+            out.append(",\"events\":[");
+            for (int i = 0; i < span.events().size(); i++) {
+                if (i > 0) out.append(',');
+                SpanEvent event = span.events().get(i);
+                out.append("{\"timeUnixNano\":\"").append(event.timeUnixNano())
+                        .append("\",\"name\":\"").append(json(event.name())).append('"');
+                if (!event.attributes().isEmpty()) {
+                    out.append(',');
+                    appendAttributes(out, event.attributes());
+                }
+                out.append('}');
+            }
+            out.append(']');
+        }
+        if (!span.links().isEmpty()) {
+            out.append(",\"links\":[");
+            for (int i = 0; i < span.links().size(); i++) {
+                if (i > 0) out.append(',');
+                SpanLink link = span.links().get(i);
+                out.append("{\"traceId\":\"").append(link.traceId())
+                        .append("\",\"spanId\":\"").append(link.spanId()).append('"');
+                if (link.traceState() != null) {
+                    out.append(",\"traceState\":\"").append(json(link.traceState())).append('"');
+                }
+                if (!link.attributes().isEmpty()) {
+                    out.append(',');
+                    appendAttributes(out, link.attributes());
+                }
+                out.append('}');
             }
             out.append(']');
         }
         if (span.error()) out.append(",\"status\":{\"code\":2}");
         out.append('}');
+    }
+
+    private static void appendAttributes(StringBuilder out, Map<String, Object> attributes) {
+        out.append("\"attributes\":[");
+        int index = 0;
+        for (Map.Entry<String, Object> entry : attributes.entrySet()) {
+            if (index++ > 0) out.append(',');
+            out.append("{\"key\":\"").append(json(entry.getKey())).append("\",\"value\":{");
+            appendAnyValue(out, entry.getValue());
+            out.append("}}");
+        }
+        out.append(']');
     }
 
     private static void appendAnyValue(StringBuilder out, Object value) {
