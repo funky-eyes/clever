@@ -1,9 +1,9 @@
 package icu.funkye.clever.persistence.jdbc;
 
-import icu.funkye.clever.tasks.TaskBinding;
-import icu.funkye.clever.tasks.TaskStore;
 import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.security.SecretCipher;
+import icu.funkye.clever.tasks.TaskBinding;
+import icu.funkye.clever.tasks.TaskStore;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -11,8 +11,15 @@ import java.sql.Types;
 import java.util.Optional;
 import javax.sql.DataSource;
 
-/** JDBC task routing state. Upstream task IDs are encrypted because they are capability-like handles. */
+/**
+ * JDBC task routing state. New tasks use provider-neutral storage; legacy MCP gateway rows remain readable
+ * and mutable in place so upgrades do not require a destructive table rebuild. Provider task IDs are encrypted
+ * because they are capability-like handles.
+ */
 public final class JdbcTaskStore implements TaskStore {
+    private static final String PROVIDER_TABLE = "clever_provider_task_binding";
+    private static final String LEGACY_TABLE = "clever_task_binding";
+
     private final DataSource dataSource;
     private final SecretCipher secretCipher;
 
@@ -28,13 +35,9 @@ public final class JdbcTaskStore implements TaskStore {
 
     @Override
     public TaskBinding create(TaskBinding value) throws Exception {
-        if (!TaskBinding.PROVIDER_MCP_GATEWAY.equals(value.providerType())) {
-            throw new IllegalArgumentException(
-                    "Legacy clever_task_binding routing columns only support mcp_gateway tasks");
-        }
         String sql = """
-                INSERT INTO clever_task_binding
-                (id,provider_type,gateway_id,upstream_task_id_enc,creator_subject,source_method,source_name,source_entity_id,
+                INSERT INTO clever_provider_task_binding
+                (id,provider_type,provider_id,provider_task_id_enc,creator_subject,source_method,source_name,source_entity_id,
                  required_permission,visibility,team_id,owner_id,server_id,created_at,expires_at,updated_at,
                  poll_interval_ms,next_poll_at,status_fingerprint,poll_lease_owner,poll_lease_until)
                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
@@ -43,8 +46,8 @@ public final class JdbcTaskStore implements TaskStore {
             int i = 1;
             ps.setString(i++, value.id());
             ps.setString(i++, value.providerType());
-            ps.setString(i++, value.gatewayId());
-            ps.setString(i++, secretCipher.encrypt(value.upstreamTaskId()));
+            ps.setString(i++, value.providerId());
+            ps.setString(i++, secretCipher.encrypt(value.providerTaskId()));
             nullable(ps, i++, value.creatorSubject());
             ps.setString(i++, value.sourceMethod());
             nullable(ps, i++, value.sourceName());
@@ -69,32 +72,56 @@ public final class JdbcTaskStore implements TaskStore {
 
     @Override
     public Optional<TaskBinding> get(String id) throws Exception {
+        Optional<TaskBinding> current = getProviderTask(id);
+        return current.isPresent() ? current : getLegacyTask(id);
+    }
+
+    private Optional<TaskBinding> getProviderTask(String id) throws Exception {
         try (Connection c = dataSource.getConnection();
-             PreparedStatement ps = c.prepareStatement("SELECT * FROM clever_task_binding WHERE id=?")) {
+             PreparedStatement ps = c.prepareStatement("SELECT * FROM " + PROVIDER_TABLE + " WHERE id=?")) {
             ps.setString(1, id);
             try (ResultSet rs = ps.executeQuery()) {
-                return rs.next() ? Optional.of(read(rs)) : Optional.empty();
+                return rs.next() ? Optional.of(readProvider(rs)) : Optional.empty();
+            }
+        }
+    }
+
+    private Optional<TaskBinding> getLegacyTask(String id) throws Exception {
+        try (Connection c = dataSource.getConnection();
+             PreparedStatement ps = c.prepareStatement("SELECT * FROM " + LEGACY_TABLE + " WHERE id=?")) {
+            ps.setString(1, id);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? Optional.of(readLegacy(rs)) : Optional.empty();
             }
         }
     }
 
     @Override
     public boolean delete(String id) throws Exception {
+        int deleted = deleteFrom(PROVIDER_TABLE, id);
+        deleted += deleteFrom(LEGACY_TABLE, id);
+        return deleted > 0;
+    }
+
+    private int deleteFrom(String table, String id) throws Exception {
         try (Connection c = dataSource.getConnection();
-             PreparedStatement ps = c.prepareStatement("DELETE FROM clever_task_binding WHERE id=?")) {
+             PreparedStatement ps = c.prepareStatement("DELETE FROM " + table + " WHERE id=?")) {
             ps.setString(1, id);
-            return ps.executeUpdate() == 1;
+            return ps.executeUpdate();
         }
     }
 
     @Override
     public boolean acquirePollLease(String id, String owner, long leaseUntil, long now) throws Exception {
-        String sql = """
-                UPDATE clever_task_binding SET poll_lease_owner=?,poll_lease_until=?,updated_at=?
-                WHERE id=? AND (status_fingerprint IS NULL OR status_fingerprint NOT LIKE 'T:%')
-                  AND (next_poll_at IS NULL OR next_poll_at<=?)
-                  AND (poll_lease_until IS NULL OR poll_lease_until<?)
-                """;
+        if (acquirePollLease(PROVIDER_TABLE, id, owner, leaseUntil, now)) return true;
+        return acquirePollLease(LEGACY_TABLE, id, owner, leaseUntil, now);
+    }
+
+    private boolean acquirePollLease(String table, String id, String owner, long leaseUntil, long now) throws Exception {
+        String sql = "UPDATE " + table + " SET poll_lease_owner=?,poll_lease_until=?,updated_at=? "
+                + "WHERE id=? AND (status_fingerprint IS NULL OR status_fingerprint NOT LIKE 'T:%') "
+                + "AND (next_poll_at IS NULL OR next_poll_at<=?) "
+                + "AND (poll_lease_until IS NULL OR poll_lease_until<?)";
         try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
             ps.setString(1, owner);
             ps.setLong(2, leaseUntil);
@@ -106,64 +133,95 @@ public final class JdbcTaskStore implements TaskStore {
         }
     }
 
-
     @Override
     public void updateRuntimeHints(String id, Long expiresAt, Long pollIntervalMs, long now) throws Exception {
+        if (updateRuntimeHints(PROVIDER_TABLE, id, expiresAt, pollIntervalMs, now) == 0) {
+            updateRuntimeHints(LEGACY_TABLE, id, expiresAt, pollIntervalMs, now);
+        }
+    }
+
+    private int updateRuntimeHints(String table, String id, Long expiresAt, Long pollIntervalMs, long now) throws Exception {
         try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(
-                "UPDATE clever_task_binding SET expires_at=?,poll_interval_ms=?,updated_at=? WHERE id=?")) {
+                "UPDATE " + table + " SET expires_at=?,poll_interval_ms=?,updated_at=? WHERE id=?")) {
             nullableLong(ps, 1, expiresAt);
             nullableLong(ps, 2, pollIntervalMs);
             ps.setLong(3, now);
             ps.setString(4, id);
-            ps.executeUpdate();
+            return ps.executeUpdate();
         }
     }
 
     @Override
     public void completePoll(String id, String owner, Long pollIntervalMs, Long nextPollAt, long now) throws Exception {
-        String sql = """
-                UPDATE clever_task_binding
-                SET poll_interval_ms=?,next_poll_at=?,poll_lease_owner=NULL,poll_lease_until=NULL,updated_at=?
-                WHERE id=? AND poll_lease_owner=?
-                """;
+        if (completePoll(PROVIDER_TABLE, id, owner, pollIntervalMs, nextPollAt, now) == 0) {
+            completePoll(LEGACY_TABLE, id, owner, pollIntervalMs, nextPollAt, now);
+        }
+    }
+
+    private int completePoll(String table, String id, String owner, Long pollIntervalMs, Long nextPollAt, long now) throws Exception {
+        String sql = "UPDATE " + table
+                + " SET poll_interval_ms=?,next_poll_at=?,poll_lease_owner=NULL,poll_lease_until=NULL,updated_at=?"
+                + " WHERE id=? AND poll_lease_owner=?";
         try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
             nullableLong(ps, 1, pollIntervalMs);
             nullableLong(ps, 2, nextPollAt);
             ps.setLong(3, now);
             ps.setString(4, id);
             ps.setString(5, owner);
-            ps.executeUpdate();
+            return ps.executeUpdate();
         }
     }
 
     @Override
     public void failPoll(String id, String owner, Long nextPollAt, long now) throws Exception {
-        String sql = """
-                UPDATE clever_task_binding
-                SET next_poll_at=?,poll_lease_owner=NULL,poll_lease_until=NULL,updated_at=?
-                WHERE id=? AND poll_lease_owner=?
-                """;
+        if (failPoll(PROVIDER_TABLE, id, owner, nextPollAt, now) == 0) {
+            failPoll(LEGACY_TABLE, id, owner, nextPollAt, now);
+        }
+    }
+
+    private int failPoll(String table, String id, String owner, Long nextPollAt, long now) throws Exception {
+        String sql = "UPDATE " + table
+                + " SET next_poll_at=?,poll_lease_owner=NULL,poll_lease_until=NULL,updated_at=?"
+                + " WHERE id=? AND poll_lease_owner=?";
         try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
             nullableLong(ps, 1, nextPollAt);
             ps.setLong(2, now);
             ps.setString(3, id);
             ps.setString(4, owner);
-            ps.executeUpdate();
+            return ps.executeUpdate();
         }
     }
 
     @Override
     public void updateStatusFingerprint(String id, String fingerprint, long now) throws Exception {
-        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(
-                "UPDATE clever_task_binding SET status_fingerprint=?,updated_at=? WHERE id=?")) {
-            nullable(ps, 1, fingerprint);
-            ps.setLong(2, now);
-            ps.setString(3, id);
-            ps.executeUpdate();
+        if (updateStatusFingerprint(PROVIDER_TABLE, id, fingerprint, now) == 0) {
+            updateStatusFingerprint(LEGACY_TABLE, id, fingerprint, now);
         }
     }
 
-    private TaskBinding read(ResultSet rs) throws Exception {
+    private int updateStatusFingerprint(String table, String id, String fingerprint, long now) throws Exception {
+        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(
+                "UPDATE " + table + " SET status_fingerprint=?,updated_at=? WHERE id=?")) {
+            nullable(ps, 1, fingerprint);
+            ps.setLong(2, now);
+            ps.setString(3, id);
+            return ps.executeUpdate();
+        }
+    }
+
+    private TaskBinding readProvider(ResultSet rs) throws Exception {
+        return new TaskBinding(
+                rs.getString("id"), rs.getString("provider_type"), rs.getString("provider_id"),
+                secretCipher.decrypt(rs.getString("provider_task_id_enc")),
+                rs.getString("creator_subject"), rs.getString("source_method"), rs.getString("source_name"),
+                rs.getString("source_entity_id"), rs.getString("required_permission"),
+                Visibility.parse(rs.getString("visibility")), rs.getString("team_id"), rs.getString("owner_id"),
+                rs.getString("server_id"), rs.getLong("created_at"), nullableLong(rs, "expires_at"),
+                rs.getLong("updated_at"), nullableLong(rs, "poll_interval_ms"), nullableLong(rs, "next_poll_at"),
+                rs.getString("status_fingerprint"), rs.getString("poll_lease_owner"), nullableLong(rs, "poll_lease_until"));
+    }
+
+    private TaskBinding readLegacy(ResultSet rs) throws Exception {
         return new TaskBinding(
                 rs.getString("id"), rs.getString("provider_type"), rs.getString("gateway_id"),
                 secretCipher.decrypt(rs.getString("upstream_task_id_enc")),
@@ -172,8 +230,7 @@ public final class JdbcTaskStore implements TaskStore {
                 Visibility.parse(rs.getString("visibility")), rs.getString("team_id"), rs.getString("owner_id"),
                 rs.getString("server_id"), rs.getLong("created_at"), nullableLong(rs, "expires_at"),
                 rs.getLong("updated_at"), nullableLong(rs, "poll_interval_ms"), nullableLong(rs, "next_poll_at"),
-                rs.getString("status_fingerprint"), rs.getString("poll_lease_owner"),
-                nullableLong(rs, "poll_lease_until"));
+                rs.getString("status_fingerprint"), rs.getString("poll_lease_owner"), nullableLong(rs, "poll_lease_until"));
     }
 
     private static void nullable(PreparedStatement ps, int index, String value) throws Exception {

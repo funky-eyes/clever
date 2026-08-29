@@ -2,7 +2,6 @@ package icu.funkye.clever.tasks;
 
 import icu.funkye.clever.persistence.jdbc.JdbcTaskStore;
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
@@ -10,6 +9,7 @@ import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.security.SecretCipher;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
+import java.sql.PreparedStatement;
 import java.sql.Statement;
 import java.util.Base64;
 import java.util.Optional;
@@ -20,6 +20,7 @@ import org.junit.jupiter.api.Test;
 class JdbcTaskStoreLeaseTest {
     private HikariDataSource dataSource;
     private JdbcTaskStore store;
+    private SecretCipher cipher;
 
     @BeforeEach
     void setUp() throws Exception {
@@ -30,11 +31,12 @@ class JdbcTaskStoreLeaseTest {
         config.setMaximumPoolSize(2);
         dataSource = new HikariDataSource(config);
         byte[] key = "0123456789abcdef0123456789abcdef".getBytes(StandardCharsets.US_ASCII);
-        store = new JdbcTaskStore(dataSource,
-                SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(key))));
+        cipher = SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(key)));
+        store = new JdbcTaskStore(dataSource, cipher);
         try (Connection c = dataSource.getConnection(); Statement s = c.createStatement()) {
             // DB_CLOSE_DELAY=-1 deliberately keeps the in-memory database alive across pooled connections;
             // reset this test-owned table so independent test methods never inherit a previous fixture.
+            s.execute("DROP TABLE IF EXISTS clever_provider_task_binding");
             s.execute("DROP TABLE IF EXISTS clever_task_binding");
             s.execute("""
                     CREATE TABLE clever_task_binding (
@@ -45,6 +47,15 @@ class JdbcTaskStoreLeaseTest {
                       team_id VARCHAR(64), owner_id VARCHAR(64), server_id VARCHAR(36), created_at BIGINT NOT NULL,
                       expires_at BIGINT, updated_at BIGINT NOT NULL, poll_interval_ms BIGINT, next_poll_at BIGINT,
                       status_fingerprint VARCHAR(1024), poll_lease_owner VARCHAR(128), poll_lease_until BIGINT)
+                    """);
+            s.execute("""
+                    CREATE TABLE clever_provider_task_binding (
+                      id VARCHAR(36) PRIMARY KEY, provider_type VARCHAR(32) NOT NULL, provider_id VARCHAR(512) NOT NULL,
+                      provider_task_id_enc TEXT NOT NULL, creator_subject VARCHAR(512), source_method VARCHAR(128) NOT NULL,
+                      source_name VARCHAR(1024), source_entity_id VARCHAR(128), required_permission VARCHAR(128) NOT NULL,
+                      visibility VARCHAR(16) NOT NULL, team_id VARCHAR(64), owner_id VARCHAR(64), server_id VARCHAR(36),
+                      created_at BIGINT NOT NULL, expires_at BIGINT, updated_at BIGINT NOT NULL, poll_interval_ms BIGINT,
+                      next_poll_at BIGINT, status_fingerprint VARCHAR(128), poll_lease_owner VARCHAR(128), poll_lease_until BIGINT)
                     """);
         }
         store.create(new TaskBinding("task-1", "gateway-1", "upstream-1", "user-1", "tools/call", "demo",
@@ -58,7 +69,7 @@ class JdbcTaskStoreLeaseTest {
     }
 
     @Test
-    void providerIdentityDefaultsToMcpAndLegacyStorageRejectsGrpcTasks() throws Exception {
+    void providerNeutralStoragePersistsGrpcAndReadsLegacyFallback() throws Exception {
         TaskBinding existing = store.get("task-1").orElseThrow();
         assertThat(existing.providerType()).isEqualTo(TaskBinding.PROVIDER_MCP_GATEWAY);
         assertThat(existing.providerId()).isEqualTo("gateway-1");
@@ -67,9 +78,36 @@ class JdbcTaskStoreLeaseTest {
         TaskBinding grpc = new TaskBinding("task-2", TaskBinding.PROVIDER_GRPC, "grpc-service-1", "stream-1",
                 "user-1", "tools/call", "streaming-demo", "grpc-service-1", "grpc.invoke",
                 Visibility.PRIVATE, null, "user-1", null, 100, null, 100, null, null, null, null, null);
-        assertThatThrownBy(() -> store.create(grpc))
-                .isInstanceOf(IllegalArgumentException.class)
-                .hasMessageContaining("only support mcp_gateway tasks");
+        TaskBinding persistedGrpc = store.create(grpc);
+        assertThat(persistedGrpc.providerType()).isEqualTo(TaskBinding.PROVIDER_GRPC);
+        assertThat(persistedGrpc.providerId()).isEqualTo("grpc-service-1");
+        assertThat(persistedGrpc.providerTaskId()).isEqualTo("stream-1");
+
+        insertLegacyTask("legacy-task", "legacy-gateway", "legacy-upstream");
+        TaskBinding legacy = store.get("legacy-task").orElseThrow();
+        assertThat(legacy.providerType()).isEqualTo(TaskBinding.PROVIDER_MCP_GATEWAY);
+        assertThat(legacy.providerId()).isEqualTo("legacy-gateway");
+        assertThat(legacy.providerTaskId()).isEqualTo("legacy-upstream");
+    }
+
+    private void insertLegacyTask(String id, String gatewayId, String upstreamTaskId) throws Exception {
+        String sql = """
+                INSERT INTO clever_task_binding
+                (id,provider_type,gateway_id,upstream_task_id_enc,source_method,required_permission,visibility,created_at,updated_at)
+                VALUES (?,?,?,?,?,?,?,?,?)
+                """;
+        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setString(1, id);
+            ps.setString(2, TaskBinding.PROVIDER_MCP_GATEWAY);
+            ps.setString(3, gatewayId);
+            ps.setString(4, cipher.encrypt(upstreamTaskId));
+            ps.setString(5, "tools/call");
+            ps.setString(6, "tools.execute");
+            ps.setString(7, Visibility.PUBLIC.wireValue());
+            ps.setLong(8, 1L);
+            ps.setLong(9, 1L);
+            ps.executeUpdate();
+        }
     }
 
     @Test

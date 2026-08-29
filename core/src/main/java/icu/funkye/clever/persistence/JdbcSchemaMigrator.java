@@ -90,7 +90,9 @@ public final class JdbcSchemaMigrator {
                                 JdbcSchemaMigrator.this::createAuditArchiveReceiptTable),
                         new JdbcMigration(6, "provider-aware task bindings", connection ->
                                 ensureColumn(connection, "clever_task_binding", "provider_type",
-                                        "VARCHAR(32) NOT NULL DEFAULT 'mcp_gateway'")));
+                                        "VARCHAR(32) NOT NULL DEFAULT 'mcp_gateway'")),
+                        new JdbcMigration(7, "provider-neutral task routing",
+                                JdbcSchemaMigrator.this::createProviderTaskBindingTable));
             }
         };
     }
@@ -588,6 +590,39 @@ public final class JdbcSchemaMigrator {
                 )
                 """).formatted(dialect.generatedBigintPrimaryKey()));
         return List.copyOf(sql);
+    }
+
+    private void createProviderTaskBindingTable(Connection connection) throws SQLException {
+        execute(connection, """
+                CREATE TABLE IF NOT EXISTS clever_provider_task_binding (
+                  id VARCHAR(36) PRIMARY KEY,
+                  provider_type VARCHAR(32) NOT NULL,
+                  provider_id VARCHAR(512) NOT NULL,
+                  provider_task_id_enc TEXT NOT NULL,
+                  creator_subject VARCHAR(512),
+                  source_method VARCHAR(128) NOT NULL,
+                  source_name VARCHAR(1024),
+                  source_entity_id VARCHAR(128),
+                  required_permission VARCHAR(128) NOT NULL,
+                  visibility VARCHAR(16) NOT NULL,
+                  team_id VARCHAR(64),
+                  owner_id VARCHAR(64),
+                  server_id VARCHAR(36),
+                  created_at BIGINT NOT NULL,
+                  expires_at BIGINT,
+                  updated_at BIGINT NOT NULL,
+                  poll_interval_ms BIGINT,
+                  next_poll_at BIGINT,
+                  status_fingerprint VARCHAR(128),
+                  poll_lease_owner VARCHAR(128),
+                  poll_lease_until BIGINT,
+                  FOREIGN KEY(server_id) REFERENCES clever_server(id) ON DELETE CASCADE
+                )
+                """);
+        ensureIndex(connection, "idx_clever_provider_task_poll", "clever_provider_task_binding", false,
+                "next_poll_at", "poll_lease_until");
+        ensureIndex(connection, "idx_clever_provider_task_owner", "clever_provider_task_binding", false,
+                "provider_type", "provider_id");
     }
 
     private void createAuditArchiveReceiptTable(Connection connection) throws SQLException {
