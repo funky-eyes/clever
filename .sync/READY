@@ -1,4 +1,4 @@
-base=982f1f7a9da13e041a8239e5304b6bdf12bc4b11
+base=597121c7f88c7313fdd4a2de315cf3d77c4e6377
 expected_email=jianbin@apache.org
-trigger=20260830T0112+0800
-mode=0.3.34-task-test-isolation-jvm-gate
+trigger=20260830T0122+0800
+mode=0.3.34-provider-neutral-task-store-jvm-gate
