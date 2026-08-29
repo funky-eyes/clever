@@ -12,10 +12,10 @@ if needle not in text:
     raise SystemExit('reflection materializer replacement anchor not found')
 text = text.replace(needle, replacement, 1)
 
-# Preserve the public DatabaseDialect SPI: third-party dialect implementations compiled against the previous
-# interface must not be forced to implement a method merely because the gRPC extension needs large text.
-abstract_large_text = '    String largeTextType();\\n}'
-default_large_text = '    default String largeTextType() { return "TEXT"; }\\n}'
+# Preserve the public DatabaseDialect SPI. These are snippets of Python source in the materializer,
+# so the quotes around TEXT must remain escaped until that materializer writes the Java source.
+abstract_large_text = r'    String largeTextType();\n}'
+default_large_text = r'    default String largeTextType() { return \"TEXT\"; }\n}'
 if abstract_large_text not in text:
     raise SystemExit('DatabaseDialect compatibility repair anchor not found')
 text = text.replace(abstract_large_text, default_large_text, 1)
