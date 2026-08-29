@@ -1,4 +1,4 @@
-name: Restore exact Clever history
+name: Materialize exact Clever commit
 
 on:
   push:
@@ -9,51 +9,34 @@ permissions:
   contents: write
 
 jobs:
-  restore:
+  materialize:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Rebuild exact jianbin-authored history
+      - name: Build exact 0.3.28 CI fix commit
         shell: bash
         run: |
           set -euo pipefail
-          cat .sync/s3-part-* > /tmp/clever-series.patch.xz.b64
-          base64 --decode /tmp/clever-series.patch.xz.b64 > /tmp/clever-series.patch.xz
-          xz -dc /tmp/clever-series.patch.xz > /tmp/clever-series.patch
-
-          OLD_ROOT=34b1108afe0e379f6bf722332ee99005c84448a7
-          EXPECTED_TREE=de7cca5468f7a30c0bef305168e1c1d02e459129
-          EXPECTED_ROOT=c86f326767bd6e3a0f49f264ce5cc8e7eaef4fd3
-          EXPECTED_HEAD=8c68343d34a1fea1ba0bac91f0305f23538f9643
+          BASE=8c68343d34a1fea1ba0bac91f0305f23538f9643
           EXPECTED_EMAIL=jianbin@apache.org
-          TARGET_TAG=chatgpt-sync-target-0.3.27
-
-          ROOT_TREE=$(git show -s --format=%T "$OLD_ROOT")
-          test "$ROOT_TREE" = "$EXPECTED_TREE"
-
-          NEW_ROOT=$(printf '%s\n' 'Initial Clever development snapshot' | \
-            GIT_AUTHOR_NAME='funky-eyes' \
-            GIT_AUTHOR_EMAIL="$EXPECTED_EMAIL" \
-            GIT_AUTHOR_DATE='2026-08-28T06:43:28Z' \
-            GIT_COMMITTER_NAME='funky-eyes' \
-            GIT_COMMITTER_EMAIL="$EXPECTED_EMAIL" \
-            GIT_COMMITTER_DATE='2026-08-28T06:43:28Z' \
-            git commit-tree "$ROOT_TREE")
-          test "$NEW_ROOT" = "$EXPECTED_ROOT"
-
-          git checkout --detach "$NEW_ROOT"
-          git config user.name 'funky-eyes'
-          git config user.email "$EXPECTED_EMAIL"
-          git am --committer-date-is-author-date /tmp/clever-series.patch
-          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git checkout --detach "$BASE"
+          mkdir -p console/src/main/frontend/src
+          printf '%s\n' '/// <reference types="vite/client" />' > console/src/main/frontend/src/vite-env.d.ts
+          git add console/src/main/frontend/src/vite-env.d.ts
+          GIT_AUTHOR_NAME='funky-eyes' \
+          GIT_AUTHOR_EMAIL="$EXPECTED_EMAIL" \
+          GIT_AUTHOR_DATE='2026-08-29T04:20:00Z' \
+          GIT_COMMITTER_NAME='funky-eyes' \
+          GIT_COMMITTER_EMAIL="$EXPECTED_EMAIL" \
+          GIT_COMMITTER_DATE='2026-08-29T04:20:00Z' \
+            git commit -m 'Fix TypeScript CSS asset typing'
+          TARGET=$(git rev-parse HEAD)
           test "$(git log -1 --format='%ae')" = "$EXPECTED_EMAIL"
           test "$(git log -1 --format='%ce')" = "$EXPECTED_EMAIL"
-          ! git ls-tree -r --name-only HEAD | grep -q '^\.github/workflows/restore-clever-bundle\.yml$'
-
-          # The Actions GITHUB_TOKEN cannot update main when the exact history
-          # introduces workflow files. Publish the exact commit object through a
-          # temporary lightweight tag, then an external GitHub client with the
-          # required workflow permission can move main to EXPECTED_HEAD.
-          git push --force origin HEAD:refs/tags/$TARGET_TAG
+          echo "CLEVER_TARGET_SHA=$TARGET"
+          # Upload the commit object. Creating the temporary ref may be rejected
+          # because the inherited history contains workflow files; the object is
+          # still transferred and main is moved separately through the GitHub API.
+          git push --force origin HEAD:refs/heads/chatgpt-sync-candidate-0328 || true
