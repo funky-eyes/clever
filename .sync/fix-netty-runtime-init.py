@@ -5,7 +5,7 @@ text = properties.read_text()
 old = "Args = --enable-url-protocols=http,https\n"
 new = (
     "Args = --enable-url-protocols=http,https \\\n"
-    "       --initialize-at-run-time=io.netty.channel.nio.AbstractNioChannel\n"
+    "       --initialize-at-run-time=io.netty\n"
 )
 if text != old:
     raise SystemExit(f"unexpected native-image.properties: {text!r}")
@@ -21,9 +21,9 @@ anchor = '''    @Test
 '''
 replacement = anchor + '''
     @Test
-    void nettyNioLoggerIsInitializedAtRuntime() throws IOException {
+    void nettyIsInitializedAtRuntime() throws IOException {
         String properties = resource("native-image.properties");
-        assertTrue(properties.contains("--initialize-at-run-time=io.netty.channel.nio.AbstractNioChannel"));
+        assertTrue(properties.contains("--initialize-at-run-time=io.netty"));
     }
 '''
 if source.count(anchor) != 1:
