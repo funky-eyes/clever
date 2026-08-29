@@ -37,6 +37,12 @@ class NativeImageMetadataTest {
         assertTrue(properties.contains("--enable-url-protocols=http,https"));
     }
 
+    @Test
+    void nettyIsInitializedAtRuntime() throws IOException {
+        String properties = resource("native-image.properties");
+        assertTrue(properties.contains("--initialize-at-run-time=io.netty"));
+    }
+
     private String resource(String name) throws IOException {
         try (InputStream input = getClass().getClassLoader().getResourceAsStream(ROOT + name)) {
             assertNotNull(input, ROOT + name);
