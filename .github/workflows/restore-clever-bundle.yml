@@ -23,35 +23,35 @@ jobs:
           distribution: 'graalvm'
           github-token: ${{ secrets.GITHUB_TOKEN }}
           cache: 'maven'
-      - name: Export portable gRPC configuration
+      - name: Import portable gRPC configuration
         shell: bash
         run: |
           set -euo pipefail
-          BASE=59a4a4c3716ba5e91e4fccfccaa99eb064e9b80a
+          BASE=45ca31c198a84fd92886a7435fba81781a700a42
           EXPECTED_EMAIL=jianbin@apache.org
-          cp .sync/implement-0.3.33-grpc-config-export.py /tmp/implement-0.3.33-grpc-config-export.py
-          python3 -m py_compile /tmp/implement-0.3.33-grpc-config-export.py
+          cp .sync/implement-0.3.33-grpc-config-import.py /tmp/implement-0.3.33-grpc-config-import.py
+          python3 -m py_compile /tmp/implement-0.3.33-grpc-config-import.py
           git checkout --detach "$BASE"
-          python3 /tmp/implement-0.3.33-grpc-config-export.py
+          python3 /tmp/implement-0.3.33-grpc-config-import.py
           git diff --check
 
           git add \
             core/src/main/java/icu/funkye/clever/CleverApplication.java \
-            core/src/main/java/icu/funkye/clever/configuration/ConfigurationExportService.java \
-            core/src/test/java/icu/funkye/clever/configuration/ConfigurationExportServiceTest.java
+            core/src/main/java/icu/funkye/clever/configuration/ConfigurationImportService.java \
+            core/src/test/java/icu/funkye/clever/configuration/ConfigurationImportServiceTest.java
           expected=$(printf '%s\n' \
             'core/src/main/java/icu/funkye/clever/CleverApplication.java' \
-            'core/src/main/java/icu/funkye/clever/configuration/ConfigurationExportService.java' \
-            'core/src/test/java/icu/funkye/clever/configuration/ConfigurationExportServiceTest.java')
+            'core/src/main/java/icu/funkye/clever/configuration/ConfigurationImportService.java' \
+            'core/src/test/java/icu/funkye/clever/configuration/ConfigurationImportServiceTest.java')
           actual=$(git diff --cached --name-only | sort)
           test "$actual" = "$expected"
           test -z "$(git ls-files --others --exclude-standard)"
-          grep -Fq 'grpc_services' core/src/main/java/icu/funkye/clever/configuration/ConfigurationExportService.java
-          grep -Fq 'clever-grpc-service-v1' core/src/main/java/icu/funkye/clever/configuration/ConfigurationExportService.java
-          grep -Fq 'associated_grpc_services' core/src/main/java/icu/funkye/clever/configuration/ConfigurationExportService.java
-          grep -Fq 'doesNotContain("grpc-super-secret")' core/src/test/java/icu/funkye/clever/configuration/ConfigurationExportServiceTest.java
+          grep -Fq 'grpc_services' core/src/main/java/icu/funkye/clever/configuration/ConfigurationImportService.java
+          grep -Fq 'GrpcReflectionService grpcReflection' core/src/main/java/icu/funkye/clever/configuration/ConfigurationImportService.java
+          grep -Fq 'resolveGrpcAssociations' core/src/main/java/icu/funkye/clever/configuration/ConfigurationImportService.java
+          grep -Fq 'grpcConfigurationRoundTripPreservesMetadataAndServerBinding' core/src/test/java/icu/funkye/clever/configuration/ConfigurationImportServiceTest.java
 
-          GIT_AUTHOR_NAME='funky-eyes' GIT_AUTHOR_EMAIL="$EXPECTED_EMAIL" GIT_AUTHOR_DATE='2026-08-29T16:15:00Z' GIT_COMMITTER_NAME='funky-eyes' GIT_COMMITTER_EMAIL="$EXPECTED_EMAIL" GIT_COMMITTER_DATE='2026-08-29T16:15:00Z' git commit -m 'Export portable gRPC configuration'
+          GIT_AUTHOR_NAME='funky-eyes' GIT_AUTHOR_EMAIL="$EXPECTED_EMAIL" GIT_AUTHOR_DATE='2026-08-29T16:30:00Z' GIT_COMMITTER_NAME='funky-eyes' GIT_COMMITTER_EMAIL="$EXPECTED_EMAIL" GIT_COMMITTER_DATE='2026-08-29T16:30:00Z' git commit -m 'Import portable gRPC configuration'
           TARGET=$(git rev-parse HEAD)
           test "$(git rev-parse HEAD^)" = "$BASE"
           test "$(git log -1 --format='%an <%ae>')" = 'funky-eyes <jianbin@apache.org>'
