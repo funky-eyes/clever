@@ -12,6 +12,14 @@ if needle not in text:
     raise SystemExit('reflection materializer replacement anchor not found')
 text = text.replace(needle, replacement, 1)
 
+# Preserve the public DatabaseDialect SPI: third-party dialect implementations compiled against the previous
+# interface must not be forced to implement a method merely because the gRPC extension needs large text.
+abstract_large_text = '    String largeTextType();\\n}'
+default_large_text = '    default String largeTextType() { return "TEXT"; }\\n}'
+if abstract_large_text not in text:
+    raise SystemExit('DatabaseDialect compatibility repair anchor not found')
+text = text.replace(abstract_large_text, default_large_text, 1)
+
 # The replacement body is a Python triple-quoted string. It needs four source backslashes to
 # materialize the two-backslash Java character literal ('\\\\'); two source backslashes would
 # materialize the invalid Java literal ('\\'). Patch both source snippets defensively.
