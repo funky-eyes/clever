@@ -1,4 +1,4 @@
-name: Materialize exact Clever commit
+name: Validate exact Clever candidate
 
 on:
   push:
@@ -6,12 +6,12 @@ on:
     paths: ['.sync/READY']
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  materialize:
+  validate:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
@@ -23,28 +23,23 @@ jobs:
           distribution: 'graalvm'
           github-token: ${{ secrets.GITHUB_TOKEN }}
           cache: 'maven'
-      - name: Harden gRPC unary channel lifecycle
+      - name: Validate exact 0.3.33 gRPC checkpoint
         shell: bash
         run: |
           set -euo pipefail
-          BASE=d9b8afc0a8a9fdff769df132e6bdddd766588b15
+          TARGET=722b9bc9d066ff1369ded99ba946a61c252265c8
           EXPECTED_EMAIL=jianbin@apache.org
-          cp .sync/harden-0.3.33-grpc-unary-runtime.py /tmp/harden-0.3.33-grpc-unary-runtime.py
-          python3 -m py_compile /tmp/harden-0.3.33-grpc-unary-runtime.py
-          git checkout --detach "$BASE"
-          python3 /tmp/harden-0.3.33-grpc-unary-runtime.py
-          git diff --check
-          git add core/src/main/java/icu/funkye/clever/grpc/GrpcChannelFactory.java
-          test "$(git diff --cached --name-only)" = 'core/src/main/java/icu/funkye/clever/grpc/GrpcChannelFactory.java'
-          test -z "$(git ls-files --others --exclude-standard)"
-          grep -Fq 'managed.shutdownNow()' core/src/main/java/icu/funkye/clever/grpc/GrpcChannelFactory.java
-          GIT_AUTHOR_NAME='funky-eyes' GIT_AUTHOR_EMAIL="$EXPECTED_EMAIL" GIT_AUTHOR_DATE='2026-08-29T15:05:00Z' GIT_COMMITTER_NAME='funky-eyes' GIT_COMMITTER_EMAIL="$EXPECTED_EMAIL" GIT_COMMITTER_DATE='2026-08-29T15:05:00Z' git commit -m 'Harden gRPC channel lifecycle'
-          TARGET=$(git rev-parse HEAD)
-          test "$(git rev-parse HEAD^)" = "$BASE"
+          git checkout --detach "$TARGET"
+          test "$(git rev-parse HEAD)" = "$TARGET"
           test "$(git log -1 --format='%an <%ae>')" = 'funky-eyes <jianbin@apache.org>'
           test "$(git log -1 --format='%cn <%ce>')" = 'funky-eyes <jianbin@apache.org>'
-          echo "CLEVER_TARGET_SHA=$TARGET"
-          git push --force origin HEAD:refs/heads/chatgpt-sync-candidate-0333-unary
           ./scripts/check-native-image-metadata.sh
           ./scripts/check-native-image-dynamic-features.py
           mvn -B -ntp test
+          ./scripts/build-native.sh
+          test -x core/target/clever
+          set +e
+          timeout --kill-after=10s 8s core/target/clever
+          smoke_status=$?
+          set -e
+          test "$smoke_status" -eq 124
