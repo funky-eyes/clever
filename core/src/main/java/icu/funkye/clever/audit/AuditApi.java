@@ -10,6 +10,8 @@ import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.routing.Router;
 import java.util.Locale;
+import java.util.Objects;
+import java.util.function.LongSupplier;
 
 /** Platform-admin compliance audit read API. */
 public final class AuditApi {
@@ -17,11 +19,17 @@ public final class AuditApi {
     private final AuthService auth;
     private final AuditTrailStore store;
     private final AuditTrailService audit;
+    private final LongSupplier clock;
 
     public AuditApi(AuthService auth, AuditTrailStore store, AuditTrailService audit) {
+        this(auth, store, audit, System::currentTimeMillis);
+    }
+
+    AuditApi(AuthService auth, AuditTrailStore store, AuditTrailService audit, LongSupplier clock) {
         this.auth = auth;
-        this.store = store;
-        this.audit = audit;
+        this.store = Objects.requireNonNull(store, "store");
+        this.audit = Objects.requireNonNull(audit, "audit");
+        this.clock = Objects.requireNonNull(clock, "clock");
     }
 
     public void register(Router router) {
@@ -38,8 +46,8 @@ public final class AuditApi {
         return GatewayResponse.json(200, json(record).toString());
     }
 
-    private GatewayResponse export(GatewayRequest request) throws Exception {
-        long requestStartedAt = System.currentTimeMillis();
+    GatewayResponse export(GatewayRequest request) throws Exception {
+        long requestStartedAt = clock.getAsLong();
         Long requestedTo = number(request.queryParam("to"), "to");
         long snapshotTo = requestedTo == null ? Math.max(0L, requestStartedAt - 1L) : requestedTo;
         if (snapshotTo >= requestStartedAt) {
