@@ -1,4 +1,4 @@
-base=3d42f89e4f868d6646d2311d52a6d53af412aeee
+base=2ab466467c0465823376f66d84055deb04bfc928
 expected_email=jianbin@apache.org
-trigger=20260829T1511+0800
-mode=0.3.31-audit-global-permission-jvm-gate
+trigger=20260829T1517+0800
+mode=0.3.31-preserve-archive-receipts-jvm-gate
