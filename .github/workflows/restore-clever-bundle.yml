@@ -25,39 +25,35 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           cache: 'maven'
 
-      - name: Add tracer event and link lifecycle
+      - name: Add MCP retry trace events
         shell: bash
         run: |
           set -euo pipefail
-          BASE=31be699e57c284cbb97a4f42907318cab229d9ea
+          BASE=6e75a1eda6daae1ce225bede5f3d837ed1f5bfe6
           EXPECTED_EMAIL=jianbin@apache.org
-          cp .sync/implement-0.3.32-tracer-events-links.py /tmp/implement-tracer-events-links.py
-          python3 -m py_compile /tmp/implement-tracer-events-links.py
+          cp .sync/implement-0.3.32-mcp-retry-events.py /tmp/implement-mcp-retry-events.py
+          python3 -m py_compile /tmp/implement-mcp-retry-events.py
           git checkout --detach "$BASE"
-          python3 /tmp/implement-tracer-events-links.py
+          python3 /tmp/implement-mcp-retry-events.py
           git diff --check
 
           git add \
-            core/src/main/java/icu/funkye/clever/observability/SpanLink.java \
-            core/src/main/java/icu/funkye/clever/observability/TelemetryTracer.java \
-            core/src/main/java/icu/funkye/clever/observability/OtlpHttpTraceExporter.java \
-            core/src/test/java/icu/funkye/clever/observability/TelemetryTracerTest.java \
-            core/src/test/java/icu/funkye/clever/observability/OtlpHttpTraceExporterTest.java
+            core/src/main/java/icu/funkye/clever/upstream/McpUpstreamClient.java \
+            core/src/test/java/icu/funkye/clever/upstream/McpUpstreamClientTest.java \
+            core/src/test/java/icu/funkye/clever/upstream/McpUpstreamOAuthTest.java
 
           expected=$(printf '%s\n' \
-            'core/src/main/java/icu/funkye/clever/observability/OtlpHttpTraceExporter.java' \
-            'core/src/main/java/icu/funkye/clever/observability/SpanLink.java' \
-            'core/src/main/java/icu/funkye/clever/observability/TelemetryTracer.java' \
-            'core/src/test/java/icu/funkye/clever/observability/OtlpHttpTraceExporterTest.java' \
-            'core/src/test/java/icu/funkye/clever/observability/TelemetryTracerTest.java')
+            'core/src/main/java/icu/funkye/clever/upstream/McpUpstreamClient.java' \
+            'core/src/test/java/icu/funkye/clever/upstream/McpUpstreamClientTest.java' \
+            'core/src/test/java/icu/funkye/clever/upstream/McpUpstreamOAuthTest.java')
           actual=$(git diff --cached --name-only | sort)
           test "$actual" = "$expected"
           test -z "$(git ls-files --others --exclude-standard)"
-          grep -Fq 'public void addEvent' core/src/main/java/icu/funkye/clever/observability/TelemetryTracer.java
-          grep -Fq 'public void addLink' core/src/main/java/icu/funkye/clever/observability/TelemetryTracer.java
-          grep -Fq 'link.flags()' core/src/main/java/icu/funkye/clever/observability/OtlpHttpTraceExporter.java
+          grep -Fq 'retry.reason' core/src/main/java/icu/funkye/clever/upstream/McpUpstreamClient.java
+          grep -Fq 'exception.type' core/src/main/java/icu/funkye/clever/upstream/McpUpstreamClient.java
+          grep -Fq 'oauth_token_exchange_401' core/src/test/java/icu/funkye/clever/upstream/McpUpstreamOAuthTest.java
 
-          GIT_AUTHOR_NAME='funky-eyes' GIT_AUTHOR_EMAIL="$EXPECTED_EMAIL" GIT_AUTHOR_DATE='2026-08-29T13:24:00Z' GIT_COMMITTER_NAME='funky-eyes' GIT_COMMITTER_EMAIL="$EXPECTED_EMAIL" GIT_COMMITTER_DATE='2026-08-29T13:24:00Z' git commit -m 'Add tracer event and link lifecycle'
+          GIT_AUTHOR_NAME='funky-eyes' GIT_AUTHOR_EMAIL="$EXPECTED_EMAIL" GIT_AUTHOR_DATE='2026-08-29T13:31:00Z' GIT_COMMITTER_NAME='funky-eyes' GIT_COMMITTER_EMAIL="$EXPECTED_EMAIL" GIT_COMMITTER_DATE='2026-08-29T13:31:00Z' git commit -m 'Add MCP retry trace events'
 
           TARGET=$(git rev-parse HEAD)
           test "$(git rev-parse HEAD^)" = "$BASE"
