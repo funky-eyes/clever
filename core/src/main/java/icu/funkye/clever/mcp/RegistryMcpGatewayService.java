@@ -11,6 +11,7 @@ import icu.funkye.clever.auth.PermissionPolicy;
 import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.grpc.GrpcInvocationException;
 import icu.funkye.clever.grpc.GrpcMcpToolProvider;
+import icu.funkye.clever.grpc.GrpcStreamTaskService;
 import icu.funkye.clever.localcatalog.LocalCatalogStore;
 import icu.funkye.clever.localcatalog.LocalPromptRecord;
 import icu.funkye.clever.localcatalog.LocalResourceRecord;
@@ -26,6 +27,7 @@ import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.servers.ServerRecord;
 import icu.funkye.clever.servers.ServerStore;
 import icu.funkye.clever.tasks.TaskProxyService;
+import icu.funkye.clever.tasks.TaskRouterService;
 import icu.funkye.clever.tasks.TaskStore;
 import icu.funkye.clever.upstream.McpUpstreamClient;
 import java.util.List;
@@ -37,7 +39,8 @@ public final class RegistryMcpGatewayService implements McpGatewayService {
     private static final ObjectMapper JSON = new ObjectMapper();
     private final RegistryStore store;
     private final McpUpstreamClient upstream;
-    private final TaskProxyService tasks;
+    private final TaskProxyService mcpTasks;
+    private final TaskRouterService tasks;
     private final boolean tasksAvailable;
     private final ServerRecord serverScope;
     private final LocalCatalogStore localCatalog;
@@ -45,6 +48,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService {
     private final A2AAgentStore a2aAgents;
     private final A2AExecutor a2aExecutor;
     private final GrpcMcpToolProvider grpcTools;
+    private final GrpcStreamTaskService grpcStreamTasks;
 
     public RegistryMcpGatewayService(RegistryStore store, McpUpstreamClient upstream, TaskStore taskStore) {
         this(store, upstream, taskStore, null, null, null, null, null, null);
@@ -83,9 +87,20 @@ public final class RegistryMcpGatewayService implements McpGatewayService {
                                      LocalCatalogStore localCatalog, LocalToolExecutor localToolExecutor,
                                      A2AAgentStore a2aAgents, A2AExecutor a2aExecutor,
                                      PlatformRuntimeMetrics metrics, GrpcMcpToolProvider grpcTools) {
+        this(store, upstream, taskStore, serverStore, serverScope, localCatalog, localToolExecutor,
+                a2aAgents, a2aExecutor, metrics, grpcTools, null);
+    }
+
+    public RegistryMcpGatewayService(RegistryStore store, McpUpstreamClient upstream, TaskStore taskStore,
+                                     ServerStore serverStore, ServerRecord serverScope,
+                                     LocalCatalogStore localCatalog, LocalToolExecutor localToolExecutor,
+                                     A2AAgentStore a2aAgents, A2AExecutor a2aExecutor,
+                                     PlatformRuntimeMetrics metrics, GrpcMcpToolProvider grpcTools,
+                                     GrpcStreamTaskService grpcStreamTasks) {
         this.store = store;
         this.upstream = upstream;
-        this.tasks = new TaskProxyService(store, taskStore, upstream, serverStore, metrics);
+        this.mcpTasks = new TaskProxyService(store, taskStore, upstream, serverStore, metrics);
+        this.tasks = new TaskRouterService(taskStore, this.mcpTasks, grpcStreamTasks);
         this.tasksAvailable = taskStore.available();
         this.serverScope = serverScope;
         this.localCatalog = localCatalog;
@@ -93,6 +108,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService {
         this.a2aAgents = a2aAgents;
         this.a2aExecutor = a2aExecutor;
         this.grpcTools = grpcTools;
+        this.grpcStreamTasks = grpcStreamTasks;
     }
 
     @Override
@@ -143,6 +159,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService {
         if (grpcTools != null && request.principal().hasPermission("grpc.read")) {
             for (GrpcMcpToolProvider.Binding binding : grpcTools.list(request.principal())) {
                 if (!inServer(binding.service().id(), EntityKind.GRPC)) continue;
+                if (binding.method().serverStreaming() && !grpcStreamingAvailable()) continue;
                 ObjectNode node = grpcTools.toolJson(binding);
                 if (McpHeaderCodec.validToolDefinition(node)) result.add(node);
             }
@@ -225,6 +242,12 @@ public final class RegistryMcpGatewayService implements McpGatewayService {
         if (grpc.isPresent()) {
             ObjectNode definition = grpcTools.toolJson(grpc.get());
             McpHeaderCodec.validateToolCall(definition, arguments, request);
+            if (grpc.get().method().serverStreaming()) {
+                if (!grpcStreamingAvailable()) {
+                    throw new McpServiceException(-32603, "gRPC stream task runtime is unavailable");
+                }
+                return grpcStreamTasks.start(grpc.get(), arguments, params, request, serverScopeId());
+            }
             try {
                 return grpcToolResult(grpcTools.invoke(grpc.get(), arguments));
             } catch (GrpcInvocationException failure) {
@@ -251,7 +274,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService {
         ObjectNode definition = toolJson(tool);
         McpHeaderCodec.validateToolCall(definition, arguments, request);
         JsonNode result = upstream.invoke(gateway(tool.gatewayId()), "tools/call", name, params, request);
-        return tasks.bindToolResultIfTask(tool, result, request, serverScopeId());
+        return mcpTasks.bindToolResultIfTask(tool, result, request, serverScopeId());
     }
 
     @Override
@@ -340,6 +363,10 @@ public final class RegistryMcpGatewayService implements McpGatewayService {
             case A2A -> serverScope.a2aAgentIds().contains(id);
             case GRPC -> serverScope.grpcServiceIds().contains(id);
         };
+    }
+
+    private boolean grpcStreamingAvailable() {
+        return tasksAvailable && grpcStreamTasks != null && grpcStreamTasks.available();
     }
 
     private void requireTasksAvailable() {

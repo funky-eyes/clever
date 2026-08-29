@@ -37,7 +37,7 @@ public final class GrpcMcpToolProvider {
             Optional<GrpcDiscoverySnapshot> snapshot = freshSnapshot(service);
             if (snapshot.isEmpty()) continue;
             for (GrpcMethodDefinition method : snapshot.get().methods()) {
-                if (method.clientStreaming() || method.serverStreaming()) continue;
+                if (method.clientStreaming()) continue;
                 if (result.size() >= MAX_EXPOSED_METHODS) {
                     throw new IllegalStateException("gRPC MCP tool catalog exceeds the bounded method limit");
                 }
@@ -60,7 +60,7 @@ public final class GrpcMcpToolProvider {
             Optional<GrpcDiscoverySnapshot> snapshot = freshSnapshot(service);
             if (snapshot.isEmpty()) continue;
             for (GrpcMethodDefinition method : snapshot.get().methods()) {
-                if (method.clientStreaming() || method.serverStreaming()) continue;
+                if (method.clientStreaming()) continue;
                 String candidate = toolName(service, method);
                 if (candidate.equals(toolName)) {
                     return Optional.of(new Binding(service, snapshot.get(), method, candidate));
@@ -73,7 +73,9 @@ public final class GrpcMcpToolProvider {
     public ObjectNode toolJson(Binding binding) {
         ObjectNode node = JSON.createObjectNode();
         node.put("name", binding.toolName());
-        String description = "Invoke gRPC " + binding.method().fullName() + " via " + binding.service().name();
+        String description = binding.method().serverStreaming()
+                ? "Start bounded asynchronous gRPC server stream " + binding.method().fullName() + " via " + binding.service().name()
+                : "Invoke gRPC " + binding.method().fullName() + " via " + binding.service().name();
         if (binding.service().description() != null && !binding.service().description().isBlank()) {
             description += ": " + binding.service().description();
         }
@@ -88,6 +90,7 @@ public final class GrpcMcpToolProvider {
         meta.put("clever/grpcMethod", binding.method().fullName());
         meta.put("clever/grpcInputType", binding.method().inputType());
         meta.put("clever/grpcOutputType", binding.method().outputType());
+        meta.put("clever/grpcServerStreaming", binding.method().serverStreaming());
         return node;
     }
 

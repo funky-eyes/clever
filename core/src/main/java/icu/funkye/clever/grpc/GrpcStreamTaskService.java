@@ -51,6 +51,8 @@ public final class GrpcStreamTaskService implements ProviderTaskService {
     @Override
     public String providerType() { return TaskBinding.PROVIDER_GRPC; }
 
+    public boolean available() { return tasks.available() && states.available(); }
+
     public JsonNode start(GrpcMcpToolProvider.Binding tool, JsonNode arguments, JsonNode params,
                           GatewayRequest request, String serverId) throws Exception {
         TaskCapability.require(params);
