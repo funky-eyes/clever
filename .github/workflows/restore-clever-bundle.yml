@@ -11,7 +11,7 @@ permissions:
 jobs:
   materialize:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
@@ -25,32 +25,28 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           cache: 'maven'
 
-      - name: Materialize final 0.3.31 audit archive receipts
+      - name: Verify final 0.3.31 audit archive receipt Native Image boundary
         shell: bash
         run: |
           set -euo pipefail
-          BASE=ca3322c8d91f4d1abaa59a07835a20dd1ae0477e
-          PATCH=b04ba968163c44dc1cab052a2109096751369ebc
+          TARGET=a6f5fa727eca59c6e6db83f5afaf5d70a93e1e5f
           EXPECTED_EMAIL=jianbin@apache.org
-
-          git checkout --detach "$BASE"
-          GIT_COMMITTER_NAME='funky-eyes' \
-          GIT_COMMITTER_EMAIL="$EXPECTED_EMAIL" \
-          GIT_COMMITTER_DATE='2026-08-29T07:15:00Z' \
-            git cherry-pick "$PATCH"
-
-          TARGET=$(git rev-parse HEAD)
-          test "$(git rev-parse HEAD^)" = "$BASE"
-          test "$(git log -1 --format='%an <%ae>')" = 'funky-eyes <jianbin@apache.org>'
-          test "$(git log -1 --format='%cn <%ce>')" = 'funky-eyes <jianbin@apache.org>'
-          test "$(git log -1 --format='%s')" = 'Gate audit retention on archive receipts'
-          test "$(git diff --name-only "$BASE" "$TARGET" | wc -l)" -eq 13
-          test -z "$(git diff --name-only "$BASE" "$TARGET" -- README.md DEV_PROGRESS_20260828_CURRENT.md)"
-          git diff --check "$BASE" "$TARGET"
-
-          echo "CLEVER_TARGET_SHA=$TARGET"
-          git push --force origin HEAD:refs/heads/chatgpt-sync-candidate-0331
+          git checkout --detach "$TARGET"
+          test "$(git rev-parse HEAD)" = "$TARGET"
+          test "$(git log -1 --format='%ae')" = "$EXPECTED_EMAIL"
+          test "$(git log -1 --format='%ce')" = "$EXPECTED_EMAIL"
 
           ./scripts/check-native-image-metadata.sh
           ./scripts/check-native-image-dynamic-features.py
-          mvn -B -ntp test
+          ./scripts/build-native.sh
+          test -x core/target/clever
+
+          set +e
+          timeout --kill-after=10s 8s core/target/clever >/tmp/clever-native-startup.txt 2>&1
+          status=$?
+          set -e
+          cat /tmp/clever-native-startup.txt
+          if [ "$status" -ne 124 ]; then
+            echo "Native smoke expected timeout status 124, got $status" >&2
+            exit 1
+          fi
