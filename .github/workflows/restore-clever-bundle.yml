@@ -19,7 +19,7 @@ jobs:
       - name: Document 0.3.33 gRPC support
         shell: bash
         run: |
-          set -euo pipefail
+          set -euxo pipefail
           BASE=24ebacef7f8d33cfd37d6633c9b90929a1f8590b
           EXPECTED_EMAIL=jianbin@apache.org
           cp .sync/document-0.3.33-grpc.py /tmp/document-0.3.33-grpc.py
@@ -31,14 +31,17 @@ jobs:
           git add README.md DEV_PROGRESS_20260828_CURRENT.md
           expected=$(printf '%s\n' 'DEV_PROGRESS_20260828_CURRENT.md' 'README.md')
           actual=$(git diff --cached --name-only | sort)
+          printf 'expected files:\n%s\nactual files:\n%s\n' "$expected" "$actual"
           test "$actual" = "$expected"
-          test -z "$(git ls-files --others --exclude-standard)"
-          grep -Fq '## gRPC upstreams' README.md
-          grep -Fq 'clever_extensions.grpc_services' README.md
-          grep -Fq '# Clever 0.3.33-dev development checkpoint' DEV_PROGRESS_20260828_CURRENT.md
-          grep -Fq '24ebacef7f8d33cfd37d6633c9b90929a1f8590b' DEV_PROGRESS_20260828_CURRENT.md
-          grep -Fq '290 tests, 0 failures, 0 errors, 2 skipped' DEV_PROGRESS_20260828_CURRENT.md
-          grep -Fq '33262565693' DEV_PROGRESS_20260828_CURRENT.md
+          untracked=$(git ls-files --others --exclude-standard)
+          printf 'untracked files:\n%s\n' "$untracked"
+          test -z "$untracked"
+          grep -F '## gRPC upstreams' README.md
+          grep -F 'clever_extensions.grpc_services' README.md
+          grep -F '# Clever 0.3.33-dev development checkpoint' DEV_PROGRESS_20260828_CURRENT.md
+          grep -F '24ebacef7f8d33cfd37d6633c9b90929a1f8590b' DEV_PROGRESS_20260828_CURRENT.md
+          grep -F '290 tests, 0 failures, 0 errors, 2 skipped' DEV_PROGRESS_20260828_CURRENT.md
+          grep -F '33262565693' DEV_PROGRESS_20260828_CURRENT.md
 
           GIT_AUTHOR_NAME='funky-eyes' GIT_AUTHOR_EMAIL="$EXPECTED_EMAIL" GIT_AUTHOR_DATE='2026-08-29T17:05:00Z' GIT_COMMITTER_NAME='funky-eyes' GIT_COMMITTER_EMAIL="$EXPECTED_EMAIL" GIT_COMMITTER_DATE='2026-08-29T17:05:00Z' git commit -m 'Document first-class gRPC upstreams'
           TARGET=$(git rev-parse HEAD)
