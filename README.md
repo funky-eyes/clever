@@ -204,6 +204,17 @@ Metric dimensions are intentionally bounded. Concrete user/gateway/server/task/t
 
 Compliance audit records are durable in JDBC and readable through `GET /audit` and `GET /audit/{id}` behind `audit.read` (wildcard platform-admin access by default). Search supports user/action/resource/success/time filters plus bounded pagination. Management mutation audit coverage includes Gateways, Virtual Servers, Local Tools/Resources/Prompts, A2A Agents, users/roles, Teams/members, API Tokens, Roots, OAuth catalog refresh/revoke/DCR-client deletion, and configuration import/export. Audit context is recursively secret-redacted and bounded; management request bodies and one-time token values are never copied into audit context.
 
+Audit retention is disabled by default and never deletes records unless an operator explicitly configures a retention window. Normal audit writes remain append-only; the retention subsystem is the only built-in destructive path. Cleanup is bounded per run and uses portable select-then-delete batches rather than database-specific `DELETE ... LIMIT` syntax. For example:
+
+```text
+CLEVER_AUDIT_RETENTION_DAYS=90
+CLEVER_AUDIT_RETENTION_INTERVAL_SECONDS=300
+CLEVER_AUDIT_RETENTION_BATCH_SIZE=500
+CLEVER_AUDIT_RETENTION_MAX_BATCHES=20
+```
+
+The defaults above cap one scheduled run at 10,000 expired rows. Cleanup begins only after the server has started; failures are logged and retried on the next interval without affecting request serving.
+
 Optional distributed tracing is available without an OpenTelemetry SDK dependency. When enabled, Clever accepts W3C `traceparent`/`tracestate`, creates route-template SERVER spans, creates one CLIENT span per actual MCP/A2A HTTP attempt, and exports bounded batches using OTLP/HTTP JSON. Invalid remote context starts a new trace; an upstream caller's sampled bit cannot override Clever's local sample-ratio cap. User IDs, Gateway IDs, task IDs, credentials, request/response bodies and target URLs are excluded from default span attributes.
 
 Tracing is disabled by default. A minimal configuration is:

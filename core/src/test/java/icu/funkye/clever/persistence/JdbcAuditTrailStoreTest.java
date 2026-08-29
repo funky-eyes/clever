@@ -36,6 +36,30 @@ class JdbcAuditTrailStoreTest {
                 .containsExactly("a3");
     }
 
+    @Test
+    void deletesOnlyTheOldestBoundedAuditBatch() throws Exception {
+        DataSource ds = new DriverManagerDataSource(
+                "jdbc:h2:mem:audit-retention-store;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1");
+        new JdbcSchemaMigrator(ds, StandardDatabaseDialect.MYSQL).migrate();
+        JdbcAuditTrailStore store = new JdbcAuditTrailStore(ds);
+
+        store.append(record("r1", 100, AuditAction.CREATE, "gateway", "g1", "u1", true));
+        store.append(record("r2", 200, AuditAction.CREATE, "gateway", "g2", "u1", true));
+        store.append(record("r3", 300, AuditAction.CREATE, "gateway", "g3", "u1", true));
+        store.append(record("r4", 350, AuditAction.CREATE, "gateway", "g4", "u1", true));
+        store.append(record("r5", 400, AuditAction.CREATE, "gateway", "g5", "u1", true));
+
+        assertThat(store.deleteOlderThan(350, 2)).isEqualTo(2);
+        assertThat(store.search(new AuditQuery(null, null, null, null, null, null, null, 10, 0)))
+                .extracting(AuditRecord::id)
+                .containsExactly("r5", "r4", "r3");
+        assertThat(store.deleteOlderThan(350, 2)).isEqualTo(1);
+        assertThat(store.search(new AuditQuery(null, null, null, null, null, null, null, 10, 0)))
+                .extracting(AuditRecord::id)
+                .containsExactly("r5", "r4");
+        assertThat(store.deleteOlderThan(350, 2)).isZero();
+    }
+
     private static AuditRecord record(String id, long timestamp, AuditAction action, String type,
                                       String resourceId, String userId, boolean success) {
         return new AuditRecord(id, timestamp, "corr-" + id, action, type, resourceId, resourceId,

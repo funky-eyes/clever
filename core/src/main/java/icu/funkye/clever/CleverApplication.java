@@ -12,6 +12,8 @@ import icu.funkye.clever.auth.LocalJwtService;
 import icu.funkye.clever.auth.PasswordHasher;
 import icu.funkye.clever.auth.TokenApi;
 import icu.funkye.clever.audit.AuditApi;
+import icu.funkye.clever.audit.AuditRetentionService;
+import icu.funkye.clever.audit.AuditRetentionSettings;
 import icu.funkye.clever.audit.AuditTrailService;
 import icu.funkye.clever.audit.AuditTrailStore;
 import icu.funkye.clever.catalog.CatalogApi;
@@ -87,6 +89,7 @@ public final class CleverApplication {
         TelemetryTracer telemetry = TelemetryTracer.fromSystem(platformMetrics);
         AuditTrailStore auditStore = stores.require(AuditTrailStore.class);
         AuditTrailService audit = new AuditTrailService(auditStore, identities, platformMetrics);
+        AuditRetentionService auditRetention = new AuditRetentionService(auditStore, AuditRetentionSettings.fromSystem());
         GatewayOAuthStore gatewayOAuthStore = stores.find(GatewayOAuthStore.class).orElse(null);
         OAuthRuntimeMetrics oauthMetrics = new OAuthRuntimeMetrics();
         GatewayOAuthTokenProvider gatewayOAuth = new GatewayOAuthTokenProvider(config, gatewayOAuthStore, oauthMetrics);
@@ -146,12 +149,14 @@ public final class CleverApplication {
         CleverServer server = new CleverServer(config, router, platformMetrics);
         Runtime.getRuntime().addShutdownHook(Thread.ofPlatform().name("clever-shutdown").unstarted(() -> {
             subscriptions.close();
+            auditRetention.close();
             try { server.close(); } finally {
                 try { telemetry.close(); } finally { storage.close(); }
             }
         }));
         try {
             server.start();
+            auditRetention.start();
             LOG.info("Clever started: tcpPort={}, http3Port={}, workerThreads={}, protocol={}, storage={}/{}, management={}",
                     config.tcpPort(), config.http3Port(), config.workerThreads(), config.mcpProtocolVersion(),
                     storage.backendType(), storage.dialect(),
@@ -159,6 +164,7 @@ public final class CleverApplication {
             server.await();
         } catch (Throwable t) {
             subscriptions.close();
+            auditRetention.close();
             try { server.close(); } finally {
                 try { telemetry.close(); } finally { storage.close(); }
             }

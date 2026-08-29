@@ -12,7 +12,7 @@ import java.util.List;
 import java.util.Optional;
 import javax.sql.DataSource;
 
-/** Append-only JDBC audit trail with bounded read/query support. */
+/** JDBC audit trail with append-only normal writes, bounded queries and explicit retention deletion. */
 public final class JdbcAuditTrailStore implements AuditTrailStore {
     private static final String SELECT_COLUMNS = """
             id,timestamp,correlation_id,action,resource_type,resource_id,resource_name,
@@ -97,6 +97,50 @@ public final class JdbcAuditTrailStore implements AuditTrailStore {
                 List<AuditRecord> records = new ArrayList<>();
                 while (result.next()) records.add(read(result));
                 return List.copyOf(records);
+            }
+        }
+    }
+
+    @Override
+    public int deleteOlderThan(long cutoffExclusive, int limit) throws Exception {
+        if (cutoffExclusive < 0) throw new IllegalArgumentException("cutoffExclusive must be >= 0");
+        if (limit <= 0 || limit > 5000) throw new IllegalArgumentException("limit must be between 1 and 5000");
+        try (Connection connection = dataSource.getConnection()) {
+            boolean originalAutoCommit = connection.getAutoCommit();
+            if (originalAutoCommit) connection.setAutoCommit(false);
+            try {
+                List<String> ids = new ArrayList<>(limit);
+                try (PreparedStatement select = connection.prepareStatement(
+                        "SELECT id FROM clever_audit_trail WHERE timestamp<? ORDER BY timestamp ASC,id ASC LIMIT ?")) {
+                    select.setLong(1, cutoffExclusive);
+                    select.setInt(2, limit);
+                    try (ResultSet rows = select.executeQuery()) {
+                        while (rows.next()) ids.add(rows.getString(1));
+                    }
+                }
+                if (ids.isEmpty()) {
+                    connection.commit();
+                    return 0;
+                }
+                String placeholders = String.join(",", java.util.Collections.nCopies(ids.size(), "?"));
+                String deleteSql = "DELETE FROM clever_audit_trail WHERE timestamp<? AND id IN (" + placeholders + ")";
+                int deleted;
+                try (PreparedStatement delete = connection.prepareStatement(deleteSql)) {
+                    delete.setLong(1, cutoffExclusive);
+                    for (int i = 0; i < ids.size(); i++) delete.setString(i + 2, ids.get(i));
+                    deleted = delete.executeUpdate();
+                }
+                connection.commit();
+                return deleted;
+            } catch (Exception e) {
+                try {
+                    connection.rollback();
+                } catch (Exception rollbackFailure) {
+                    e.addSuppressed(rollbackFailure);
+                }
+                throw e;
+            } finally {
+                if (originalAutoCommit && !connection.getAutoCommit()) connection.setAutoCommit(true);
             }
         }
     }
