@@ -1,55 +1,56 @@
-# Clever 0.3.29-dev development checkpoint
+# Clever 0.3.30-dev development checkpoint
 
 ## Scope
 
-`0.3.29-dev` adds explicit, bounded retention for durable compliance audit records without changing Clever's normal append-only audit mutation model. Retention is opt-in and remains separate from future archival/export work.
+`0.3.30-dev` adds a bounded, resumable compliance-audit export surface on top of the durable JDBC audit store. The export path is read-only and remains deliberately separate from the destructive retention subsystem introduced in `0.3.29-dev`.
 
-## Retention policy
+## Export contract
 
-Retention is disabled unless `CLEVER_AUDIT_RETENTION_DAYS` is explicitly configured. The supported settings are:
+`GET /audit/export` requires the dedicated `audit.export` permission. It supports the existing user/action/resource/success filters plus an optional `from` bound, and returns `clever.audit.export.v1` pages in deterministic `timestamp ASC, id ASC` order.
 
-```text
-CLEVER_AUDIT_RETENTION_DAYS=90
-CLEVER_AUDIT_RETENTION_INTERVAL_SECONDS=300
-CLEVER_AUDIT_RETENTION_BATCH_SIZE=500
-CLEVER_AUDIT_RETENTION_MAX_BATCHES=20
-```
+The first page fixes a `snapshot_to` time boundary before the export request's own audit record can be created. Continuation uses the returned `after_timestamp` + `after_id` keyset and is required to reuse the same `to` value. A continuation accepts that server-returned boundary even if the next Clever replica's wall clock is temporarily behind; a new export still rejects a caller-supplied `to` that is not earlier than the receiving node's request-start time. This avoids offset drift and prevents cross-replica clock skew from incorrectly rejecting a legitimate continuation.
 
-The retention window is bounded to 1..3650 days, the interval to 1 second..24 hours, the batch size to 1..5000 rows, and each run to 1..100 batches. The default enabled work budget is therefore at most 10,000 rows per scheduled run.
+Pages default to 250 records and are capped at 500. A page returns `has_more` and, when needed, `next_cursor` containing `to`, `after_timestamp` and `after_id`. Cursor components are validated as a pair and against the export time range. The cursor is intentionally explicit in this stage rather than an opaque signed token, so clients must preserve their filters across continuation requests.
 
 ## Storage semantics
 
-`AuditTrailStore` exposes a retention-only `deleteOlderThan(cutoffExclusive, limit)` operation. Normal audit writes remain append-only; the retention subsystem is the only built-in destructive audit path.
+`AuditTrailStore` now exposes a read-only `exportPage(AuditExportQuery)` capability. The JDBC implementation applies the requested filters and time boundary, then advances with:
 
-The JDBC implementation is portable across the supported database families:
+```text
+(timestamp > after_timestamp)
+OR (timestamp = after_timestamp AND id > after_id)
+```
 
-1. select at most `limit` IDs where `timestamp < cutoff`, ordered by `timestamp,id`;
-2. delete exactly those IDs in the same connection transaction while rechecking `timestamp < cutoff`;
-3. commit or roll back the bounded batch.
+It requests at most `limit + 1` rows, returns at most `limit`, and uses the extra row only to determine `has_more`. No export operation mutates audit state or invokes retention.
 
-Clever deliberately does not depend on dialect-specific `DELETE ... LIMIT`. The strict `< cutoff` contract preserves records whose timestamp is exactly equal to the retention boundary. The existing `idx_clever_audit_timestamp` index supports the bounded oldest-first selection, so no schema migration is required.
+This is a bounded time-window export, not a database transaction held open across HTTP pages. New rows normally fall above the fixed `to` boundary; a future archive-before-delete stage will use durable per-record archive receipts rather than relying on timestamps as a deletion watermark, which is important for multi-replica clock skew and late-arriving rows.
 
-## Runtime lifecycle
+## Security and auditability
 
-`AuditRetentionService` is independent from the synchronous `AuditTrailService` write path. It starts only after the Clever server is started, runs on a single daemon platform thread using fixed-delay scheduling, and caps every run by both batch size and maximum batch count.
+Export is intentionally separated from ordinary `audit.read`. Wildcard platform administrators retain access, while narrower roles must be granted `audit.export` explicitly. None of the built-in team/developer/viewer/platform-viewer roles gains export access implicitly. Every successful export page is itself recorded as `AuditAction.EXPORT` with only bounded operational context (`from`, `snapshot_to`, `limit`, continuation flag, result count and `has_more`); exported audit payloads are not copied into that context. Store failures are audited with a generic failure message rather than raw database details, and audit persistence remains best-effort so an audit-writer outage does not alter a successful read result.
 
-Cleanup failures are logged and retried at the next interval without failing request serving. Shutdown first interrupts the retention worker and waits up to five seconds for termination before the application proceeds to close server/telemetry/storage resources, preventing a retention JDBC operation from racing DataSource shutdown.
+The exact `/audit/export` route is registered before `/audit/{id}` so `export` cannot be interpreted as an audit-record identifier.
+
+## Retention interaction
+
+`0.3.30-dev` does not claim an atomic archive-before-delete protocol. Concurrent retention can delete an older record before a later export page reaches it. Deployments that require guaranteed archival before deletion should leave retention disabled until a durable external archive workflow has consumed the required export window. Coordinating durable per-record archive receipts with retention is a follow-up stage rather than coupling external I/O to the request-time export endpoint.
 
 ## Verification boundary
 
-The authoritative `0.3.29-dev` lineage passes:
+The authoritative `0.3.30-dev` lineage passes:
 
 - Native Image metadata guard;
 - deterministic dynamic-feature inventory guard;
-- the complete Maven/JUnit reactor on GraalVM 25: 249 tests, 0 failures, 0 errors, 2 skipped;
-- the retention settings, strict-cutoff JDBC deletion, bounded-work and active-worker shutdown tests;
+- the complete Maven/JUnit reactor on GraalVM 25: 259 tests, 0 failures, 0 errors, 2 skipped;
+- API contract tests for default time-boundary creation, keyset continuation, mandatory continuation `to`, cross-replica wall-clock skew, current-request exclusion and exact route precedence;
+- JDBC tests for bounded oldest-first pagination, same-timestamp ID continuation and filter preservation;
 - GraalVM 25 exact-reachability Native Image compilation;
 - native executable generation;
 - the bounded 8-second native startup/shutdown smoke gate.
 
 ## Next stage
 
-Audit archival/export remains separate from destructive retention. Other roadmap follow-ups include trace events/links, richer database/Netty saturation diagnostics and broader OpenTelemetry parity.
+The next audit stage should add durable per-record archival receipts (scoped to an archive destination) and an opt-in retention gate that deletes only records acknowledged by the required destination. This avoids unsafe timestamp-only archive watermarks under multi-replica clock skew. Other roadmap follow-ups remain trace events/links, richer database/Netty saturation diagnostics and broader OpenTelemetry parity.
 
 ## Git identity
 
