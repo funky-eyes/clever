@@ -3,6 +3,7 @@ package icu.funkye.clever.grpc;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
