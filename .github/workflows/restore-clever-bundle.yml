@@ -23,19 +23,19 @@ jobs:
           distribution: 'graalvm'
           github-token: ${{ secrets.GITHUB_TOKEN }}
           cache: 'maven'
-      - name: Keep Netty initialization at runtime
+      - name: Register H2 SecureRandom provider for native runtime
         shell: bash
         run: |
           set -euo pipefail
-          BASE=331c441614d7bbeff75b32036c33583f8392e36a
+          BASE=45a76238623648b44595a111895217979f6ee064
           EXPECTED_EMAIL=jianbin@apache.org
-          cp .sync/fix-netty-runtime-init.py /tmp/fix-netty-runtime-init.py
+          cp .sync/fix-h2-securerandom-metadata.py /tmp/fix-h2-securerandom-metadata.py
           git checkout --detach "$BASE"
-          python3 /tmp/fix-netty-runtime-init.py
+          python3 /tmp/fix-h2-securerandom-metadata.py
 
-          git add core/src/main/resources/META-INF/native-image/icu.funkye/clever/native-image.properties
+          git add core/src/main/resources/META-INF/native-image/icu.funkye/clever/reachability-metadata.json
           git add core/src/test/java/icu/funkye/clever/nativeimage/NativeImageMetadataTest.java
-          GIT_AUTHOR_NAME='funky-eyes' GIT_AUTHOR_EMAIL="$EXPECTED_EMAIL" GIT_AUTHOR_DATE='2026-08-29T05:00:00Z' GIT_COMMITTER_NAME='funky-eyes' GIT_COMMITTER_EMAIL="$EXPECTED_EMAIL" GIT_COMMITTER_DATE='2026-08-29T05:00:00Z' git commit -m 'Defer Netty initialization to native runtime'
+          GIT_AUTHOR_NAME='funky-eyes' GIT_AUTHOR_EMAIL="$EXPECTED_EMAIL" GIT_AUTHOR_DATE='2026-08-29T05:15:00Z' GIT_COMMITTER_NAME='funky-eyes' GIT_COMMITTER_EMAIL="$EXPECTED_EMAIL" GIT_COMMITTER_DATE='2026-08-29T05:15:00Z' git commit -m 'Register H2 SecureRandom for native runtime'
 
           TARGET=$(git rev-parse HEAD)
           test "$(git log -1 --format='%ae')" = "$EXPECTED_EMAIL"
@@ -57,3 +57,4 @@ jobs:
             cat /tmp/clever-native-startup.txt
             exit 1
           fi
+          cat /tmp/clever-native-startup.txt
