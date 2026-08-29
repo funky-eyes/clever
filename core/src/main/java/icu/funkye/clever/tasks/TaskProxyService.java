@@ -24,7 +24,7 @@ import java.util.UUID;
  * Proxies the MCP Tasks extension while replacing upstream task handles with Clever-owned opaque IDs.
  * Every task operation is re-authorized; the opaque ID is routing state, not authorization by itself.
  */
-public final class TaskProxyService {
+public final class TaskProxyService implements ProviderTaskService {
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final Set<String> VALID_STATUSES = Set.of(
             "working", "input_required", "completed", "failed", "cancelled");
@@ -51,6 +51,9 @@ public final class TaskProxyService {
         this.servers = servers;
         this.metrics = java.util.Objects.requireNonNull(metrics, "metrics");
     }
+
+    @Override
+    public String providerType() { return TaskBinding.PROVIDER_MCP_GATEWAY; }
 
     public JsonNode bindToolResultIfTask(ToolRecord tool, JsonNode result,
                                          GatewayRequest request, String serverId) throws Exception {
@@ -110,6 +113,7 @@ public final class TaskProxyService {
         return bindToolResultIfTask(tool, result, request, null);
     }
 
+    @Override
     public JsonNode get(JsonNode params, GatewayRequest request, String serverId) throws Exception {
         long started = metrics.startTimer();
         try {
@@ -135,6 +139,7 @@ public final class TaskProxyService {
         return get(params, request, null);
     }
 
+    @Override
     public JsonNode update(JsonNode params, GatewayRequest request, String serverId) throws Exception {
         long started = metrics.startTimer();
         try {
@@ -159,6 +164,7 @@ public final class TaskProxyService {
         return update(params, request, null);
     }
 
+    @Override
     public JsonNode cancel(JsonNode params, GatewayRequest request, String serverId) throws Exception {
         long started = metrics.startTimer();
         try {
@@ -181,6 +187,7 @@ public final class TaskProxyService {
     }
 
     /** Resolve a local task and re-check every authorization boundary that was active when it was created. */
+    @Override
     public TaskBinding requireAuthorized(JsonNode params, GatewayRequest request, String serverId) throws Exception {
         JsonNode idNode = params.get("taskId");
         if (idNode == null || !idNode.isTextual() || idNode.asText().isBlank()) {

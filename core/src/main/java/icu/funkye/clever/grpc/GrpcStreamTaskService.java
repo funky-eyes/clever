@@ -10,6 +10,7 @@ import icu.funkye.clever.mcp.McpServiceException;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.servers.ServerRecord;
 import icu.funkye.clever.servers.ServerStore;
+import icu.funkye.clever.tasks.ProviderTaskService;
 import icu.funkye.clever.tasks.TaskBinding;
 import icu.funkye.clever.tasks.TaskCapability;
 import icu.funkye.clever.tasks.TaskStore;
@@ -22,7 +23,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 /** Maps one bounded gRPC server stream onto Clever-owned MCP Task semantics. */
-public final class GrpcStreamTaskService {
+public final class GrpcStreamTaskService implements ProviderTaskService {
     static final int MAX_STREAM_MESSAGES = 256;
     static final int MAX_RESULT_JSON_BYTES = 16 * 1024 * 1024;
     static final long POLL_INTERVAL_MS = 250L;
@@ -46,6 +47,9 @@ public final class GrpcStreamTaskService {
         this.servers = servers;
         this.invoker = Objects.requireNonNull(invoker, "invoker");
     }
+
+    @Override
+    public String providerType() { return TaskBinding.PROVIDER_GRPC; }
 
     public JsonNode start(GrpcMcpToolProvider.Binding tool, JsonNode arguments, JsonNode params,
                           GatewayRequest request, String serverId) throws Exception {
@@ -118,6 +122,7 @@ public final class GrpcStreamTaskService {
         return taskJson(persisted, state, true);
     }
 
+    @Override
     public JsonNode get(JsonNode params, GatewayRequest request, String serverId) throws Exception {
         TaskCapability.require(params);
         AuthorizedTask authorized = requireAuthorizedInternal(params, request, serverId);
@@ -132,12 +137,14 @@ public final class GrpcStreamTaskService {
         return taskJson(authorized.binding(), state, false);
     }
 
+    @Override
     public JsonNode update(JsonNode params, GatewayRequest request, String serverId) throws Exception {
         TaskCapability.require(params);
         requireAuthorized(params, request, serverId);
         throw new McpServiceException(-32602, "gRPC stream tasks do not accept inputResponses");
     }
 
+    @Override
     public JsonNode cancel(JsonNode params, GatewayRequest request, String serverId) throws Exception {
         TaskCapability.require(params);
         AuthorizedTask authorized = requireAuthorizedInternal(params, request, serverId);
@@ -149,6 +156,7 @@ public final class GrpcStreamTaskService {
         return ack;
     }
 
+    @Override
     public TaskBinding requireAuthorized(JsonNode params, GatewayRequest request, String serverId) throws Exception {
         TaskCapability.require(params);
         return requireAuthorizedInternal(params, request, serverId).binding();
