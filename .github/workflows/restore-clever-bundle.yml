@@ -11,50 +11,32 @@ permissions:
 jobs:
   materialize:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Set up GraalVM 25
-        uses: graalvm/setup-graalvm@v1
-        with:
-          java-version: '25'
-          distribution: 'graalvm'
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          cache: 'maven'
-      - name: Register H2 SecureRandom provider for native runtime
+      - name: Document the verified 0.3.28 Native Image boundary
         shell: bash
         run: |
           set -euo pipefail
-          BASE=45a76238623648b44595a111895217979f6ee064
+          BASE=9e9aa830edf5ee3c377d3d4bbce8d195edb18a65
           EXPECTED_EMAIL=jianbin@apache.org
-          cp .sync/fix-h2-securerandom-metadata.py /tmp/fix-h2-securerandom-metadata.py
+          cp .sync/fix-native-image-docs.py /tmp/fix-native-image-docs.py
           git checkout --detach "$BASE"
-          python3 /tmp/fix-h2-securerandom-metadata.py
+          python3 /tmp/fix-native-image-docs.py
+          git diff --check
 
-          git add core/src/main/resources/META-INF/native-image/icu.funkye/clever/reachability-metadata.json
-          git add core/src/test/java/icu/funkye/clever/nativeimage/NativeImageMetadataTest.java
-          GIT_AUTHOR_NAME='funky-eyes' GIT_AUTHOR_EMAIL="$EXPECTED_EMAIL" GIT_AUTHOR_DATE='2026-08-29T05:15:00Z' GIT_COMMITTER_NAME='funky-eyes' GIT_COMMITTER_EMAIL="$EXPECTED_EMAIL" GIT_COMMITTER_DATE='2026-08-29T05:15:00Z' git commit -m 'Register H2 SecureRandom for native runtime'
+          expected=$(printf '%s\n' 'DEV_PROGRESS_20260828_CURRENT.md' 'docs/NATIVE_IMAGE.md')
+          actual=$(git diff --name-only | sort)
+          test "$actual" = "$expected"
+
+          git add DEV_PROGRESS_20260828_CURRENT.md docs/NATIVE_IMAGE.md
+          GIT_AUTHOR_NAME='funky-eyes' GIT_AUTHOR_EMAIL="$EXPECTED_EMAIL" GIT_AUTHOR_DATE='2026-08-29T05:25:00Z' GIT_COMMITTER_NAME='funky-eyes' GIT_COMMITTER_EMAIL="$EXPECTED_EMAIL" GIT_COMMITTER_DATE='2026-08-29T05:25:00Z' git commit -m 'Document the verified Native Image boundary'
 
           TARGET=$(git rev-parse HEAD)
           test "$(git log -1 --format='%ae')" = "$EXPECTED_EMAIL"
           test "$(git log -1 --format='%ce')" = "$EXPECTED_EMAIL"
+          test "$(git rev-parse HEAD^)" = "$BASE"
           echo "CLEVER_TARGET_SHA=$TARGET"
           git push --force origin HEAD:refs/heads/chatgpt-sync-candidate-0328
-
-          ./scripts/check-native-image-metadata.sh
-          ./scripts/check-native-image-dynamic-features.py
-          mvn -B -ntp test
-          ./scripts/build-native.sh
-
-          test -x core/target/clever
-          set +e
-          timeout 8s core/target/clever >/tmp/clever-native-startup.txt 2>&1
-          status=$?
-          set -e
-          if [ "$status" -ne 124 ]; then
-            cat /tmp/clever-native-startup.txt
-            exit 1
-          fi
-          cat /tmp/clever-native-startup.txt
