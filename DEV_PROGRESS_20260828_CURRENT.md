@@ -1,66 +1,53 @@
-# Clever 0.3.31-dev development checkpoint
+# Clever 0.3.32-dev development checkpoint
 
 ## Scope
 
-`0.3.31-dev` closes the archive-before-delete gap left intentionally open in `0.3.30-dev`. It adds durable per-record archive receipts, server-verified record fingerprints, a bounded acknowledgement API, an opt-in receipt-gated retention policy, and global-only authorization for the compliance-audit control plane.
+`0.3.32-dev` closes the trace events/links roadmap slice without introducing the OpenTelemetry SDK. It extends Clever's dependency-free span model and OTLP/HTTP JSON exporter with bounded events and links, then wires low-cardinality retry/exception diagnostics into real MCP upstream HTTP attempts.
 
-## Durable archive receipt model
+## Bounded span events and links
 
-JDBC migration v5 creates `clever_audit_archive_receipt` keyed by `(destination,audit_id)` with immutable `content_sha256`, optional opaque `archive_ref`, `archived_at`, and required `acknowledged_by` provenance. The sidecar intentionally has no foreign key to `clever_audit_trail`: the acknowledgement API validates the live source record before insertion, while the receipt must survive later retention of that source row so the archive evidence is not destroyed together with the data it authorized for deletion.
+`SpanData` now carries immutable event and link collections while retaining the previous constructor for existing call sites. Each exported span keeps at most 16 events and 8 links. `SpanEvent` and `SpanLink` reuse the same bounded attribute normalization and secret/high-cardinality key filtering as ordinary span attributes.
 
-Receipt writes are bounded to 1..500 items, transactional, and race-safe. The JDBC implementation uses a savepoint around each primary-key insert so PostgreSQL-style transaction poisoning from a concurrent unique-key winner can be recovered without abandoning the surrounding batch. Same immutable receipt metadata is idempotent and counted as already present; a different fingerprint or archive reference for an existing `(destination,audit_id)` is a conflict and is never overwritten. The first `acknowledged_by` and acknowledgement time remain authoritative when another trusted archiver retries the same receipt.
+Events carry OTLP `timeUnixNano`, name and attributes. Links carry trace ID, span ID, optional validated tracestate, attributes and the W3C sampled flag. Trace/span IDs remain strict lowercase non-zero W3C identifiers. Invalid link context is ignored rather than affecting a business request.
 
-## Stable record fingerprint
+The OTLP/HTTP JSON exporter emits standard `events` and `links` arrays as additive span fields. Existing spans with neither remain byte-shape compatible apart from internal refactoring of attribute encoding.
 
-`AuditRecordFingerprint` defines `clever.audit.record.fingerprint.v1`, a SHA-256 over a fixed-order, length-prefixed encoding of every immutable `AuditRecord` field. Null and empty remain distinct, longs use fixed-width big-endian encoding, and booleans use one byte. The digest therefore does not depend on Jackson field ordering or whitespace.
+## SpanScope lifecycle
 
-`GET /audit/export` includes that digest as additive `content_sha256` metadata on each exported item.
+Sampled `TelemetryTracer.SpanScope` instances can add events and links during the span lifetime. Event timestamps are computed from the same monotonic elapsed clock used to close the span, added to the captured start epoch-nanos. This avoids a wall-clock adjustment placing an event outside its span interval.
 
-## Archive acknowledgement API
+Disabled or unsampled spans preserve W3C propagation but treat event/link enrichment as a no-op before collection allocation. Events and links are also bounded at the mutable scope and again at immutable `SpanData`, so a future caller cannot bypass the payload limits accidentally.
 
-`POST /audit/archive/receipts` requires global `audit.archive.ack` and accepts one destination plus 1..500 receipt items. Each item includes `audit_id`, `content_sha256`, and optional `archive_ref`.
+## MCP retry and exception diagnostics
 
-Before writing anything, Clever rejects duplicate IDs, batch-reads every referenced source record, rejects missing rows, and recomputes every submitted fingerprint. Only a fully validated batch reaches the atomic receipt-store operation. Every newly persisted receipt records the authenticated global principal subject as `acknowledged_by`; the response reports newly acknowledged versus already-present receipt counts. The acknowledgement operation itself is audited without copying fingerprints or archive references into audit context.
+Each real MCP upstream HTTP attempt already owns its own CLIENT span. `0.3.32-dev` enriches only diagnostically meaningful attempt transitions:
 
-The fingerprint binds an acknowledgement to the exact Clever audit record; it does not independently attest external storage durability. Trust in the archiver is represented by possession of the global acknowledgement permission.
+- the first normal attempt has no synthetic retry event;
+- after a token-exchange credential receives HTTP 401 and Clever performs its single permitted fresh exchange, the second HTTP attempt records one `retry` event with only `retry.reason=oauth_token_exchange_401` and `retry.attempt=2`;
+- an exception thrown by `HttpClient.send`, bounded response consumption, or another attempt-local transport/read operation records one `exception` event containing only `exception.type`;
+- ordinary HTTP 4xx/5xx responses continue to use span HTTP status/error semantics and are not duplicated as exception events.
 
-## Global audit authorization
-
-Compliance audit is not team-addressable. `GET /audit`, `GET /audit/{id}`, `GET /audit/export`, and `POST /audit/archive/receipts` now use a global-only permission gate.
-
-Team-role permissions do not satisfy this gate. API-token permissions are flattened in the existing token model, so any token with `teams != null` is explicitly rejected by `hasGlobalPermission`, including public-only tokens with an empty team set. Unrestricted tokens (`teams == null`), bootstrap credentials, and session/OIDC identities that actually hold a global permission remain valid.
-
-## Receipt-gated retention
-
-`CLEVER_AUDIT_RETENTION_REQUIRED_ARCHIVE_DESTINATION` is optional. When unset, `0.3.29` bounded retention semantics remain unchanged. When set together with enabled retention, every delete batch is restricted to rows where:
-
-```text
-timestamp < cutoff
-AND EXISTS receipt(destination = configured_destination, audit_id = row.id)
-```
-
-Selection and deletion stay bounded and oldest-first. A receipt for another destination cannot authorize deletion, a row exactly at the cutoff remains, and the receipt survives source-row deletion. Clever deliberately does not use an `archived_through_timestamp` watermark, avoiding unsafe assumptions under replica clock skew and late-arriving old timestamps.
+Exception messages, stack traces, target URLs, raw user/gateway/task identifiers, Authorization values, tokens and request/response bodies are never copied into these events.
 
 ## Verification boundary
 
-The authoritative `0.3.31-dev` product lineage passes:
+The authoritative `0.3.32-dev` product lineage passes:
 
 - Native Image metadata guard;
 - deterministic dynamic-feature inventory guard;
-- the complete Maven/JUnit reactor on GraalVM 25: 266 tests, 0 failures, 0 errors, 2 skipped;
-- H2 PostgreSQL/MySQL compatibility migration-v5 checks, including the absence of a source-row foreign key;
-- receipt idempotency/conflict and concurrent-primary-key recovery contracts;
-- destination-specific bounded deletion and strict cutoff behavior;
-- receipt-survives-source-retention regression coverage, including durable first-acknowledger provenance;
-- fingerprint golden-value/mutation tests and bounded batch acknowledgement validation;
-- global-vs-team/session/scoped-token authorization tests;
+- the complete Maven/JUnit reactor on GraalVM 25: 273 tests, 0 failures, 0 errors, 2 skipped;
+- bounded event/link model tests, including sensitive-attribute filtering and hard collection caps;
+- OTLP/HTTP JSON event/link/flags encoding tests;
+- sampled versus unsampled `SpanScope` lifecycle tests;
+- real MCP OAuth token-exchange 401 retry-attempt event coverage;
+- failed MCP HTTP attempt exception-event coverage proving only `exception.type` is emitted;
 - GraalVM 25 exact-reachability Native Image compilation;
 - native executable generation;
 - the bounded 8-second native startup/shutdown smoke gate.
 
 ## Next stage
 
-Audit archive/retention now has an explicit per-record safety contract. The next roadmap slice can move to trace events/links and broader OpenTelemetry parity, followed by richer JDBC/Netty saturation diagnostics. A later audit operations slice may add receipt inventory/aging policy if long-term receipt lifecycle management becomes necessary; it must not weaken the archive-before-delete evidence contract by default.
+The trace payload now covers the core OTLP span/event/link shape needed by Clever's current gateway paths while preserving the existing dependency-free implementation and cardinality/privacy constraints. The next observability slice can focus on richer JDBC/Netty saturation diagnostics and deciding whether any remaining OpenTelemetry parity gap justifies an SDK dependency; neither should weaken the current bounded telemetry contract.
 
 ## Git identity
 

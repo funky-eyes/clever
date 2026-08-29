@@ -224,6 +224,8 @@ The defaults above cap one scheduled run at 10,000 expired rows. Cleanup begins 
 
 Optional distributed tracing is available without an OpenTelemetry SDK dependency. When enabled, Clever accepts W3C `traceparent`/`tracestate`, creates route-template SERVER spans, creates one CLIENT span per actual MCP/A2A HTTP attempt, and exports bounded batches using OTLP/HTTP JSON. Invalid remote context starts a new trace; an upstream caller's sampled bit cannot override Clever's local sample-ratio cap. User IDs, Gateway IDs, task IDs, credentials, request/response bodies and target URLs are excluded from default span attributes.
 
+Span payloads now support bounded OTLP events and links without adding an SDK dependency. A span retains at most 16 events and 8 links; event/link attributes pass through the same secret/high-cardinality filtering used for span attributes. Event timestamps are derived from the span's monotonic elapsed clock and clamped into the span lifecycle rather than sampling wall clock again. Links accept only valid W3C trace context, preserve the sampled trace flag, and ignore invalid context. Unsampled/disabled spans keep propagation behavior but do not allocate event/link collections. MCP OAuth token-exchange recovery records a `retry` event only on the fresh second HTTP attempt (`retry.reason=oauth_token_exchange_401`, `retry.attempt=2`); failed HTTP attempts record only `exception.type`, never exception messages, stack traces, URLs, credentials or request/response bodies.
+
 Tracing is disabled by default. A minimal configuration is:
 
 ```text
@@ -248,5 +250,5 @@ CLEVER_OTEL_HEADERS=authorization=Bearer%20collector-token
 
 Exporter queues, request/response bodies, retries and span attributes are bounded. OTLP failures are best-effort and never fail a Clever business request. Retry is limited to transient OTLP/HTTP statuses/connection failures and honors `Retry-After`; graceful shutdown drains queued spans without interrupting an already in-flight collector request.
 
-Audit archival, trace events/links, richer database/Netty saturation diagnostics and full OpenTelemetry SDK parity remain follow-up work.
+Richer database/Netty saturation diagnostics and optional deeper OpenTelemetry parity remain follow-up work.
 
