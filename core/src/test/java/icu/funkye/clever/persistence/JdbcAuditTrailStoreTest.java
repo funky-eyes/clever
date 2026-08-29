@@ -114,6 +114,22 @@ class JdbcAuditTrailStoreTest {
         assertThat(store.get("r3")).isPresent();
         assertThat(store.get("r4")).isPresent();
 
+        // Archive evidence intentionally survives deletion of the source audit rows.
+        try (Connection connection = ds.getConnection();
+             var statement = connection.prepareStatement(
+                     "SELECT content_sha256,archive_ref,archived_at FROM clever_audit_archive_receipt "
+                             + "WHERE destination=? AND audit_id=?")) {
+            statement.setString(1, "primary");
+            statement.setString(2, "r1");
+            try (var rows = statement.executeQuery()) {
+                assertThat(rows.next()).isTrue();
+                assertThat(rows.getString("content_sha256")).isEqualTo(h1);
+                assertThat(rows.getString("archive_ref")).isEqualTo("obj/r1");
+                assertThat(rows.getLong("archived_at")).isEqualTo(1_000L);
+                assertThat(rows.next()).isFalse();
+            }
+        }
+
         // The receipt on another destination never authorizes primary retention, and timestamp == cutoff is preserved.
         assertThat(store.deleteArchivedOlderThan(250, "primary", 10)).isZero();
     }

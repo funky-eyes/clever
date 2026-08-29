@@ -587,6 +587,9 @@ public final class JdbcSchemaMigrator {
     }
 
     private void createAuditArchiveReceiptTable(Connection connection) throws SQLException {
+        // Receipt rows are durable archive evidence and intentionally outlive source audit retention.
+        // The acknowledgement API validates source-row existence/content before inserting a receipt; a
+        // database FK would erase that evidence through cascade when the source row is later retained.
         execute(connection, """
                 CREATE TABLE IF NOT EXISTS clever_audit_archive_receipt (
                   destination VARCHAR(128) NOT NULL,
@@ -594,8 +597,7 @@ public final class JdbcSchemaMigrator {
                   content_sha256 CHAR(64) NOT NULL,
                   archive_ref VARCHAR(2048),
                   archived_at BIGINT NOT NULL,
-                  PRIMARY KEY(destination,audit_id),
-                  FOREIGN KEY(audit_id) REFERENCES clever_audit_trail(id) ON DELETE CASCADE
+                  PRIMARY KEY(destination,audit_id)
                 )
                 """);
         ensureIndex(connection, "idx_clever_audit_archive_receipt_audit",

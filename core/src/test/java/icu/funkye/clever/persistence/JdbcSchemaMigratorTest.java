@@ -133,6 +133,22 @@ class JdbcSchemaMigratorTest {
                      "SELECT destination,audit_id,content_sha256,archive_ref,archived_at FROM clever_audit_archive_receipt WHERE 1=0")) {
             assertThat(rs.getMetaData().getColumnCount()).isEqualTo(5);
         }
+        // The sidecar must not depend on source-row lifetime; API validation, not an FK, controls writes.
+        try (Connection c = ds.getConnection(); var insert = c.prepareStatement(
+                "INSERT INTO clever_audit_archive_receipt(destination,audit_id,content_sha256,archive_ref,archived_at) "
+                        + "VALUES (?,?,?,?,?)")) {
+            insert.setString(1, "schema-probe");
+            insert.setString(2, "missing-source-row");
+            insert.setString(3, "0".repeat(64));
+            insert.setString(4, "probe/object");
+            insert.setLong(5, 1L);
+            assertThat(insert.executeUpdate()).isEqualTo(1);
+        }
+        try (Connection c = ds.getConnection(); Statement s = c.createStatement()) {
+            assertThat(s.executeUpdate(
+                    "DELETE FROM clever_audit_archive_receipt WHERE destination='schema-probe' AND audit_id='missing-source-row'"))
+                    .isEqualTo(1);
+        }
     }
 
     private static void assertProviderNeutralServerAssociation(DataSource ds) throws Exception {
