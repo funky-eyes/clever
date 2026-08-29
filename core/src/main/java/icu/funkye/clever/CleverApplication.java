@@ -134,9 +134,9 @@ public final class CleverApplication {
                     config.upstreamAllowedPrivateHosts(), config.upstreamAllowPrivateNetworks());
             new A2AManagementApi(a2aAgents, serverStore, auth, identities, a2aExecutor, a2aTargets, registryChanges, audit).register(router);
         }
+        GrpcReflectionService grpcReflection = grpcServices == null ? null
+                : new GrpcReflectionService(grpcServices, new GrpcReflectionClient(grpcTargets));
         if (grpcServices != null) {
-            GrpcReflectionService grpcReflection = new GrpcReflectionService(
-                    grpcServices, new GrpcReflectionClient(grpcTargets));
             new GrpcManagementApi(grpcServices, auth, identities, grpcTargets, grpcReflection, audit).register(router);
         }
         new ServerManagementApi(serverStore, serverRegistry, auth, identities, registryChanges, audit).register(router);
@@ -159,7 +159,7 @@ public final class CleverApplication {
         if (expiredImports > 0) LOG.info("Removed {} completed import status records older than 24h", expiredImports);
         ConfigurationImportService configurationImports = new ConfigurationImportService(
                 store, serverStore, identities, roots, config.effectiveExportSecret(), gatewayRegistry, serverRegistry,
-                registryChanges, importStatuses, localCatalog, a2aAgents);
+                registryChanges, importStatuses, localCatalog, a2aAgents, grpcServices, grpcTargets, grpcReflection);
         new ConfigurationApi(auth, configurationExports, configurationImports, audit).register(router);
 
         CleverServer server = new CleverServer(config, router, platformMetrics);

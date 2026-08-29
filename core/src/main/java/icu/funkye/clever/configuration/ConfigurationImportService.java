@@ -9,6 +9,10 @@ import icu.funkye.clever.a2a.A2AAgentStore;
 import icu.funkye.clever.auth.IdentityStore;
 import icu.funkye.clever.auth.PermissionPolicy;
 import icu.funkye.clever.auth.Principal;
+import icu.funkye.clever.grpc.GrpcReflectionService;
+import icu.funkye.clever.grpc.GrpcServiceRecord;
+import icu.funkye.clever.grpc.GrpcServiceStore;
+import icu.funkye.clever.grpc.GrpcTarget;
 import icu.funkye.clever.localcatalog.LocalCatalogStore;
 import icu.funkye.clever.localcatalog.LocalPromptRecord;
 import icu.funkye.clever.localcatalog.LocalResourceRecord;
@@ -25,8 +29,10 @@ import icu.funkye.clever.servers.ServerRecord;
 import icu.funkye.clever.servers.ServerRegistryService;
 import icu.funkye.clever.servers.ServerStore;
 import icu.funkye.clever.subscriptions.RegistryChangePublisher;
+import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -86,6 +92,7 @@ public final class ConfigurationImportService {
     static {
         LinkedHashSet<String> types = new LinkedHashSet<>(KNOWN_TYPES);
         types.add("a2a_agents");
+        types.add("grpc_services");
         SELECTABLE_TYPES = Set.copyOf(types);
     }
     private final RegistryStore registry;
@@ -99,6 +106,9 @@ public final class ConfigurationImportService {
     private final ImportStatusStore statuses;
     private final LocalCatalogStore localCatalog;
     private final A2AAgentStore a2aAgents;
+    private final GrpcServiceStore grpcServices;
+    private final UpstreamTargetPolicy grpcTargetPolicy;
+    private final GrpcReflectionService grpcReflection;
 
     public ConfigurationImportService(RegistryStore registry, ServerStore servers, IdentityStore identities,
                                       RootService roots, Optional<String> localExportSecret) {
@@ -139,10 +149,22 @@ public final class ConfigurationImportService {
                                       GatewayRegistryService gatewayRegistry, ServerRegistryService serverRegistry,
                                       RegistryChangePublisher changes, ImportStatusStore statuses,
                                       LocalCatalogStore localCatalog, A2AAgentStore a2aAgents) {
+        this(registry, servers, identities, roots, localExportSecret, gatewayRegistry, serverRegistry, changes, statuses,
+                localCatalog, a2aAgents, null, null, null);
+    }
+
+    public ConfigurationImportService(RegistryStore registry, ServerStore servers, IdentityStore identities,
+                                      RootService roots, Optional<String> localExportSecret,
+                                      GatewayRegistryService gatewayRegistry, ServerRegistryService serverRegistry,
+                                      RegistryChangePublisher changes, ImportStatusStore statuses,
+                                      LocalCatalogStore localCatalog, A2AAgentStore a2aAgents,
+                                      GrpcServiceStore grpcServices, UpstreamTargetPolicy grpcTargetPolicy,
+                                      GrpcReflectionService grpcReflection) {
         this.registry = registry; this.servers = servers; this.identities = identities; this.roots = roots;
         this.localExportSecret = localExportSecret == null ? Optional.empty() : localExportSecret;
         this.gatewayRegistry = gatewayRegistry; this.serverRegistry = serverRegistry; this.changes = changes;
         this.statuses = statuses; this.localCatalog = localCatalog; this.a2aAgents = a2aAgents;
+        this.grpcServices = grpcServices; this.grpcTargetPolicy = grpcTargetPolicy; this.grpcReflection = grpcReflection;
     }
 
     public ImportPlan dryRun(Principal principal, ObjectNode importData, ConflictStrategy strategy,
@@ -180,11 +202,14 @@ public final class ConfigurationImportService {
         Set<String> incomingLocalPromptNames = names(selectedArray(entities, "prompts", selectedEntities, errors));
         ArrayNode selectedA2A = selectedA2AAgents(importData, selectedEntities, errors);
         Set<String> incomingA2AAgentNames = names(selectedA2A);
+        ArrayNode selectedGrpc = selectedGrpcServices(importData, selectedEntities, errors);
+        Set<String> incomingGrpcServiceNames = names(selectedGrpc);
 
         for (String type : KNOWN_TYPES) {
             total += selectedArray(entities, type, selectedEntities, errors).size();
         }
         total += selectedA2A.size();
+        total += selectedGrpc.size();
 
         for (JsonNode item : selectedArray(entities, "gateways", selectedEntities, errors)) {
             processed++;
@@ -231,6 +256,10 @@ public final class ConfigurationImportService {
         processed += a2a.processed(); creates += a2a.creates(); updates += a2a.updates();
         skips += a2a.skips(); conflicts += a2a.conflicts();
 
+        PlanDelta grpc = planGrpcServices(principal, selectedGrpc, strategy, rekeySecret, errors, warnings);
+        processed += grpc.processed(); creates += grpc.creates(); updates += grpc.updates();
+        skips += grpc.skips(); conflicts += grpc.conflicts();
+
         for (JsonNode item : selectedArray(entities, "servers", selectedEntities, errors)) {
             processed++;
             if (!item.isObject()) { errors.add("Server import item must be an object"); continue; }
@@ -241,7 +270,8 @@ public final class ConfigurationImportService {
                 String ownerId = principal.subject();
                 warnings.add("Imported Server scope metadata is ignored; apply defaults to private ownership by the importer");
                 validateServerAssociations(item, incomingGatewayNames, incomingLocalToolNames,
-                        incomingLocalResourceUris, incomingLocalPromptNames, incomingA2AAgentNames, warnings);
+                        incomingLocalResourceUris, incomingLocalPromptNames, incomingA2AAgentNames,
+                        incomingGrpcServiceNames, warnings);
                 ServerRecord existing = conflictingPrivateServer(name, ownerId);
                 if (existing == null) {
                     PermissionPolicy.requireForTarget(principal, "servers.create", visibility, teamId, ownerId); creates++;
@@ -453,6 +483,46 @@ public final class ConfigurationImportService {
         return new PlanDelta(processed, creates, updates, skips, conflicts);
     }
 
+    private PlanDelta planGrpcServices(Principal principal, ArrayNode services, ConflictStrategy strategy,
+                                         String rekeySecret, List<String> errors, List<String> warnings) throws Exception {
+        if (services.isEmpty()) return new PlanDelta(0, 0, 0, 0, 0);
+        if (grpcServices == null) {
+            errors.add("Selected import contains Clever gRPC extensions but the active storage backend does not provide GrpcServiceStore");
+            return new PlanDelta(services.size(), 0, 0, 0, 0);
+        }
+        int processed = 0, creates = 0, updates = 0, skips = 0, conflicts = 0;
+        String ownerId = principal.subject();
+        warnings.add("Imported gRPC Service scope metadata is ignored; apply defaults to private ownership by the importer");
+        for (JsonNode item : services) {
+            processed++;
+            try {
+                String name = requiredText(item, "name");
+                validateGrpcItem(item, rekeySecret);
+                GrpcServiceRecord existing = grpcServices.findByName(name).orElse(null);
+                if (existing == null) {
+                    PermissionPolicy.requireForTarget(principal, "grpc.create", Visibility.PRIVATE, null, ownerId);
+                    creates++;
+                } else {
+                    conflicts++;
+                    switch (strategy) {
+                        case SKIP -> skips++;
+                        case RENAME -> { PermissionPolicy.requireForTarget(principal, "grpc.create", Visibility.PRIVATE, null, ownerId); creates++; }
+                        case FAIL -> errors.add("gRPC Service name conflict: " + name);
+                        case UPDATE -> {
+                            if (!PermissionPolicy.can(principal, "grpc.update", existing.visibility(), existing.teamId(), existing.ownerId())) {
+                                errors.add("No permission to update existing gRPC Service: " + name);
+                            } else {
+                                PermissionPolicy.requireForTarget(principal, "grpc.update", Visibility.PRIVATE, null, ownerId);
+                                updates++;
+                            }
+                        }
+                    }
+                }
+            } catch (Exception e) { errors.add("gRPC Service validation failed: " + safeMessage(e)); }
+        }
+        return new PlanDelta(processed, creates, updates, skips, conflicts);
+    }
+
     public Optional<ImportStatusRecord> status(Principal principal, String importId) throws Exception {
         if (statuses == null) return Optional.empty();
         Optional<ImportStatusRecord> value = statuses.get(importId);
@@ -497,12 +567,15 @@ public final class ConfigurationImportService {
         Map<String, String> importedLocalResources = new LinkedHashMap<>();
         Map<String, String> importedLocalPrompts = new LinkedHashMap<>();
         Map<String, String> importedA2AAgents = new LinkedHashMap<>();
+        Map<String, String> importedGrpcServices = new LinkedHashMap<>();
         Set<String> selectedGatewaySources = names(selectedArray(entities, "gateways", selection, errors));
         Set<String> selectedLocalToolSources = names(selectedArray(entities, "tools", selection, errors));
         Set<String> selectedLocalResourceSources = values(selectedArray(entities, "resources", selection, errors), "uri");
         Set<String> selectedLocalPromptSources = names(selectedArray(entities, "prompts", selection, errors));
         ArrayNode selectedA2AItems = selectedA2AAgents(importData, selection, errors);
         Set<String> selectedA2ASources = names(selectedA2AItems);
+        ArrayNode selectedGrpcItems = selectedGrpcServices(importData, selection, errors);
+        Set<String> selectedGrpcSources = names(selectedGrpcItems);
         persistApplyStatus(principal, strategy, new ApplyResult(plan.importId(), "running", plan.total(), 0, 0, 0, 0, 0,
                 List.of(), List.copyOf(warnings)), startedAt, false);
 
@@ -575,6 +648,19 @@ public final class ConfigurationImportService {
                     failed, errors, warnings, startedAt);
         }
 
+        for (JsonNode item : selectedGrpcItems) {
+            processed++;
+            String sourceName = item.path("name").asText("grpc-service");
+            try {
+                GrpcApply applied = applyGrpcService(principal, item, strategy, warnings);
+                importedGrpcServices.put(sourceName, applied.entityId());
+                if (applied.action() == ApplyAction.SKIPPED) skipped++;
+                else if (applied.action() == ApplyAction.CREATED) created++; else updated++;
+            } catch (Exception e) { failed++; errors.add("gRPC Service apply failed for " + sourceName + ": " + safeMessage(e)); }
+            persistProgressBestEffort(principal, strategy, plan.importId(), plan.total(), processed, created, updated, skipped,
+                    failed, errors, warnings, startedAt);
+        }
+
         for (JsonNode item : selectedArray(entities, "servers", selection, errors)) {
             processed++;
             String sourceName = item.path("name").asText("server");
@@ -583,7 +669,8 @@ public final class ConfigurationImportService {
                         importedLocalTools, selectedLocalToolSources,
                         importedLocalResources, selectedLocalResourceSources,
                         importedLocalPrompts, selectedLocalPromptSources,
-                        importedA2AAgents, selectedA2ASources, warnings);
+                        importedA2AAgents, selectedA2ASources,
+                        importedGrpcServices, selectedGrpcSources, warnings);
                 if (applied.action == ApplyAction.SKIPPED) skipped++;
                 else if (applied.action == ApplyAction.CREATED) created++;
                 else updated++;
@@ -908,12 +995,61 @@ public final class ConfigurationImportService {
         return new A2AApply(written.id(), ApplyAction.UPDATED);
     }
 
+    private GrpcApply applyGrpcService(Principal principal, JsonNode item, ConflictStrategy strategy,
+                                       List<String> warnings) throws Exception {
+        requireGrpcStore();
+        String sourceName = requiredText(item, "name");
+        GrpcServiceRecord existing = grpcServices.findByName(sourceName).orElse(null);
+        if (existing != null && strategy == ConflictStrategy.SKIP) return new GrpcApply(existing.id(), ApplyAction.SKIPPED);
+        if (existing != null && strategy == ConflictStrategy.FAIL) throw new IllegalArgumentException("gRPC Service name conflict: " + sourceName);
+        String name = sourceName;
+        if (existing != null && strategy == ConflictStrategy.RENAME) {
+            name = uniqueGrpcName(sourceName); existing = null;
+            warnings.add("Renamed gRPC Service " + sourceName + " to " + name);
+        }
+        String ownerId = principal.subject();
+        PermissionPolicy.requireForTarget(principal, existing == null ? "grpc.create" : "grpc.update",
+                Visibility.PRIVATE, null, ownerId);
+        if (existing != null && !PermissionPolicy.can(principal, "grpc.update", existing.visibility(), existing.teamId(), existing.ownerId())) {
+            throw new SecurityException("No permission to update existing gRPC Service: " + sourceName);
+        }
+        validateGrpcItem(item, null);
+        GrpcTarget target = validateGrpcTarget(item.has("target") ? requiredText(item, "target")
+                : existing == null ? requiredText(item, "target") : existing.target());
+        JsonNode metadata = decodeGrpcMetadata(item, existing == null ? null : existing.grpcMetadata());
+        List<String> tags = grpcTags(item.get("tags"), existing == null ? List.of() : existing.tags());
+        Long timeout = grpcBoundedLong(item.get("timeout_ms"), existing == null ? 30_000L : existing.timeoutMs(),
+                "timeout_ms", 5L * 60 * 1000);
+        Long maxMessage = grpcBoundedLong(item.get("max_message_bytes"), existing == null ? 4L * 1024 * 1024 : existing.maxMessageBytes(),
+                "max_message_bytes", 64L * 1024 * 1024);
+        boolean reflectionEnabled = booleanValue(item, existing == null || existing.reflectionEnabled(), "reflection_enabled");
+        boolean tlsEnabled = booleanValue(item, existing != null && existing.tlsEnabled(), "tls_enabled");
+        boolean enabled = booleanValue(item, existing == null || existing.enabled(), "enabled", "is_active");
+        String description = item.has("description") ? nullableText(item, "description") : existing == null ? null : existing.description();
+        String cert = item.has("tls_cert_path") ? nullableText(item, "tls_cert_path") : existing == null ? null : existing.tlsCertPath();
+        String key = item.has("tls_key_path") ? nullableText(item, "tls_key_path") : existing == null ? null : existing.tlsKeyPath();
+        long now = System.currentTimeMillis();
+        GrpcServiceRecord written;
+        if (existing == null) {
+            written = grpcServices.create(new GrpcServiceRecord(importGrpcId(item), name, target.authority(), description,
+                    reflectionEnabled, tlsEnabled, cert, key, copyOrNull(metadata), tags, timeout, maxMessage, enabled,
+                    Visibility.PRIVATE, null, ownerId, now, now, 0L));
+        } else {
+            written = grpcServices.update(new GrpcServiceRecord(existing.id(), name, target.authority(), description,
+                    reflectionEnabled, tlsEnabled, cert, key, copyOrNull(metadata), tags, timeout, maxMessage, enabled,
+                    Visibility.PRIVATE, null, ownerId, existing.createdAt(), now, existing.version()), existing.version());
+        }
+        if (grpcReflection != null) grpcReflection.refreshBestEffort(written);
+        return new GrpcApply(written.id(), existing == null ? ApplyAction.CREATED : ApplyAction.UPDATED);
+    }
+
     private ServerApply applyServer(Principal principal, JsonNode item, ConflictStrategy strategy,
                                     Map<String, GatewayRecord> importedGateways, Set<String> selectedGatewaySources,
                                     Map<String, String> importedLocalTools, Set<String> selectedLocalToolSources,
                                     Map<String, String> importedLocalResources, Set<String> selectedLocalResourceSources,
                                     Map<String, String> importedLocalPrompts, Set<String> selectedLocalPromptSources,
                                     Map<String, String> importedA2AAgents, Set<String> selectedA2ASources,
+                                    Map<String, String> importedGrpcServices, Set<String> selectedGrpcSources,
                                     List<String> warnings) throws Exception {
         String sourceName = requiredText(item, "name");
         String ownerId = principal.subject();
@@ -931,11 +1067,13 @@ public final class ConfigurationImportService {
         Set<String> prompts = resolveAssociations(item, "prompts", importedGateways, selectedGatewaySources,
                 importedLocalPrompts, selectedLocalPromptSources);
         Set<String> agents = resolveA2AAssociations(item, importedA2AAgents, selectedA2ASources);
+        Set<String> grpc = resolveGrpcAssociations(item, importedGrpcServices, selectedGrpcSources);
         if (item.get("clever_associations") == null) {
             tools = idSet(first(item, "associated_tools", "tool_ids"), tools);
             resources = idSet(item.get("associated_resources"), resources);
             prompts = idSet(item.get("associated_prompts"), prompts);
             agents = idSet(item.get("associated_a2a_agents"), agents);
+            grpc = idSet(item.get("associated_grpc_services"), grpc);
         }
         long now = System.currentTimeMillis();
         List<String> tags = stringList(item.get("tags"), existing == null ? List.of() : existing.tags());
@@ -943,13 +1081,13 @@ public final class ConfigurationImportService {
         if (existing == null) {
             String id = importServerId(item);
             ServerRecord candidate = new ServerRecord(id, name, nullableText(item, "description"), nullableText(item, "icon"),
-                    tags, enabled, Visibility.PRIVATE, null, ownerId, tools, resources, prompts, agents, now, now, 0);
+                    tags, enabled, Visibility.PRIVATE, null, ownerId, tools, resources, prompts, agents, grpc, now, now, 0);
             return new ServerApply(serverRegistry.create(candidate, principal), ApplyAction.CREATED, renamedFrom);
         }
         ServerRecord candidate = new ServerRecord(existing.id(), name,
                 item.has("description") ? nullableText(item, "description") : existing.description(),
                 item.has("icon") ? nullableText(item, "icon") : existing.icon(), tags, enabled, Visibility.PRIVATE, null,
-                ownerId, tools, resources, prompts, agents, existing.createdAt(), now, existing.version());
+                ownerId, tools, resources, prompts, agents, grpc, existing.createdAt(), now, existing.version());
         ServerRecord updated = serverRegistry.update(candidate, principal);
         publishServerImpactBestEffort(existing, updated, warnings);
         return new ServerApply(updated, ApplyAction.UPDATED, renamedFrom);
@@ -1094,6 +1232,31 @@ public final class ConfigurationImportService {
         return Set.copyOf(ids);
     }
 
+    private Set<String> resolveGrpcAssociations(JsonNode server, Map<String, String> importedGrpcServices,
+                                                Set<String> selectedGrpcSources) throws Exception {
+        JsonNode root = server.get("clever_associations");
+        if (root == null || !root.isObject()) return Set.of();
+        JsonNode values = root.get("grpc_services");
+        if (values == null || !values.isArray()) return Set.of();
+        requireGrpcStore();
+        LinkedHashSet<String> ids = new LinkedHashSet<>();
+        for (JsonNode descriptor : values) {
+            String provider = nullableText(descriptor, "provider");
+            if (provider != null && !"grpc".equalsIgnoreCase(provider)) {
+                throw new IllegalArgumentException("Unknown gRPC association provider: " + provider);
+            }
+            String name = requiredText(descriptor, "name");
+            String importedId = importedGrpcServices.get(name);
+            if (importedId != null) { ids.add(importedId); continue; }
+            if (selectedGrpcSources.contains(name)) {
+                throw new IllegalArgumentException("Selected gRPC Service dependency did not apply successfully: " + name);
+            }
+            ids.add(grpcServices.findByName(name)
+                    .orElseThrow(() -> new IllegalArgumentException("gRPC Service not found before Server import: " + name)).id());
+        }
+        return Set.copyOf(ids);
+    }
+
     private ServerRecord conflictingPrivateServer(String name, String ownerId) throws Exception {
         for (ServerRecord server : servers.list()) {
             if (!server.name().equals(name)) continue;
@@ -1109,6 +1272,28 @@ public final class ConfigurationImportService {
 
     private void requireA2AStore() {
         if (a2aAgents == null) throw new IllegalStateException("Active storage backend does not provide A2AAgentStore");
+    }
+
+    private void requireGrpcStore() {
+        if (grpcServices == null) throw new IllegalStateException("Active storage backend does not provide GrpcServiceStore");
+    }
+
+    private String uniqueGrpcName(String base) throws Exception {
+        requireGrpcStore();
+        Set<String> names = grpcServices.list(true).stream().map(GrpcServiceRecord::name).collect(java.util.stream.Collectors.toSet());
+        return uniqueName(base, names);
+    }
+
+    private String importGrpcId(JsonNode item) throws Exception {
+        requireGrpcStore();
+        String raw = nullableText(item, "id");
+        if (raw != null) {
+            try {
+                String id = java.util.UUID.fromString(raw).toString();
+                if (grpcServices.get(id).isEmpty()) return id;
+            } catch (IllegalArgumentException ignored) { }
+        }
+        return java.util.UUID.randomUUID().toString();
     }
 
     private String uniqueA2AName(String base) throws Exception {
@@ -1478,6 +1663,7 @@ public final class ConfigurationImportService {
     private record LocalApply(String entityId, ApplyAction action) { }
     private record A2AApply(String entityId, ApplyAction action) { }
     private record A2ASecret(JsonNode authConfig, boolean present) { }
+    private record GrpcApply(String entityId, ApplyAction action) { }
     private record GatewayApply(GatewayRecord gateway, ApplyAction action, String renamedFrom) { }
     private record ServerApply(ServerRecord server, ApplyAction action, String renamedFrom) { }
     private record SecretMaterial(Map<String, String> addHeaders, JsonNode oauthConfig, boolean present) { }
@@ -1563,7 +1749,7 @@ public final class ConfigurationImportService {
         if (extensions == null || extensions.isNull()) return;
         if (!extensions.isObject()) { addError(errors, "clever_extensions must be an object"); return; }
         extensions.fieldNames().forEachRemaining(field -> {
-            if (!Set.of("format_version", "a2a_agents").contains(field)) {
+            if (!Set.of("format_version", "a2a_agents", "grpc_services").contains(field)) {
                 addError(errors, "Unknown Clever extension field: " + field);
             }
         });
@@ -1572,33 +1758,54 @@ public final class ConfigurationImportService {
             addError(errors, "Unsupported clever_extensions.format_version; expected 1");
         }
         JsonNode rawAgents = extensions.get("a2a_agents");
-        if (rawAgents == null) return;
-        if (!(rawAgents instanceof ArrayNode agents)) {
-            addError(errors, "clever_extensions.a2a_agents must be an array");
-            return;
-        }
-        for (int i = 0; i < agents.size(); i++) {
-            JsonNode item = agents.get(i);
-            if (item == null || !item.isObject()) {
-                addError(errors, "A2A extension item " + i + " must be an object");
-                continue;
-            }
-            boolean requiredFieldsValid = true;
-            for (String required : List.of("name", "endpoint_url")) {
-                JsonNode value = item.get(required);
-                if (value == null || !value.isTextual() || value.asText().isBlank()) {
-                    addError(errors, "A2A extension item " + i + " missing or invalid required field: " + required);
-                    requiredFieldsValid = false;
+        if (rawAgents != null) {
+            if (!(rawAgents instanceof ArrayNode agents)) {
+                addError(errors, "clever_extensions.a2a_agents must be an array");
+            } else {
+                for (int i = 0; i < agents.size(); i++) {
+                    JsonNode item = agents.get(i);
+                    if (item == null || !item.isObject()) {
+                        addError(errors, "A2A extension item " + i + " must be an object");
+                        continue;
+                    }
+                    boolean requiredFieldsValid = true;
+                    for (String required : List.of("name", "endpoint_url")) {
+                        JsonNode value = item.get(required);
+                        if (value == null || !value.isTextual() || value.asText().isBlank()) {
+                            addError(errors, "A2A extension item " + i + " missing or invalid required field: " + required);
+                            requiredFieldsValid = false;
+                        }
+                    }
+                    if (requiredFieldsValid) {
+                        try { validateA2AItem(item, null); }
+                        catch (Exception e) { addError(errors, "A2A extension item " + i + " is invalid: " + safeMessage(e)); }
+                    }
                 }
             }
-            if (requiredFieldsValid) {
-                try {
-                    // Validate the complete extension before selected_entities filtering. Otherwise an
-                    // unselected malformed/unsafe A2A agent could be used to smuggle invalid config
-                    // through a successful dry-run of a different entity type.
-                    validateA2AItem(item, null);
-                } catch (Exception e) {
-                    addError(errors, "A2A extension item " + i + " is invalid: " + safeMessage(e));
+        }
+        JsonNode rawGrpc = extensions.get("grpc_services");
+        if (rawGrpc != null) {
+            if (!(rawGrpc instanceof ArrayNode services)) {
+                addError(errors, "clever_extensions.grpc_services must be an array");
+            } else {
+                for (int i = 0; i < services.size(); i++) {
+                    JsonNode item = services.get(i);
+                    if (item == null || !item.isObject()) {
+                        addError(errors, "gRPC extension item " + i + " must be an object");
+                        continue;
+                    }
+                    boolean requiredFieldsValid = true;
+                    for (String required : List.of("name", "target")) {
+                        JsonNode value = item.get(required);
+                        if (value == null || !value.isTextual() || value.asText().isBlank()) {
+                            addError(errors, "gRPC extension item " + i + " missing or invalid required field: " + required);
+                            requiredFieldsValid = false;
+                        }
+                    }
+                    if (requiredFieldsValid) {
+                        try { validateGrpcItem(item, null); }
+                        catch (Exception e) { addError(errors, "gRPC extension item " + i + " is invalid: " + safeMessage(e)); }
+                    }
                 }
             }
         }
@@ -1650,6 +1857,113 @@ public final class ConfigurationImportService {
         return new A2ASecret(copyOrNull(auth), auth != null && !auth.isNull());
     }
 
+    private void validateGrpcItem(JsonNode item, String rekeySecret) throws Exception {
+        String name = requiredText(item, "name");
+        if (name.length() > 512) throw new IllegalArgumentException("name is too long");
+        validateGrpcTarget(requiredText(item, "target"));
+        String description = nullableText(item, "description");
+        if (description != null && description.length() > 4096) throw new IllegalArgumentException("description is too long");
+        for (String field : List.of("tls_cert_path", "tls_key_path")) {
+            String value = nullableText(item, field);
+            if (value != null && value.length() > 2048) throw new IllegalArgumentException(field + " is too long");
+        }
+        grpcTags(item.get("tags"), List.of());
+        grpcBoundedLong(item.get("timeout_ms"), 30_000L, "timeout_ms", 5L * 60 * 1000);
+        grpcBoundedLong(item.get("max_message_bytes"), 4L * 1024 * 1024, "max_message_bytes", 64L * 1024 * 1024);
+        for (String field : List.of("reflection_enabled", "tls_enabled", "enabled", "is_active")) {
+            JsonNode value = item.get(field);
+            if (value != null && !value.isNull() && !value.isBoolean()) throw new IllegalArgumentException(field + " must be boolean");
+        }
+        validateGrpcSecretEnvelope(item, rekeySecret);
+    }
+
+    private GrpcTarget validateGrpcTarget(String value) {
+        GrpcTarget target = GrpcTarget.parse(value);
+        if (grpcTargetPolicy != null) grpcTargetPolicy.validateHostPort(target.host(), target.port());
+        return target;
+    }
+
+    private void validateGrpcSecretEnvelope(JsonNode item, String rekeySecret) throws Exception {
+        JsonNode format = item.get("clever_secret_format");
+        if (format != null && !format.isNull()
+                && (!format.isTextual() || !"clever-grpc-service-v1".equals(format.asText()))) {
+            throw new IllegalArgumentException("Unsupported gRPC clever_secret_format");
+        }
+        JsonNode raw = item.get("grpc_metadata");
+        if (raw != null && !raw.isNull()) grpcMetadata(raw);
+        JsonNode envelope = item.get("clever_secret_envelope");
+        if (envelope != null && !envelope.isNull()) {
+            JsonNode decoded = JSON.readTree(sourceCrypto().decrypt(envelope.asText()));
+            if (!decoded.isObject()) throw new IllegalArgumentException("gRPC clever_secret_envelope does not contain a JSON object");
+            JsonNode metadata = decoded.get("grpc_metadata");
+            if (metadata != null && !metadata.isNull()) grpcMetadata(metadata);
+        }
+    }
+
+    private JsonNode decodeGrpcMetadata(JsonNode item, JsonNode fallback) throws Exception {
+        JsonNode envelope = item.get("clever_secret_envelope");
+        if (envelope != null && !envelope.isNull()) {
+            JsonNode decoded = JSON.readTree(sourceCrypto().decrypt(envelope.asText()));
+            JsonNode metadata = decoded.get("grpc_metadata");
+            return metadata == null || metadata.isNull() ? null : grpcMetadata(metadata);
+        }
+        if (item.has("grpc_metadata")) return grpcMetadata(item.get("grpc_metadata"));
+        return copyOrNull(fallback);
+    }
+
+    private static JsonNode grpcMetadata(JsonNode value) {
+        if (value == null || value.isNull()) return null;
+        if (!value.isObject()) throw new IllegalArgumentException("grpc_metadata must be an object");
+        if (value.size() > 64) throw new IllegalArgumentException("grpc_metadata may contain at most 64 entries");
+        ObjectNode out = JSON.createObjectNode();
+        var fields = value.fields();
+        while (fields.hasNext()) {
+            Map.Entry<String, JsonNode> entry = fields.next();
+            String key = entry.getKey();
+            if (!key.equals(key.toLowerCase(Locale.ROOT)) || key.length() > 128
+                    || !key.matches("[0-9a-z_.-]+") || key.startsWith("grpc-")) {
+                throw new IllegalArgumentException("grpc_metadata keys must be lowercase gRPC metadata names and must not use the grpc- reserved prefix");
+            }
+            JsonNode rawValue = entry.getValue();
+            if (rawValue == null || !rawValue.isTextual()) throw new IllegalArgumentException("grpc_metadata values must be strings");
+            String text = rawValue.asText();
+            if (text.length() > 8192) throw new IllegalArgumentException("grpc_metadata value is too long: " + key);
+            if (key.endsWith("-bin")) {
+                try { Base64.getDecoder().decode(text); }
+                catch (IllegalArgumentException e) { throw new IllegalArgumentException("binary grpc_metadata values must be base64: " + key); }
+            } else {
+                for (int i = 0; i < text.length(); i++) {
+                    char c = text.charAt(i);
+                    if (c < 0x20 || c > 0x7e) throw new IllegalArgumentException("ASCII grpc_metadata contains invalid characters: " + key);
+                }
+            }
+            out.put(key, text);
+        }
+        return out.isEmpty() ? null : out;
+    }
+
+    private static List<String> grpcTags(JsonNode value, List<String> fallback) {
+        if (value == null || value.isNull()) return fallback == null ? List.of() : List.copyOf(fallback);
+        if (!value.isArray()) throw new IllegalArgumentException("tags must be an array");
+        if (value.size() > 64) throw new IllegalArgumentException("tags may contain at most 64 entries");
+        ArrayList<String> out = new ArrayList<>();
+        for (JsonNode item : value) {
+            if (!item.isTextual() || item.asText().isBlank()) throw new IllegalArgumentException("tags entries must be non-blank strings");
+            String text = item.asText().trim();
+            if (text.length() > 128) throw new IllegalArgumentException("tags entry is too long");
+            if (!out.contains(text)) out.add(text);
+        }
+        return List.copyOf(out);
+    }
+
+    private static Long grpcBoundedLong(JsonNode value, Long fallback, String field, long max) {
+        if (value == null || value.isNull()) return fallback;
+        if (!value.canConvertToLong()) throw new IllegalArgumentException(field + " must be an integer");
+        long result = value.asLong();
+        if (result < 1 || result > max) throw new IllegalArgumentException(field + " must be between 1 and " + max);
+        return result;
+    }
+
     private void validateSecretEnvelope(JsonNode item, String rekeySecret) throws Exception {
         JsonNode envelope = item.get("clever_secret_envelope");
         JsonNode authValue = item.get("auth_value");
@@ -1681,10 +1995,11 @@ public final class ConfigurationImportService {
                                             Set<String> incomingLocalResourceUris,
                                             Set<String> incomingLocalPromptNames,
                                             Set<String> incomingA2AAgentNames,
+                                            Set<String> incomingGrpcServiceNames,
                                             List<String> warnings) throws Exception {
         JsonNode symbolic = server.get("clever_associations");
         if (symbolic != null && symbolic.isObject()) {
-            for (String type : List.of("tools", "resources", "prompts", "a2a_agents")) {
+            for (String type : List.of("tools", "resources", "prompts", "a2a_agents", "grpc_services")) {
                 JsonNode values = symbolic.get(type); if (values == null) continue;
                 if (!values.isArray()) throw new IllegalArgumentException("clever_associations." + type + " must be an array");
                 for (JsonNode descriptor : values) {
@@ -1698,6 +2013,17 @@ public final class ConfigurationImportService {
                         boolean exists = a2aAgents != null && a2aAgents.findByName(name).isPresent();
                         if (!exists && !incomingA2AAgentNames.contains(name)) {
                             throw new IllegalArgumentException("Association references unknown A2A Agent: " + name);
+                        }
+                        continue;
+                    }
+                    if ("grpc_services".equals(type)) {
+                        if (provider != null && !"grpc".equalsIgnoreCase(provider)) {
+                            throw new IllegalArgumentException("Unknown gRPC association provider: " + provider);
+                        }
+                        String name = requiredText(descriptor, "name");
+                        boolean exists = grpcServices != null && grpcServices.findByName(name).isPresent();
+                        if (!exists && !incomingGrpcServiceNames.contains(name)) {
+                            throw new IllegalArgumentException("Association references unknown gRPC Service: " + name);
                         }
                         continue;
                     }
@@ -1723,10 +2049,10 @@ public final class ConfigurationImportService {
                     }
                 }
             }
-            warnings.add("Server symbolic associations will be resolved after Gateway/local/A2A entity apply during import");
+            warnings.add("Server symbolic associations will be resolved after Gateway/local/A2A/gRPC entity apply during import");
             return;
         }
-        for (String field : List.of("tool_ids", "associated_tools", "associated_resources", "associated_prompts", "associated_a2a_agents")) {
+        for (String field : List.of("tool_ids", "associated_tools", "associated_resources", "associated_prompts", "associated_a2a_agents", "associated_grpc_services")) {
             JsonNode ids = server.get(field); if (ids == null) continue;
             if (!ids.isArray()) throw new IllegalArgumentException(field + " must be an array");
         }
@@ -1793,6 +2119,30 @@ public final class ConfigurationImportService {
         if (selectedEntities == null || selectedEntities.isEmpty()) return values;
         if (!selectedEntities.containsKey("a2a_agents")) return JSON.createArrayNode();
         Set<String> selectors = selectedEntities.get("a2a_agents");
+        if (selectors == null || selectors.isEmpty()) return values;
+        ArrayNode selected = JSON.createArrayNode();
+        for (JsonNode item : values) {
+            String name = nullableText(item, "name");
+            String id = nullableText(item, "id");
+            if ((name != null && selectors.contains(name)) || (id != null && selectors.contains(id))) selected.add(item);
+        }
+        return selected;
+    }
+
+    private static ArrayNode selectedGrpcServices(ObjectNode data, Map<String, Set<String>> selectedEntities,
+                                                  List<String> errors) {
+        JsonNode extensions = data.get("clever_extensions");
+        if (extensions == null || extensions.isNull()) return JSON.createArrayNode();
+        if (!extensions.isObject()) { addError(errors, "clever_extensions must be an object"); return JSON.createArrayNode(); }
+        JsonNode raw = extensions.get("grpc_services");
+        if (raw == null) return JSON.createArrayNode();
+        if (!(raw instanceof ArrayNode values)) {
+            addError(errors, "clever_extensions.grpc_services must be an array");
+            return JSON.createArrayNode();
+        }
+        if (selectedEntities == null || selectedEntities.isEmpty()) return values;
+        if (!selectedEntities.containsKey("grpc_services")) return JSON.createArrayNode();
+        Set<String> selectors = selectedEntities.get("grpc_services");
         if (selectors == null || selectors.isEmpty()) return values;
         ArrayNode selected = JSON.createArrayNode();
         for (JsonNode item : values) {

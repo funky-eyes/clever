@@ -8,6 +8,9 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.a2a.A2AAgentRecord;
 import icu.funkye.clever.auth.CredentialType;
 import icu.funkye.clever.auth.Principal;
+import icu.funkye.clever.grpc.GrpcDiscoverySnapshot;
+import icu.funkye.clever.grpc.GrpcServiceRecord;
+import icu.funkye.clever.grpc.GrpcServiceStore;
 import icu.funkye.clever.localcatalog.LocalToolRecord;
 import icu.funkye.clever.registry.GatewayRecord;
 import icu.funkye.clever.registry.GatewayRegistryService;
@@ -366,6 +369,55 @@ class ConfigurationImportServiceTest {
     }
 
     @Test
+    void grpcConfigurationRoundTripPreservesMetadataAndServerBinding() throws Exception {
+        TestRegistry sourceRegistry = new TestRegistry(); TestServers sourceServers = new TestServers();
+        TestGrpcServices sourceGrpc = new TestGrpcServices();
+        sourceGrpc.create(new GrpcServiceRecord("source-grpc", "payments", "127.0.0.1:50051", "payments", true,
+                false, null, null, JSON.createObjectNode().put("authorization", "Bearer roundtrip-grpc-secret"),
+                List.of("grpc"), 8_000L, 8L * 1024 * 1024, true, Visibility.PUBLIC, null, null, 1, 1, 0));
+        sourceServers.create(new ServerRecord("source-server", "grpc-view", null, null, List.of(), true, Visibility.PUBLIC,
+                null, null, Set.of(), Set.of(), Set.of(), Set.of(), Set.of("source-grpc"), 1, 1, 0));
+        ConfigurationExportService exports = new ConfigurationExportService(sourceRegistry, sourceServers, null, null, null,
+                null, sourceGrpc, "2026-07-28", "https://source.example", Optional.of("portable-secret"));
+        ObjectNode document = exports.export(Principal.bootstrap(), new ConfigurationExportService.Options(
+                Set.of("servers"), Set.of(), Set.of(), false, true));
+
+        TestRegistry targetRegistry = new TestRegistry(); TestServers targetServers = new TestServers();
+        TestGrpcServices targetGrpc = new TestGrpcServices();
+        ConfigurationImportService imports = new ConfigurationImportService(targetRegistry, targetServers, null, null,
+                Optional.of("portable-secret"), new GatewayRegistryService(targetRegistry, null),
+                new ServerRegistryService(targetServers, targetRegistry, null, null, targetGrpc), null, null, null, null,
+                targetGrpc, null, null);
+
+        var result = imports.apply(Principal.bootstrap(), document, ConfigurationImportService.ConflictStrategy.UPDATE, null);
+        assertThat(result.status()).isEqualTo("completed");
+        GrpcServiceRecord restored = targetGrpc.findByName("payments").orElseThrow();
+        assertThat(restored.grpcMetadata().path("authorization").asText()).isEqualTo("Bearer roundtrip-grpc-secret");
+        assertThat(restored.visibility()).isEqualTo(Visibility.PRIVATE);
+        assertThat(restored.ownerId()).isEqualTo("bootstrap");
+        assertThat(restored.target()).isEqualTo("127.0.0.1:50051");
+        assertThat(targetServers.values).singleElement().satisfies(value ->
+                assertThat(value.grpcServiceIds()).containsExactly(restored.id()));
+    }
+
+    @Test
+    void selectedEntitiesCannotHideMalformedUnselectedGrpcExtension() throws Exception {
+        ObjectNode data = base();
+        ObjectNode gateway = data.with("entities").withArray("gateways").addObject();
+        gateway.put("name", "selected"); gateway.put("url", "https://selected.example/mcp"); gateway.put("enabled", false);
+        ObjectNode grpc = data.putObject("clever_extensions").putArray("grpc_services").addObject();
+        grpc.put("name", "unsafe"); grpc.put("target", "https://not-host-port.example/grpc");
+        ConfigurationImportService service = new ConfigurationImportService(
+                new TestRegistry(), new TestServers(), null, null, Optional.of("secret"));
+
+        var plan = service.dryRun(Principal.bootstrap(), data, ConfigurationImportService.ConflictStrategy.UPDATE, null,
+                Map.of("gateways", Set.of("selected")));
+        assertThat(plan.valid()).isFalse();
+        assertThat(plan.total()).isEqualTo(1);
+        assertThat(plan.errors()).anyMatch(value -> value.contains("gRPC extension item") && value.contains("host:port"));
+    }
+
+    @Test
     void applyPersistsReplicaIndependentStatusAndScopesStatusReadToOwner() throws Exception {
         ObjectNode data = base();
         TestRegistry registry = new TestRegistry(); TestServers servers = new TestServers();
@@ -458,6 +510,31 @@ class ConfigurationImportServiceTest {
         public List<ToolRecord> findToolsByName(String name) { return List.of(); }
         public List<ResourceRecord> findResourcesByUri(String uri) { return List.of(); }
         public List<PromptRecord> findPromptsByName(String name) { return List.of(); }
+    }
+
+    private static final class TestGrpcServices implements GrpcServiceStore {
+        private final List<GrpcServiceRecord> values = new ArrayList<>();
+        public List<GrpcServiceRecord> list(boolean includeInactive) {
+            return values.stream().filter(v -> includeInactive || v.enabled()).toList();
+        }
+        public Optional<GrpcServiceRecord> get(String id) { return values.stream().filter(v -> v.id().equals(id)).findFirst(); }
+        public Optional<GrpcServiceRecord> findByName(String name) { return values.stream().filter(v -> v.name().equals(name)).findFirst(); }
+        public GrpcServiceRecord create(GrpcServiceRecord value) { values.add(value); return value; }
+        public GrpcServiceRecord update(GrpcServiceRecord value, long expectedVersion) {
+            for (int i = 0; i < values.size(); i++) if (values.get(i).id().equals(value.id())) {
+                GrpcServiceRecord current = values.get(i);
+                if (current.version() != expectedVersion) throw new IllegalStateException("version conflict");
+                GrpcServiceRecord next = new GrpcServiceRecord(value.id(), value.name(), value.target(), value.description(),
+                        value.reflectionEnabled(), value.tlsEnabled(), value.tlsCertPath(), value.tlsKeyPath(), value.grpcMetadata(),
+                        value.tags(), value.timeoutMs(), value.maxMessageBytes(), value.enabled(), value.visibility(), value.teamId(),
+                        value.ownerId(), value.createdAt(), value.updatedAt(), expectedVersion + 1);
+                values.set(i, next); return next;
+            }
+            throw new IllegalArgumentException("missing gRPC service");
+        }
+        public boolean delete(String id) { return values.removeIf(v -> v.id().equals(id)); }
+        public Optional<GrpcDiscoverySnapshot> discovery(String serviceId) { return Optional.empty(); }
+        public GrpcDiscoverySnapshot saveDiscovery(GrpcDiscoverySnapshot value) { return value; }
     }
 
     private static final class TestServers implements ServerStore {
