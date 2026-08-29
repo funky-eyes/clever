@@ -27,28 +27,33 @@ jobs:
           EXPECTED_TREE=de7cca5468f7a30c0bef305168e1c1d02e459129
           EXPECTED_ROOT=c86f326767bd6e3a0f49f264ce5cc8e7eaef4fd3
           EXPECTED_HEAD=8c68343d34a1fea1ba0bac91f0305f23538f9643
+          EXPECTED_EMAIL=jianbin@apache.org
+          TARGET_TAG=chatgpt-sync-target-0.3.27
 
           ROOT_TREE=$(git show -s --format=%T "$OLD_ROOT")
           test "$ROOT_TREE" = "$EXPECTED_TREE"
 
           NEW_ROOT=$(printf '%s\n' 'Initial Clever development snapshot' | \
             GIT_AUTHOR_NAME='funky-eyes' \
-            GIT_AUTHOR_EMAIL='jianbin@apache.org' \
+            GIT_AUTHOR_EMAIL="$EXPECTED_EMAIL" \
             GIT_AUTHOR_DATE='2026-08-28T06:43:28Z' \
             GIT_COMMITTER_NAME='funky-eyes' \
-            GIT_COMMITTER_EMAIL='jianbin@apache.org' \
+            GIT_COMMITTER_EMAIL="$EXPECTED_EMAIL" \
             GIT_COMMITTER_DATE='2026-08-28T06:43:28Z' \
             git commit-tree "$ROOT_TREE")
           test "$NEW_ROOT" = "$EXPECTED_ROOT"
 
           git checkout --detach "$NEW_ROOT"
           git config user.name 'funky-eyes'
-          git config user.email 'jianbin@apache.org'
+          git config user.email "$EXPECTED_EMAIL"
           git am --committer-date-is-author-date /tmp/clever-series.patch
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git log -1 --format='%ae')" = 'jianbin@apache.org'
-          test "$(git log -1 --format='%ce')" = 'jianbin@apache.org'
+          test "$(git log -1 --format='%ae')" = "$EXPECTED_EMAIL"
+          test "$(git log -1 --format='%ce')" = "$EXPECTED_EMAIL"
           ! git ls-tree -r --name-only HEAD | grep -q '^\.github/workflows/restore-clever-bundle\.yml$'
 
-          git push --force origin HEAD:refs/heads/main
-          git push origin --delete chatgpt-sync-bootstrap || true
+          # The Actions GITHUB_TOKEN cannot update main when the exact history
+          # introduces workflow files. Publish the exact commit object through a
+          # temporary lightweight tag, then an external GitHub client with the
+          # required workflow permission can move main to EXPECTED_HEAD.
+          git push --force origin HEAD:refs/tags/$TARGET_TAG
