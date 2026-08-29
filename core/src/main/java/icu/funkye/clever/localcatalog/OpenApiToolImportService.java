@@ -501,14 +501,14 @@ public final class OpenApiToolImportService {
                 boolean validScopes = appendRequiredScopes(scopes, requiredScopes, clientCredentials.path("scopes"),
                         warnings, toolName, schemeName);
                 if (!validScopes) {
-                    warnings.add(toolName + ": OAuth clientCredentials scheme '" + schemeName
+                    warnings.add(toolName + ": OAuth client credentials scheme '" + schemeName
                             + "' has an invalid required-scope declaration; imported Tool is disabled");
                 }
                 if (tokenUrl == null) {
-                    warnings.add(toolName + ": OAuth clientCredentials scheme '" + schemeName
+                    warnings.add(toolName + ": OAuth client credentials scheme '" + schemeName
                             + "' has no resolvable tokenUrl; imported Tool is disabled");
                 } else {
-                    warnings.add(toolName + ": OAuth clientCredentials scheme '" + schemeName
+                    warnings.add(toolName + ": OAuth client credentials scheme '" + schemeName
                             + "' requires client_id/client_secret; imported Tool is disabled until credentials are configured");
                 }
                 return new SecurityPlan("oauth_client_credentials", config, false);
@@ -556,7 +556,7 @@ public final class OpenApiToolImportService {
             merged.put("_clever_token_url_requires_trust", true);
             String reason = crossOrigin && insecureTransport ? "cross-origin, non-HTTPS"
                     : crossOrigin ? "cross-origin" : "non-HTTPS";
-            warnings.add(toolName + ": OAuth clientCredentials scheme '" + schemeName + "' uses a " + reason
+            warnings.add(toolName + ": OAuth client credentials scheme '" + schemeName + "' uses a " + reason
                     + " tokenUrl; imported Tool remains disabled until auth_overrides explicitly sets token_url or "
                     + "trust_token_url=true");
         }
