@@ -25,44 +25,37 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           cache: 'maven'
 
-      - name: Add verified audit archive acknowledgement API
+      - name: Require global scope for compliance audit permissions
         shell: bash
         run: |
           set -euo pipefail
-          BASE=46dcfe3183624c4bf28cd51200322ddcca14a3d9
+          BASE=3d42f89e4f868d6646d2311d52a6d53af412aeee
           EXPECTED_EMAIL=jianbin@apache.org
-          cp .sync/implement-audit-archive-ack-api.py /tmp/implement-audit-archive-ack-api.py
-          cp .sync/fix-audit-archive-ack-helper.py /tmp/fix-audit-archive-ack-helper.py
-          python3 -m py_compile /tmp/implement-audit-archive-ack-api.py /tmp/fix-audit-archive-ack-helper.py
+          cp .sync/harden-audit-global-permissions.py /tmp/harden-audit-global-permissions.py
+          python3 -m py_compile /tmp/harden-audit-global-permissions.py
 
           git checkout --detach "$BASE"
-          python3 /tmp/implement-audit-archive-ack-api.py
-          python3 /tmp/fix-audit-archive-ack-helper.py
+          python3 /tmp/harden-audit-global-permissions.py
           git diff --check
 
+          git add core/src/main/java/icu/funkye/clever/auth/Principal.java
+          git add core/src/main/java/icu/funkye/clever/management/ApiSecurity.java
           git add core/src/main/java/icu/funkye/clever/audit/AuditApi.java
-          git add core/src/main/java/icu/funkye/clever/audit/AuditRecordFingerprint.java
-          git add core/src/main/java/icu/funkye/clever/audit/AuditTrailStore.java
-          git add core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcAuditTrailStore.java
-          git add core/src/test/java/icu/funkye/clever/audit/AuditApiTest.java
-          git add core/src/test/java/icu/funkye/clever/audit/AuditRecordFingerprintTest.java
+          git add core/src/test/java/icu/funkye/clever/auth/AuthorizationPolicyTest.java
 
           expected=$(printf '%s\n' \
             'core/src/main/java/icu/funkye/clever/audit/AuditApi.java' \
-            'core/src/main/java/icu/funkye/clever/audit/AuditRecordFingerprint.java' \
-            'core/src/main/java/icu/funkye/clever/audit/AuditTrailStore.java' \
-            'core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcAuditTrailStore.java' \
-            'core/src/test/java/icu/funkye/clever/audit/AuditApiTest.java' \
-            'core/src/test/java/icu/funkye/clever/audit/AuditRecordFingerprintTest.java')
+            'core/src/main/java/icu/funkye/clever/auth/Principal.java' \
+            'core/src/main/java/icu/funkye/clever/management/ApiSecurity.java' \
+            'core/src/test/java/icu/funkye/clever/auth/AuthorizationPolicyTest.java')
           actual=$(git diff --cached --name-only | sort)
           test "$actual" = "$expected"
           test -z "$(git ls-files --others --exclude-standard)"
-          grep -Fq 'audit.archive.ack' core/src/main/java/icu/funkye/clever/audit/AuditApi.java
-          grep -Fq 'content_sha256' core/src/main/java/icu/funkye/clever/audit/AuditApi.java
-          grep -Fq 'clever.audit.record.fingerprint.v1' core/src/main/java/icu/funkye/clever/audit/AuditRecordFingerprint.java
-          grep -Fq 'acknowledgeArchiveReceipts' core/src/main/java/icu/funkye/clever/audit/AuditApi.java
+          test "$(grep -c 'ApiSecurity.globalPermission' core/src/main/java/icu/funkye/clever/audit/AuditApi.java)" -eq 4
+          grep -Fq 'credentialType == CredentialType.API_TOKEN && teams != null' core/src/main/java/icu/funkye/clever/auth/Principal.java
+          grep -Fq 'Missing global permission:' core/src/main/java/icu/funkye/clever/management/ApiSecurity.java
 
-          GIT_AUTHOR_NAME='funky-eyes' GIT_AUTHOR_EMAIL="$EXPECTED_EMAIL" GIT_AUTHOR_DATE='2026-08-29T07:10:00Z' GIT_COMMITTER_NAME='funky-eyes' GIT_COMMITTER_EMAIL="$EXPECTED_EMAIL" GIT_COMMITTER_DATE='2026-08-29T07:10:00Z' git commit -m 'Add verified audit archive acknowledgements'
+          GIT_AUTHOR_NAME='funky-eyes' GIT_AUTHOR_EMAIL="$EXPECTED_EMAIL" GIT_AUTHOR_DATE='2026-08-29T07:18:00Z' GIT_COMMITTER_NAME='funky-eyes' GIT_COMMITTER_EMAIL="$EXPECTED_EMAIL" GIT_COMMITTER_DATE='2026-08-29T07:18:00Z' git commit -m 'Require global scope for audit permissions'
 
           TARGET=$(git rev-parse HEAD)
           test "$(git rev-parse HEAD^)" = "$BASE"
