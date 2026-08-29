@@ -1,10 +1,13 @@
 package icu.funkye.clever.tasks;
 
 import icu.funkye.clever.registry.Visibility;
+import java.util.Locale;
+import java.util.Set;
 
-/** Durable local capability handle for an upstream Tasks-extension task. */
+/** Durable local capability handle for an asynchronous provider task. */
 public record TaskBinding(
         String id,
+        String providerType,
         String gatewayId,
         String upstreamTaskId,
         String creatorSubject,
@@ -24,4 +27,37 @@ public record TaskBinding(
         String statusFingerprint,
         String pollLeaseOwner,
         Long pollLeaseUntil) {
+    public static final String PROVIDER_MCP_GATEWAY = "mcp_gateway";
+    public static final String PROVIDER_GRPC = "grpc";
+    private static final Set<String> PROVIDERS = Set.of(PROVIDER_MCP_GATEWAY, PROVIDER_GRPC);
+
+    public TaskBinding {
+        if (id == null || id.isBlank()) throw new IllegalArgumentException("Task id is required");
+        providerType = providerType == null || providerType.isBlank()
+                ? PROVIDER_MCP_GATEWAY : providerType.trim().toLowerCase(Locale.ROOT);
+        if (!PROVIDERS.contains(providerType)) {
+            throw new IllegalArgumentException("Unsupported task provider type: " + providerType);
+        }
+        if (gatewayId == null || gatewayId.isBlank()) throw new IllegalArgumentException("Task provider id is required");
+        if (upstreamTaskId == null || upstreamTaskId.isBlank()) throw new IllegalArgumentException("Provider task id is required");
+        if (requiredPermission == null || requiredPermission.isBlank()) {
+            throw new IllegalArgumentException("Task required permission is required");
+        }
+        if (visibility == null) throw new IllegalArgumentException("Task visibility is required");
+    }
+
+    /** Backward-compatible constructor for the existing MCP gateway Tasks extension. */
+    public TaskBinding(String id, String gatewayId, String upstreamTaskId, String creatorSubject,
+                       String sourceMethod, String sourceName, String sourceEntityId, String requiredPermission,
+                       Visibility visibility, String teamId, String ownerId, String serverId, long createdAt,
+                       Long expiresAt, long updatedAt, Long pollIntervalMs, Long nextPollAt,
+                       String statusFingerprint, String pollLeaseOwner, Long pollLeaseUntil) {
+        this(id, PROVIDER_MCP_GATEWAY, gatewayId, upstreamTaskId, creatorSubject, sourceMethod, sourceName,
+                sourceEntityId, requiredPermission, visibility, teamId, ownerId, serverId, createdAt, expiresAt,
+                updatedAt, pollIntervalMs, nextPollAt, statusFingerprint, pollLeaseOwner, pollLeaseUntil);
+    }
+
+    /** Provider-neutral aliases; legacy component names remain for source/storage compatibility. */
+    public String providerId() { return gatewayId; }
+    public String providerTaskId() { return upstreamTaskId; }
 }

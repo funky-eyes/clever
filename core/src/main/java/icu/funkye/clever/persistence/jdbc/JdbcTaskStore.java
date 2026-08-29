@@ -28,16 +28,21 @@ public final class JdbcTaskStore implements TaskStore {
 
     @Override
     public TaskBinding create(TaskBinding value) throws Exception {
+        if (!TaskBinding.PROVIDER_MCP_GATEWAY.equals(value.providerType())) {
+            throw new IllegalArgumentException(
+                    "Legacy clever_task_binding routing columns only support mcp_gateway tasks");
+        }
         String sql = """
                 INSERT INTO clever_task_binding
-                (id,gateway_id,upstream_task_id_enc,creator_subject,source_method,source_name,source_entity_id,
+                (id,provider_type,gateway_id,upstream_task_id_enc,creator_subject,source_method,source_name,source_entity_id,
                  required_permission,visibility,team_id,owner_id,server_id,created_at,expires_at,updated_at,
                  poll_interval_ms,next_poll_at,status_fingerprint,poll_lease_owner,poll_lease_until)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 """;
         try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
             int i = 1;
             ps.setString(i++, value.id());
+            ps.setString(i++, value.providerType());
             ps.setString(i++, value.gatewayId());
             ps.setString(i++, secretCipher.encrypt(value.upstreamTaskId()));
             nullable(ps, i++, value.creatorSubject());
@@ -160,7 +165,7 @@ public final class JdbcTaskStore implements TaskStore {
 
     private TaskBinding read(ResultSet rs) throws Exception {
         return new TaskBinding(
-                rs.getString("id"), rs.getString("gateway_id"),
+                rs.getString("id"), rs.getString("provider_type"), rs.getString("gateway_id"),
                 secretCipher.decrypt(rs.getString("upstream_task_id_enc")),
                 rs.getString("creator_subject"), rs.getString("source_method"), rs.getString("source_name"),
                 rs.getString("source_entity_id"), rs.getString("required_permission"),

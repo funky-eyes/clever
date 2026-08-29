@@ -87,7 +87,10 @@ public final class JdbcSchemaMigrator {
                         new JdbcMigration(4, "provider-neutral virtual server associations",
                                 JdbcSchemaMigrator.this::migrateProviderNeutralServerAssociations),
                         new JdbcMigration(5, "durable audit archive receipts",
-                                JdbcSchemaMigrator.this::createAuditArchiveReceiptTable));
+                                JdbcSchemaMigrator.this::createAuditArchiveReceiptTable),
+                        new JdbcMigration(6, "provider-aware task bindings", connection ->
+                                ensureColumn(connection, "clever_task_binding", "provider_type",
+                                        "VARCHAR(32) NOT NULL DEFAULT 'mcp_gateway'")));
             }
         };
     }
@@ -499,6 +502,7 @@ public final class JdbcSchemaMigrator {
         sql.add("""
                 CREATE TABLE IF NOT EXISTS clever_task_binding (
                   id VARCHAR(36) PRIMARY KEY,
+                  provider_type VARCHAR(32) NOT NULL DEFAULT 'mcp_gateway',
                   gateway_id VARCHAR(36) NOT NULL,
                   upstream_task_id_enc TEXT NOT NULL,
                   creator_subject VARCHAR(512),

@@ -24,6 +24,7 @@ class JdbcSchemaMigratorTest {
         assertPortableHashColumns(ds);
         assertProviderNeutralServerAssociation(ds);
         assertAuditArchiveReceiptSchema(ds);
+        assertProviderAwareTaskBinding(ds);
         assertMigrationHistory(ds);
     }
 
@@ -36,6 +37,7 @@ class JdbcSchemaMigratorTest {
         assertPortableHashColumns(ds);
         assertProviderNeutralServerAssociation(ds);
         assertAuditArchiveReceiptSchema(ds);
+        assertProviderAwareTaskBinding(ds);
         assertMigrationHistory(ds);
     }
 
@@ -123,7 +125,16 @@ class JdbcSchemaMigratorTest {
             assertThat(rs.getInt(1)).isEqualTo(4);
             assertThat(rs.next()).isTrue();
             assertThat(rs.getInt(1)).isEqualTo(5);
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getInt(1)).isEqualTo(6);
             assertThat(rs.next()).isFalse();
+        }
+    }
+
+    private static void assertProviderAwareTaskBinding(DataSource ds) throws Exception {
+        try (Connection c = ds.getConnection(); Statement s = c.createStatement();
+             ResultSet rs = s.executeQuery("SELECT provider_type FROM clever_task_binding WHERE 1=0")) {
+            assertThat(rs.getMetaData().getColumnCount()).isEqualTo(1);
         }
     }
 

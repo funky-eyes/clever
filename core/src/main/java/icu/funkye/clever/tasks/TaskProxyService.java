@@ -188,6 +188,11 @@ public final class TaskProxyService {
         }
         TaskBinding binding = tasks.get(idNode.asText())
                 .orElseThrow(() -> new McpServiceException(-32602, "Task not found"));
+        if (!TaskBinding.PROVIDER_MCP_GATEWAY.equals(binding.providerType())) {
+            // Provider-owned tasks must be dispatched by their provider runtime. Never reinterpret a
+            // gRPC/local task routing id as an MCP Gateway id.
+            throw new McpServiceException(-32602, "Task not found");
+        }
         if (!Objects.equals(binding.serverId(), serverId)) {
             // Prevent a task created through one Virtual Server from being replayed through the global
             // endpoint or a different Virtual Server, where a different association boundary would apply.

@@ -2,6 +2,7 @@ package icu.funkye.clever.tasks;
 
 import icu.funkye.clever.persistence.jdbc.JdbcTaskStore;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
@@ -34,7 +35,8 @@ class JdbcTaskStoreLeaseTest {
         try (Connection c = dataSource.getConnection(); Statement s = c.createStatement()) {
             s.execute("""
                     CREATE TABLE clever_task_binding (
-                      id VARCHAR(36) PRIMARY KEY, gateway_id VARCHAR(36) NOT NULL, upstream_task_id_enc TEXT NOT NULL,
+                      id VARCHAR(36) PRIMARY KEY, provider_type VARCHAR(32) NOT NULL DEFAULT 'mcp_gateway',
+                      gateway_id VARCHAR(36) NOT NULL, upstream_task_id_enc TEXT NOT NULL,
                       creator_subject VARCHAR(512), source_method VARCHAR(128) NOT NULL, source_name VARCHAR(1024),
                       source_entity_id VARCHAR(36), required_permission VARCHAR(128) NOT NULL, visibility VARCHAR(16) NOT NULL,
                       team_id VARCHAR(64), owner_id VARCHAR(64), server_id VARCHAR(36), created_at BIGINT NOT NULL,
@@ -50,6 +52,21 @@ class JdbcTaskStoreLeaseTest {
     @AfterEach
     void tearDown() {
         if (dataSource != null) dataSource.close();
+    }
+
+    @Test
+    void providerIdentityDefaultsToMcpAndLegacyStorageRejectsGrpcTasks() throws Exception {
+        TaskBinding existing = store.get("task-1").orElseThrow();
+        assertThat(existing.providerType()).isEqualTo(TaskBinding.PROVIDER_MCP_GATEWAY);
+        assertThat(existing.providerId()).isEqualTo("gateway-1");
+        assertThat(existing.providerTaskId()).isEqualTo("upstream-1");
+
+        TaskBinding grpc = new TaskBinding("task-2", TaskBinding.PROVIDER_GRPC, "grpc-service-1", "stream-1",
+                "user-1", "tools/call", "streaming-demo", "grpc-service-1", "grpc.invoke",
+                Visibility.PRIVATE, null, "user-1", null, 100, null, 100, null, null, null, null, null);
+        assertThatThrownBy(() -> store.create(grpc))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("only support mcp_gateway tasks");
     }
 
     @Test
