@@ -23,35 +23,26 @@ jobs:
           distribution: 'graalvm'
           github-token: ${{ secrets.GITHUB_TOKEN }}
           cache: 'maven'
-      - name: Import portable gRPC configuration
+      - name: Preserve empty provider associations during import
         shell: bash
         run: |
           set -euo pipefail
-          BASE=45ca31c198a84fd92886a7435fba81781a700a42
+          BASE=6f13b8997abcc0c1acdf574a3c442dbb16f751f4
           EXPECTED_EMAIL=jianbin@apache.org
-          cp .sync/implement-0.3.33-grpc-config-import.py /tmp/implement-0.3.33-grpc-config-import.py
-          python3 -m py_compile /tmp/implement-0.3.33-grpc-config-import.py
+          cp .sync/fix-0.3.33-empty-provider-associations.py /tmp/fix-0.3.33-empty-provider-associations.py
+          python3 -m py_compile /tmp/fix-0.3.33-empty-provider-associations.py
           git checkout --detach "$BASE"
-          python3 /tmp/implement-0.3.33-grpc-config-import.py
+          python3 /tmp/fix-0.3.33-empty-provider-associations.py
           git diff --check
 
-          git add \
-            core/src/main/java/icu/funkye/clever/CleverApplication.java \
-            core/src/main/java/icu/funkye/clever/configuration/ConfigurationImportService.java \
-            core/src/test/java/icu/funkye/clever/configuration/ConfigurationImportServiceTest.java
-          expected=$(printf '%s\n' \
-            'core/src/main/java/icu/funkye/clever/CleverApplication.java' \
-            'core/src/main/java/icu/funkye/clever/configuration/ConfigurationImportService.java' \
-            'core/src/test/java/icu/funkye/clever/configuration/ConfigurationImportServiceTest.java')
-          actual=$(git diff --cached --name-only | sort)
+          git add core/src/main/java/icu/funkye/clever/configuration/ConfigurationImportService.java
+          expected='core/src/main/java/icu/funkye/clever/configuration/ConfigurationImportService.java'
+          actual=$(git diff --cached --name-only)
           test "$actual" = "$expected"
           test -z "$(git ls-files --others --exclude-standard)"
-          grep -Fq 'grpc_services' core/src/main/java/icu/funkye/clever/configuration/ConfigurationImportService.java
-          grep -Fq 'GrpcReflectionService grpcReflection' core/src/main/java/icu/funkye/clever/configuration/ConfigurationImportService.java
-          grep -Fq 'resolveGrpcAssociations' core/src/main/java/icu/funkye/clever/configuration/ConfigurationImportService.java
-          grep -Fq 'grpcConfigurationRoundTripPreservesMetadataAndServerBinding' core/src/test/java/icu/funkye/clever/configuration/ConfigurationImportServiceTest.java
+          grep -Fq 'if (values == null || !values.isArray() || values.isEmpty()) return Set.of();' core/src/main/java/icu/funkye/clever/configuration/ConfigurationImportService.java
 
-          GIT_AUTHOR_NAME='funky-eyes' GIT_AUTHOR_EMAIL="$EXPECTED_EMAIL" GIT_AUTHOR_DATE='2026-08-29T16:30:00Z' GIT_COMMITTER_NAME='funky-eyes' GIT_COMMITTER_EMAIL="$EXPECTED_EMAIL" GIT_COMMITTER_DATE='2026-08-29T16:30:00Z' git commit -m 'Import portable gRPC configuration'
+          GIT_AUTHOR_NAME='funky-eyes' GIT_AUTHOR_EMAIL="$EXPECTED_EMAIL" GIT_AUTHOR_DATE='2026-08-29T16:45:00Z' GIT_COMMITTER_NAME='funky-eyes' GIT_COMMITTER_EMAIL="$EXPECTED_EMAIL" GIT_COMMITTER_DATE='2026-08-29T16:45:00Z' git commit -m 'Allow empty provider associations during import'
           TARGET=$(git rev-parse HEAD)
           test "$(git rev-parse HEAD^)" = "$BASE"
           test "$(git log -1 --format='%an <%ae>')" = 'funky-eyes <jianbin@apache.org>'
