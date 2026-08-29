@@ -148,7 +148,8 @@ class JdbcRegistryStoreRefreshTest {
 
     private void createServerAssociation(String toolId) throws Exception {
         try (Connection c = dataSource.getConnection(); Statement s = c.createStatement()) {
-            s.executeUpdate("INSERT INTO clever_server(id) VALUES ('server-1')");
+            s.executeUpdate("INSERT INTO clever_server(id,name,tags_json,enabled,visibility,created_at,updated_at,version) " +
+                    "VALUES ('server-1','server','[]',TRUE,'PUBLIC',1,1,1)");
             s.executeUpdate("INSERT INTO clever_server_tool(server_id,tool_id) VALUES ('server-1','" + toolId + "')");
         }
     }
