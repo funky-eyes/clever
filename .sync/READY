@@ -1,4 +1,4 @@
-base=bbaf3575b37f420bd7cc36d67f938c1f155e3e45
+base=d9b8afc0a8a9fdff769df132e6bdddd766588b15
 expected_email=jianbin@apache.org
-trigger=20260829T2316+0800
-mode=0.3.33-grpc-unary-runtime-jvm
+trigger=20260829T2322+0800
+mode=0.3.33-grpc-unary-lifecycle
