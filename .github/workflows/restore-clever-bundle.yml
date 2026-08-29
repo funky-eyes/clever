@@ -1,4 +1,4 @@
-name: Materialize exact Clever documentation
+name: Materialize exact Clever commit
 
 on:
   push:
@@ -11,42 +11,61 @@ permissions:
 jobs:
   materialize:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Document 0.3.33 gRPC support
+      - name: Set up GraalVM 25
+        uses: graalvm/setup-graalvm@v1
+        with:
+          java-version: '25'
+          distribution: 'graalvm'
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          cache: 'maven'
+      - name: Add provider-aware durable task bindings
         shell: bash
         run: |
-          set -euxo pipefail
-          BASE=24ebacef7f8d33cfd37d6633c9b90929a1f8590b
+          set -euo pipefail
+          BASE=7366f5584f28e5eaa211bc54fb2576a641e1f996
           EXPECTED_EMAIL=jianbin@apache.org
-          cp .sync/document-0.3.33-grpc.py /tmp/document-0.3.33-grpc.py
-          python3 -m py_compile /tmp/document-0.3.33-grpc.py
+          cp .sync/implement-0.3.34-provider-aware-tasks.py /tmp/implement-0.3.34-provider-aware-tasks.py
+          python3 -m py_compile /tmp/implement-0.3.34-provider-aware-tasks.py
           git checkout --detach "$BASE"
-          python3 /tmp/document-0.3.33-grpc.py
+          python3 /tmp/implement-0.3.34-provider-aware-tasks.py
           git diff --check
 
-          git add README.md DEV_PROGRESS_20260828_CURRENT.md
-          expected=$(printf '%s\n' 'DEV_PROGRESS_20260828_CURRENT.md' 'README.md')
+          git add \
+            core/src/main/java/icu/funkye/clever/persistence/JdbcSchemaMigrator.java \
+            core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcTaskStore.java \
+            core/src/main/java/icu/funkye/clever/tasks/TaskBinding.java \
+            core/src/main/java/icu/funkye/clever/tasks/TaskProxyService.java \
+            core/src/test/java/icu/funkye/clever/persistence/JdbcSchemaMigratorTest.java \
+            core/src/test/java/icu/funkye/clever/tasks/JdbcTaskStoreLeaseTest.java
+          expected=$(printf '%s\n' \
+            'core/src/main/java/icu/funkye/clever/persistence/JdbcSchemaMigrator.java' \
+            'core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcTaskStore.java' \
+            'core/src/main/java/icu/funkye/clever/tasks/TaskBinding.java' \
+            'core/src/main/java/icu/funkye/clever/tasks/TaskProxyService.java' \
+            'core/src/test/java/icu/funkye/clever/persistence/JdbcSchemaMigratorTest.java' \
+            'core/src/test/java/icu/funkye/clever/tasks/JdbcTaskStoreLeaseTest.java')
           actual=$(git diff --cached --name-only | sort)
-          printf 'expected files:\n%s\nactual files:\n%s\n' "$expected" "$actual"
           test "$actual" = "$expected"
-          untracked=$(git ls-files --others --exclude-standard)
-          printf 'untracked files:\n%s\n' "$untracked"
-          test -z "$untracked"
-          grep -F '## gRPC upstreams' README.md
-          grep -F 'clever_extensions.grpc_services' README.md
-          grep -F '# Clever 0.3.33-dev development checkpoint' DEV_PROGRESS_20260828_CURRENT.md
-          grep -F '24ebacef7f8d33cfd37d6633c9b90929a1f8590b' DEV_PROGRESS_20260828_CURRENT.md
-          grep -F '290 tests, 0 failures, 0 errors, 2 skipped' DEV_PROGRESS_20260828_CURRENT.md
-          grep -F '33262565693' DEV_PROGRESS_20260828_CURRENT.md
+          test -z "$(git ls-files --others --exclude-standard)"
+          grep -Fq 'PROVIDER_MCP_GATEWAY = "mcp_gateway"' core/src/main/java/icu/funkye/clever/tasks/TaskBinding.java
+          grep -Fq 'PROVIDER_GRPC = "grpc"' core/src/main/java/icu/funkye/clever/tasks/TaskBinding.java
+          grep -Fq 'provider_type VARCHAR(32) NOT NULL DEFAULT' core/src/main/java/icu/funkye/clever/persistence/JdbcSchemaMigrator.java
+          grep -Fq 'only support mcp_gateway tasks' core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcTaskStore.java
+          grep -Fq 'TaskBinding.PROVIDER_MCP_GATEWAY.equals(binding.providerType())' core/src/main/java/icu/funkye/clever/tasks/TaskProxyService.java
 
-          GIT_AUTHOR_NAME='funky-eyes' GIT_AUTHOR_EMAIL="$EXPECTED_EMAIL" GIT_AUTHOR_DATE='2026-08-29T17:05:00Z' GIT_COMMITTER_NAME='funky-eyes' GIT_COMMITTER_EMAIL="$EXPECTED_EMAIL" GIT_COMMITTER_DATE='2026-08-29T17:05:00Z' git commit -m 'Document first-class gRPC upstreams'
+          GIT_AUTHOR_NAME='funky-eyes' GIT_AUTHOR_EMAIL="$EXPECTED_EMAIL" GIT_AUTHOR_DATE='2026-08-29T17:20:00Z' GIT_COMMITTER_NAME='funky-eyes' GIT_COMMITTER_EMAIL="$EXPECTED_EMAIL" GIT_COMMITTER_DATE='2026-08-29T17:20:00Z' git commit -m 'Add provider-aware durable task bindings'
           TARGET=$(git rev-parse HEAD)
           test "$(git rev-parse HEAD^)" = "$BASE"
           test "$(git log -1 --format='%an <%ae>')" = 'funky-eyes <jianbin@apache.org>'
           test "$(git log -1 --format='%cn <%ce>')" = 'funky-eyes <jianbin@apache.org>'
-          echo "CLEVER_DOCS_SHA=$TARGET"
-          git push origin HEAD:refs/heads/chatgpt-sync-candidate-0333
+          echo "CLEVER_TARGET_SHA=$TARGET"
+          git push origin HEAD:refs/heads/chatgpt-sync-candidate-0334
+
+          ./scripts/check-native-image-metadata.sh
+          ./scripts/check-native-image-dynamic-features.py
+          mvn -B -ntp test
