@@ -41,6 +41,7 @@ The downstream data plane targets `2026-07-28` directly:
 - Tasks extension with opaque Clever task IDs and durable JDBC routing state;
 - `subscriptions/listen` with JDBC journal fan-out and long-stream reauthorization;
 - Virtual Server scoped MCP endpoints at `/servers/{id}/mcp`.
+- JDBC-backed gRPC upstreams with bounded server-reflection discovery; fresh unary methods are projected into the same `tools/list` / `tools/call` surface and can be scoped by Virtual Server.
 
 Redis is not required. Durable control-plane and extension state use JDBC.
 
@@ -108,7 +109,17 @@ The build currently pins Node `v26.7.0`, TypeScript `7.0.2`, Vite `8.2.2`, React
 
 Clever exposes ContextForge-shaped `GET /export` and `POST /import` management endpoints. Portable secret fields are AES-256-GCM encrypted; set `CLEVER_EXPORT_SECRET` for a dedicated migration passphrase (otherwise the configured `CLEVER_ENCRYPTION_KEY` text is used as the fallback). Secret-bearing exports fail closed when neither is available.
 
-`POST /import` supports `dry_run`, `conflict_strategy` (`skip|update|rename|fail`) and ContextForge-compatible `rekey_secret` input. Imported `visibility`, `team_id` and `owner_*` fields are never trusted as authorization policy; until personal-team semantics are implemented, imported Gateways and Virtual Servers default to private ownership by the authenticated importer. Federated Tool/Resource/Prompt snapshots are rediscovered from imported Gateways and are not imported as standalone configuration.
+`POST /import` supports `dry_run`, `conflict_strategy` (`skip|update|rename|fail`) and ContextForge-compatible `rekey_secret` input. Imported `visibility`, `team_id` and `owner_*` fields are never trusted as authorization policy; until personal-team semantics are implemented, imported Gateways, Virtual Servers and gRPC services default to private ownership by the authenticated importer. Federated Tool/Resource/Prompt snapshots are rediscovered from imported Gateways and are not imported as standalone configuration. Clever-native A2A and gRPC configuration is carried under the versioned `clever_extensions` envelope, with gRPC service definitions in `clever_extensions.grpc_services`. gRPC metadata is never exported in plaintext: when configured it is carried only inside the same AES-256-GCM portable secret envelope used by other secret-bearing migration fields. Virtual Server gRPC associations are exported symbolically and rebound by service name on import so source-environment UUIDs cannot silently bind the wrong target object.
+
+## gRPC upstreams
+
+Clever treats gRPC as a first-class JDBC-backed upstream provider without adding Redis or a parallel data plane. Management endpoints are exposed at `GET/POST /grpc`, `GET/PUT/DELETE /grpc/{id}`, `POST /grpc/{id}/reflect`, and `GET /grpc/{id}/methods`, protected by the dedicated `grpc.read`, `grpc.create`, `grpc.update`, `grpc.delete` and invocation permissions. Targets use a strict `host:port` form and are validated by the same outbound `UpstreamTargetPolicy` used elsewhere, so configuration import cannot bypass private-network/allowlist SSRF policy.
+
+Reflection snapshots are durable and version-bound. Only an enabled service with a reachable snapshot whose `configVersion` still matches the current service record contributes methods to MCP. Client-streaming or server-streaming methods are intentionally excluded from the Tool catalog; `0.3.33-dev` exposes unary RPCs only. The projected catalog is bounded to 4096 methods and uses deterministic `grpc_<service>_<method>_<sha256-prefix>` names; collisions fail closed rather than shadowing another Tool.
+
+The MCP surface preserves two authorization layers. Normal `tools/list` / `tools/call` authorization still applies, and the gRPC provider independently requires `grpc.read` for discovery and `grpc.invoke` for execution against the service visibility/owner/team scope. gRPC status failures are converted to Tool errors without copying upstream status descriptions, credentials, metadata values or arbitrary exception text into the downstream result.
+
+Virtual Servers persist gRPC membership through the existing server-entity association table using provider type `grpc`; no provider-specific Server table is introduced. `associated_grpc_services` is therefore resolved and validated with the same audience-containment rule used for Tools and A2A agents: a public/team Server cannot broaden a narrower gRPC service audience. Portable import/export preserves this association, encrypted metadata, bounded runtime settings and target policy; successful apply performs best-effort reflection refresh so a restored service can repopulate its unary Tool snapshot without a separate activation step.
 
 ## Gateway OAuth
 

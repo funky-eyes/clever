@@ -1,53 +1,50 @@
-# Clever 0.3.32-dev development checkpoint
+# Clever 0.3.33-dev development checkpoint
 
 ## Scope
 
-`0.3.32-dev` closes the trace events/links roadmap slice without introducing the OpenTelemetry SDK. It extends Clever's dependency-free span model and OTLP/HTTP JSON exporter with bounded events and links, then wires low-cardinality retry/exception diagnostics into real MCP upstream HTTP attempts.
+`0.3.33-dev` adds first-class gRPC upstream support while keeping Clever's existing JDBC control plane and unified MCP data plane. The slice covers durable gRPC service registration, bounded server-reflection discovery, dynamic unary invocation, projection into `tools/list` / `tools/call`, Virtual Server scoping, and portable configuration export/import. Redis is not introduced.
 
-## Bounded span events and links
+## Durable gRPC registry and reflection
 
-`SpanData` now carries immutable event and link collections while retaining the previous constructor for existing call sites. Each exported span keeps at most 16 events and 8 links. `SpanEvent` and `SpanLink` reuse the same bounded attribute normalization and secret/high-cardinality key filtering as ordinary span attributes.
+gRPC services are stored through `GrpcServiceStore` with target, TLS/reflection flags, encrypted-at-rest metadata, tags, timeout/max-message bounds, enablement and the standard Clever visibility/team/owner scope. Management targets are strict `host:port` values and pass `UpstreamTargetPolicy`, including import-time validation, so an offline migration cannot bypass outbound SSRF policy.
 
-Events carry OTLP `timeUnixNano`, name and attributes. Links carry trace ID, span ID, optional validated tracestate, attributes and the W3C sampled flag. Trace/span IDs remain strict lowercase non-zero W3C identifiers. Invalid link context is ignored rather than affecting a business request.
+Server reflection produces a durable `GrpcDiscoverySnapshot` bound to the current service configuration version. A stale, unreachable or version-mismatched snapshot is not exposed to MCP. Reflection failure is recorded as unreachable rather than leaving stale method metadata authoritative.
 
-The OTLP/HTTP JSON exporter emits standard `events` and `links` arrays as additive span fields. Existing spans with neither remain byte-shape compatible apart from internal refactoring of attribute encoding.
+## Unified MCP Tool projection
 
-## SpanScope lifecycle
+`GrpcMcpToolProvider` projects only unary reflected methods into the same Tool catalog used by the global `/mcp` endpoint. Streaming methods are deliberately excluded. The catalog is capped at 4096 exposed methods and each Tool name combines bounded service/method slugs with a SHA-256-derived suffix; a collision fails closed.
 
-Sampled `TelemetryTracer.SpanScope` instances can add events and links during the span lifetime. Event timestamps are computed from the same monotonic elapsed clock used to close the span, added to the captured start epoch-nanos. This avoids a wall-clock adjustment placing an event outside its span interval.
+MCP authorization remains layered: the Tool surface still requires its normal `tools.read` / execution permission, while the provider also requires `grpc.read` for listing and `grpc.invoke` for invocation against the concrete service scope. Real invocation uses the dynamic protobuf descriptor path rather than generated stubs. Upstream gRPC failures become sanitized Tool errors; status descriptions, credentials, metadata values and arbitrary exception messages are not copied downstream.
 
-Disabled or unsampled spans preserve W3C propagation but treat event/link enrichment as a no-op before collection allocation. Events and links are also bounded at the mutable scope and again at immutable `SpanData`, so a future caller cannot bypass the payload limits accidentally.
+## Virtual Server gRPC associations
 
-## MCP retry and exception diagnostics
+Virtual Servers can carry `associated_grpc_services`. The association reuses the existing `clever_server_entity` storage model with entity type `grpc`, avoiding a provider-specific join-table hierarchy. `ServerRegistryService` validates existence, caller visibility and audience containment so a Server cannot widen access to a narrower gRPC service.
 
-Each real MCP upstream HTTP attempt already owns its own CLIENT span. `0.3.32-dev` enriches only diagnostically meaningful attempt transitions:
+The Virtual Server MCP handler passes the associated gRPC service IDs into the same unified Tool dispatcher. Empty provider association arrays remain valid even when that optional provider store is absent; this preserves A2A-only and gRPC-only portable configurations without weakening validation for non-empty associations.
 
-- the first normal attempt has no synthetic retry event;
-- after a token-exchange credential receives HTTP 401 and Clever performs its single permitted fresh exchange, the second HTTP attempt records one `retry` event with only `retry.reason=oauth_token_exchange_401` and `retry.attempt=2`;
-- an exception thrown by `HttpClient.send`, bounded response consumption, or another attempt-local transport/read operation records one `exception` event containing only `exception.type`;
-- ordinary HTTP 4xx/5xx responses continue to use span HTTP status/error semantics and are not duplicated as exception events.
+## Portable configuration round trip
 
-Exception messages, stack traces, target URLs, raw user/gateway/task identifiers, Authorization values, tokens and request/response bodies are never copied into these events.
+Configuration export writes Clever-native gRPC services under `clever_extensions.grpc_services` and emits symbolic Server associations by service name. `grpc_metadata` is never serialized in plaintext; configured metadata is contained only in a `clever-grpc-service-v1` AES-256-GCM envelope and secret-bearing export fails closed when no portable export secret exists.
+
+Import validates the complete extension before selection, supports the existing conflict strategies, applies imported gRPC scope as PRIVATE ownership of the authenticated importer, revalidates target policy, decrypts metadata only through the configured migration secret, and rebinds Server associations by service name rather than trusting source UUIDs. A successful create/update performs best-effort reflection refresh.
 
 ## Verification boundary
 
-The authoritative `0.3.32-dev` product lineage passes:
+The authoritative `0.3.33-dev` product tip is `24ebacef7f8d33cfd37d6633c9b90929a1f8590b`. It passes:
 
 - Native Image metadata guard;
-- deterministic dynamic-feature inventory guard;
-- the complete Maven/JUnit reactor on GraalVM 25: 273 tests, 0 failures, 0 errors, 2 skipped;
-- bounded event/link model tests, including sensitive-attribute filtering and hard collection caps;
-- OTLP/HTTP JSON event/link/flags encoding tests;
-- sampled versus unsampled `SpanScope` lifecycle tests;
-- real MCP OAuth token-exchange 401 retry-attempt event coverage;
-- failed MCP HTTP attempt exception-event coverage proving only `exception.type` is emitted;
-- GraalVM 25 exact-reachability Native Image compilation;
-- native executable generation;
-- the bounded 8-second native startup/shutdown smoke gate.
+- deterministic dynamic-feature inventory guard with 6 entries;
+- the complete Maven/JUnit reactor on GraalVM 25: 290 tests, 0 failures, 0 errors, 2 skipped;
+- JDBC gRPC service persistence and Virtual Server association coverage;
+- reflection descriptor discovery and dynamic unary invocation coverage;
+- unified MCP gRPC listing/invocation, permission and Virtual Server scoping coverage;
+- portable gRPC export/import round-trip coverage, including encrypted metadata, SSRF target validation and symbolic association rebinding;
+- compatibility coverage proving empty A2A/gRPC provider arrays do not require an absent provider store;
+- exact GraalVM 25 Native Image compilation, native executable generation and the bounded 8-second startup smoke gate in workflow run `33262565693`.
 
 ## Next stage
 
-The trace payload now covers the core OTLP span/event/link shape needed by Clever's current gateway paths while preserving the existing dependency-free implementation and cardinality/privacy constraints. The next observability slice can focus on richer JDBC/Netty saturation diagnostics and deciding whether any remaining OpenTelemetry parity gap justifies an SDK dependency; neither should weaken the current bounded telemetry contract.
+The gRPC path is intentionally unary-first. A future streaming slice should map server/client/bidi streaming onto bounded asynchronous task/subscription semantics instead of holding the current unary Tool request open indefinitely. Additional work can also add low-cardinality gRPC runtime metrics and richer reflection/invocation diagnostics while preserving the current credential, payload and cardinality boundaries.
 
 ## Git identity
 
