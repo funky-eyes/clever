@@ -25,37 +25,62 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           cache: 'maven'
 
-      - name: Require global scope for compliance audit permissions
+      - name: Preserve archive receipts after source audit retention
         shell: bash
         run: |
           set -euo pipefail
-          BASE=3d42f89e4f868d6646d2311d52a6d53af412aeee
+          BASE=2ab466467c0465823376f66d84055deb04bfc928
           EXPECTED_EMAIL=jianbin@apache.org
-          cp .sync/harden-audit-global-permissions.py /tmp/harden-audit-global-permissions.py
-          python3 -m py_compile /tmp/harden-audit-global-permissions.py
-
           git checkout --detach "$BASE"
-          python3 /tmp/harden-audit-global-permissions.py
-          git diff --check
 
-          git add core/src/main/java/icu/funkye/clever/auth/Principal.java
-          git add core/src/main/java/icu/funkye/clever/management/ApiSecurity.java
-          git add core/src/main/java/icu/funkye/clever/audit/AuditApi.java
-          git add core/src/test/java/icu/funkye/clever/auth/AuthorizationPolicyTest.java
+          python3 - <<'PY'
+          from pathlib import Path
+
+          def replace_once(path, old, new):
+              p = Path(path)
+              text = p.read_text()
+              count = text.count(old)
+              if count != 1:
+                  raise SystemExit(f'{path}: expected one anchor, found {count}')
+              p.write_text(text.replace(old, new, 1))
+
+          replace_once(
+              'core/src/main/java/icu/funkye/clever/persistence/JdbcSchemaMigrator.java',
+              '''                  archived_at BIGINT NOT NULL,\n                  PRIMARY KEY(destination,audit_id),\n                  FOREIGN KEY(audit_id) REFERENCES clever_audit_trail(id) ON DELETE CASCADE\n''',
+              '''                  archived_at BIGINT NOT NULL,\n                  PRIMARY KEY(destination,audit_id)\n''')
+
+          replace_once(
+              'core/src/main/java/icu/funkye/clever/persistence/JdbcSchemaMigrator.java',
+              '''    private void createAuditArchiveReceiptTable(Connection connection) throws SQLException {\n        execute(connection, """\n''',
+              '''    private void createAuditArchiveReceiptTable(Connection connection) throws SQLException {\n        // Receipt rows are durable archive evidence and intentionally outlive source audit retention.\n        // The acknowledgement API validates source-row existence/content before inserting a receipt; a\n        // database FK would erase that evidence through cascade when the source row is later retained.\n        execute(connection, """\n''')
+
+          replace_once(
+              'core/src/test/java/icu/funkye/clever/persistence/JdbcAuditTrailStoreTest.java',
+              '''        assertThat(store.get("r1")).isEmpty();\n        assertThat(store.get("r2")).isEmpty();\n        assertThat(store.get("r3")).isPresent();\n        assertThat(store.get("r4")).isPresent();\n\n        // The receipt on another destination never authorizes primary retention, and timestamp == cutoff is preserved.\n''',
+              '''        assertThat(store.get("r1")).isEmpty();\n        assertThat(store.get("r2")).isEmpty();\n        assertThat(store.get("r3")).isPresent();\n        assertThat(store.get("r4")).isPresent();\n\n        // Archive evidence intentionally survives deletion of the source audit rows.\n        try (Connection connection = ds.getConnection();\n             var statement = connection.prepareStatement(\n                     "SELECT content_sha256,archive_ref,archived_at FROM clever_audit_archive_receipt "\n                             + "WHERE destination=? AND audit_id=?")) {\n            statement.setString(1, "primary");\n            statement.setString(2, "r1");\n            try (var rows = statement.executeQuery()) {\n                assertThat(rows.next()).isTrue();\n                assertThat(rows.getString("content_sha256")).isEqualTo(h1);\n                assertThat(rows.getString("archive_ref")).isEqualTo("obj/r1");\n                assertThat(rows.getLong("archived_at")).isEqualTo(1_000L);\n                assertThat(rows.next()).isFalse();\n            }\n        }\n\n        // The receipt on another destination never authorizes primary retention, and timestamp == cutoff is preserved.\n''')
+
+          replace_once(
+              'core/src/test/java/icu/funkye/clever/persistence/JdbcSchemaMigratorTest.java',
+              '''    private static void assertAuditArchiveReceiptSchema(DataSource ds) throws Exception {\n        try (Connection c = ds.getConnection(); Statement s = c.createStatement();\n             ResultSet rs = s.executeQuery(\n                     "SELECT destination,audit_id,content_sha256,archive_ref,archived_at FROM clever_audit_archive_receipt WHERE 1=0")) {\n            assertThat(rs.getMetaData().getColumnCount()).isEqualTo(5);\n        }\n    }\n''',
+              '''    private static void assertAuditArchiveReceiptSchema(DataSource ds) throws Exception {\n        try (Connection c = ds.getConnection(); Statement s = c.createStatement();\n             ResultSet rs = s.executeQuery(\n                     "SELECT destination,audit_id,content_sha256,archive_ref,archived_at FROM clever_audit_archive_receipt WHERE 1=0")) {\n            assertThat(rs.getMetaData().getColumnCount()).isEqualTo(5);\n        }\n        // The sidecar must not depend on source-row lifetime; API validation, not an FK, controls writes.\n        try (Connection c = ds.getConnection(); var insert = c.prepareStatement(\n                "INSERT INTO clever_audit_archive_receipt(destination,audit_id,content_sha256,archive_ref,archived_at) "\n                        + "VALUES (?,?,?,?,?)")) {\n            insert.setString(1, "schema-probe");\n            insert.setString(2, "missing-source-row");\n            insert.setString(3, "0".repeat(64));\n            insert.setString(4, "probe/object");\n            insert.setLong(5, 1L);\n            assertThat(insert.executeUpdate()).isEqualTo(1);\n        }\n        try (Connection c = ds.getConnection(); Statement s = c.createStatement()) {\n            assertThat(s.executeUpdate(\n                    "DELETE FROM clever_audit_archive_receipt WHERE destination='schema-probe' AND audit_id='missing-source-row'"))\n                    .isEqualTo(1);\n        }\n    }\n''')
+          PY
+
+          git diff --check
+          git add core/src/main/java/icu/funkye/clever/persistence/JdbcSchemaMigrator.java
+          git add core/src/test/java/icu/funkye/clever/persistence/JdbcAuditTrailStoreTest.java
+          git add core/src/test/java/icu/funkye/clever/persistence/JdbcSchemaMigratorTest.java
 
           expected=$(printf '%s\n' \
-            'core/src/main/java/icu/funkye/clever/audit/AuditApi.java' \
-            'core/src/main/java/icu/funkye/clever/auth/Principal.java' \
-            'core/src/main/java/icu/funkye/clever/management/ApiSecurity.java' \
-            'core/src/test/java/icu/funkye/clever/auth/AuthorizationPolicyTest.java')
+            'core/src/main/java/icu/funkye/clever/persistence/JdbcSchemaMigrator.java' \
+            'core/src/test/java/icu/funkye/clever/persistence/JdbcAuditTrailStoreTest.java' \
+            'core/src/test/java/icu/funkye/clever/persistence/JdbcSchemaMigratorTest.java')
           actual=$(git diff --cached --name-only | sort)
           test "$actual" = "$expected"
           test -z "$(git ls-files --others --exclude-standard)"
-          test "$(grep -c 'ApiSecurity.globalPermission' core/src/main/java/icu/funkye/clever/audit/AuditApi.java)" -eq 4
-          grep -Fq 'credentialType == CredentialType.API_TOKEN && teams != null' core/src/main/java/icu/funkye/clever/auth/Principal.java
-          grep -Fq 'Missing global permission:' core/src/main/java/icu/funkye/clever/management/ApiSecurity.java
+          ! grep -A12 -F 'CREATE TABLE IF NOT EXISTS clever_audit_archive_receipt' core/src/main/java/icu/funkye/clever/persistence/JdbcSchemaMigrator.java | grep -Fq 'FOREIGN KEY'
+          grep -Fq 'Archive evidence intentionally survives deletion' core/src/test/java/icu/funkye/clever/persistence/JdbcAuditTrailStoreTest.java
 
-          GIT_AUTHOR_NAME='funky-eyes' GIT_AUTHOR_EMAIL="$EXPECTED_EMAIL" GIT_AUTHOR_DATE='2026-08-29T07:18:00Z' GIT_COMMITTER_NAME='funky-eyes' GIT_COMMITTER_EMAIL="$EXPECTED_EMAIL" GIT_COMMITTER_DATE='2026-08-29T07:18:00Z' git commit -m 'Require global scope for audit permissions'
+          GIT_AUTHOR_NAME='funky-eyes' GIT_AUTHOR_EMAIL="$EXPECTED_EMAIL" GIT_AUTHOR_DATE='2026-08-29T07:24:00Z' GIT_COMMITTER_NAME='funky-eyes' GIT_COMMITTER_EMAIL="$EXPECTED_EMAIL" GIT_COMMITTER_DATE='2026-08-29T07:24:00Z' git commit -m 'Preserve audit archive receipts after retention'
 
           TARGET=$(git rev-parse HEAD)
           test "$(git rev-parse HEAD^)" = "$BASE"
