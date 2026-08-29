@@ -1,4 +1,4 @@
-base=3a8924d2ee58048b677b329843e10b76e85f8d3a
+base=106de0d2f30380e6afe10ab28bcd2eb4a159e5b8
 expected_email=jianbin@apache.org
-trigger=20260829T1424+0800
-mode=0.3.30-bounded-audit-export-jvm-gate-r2
+trigger=20260829T1428+0800
+mode=0.3.30-audit-export-api-contract-gate
