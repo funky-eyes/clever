@@ -1,4 +1,4 @@
 base=58c48b5106616b8d2a6579b9a43a85845f713afe
 expected_email=jianbin@apache.org
-trigger=20260829T1337+0800
-mode=build-0.3.29-audit-retention
+trigger=20260829T1340+0800
+mode=retry-0.3.29-audit-retention-with-untracked-inventory
