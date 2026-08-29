@@ -22,25 +22,26 @@ jobs:
           distribution: temurin
           java-version: '25'
           cache: maven
-      - name: Build and validate final 0.3.28 reactor fixes
+      - name: Finalize and validate 0.3.28
         shell: bash
         run: |
           set -euo pipefail
-          BASE=707004c1a896e2b610db6559ffac2f2207a99e8b
+          BASE=435514307b6e793771436548666f49971351dc2f
           EXPECTED_EMAIL=jianbin@apache.org
-          cp .sync/fix-0328-final.py /tmp/fix-0328-final.py
           git checkout --detach "$BASE"
 
-          python3 /tmp/fix-0328-final.py
+          sed -i 's/OAuth clientCredentials scheme/OAuth client credentials scheme/g' core/src/main/java/icu/funkye/clever/localcatalog/OpenApiToolImportService.java
           git add core/src/main/java/icu/funkye/clever/localcatalog/OpenApiToolImportService.java
-          GIT_AUTHOR_NAME='funky-eyes' GIT_AUTHOR_EMAIL="$EXPECTED_EMAIL" GIT_AUTHOR_DATE='2026-08-29T04:44:00Z' GIT_COMMITTER_NAME='funky-eyes' GIT_COMMITTER_EMAIL="$EXPECTED_EMAIL" GIT_COMMITTER_DATE='2026-08-29T04:44:00Z' git commit -m 'Resolve OAuth metadata URLs against API base paths'
+          GIT_AUTHOR_NAME='funky-eyes' GIT_AUTHOR_EMAIL="$EXPECTED_EMAIL" GIT_AUTHOR_DATE='2026-08-29T04:48:00Z' GIT_COMMITTER_NAME='funky-eyes' GIT_COMMITTER_EMAIL="$EXPECTED_EMAIL" GIT_COMMITTER_DATE='2026-08-29T04:48:00Z' git commit -m 'Polish OAuth client credential diagnostics'
 
-          git add core/src/test/java/icu/funkye/clever/registry/JdbcRegistryStoreRefreshTest.java
-          GIT_AUTHOR_NAME='funky-eyes' GIT_AUTHOR_EMAIL="$EXPECTED_EMAIL" GIT_AUTHOR_DATE='2026-08-29T04:45:00Z' GIT_COMMITTER_NAME='funky-eyes' GIT_COMMITTER_EMAIL="$EXPECTED_EMAIL" GIT_COMMITTER_DATE='2026-08-29T04:45:00Z' git commit -m 'Update registry association fixture for current schema'
+          sed -i 's/resolve(__dirname,/resolve(import.meta.dirname,/' console/src/main/frontend/vite.config.ts
+          git add console/src/main/frontend/vite.config.ts
+          GIT_AUTHOR_NAME='funky-eyes' GIT_AUTHOR_EMAIL="$EXPECTED_EMAIL" GIT_AUTHOR_DATE='2026-08-29T04:49:00Z' GIT_COMMITTER_NAME='funky-eyes' GIT_COMMITTER_EMAIL="$EXPECTED_EMAIL" GIT_COMMITTER_DATE='2026-08-29T04:49:00Z' git commit -m 'Adopt native Vite config path semantics'
 
           TARGET=$(git rev-parse HEAD)
           test "$(git log -1 --format='%ae')" = "$EXPECTED_EMAIL"
           test "$(git log -1 --format='%ce')" = "$EXPECTED_EMAIL"
+          ! grep -q '__dirname' console/src/main/frontend/vite.config.ts
           echo "CLEVER_TARGET_SHA=$TARGET"
           git log -4 --format='%H %an <%ae> %s'
           git push --force origin HEAD:refs/heads/chatgpt-sync-candidate-0328
