@@ -14,7 +14,7 @@ import java.util.Objects;
 import java.util.concurrent.TimeUnit;
 
 /** Executes unary RPCs from a durable reflection snapshot using DynamicMessage. */
-public final class GrpcDynamicInvoker {
+public final class GrpcDynamicInvoker implements GrpcUnaryInvoker {
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final long DEFAULT_TIMEOUT_MS = 30_000L;
     private static final long DEFAULT_MAX_MESSAGE_BYTES = 16L * 1024 * 1024;
@@ -25,6 +25,7 @@ public final class GrpcDynamicInvoker {
         this.channels = new GrpcChannelFactory(targetPolicy);
     }
 
+    @Override
     public JsonNode invokeUnary(GrpcServiceRecord service, GrpcDiscoverySnapshot snapshot,
                                 GrpcMethodDefinition definition, JsonNode arguments) throws Exception {
         Objects.requireNonNull(service, "service");

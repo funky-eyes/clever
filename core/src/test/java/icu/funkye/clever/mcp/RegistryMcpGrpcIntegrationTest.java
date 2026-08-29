@@ -1,0 +1,169 @@
+package icu.funkye.clever.mcp;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import icu.funkye.clever.auth.Principal;
+import icu.funkye.clever.grpc.GrpcDiscoverySnapshot;
+import icu.funkye.clever.grpc.GrpcInvocationException;
+import icu.funkye.clever.grpc.GrpcMcpToolProvider;
+import icu.funkye.clever.grpc.GrpcMethodDefinition;
+import icu.funkye.clever.grpc.GrpcServiceRecord;
+import icu.funkye.clever.grpc.GrpcServiceStore;
+import icu.funkye.clever.observability.PlatformRuntimeMetrics;
+import icu.funkye.clever.registry.GatewayRecord;
+import icu.funkye.clever.registry.PromptRecord;
+import icu.funkye.clever.registry.RegistryStore;
+import icu.funkye.clever.registry.ResourceRecord;
+import icu.funkye.clever.registry.ToolRecord;
+import icu.funkye.clever.registry.Visibility;
+import icu.funkye.clever.routing.GatewayRequest;
+import icu.funkye.clever.tasks.TaskBinding;
+import icu.funkye.clever.tasks.TaskStore;
+import java.net.InetSocketAddress;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import org.junit.jupiter.api.Test;
+
+class RegistryMcpGrpcIntegrationTest {
+    private static final ObjectMapper JSON = new ObjectMapper();
+
+    @Test
+    void listsFreshUnaryGrpcMethodsAndDispatchesThroughUnifiedToolCall() throws Exception {
+        Fixture fixture = fixture((service, snapshot, method, arguments) ->
+                JSON.createObjectNode().put("status", arguments.path("service").asText().equals("payments") ? "SERVING" : "UNKNOWN"));
+        RegistryMcpGatewayService gateway = service(fixture.provider());
+        GatewayRequest request = request();
+
+        ArrayNode tools = gateway.listTools(request);
+        assertThat(tools).hasSize(1);
+        ObjectNode definition = (ObjectNode) tools.get(0);
+        String name = definition.path("name").asText();
+        assertThat(name).startsWith("grpc_health_Check_");
+        assertThat(definition.path("_meta").path("clever/provider").asText()).isEqualTo("grpc");
+        assertThat(definition.path("_meta").path("clever/grpcMethod").asText()).isEqualTo("grpc.health.v1.Health.Check");
+        assertThat(definition.path("inputSchema").path("type").asText()).isEqualTo("object");
+        assertThat(definition.path("outputSchema").path("type").asText()).isEqualTo("object");
+
+        ObjectNode params = JSON.createObjectNode();
+        params.put("name", name);
+        params.set("arguments", JSON.createObjectNode().put("service", "payments"));
+        JsonNode result = gateway.callTool(name, params, request);
+        assertThat(result.path("isError").asBoolean()).isFalse();
+        assertThat(result.path("structuredContent").path("status").asText()).isEqualTo("SERVING");
+        assertThat(result.path("content").get(0).path("text").asText()).contains("SERVING");
+    }
+
+    @Test
+    void convertsSanitizedGrpcStatusFailuresIntoToolErrors() throws Exception {
+        Fixture fixture = fixture((service, snapshot, method, arguments) -> {
+            throw new GrpcInvocationException("UNAVAILABLE", "do not expose upstream description", null);
+        });
+        RegistryMcpGatewayService gateway = service(fixture.provider());
+        GatewayRequest request = request();
+        String name = gateway.listTools(request).get(0).path("name").asText();
+        ObjectNode params = JSON.createObjectNode();
+        params.put("name", name);
+        params.set("arguments", JSON.createObjectNode());
+
+        JsonNode result = gateway.callTool(name, params, request);
+        assertThat(result.path("isError").asBoolean()).isTrue();
+        assertThat(result.path("structuredContent").path("grpcStatus").asText()).isEqualTo("UNAVAILABLE");
+        assertThat(result.toString()).doesNotContain("do not expose upstream description");
+    }
+
+    private static RegistryMcpGatewayService service(GrpcMcpToolProvider grpc) {
+        return new RegistryMcpGatewayService(emptyRegistry(), null, disabledTasks(), null, null,
+                null, null, null, null, PlatformRuntimeMetrics.disabled(), grpc);
+    }
+
+    private static GatewayRequest request() {
+        return new GatewayRequest("POST", "/mcp", null, Map.of(), new byte[0],
+                new InetSocketAddress("127.0.0.1", 12345)).withPrincipal(Principal.bootstrap());
+    }
+
+    private static Fixture fixture(icu.funkye.clever.grpc.GrpcUnaryInvoker invoker) {
+        ObjectNode input = JSON.createObjectNode().put("type", "object");
+        input.putObject("properties").putObject("service").put("type", "string");
+        ObjectNode output = JSON.createObjectNode().put("type", "object");
+        output.putObject("properties").putObject("status").put("type", "string");
+        GrpcMethodDefinition unary = new GrpcMethodDefinition(
+                "grpc.health.v1.Health", "Check", "grpc.health.v1.Health.Check",
+                "grpc.health.v1.HealthCheckRequest", "grpc.health.v1.HealthCheckResponse",
+                false, false, input, output);
+        GrpcMethodDefinition streaming = new GrpcMethodDefinition(
+                "grpc.health.v1.Health", "Watch", "grpc.health.v1.Health.Watch",
+                "grpc.health.v1.HealthCheckRequest", "grpc.health.v1.HealthCheckResponse",
+                false, true, input, output);
+        GrpcServiceRecord service = new GrpcServiceRecord(
+                "g1", "health", "127.0.0.1:50051", "health service", true, false,
+                null, null, null, List.of(), 5_000L, 4L * 1024 * 1024, true,
+                Visibility.PRIVATE, null, "bootstrap", 1L, 1L, 7L);
+        GrpcDiscoverySnapshot snapshot = new GrpcDiscoverySnapshot(
+                service.id(), service.version(), true, 1, List.of(unary, streaming), "unused", 2L);
+        FixedGrpcStore store = new FixedGrpcStore(service, snapshot);
+        return new Fixture(new GrpcMcpToolProvider(store, invoker));
+    }
+
+    private static RegistryStore emptyRegistry() {
+        return new RegistryStore() {
+            @Override public List<GatewayRecord> listGateways() { return List.of(); }
+            @Override public Optional<GatewayRecord> getGateway(String id) { return Optional.empty(); }
+            @Override public GatewayRecord createGateway(GatewayRecord gateway) { throw new UnsupportedOperationException(); }
+            @Override public GatewayRecord updateGateway(GatewayRecord gateway) { throw new UnsupportedOperationException(); }
+            @Override public boolean deleteGateway(String id) { throw new UnsupportedOperationException(); }
+            @Override public void replaceSnapshot(String gatewayId, List<ToolRecord> tools, List<ResourceRecord> resources, List<PromptRecord> prompts) {}
+            @Override public List<ToolRecord> listTools() { return List.of(); }
+            @Override public List<ToolRecord> listTools(boolean includeInactive) { return List.of(); }
+            @Override public Optional<ToolRecord> getTool(String id) { return Optional.empty(); }
+            @Override public List<ResourceRecord> listResources() { return List.of(); }
+            @Override public Optional<ResourceRecord> getResource(String id) { return Optional.empty(); }
+            @Override public List<ResourceRecord> listResources(boolean includeInactive) { return List.of(); }
+            @Override public List<PromptRecord> listPrompts() { return List.of(); }
+            @Override public Optional<PromptRecord> getPrompt(String id) { return Optional.empty(); }
+            @Override public List<PromptRecord> listPrompts(boolean includeInactive) { return List.of(); }
+            @Override public List<ToolRecord> findToolsByName(String name) { return List.of(); }
+            @Override public List<ResourceRecord> findResourcesByUri(String uri) { return List.of(); }
+            @Override public List<PromptRecord> findPromptsByName(String name) { return List.of(); }
+        };
+    }
+
+    private static TaskStore disabledTasks() {
+        return new TaskStore() {
+            @Override public boolean available() { return false; }
+            @Override public TaskBinding create(TaskBinding binding) { throw new UnsupportedOperationException(); }
+            @Override public Optional<TaskBinding> get(String id) { return Optional.empty(); }
+            @Override public boolean delete(String id) { throw new UnsupportedOperationException(); }
+            @Override public boolean acquirePollLease(String id, String owner, long leaseUntil, long now) { return false; }
+            @Override public void updateRuntimeHints(String id, Long expiresAt, Long pollIntervalMs, long now) {}
+            @Override public void completePoll(String id, String owner, Long pollIntervalMs, Long nextPollAt, long now) {}
+            @Override public void failPoll(String id, String owner, Long nextPollAt, long now) {}
+            @Override public void updateStatusFingerprint(String id, String fingerprint, long now) {}
+        };
+    }
+
+    private record Fixture(GrpcMcpToolProvider provider) {}
+
+    private static final class FixedGrpcStore implements GrpcServiceStore {
+        private final GrpcServiceRecord service;
+        private final GrpcDiscoverySnapshot snapshot;
+        private FixedGrpcStore(GrpcServiceRecord service, GrpcDiscoverySnapshot snapshot) {
+            this.service = service;
+            this.snapshot = snapshot;
+        }
+        @Override public List<GrpcServiceRecord> list(boolean includeInactive) { return List.of(service); }
+        @Override public Optional<GrpcServiceRecord> get(String id) { return service.id().equals(id) ? Optional.of(service) : Optional.empty(); }
+        @Override public Optional<GrpcServiceRecord> findByName(String name) { return service.name().equals(name) ? Optional.of(service) : Optional.empty(); }
+        @Override public GrpcServiceRecord create(GrpcServiceRecord value) { throw new UnsupportedOperationException(); }
+        @Override public GrpcServiceRecord update(GrpcServiceRecord value, long expectedVersion) { throw new UnsupportedOperationException(); }
+        @Override public boolean delete(String id) { throw new UnsupportedOperationException(); }
+        @Override public Optional<GrpcDiscoverySnapshot> discovery(String serviceId) {
+            return service.id().equals(serviceId) ? Optional.of(snapshot) : Optional.empty();
+        }
+        @Override public GrpcDiscoverySnapshot saveDiscovery(GrpcDiscoverySnapshot value) { throw new UnsupportedOperationException(); }
+    }
+}

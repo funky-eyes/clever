@@ -22,7 +22,9 @@ import icu.funkye.clever.configuration.ConfigurationApi;
 import icu.funkye.clever.configuration.ConfigurationExportService;
 import icu.funkye.clever.configuration.ConfigurationImportService;
 import icu.funkye.clever.configuration.ImportStatusStore;
+import icu.funkye.clever.grpc.GrpcDynamicInvoker;
 import icu.funkye.clever.grpc.GrpcManagementApi;
+import icu.funkye.clever.grpc.GrpcMcpToolProvider;
 import icu.funkye.clever.grpc.GrpcReflectionClient;
 import icu.funkye.clever.grpc.GrpcReflectionService;
 import icu.funkye.clever.grpc.GrpcServiceStore;
@@ -105,6 +107,10 @@ public final class CleverApplication {
         RootService roots = new RootService(config);
         LocalToolExecutor localToolExecutor = localCatalog == null ? null : new LocalToolExecutor(config, platformMetrics);
         A2AExecutor a2aExecutor = a2aAgents == null ? null : new A2AExecutor(config, platformMetrics, telemetry);
+        UpstreamTargetPolicy grpcTargets = grpcServices == null ? null : new UpstreamTargetPolicy(
+                config.upstreamAllowedPrivateHosts(), config.upstreamAllowPrivateNetworks());
+        GrpcMcpToolProvider grpcTools = grpcServices == null ? null
+                : new GrpcMcpToolProvider(grpcServices, new GrpcDynamicInvoker(grpcTargets));
 
         Router router = new Router(platformMetrics, telemetry);
         router.get("/health", request -> GatewayResponse.json(200,
@@ -113,7 +119,7 @@ public final class CleverApplication {
         router.getPrefix("/console/", request -> GatewayResponse.classpathAsset(request.path(), "/static/"));
         router.post("/mcp", new McpGatewayHandler(
                 new RegistryMcpGatewayService(store, upstream, taskStore, serverStore, null, localCatalog,
-                        localToolExecutor, a2aAgents, a2aExecutor, platformMetrics), auth,
+                        localToolExecutor, a2aAgents, a2aExecutor, platformMetrics, grpcTools), auth,
                 config.authRequired(), subscriptions, null, platformMetrics));
         router.post("/servers/{id}/mcp", new VirtualServerMcpHandler(
                 serverStore, store, upstream, taskStore, auth, config.authRequired(), subscriptions, localCatalog,
@@ -129,8 +135,6 @@ public final class CleverApplication {
             new A2AManagementApi(a2aAgents, serverStore, auth, identities, a2aExecutor, a2aTargets, registryChanges, audit).register(router);
         }
         if (grpcServices != null) {
-            UpstreamTargetPolicy grpcTargets = new UpstreamTargetPolicy(
-                    config.upstreamAllowedPrivateHosts(), config.upstreamAllowPrivateNetworks());
             GrpcReflectionService grpcReflection = new GrpcReflectionService(
                     grpcServices, new GrpcReflectionClient(grpcTargets));
             new GrpcManagementApi(grpcServices, auth, identities, grpcTargets, grpcReflection, audit).register(router);

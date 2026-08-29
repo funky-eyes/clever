@@ -1,0 +1,157 @@
+package icu.funkye.clever.grpc;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import icu.funkye.clever.auth.PermissionPolicy;
+import icu.funkye.clever.auth.Principal;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
+
+/** Projects fresh durable gRPC reflection snapshots into the unified MCP Tool catalog. */
+public final class GrpcMcpToolProvider {
+    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final int MAX_EXPOSED_METHODS = 4096;
+    private static final int MAX_SLUG_CHARS = 28;
+    private final GrpcServiceStore store;
+    private final GrpcUnaryInvoker invoker;
+
+    public GrpcMcpToolProvider(GrpcServiceStore store, GrpcUnaryInvoker invoker) {
+        this.store = Objects.requireNonNull(store, "store");
+        this.invoker = Objects.requireNonNull(invoker, "invoker");
+    }
+
+    public List<Binding> list(Principal principal) throws Exception {
+        if (principal == null || !principal.hasPermission("grpc.read")) return List.of();
+        ArrayList<Binding> result = new ArrayList<>();
+        Set<String> names = new HashSet<>();
+        for (GrpcServiceRecord service : store.list(false)) {
+            if (!eligible(service, principal, "grpc.read")) continue;
+            Optional<GrpcDiscoverySnapshot> snapshot = freshSnapshot(service);
+            if (snapshot.isEmpty()) continue;
+            for (GrpcMethodDefinition method : snapshot.get().methods()) {
+                if (method.clientStreaming() || method.serverStreaming()) continue;
+                if (result.size() >= MAX_EXPOSED_METHODS) {
+                    throw new IllegalStateException("gRPC MCP tool catalog exceeds the bounded method limit");
+                }
+                Binding binding = new Binding(service, snapshot.get(), method, toolName(service, method));
+                if (!names.add(binding.toolName())) {
+                    throw new IllegalStateException("gRPC MCP tool name collision");
+                }
+                result.add(binding);
+            }
+        }
+        return List.copyOf(result);
+    }
+
+    public Optional<Binding> findForInvoke(String toolName, Principal principal) throws Exception {
+        if (toolName == null || toolName.isBlank() || principal == null || !principal.hasPermission("grpc.invoke")) {
+            return Optional.empty();
+        }
+        for (GrpcServiceRecord service : store.list(false)) {
+            if (!eligible(service, principal, "grpc.invoke")) continue;
+            Optional<GrpcDiscoverySnapshot> snapshot = freshSnapshot(service);
+            if (snapshot.isEmpty()) continue;
+            for (GrpcMethodDefinition method : snapshot.get().methods()) {
+                if (method.clientStreaming() || method.serverStreaming()) continue;
+                String candidate = toolName(service, method);
+                if (candidate.equals(toolName)) {
+                    return Optional.of(new Binding(service, snapshot.get(), method, candidate));
+                }
+            }
+        }
+        return Optional.empty();
+    }
+
+    public ObjectNode toolJson(Binding binding) {
+        ObjectNode node = JSON.createObjectNode();
+        node.put("name", binding.toolName());
+        String description = "Invoke gRPC " + binding.method().fullName() + " via " + binding.service().name();
+        if (binding.service().description() != null && !binding.service().description().isBlank()) {
+            description += ": " + binding.service().description();
+        }
+        node.put("description", description);
+        node.set("inputSchema", binding.method().inputSchema() == null
+                ? JSON.createObjectNode().put("type", "object") : binding.method().inputSchema().deepCopy());
+        if (binding.method().outputSchema() != null) node.set("outputSchema", binding.method().outputSchema().deepCopy());
+        ObjectNode meta = node.putObject("_meta");
+        meta.put("clever/provider", "grpc");
+        meta.put("clever/grpcServiceId", binding.service().id());
+        meta.put("clever/grpcServiceName", binding.service().name());
+        meta.put("clever/grpcMethod", binding.method().fullName());
+        meta.put("clever/grpcInputType", binding.method().inputType());
+        meta.put("clever/grpcOutputType", binding.method().outputType());
+        return node;
+    }
+
+    public JsonNode invoke(Binding binding, JsonNode arguments) throws Exception {
+        return invoker.invokeUnary(binding.service(), binding.snapshot(), binding.method(), arguments);
+    }
+
+    private Optional<GrpcDiscoverySnapshot> freshSnapshot(GrpcServiceRecord service) throws Exception {
+        Optional<GrpcDiscoverySnapshot> snapshot = store.discovery(service.id());
+        if (snapshot.isEmpty()) return Optional.empty();
+        GrpcDiscoverySnapshot value = snapshot.get();
+        if (!value.reachable() || value.configVersion() != service.version()) return Optional.empty();
+        return snapshot;
+    }
+
+    private static boolean eligible(GrpcServiceRecord service, Principal principal, String permission) {
+        return service.enabled() && PermissionPolicy.can(principal, permission,
+                service.visibility(), service.teamId(), service.ownerId());
+    }
+
+    public static String toolName(GrpcServiceRecord service, GrpcMethodDefinition method) {
+        String serviceSlug = slug(service.name(), "service");
+        String methodSlug = slug(method.methodName(), "method");
+        String digest = digest(service.id() + "\n" + method.fullName());
+        return "grpc_" + serviceSlug + "_" + methodSlug + "_" + digest;
+    }
+
+    private static String slug(String value, String fallback) {
+        StringBuilder result = new StringBuilder();
+        boolean underscore = false;
+        if (value != null) {
+            for (int i = 0; i < value.length() && result.length() < MAX_SLUG_CHARS; i++) {
+                char c = value.charAt(i);
+                boolean asciiAlphaNumeric = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+                        || (c >= '0' && c <= '9');
+                if (asciiAlphaNumeric) {
+                    result.append(c);
+                    underscore = false;
+                } else if (!underscore && result.length() > 0) {
+                    result.append('_');
+                    underscore = true;
+                }
+            }
+        }
+        while (!result.isEmpty() && result.charAt(result.length() - 1) == '_') result.setLength(result.length() - 1);
+        return result.isEmpty() ? fallback : result.toString();
+    }
+
+    private static String digest(String value) {
+        try {
+            byte[] bytes = MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(bytes, 0, 6);
+        } catch (Exception e) {
+            throw new IllegalStateException("SHA-256 is unavailable", e);
+        }
+    }
+
+    public record Binding(GrpcServiceRecord service, GrpcDiscoverySnapshot snapshot,
+                          GrpcMethodDefinition method, String toolName) {
+        public Binding {
+            Objects.requireNonNull(service, "service");
+            Objects.requireNonNull(snapshot, "snapshot");
+            Objects.requireNonNull(method, "method");
+            Objects.requireNonNull(toolName, "toolName");
+        }
+    }
+}

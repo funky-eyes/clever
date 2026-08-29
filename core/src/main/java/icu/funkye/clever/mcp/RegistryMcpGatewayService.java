@@ -9,6 +9,8 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.auth.PermissionPolicy;
 import icu.funkye.clever.auth.Principal;
+import icu.funkye.clever.grpc.GrpcInvocationException;
+import icu.funkye.clever.grpc.GrpcMcpToolProvider;
 import icu.funkye.clever.localcatalog.LocalCatalogStore;
 import icu.funkye.clever.localcatalog.LocalPromptRecord;
 import icu.funkye.clever.localcatalog.LocalResourceRecord;
@@ -42,6 +44,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService {
     private final LocalToolExecutor localToolExecutor;
     private final A2AAgentStore a2aAgents;
     private final A2AExecutor a2aExecutor;
+    private final GrpcMcpToolProvider grpcTools;
 
     public RegistryMcpGatewayService(RegistryStore store, McpUpstreamClient upstream, TaskStore taskStore) {
         this(store, upstream, taskStore, null, null, null, null, null, null);
@@ -71,6 +74,15 @@ public final class RegistryMcpGatewayService implements McpGatewayService {
                                      LocalCatalogStore localCatalog, LocalToolExecutor localToolExecutor,
                                      A2AAgentStore a2aAgents, A2AExecutor a2aExecutor,
                                      PlatformRuntimeMetrics metrics) {
+        this(store, upstream, taskStore, serverStore, serverScope, localCatalog, localToolExecutor,
+                a2aAgents, a2aExecutor, metrics, null);
+    }
+
+    public RegistryMcpGatewayService(RegistryStore store, McpUpstreamClient upstream, TaskStore taskStore,
+                                     ServerStore serverStore, ServerRecord serverScope,
+                                     LocalCatalogStore localCatalog, LocalToolExecutor localToolExecutor,
+                                     A2AAgentStore a2aAgents, A2AExecutor a2aExecutor,
+                                     PlatformRuntimeMetrics metrics, GrpcMcpToolProvider grpcTools) {
         this.store = store;
         this.upstream = upstream;
         this.tasks = new TaskProxyService(store, taskStore, upstream, serverStore, metrics);
@@ -80,6 +92,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService {
         this.localToolExecutor = localToolExecutor;
         this.a2aAgents = a2aAgents;
         this.a2aExecutor = a2aExecutor;
+        this.grpcTools = grpcTools;
     }
 
     @Override
@@ -123,6 +136,12 @@ public final class RegistryMcpGatewayService implements McpGatewayService {
                 if (!inServer(agent.id(), EntityKind.A2A)) continue;
                 if (!PermissionPolicy.can(request.principal(), "a2a.read", agent.visibility(), agent.teamId(), agent.ownerId())) continue;
                 ObjectNode node = a2aToolJson(agent);
+                if (McpHeaderCodec.validToolDefinition(node)) result.add(node);
+            }
+        }
+        if (grpcTools != null && serverScope == null && request.principal().hasPermission("grpc.read")) {
+            for (GrpcMcpToolProvider.Binding binding : grpcTools.list(request.principal())) {
+                ObjectNode node = grpcTools.toolJson(binding);
                 if (McpHeaderCodec.validToolDefinition(node)) result.add(node);
             }
         }
@@ -194,9 +213,25 @@ public final class RegistryMcpGatewayService implements McpGatewayService {
                     .filter(value -> inServer(value.id(), EntityKind.A2A))
                     .filter(value -> PermissionPolicy.can(request.principal(), "a2a.invoke", value.visibility(), value.teamId(), value.ownerId()));
         }
-        requireExactlyOne(federated.size() + (local.isPresent() ? 1 : 0) + (a2a.isPresent() ? 1 : 0), "tool", name);
+        Optional<GrpcMcpToolProvider.Binding> grpc = grpcTools == null || serverScope != null
+                ? Optional.empty() : grpcTools.findForInvoke(name, request.principal());
+        requireExactlyOne(federated.size() + (local.isPresent() ? 1 : 0) + (a2a.isPresent() ? 1 : 0)
+                + (grpc.isPresent() ? 1 : 0), "tool", name);
         JsonNode arguments = params.path("arguments");
         if (!arguments.isObject()) arguments = JSON.createObjectNode();
+        if (grpc.isPresent()) {
+            ObjectNode definition = grpcTools.toolJson(grpc.get());
+            McpHeaderCodec.validateToolCall(definition, arguments, request);
+            try {
+                return grpcToolResult(grpcTools.invoke(grpc.get(), arguments));
+            } catch (GrpcInvocationException failure) {
+                return grpcToolFailure(failure.statusCode());
+            } catch (IllegalArgumentException failure) {
+                throw new McpServiceException(-32602, "Invalid gRPC tool arguments");
+            } catch (IllegalStateException failure) {
+                throw new McpServiceException(-32603, "gRPC tool metadata is unavailable");
+            }
+        }
         if (a2a.isPresent()) {
             if (a2aExecutor == null) throw new McpServiceException(-32603, "A2A runtime is unavailable");
             ObjectNode definition = a2aToolJson(a2a.get());
@@ -334,6 +369,29 @@ public final class RegistryMcpGatewayService implements McpGatewayService {
         if (tool.description() != null) node.put("description", tool.description()); node.set("inputSchema", tool.inputSchema());
         if (tool.outputSchema() != null) node.set("outputSchema", tool.outputSchema());
         if (tool.annotations() != null) node.set("annotations", tool.annotations()); if (tool.meta() != null) node.set("_meta", tool.meta()); return node;
+    }
+
+    private static ObjectNode grpcToolResult(JsonNode payload) {
+        JsonNode value = payload == null ? JSON.nullNode() : payload;
+        ObjectNode result = JSON.createObjectNode();
+        ObjectNode content = result.putArray("content").addObject();
+        content.put("type", "text");
+        String text = value.isTextual() ? value.asText() : value.toString();
+        content.put("text", text.length() <= 65_536 ? text : "gRPC response is available in structuredContent");
+        result.set("structuredContent", value.deepCopy());
+        result.put("isError", false);
+        return result;
+    }
+
+    private static ObjectNode grpcToolFailure(String statusCode) {
+        String status = statusCode == null || statusCode.isBlank() ? "UNKNOWN" : statusCode;
+        ObjectNode result = JSON.createObjectNode();
+        ObjectNode content = result.putArray("content").addObject();
+        content.put("type", "text");
+        content.put("text", "gRPC call failed with status " + status);
+        result.putObject("structuredContent").put("grpcStatus", status);
+        result.put("isError", true);
+        return result;
     }
 
     private JsonNode invokeA2ATool(A2AAgentRecord agent, JsonNode arguments, GatewayRequest request) throws Exception {
