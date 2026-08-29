@@ -28,15 +28,17 @@ jobs:
           set -euo pipefail
           BASE=42e5673276460fb8427f138c4cb37e747804af4e
           EXPECTED_EMAIL=jianbin@apache.org
+          cp .sync/fix-0328-prod.py /tmp/fix-0328-prod.py
+          cp .sync/fix-0328-tests.py /tmp/fix-0328-tests.py
           git checkout --detach "$BASE"
 
-          python3 "$GITHUB_WORKSPACE/.sync/fix-0328-prod.py"
+          python3 /tmp/fix-0328-prod.py
           git add core/src/main/java/icu/funkye/clever/localcatalog/JsonSchemaOutputValidator.java
           git add core/src/main/java/icu/funkye/clever/localcatalog/OpenApiToolImportService.java
           git add core/src/test/java/icu/funkye/clever/localcatalog/OpenApiToolImportServiceTest.java
           GIT_AUTHOR_NAME='funky-eyes' GIT_AUTHOR_EMAIL="$EXPECTED_EMAIL" GIT_AUTHOR_DATE='2026-08-29T04:38:00Z' GIT_COMMITTER_NAME='funky-eyes' GIT_COMMITTER_EMAIL="$EXPECTED_EMAIL" GIT_COMMITTER_DATE='2026-08-29T04:38:00Z' git commit -m 'Fix bounded OpenAPI validation edge cases'
 
-          python3 "$GITHUB_WORKSPACE/.sync/fix-0328-tests.py"
+          python3 /tmp/fix-0328-tests.py
           git add core/src/test/java/icu/funkye/clever/nativeimage/NativeImageMetadataTest.java
           git add core/src/test/java/icu/funkye/clever/registry/JdbcRegistryStoreRefreshTest.java
           git add core/src/test/java/icu/funkye/clever/mcp/McpGatewayHandlerTest.java
