@@ -1,4 +1,4 @@
-target=f405e61d9035c4b13b393bff27653144c441f959
+base=f405e61d9035c4b13b393bff27653144c441f959
 expected_email=jianbin@apache.org
-trigger=20260829T1350+0800
-mode=validate-0.3.29-full-native
+trigger=20260829T1354+0800
+mode=document-verified-0.3.29
