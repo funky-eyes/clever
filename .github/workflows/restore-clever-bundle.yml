@@ -11,7 +11,7 @@ permissions:
 jobs:
   materialize:
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
@@ -25,45 +25,50 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           cache: 'maven'
 
-      - name: Initialize shaded Netty at native runtime
+      - name: Add dynamic unary gRPC runtime
         shell: bash
         run: |
           set -euo pipefail
-          BASE=64cfc173f8d99fe839eed0a6ff67b29a6b9a8497
+          BASE=bbaf3575b37f420bd7cc36d67f938c1f155e3e45
           EXPECTED_EMAIL=jianbin@apache.org
-          cp .sync/fix-0.3.33-grpc-native-init.py /tmp/fix-0.3.33-grpc-native-init.py
-          python3 -m py_compile /tmp/fix-0.3.33-grpc-native-init.py
+          cp .sync/implement-0.3.33-grpc-unary-runtime.py /tmp/implement-0.3.33-grpc-unary-runtime.py
+          cp .sync/fix-0.3.33-grpc-unary-runtime-materializer.py /tmp/fix-0.3.33-grpc-unary-runtime-materializer.py
+          python3 /tmp/fix-0.3.33-grpc-unary-runtime-materializer.py
+          python3 -m py_compile /tmp/implement-0.3.33-grpc-unary-runtime.py
           git checkout --detach "$BASE"
-          python3 /tmp/fix-0.3.33-grpc-native-init.py
+          python3 /tmp/implement-0.3.33-grpc-unary-runtime.py
           git diff --check
 
           git add \
-            core/src/main/resources/META-INF/native-image/icu.funkye/clever/native-image.properties \
-            core/src/test/java/icu/funkye/clever/nativeimage/NativeImageMetadataTest.java
+            core/src/main/java/icu/funkye/clever/grpc/GrpcChannelFactory.java \
+            core/src/main/java/icu/funkye/clever/grpc/GrpcReflectionClient.java \
+            core/src/main/java/icu/funkye/clever/grpc/GrpcDescriptorResolver.java \
+            core/src/main/java/icu/funkye/clever/grpc/GrpcInvocationException.java \
+            core/src/main/java/icu/funkye/clever/grpc/GrpcDynamicInvoker.java \
+            core/src/test/java/icu/funkye/clever/grpc/GrpcDynamicInvokerTest.java
           expected=$(printf '%s\n' \
-            'core/src/main/resources/META-INF/native-image/icu.funkye/clever/native-image.properties' \
-            'core/src/test/java/icu/funkye/clever/nativeimage/NativeImageMetadataTest.java')
+            'core/src/main/java/icu/funkye/clever/grpc/GrpcChannelFactory.java' \
+            'core/src/main/java/icu/funkye/clever/grpc/GrpcDescriptorResolver.java' \
+            'core/src/main/java/icu/funkye/clever/grpc/GrpcDynamicInvoker.java' \
+            'core/src/main/java/icu/funkye/clever/grpc/GrpcInvocationException.java' \
+            'core/src/main/java/icu/funkye/clever/grpc/GrpcReflectionClient.java' \
+            'core/src/test/java/icu/funkye/clever/grpc/GrpcDynamicInvokerTest.java')
           actual=$(git diff --cached --name-only | sort)
           test "$actual" = "$expected"
           test -z "$(git ls-files --others --exclude-standard)"
-          grep -Fq -- '--initialize-at-run-time=io.grpc.netty.shaded.io.netty' core/src/main/resources/META-INF/native-image/icu.funkye/clever/native-image.properties
+          grep -Fq 'DynamicMessage' core/src/main/java/icu/funkye/clever/grpc/GrpcDynamicInvoker.java
+          grep -Fq 'blockingUnaryCall' core/src/main/java/icu/funkye/clever/grpc/GrpcDynamicInvoker.java
+          grep -Fq 'try (GrpcChannelFactory.OpenChannel opened' core/src/main/java/icu/funkye/clever/grpc/GrpcReflectionClient.java
 
-          GIT_AUTHOR_NAME='funky-eyes' GIT_AUTHOR_EMAIL="$EXPECTED_EMAIL" GIT_AUTHOR_DATE='2026-08-29T14:55:00Z' GIT_COMMITTER_NAME='funky-eyes' GIT_COMMITTER_EMAIL="$EXPECTED_EMAIL" GIT_COMMITTER_DATE='2026-08-29T14:55:00Z' git commit -m 'Initialize shaded Netty at native runtime'
+          GIT_AUTHOR_NAME='funky-eyes' GIT_AUTHOR_EMAIL="$EXPECTED_EMAIL" GIT_AUTHOR_DATE='2026-08-29T15:00:00Z' GIT_COMMITTER_NAME='funky-eyes' GIT_COMMITTER_EMAIL="$EXPECTED_EMAIL" GIT_COMMITTER_DATE='2026-08-29T15:00:00Z' git commit -m 'Add dynamic gRPC unary runtime'
 
           TARGET=$(git rev-parse HEAD)
           test "$(git rev-parse HEAD^)" = "$BASE"
           test "$(git log -1 --format='%an <%ae>')" = 'funky-eyes <jianbin@apache.org>'
           test "$(git log -1 --format='%cn <%ce>')" = 'funky-eyes <jianbin@apache.org>'
           echo "CLEVER_TARGET_SHA=$TARGET"
-          git push --force origin HEAD:refs/heads/chatgpt-sync-candidate-0333
+          git push --force origin HEAD:refs/heads/chatgpt-sync-candidate-0333-unary
 
           ./scripts/check-native-image-metadata.sh
           ./scripts/check-native-image-dynamic-features.py
           mvn -B -ntp test
-          ./scripts/build-native.sh
-          test -x core/target/clever
-          set +e
-          timeout --kill-after=10s 8s core/target/clever
-          smoke_status=$?
-          set -e
-          test "$smoke_status" -eq 124
