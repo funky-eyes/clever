@@ -1,56 +1,66 @@
-# Clever 0.3.30-dev development checkpoint
+# Clever 0.3.31-dev development checkpoint
 
 ## Scope
 
-`0.3.30-dev` adds a bounded, resumable compliance-audit export surface on top of the durable JDBC audit store. The export path is read-only and remains deliberately separate from the destructive retention subsystem introduced in `0.3.29-dev`.
+`0.3.31-dev` closes the archive-before-delete gap left intentionally open in `0.3.30-dev`. It adds durable per-record archive receipts, server-verified record fingerprints, a bounded acknowledgement API, an opt-in receipt-gated retention policy, and global-only authorization for the compliance-audit control plane.
 
-## Export contract
+## Durable archive receipt model
 
-`GET /audit/export` requires the dedicated `audit.export` permission. It supports the existing user/action/resource/success filters plus an optional `from` bound, and returns `clever.audit.export.v1` pages in deterministic `timestamp ASC, id ASC` order.
+JDBC migration v5 creates `clever_audit_archive_receipt` keyed by `(destination,audit_id)` with immutable `content_sha256`, optional opaque `archive_ref`, `archived_at`, and required `acknowledged_by` provenance. The sidecar intentionally has no foreign key to `clever_audit_trail`: the acknowledgement API validates the live source record before insertion, while the receipt must survive later retention of that source row so the archive evidence is not destroyed together with the data it authorized for deletion.
 
-The first page fixes a `snapshot_to` time boundary before the export request's own audit record can be created. Continuation uses the returned `after_timestamp` + `after_id` keyset and is required to reuse the same `to` value. A continuation accepts that server-returned boundary even if the next Clever replica's wall clock is temporarily behind; a new export still rejects a caller-supplied `to` that is not earlier than the receiving node's request-start time. This avoids offset drift and prevents cross-replica clock skew from incorrectly rejecting a legitimate continuation.
+Receipt writes are bounded to 1..500 items, transactional, and race-safe. The JDBC implementation uses a savepoint around each primary-key insert so PostgreSQL-style transaction poisoning from a concurrent unique-key winner can be recovered without abandoning the surrounding batch. Same immutable receipt metadata is idempotent and counted as already present; a different fingerprint or archive reference for an existing `(destination,audit_id)` is a conflict and is never overwritten. The first `acknowledged_by` and acknowledgement time remain authoritative when another trusted archiver retries the same receipt.
 
-Pages default to 250 records and are capped at 500. A page returns `has_more` and, when needed, `next_cursor` containing `to`, `after_timestamp` and `after_id`. Cursor components are validated as a pair and against the export time range. The cursor is intentionally explicit in this stage rather than an opaque signed token, so clients must preserve their filters across continuation requests.
+## Stable record fingerprint
 
-## Storage semantics
+`AuditRecordFingerprint` defines `clever.audit.record.fingerprint.v1`, a SHA-256 over a fixed-order, length-prefixed encoding of every immutable `AuditRecord` field. Null and empty remain distinct, longs use fixed-width big-endian encoding, and booleans use one byte. The digest therefore does not depend on Jackson field ordering or whitespace.
 
-`AuditTrailStore` now exposes a read-only `exportPage(AuditExportQuery)` capability. The JDBC implementation applies the requested filters and time boundary, then advances with:
+`GET /audit/export` includes that digest as additive `content_sha256` metadata on each exported item.
+
+## Archive acknowledgement API
+
+`POST /audit/archive/receipts` requires global `audit.archive.ack` and accepts one destination plus 1..500 receipt items. Each item includes `audit_id`, `content_sha256`, and optional `archive_ref`.
+
+Before writing anything, Clever rejects duplicate IDs, batch-reads every referenced source record, rejects missing rows, and recomputes every submitted fingerprint. Only a fully validated batch reaches the atomic receipt-store operation. Every newly persisted receipt records the authenticated global principal subject as `acknowledged_by`; the response reports newly acknowledged versus already-present receipt counts. The acknowledgement operation itself is audited without copying fingerprints or archive references into audit context.
+
+The fingerprint binds an acknowledgement to the exact Clever audit record; it does not independently attest external storage durability. Trust in the archiver is represented by possession of the global acknowledgement permission.
+
+## Global audit authorization
+
+Compliance audit is not team-addressable. `GET /audit`, `GET /audit/{id}`, `GET /audit/export`, and `POST /audit/archive/receipts` now use a global-only permission gate.
+
+Team-role permissions do not satisfy this gate. API-token permissions are flattened in the existing token model, so any token with `teams != null` is explicitly rejected by `hasGlobalPermission`, including public-only tokens with an empty team set. Unrestricted tokens (`teams == null`), bootstrap credentials, and session/OIDC identities that actually hold a global permission remain valid.
+
+## Receipt-gated retention
+
+`CLEVER_AUDIT_RETENTION_REQUIRED_ARCHIVE_DESTINATION` is optional. When unset, `0.3.29` bounded retention semantics remain unchanged. When set together with enabled retention, every delete batch is restricted to rows where:
 
 ```text
-(timestamp > after_timestamp)
-OR (timestamp = after_timestamp AND id > after_id)
+timestamp < cutoff
+AND EXISTS receipt(destination = configured_destination, audit_id = row.id)
 ```
 
-It requests at most `limit + 1` rows, returns at most `limit`, and uses the extra row only to determine `has_more`. No export operation mutates audit state or invokes retention.
-
-This is a bounded time-window export, not a database transaction held open across HTTP pages. New rows normally fall above the fixed `to` boundary; a future archive-before-delete stage will use durable per-record archive receipts rather than relying on timestamps as a deletion watermark, which is important for multi-replica clock skew and late-arriving rows.
-
-## Security and auditability
-
-Export is intentionally separated from ordinary `audit.read`. Wildcard platform administrators retain access, while narrower roles must be granted `audit.export` explicitly. None of the built-in team/developer/viewer/platform-viewer roles gains export access implicitly. Every successful export page is itself recorded as `AuditAction.EXPORT` with only bounded operational context (`from`, `snapshot_to`, `limit`, continuation flag, result count and `has_more`); exported audit payloads are not copied into that context. Store failures are audited with a generic failure message rather than raw database details, and audit persistence remains best-effort so an audit-writer outage does not alter a successful read result.
-
-The exact `/audit/export` route is registered before `/audit/{id}` so `export` cannot be interpreted as an audit-record identifier.
-
-## Retention interaction
-
-`0.3.30-dev` does not claim an atomic archive-before-delete protocol. Concurrent retention can delete an older record before a later export page reaches it. Deployments that require guaranteed archival before deletion should leave retention disabled until a durable external archive workflow has consumed the required export window. Coordinating durable per-record archive receipts with retention is a follow-up stage rather than coupling external I/O to the request-time export endpoint.
+Selection and deletion stay bounded and oldest-first. A receipt for another destination cannot authorize deletion, a row exactly at the cutoff remains, and the receipt survives source-row deletion. Clever deliberately does not use an `archived_through_timestamp` watermark, avoiding unsafe assumptions under replica clock skew and late-arriving old timestamps.
 
 ## Verification boundary
 
-The authoritative `0.3.30-dev` lineage passes:
+The authoritative `0.3.31-dev` product lineage passes:
 
 - Native Image metadata guard;
 - deterministic dynamic-feature inventory guard;
-- the complete Maven/JUnit reactor on GraalVM 25: 259 tests, 0 failures, 0 errors, 2 skipped;
-- API contract tests for default time-boundary creation, keyset continuation, mandatory continuation `to`, cross-replica wall-clock skew, current-request exclusion and exact route precedence;
-- JDBC tests for bounded oldest-first pagination, same-timestamp ID continuation and filter preservation;
+- the complete Maven/JUnit reactor on GraalVM 25: 266 tests, 0 failures, 0 errors, 2 skipped;
+- H2 PostgreSQL/MySQL compatibility migration-v5 checks, including the absence of a source-row foreign key;
+- receipt idempotency/conflict and concurrent-primary-key recovery contracts;
+- destination-specific bounded deletion and strict cutoff behavior;
+- receipt-survives-source-retention regression coverage, including durable first-acknowledger provenance;
+- fingerprint golden-value/mutation tests and bounded batch acknowledgement validation;
+- global-vs-team/session/scoped-token authorization tests;
 - GraalVM 25 exact-reachability Native Image compilation;
 - native executable generation;
 - the bounded 8-second native startup/shutdown smoke gate.
 
 ## Next stage
 
-The next audit stage should add durable per-record archival receipts (scoped to an archive destination) and an opt-in retention gate that deletes only records acknowledged by the required destination. This avoids unsafe timestamp-only archive watermarks under multi-replica clock skew. Other roadmap follow-ups remain trace events/links, richer database/Netty saturation diagnostics and broader OpenTelemetry parity.
+Audit archive/retention now has an explicit per-record safety contract. The next roadmap slice can move to trace events/links and broader OpenTelemetry parity, followed by richer JDBC/Netty saturation diagnostics. A later audit operations slice may add receipt inventory/aging policy if long-term receipt lifecycle management becomes necessary; it must not weaken the archive-before-delete evidence contract by default.
 
 ## Git identity
 
