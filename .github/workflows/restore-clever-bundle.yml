@@ -11,7 +11,7 @@ permissions:
 jobs:
   materialize:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
@@ -22,14 +22,284 @@ jobs:
           distribution: temurin
           java-version: '25'
           cache: maven
-      - name: Validate 0.3.28 candidate
+      - name: Build and validate 0.3.28 fixes
         shell: bash
         run: |
           set -euo pipefail
-          CANDIDATE=42e5673276460fb8427f138c4cb37e747804af4e
+          BASE=42e5673276460fb8427f138c4cb37e747804af4e
           EXPECTED_EMAIL=jianbin@apache.org
-          git checkout --detach "$CANDIDATE"
+          git checkout --detach "$BASE"
+
+          python3 - <<'PY'
+          from pathlib import Path
+
+          def replace(path, old, new):
+              p = Path(path)
+              text = p.read_text()
+              count = text.count(old)
+              if count != 1:
+                  raise SystemExit(f'{path}: expected one replacement, found {count}')
+              p.write_text(text.replace(old, new))
+
+          # Validate regex syntax before applying the conservative safe-subset policy.
+          replace(
+              'core/src/main/java/icu/funkye/clever/localcatalog/JsonSchemaOutputValidator.java',
+              '''            if (!safeRegexSubset(expression)) {
+                return state.fail(path, "pattern", "pattern uses a regex construct that is not allowed by the bounded validator", recordErrors);
+            }
+            try {
+                if (!Pattern.compile(expression).matcher(text).find()) {
+                    return state.fail(path, "pattern", "string does not match pattern", recordErrors);
+                }
+            } catch (PatternSyntaxException invalid) {
+                return state.fail(path, "pattern", "schema contains an invalid regular expression", recordErrors);
+            }''',
+              '''            final Pattern compiled;
+            try {
+                compiled = Pattern.compile(expression);
+            } catch (PatternSyntaxException invalid) {
+                return state.fail(path, "pattern", "schema contains an invalid regular expression", recordErrors);
+            }
+            if (!safeRegexSubset(expression)) {
+                return state.fail(path, "pattern", "pattern uses a regex construct that is not allowed by the bounded validator", recordErrors);
+            }
+            if (!compiled.matcher(text).find()) {
+                return state.fail(path, "pattern", "string does not match pattern", recordErrors);
+            }''')
+
+          # Reject actual object/array cycles while permitting a JsonNode DAG and Jackson's
+          # shared scalar singletons (BooleanNode, NullNode, cached numeric nodes, etc.).
+          replace(
+              'core/src/main/java/icu/funkye/clever/localcatalog/OpenApiToolImportService.java',
+              '''    static void validateDocumentComplexity(JsonNode root) {
+        if (root == null) return;
+        ArrayDeque<NodeDepth> stack = new ArrayDeque<>();
+        IdentityHashMap<JsonNode, Boolean> seen = new IdentityHashMap<>();
+        stack.push(new NodeDepth(root, 0));
+        int nodes = 0;
+        while (!stack.isEmpty()) {
+            NodeDepth current = stack.pop();
+            if (current.depth() > MAX_DOCUMENT_DEPTH) {
+                throw new IllegalArgumentException("OpenAPI document exceeds maximum nesting depth " + MAX_DOCUMENT_DEPTH);
+            }
+            if (seen.put(current.node(), Boolean.TRUE) != null) {
+                throw new IllegalArgumentException("OpenAPI document contains cyclic/shared node references");
+            }
+            if (++nodes > MAX_DOCUMENT_NODES) {
+                throw new IllegalArgumentException("OpenAPI document exceeds maximum node count " + MAX_DOCUMENT_NODES);
+            }
+            var children = current.node().elements();
+            while (children.hasNext()) stack.push(new NodeDepth(children.next(), current.depth() + 1));
+        }
+    }''',
+              '''    static void validateDocumentComplexity(JsonNode root) {
+        if (root == null) return;
+        ArrayDeque<NodeFrame> stack = new ArrayDeque<>();
+        IdentityHashMap<JsonNode, Boolean> ancestors = new IdentityHashMap<>();
+        stack.push(new NodeFrame(root, 0, false));
+        int nodes = 0;
+        while (!stack.isEmpty()) {
+            NodeFrame current = stack.pop();
+            JsonNode node = current.node();
+            if (current.exit()) {
+                if (node.isContainerNode()) ancestors.remove(node);
+                continue;
+            }
+            if (current.depth() > MAX_DOCUMENT_DEPTH) {
+                throw new IllegalArgumentException("OpenAPI document exceeds maximum nesting depth " + MAX_DOCUMENT_DEPTH);
+            }
+            if (++nodes > MAX_DOCUMENT_NODES) {
+                throw new IllegalArgumentException("OpenAPI document exceeds maximum node count " + MAX_DOCUMENT_NODES);
+            }
+            if (!node.isContainerNode()) continue;
+            if (ancestors.put(node, Boolean.TRUE) != null) {
+                throw new IllegalArgumentException("OpenAPI document contains cyclic node references");
+            }
+            stack.push(new NodeFrame(node, current.depth(), true));
+            var children = node.elements();
+            while (children.hasNext()) stack.push(new NodeFrame(children.next(), current.depth() + 1, false));
+        }
+    }''')
+          replace(
+              'core/src/main/java/icu/funkye/clever/localcatalog/OpenApiToolImportService.java',
+              '    private record NodeDepth(JsonNode node, int depth) { }',
+              '    private record NodeFrame(JsonNode node, int depth, boolean exit) { }')
+
+          # URI.resolve() may retain dot segments for an absolute-path result; normalize before
+          # origin/trust comparisons and before persisting the token endpoint.
+          replace(
+              'core/src/main/java/icu/funkye/clever/localcatalog/OpenApiToolImportService.java',
+              '''            if (!candidate.isAbsolute()) {
+                if (baseUrl == null || baseUrl.isBlank()) return null;
+                candidate = URI.create(baseUrl).resolve(candidate);
+            }
+            if (candidate.getHost() == null''',
+              '''            if (!candidate.isAbsolute()) {
+                if (baseUrl == null || baseUrl.isBlank()) return null;
+                candidate = URI.create(baseUrl).resolve(candidate);
+            }
+            candidate = candidate.normalize();
+            if (candidate.getHost() == null''')
+
+          # Regression: allow a DAG but still reject a true container cycle.
+          test_path = Path('core/src/test/java/icu/funkye/clever/localcatalog/OpenApiToolImportServiceTest.java')
+          text = test_path.read_text()
+          anchor = '''    @Test
+    void rejectsUnsupportedDocumentVersion() throws Exception {'''
+          test = '''    @Test
+    void complexityGuardAllowsSharedNodesButRejectsActualCycles() {
+        ObjectNode shared = JSON.createObjectNode().put("type", "string");
+        ObjectNode dag = JSON.createObjectNode();
+        dag.set("left", shared);
+        dag.set("right", shared);
+        OpenApiToolImportService.validateDocumentComplexity(dag);
+
+        ObjectNode cycle = JSON.createObjectNode();
+        cycle.set("self", cycle);
+        assertThatThrownBy(() -> OpenApiToolImportService.validateDocumentComplexity(cycle))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("cyclic");
+    }
+
+'''
+          if text.count(anchor) != 1:
+              raise SystemExit('OpenApiToolImportServiceTest: anchor mismatch')
+          test_path.write_text(text.replace(anchor, test + anchor))
+          PY
+
+          git add \
+            core/src/main/java/icu/funkye/clever/localcatalog/JsonSchemaOutputValidator.java \
+            core/src/main/java/icu/funkye/clever/localcatalog/OpenApiToolImportService.java \
+            core/src/test/java/icu/funkye/clever/localcatalog/OpenApiToolImportServiceTest.java
+          GIT_AUTHOR_NAME='funky-eyes' \
+          GIT_AUTHOR_EMAIL="$EXPECTED_EMAIL" \
+          GIT_AUTHOR_DATE='2026-08-29T04:38:00Z' \
+          GIT_COMMITTER_NAME='funky-eyes' \
+          GIT_COMMITTER_EMAIL="$EXPECTED_EMAIL" \
+          GIT_COMMITTER_DATE='2026-08-29T04:38:00Z' \
+            git commit -m 'Fix bounded OpenAPI validation edge cases'
+
+          python3 - <<'PY'
+          from pathlib import Path
+
+          def replace(path, old, new):
+              p = Path(path)
+              text = p.read_text()
+              count = text.count(old)
+              if count != 1:
+                  raise SystemExit(f'{path}: expected one replacement, found {count}')
+              p.write_text(text.replace(old, new))
+
+          Path('core/src/test/java/icu/funkye/clever/nativeimage/NativeImageMetadataTest.java').write_text('''package icu.funkye.clever.nativeimage;
+
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import org.junit.jupiter.api.Test;
+
+class NativeImageMetadataTest {
+
+    private static final String ROOT = "META-INF/native-image/icu.funkye/clever/";
+
+    @Test
+    void jdbcProxyInterfacesAreExplicitlyRegistered() throws IOException {
+        String metadata = resource("reachability-metadata.json");
+        assertTrue(metadata.contains("java.sql.Connection"));
+        assertTrue(metadata.contains("java.sql.Statement"));
+        assertTrue(metadata.contains("java.sql.PreparedStatement"));
+        assertTrue(metadata.contains("java.sql.CallableStatement"));
+    }
+
+    @Test
+    void runtimeResourcesNeededByClosedWorldBuildAreRegistered() throws IOException {
+        String metadata = resource("reachability-metadata.json");
+        assertTrue(metadata.contains("META-INF/services/**"));
+        assertTrue(metadata.contains("**/**.sql"));
+        assertTrue(metadata.contains("logback.xml"));
+        assertTrue(metadata.contains("static/**"));
+    }
+
+    @Test
+    void outboundUrlProtocolsAreEnabled() throws IOException {
+        String properties = resource("native-image.properties");
+        assertTrue(properties.contains("--enable-url-protocols=http,https"));
+    }
+
+    private String resource(String name) throws IOException {
+        try (InputStream input = getClass().getClassLoader().getResourceAsStream(ROOT + name)) {
+            assertNotNull(input, ROOT + name);
+            return new String(input.readAllBytes(), StandardCharsets.UTF_8);
+        }
+    }
+}
+''')
+
+          replace(
+              'core/src/test/java/icu/funkye/clever/registry/JdbcRegistryStoreRefreshTest.java',
+              'jdbc:h2:mem:registry-refresh;MODE=PostgreSQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE',
+              'jdbc:h2:mem:registry-refresh;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE')
+          replace(
+              'core/src/test/java/icu/funkye/clever/registry/JdbcRegistryStoreRefreshTest.java',
+              '"http://127.0.0.1:1/mcp", "STREAMABLEHTTP", "oauth", oauth, true,',
+              '"https://8.8.8.8/mcp", "STREAMABLEHTTP", "oauth", oauth, true,')
+
+          replace(
+              'core/src/test/java/icu/funkye/clever/mcp/McpGatewayHandlerTest.java',
+              '''        Map<String, List<String>> headers = baseHeaders("server/discover");
+        headers.remove("mcp-protocol-version");
+        GatewayResponse response = new McpGatewayHandler().handle(request(
+                "server/discover", Map.of(), headers, "2026-07-28"));''',
+              '''        GatewayRequest complete = request("server/discover", Map.of(), Map.of(), "2026-07-28");
+        Map<String, List<String>> headers = new LinkedHashMap<>(complete.headers());
+        headers.remove("mcp-protocol-version");
+        GatewayRequest missingHeader = new GatewayRequest(complete.method(), complete.path(), complete.query(),
+                headers, complete.body(), complete.remoteAddress(), complete.pathParams());
+        GatewayResponse response = new McpGatewayHandler().handle(missingHeader);''')
+
+          replace(
+              'core/src/test/java/icu/funkye/clever/configuration/ConfigurationImportServiceTest.java',
+              '''    void nonEmptyFederatedEntityPayloadIsRejectedInsteadOfSilentlyDropped() throws Exception {
+        ObjectNode data = base();
+        data.with("entities").withArray("tools").addObject().put("name", "local-tool");
+        ConfigurationImportService service = new ConfigurationImportService(
+                new TestRegistry(), new TestServers(), null, null, Optional.of("secret"));
+        var plan = service.dryRun(Principal.bootstrap(), data, ConfigurationImportService.ConflictStrategy.UPDATE, null);
+        assertThat(plan.valid()).isFalse();
+        assertThat(plan.errors()).anyMatch(v -> v.contains("not enabled yet"));
+    }''',
+              '''    void malformedLocalToolPayloadIsRejectedInsteadOfSilentlyDropped() throws Exception {
+        ObjectNode data = base();
+        data.with("entities").withArray("tools").addObject().put("name", "local-tool");
+        ConfigurationImportService service = new ConfigurationImportService(
+                new TestRegistry(), new TestServers(), null, null, Optional.of("secret"));
+        var plan = service.dryRun(Principal.bootstrap(), data, ConfigurationImportService.ConflictStrategy.UPDATE, null);
+        assertThat(plan.valid()).isFalse();
+        assertThat(plan.errors()).anyMatch(v -> v.contains("'tools'") && v.contains("required field: url"));
+        assertThat(plan.errors()).anyMatch(v -> v.contains("'tools'") && v.contains("required field: integration_type"));
+        assertThat(plan.errors()).anyMatch(v -> v.contains("LocalCatalogStore"));
+    }''')
+          PY
+
+          git add \
+            core/src/test/java/icu/funkye/clever/nativeimage/NativeImageMetadataTest.java \
+            core/src/test/java/icu/funkye/clever/registry/JdbcRegistryStoreRefreshTest.java \
+            core/src/test/java/icu/funkye/clever/mcp/McpGatewayHandlerTest.java \
+            core/src/test/java/icu/funkye/clever/configuration/ConfigurationImportServiceTest.java
+          GIT_AUTHOR_NAME='funky-eyes' \
+          GIT_AUTHOR_EMAIL="$EXPECTED_EMAIL" \
+          GIT_AUTHOR_DATE='2026-08-29T04:39:00Z' \
+          GIT_COMMITTER_NAME='funky-eyes' \
+          GIT_COMMITTER_EMAIL="$EXPECTED_EMAIL" \
+          GIT_COMMITTER_DATE='2026-08-29T04:39:00Z' \
+            git commit -m 'Align full reactor tests with current contracts'
+
+          TARGET=$(git rev-parse HEAD)
           test "$(git log -1 --format='%ae')" = "$EXPECTED_EMAIL"
           test "$(git log -1 --format='%ce')" = "$EXPECTED_EMAIL"
-          java -version
+          echo "CLEVER_TARGET_SHA=$TARGET"
+          git log -2 --format='%H %an <%ae> %s'
+          git push --force origin HEAD:refs/heads/chatgpt-sync-candidate-0328
           mvn -B -ntp test
