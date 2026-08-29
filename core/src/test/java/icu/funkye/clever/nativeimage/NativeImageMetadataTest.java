@@ -49,6 +49,7 @@ class NativeImageMetadataTest {
     void nettyIsInitializedAtRuntime() throws IOException {
         String properties = resource("native-image.properties");
         assertTrue(properties.contains("--initialize-at-run-time=io.netty"));
+        assertTrue(properties.contains("--initialize-at-run-time=io.grpc.netty.shaded.io.netty"));
     }
 
     private String resource(String name) throws IOException {
