@@ -1212,7 +1212,7 @@ public final class ConfigurationImportService {
         JsonNode root = server.get("clever_associations");
         if (root == null || !root.isObject()) return Set.of();
         JsonNode values = root.get("a2a_agents");
-        if (values == null || !values.isArray()) return Set.of();
+        if (values == null || !values.isArray() || values.isEmpty()) return Set.of();
         requireA2AStore();
         LinkedHashSet<String> ids = new LinkedHashSet<>();
         for (JsonNode descriptor : values) {
@@ -1237,7 +1237,7 @@ public final class ConfigurationImportService {
         JsonNode root = server.get("clever_associations");
         if (root == null || !root.isObject()) return Set.of();
         JsonNode values = root.get("grpc_services");
-        if (values == null || !values.isArray()) return Set.of();
+        if (values == null || !values.isArray() || values.isEmpty()) return Set.of();
         requireGrpcStore();
         LinkedHashSet<String> ids = new LinkedHashSet<>();
         for (JsonNode descriptor : values) {
