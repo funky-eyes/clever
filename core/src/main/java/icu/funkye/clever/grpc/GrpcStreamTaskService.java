@@ -120,7 +120,7 @@ public final class GrpcStreamTaskService {
 
     public JsonNode get(JsonNode params, GatewayRequest request, String serverId) throws Exception {
         TaskCapability.require(params);
-        AuthorizedTask authorized = requireAuthorized(params, request, serverId);
+        AuthorizedTask authorized = requireAuthorizedInternal(params, request, serverId);
         long now = System.currentTimeMillis();
         GrpcStreamTaskState state = states.get(authorized.binding().id())
                 .orElseThrow(GrpcStreamTaskService::notFound);
@@ -140,7 +140,7 @@ public final class GrpcStreamTaskService {
 
     public JsonNode cancel(JsonNode params, GatewayRequest request, String serverId) throws Exception {
         TaskCapability.require(params);
-        AuthorizedTask authorized = requireAuthorized(params, request, serverId);
+        AuthorizedTask authorized = requireAuthorizedInternal(params, request, serverId);
         states.cancel(authorized.binding().id(), System.currentTimeMillis());
         GrpcServerStreamingInvoker.StreamCall call = activeCalls.remove(authorized.binding().id());
         if (call != null) call.cancel();
