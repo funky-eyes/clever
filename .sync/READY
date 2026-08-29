@@ -1,4 +1,4 @@
-base=afc11e48cc4a28004ef257309c6d65aa1da42cd5
+base=deb696036ee5e0cbaf032833269ce59c9951d712
 expected_email=jianbin@apache.org
-trigger=20260829T1300+0800
-mode=fix-graalvm25-resource-glob-and-native-smoke
+trigger=20260829T1303+0800
+mode=align-native-metadata-guard-and-smoke
