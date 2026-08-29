@@ -17,69 +17,58 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Document verified 0.3.31 audit archive contract
+      - name: Set up GraalVM 25
+        uses: graalvm/setup-graalvm@v1
+        with:
+          java-version: '25'
+          distribution: 'graalvm'
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          cache: 'maven'
+
+      - name: Add bounded span events and links
         shell: bash
         run: |
           set -euo pipefail
-          BASE=dbaf57652a56165c68a8bd6be17600c0738eb4d9
+          BASE=a583c5959b583d1a7ea1ea917be727d6ca0eb095
           EXPECTED_EMAIL=jianbin@apache.org
-          cp .sync/document-0.3.31-audit-archive-receipts.py /tmp/document-0.3.31.py
+          cp .sync/implement-0.3.32-span-events-links.py /tmp/implement-span-events-links.py
+          python3 -m py_compile /tmp/implement-span-events-links.py
           git checkout --detach "$BASE"
-          python3 /tmp/document-0.3.31.py
-
-          python3 - <<'PY'
-          from pathlib import Path
-
-          def replace_once(path, old, new):
-              p = Path(path)
-              text = p.read_text()
-              count = text.count(old)
-              if count != 1:
-                  raise SystemExit(f'{path}: expected one provenance docs anchor, found {count}')
-              p.write_text(text.replace(old, new, 1))
-
-          replace_once(
-              'README.md',
-              'Normal audit rows remain append-only, while receipts survive later deletion of the source audit row as durable evidence of the acknowledged destination, fingerprint, archive reference and acknowledgement time.',
-              'Normal audit rows remain append-only, while receipts survive later deletion of the source audit row as durable evidence of the acknowledged destination, fingerprint, archive reference, acknowledgement time, and the authenticated principal that performed the first acknowledgement. Idempotent retries never overwrite that original provenance.')
-
-          replace_once(
-              'DEV_PROGRESS_20260828_CURRENT.md',
-              'JDBC migration v5 creates `clever_audit_archive_receipt` keyed by `(destination,audit_id)` with immutable `content_sha256`, optional opaque `archive_ref`, and `archived_at`.',
-              'JDBC migration v5 creates `clever_audit_archive_receipt` keyed by `(destination,audit_id)` with immutable `content_sha256`, optional opaque `archive_ref`, `archived_at`, and required `acknowledged_by` provenance.')
-
-          replace_once(
-              'DEV_PROGRESS_20260828_CURRENT.md',
-              'Same immutable receipt metadata is idempotent and counted as already present; a different fingerprint or archive reference for an existing `(destination,audit_id)` is a conflict and is never overwritten.',
-              'Same immutable receipt metadata is idempotent and counted as already present; a different fingerprint or archive reference for an existing `(destination,audit_id)` is a conflict and is never overwritten. The first `acknowledged_by` and acknowledgement time remain authoritative when another trusted archiver retries the same receipt.')
-
-          replace_once(
-              'DEV_PROGRESS_20260828_CURRENT.md',
-              'Only a fully validated batch reaches the atomic receipt-store operation. The response reports newly acknowledged versus already-present receipt counts.',
-              'Only a fully validated batch reaches the atomic receipt-store operation. Every newly persisted receipt records the authenticated global principal subject as `acknowledged_by`; the response reports newly acknowledged versus already-present receipt counts.')
-
-          replace_once(
-              'DEV_PROGRESS_20260828_CURRENT.md',
-              '- receipt-survives-source-retention regression coverage;\n',
-              '- receipt-survives-source-retention regression coverage, including durable first-acknowledger provenance;\n')
-          PY
-
+          python3 /tmp/implement-span-events-links.py
           git diff --check
-          git add README.md DEV_PROGRESS_20260828_CURRENT.md
-          expected=$(printf '%s\n' 'DEV_PROGRESS_20260828_CURRENT.md' 'README.md')
+
+          git add \
+            core/src/main/java/icu/funkye/clever/observability/SpanData.java \
+            core/src/main/java/icu/funkye/clever/observability/SpanEvent.java \
+            core/src/main/java/icu/funkye/clever/observability/SpanLink.java \
+            core/src/main/java/icu/funkye/clever/observability/OtlpHttpTraceExporter.java \
+            core/src/test/java/icu/funkye/clever/observability/OtlpHttpTraceExporterTest.java \
+            core/src/test/java/icu/funkye/clever/observability/SpanDataTest.java
+
+          expected=$(printf '%s\n' \
+            'core/src/main/java/icu/funkye/clever/observability/OtlpHttpTraceExporter.java' \
+            'core/src/main/java/icu/funkye/clever/observability/SpanData.java' \
+            'core/src/main/java/icu/funkye/clever/observability/SpanEvent.java' \
+            'core/src/main/java/icu/funkye/clever/observability/SpanLink.java' \
+            'core/src/test/java/icu/funkye/clever/observability/OtlpHttpTraceExporterTest.java' \
+            'core/src/test/java/icu/funkye/clever/observability/SpanDataTest.java')
           actual=$(git diff --cached --name-only | sort)
           test "$actual" = "$expected"
           test -z "$(git ls-files --others --exclude-standard)"
-          grep -Fq '266 tests, 0 failures, 0 errors, 2 skipped' DEV_PROGRESS_20260828_CURRENT.md
-          grep -Fq 'acknowledged_by' DEV_PROGRESS_20260828_CURRENT.md
-          grep -Fq 'authenticated principal that performed the first acknowledgement' README.md
-          grep -Fq 'CLEVER_AUDIT_RETENTION_REQUIRED_ARCHIVE_DESTINATION' README.md
+          grep -Fq 'MAX_EVENTS = 16' core/src/main/java/icu/funkye/clever/observability/SpanData.java
+          grep -Fq 'MAX_LINKS = 8' core/src/main/java/icu/funkye/clever/observability/SpanData.java
+          grep -Fq '\"events\"' core/src/main/java/icu/funkye/clever/observability/OtlpHttpTraceExporter.java
+          grep -Fq '\"links\"' core/src/main/java/icu/funkye/clever/observability/OtlpHttpTraceExporter.java
 
-          GIT_AUTHOR_NAME='funky-eyes' GIT_AUTHOR_EMAIL="$EXPECTED_EMAIL" GIT_AUTHOR_DATE='2026-08-29T13:12:00Z' GIT_COMMITTER_NAME='funky-eyes' GIT_COMMITTER_EMAIL="$EXPECTED_EMAIL" GIT_COMMITTER_DATE='2026-08-29T13:12:00Z' git commit -m 'Document archive-gated audit retention'
+          GIT_AUTHOR_NAME='funky-eyes' GIT_AUTHOR_EMAIL="$EXPECTED_EMAIL" GIT_AUTHOR_DATE='2026-08-29T13:18:00Z' GIT_COMMITTER_NAME='funky-eyes' GIT_COMMITTER_EMAIL="$EXPECTED_EMAIL" GIT_COMMITTER_DATE='2026-08-29T13:18:00Z' git commit -m 'Add bounded span events and links'
 
           TARGET=$(git rev-parse HEAD)
           test "$(git rev-parse HEAD^)" = "$BASE"
           test "$(git log -1 --format='%an <%ae>')" = 'funky-eyes <jianbin@apache.org>'
           test "$(git log -1 --format='%cn <%ce>')" = 'funky-eyes <jianbin@apache.org>'
           echo "CLEVER_TARGET_SHA=$TARGET"
-          git push --force origin HEAD:refs/heads/chatgpt-sync-candidate-0331
+          git push --force origin HEAD:refs/heads/chatgpt-sync-candidate-0332
+
+          ./scripts/check-native-image-metadata.sh
+          ./scripts/check-native-image-dynamic-features.py
+          mvn -B -ntp test
