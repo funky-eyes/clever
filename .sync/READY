@@ -1,5 +1,4 @@
-base=ca3322c8d91f4d1abaa59a07835a20dd1ae0477e
-patch=b04ba968163c44dc1cab052a2109096751369ebc
+target=a6f5fa727eca59c6e6db83f5afaf5d70a93e1e5f
 expected_email=jianbin@apache.org
-trigger=20260829T1456+0800
-mode=0.3.31-final-audit-archive-receipt-jvm-gate
+trigger=20260829T1500+0800
+mode=0.3.31-final-native-image-gate
