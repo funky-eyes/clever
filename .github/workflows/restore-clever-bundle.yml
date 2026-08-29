@@ -11,38 +11,51 @@ permissions:
 jobs:
   materialize:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Set up JDK 25
-        uses: actions/setup-java@v4
+      - name: Set up GraalVM 25
+        uses: graalvm/setup-graalvm@v1
         with:
-          distribution: temurin
           java-version: '25'
-          cache: maven
-      - name: Finalize and validate 0.3.28
+          distribution: 'graalvm'
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          cache: 'maven'
+      - name: Fix and validate GraalVM 25 resource metadata
         shell: bash
         run: |
           set -euo pipefail
-          BASE=435514307b6e793771436548666f49971351dc2f
+          BASE=afc11e48cc4a28004ef257309c6d65aa1da42cd5
           EXPECTED_EMAIL=jianbin@apache.org
           git checkout --detach "$BASE"
 
-          sed -i 's/OAuth clientCredentials scheme/OAuth client credentials scheme/g' core/src/main/java/icu/funkye/clever/localcatalog/OpenApiToolImportService.java
-          git add core/src/main/java/icu/funkye/clever/localcatalog/OpenApiToolImportService.java
-          GIT_AUTHOR_NAME='funky-eyes' GIT_AUTHOR_EMAIL="$EXPECTED_EMAIL" GIT_AUTHOR_DATE='2026-08-29T04:48:00Z' GIT_COMMITTER_NAME='funky-eyes' GIT_COMMITTER_EMAIL="$EXPECTED_EMAIL" GIT_COMMITTER_DATE='2026-08-29T04:48:00Z' git commit -m 'Polish OAuth client credential diagnostics'
+          python3 -c 'import json; from pathlib import Path; p=Path("core/src/main/resources/META-INF/native-image/icu.funkye/clever/reachability-metadata.json"); d=json.loads(p.read_text()); d["resources"]=[r for r in d["resources"] if r.get("glob") != "**/**.sql"]; p.write_text(json.dumps(d, indent=2) + "\n")'
+          sed -i '/assertTrue(metadata.contains("\*\*\/\*\*\.sql"));/d' core/src/test/java/icu/funkye/clever/nativeimage/NativeImageMetadataTest.java
+          ! grep -R -F '"**/**.sql"' core/src/main/resources/META-INF/native-image core/src/test/java/icu/funkye/clever/nativeimage
 
-          sed -i 's/resolve(__dirname,/resolve(import.meta.dirname,/' console/src/main/frontend/vite.config.ts
-          git add console/src/main/frontend/vite.config.ts
-          GIT_AUTHOR_NAME='funky-eyes' GIT_AUTHOR_EMAIL="$EXPECTED_EMAIL" GIT_AUTHOR_DATE='2026-08-29T04:49:00Z' GIT_COMMITTER_NAME='funky-eyes' GIT_COMMITTER_EMAIL="$EXPECTED_EMAIL" GIT_COMMITTER_DATE='2026-08-29T04:49:00Z' git commit -m 'Adopt native Vite config path semantics'
+          git add core/src/main/resources/META-INF/native-image/icu.funkye/clever/reachability-metadata.json
+          git add core/src/test/java/icu/funkye/clever/nativeimage/NativeImageMetadataTest.java
+          GIT_AUTHOR_NAME='funky-eyes' GIT_AUTHOR_EMAIL="$EXPECTED_EMAIL" GIT_AUTHOR_DATE='2026-08-29T04:52:00Z' GIT_COMMITTER_NAME='funky-eyes' GIT_COMMITTER_EMAIL="$EXPECTED_EMAIL" GIT_COMMITTER_DATE='2026-08-29T04:52:00Z' git commit -m 'Fix GraalVM 25 resource glob metadata'
 
           TARGET=$(git rev-parse HEAD)
           test "$(git log -1 --format='%ae')" = "$EXPECTED_EMAIL"
           test "$(git log -1 --format='%ce')" = "$EXPECTED_EMAIL"
-          ! grep -q '__dirname' console/src/main/frontend/vite.config.ts
           echo "CLEVER_TARGET_SHA=$TARGET"
-          git log -4 --format='%H %an <%ae> %s'
           git push --force origin HEAD:refs/heads/chatgpt-sync-candidate-0328
+
+          ./scripts/check-native-image-metadata.sh
+          ./scripts/check-native-image-dynamic-features.py
           mvn -B -ntp test
+          ./scripts/build-native.sh
+
+          test -x core/target/clever
+          set +e
+          timeout 8s core/target/clever >/tmp/clever-native-startup.txt 2>&1
+          status=$?
+          set -e
+          if [ "$status" -ne 124 ]; then
+            cat /tmp/clever-native-startup.txt
+            exit 1
+          fi
