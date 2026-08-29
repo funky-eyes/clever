@@ -36,6 +36,15 @@ jobs:
           python3 /tmp/implement-audit-export.py
           git diff --check
 
+          git add core/src/main/java/icu/funkye/clever/CleverApplication.java
+          git add core/src/main/java/icu/funkye/clever/audit/AuditApi.java
+          git add core/src/main/java/icu/funkye/clever/audit/AuditExportPage.java
+          git add core/src/main/java/icu/funkye/clever/audit/AuditExportQuery.java
+          git add core/src/main/java/icu/funkye/clever/audit/AuditTrailStore.java
+          git add core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcAuditTrailStore.java
+          git add core/src/test/java/icu/funkye/clever/audit/AuditExportQueryTest.java
+          git add core/src/test/java/icu/funkye/clever/persistence/JdbcAuditTrailStoreTest.java
+
           expected=$(printf '%s\n' \
             'core/src/main/java/icu/funkye/clever/CleverApplication.java' \
             'core/src/main/java/icu/funkye/clever/audit/AuditApi.java' \
@@ -45,19 +54,12 @@ jobs:
             'core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcAuditTrailStore.java' \
             'core/src/test/java/icu/funkye/clever/audit/AuditExportQueryTest.java' \
             'core/src/test/java/icu/funkye/clever/persistence/JdbcAuditTrailStoreTest.java')
-          actual=$(git diff --name-only | sort)
+          actual=$(git diff --cached --name-only | sort)
           test "$actual" = "$expected"
+          test -z "$(git ls-files --others --exclude-standard)"
           grep -Fq 'audit.export' core/src/main/java/icu/funkye/clever/audit/AuditApi.java
           grep -Fq 'timestamp ASC,id ASC' core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcAuditTrailStore.java
 
-          git add core/src/main/java/icu/funkye/clever/CleverApplication.java
-          git add core/src/main/java/icu/funkye/clever/audit/AuditApi.java
-          git add core/src/main/java/icu/funkye/clever/audit/AuditExportPage.java
-          git add core/src/main/java/icu/funkye/clever/audit/AuditExportQuery.java
-          git add core/src/main/java/icu/funkye/clever/audit/AuditTrailStore.java
-          git add core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcAuditTrailStore.java
-          git add core/src/test/java/icu/funkye/clever/audit/AuditExportQueryTest.java
-          git add core/src/test/java/icu/funkye/clever/persistence/JdbcAuditTrailStoreTest.java
           GIT_AUTHOR_NAME='funky-eyes' GIT_AUTHOR_EMAIL="$EXPECTED_EMAIL" GIT_AUTHOR_DATE='2026-08-29T06:16:00Z' GIT_COMMITTER_NAME='funky-eyes' GIT_COMMITTER_EMAIL="$EXPECTED_EMAIL" GIT_COMMITTER_DATE='2026-08-29T06:16:00Z' git commit -m 'Add bounded audit export pages'
 
           TARGET=$(git rev-parse HEAD)
