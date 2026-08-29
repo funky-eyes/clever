@@ -53,7 +53,12 @@ final class GrpcChannelFactory {
                 builder.sslContext(ssl.build());
             }
             ManagedChannel managed = builder.build();
-            return new OpenChannel(managed, attachMetadata(managed, service.grpcMetadata()));
+            try {
+                return new OpenChannel(managed, attachMetadata(managed, service.grpcMetadata()));
+            } catch (GrpcReflectionException failure) {
+                managed.shutdownNow();
+                throw failure;
+            }
         } catch (GrpcReflectionException e) {
             throw e;
         } catch (Exception e) {
