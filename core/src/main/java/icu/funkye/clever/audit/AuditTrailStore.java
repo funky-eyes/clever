@@ -1,11 +1,22 @@
 package icu.funkye.clever.audit;
 
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 public interface AuditTrailStore {
     void append(AuditRecord record) throws Exception;
     Optional<AuditRecord> get(String id) throws Exception;
+
+    /** Bounded batch lookup used to validate archive acknowledgements without widening read API semantics. */
+    default Map<String, AuditRecord> getAll(List<String> ids) throws Exception {
+        if (ids == null || ids.size() > 500) throw new IllegalArgumentException("audit id batch must contain at most 500 items");
+        Map<String, AuditRecord> result = new LinkedHashMap<>();
+        for (String id : ids) get(id).ifPresent(record -> result.put(record.id(), record));
+        return Map.copyOf(result);
+    }
+
     List<AuditRecord> search(AuditQuery query) throws Exception;
 
     /** Stable, read-only oldest-first export page. Implementations must not mutate audit state. */

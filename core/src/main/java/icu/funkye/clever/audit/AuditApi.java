@@ -9,8 +9,13 @@ import icu.funkye.clever.management.ApiSecurity;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.routing.Router;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.function.LongSupplier;
 
 /** Platform-admin compliance audit read API. */
@@ -35,6 +40,8 @@ public final class AuditApi {
     public void register(Router router) {
         router.get("/audit", ApiSecurity.permission(auth, "audit.read", this::search));
         router.get("/audit/export", ApiSecurity.permission(auth, "audit.export", this::export));
+        router.post("/audit/archive/receipts",
+                ApiSecurity.permission(auth, "audit.archive.ack", this::acknowledgeArchiveReceipts));
         router.get("/audit/{id}", ApiSecurity.permission(auth, "audit.read", this::get));
     }
 
@@ -81,7 +88,11 @@ public final class AuditApi {
         try {
             AuditExportPage page = store.exportPage(query);
             ArrayNode items = JSON.createArrayNode();
-            for (AuditRecord record : page.items()) items.add(json(record));
+            for (AuditRecord record : page.items()) {
+                ObjectNode item = json(record);
+                item.put("content_sha256", AuditRecordFingerprint.sha256(record));
+                items.add(item);
+            }
             ObjectNode response = JSON.createObjectNode();
             response.put("schema", "clever.audit.export.v1");
             response.put("order", "timestamp_asc_id_asc");
@@ -107,6 +118,70 @@ public final class AuditApi {
             auditContext.put("error_type", e.getClass().getSimpleName());
             audit.log(request, AuditAction.EXPORT, "audit", null, "compliance-audit-export",
                     false, "Audit export failed", auditContext);
+            throw e;
+        }
+    }
+
+    GatewayResponse acknowledgeArchiveReceipts(GatewayRequest request) throws Exception {
+        ObjectNode body = objectBody(request);
+        String destination = AuditArchiveReceipt.normalizeDestination(requiredText(body, "destination"));
+        JsonNode itemsNode = body.get("items");
+        if (itemsNode == null || !itemsNode.isArray() || itemsNode.isEmpty() || itemsNode.size() > 500) {
+            throw new IllegalArgumentException("items must be an array containing between 1 and 500 receipts");
+        }
+
+        List<AuditArchiveReceipt> seeds = new ArrayList<>(itemsNode.size());
+        List<String> auditIds = new ArrayList<>(itemsNode.size());
+        Set<String> seen = new HashSet<>();
+        for (JsonNode node : itemsNode) {
+            if (node == null || !node.isObject()) throw new IllegalArgumentException("each receipt must be an object");
+            String auditId = requiredText(node, "audit_id");
+            String hash = requiredText(node, "content_sha256");
+            String archiveRef = nullableText(node, "archive_ref");
+            AuditArchiveReceipt seed = new AuditArchiveReceipt(destination, auditId, hash, archiveRef, 0L);
+            if (!seen.add(seed.auditId())) throw new IllegalArgumentException("duplicate audit_id in receipt batch: " + seed.auditId());
+            seeds.add(seed);
+            auditIds.add(seed.auditId());
+        }
+
+        Map<String, AuditRecord> records = store.getAll(auditIds);
+        if (records.size() != seeds.size()) {
+            return ApiSecurity.error(404, "One or more audit records were not found");
+        }
+        for (AuditArchiveReceipt seed : seeds) {
+            AuditRecord record = records.get(seed.auditId());
+            if (record == null) return ApiSecurity.error(404, "One or more audit records were not found");
+            if (!seed.contentSha256().equals(AuditRecordFingerprint.sha256(record))) {
+                return ApiSecurity.error(409, "content_sha256 does not match the current audit record");
+            }
+        }
+
+        long archivedAt = clock.getAsLong();
+        List<AuditArchiveReceipt> receipts = new ArrayList<>(seeds.size());
+        for (AuditArchiveReceipt seed : seeds) {
+            receipts.add(new AuditArchiveReceipt(
+                    seed.destination(), seed.auditId(), seed.contentSha256(), seed.archiveRef(), archivedAt));
+        }
+
+        ObjectNode auditContext = AuditTrailService.context();
+        auditContext.put("destination", destination);
+        auditContext.put("requested_count", receipts.size());
+        try {
+            AuditArchiveReceiptWriteResult result = store.acknowledgeArchiveReceipts(receipts);
+            auditContext.put("acknowledged_count", result.acknowledged());
+            auditContext.put("existing_count", result.existing());
+            audit.log(request, AuditAction.UPDATE, "audit_archive_receipt", null, destination,
+                    true, null, auditContext);
+            ObjectNode response = JSON.createObjectNode();
+            response.put("destination", destination);
+            response.put("acknowledged", result.acknowledged());
+            response.put("existing", result.existing());
+            response.put("total", result.total());
+            return GatewayResponse.json(200, response.toString());
+        } catch (Exception e) {
+            auditContext.put("error_type", e.getClass().getSimpleName());
+            audit.log(request, AuditAction.UPDATE, "audit_archive_receipt", null, destination,
+                    false, "Archive receipt acknowledgement failed", auditContext);
             throw e;
         }
     }
@@ -162,6 +237,25 @@ public final class AuditApi {
             }
         }
         return node;
+    }
+
+    private static ObjectNode objectBody(GatewayRequest request) throws Exception {
+        JsonNode body = JSON.readTree(request.body());
+        if (body == null || !body.isObject()) throw new IllegalArgumentException("JSON object body required");
+        return (ObjectNode) body;
+    }
+
+    private static String requiredText(JsonNode body, String field) {
+        String value = nullableText(body, field);
+        if (value == null || value.isBlank()) throw new IllegalArgumentException(field + " is required");
+        return value;
+    }
+
+    private static String nullableText(JsonNode body, String field) {
+        JsonNode value = body.get(field);
+        if (value == null || value.isNull()) return null;
+        if (!value.isTextual()) throw new IllegalArgumentException(field + " must be a string");
+        return value.asText();
     }
 
     private static void put(ObjectNode node, String name, String value) {

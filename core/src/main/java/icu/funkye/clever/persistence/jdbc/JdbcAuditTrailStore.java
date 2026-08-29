@@ -83,6 +83,34 @@ public final class JdbcAuditTrailStore implements AuditTrailStore {
     }
 
     @Override
+    public Map<String, AuditRecord> getAll(List<String> ids) throws Exception {
+        if (ids == null || ids.size() > 500) throw new IllegalArgumentException("audit id batch must contain at most 500 items");
+        if (ids.isEmpty()) return Map.of();
+        java.util.LinkedHashSet<String> unique = new java.util.LinkedHashSet<>();
+        for (String id : ids) {
+            if (id == null || id.isBlank() || id.trim().length() > 64) {
+                throw new IllegalArgumentException("audit id must be between 1 and 64 characters");
+            }
+            unique.add(id.trim());
+        }
+        String placeholders = String.join(",", java.util.Collections.nCopies(unique.size(), "?"));
+        try (Connection connection = dataSource.getConnection();
+             PreparedStatement statement = connection.prepareStatement(
+                     "SELECT " + SELECT_COLUMNS + " FROM clever_audit_trail WHERE id IN (" + placeholders + ")")) {
+            int i = 1;
+            for (String id : unique) statement.setString(i++, id);
+            try (ResultSet result = statement.executeQuery()) {
+                Map<String, AuditRecord> records = new LinkedHashMap<>();
+                while (result.next()) {
+                    AuditRecord record = read(result);
+                    records.put(record.id(), record);
+                }
+                return Map.copyOf(records);
+            }
+        }
+    }
+
+    @Override
     public List<AuditRecord> search(AuditQuery query) throws Exception {
         StringBuilder sql = new StringBuilder("SELECT ").append(SELECT_COLUMNS)
                 .append(" FROM clever_audit_trail WHERE 1=1");

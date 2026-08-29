@@ -5,6 +5,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
@@ -12,6 +14,7 @@ import icu.funkye.clever.routing.RouteMatch;
 import icu.funkye.clever.routing.Router;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -36,6 +39,8 @@ class AuditApiTest {
         assertThat(body.path("order").asText()).isEqualTo("timestamp_asc_id_asc");
         assertThat(body.path("snapshot_to").asLong()).isEqualTo(999L);
         assertThat(body.path("count").asInt()).isEqualTo(2);
+        assertThat(body.path("items").get(0).path("content_sha256").asText())
+                .isEqualTo(AuditRecordFingerprint.sha256(record("a1", 200)));
         assertThat(body.path("has_more").asBoolean()).isTrue();
         assertThat(body.path("next_cursor").path("to").asLong()).isEqualTo(999L);
         assertThat(body.path("next_cursor").path("after_timestamp").asLong()).isEqualTo(300L);
@@ -113,6 +118,58 @@ class AuditApiTest {
     }
 
     @Test
+    void acknowledgesOnlyReceiptsMatchingTheCurrentAuditFingerprint() throws Exception {
+        ReceiptStore store = new ReceiptStore(List.of(record("a1", 200), record("a2", 300)));
+        AuditApi api = new AuditApi(null, store, new AuditTrailService(store, null), () -> 5_000L);
+        ObjectNode body = JSON.createObjectNode();
+        body.put("destination", "compliance-primary");
+        ArrayNode items = body.putArray("items");
+        items.addObject().put("audit_id", "a1")
+                .put("content_sha256", AuditRecordFingerprint.sha256(record("a1", 200)))
+                .put("archive_ref", "objects/a1");
+        items.addObject().put("audit_id", "a2")
+                .put("content_sha256", AuditRecordFingerprint.sha256(record("a2", 300)));
+
+        GatewayResponse response = api.acknowledgeArchiveReceipts(post(body));
+        JsonNode responseBody = JSON.readTree(response.body());
+        assertThat(response.status()).isEqualTo(200);
+        assertThat(responseBody.path("destination").asText()).isEqualTo("compliance-primary");
+        assertThat(responseBody.path("acknowledged").asInt()).isEqualTo(2);
+        assertThat(responseBody.path("existing").asInt()).isZero();
+        assertThat(store.receipts).hasSize(2);
+        assertThat(store.receipts).allMatch(receipt -> receipt.archivedAt() == 5_000L);
+        assertThat(store.receipts.getFirst().archiveRef()).isEqualTo("objects/a1");
+
+        assertThat(store.appended).hasSize(1);
+        AuditRecord acknowledgementAudit = store.appended.getFirst();
+        assertThat(acknowledgementAudit.action()).isEqualTo(AuditAction.UPDATE);
+        assertThat(acknowledgementAudit.resourceType()).isEqualTo("audit_archive_receipt");
+        JsonNode context = JSON.readTree(acknowledgementAudit.contextJson());
+        assertThat(context.path("destination").asText()).isEqualTo("compliance-primary");
+        assertThat(context.path("requested_count").asInt()).isEqualTo(2);
+        assertThat(context.has("content_sha256")).isFalse();
+        assertThat(context.has("archive_ref")).isFalse();
+    }
+
+    @Test
+    void rejectsMissingOrMismatchedArchiveReceiptRecordsWithoutPersistingReceipts() throws Exception {
+        ReceiptStore store = new ReceiptStore(List.of(record("a1", 200)));
+        AuditApi api = new AuditApi(null, store, new AuditTrailService(store, null), () -> 5_000L);
+
+        ObjectNode missing = JSON.createObjectNode();
+        missing.put("destination", "primary");
+        missing.putArray("items").addObject().put("audit_id", "missing").put("content_sha256", "1".repeat(64));
+        assertThat(api.acknowledgeArchiveReceipts(post(missing)).status()).isEqualTo(404);
+        assertThat(store.receipts).isEmpty();
+
+        ObjectNode mismatch = JSON.createObjectNode();
+        mismatch.put("destination", "primary");
+        mismatch.putArray("items").addObject().put("audit_id", "a1").put("content_sha256", "f".repeat(64));
+        assertThat(api.acknowledgeArchiveReceipts(post(mismatch)).status()).isEqualTo(409);
+        assertThat(store.receipts).isEmpty();
+    }
+
+    @Test
     void registersTheExactExportRouteBeforeTheAuditIdRoute() {
         RecordingStore store = new RecordingStore(new AuditExportPage(List.of(), false));
         AuditApi api = new AuditApi(null, store, new AuditTrailService(store, null), () -> 1_000L);
@@ -129,11 +186,42 @@ class AuditApiTest {
                 .withPrincipal(Principal.bootstrap());
     }
 
+    private static GatewayRequest post(ObjectNode body) throws Exception {
+        return new GatewayRequest("POST", "/audit/archive/receipts", null, Map.of(),
+                JSON.writeValueAsBytes(body), null).withPrincipal(Principal.bootstrap());
+    }
+
     private static AuditRecord record(String id, long timestamp) {
         return new AuditRecord(id, timestamp, "corr-" + id, AuditAction.UPDATE,
                 "gateway", "g-" + id, "gateway-" + id, "u1", "u1@example.test", null,
                 "127.0.0.1", "test", "/gateways/g-" + id, "PUT", "session",
                 "restricted", false, true, null, "{\"safe\":true}");
+    }
+
+    private static final class ReceiptStore implements AuditTrailStore {
+        private final Map<String, AuditRecord> records = new LinkedHashMap<>();
+        private final List<AuditRecord> appended = new ArrayList<>();
+        private final List<AuditArchiveReceipt> receipts = new ArrayList<>();
+
+        private ReceiptStore(List<AuditRecord> seedRecords) {
+            for (AuditRecord record : seedRecords) records.put(record.id(), record);
+        }
+
+        @Override public void append(AuditRecord record) { appended.add(record); }
+        @Override public Optional<AuditRecord> get(String id) { return Optional.ofNullable(records.get(id)); }
+        @Override public Map<String, AuditRecord> getAll(List<String> ids) {
+            Map<String, AuditRecord> found = new LinkedHashMap<>();
+            for (String id : ids) {
+                AuditRecord record = records.get(id);
+                if (record != null) found.put(id, record);
+            }
+            return Map.copyOf(found);
+        }
+        @Override public List<AuditRecord> search(AuditQuery query) { return List.of(); }
+        @Override public AuditArchiveReceiptWriteResult acknowledgeArchiveReceipts(List<AuditArchiveReceipt> values) {
+            receipts.addAll(values);
+            return new AuditArchiveReceiptWriteResult(values.size(), 0);
+        }
     }
 
     private static final class RecordingStore implements AuditTrailStore {
