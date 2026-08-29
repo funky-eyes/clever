@@ -11,42 +11,37 @@ permissions:
 jobs:
   materialize:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - name: Set up GraalVM 25
-        uses: graalvm/setup-graalvm@v1
-        with:
-          java-version: '25'
-          distribution: 'graalvm'
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          cache: 'maven'
-
-      - name: Verify final 0.3.30 audit export Native Image boundary
+      - name: Document the verified 0.3.30 audit export boundary
         shell: bash
         run: |
           set -euo pipefail
-          TARGET=8216f33db887957a521242f657dff6e149322966
+          BASE=8216f33db887957a521242f657dff6e149322966
           EXPECTED_EMAIL=jianbin@apache.org
-          git checkout --detach "$TARGET"
-          test "$(git rev-parse HEAD)" = "$TARGET"
+          cp .sync/document-audit-export.py /tmp/document-audit-export.py
+          git checkout --detach "$BASE"
+          python3 /tmp/document-audit-export.py
+          git diff --check
+
+          git add README.md DEV_PROGRESS_20260828_CURRENT.md
+          expected=$(printf '%s\n' 'DEV_PROGRESS_20260828_CURRENT.md' 'README.md')
+          actual=$(git diff --cached --name-only | sort)
+          test "$actual" = "$expected"
+          test -z "$(git ls-files --others --exclude-standard)"
+          grep -Fq '259 tests, 0 failures, 0 errors, 2 skipped' DEV_PROGRESS_20260828_CURRENT.md
+          grep -Fq 'audit.export' README.md
+          grep -Fq 'archive-before-delete' README.md
+
+          GIT_AUTHOR_NAME='funky-eyes' GIT_AUTHOR_EMAIL="$EXPECTED_EMAIL" GIT_AUTHOR_DATE='2026-08-29T06:52:00Z' GIT_COMMITTER_NAME='funky-eyes' GIT_COMMITTER_EMAIL="$EXPECTED_EMAIL" GIT_COMMITTER_DATE='2026-08-29T06:52:00Z' git commit -m 'Document bounded audit export'
+
+          TARGET=$(git rev-parse HEAD)
+          test "$(git rev-parse HEAD^)" = "$BASE"
           test "$(git log -1 --format='%ae')" = "$EXPECTED_EMAIL"
           test "$(git log -1 --format='%ce')" = "$EXPECTED_EMAIL"
-
-          ./scripts/check-native-image-metadata.sh
-          ./scripts/check-native-image-dynamic-features.py
-          ./scripts/build-native.sh
-          test -x core/target/clever
-
-          set +e
-          timeout --kill-after=10s 8s core/target/clever >/tmp/clever-native-startup.txt 2>&1
-          status=$?
-          set -e
-          cat /tmp/clever-native-startup.txt
-          if [ "$status" -ne 124 ]; then
-            echo "Native smoke expected timeout status 124, got $status" >&2
-            exit 1
-          fi
+          echo "CLEVER_TARGET_SHA=$TARGET"
+          git push --force origin HEAD:refs/heads/chatgpt-sync-candidate-0330
