@@ -23,7 +23,7 @@ jobs:
           distribution: 'graalvm'
           github-token: ${{ secrets.GITHUB_TOKEN }}
           cache: 'maven'
-      - name: Keep Netty NIO logger initialization at runtime
+      - name: Keep Netty initialization at runtime
         shell: bash
         run: |
           set -euo pipefail
@@ -35,7 +35,7 @@ jobs:
 
           git add core/src/main/resources/META-INF/native-image/icu.funkye/clever/native-image.properties
           git add core/src/test/java/icu/funkye/clever/nativeimage/NativeImageMetadataTest.java
-          GIT_AUTHOR_NAME='funky-eyes' GIT_AUTHOR_EMAIL="$EXPECTED_EMAIL" GIT_AUTHOR_DATE='2026-08-29T04:56:00Z' GIT_COMMITTER_NAME='funky-eyes' GIT_COMMITTER_EMAIL="$EXPECTED_EMAIL" GIT_COMMITTER_DATE='2026-08-29T04:56:00Z' git commit -m 'Defer Netty NIO logger initialization to runtime'
+          GIT_AUTHOR_NAME='funky-eyes' GIT_AUTHOR_EMAIL="$EXPECTED_EMAIL" GIT_AUTHOR_DATE='2026-08-29T05:00:00Z' GIT_COMMITTER_NAME='funky-eyes' GIT_COMMITTER_EMAIL="$EXPECTED_EMAIL" GIT_COMMITTER_DATE='2026-08-29T05:00:00Z' git commit -m 'Defer Netty initialization to native runtime'
 
           TARGET=$(git rev-parse HEAD)
           test "$(git log -1 --format='%ae')" = "$EXPECTED_EMAIL"
