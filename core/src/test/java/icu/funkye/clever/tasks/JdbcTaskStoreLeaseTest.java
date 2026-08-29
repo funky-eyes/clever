@@ -33,6 +33,9 @@ class JdbcTaskStoreLeaseTest {
         store = new JdbcTaskStore(dataSource,
                 SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(key))));
         try (Connection c = dataSource.getConnection(); Statement s = c.createStatement()) {
+            // DB_CLOSE_DELAY=-1 deliberately keeps the in-memory database alive across pooled connections;
+            // reset this test-owned table so independent test methods never inherit a previous fixture.
+            s.execute("DROP TABLE IF EXISTS clever_task_binding");
             s.execute("""
                     CREATE TABLE clever_task_binding (
                       id VARCHAR(36) PRIMARY KEY, provider_type VARCHAR(32) NOT NULL DEFAULT 'mcp_gateway',
