@@ -6,7 +6,7 @@ export default defineConfig({
   plugins: [react()],
   base: '/console/',
   build: {
-    outDir: resolve(__dirname, '../../../target/frontend-dist'),
+    outDir: resolve(import.meta.dirname, '../../../target/frontend-dist'),
     emptyOutDir: true,
     sourcemap: true
   }
