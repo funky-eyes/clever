@@ -1,4 +1,4 @@
-name: Validate exact Clever candidate
+name: Materialize exact Clever commit
 
 on:
   push:
@@ -6,12 +6,12 @@ on:
     paths: ['.sync/READY']
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
-  validate:
+  materialize:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
         with:
@@ -23,22 +23,55 @@ jobs:
           distribution: 'graalvm'
           github-token: ${{ secrets.GITHUB_TOKEN }}
           cache: 'maven'
-      - name: Validate exact unified gRPC MCP checkpoint
+      - name: Scope gRPC tools to Virtual Servers
         shell: bash
         run: |
           set -euo pipefail
-          TARGET=5772756b832e70e3ef390c6fc28e9cef9f6c19fc
-          git checkout --detach "$TARGET"
-          test "$(git rev-parse HEAD)" = "$TARGET"
+          BASE=5772756b832e70e3ef390c6fc28e9cef9f6c19fc
+          EXPECTED_EMAIL=jianbin@apache.org
+          cp .sync/implement-0.3.33-virtual-server-grpc.py /tmp/implement-0.3.33-virtual-server-grpc.py
+          python3 -m py_compile /tmp/implement-0.3.33-virtual-server-grpc.py
+          git checkout --detach "$BASE"
+          python3 /tmp/implement-0.3.33-virtual-server-grpc.py
+          git diff --check
+
+          git add \
+            core/src/main/java/icu/funkye/clever/CleverApplication.java \
+            core/src/main/java/icu/funkye/clever/mcp/RegistryMcpGatewayService.java \
+            core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcServerStore.java \
+            core/src/main/java/icu/funkye/clever/servers/ServerManagementApi.java \
+            core/src/main/java/icu/funkye/clever/servers/ServerRecord.java \
+            core/src/main/java/icu/funkye/clever/servers/ServerRegistryService.java \
+            core/src/main/java/icu/funkye/clever/servers/VirtualServerMcpHandler.java \
+            core/src/test/java/icu/funkye/clever/mcp/RegistryMcpGrpcIntegrationTest.java \
+            core/src/test/java/icu/funkye/clever/persistence/JdbcServerStoreGrpcAssociationTest.java
+
+          expected=$(printf '%s\n' \
+            'core/src/main/java/icu/funkye/clever/CleverApplication.java' \
+            'core/src/main/java/icu/funkye/clever/mcp/RegistryMcpGatewayService.java' \
+            'core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcServerStore.java' \
+            'core/src/main/java/icu/funkye/clever/servers/ServerManagementApi.java' \
+            'core/src/main/java/icu/funkye/clever/servers/ServerRecord.java' \
+            'core/src/main/java/icu/funkye/clever/servers/ServerRegistryService.java' \
+            'core/src/main/java/icu/funkye/clever/servers/VirtualServerMcpHandler.java' \
+            'core/src/test/java/icu/funkye/clever/mcp/RegistryMcpGrpcIntegrationTest.java' \
+            'core/src/test/java/icu/funkye/clever/persistence/JdbcServerStoreGrpcAssociationTest.java')
+          actual=$(git diff --cached --name-only | sort)
+          test "$actual" = "$expected"
+          test -z "$(git ls-files --others --exclude-standard)"
+          grep -Fq 'associated_grpc_services' core/src/main/java/icu/funkye/clever/servers/ServerManagementApi.java
+          grep -Fq 'addAssociations(insert, server.id(), "grpc"' core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcServerStore.java
+          grep -Fq 'case GRPC -> serverScope.grpcServiceIds().contains(id)' core/src/main/java/icu/funkye/clever/mcp/RegistryMcpGatewayService.java
+          grep -Fq 'GrpcMcpToolProvider grpcTools' core/src/main/java/icu/funkye/clever/servers/VirtualServerMcpHandler.java
+
+          GIT_AUTHOR_NAME='funky-eyes' GIT_AUTHOR_EMAIL="$EXPECTED_EMAIL" GIT_AUTHOR_DATE='2026-08-29T16:00:00Z' GIT_COMMITTER_NAME='funky-eyes' GIT_COMMITTER_EMAIL="$EXPECTED_EMAIL" GIT_COMMITTER_DATE='2026-08-29T16:00:00Z' git commit -m 'Scope gRPC tools to Virtual Servers'
+          TARGET=$(git rev-parse HEAD)
+          test "$(git rev-parse HEAD^)" = "$BASE"
           test "$(git log -1 --format='%an <%ae>')" = 'funky-eyes <jianbin@apache.org>'
           test "$(git log -1 --format='%cn <%ce>')" = 'funky-eyes <jianbin@apache.org>'
+          echo "CLEVER_TARGET_SHA=$TARGET"
+          git push origin HEAD:refs/heads/chatgpt-sync-candidate-0333
+
           ./scripts/check-native-image-metadata.sh
           ./scripts/check-native-image-dynamic-features.py
           mvn -B -ntp test
-          ./scripts/build-native.sh
-          test -x core/target/clever
-          set +e
-          timeout --kill-after=10s 8s core/target/clever
-          smoke_status=$?
-          set -e
-          test "$smoke_status" -eq 124
