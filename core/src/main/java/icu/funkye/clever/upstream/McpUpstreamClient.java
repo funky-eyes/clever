@@ -182,7 +182,9 @@ public final class McpUpstreamClient {
             oauthTokenProvider.metrics().upstream401Retry();
             builder.setHeader("authorization", "Bearer "
                     + oauthTokenProvider.accessToken(gateway, upstreamPrincipal, inboundAuthorization));
-            response = send(builder, outboundBody, method);
+            response = send(builder, outboundBody, method, Map.of(
+                    "retry.reason", "oauth_token_exchange_401",
+                    "retry.attempt", 2));
         }
         if (tokenExchangeRetried && response.statusCode() == 401) {
             oauthTokenProvider.metrics().upstream401Failure();
@@ -231,11 +233,19 @@ public final class McpUpstreamClient {
     }
 
     private UpstreamResponse send(HttpRequest.Builder builder, String body, String method) throws Exception {
+        return send(builder, body, method, null);
+    }
+
+    private UpstreamResponse send(HttpRequest.Builder builder, String body, String method,
+                                  Map<String, ?> retryEventAttributes) throws Exception {
         long started = metrics.startTimer();
         String metricMethod = PlatformRuntimeMetrics.normalizeMcpMethod(method);
         TelemetryTracer.SpanScope span = tracer.startClientSpan("MCP " + metricMethod,
                 Map.of("rpc.system", "mcp", "rpc.method", metricMethod, "http.request.method", "POST"));
         try {
+            if (retryEventAttributes != null && !retryEventAttributes.isEmpty()) {
+                span.addEvent("retry", retryEventAttributes);
+            }
             if (span.traceparent() != null) builder.setHeader("traceparent", span.traceparent());
             if (span.tracestate() != null) builder.setHeader("tracestate", span.tracestate());
             HttpResponse<InputStream> response = client.send(
@@ -250,6 +260,7 @@ public final class McpUpstreamClient {
             span.setHttpStatus(response.statusCode(), true);
             return new UpstreamResponse(response.statusCode(), response.headers(), responseBody);
         } catch (Exception | Error failure) {
+            span.addEvent("exception", Map.of("exception.type", failure.getClass().getName()));
             span.markError();
             metrics.observeUpstreamMcp(method, 0, "upstream_error", started);
             throw failure;

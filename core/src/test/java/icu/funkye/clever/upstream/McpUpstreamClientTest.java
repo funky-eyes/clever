@@ -83,4 +83,48 @@ class McpUpstreamClientTest {
             server.stop(0);
         }
     }
+
+    @Test
+    void failedHttpAttemptAddsOnlyLowCardinalityExceptionTypeEvent() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/mcp", exchange -> {
+            try {
+                byte[] response = ("{\"padding\":\"" + "x".repeat(256) + "\"}")
+                        .getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("content-type", "application/json");
+                exchange.sendResponseHeaders(200, response.length);
+                exchange.getResponseBody().write(response);
+            } finally {
+                exchange.close();
+            }
+        });
+        server.start();
+        try {
+            HttpClient http = HttpClient.newHttpClient();
+            UpstreamTargetPolicy policy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
+            GatewayOAuthTokenProvider oauth = new GatewayOAuthTokenProvider(
+                    http, Duration.ofSeconds(5), 64, 0, policy);
+            List<SpanData> spans = new ArrayList<>();
+            TelemetryTracer tracer = new TelemetryTracer(true, 1.0, spans::add);
+            McpUpstreamClient client = new McpUpstreamClient(http, Duration.ofSeconds(5), 64,
+                    policy, oauth, PlatformRuntimeMetrics.disabled(), tracer);
+            GatewayRecord gateway = new GatewayRecord("g1", "gateway",
+                    "http://127.0.0.1:" + server.getAddress().getPort() + "/mcp", "streamable-http", "open", null,
+                    true, Visibility.PUBLIC, null, null, Map.of(), List.of(), 1, 1, 1, 0, 0, 0);
+
+            assertThatThrownBy(() -> client.invoke(gateway, "tools/list"))
+                    .isInstanceOf(McpServiceException.class)
+                    .hasMessageContaining("CLEVER_UPSTREAM_MAX_RESPONSE_BYTES");
+
+            assertThat(spans).hasSize(1);
+            SpanData span = spans.getFirst();
+            assertThat(span.error()).isTrue();
+            assertThat(span.events()).hasSize(1);
+            assertThat(span.events().getFirst().name()).isEqualTo("exception");
+            assertThat(span.events().getFirst().attributes()).containsExactlyInAnyOrderEntriesOf(Map.of(
+                    "exception.type", McpServiceException.class.getName()));
+        } finally {
+            server.stop(0);
+        }
+    }
 }

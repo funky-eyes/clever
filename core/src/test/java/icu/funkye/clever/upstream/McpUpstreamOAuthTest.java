@@ -9,6 +9,9 @@ import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import icu.funkye.clever.auth.CredentialType;
 import icu.funkye.clever.auth.Principal;
+import icu.funkye.clever.observability.PlatformRuntimeMetrics;
+import icu.funkye.clever.observability.SpanData;
+import icu.funkye.clever.observability.TelemetryTracer;
 import icu.funkye.clever.registry.GatewayRecord;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.registry.Visibility;
@@ -115,8 +118,11 @@ class McpUpstreamOAuthTest {
         UpstreamTargetPolicy policy = new UpstreamTargetPolicy(Set.of("localhost"), false);
         GatewayOAuthTokenProvider oauthProvider = new GatewayOAuthTokenProvider(
                 http, Duration.ofSeconds(2), 1024 * 1024, 0, policy);
+        List<SpanData> spans = new ArrayList<>();
+        TelemetryTracer tracer = new TelemetryTracer(true, 1.0, spans::add);
         McpUpstreamClient client = new McpUpstreamClient(
-                http, Duration.ofSeconds(2), 1024 * 1024, policy, oauthProvider);
+                http, Duration.ofSeconds(2), 1024 * 1024, policy, oauthProvider,
+                PlatformRuntimeMetrics.disabled(), tracer);
         String jwt = jwt("user-1");
         Principal principal = new Principal("user-1", CredentialType.SESSION, Set.of(), Set.of(), false);
         GatewayRequest inbound = new GatewayRequest("POST", "/mcp", null,
@@ -129,6 +135,13 @@ class McpUpstreamOAuthTest {
         assertThat(exchangedSubject.get()).isEqualTo(jwt);
         assertThat(upstreamAuthorizations).containsExactly("Bearer exchanged-1", "Bearer exchanged-2");
         assertThat(upstreamAuthorizations).doesNotContain("Bearer " + jwt);
+        assertThat(spans).hasSize(2);
+        assertThat(spans.get(0).events()).isEmpty();
+        assertThat(spans.get(1).events()).hasSize(1);
+        assertThat(spans.get(1).events().getFirst().name()).isEqualTo("retry");
+        assertThat(spans.get(1).events().getFirst().attributes()).containsExactlyInAnyOrderEntriesOf(Map.of(
+                "retry.reason", "oauth_token_exchange_401",
+                "retry.attempt", 2L));
     }
 
     private static String jwt(String subject) {
