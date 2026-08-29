@@ -1,4 +1,4 @@
-base=59a4a4c3716ba5e91e4fccfccaa99eb064e9b80a
+base=45ca31c198a84fd92886a7435fba81781a700a42
 expected_email=jianbin@apache.org
-trigger=20260830T0011+0800
-mode=0.3.33-grpc-config-export-jvm-gate
+trigger=20260830T0020+0800
+mode=0.3.33-grpc-config-import-jvm-gate
