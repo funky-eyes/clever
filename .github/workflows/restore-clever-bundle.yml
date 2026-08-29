@@ -23,19 +23,48 @@ jobs:
           distribution: 'graalvm'
           github-token: ${{ secrets.GITHUB_TOKEN }}
           cache: 'maven'
-      - name: Align and validate native metadata guard
+      - name: Keep Netty NIO logger initialization at runtime
         shell: bash
         run: |
           set -euo pipefail
-          BASE=deb696036ee5e0cbaf032833269ce59c9951d712
+          BASE=331c441614d7bbeff75b32036c33583f8392e36a
           EXPECTED_EMAIL=jianbin@apache.org
           git checkout --detach "$BASE"
 
-          python3 -c 'from pathlib import Path; p=Path("scripts/check-native-image-metadata.sh"); s=p.read_text(); old="for required in (\"META-INF/services/**\", \"**/**.sql\", \"logback.xml\", \"static/**\"):\n    if required not in globs:\n        raise SystemExit(f\"missing resource glob: {required}\")"; new="for required in (\"META-INF/services/**\", \"logback.xml\", \"static/**\"):\n    if required not in globs:\n        raise SystemExit(f\"missing resource glob: {required}\")\nif \"**/**.sql\" in globs:\n    raise SystemExit(\"stale SQL resource glob must not be present; migrations are embedded in Java\")"; assert s.count(old)==1, s.count(old); p.write_text(s.replace(old,new))'
-          python3 -c 'from pathlib import Path; p=Path("core/src/test/java/icu/funkye/clever/nativeimage/NativeImageMetadataTest.java"); s=p.read_text(); s=s.replace("import static org.junit.jupiter.api.Assertions.assertNotNull;", "import static org.junit.jupiter.api.Assertions.assertFalse;\nimport static org.junit.jupiter.api.Assertions.assertNotNull;"); anchor="        assertTrue(metadata.contains(\"META-INF/services/**\"));\n"; assert s.count(anchor)==1; s=s.replace(anchor, anchor + "        assertFalse(metadata.contains(\"**/**.sql\"));\n"); p.write_text(s)'
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('core/src/main/resources/META-INF/native-image/icu.funkye/clever/native-image.properties')
+          text = p.read_text()
+          old = 'Args = --enable-url-protocols=http,https\n'
+          new = ('Args = --enable-url-protocols=http,https \\\n'
+                 '       --initialize-at-run-time=io.netty.channel.nio.AbstractNioChannel\n')
+          if text != old:
+              raise SystemExit(f'unexpected native-image.properties: {text!r}')
+          p.write_text(new)
 
-          git add scripts/check-native-image-metadata.sh core/src/test/java/icu/funkye/clever/nativeimage/NativeImageMetadataTest.java
-          GIT_AUTHOR_NAME='funky-eyes' GIT_AUTHOR_EMAIL="$EXPECTED_EMAIL" GIT_AUTHOR_DATE='2026-08-29T04:53:00Z' GIT_COMMITTER_NAME='funky-eyes' GIT_COMMITTER_EMAIL="$EXPECTED_EMAIL" GIT_COMMITTER_DATE='2026-08-29T04:53:00Z' git commit -m 'Align native metadata guard with embedded migrations'
+          test = Path('core/src/test/java/icu/funkye/clever/nativeimage/NativeImageMetadataTest.java')
+          source = test.read_text()
+          anchor = '''    @Test
+    void outboundUrlProtocolsAreEnabled() throws IOException {
+        String properties = resource("native-image.properties");
+        assertTrue(properties.contains("--enable-url-protocols=http,https"));
+    }
+'''
+          replacement = anchor + '''
+    @Test
+    void nettyNioLoggerIsInitializedAtRuntime() throws IOException {
+        String properties = resource("native-image.properties");
+        assertTrue(properties.contains("--initialize-at-run-time=io.netty.channel.nio.AbstractNioChannel"));
+    }
+'''
+          if source.count(anchor) != 1:
+              raise SystemExit('NativeImageMetadataTest anchor mismatch')
+          test.write_text(source.replace(anchor, replacement))
+          PY
+
+          git add core/src/main/resources/META-INF/native-image/icu.funkye/clever/native-image.properties
+          git add core/src/test/java/icu/funkye/clever/nativeimage/NativeImageMetadataTest.java
+          GIT_AUTHOR_NAME='funky-eyes' GIT_AUTHOR_EMAIL="$EXPECTED_EMAIL" GIT_AUTHOR_DATE='2026-08-29T04:56:00Z' GIT_COMMITTER_NAME='funky-eyes' GIT_COMMITTER_EMAIL="$EXPECTED_EMAIL" GIT_COMMITTER_DATE='2026-08-29T04:56:00Z' git commit -m 'Defer Netty NIO logger initialization to runtime'
 
           TARGET=$(git rev-parse HEAD)
           test "$(git log -1 --format='%ae')" = "$EXPECTED_EMAIL"
