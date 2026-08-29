@@ -27,6 +27,13 @@
           "java.sql.CallableStatement"
         ]
       }
+    },
+    {
+      "condition": {
+        "typeReached": "org.h2.util.MathUtils"
+      },
+      "type": "sun.security.provider.SecureRandom",
+      "allPublicConstructors": true
     }
   ],
   "resources": [

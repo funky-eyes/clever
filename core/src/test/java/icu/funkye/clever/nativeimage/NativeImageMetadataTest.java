@@ -23,6 +23,14 @@ class NativeImageMetadataTest {
     }
 
     @Test
+    void h2SecureRandomProviderConstructorIsRegisteredForNativeRuntime() throws IOException {
+        String metadata = resource("reachability-metadata.json");
+        assertTrue(metadata.contains("sun.security.provider.SecureRandom"));
+        assertTrue(metadata.contains("org.h2.util.MathUtils"));
+        assertTrue(metadata.contains("allPublicConstructors"));
+    }
+
+    @Test
     void runtimeResourcesNeededByClosedWorldBuildAreRegistered() throws IOException {
         String metadata = resource("reachability-metadata.json");
         assertTrue(metadata.contains("META-INF/services/**"));
