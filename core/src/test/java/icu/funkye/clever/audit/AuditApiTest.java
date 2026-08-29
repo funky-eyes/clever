@@ -74,6 +74,33 @@ class AuditApiTest {
     }
 
     @Test
+    void requiresTheOriginalSnapshotBoundaryForAContinuation() {
+        RecordingStore store = new RecordingStore(new AuditExportPage(List.of(), false));
+        AuditApi api = new AuditApi(null, store, new AuditTrailService(store, null), () -> 2_000L);
+
+        assertThatThrownBy(() -> api.export(request("after_timestamp=300&after_id=a2")))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("to is required");
+        assertThat(store.lastExportQuery).isNull();
+    }
+
+    @Test
+    void acceptsAContinuationBoundaryFromAReplicaWhoseClockIsAhead() throws Exception {
+        RecordingStore store = new RecordingStore(new AuditExportPage(List.of(record("a3", 400)), false));
+        AuditApi api = new AuditApi(null, store, new AuditTrailService(store, null), () -> 1_000L);
+
+        GatewayResponse response = api.export(request("to=1500&after_timestamp=300&after_id=a2&limit=10"));
+        JsonNode body = JSON.readTree(response.body());
+
+        assertThat(response.status()).isEqualTo(200);
+        assertThat(store.lastExportQuery.toTimestamp()).isEqualTo(1_500L);
+        assertThat(store.lastExportQuery.afterTimestamp()).isEqualTo(300L);
+        assertThat(body.path("snapshot_to").asLong()).isEqualTo(1_500L);
+        JsonNode context = JSON.readTree(store.appended.getFirst().contextJson());
+        assertThat(context.path("continuation").asBoolean()).isTrue();
+    }
+
+    @Test
     void rejectsAnUpperBoundThatCouldIncludeTheCurrentExport() {
         RecordingStore store = new RecordingStore(new AuditExportPage(List.of(), false));
         AuditApi api = new AuditApi(null, store, new AuditTrailService(store, null), () -> 1_000L);

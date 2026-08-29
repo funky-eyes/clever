@@ -49,8 +49,16 @@ public final class AuditApi {
     GatewayResponse export(GatewayRequest request) throws Exception {
         long requestStartedAt = clock.getAsLong();
         Long requestedTo = number(request.queryParam("to"), "to");
+        Long afterTimestamp = number(request.queryParam("after_timestamp"), "after_timestamp");
+        String afterId = trim(request.queryParam("after_id"));
+        boolean continuation = afterTimestamp != null || afterId != null;
+        if (continuation && requestedTo == null) {
+            throw new IllegalArgumentException("to is required when continuing an audit export");
+        }
         long snapshotTo = requestedTo == null ? Math.max(0L, requestStartedAt - 1L) : requestedTo;
-        if (snapshotTo >= requestStartedAt) {
+        // Only a new export is constrained by this node's wall clock. A continuation must
+        // accept the boundary returned by another replica even if clocks are temporarily skewed.
+        if (!continuation && snapshotTo >= requestStartedAt) {
             throw new IllegalArgumentException("to must be earlier than the export request start");
         }
         AuditExportQuery query = new AuditExportQuery(
@@ -61,14 +69,15 @@ public final class AuditApi {
                 bool(request.queryParam("success")),
                 number(request.queryParam("from"), "from"),
                 snapshotTo,
-                number(request.queryParam("after_timestamp"), "after_timestamp"),
-                trim(request.queryParam("after_id")),
+                afterTimestamp,
+                afterId,
                 boundedInt(request.queryParam("limit"), "limit", 250, 1, 500));
 
         ObjectNode auditContext = AuditTrailService.context();
         if (query.fromTimestamp() != null) auditContext.put("from", query.fromTimestamp());
         auditContext.put("snapshot_to", query.toTimestamp());
         auditContext.put("limit", query.limit());
+        auditContext.put("continuation", continuation);
         try {
             AuditExportPage page = store.exportPage(query);
             ArrayNode items = JSON.createArrayNode();
