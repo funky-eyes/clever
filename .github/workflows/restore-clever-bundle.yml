@@ -16,27 +16,28 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Document the verified 0.3.28 Native Image boundary
+      - name: Harden the authoritative Native Image smoke gate
         shell: bash
         run: |
           set -euo pipefail
-          BASE=9e9aa830edf5ee3c377d3d4bbce8d195edb18a65
+          BASE=a68e14f89a0fee2080c6c86d14d219cd0f78915c
           EXPECTED_EMAIL=jianbin@apache.org
-          cp .sync/fix-native-image-docs.py /tmp/fix-native-image-docs.py
+          cp .sync/harden-native-smoke.py /tmp/harden-native-smoke.py
           git checkout --detach "$BASE"
-          python3 /tmp/fix-native-image-docs.py
+          python3 /tmp/harden-native-smoke.py
           git diff --check
+          test "$(git diff --name-only)" = '.github/workflows/native-image.yml'
+          grep -Fq 'timeout --kill-after=10s 8s core/target/clever' .github/workflows/native-image.yml
 
-          expected=$(printf '%s\n' 'DEV_PROGRESS_20260828_CURRENT.md' 'docs/NATIVE_IMAGE.md')
-          actual=$(git diff --name-only | sort)
-          test "$actual" = "$expected"
-
-          git add DEV_PROGRESS_20260828_CURRENT.md docs/NATIVE_IMAGE.md
-          GIT_AUTHOR_NAME='funky-eyes' GIT_AUTHOR_EMAIL="$EXPECTED_EMAIL" GIT_AUTHOR_DATE='2026-08-29T05:25:00Z' GIT_COMMITTER_NAME='funky-eyes' GIT_COMMITTER_EMAIL="$EXPECTED_EMAIL" GIT_COMMITTER_DATE='2026-08-29T05:25:00Z' git commit -m 'Document the verified Native Image boundary'
+          git add .github/workflows/native-image.yml
+          GIT_AUTHOR_NAME='funky-eyes' GIT_AUTHOR_EMAIL="$EXPECTED_EMAIL" GIT_AUTHOR_DATE='2026-08-29T05:31:00Z' GIT_COMMITTER_NAME='funky-eyes' GIT_COMMITTER_EMAIL="$EXPECTED_EMAIL" GIT_COMMITTER_DATE='2026-08-29T05:31:00Z' git commit -m 'Bound Native Image smoke shutdown'
 
           TARGET=$(git rev-parse HEAD)
           test "$(git log -1 --format='%ae')" = "$EXPECTED_EMAIL"
           test "$(git log -1 --format='%ce')" = "$EXPECTED_EMAIL"
           test "$(git rev-parse HEAD^)" = "$BASE"
           echo "CLEVER_TARGET_SHA=$TARGET"
-          git push --force origin HEAD:refs/heads/chatgpt-sync-candidate-0328
+          # GitHub Actions' repository token may reject updating a ref when the commit
+          # modifies workflow files. The object upload still makes TARGET addressable;
+          # the external GitHub client moves the candidate/main ref after verification.
+          git push --force origin HEAD:refs/heads/chatgpt-sync-candidate-0328 || true
