@@ -9,7 +9,8 @@ public record AuditArchiveReceipt(
         String auditId,
         String contentSha256,
         String archiveRef,
-        long archivedAt) {
+        long archivedAt,
+        String acknowledgedBy) {
 
     public AuditArchiveReceipt {
         destination = normalizeDestination(destination);
@@ -17,6 +18,7 @@ public record AuditArchiveReceipt(
         contentSha256 = normalizeSha256(contentSha256);
         archiveRef = normalizeArchiveRef(archiveRef);
         if (archivedAt < 0) throw new IllegalArgumentException("archivedAt must be non-negative");
+        acknowledgedBy = normalizeAcknowledgedBy(acknowledgedBy);
     }
 
     public static String normalizeDestination(String value) {
@@ -41,6 +43,14 @@ public record AuditArchiveReceipt(
         String normalized = Objects.requireNonNullElse(value, "").trim();
         if (normalized.isEmpty() || normalized.length() > 36) {
             throw new IllegalArgumentException("audit_id must be between 1 and 36 characters");
+        }
+        return normalized;
+    }
+
+    private static String normalizeAcknowledgedBy(String value) {
+        String normalized = Objects.requireNonNullElse(value, "").trim();
+        if (normalized.isEmpty() || normalized.length() > 512) {
+            throw new IllegalArgumentException("acknowledged_by must be between 1 and 512 characters");
         }
         return normalized;
     }

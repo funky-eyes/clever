@@ -130,18 +130,19 @@ class JdbcSchemaMigratorTest {
     private static void assertAuditArchiveReceiptSchema(DataSource ds) throws Exception {
         try (Connection c = ds.getConnection(); Statement s = c.createStatement();
              ResultSet rs = s.executeQuery(
-                     "SELECT destination,audit_id,content_sha256,archive_ref,archived_at FROM clever_audit_archive_receipt WHERE 1=0")) {
-            assertThat(rs.getMetaData().getColumnCount()).isEqualTo(5);
+                     "SELECT destination,audit_id,content_sha256,archive_ref,archived_at,acknowledged_by FROM clever_audit_archive_receipt WHERE 1=0")) {
+            assertThat(rs.getMetaData().getColumnCount()).isEqualTo(6);
         }
         // The sidecar must not depend on source-row lifetime; API validation, not an FK, controls writes.
         try (Connection c = ds.getConnection(); var insert = c.prepareStatement(
-                "INSERT INTO clever_audit_archive_receipt(destination,audit_id,content_sha256,archive_ref,archived_at) "
-                        + "VALUES (?,?,?,?,?)")) {
+                "INSERT INTO clever_audit_archive_receipt(destination,audit_id,content_sha256,archive_ref,archived_at,acknowledged_by) "
+                        + "VALUES (?,?,?,?,?,?)")) {
             insert.setString(1, "schema-probe");
             insert.setString(2, "missing-source-row");
             insert.setString(3, "0".repeat(64));
             insert.setString(4, "probe/object");
             insert.setLong(5, 1L);
+            insert.setString(6, "schema-probe-archiver");
             assertThat(insert.executeUpdate()).isEqualTo(1);
         }
         try (Connection c = ds.getConnection(); Statement s = c.createStatement()) {

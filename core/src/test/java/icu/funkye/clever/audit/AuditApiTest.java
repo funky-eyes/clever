@@ -138,6 +138,7 @@ class AuditApiTest {
         assertThat(responseBody.path("existing").asInt()).isZero();
         assertThat(store.receipts).hasSize(2);
         assertThat(store.receipts).allMatch(receipt -> receipt.archivedAt() == 5_000L);
+        assertThat(store.receipts).allMatch(receipt -> "bootstrap".equals(receipt.acknowledgedBy()));
         assertThat(store.receipts.getFirst().archiveRef()).isEqualTo("objects/a1");
 
         assertThat(store.appended).hasSize(1);

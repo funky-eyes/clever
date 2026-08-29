@@ -204,14 +204,15 @@ public final class JdbcAuditTrailStore implements AuditTrailStore {
                     Savepoint savepoint = connection.setSavepoint();
                     try (PreparedStatement insertReceipt = connection.prepareStatement("""
                             INSERT INTO clever_audit_archive_receipt(
-                              destination,audit_id,content_sha256,archive_ref,archived_at
-                            ) VALUES (?,?,?,?,?)
+                              destination,audit_id,content_sha256,archive_ref,archived_at,acknowledged_by
+                            ) VALUES (?,?,?,?,?,?)
                             """)) {
                         insertReceipt.setString(1, receipt.destination());
                         insertReceipt.setString(2, receipt.auditId());
                         insertReceipt.setString(3, receipt.contentSha256());
                         insertReceipt.setString(4, receipt.archiveRef());
                         insertReceipt.setLong(5, receipt.archivedAt());
+                        insertReceipt.setString(6, receipt.acknowledgedBy());
                         insertReceipt.executeUpdate();
                         acknowledged++;
                     } catch (SQLException duplicateOrFailure) {

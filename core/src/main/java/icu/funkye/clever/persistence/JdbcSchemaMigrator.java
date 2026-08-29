@@ -597,6 +597,7 @@ public final class JdbcSchemaMigrator {
                   content_sha256 CHAR(64) NOT NULL,
                   archive_ref VARCHAR(2048),
                   archived_at BIGINT NOT NULL,
+                  acknowledged_by VARCHAR(512) NOT NULL,
                   PRIMARY KEY(destination,audit_id)
                 )
                 """);

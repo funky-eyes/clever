@@ -130,6 +130,11 @@ public final class AuditApi {
             throw new IllegalArgumentException("items must be an array containing between 1 and 500 receipts");
         }
 
+        String acknowledgedBy = request.principal() == null ? null : request.principal().subject();
+        if (acknowledgedBy == null || acknowledgedBy.isBlank()) {
+            throw new SecurityException("Authenticated principal subject is required for archive acknowledgement");
+        }
+
         List<AuditArchiveReceipt> seeds = new ArrayList<>(itemsNode.size());
         List<String> auditIds = new ArrayList<>(itemsNode.size());
         Set<String> seen = new HashSet<>();
@@ -138,7 +143,8 @@ public final class AuditApi {
             String auditId = requiredText(node, "audit_id");
             String hash = requiredText(node, "content_sha256");
             String archiveRef = nullableText(node, "archive_ref");
-            AuditArchiveReceipt seed = new AuditArchiveReceipt(destination, auditId, hash, archiveRef, 0L);
+            AuditArchiveReceipt seed = new AuditArchiveReceipt(
+                    destination, auditId, hash, archiveRef, 0L, acknowledgedBy);
             if (!seen.add(seed.auditId())) throw new IllegalArgumentException("duplicate audit_id in receipt batch: " + seed.auditId());
             seeds.add(seed);
             auditIds.add(seed.auditId());
@@ -160,7 +166,8 @@ public final class AuditApi {
         List<AuditArchiveReceipt> receipts = new ArrayList<>(seeds.size());
         for (AuditArchiveReceipt seed : seeds) {
             receipts.add(new AuditArchiveReceipt(
-                    seed.destination(), seed.auditId(), seed.contentSha256(), seed.archiveRef(), archivedAt));
+                    seed.destination(), seed.auditId(), seed.contentSha256(), seed.archiveRef(), archivedAt,
+                    seed.acknowledgedBy()));
         }
 
         ObjectNode auditContext = AuditTrailService.context();

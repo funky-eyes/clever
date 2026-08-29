@@ -92,19 +92,19 @@ class JdbcAuditTrailStoreTest {
         String h2 = "2".repeat(64);
         String h3 = "3".repeat(64);
         AuditArchiveReceiptWriteResult first = store.acknowledgeArchiveReceipts(List.of(
-                new AuditArchiveReceipt("primary", "r1", h1, "obj/r1", 1_000),
-                new AuditArchiveReceipt("primary", "r2", h2, "obj/r2", 1_001),
-                new AuditArchiveReceipt("secondary", "r3", h3, "obj/r3", 1_002)));
+                new AuditArchiveReceipt("primary", "r1", h1, "obj/r1", 1_000, "archiver-a"),
+                new AuditArchiveReceipt("primary", "r2", h2, "obj/r2", 1_001, "archiver-a"),
+                new AuditArchiveReceipt("secondary", "r3", h3, "obj/r3", 1_002, "archiver-a")));
         assertThat(first.acknowledged()).isEqualTo(3);
         assertThat(first.existing()).isZero();
 
         AuditArchiveReceiptWriteResult retry = store.acknowledgeArchiveReceipts(List.of(
-                new AuditArchiveReceipt("primary", "r1", h1, "obj/r1", 9_999)));
+                new AuditArchiveReceipt("primary", "r1", h1, "obj/r1", 9_999, "archiver-b")));
         assertThat(retry.acknowledged()).isZero();
         assertThat(retry.existing()).isEqualTo(1);
 
         assertThatThrownBy(() -> store.acknowledgeArchiveReceipts(List.of(
-                new AuditArchiveReceipt("primary", "r1", "f".repeat(64), "obj/r1", 2_000))))
+                new AuditArchiveReceipt("primary", "r1", "f".repeat(64), "obj/r1", 2_000, "archiver-b"))))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("different immutable metadata");
 
@@ -117,7 +117,7 @@ class JdbcAuditTrailStoreTest {
         // Archive evidence intentionally survives deletion of the source audit rows.
         try (Connection connection = ds.getConnection();
              var statement = connection.prepareStatement(
-                     "SELECT content_sha256,archive_ref,archived_at FROM clever_audit_archive_receipt "
+                     "SELECT content_sha256,archive_ref,archived_at,acknowledged_by FROM clever_audit_archive_receipt "
                              + "WHERE destination=? AND audit_id=?")) {
             statement.setString(1, "primary");
             statement.setString(2, "r1");
@@ -126,6 +126,7 @@ class JdbcAuditTrailStoreTest {
                 assertThat(rows.getString("content_sha256")).isEqualTo(h1);
                 assertThat(rows.getString("archive_ref")).isEqualTo("obj/r1");
                 assertThat(rows.getLong("archived_at")).isEqualTo(1_000L);
+                assertThat(rows.getString("acknowledged_by")).isEqualTo("archiver-a");
                 assertThat(rows.next()).isFalse();
             }
         }
