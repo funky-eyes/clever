@@ -23,24 +23,38 @@ jobs:
           distribution: 'graalvm'
           github-token: ${{ secrets.GITHUB_TOKEN }}
           cache: 'maven'
-      - name: Isolate provider-aware task JDBC tests
+      - name: Add provider-neutral task persistence
         shell: bash
         run: |
           set -euo pipefail
-          BASE=982f1f7a9da13e041a8239e5304b6bdf12bc4b11
+          BASE=597121c7f88c7313fdd4a2de315cf3d77c4e6377
           EXPECTED_EMAIL=jianbin@apache.org
-          cp .sync/fix-0.3.34-task-test-isolation.py /tmp/fix-0.3.34-task-test-isolation.py
-          python3 -m py_compile /tmp/fix-0.3.34-task-test-isolation.py
+          cp .sync/implement-0.3.34-provider-neutral-task-store.py /tmp/implement-0.3.34-provider-neutral-task-store.py
+          python3 -m py_compile /tmp/implement-0.3.34-provider-neutral-task-store.py
           git checkout --detach "$BASE"
-          python3 /tmp/fix-0.3.34-task-test-isolation.py
+          python3 /tmp/implement-0.3.34-provider-neutral-task-store.py
           git diff --check
 
-          git add core/src/test/java/icu/funkye/clever/tasks/JdbcTaskStoreLeaseTest.java
-          test "$(git diff --cached --name-only)" = 'core/src/test/java/icu/funkye/clever/tasks/JdbcTaskStoreLeaseTest.java'
+          git add \
+            core/src/main/java/icu/funkye/clever/persistence/JdbcSchemaMigrator.java \
+            core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcTaskStore.java \
+            core/src/test/java/icu/funkye/clever/persistence/JdbcSchemaMigratorTest.java \
+            core/src/test/java/icu/funkye/clever/tasks/JdbcTaskStoreLeaseTest.java
+          expected=$(printf '%s\n' \
+            'core/src/main/java/icu/funkye/clever/persistence/JdbcSchemaMigrator.java' \
+            'core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcTaskStore.java' \
+            'core/src/test/java/icu/funkye/clever/persistence/JdbcSchemaMigratorTest.java' \
+            'core/src/test/java/icu/funkye/clever/tasks/JdbcTaskStoreLeaseTest.java')
+          actual=$(git diff --cached --name-only | sort)
+          test "$actual" = "$expected"
           test -z "$(git ls-files --others --exclude-standard)"
-          grep -Fq 'DROP TABLE IF EXISTS clever_task_binding' core/src/test/java/icu/funkye/clever/tasks/JdbcTaskStoreLeaseTest.java
+          grep -Fq 'clever_provider_task_binding' core/src/main/java/icu/funkye/clever/persistence/JdbcSchemaMigrator.java
+          grep -Fq 'provider-neutral task routing' core/src/main/java/icu/funkye/clever/persistence/JdbcSchemaMigrator.java
+          grep -Fq 'INSERT INTO clever_provider_task_binding' core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcTaskStore.java
+          grep -Fq 'getLegacyTask' core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcTaskStore.java
+          grep -Fq 'persistedGrpc.providerType()' core/src/test/java/icu/funkye/clever/tasks/JdbcTaskStoreLeaseTest.java
 
-          GIT_AUTHOR_NAME='funky-eyes' GIT_AUTHOR_EMAIL="$EXPECTED_EMAIL" GIT_AUTHOR_DATE='2026-08-29T17:30:00Z' GIT_COMMITTER_NAME='funky-eyes' GIT_COMMITTER_EMAIL="$EXPECTED_EMAIL" GIT_COMMITTER_DATE='2026-08-29T17:30:00Z' git commit -m 'Isolate provider-aware task JDBC tests'
+          GIT_AUTHOR_NAME='funky-eyes' GIT_AUTHOR_EMAIL="$EXPECTED_EMAIL" GIT_AUTHOR_DATE='2026-08-29T17:45:00Z' GIT_COMMITTER_NAME='funky-eyes' GIT_COMMITTER_EMAIL="$EXPECTED_EMAIL" GIT_COMMITTER_DATE='2026-08-29T17:45:00Z' git commit -m 'Add provider-neutral task persistence'
           TARGET=$(git rev-parse HEAD)
           test "$(git rev-parse HEAD^)" = "$BASE"
           test "$(git log -1 --format='%an <%ae>')" = 'funky-eyes <jianbin@apache.org>'
