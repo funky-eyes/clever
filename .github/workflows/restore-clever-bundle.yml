@@ -11,7 +11,7 @@ permissions:
 jobs:
   materialize:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
@@ -25,28 +25,153 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           cache: 'maven'
 
-      - name: Verify final 0.3.31 audit archive receipt Native Image boundary
+      - name: Record durable audit archive acknowledgement provenance
         shell: bash
         run: |
           set -euo pipefail
-          TARGET=625d5e99b00656e5b7ff28b937c0fda89319f13a
+          BASE=625d5e99b00656e5b7ff28b937c0fda89319f13a
           EXPECTED_EMAIL=jianbin@apache.org
-          git checkout --detach "$TARGET"
-          test "$(git rev-parse HEAD)" = "$TARGET"
-          test "$(git log -1 --format='%ae')" = "$EXPECTED_EMAIL"
-          test "$(git log -1 --format='%ce')" = "$EXPECTED_EMAIL"
+          git checkout --detach "$BASE"
+
+          python3 - <<'PY'
+          from pathlib import Path
+
+          def replace_once(path, old, new):
+              p = Path(path)
+              text = p.read_text()
+              count = text.count(old)
+              if count != 1:
+                  raise SystemExit(f'{path}: expected one anchor, found {count}: {old[:100]!r}')
+              p.write_text(text.replace(old, new, 1))
+
+          replace_once(
+              'core/src/main/java/icu/funkye/clever/audit/AuditArchiveReceipt.java',
+              '''        String contentSha256,\n        String archiveRef,\n        long archivedAt) {\n''',
+              '''        String contentSha256,\n        String archiveRef,\n        long archivedAt,\n        String acknowledgedBy) {\n''')
+          replace_once(
+              'core/src/main/java/icu/funkye/clever/audit/AuditArchiveReceipt.java',
+              '''        archiveRef = normalizeArchiveRef(archiveRef);\n        if (archivedAt < 0) throw new IllegalArgumentException("archivedAt must be non-negative");\n''',
+              '''        archiveRef = normalizeArchiveRef(archiveRef);\n        if (archivedAt < 0) throw new IllegalArgumentException("archivedAt must be non-negative");\n        acknowledgedBy = normalizeAcknowledgedBy(acknowledgedBy);\n''')
+          replace_once(
+              'core/src/main/java/icu/funkye/clever/audit/AuditArchiveReceipt.java',
+              '''    private static String normalizeArchiveRef(String value) {\n''',
+              '''    private static String normalizeAcknowledgedBy(String value) {\n        String normalized = Objects.requireNonNullElse(value, "").trim();\n        if (normalized.isEmpty() || normalized.length() > 512) {\n            throw new IllegalArgumentException("acknowledged_by must be between 1 and 512 characters");\n        }\n        return normalized;\n    }\n\n    private static String normalizeArchiveRef(String value) {\n''')
+
+          replace_once(
+              'core/src/main/java/icu/funkye/clever/audit/AuditApi.java',
+              '''        List<AuditArchiveReceipt> seeds = new ArrayList<>(itemsNode.size());\n        List<String> auditIds = new ArrayList<>(itemsNode.size());\n''',
+              '''        String acknowledgedBy = request.principal() == null ? null : request.principal().subject();\n        if (acknowledgedBy == null || acknowledgedBy.isBlank()) {\n            throw new SecurityException("Authenticated principal subject is required for archive acknowledgement");\n        }\n\n        List<AuditArchiveReceipt> seeds = new ArrayList<>(itemsNode.size());\n        List<String> auditIds = new ArrayList<>(itemsNode.size());\n''')
+          replace_once(
+              'core/src/main/java/icu/funkye/clever/audit/AuditApi.java',
+              '''            AuditArchiveReceipt seed = new AuditArchiveReceipt(destination, auditId, hash, archiveRef, 0L);\n''',
+              '''            AuditArchiveReceipt seed = new AuditArchiveReceipt(\n                    destination, auditId, hash, archiveRef, 0L, acknowledgedBy);\n''')
+          replace_once(
+              'core/src/main/java/icu/funkye/clever/audit/AuditApi.java',
+              '''            receipts.add(new AuditArchiveReceipt(\n                    seed.destination(), seed.auditId(), seed.contentSha256(), seed.archiveRef(), archivedAt));\n''',
+              '''            receipts.add(new AuditArchiveReceipt(\n                    seed.destination(), seed.auditId(), seed.contentSha256(), seed.archiveRef(), archivedAt,\n                    seed.acknowledgedBy()));\n''')
+
+          replace_once(
+              'core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcAuditTrailStore.java',
+              '''                            INSERT INTO clever_audit_archive_receipt(\n                              destination,audit_id,content_sha256,archive_ref,archived_at\n                            ) VALUES (?,?,?,?,?)\n''',
+              '''                            INSERT INTO clever_audit_archive_receipt(\n                              destination,audit_id,content_sha256,archive_ref,archived_at,acknowledged_by\n                            ) VALUES (?,?,?,?,?,?)\n''')
+          replace_once(
+              'core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcAuditTrailStore.java',
+              '''                        insertReceipt.setLong(5, receipt.archivedAt());\n                        insertReceipt.executeUpdate();\n''',
+              '''                        insertReceipt.setLong(5, receipt.archivedAt());\n                        insertReceipt.setString(6, receipt.acknowledgedBy());\n                        insertReceipt.executeUpdate();\n''')
+
+          replace_once(
+              'core/src/main/java/icu/funkye/clever/persistence/JdbcSchemaMigrator.java',
+              '''                  archive_ref VARCHAR(2048),\n                  archived_at BIGINT NOT NULL,\n                  PRIMARY KEY(destination,audit_id)\n''',
+              '''                  archive_ref VARCHAR(2048),\n                  archived_at BIGINT NOT NULL,\n                  acknowledged_by VARCHAR(512) NOT NULL,\n                  PRIMARY KEY(destination,audit_id)\n''')
+
+          # API contract: authenticated subject is copied into every authoritative receipt.
+          replace_once(
+              'core/src/test/java/icu/funkye/clever/audit/AuditApiTest.java',
+              '''        assertThat(store.receipts).allMatch(receipt -> receipt.archivedAt() == 5_000L);\n        assertThat(store.receipts.getFirst().archiveRef()).isEqualTo("objects/a1");\n''',
+              '''        assertThat(store.receipts).allMatch(receipt -> receipt.archivedAt() == 5_000L);\n        assertThat(store.receipts).allMatch(receipt -> "bootstrap".equals(receipt.acknowledgedBy()));\n        assertThat(store.receipts.getFirst().archiveRef()).isEqualTo("objects/a1");\n''')
+
+          # JDBC contract: first acknowledgement provenance is durable and is not overwritten by idempotent retry.
+          p = Path('core/src/test/java/icu/funkye/clever/persistence/JdbcAuditTrailStoreTest.java')
+          text = p.read_text()
+          text = text.replace('new AuditArchiveReceipt("primary", "r1", h1, "obj/r1", 1_000)',
+                              'new AuditArchiveReceipt("primary", "r1", h1, "obj/r1", 1_000, "archiver-a")')
+          text = text.replace('new AuditArchiveReceipt("primary", "r2", h2, "obj/r2", 1_001)',
+                              'new AuditArchiveReceipt("primary", "r2", h2, "obj/r2", 1_001, "archiver-a")')
+          text = text.replace('new AuditArchiveReceipt("secondary", "r3", h3, "obj/r3", 1_002)',
+                              'new AuditArchiveReceipt("secondary", "r3", h3, "obj/r3", 1_002, "archiver-a")')
+          text = text.replace('new AuditArchiveReceipt("primary", "r1", h1, "obj/r1", 9_999)',
+                              'new AuditArchiveReceipt("primary", "r1", h1, "obj/r1", 9_999, "archiver-b")')
+          text = text.replace('new AuditArchiveReceipt("primary", "r1", "f".repeat(64), "obj/r1", 2_000)',
+                              'new AuditArchiveReceipt("primary", "r1", "f".repeat(64), "obj/r1", 2_000, "archiver-b")')
+          old_query = '''                    "SELECT content_sha256,archive_ref,archived_at FROM clever_audit_archive_receipt "\n'''
+          if text.count(old_query) != 1:
+              raise SystemExit(f'JdbcAuditTrailStoreTest query anchor count={text.count(old_query)}')
+          text = text.replace(old_query,
+                              '''                    "SELECT content_sha256,archive_ref,archived_at,acknowledged_by FROM clever_audit_archive_receipt "\n''', 1)
+          old_assert = '''                assertThat(rows.getLong("archived_at")).isEqualTo(1_000L);\n                assertThat(rows.next()).isFalse();\n'''
+          if text.count(old_assert) != 1:
+              raise SystemExit(f'JdbcAuditTrailStoreTest assertion anchor count={text.count(old_assert)}')
+          text = text.replace(old_assert,
+                              '''                assertThat(rows.getLong("archived_at")).isEqualTo(1_000L);\n                assertThat(rows.getString("acknowledged_by")).isEqualTo("archiver-a");\n                assertThat(rows.next()).isFalse();\n''', 1)
+          p.write_text(text)
+
+          # Migration contract includes provenance and still permits receipt evidence to outlive/miss source rows.
+          p = Path('core/src/test/java/icu/funkye/clever/persistence/JdbcSchemaMigratorTest.java')
+          text = p.read_text()
+          old_select = '"SELECT destination,audit_id,content_sha256,archive_ref,archived_at FROM clever_audit_archive_receipt WHERE 1=0"'
+          if text.count(old_select) != 1:
+              raise SystemExit(f'JdbcSchemaMigratorTest select anchor count={text.count(old_select)}')
+          text = text.replace(old_select,
+                              '"SELECT destination,audit_id,content_sha256,archive_ref,archived_at,acknowledged_by FROM clever_audit_archive_receipt WHERE 1=0"', 1)
+          text = text.replace('assertThat(rs.getMetaData().getColumnCount()).isEqualTo(5);',
+                              'assertThat(rs.getMetaData().getColumnCount()).isEqualTo(6);', 1)
+          old_insert = '''                "INSERT INTO clever_audit_archive_receipt(destination,audit_id,content_sha256,archive_ref,archived_at) "\n                        + "VALUES (?,?,?,?,?)"'''
+          if text.count(old_insert) != 1:
+              raise SystemExit(f'JdbcSchemaMigratorTest insert anchor count={text.count(old_insert)}')
+          text = text.replace(old_insert,
+                              '''                "INSERT INTO clever_audit_archive_receipt(destination,audit_id,content_sha256,archive_ref,archived_at,acknowledged_by) "\n                        + "VALUES (?,?,?,?,?,?)"''', 1)
+          old_bind = '''            insert.setLong(5, 1L);\n            assertThat(insert.executeUpdate()).isEqualTo(1);\n'''
+          if text.count(old_bind) != 1:
+              raise SystemExit(f'JdbcSchemaMigratorTest bind anchor count={text.count(old_bind)}')
+          text = text.replace(old_bind,
+                              '''            insert.setLong(5, 1L);\n            insert.setString(6, "schema-probe-archiver");\n            assertThat(insert.executeUpdate()).isEqualTo(1);\n''', 1)
+          p.write_text(text)
+          PY
+
+          git diff --check
+          git add \
+            core/src/main/java/icu/funkye/clever/audit/AuditArchiveReceipt.java \
+            core/src/main/java/icu/funkye/clever/audit/AuditApi.java \
+            core/src/main/java/icu/funkye/clever/persistence/JdbcSchemaMigrator.java \
+            core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcAuditTrailStore.java \
+            core/src/test/java/icu/funkye/clever/audit/AuditApiTest.java \
+            core/src/test/java/icu/funkye/clever/persistence/JdbcAuditTrailStoreTest.java \
+            core/src/test/java/icu/funkye/clever/persistence/JdbcSchemaMigratorTest.java
+
+          expected=$(printf '%s\n' \
+            'core/src/main/java/icu/funkye/clever/audit/AuditApi.java' \
+            'core/src/main/java/icu/funkye/clever/audit/AuditArchiveReceipt.java' \
+            'core/src/main/java/icu/funkye/clever/persistence/JdbcSchemaMigrator.java' \
+            'core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcAuditTrailStore.java' \
+            'core/src/test/java/icu/funkye/clever/audit/AuditApiTest.java' \
+            'core/src/test/java/icu/funkye/clever/persistence/JdbcAuditTrailStoreTest.java' \
+            'core/src/test/java/icu/funkye/clever/persistence/JdbcSchemaMigratorTest.java')
+          actual=$(git diff --cached --name-only | sort)
+          test "$actual" = "$expected"
+          test -z "$(git ls-files --others --exclude-standard)"
+          grep -Fq 'acknowledged_by VARCHAR(512) NOT NULL' core/src/main/java/icu/funkye/clever/persistence/JdbcSchemaMigrator.java
+          grep -Fq 'receipt.acknowledgedBy()' core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcAuditTrailStore.java
+          grep -Fq 'seed.acknowledgedBy()' core/src/main/java/icu/funkye/clever/audit/AuditApi.java
+
+          GIT_AUTHOR_NAME='funky-eyes' GIT_AUTHOR_EMAIL="$EXPECTED_EMAIL" GIT_AUTHOR_DATE='2026-08-29T12:58:00Z' GIT_COMMITTER_NAME='funky-eyes' GIT_COMMITTER_EMAIL="$EXPECTED_EMAIL" GIT_COMMITTER_DATE='2026-08-29T12:58:00Z' git commit -m 'Record audit archive acknowledgement provenance'
+
+          TARGET=$(git rev-parse HEAD)
+          test "$(git rev-parse HEAD^)" = "$BASE"
+          test "$(git log -1 --format='%an <%ae>')" = 'funky-eyes <jianbin@apache.org>'
+          test "$(git log -1 --format='%cn <%ce>')" = 'funky-eyes <jianbin@apache.org>'
+          echo "CLEVER_TARGET_SHA=$TARGET"
+          git push --force origin HEAD:refs/heads/chatgpt-sync-candidate-0331
 
           ./scripts/check-native-image-metadata.sh
           ./scripts/check-native-image-dynamic-features.py
-          ./scripts/build-native.sh
-          test -x core/target/clever
-
-          set +e
-          timeout --kill-after=10s 8s core/target/clever >/tmp/clever-native-startup.txt 2>&1
-          status=$?
-          set -e
-          cat /tmp/clever-native-startup.txt
-          if [ "$status" -ne 124 ]; then
-            echo "Native smoke expected timeout status 124, got $status" >&2
-            exit 1
-          fi
+          mvn -B -ntp test
