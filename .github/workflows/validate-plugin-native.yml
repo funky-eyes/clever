@@ -1,4 +1,4 @@
-name: Validate plugin discovery Native
+name: Validate exact Clever Native
 
 on:
   push:
@@ -23,11 +23,13 @@ jobs:
           distribution: 'graalvm'
           github-token: ${{ secrets.GITHUB_TOKEN }}
           cache: 'maven'
-      - name: Exact Native on plugin discovery SHA
+      - name: Exact Native on requested SHA
         shell: bash
         run: |
           set -euo pipefail
-          TARGET=6fa7bac0a46f1b8275e7cdcf9085a50e723015be
+          TARGET=$(sed -n 's/^target=//p' .sync/VALIDATE_PLUGIN_NATIVE | head -n1)
+          test -n "$TARGET"
+          git fetch origin "$TARGET"
           git checkout --detach "$TARGET"
           test "$(git rev-parse HEAD)" = "$TARGET"
           test "$(git log -1 --format='%an <%ae>')" = 'funky-eyes <jianbin@apache.org>'
@@ -38,7 +40,9 @@ jobs:
           ./scripts/build-native.sh
           test -x core/target/clever
           set +e
-          timeout --kill-after=10s 8s core/target/clever
-          smoke_status=$?
+          timeout --kill-after=10s 8s core/target/clever 2>&1 | tee /tmp/clever-native-smoke.log
+          smoke_status=${PIPESTATUS[0]}
           set -e
           test "$smoke_status" -eq 124
+          grep -Fq 'protocol=2026-07-28' /tmp/clever-native-smoke.log
+          echo "EXACT_NATIVE_VALIDATED_SHA=$TARGET"
