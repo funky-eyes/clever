@@ -1,0 +1,54 @@
+name: Materialize secure AppBridge E2E v2
+
+on:
+  push:
+    branches: [chatgpt-sync-bootstrap]
+    paths: ['.sync/APPBRIDGE_E2E_V2_READY']
+
+permissions:
+  contents: write
+
+jobs:
+  materialize:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: graalvm/setup-graalvm@v1
+        with:
+          java-version: '25'
+          distribution: graalvm
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          cache: maven
+      - name: Materialize AppBridge and gate before push
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE=4662da5a663ed02e05d8ae005ecad8577caf4e30
+          EXPECTED_EMAIL=jianbin@apache.org
+          cp .sync/implement-appbridge-e2e.py /tmp/implement-appbridge.py
+          cp .sync/finalize-appbridge-e2e.py /tmp/finalize-appbridge.py
+          python3 -m py_compile /tmp/implement-appbridge.py /tmp/finalize-appbridge.py
+          git fetch origin chatgpt-sync-candidate-0334
+          test "$(git rev-parse origin/chatgpt-sync-candidate-0334)" = "$BASE"
+          git checkout --detach "$BASE"
+          python3 /tmp/implement-appbridge.py
+          python3 /tmp/finalize-appbridge.py
+          git diff --check
+          git add core/src/main/java core/src/test/java
+          test -z "$(git ls-files --others --exclude-standard)"
+          ./scripts/check-native-image-metadata.sh
+          ./scripts/check-native-image-dynamic-features.py
+          mvn -B -ntp test
+          GIT_AUTHOR_NAME='funky-eyes' GIT_AUTHOR_EMAIL="$EXPECTED_EMAIL" \
+          GIT_COMMITTER_NAME='funky-eyes' GIT_COMMITTER_EMAIL="$EXPECTED_EMAIL" \
+            git commit -m 'Implement secure MCP Apps AppBridge'
+          TARGET=$(git rev-parse HEAD)
+          test "$(git rev-parse HEAD^)" = "$BASE"
+          test "$(git log -1 --format='%an <%ae>')" = 'funky-eyes <jianbin@apache.org>'
+          test "$(git log -1 --format='%cn <%ce>')" = 'funky-eyes <jianbin@apache.org>'
+          git fetch origin chatgpt-sync-candidate-0334
+          test "$(git rev-parse origin/chatgpt-sync-candidate-0334)" = "$BASE"
+          git push origin HEAD:refs/heads/chatgpt-sync-candidate-0334
+          echo "CLEVER_APPBRIDGE_E2E_SHA=$TARGET"
