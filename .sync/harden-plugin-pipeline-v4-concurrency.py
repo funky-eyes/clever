@@ -2,6 +2,9 @@ from pathlib import Path
 
 p=Path('core/src/test/java/icu/funkye/clever/plugins/PluginPipelineTest.java')
 text=p.read_text()
+if 'import com.fasterxml.jackson.databind.JsonNode;\n' not in text:
+    text=text.replace('import com.fasterxml.jackson.databind.ObjectMapper;\n',
+                      'import com.fasterxml.jackson.databind.JsonNode;\nimport com.fasterxml.jackson.databind.ObjectMapper;\n')
 anchor='''    @Test void postTransformChainsOnDeepCopies() throws Exception {
 '''
 extra='''    @Test void concurrentRequestsRemainIsolatedAndRespectBulkhead() throws Exception {
