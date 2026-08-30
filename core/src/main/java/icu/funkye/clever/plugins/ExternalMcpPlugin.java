@@ -19,7 +19,8 @@ public final class ExternalMcpPlugin implements CleverPlugin {
             PluginHook.TOOL_PRE_INVOKE, PluginHook.TOOL_POST_INVOKE,
             PluginHook.PROMPT_PRE_FETCH, PluginHook.PROMPT_POST_FETCH,
             PluginHook.RESOURCE_PRE_FETCH, PluginHook.RESOURCE_POST_FETCH,
-            PluginHook.AGENT_PRE_INVOKE, PluginHook.AGENT_POST_INVOKE);
+            PluginHook.AGENT_PRE_INVOKE, PluginHook.AGENT_POST_INVOKE,
+            PluginHook.HTTP_PRE_REQUEST, PluginHook.HTTP_POST_REQUEST);
     private final String name;
     private final String description;
     private final String version;
@@ -41,7 +42,7 @@ public final class ExternalMcpPlugin implements CleverPlugin {
         this.hooks = Set.copyOf(Objects.requireNonNull(hooks, "hooks"));
         if (this.hooks.isEmpty()) throw new IllegalArgumentException("external plugin hooks must not be empty");
         if (!SUPPORTED.containsAll(this.hooks)) {
-            throw new IllegalArgumentException("external MCP plugins currently support tool, prompt, resource, and agent pre/post hooks only");
+            throw new IllegalArgumentException("external MCP plugins currently support tool, prompt, resource, agent, and HTTP pre/post hooks only");
         }
         this.tags = Set.copyOf(tags == null ? Set.of() : tags);
         this.upstream = Objects.requireNonNull(upstream, "upstream");
@@ -141,6 +142,32 @@ public final class ExternalMcpPlugin implements CleverPlugin {
                 contextNode(context.subject(), context.credentialType(), context.permissions(), context.teams(), context.serverId(), context.audience()), unchanged);
     }
 
+    @Override public PluginDecision onHttpPreRequest(HttpPreRequestContext context) {
+        ObjectNode payload = JSON.createObjectNode();
+        payload.put("path", context.path());
+        payload.put("method", context.method());
+        ObjectNode safeHeaders = PluginPipeline.safeExternalRequestHeaders(context.headers());
+        payload.set("headers", safeHeaders);
+        payload.put("client_host", context.clientHost());
+        payload.put("client_port", context.clientPort());
+        return invoke(PluginHook.HTTP_PRE_REQUEST, payload, null, null, false,
+                contextNode(null, "anonymous", Set.of(), Set.of(), "", "http"), safeHeaders);
+    }
+
+    @Override public PluginDecision onHttpPostRequest(HttpPostRequestContext context) {
+        ObjectNode payload = JSON.createObjectNode();
+        payload.put("path", context.path());
+        payload.put("method", context.method());
+        payload.set("headers", PluginPipeline.safeExternalRequestHeaders(context.headers()));
+        payload.put("client_host", context.clientHost());
+        payload.put("client_port", context.clientPort());
+        ObjectNode safeResponseHeaders = PluginPipeline.safeExternalResponseHeaders(context.responseHeaders());
+        payload.set("response_headers", safeResponseHeaders);
+        payload.put("status_code", context.statusCode());
+        return invoke(PluginHook.HTTP_POST_REQUEST, payload, null, null, false,
+                contextNode(null, "anonymous", Set.of(), Set.of(), "", "http"), safeResponseHeaders);
+    }
+
     private PluginDecision invoke(PluginHook hook, ObjectNode payload, String identityField, String expectedIdentity,
                                   boolean identityMutable, ObjectNode context, JsonNode unchanged) {
         try {
@@ -152,8 +179,8 @@ public final class ExternalMcpPlugin implements CleverPlugin {
             params.set("arguments", args);
             GatewayRequest sanitized = new GatewayRequest("POST", "/external-plugin", null, Map.of(), new byte[0], null);
             JsonNode result = upstream.invoke(target, "tools/call", hook.wireName(), params, sanitized);
-            String returnedIdentity = ExternalPluginCodec.payloadText(result, identityField);
-            if (!identityMutable && returnedIdentity != null && !returnedIdentity.equals(expectedIdentity)) {
+            String returnedIdentity = identityField == null ? null : ExternalPluginCodec.payloadText(result, identityField);
+            if (identityField != null && !identityMutable && returnedIdentity != null && !returnedIdentity.equals(expectedIdentity)) {
                 String label = hook == PluginHook.TOOL_PRE_INVOKE || hook == PluginHook.TOOL_POST_INVOKE
                         ? "tool" : hook == PluginHook.PROMPT_PRE_FETCH || hook == PluginHook.PROMPT_POST_FETCH
                         ? "prompt" : hook == PluginHook.AGENT_PRE_INVOKE || hook == PluginHook.AGENT_POST_INVOKE

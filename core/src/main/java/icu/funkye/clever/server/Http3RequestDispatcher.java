@@ -87,19 +87,20 @@ final class Http3RequestDispatcher extends Http3RequestStreamInboundHandler {
         String query = uri.contains("?") ? uri.substring(uri.indexOf('?') + 1) : "";
         GatewayRequest request = new GatewayRequest(method, decoder.path(), query, headers,
                 body.toByteArray(), ctx.channel().remoteAddress());
-        GatewayResponse rejected = securityGuard.validate(request);
-        if (rejected != null) {
-            write(ctx, rejected);
-            return;
-        }
-        RouteMatch route = router.lookup(request.method(), request.path());
-        if (route == null) {
-            write(ctx, GatewayResponse.text(404, "not found"));
-            return;
-        }
-        businessExecutor.submit(() -> route.handler().handle(request.withPathParams(route.pathParams())))
+        businessExecutor.submit(() -> dispatch(request))
                 .whenComplete((response, error) -> executeOnEventLoop(ctx, () ->
                         write(ctx, error == null ? response : GatewayResponse.text(500, "internal server error"))));
+    }
+
+    private GatewayResponse dispatch(GatewayRequest original) throws Exception {
+        GatewayRequest request = router.beforeHttp(original);
+        GatewayResponse rejected = securityGuard.validate(request);
+        if (rejected != null) return router.afterHttp(request, rejected);
+        RouteMatch route = router.lookup(request.method(), request.path());
+        if (route == null) return router.afterHttp(request, GatewayResponse.text(404, "not found"));
+        GatewayResponse response = route.handler().handle(request.withPathParams(route.pathParams()));
+        if (response == null) response = GatewayResponse.text(500, "internal server error");
+        return router.afterHttp(request, response);
     }
 
     private void write(ChannelHandlerContext ctx, GatewayResponse response) {

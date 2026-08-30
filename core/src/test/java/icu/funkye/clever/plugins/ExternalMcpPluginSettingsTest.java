@@ -19,7 +19,7 @@ class ExternalMcpPluginSettingsTest {
 
     @Test void rejectsStillUnsupportedHookFamiliesBeforeConstructingRuntimePlugin() {
         assertThatThrownBy(() -> ExternalMcpPluginSettings.parse(
-                "[{\"name\":\"p\",\"url\":\"https://example.com/mcp\",\"hooks\":[\"http_pre_request\"]}]", null))
+                "[{\"name\":\"p\",\"url\":\"https://example.com/mcp\",\"hooks\":[\"http_auth_resolve_user\"]}]", null))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("currently support");
     }

@@ -46,4 +46,12 @@ public interface CleverPlugin {
     default PluginDecision onAgentPostInvoke(AgentPostInvokeContext context) {
         return PluginDecision.allow(context.response());
     }
+
+    default PluginDecision onHttpPreRequest(HttpPreRequestContext context) {
+        return PluginDecision.allow(context.headers());
+    }
+
+    default PluginDecision onHttpPostRequest(HttpPostRequestContext context) {
+        return PluginDecision.allow(context.responseHeaders());
+    }
 }

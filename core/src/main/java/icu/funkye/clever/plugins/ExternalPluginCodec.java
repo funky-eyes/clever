@@ -27,6 +27,8 @@ final class ExternalPluginCodec {
             case RESOURCE_PRE_FETCH -> resourcePre(modified);
             case AGENT_PRE_INVOKE -> agentPre(modified);
             case AGENT_POST_INVOKE -> PluginDecision.allow(unchanged);
+            case HTTP_PRE_REQUEST -> objectField(modified, "headers", hook.wireName());
+            case HTTP_POST_REQUEST -> objectField(modified, "response_headers", hook.wireName());
             default -> throw new IllegalArgumentException("unsupported external plugin hook result: " + hook.wireName());
         };
     }

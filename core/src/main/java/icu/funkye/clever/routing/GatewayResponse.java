@@ -38,6 +38,10 @@ public final class GatewayResponse {
     public GatewayBodyStream stream() { return stream; }
     public void abortStream() { if (streamAbort != null) streamAbort.run(); }
 
+    public GatewayResponse withHeaders(Map<String, String> value) {
+        return new GatewayResponse(status, value, body, stream, streamAbort);
+    }
+
     public static GatewayResponse empty(int status) {
         return new GatewayResponse(status, Map.of(), new byte[0]);
     }

@@ -132,7 +132,7 @@ public final class CleverApplication {
                 appBridgeSessions, mcpAppsSettings);
         AppBridgeSessionService appBridgeSessionService = new AppBridgeSessionService(
                 mcpAppsPolicy, appBridgeSessions, mcpAppsSettings.sessionTtl());
-        Router router = new Router(platformMetrics, telemetry);
+        Router router = new Router(platformMetrics, telemetry, pluginPipeline);
         router.get("/health", request -> GatewayResponse.json(200,
                 "{\"status\":\"UP\",\"name\":\"clever\",\"protocol\":\"2026-07-28\"}"));
         router.get("/", request -> GatewayResponse.redirect("/console/"));

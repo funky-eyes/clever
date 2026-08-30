@@ -5,9 +5,17 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.auth.Principal;
+import icu.funkye.clever.routing.GatewayRequest;
+import icu.funkye.clever.routing.GatewayResponse;
+import java.net.InetSocketAddress;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.*;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -224,6 +232,181 @@ public final class PluginPipeline implements AutoCloseable {
         }
         return current;
     }
+
+    private static final Set<String> HTTP_REQUEST_PROTECTED = Set.of(
+            "host", "content-length", "transfer-encoding", "authorization", "proxy-authorization", "cookie", "x-api-key");
+    private static final Set<String> HTTP_RESPONSE_PROTECTED = Set.of(
+            "content-length", "transfer-encoding", "connection", "set-cookie", "www-authenticate", "proxy-authenticate");
+
+    /** ContextForge-compatible global pre-request hook: bounded but always fail-open. */
+    public GatewayRequest beforeHttp(GatewayRequest request) {
+        Objects.requireNonNull(request, "request");
+        if (executor == null) return request;
+        Map<String, List<String>> original = request.headers();
+        ObjectNode current = headerNode(original, false);
+        long stageDeadline = deadlineAfter(stageTimeout);
+        try {
+            for (PluginRegistry.RuntimePlugin runtime : registry.runtimePlugins(PluginHook.HTTP_PRE_REQUEST)) {
+                ClientAddress client = clientAddress(request);
+                HttpPreRequestContext context = new HttpPreRequestContext(
+                        request.path(), request.method(), current, client.host(), client.port());
+                PluginDecision decision = invoke(runtime, stageDeadline, () -> runtime.plugin().onHttpPreRequest(context));
+                if (decision == null || !decision.allowed()) continue;
+                if (decision.value() == null || !decision.value().isObject()) {
+                    throw new IllegalArgumentException("http pre-request plugin returned non-object headers");
+                }
+                Map<String, List<String>> candidate = requestHeaders(decision.value());
+                current = headerNode(protectRequestHeaders(original, candidate), false);
+            }
+            return request.withHeaders(protectRequestHeaders(original, requestHeaders(current)));
+        } catch (Exception failure) {
+            LOG.warn("HTTP pre-request plugin stage failed; preserving original request headers");
+            return request;
+        }
+    }
+
+    /** ContextForge-compatible global post-request hook: response status/body are immutable and failures are fail-open. */
+    public GatewayResponse afterHttp(GatewayRequest request, GatewayResponse response) {
+        Objects.requireNonNull(request, "request");
+        Objects.requireNonNull(response, "response");
+        if (executor == null) return response;
+        Map<String, String> original = response.headers();
+        ObjectNode current = responseHeaderNode(original, false);
+        long stageDeadline = deadlineAfter(stageTimeout);
+        try {
+            for (PluginRegistry.RuntimePlugin runtime : registry.runtimePlugins(PluginHook.HTTP_POST_REQUEST)) {
+                ClientAddress client = clientAddress(request);
+                HttpPostRequestContext context = new HttpPostRequestContext(
+                        request.path(), request.method(), headerNode(request.headers(), false), client.host(), client.port(),
+                        current, response.status());
+                PluginDecision decision = invoke(runtime, stageDeadline, () -> runtime.plugin().onHttpPostRequest(context));
+                if (decision == null || !decision.allowed()) continue;
+                if (decision.value() == null || !decision.value().isObject()) {
+                    throw new IllegalArgumentException("http post-request plugin returned non-object response headers");
+                }
+                Map<String, String> candidate = responseHeaders(decision.value());
+                current = responseHeaderNode(protectResponseHeaders(original, candidate), false);
+            }
+            return response.withHeaders(protectResponseHeaders(original, responseHeaders(current)));
+        } catch (Exception failure) {
+            LOG.warn("HTTP post-request plugin stage failed; preserving original response headers");
+            return response;
+        }
+    }
+
+    static ObjectNode safeExternalRequestHeaders(ObjectNode headers) {
+        ObjectNode safe = JsonNodeFactory.instance.objectNode();
+        headers.fields().forEachRemaining(entry -> {
+            String name = entry.getKey().toLowerCase(Locale.ROOT);
+            if (!protectedRequestHeader(name)) safe.set(name, entry.getValue().deepCopy());
+        });
+        return safe;
+    }
+
+    static ObjectNode safeExternalResponseHeaders(ObjectNode headers) {
+        ObjectNode safe = JsonNodeFactory.instance.objectNode();
+        headers.fields().forEachRemaining(entry -> {
+            String name = entry.getKey().toLowerCase(Locale.ROOT);
+            if (!protectedResponseHeader(name)) safe.set(name, entry.getValue().deepCopy());
+        });
+        return safe;
+    }
+
+    private static Map<String, List<String>> protectRequestHeaders(
+            Map<String, List<String>> original, Map<String, List<String>> candidate) {
+        Map<String, List<String>> out = new LinkedHashMap<>();
+        candidate.forEach((name, values) -> {
+            String lower = name.toLowerCase(Locale.ROOT);
+            if (!protectedRequestHeader(lower)) out.put(lower, List.copyOf(values));
+        });
+        original.forEach((name, values) -> {
+            String lower = name.toLowerCase(Locale.ROOT);
+            if (protectedRequestHeader(lower)) out.put(lower, List.copyOf(values));
+        });
+        return Map.copyOf(out);
+    }
+
+    private static Map<String, String> protectResponseHeaders(
+            Map<String, String> original, Map<String, String> candidate) {
+        Map<String, String> out = new LinkedHashMap<>();
+        candidate.forEach((name, value) -> {
+            String lower = name.toLowerCase(Locale.ROOT);
+            if (!protectedResponseHeader(lower)) out.put(lower, value);
+        });
+        original.forEach((name, value) -> {
+            String lower = name.toLowerCase(Locale.ROOT);
+            if (protectedResponseHeader(lower)) out.put(lower, value);
+        });
+        return Map.copyOf(out);
+    }
+
+    private static boolean protectedRequestHeader(String name) {
+        String lower = name.toLowerCase(Locale.ROOT);
+        return HTTP_REQUEST_PROTECTED.contains(lower) || lower.startsWith("x-vault-");
+    }
+
+    private static boolean protectedResponseHeader(String name) {
+        return HTTP_RESPONSE_PROTECTED.contains(name.toLowerCase(Locale.ROOT));
+    }
+
+    private static ObjectNode headerNode(Map<String, List<String>> headers, boolean safeExternal) {
+        ObjectNode out = JsonNodeFactory.instance.objectNode();
+        headers.forEach((name, values) -> {
+            String lower = name.toLowerCase(Locale.ROOT);
+            if (safeExternal && protectedRequestHeader(lower)) return;
+            if (values.size() <= 1) out.put(lower, values.isEmpty() ? "" : values.getFirst());
+            else {
+                ArrayNode array = out.putArray(lower);
+                values.forEach(array::add);
+            }
+        });
+        return out;
+    }
+
+    private static ObjectNode responseHeaderNode(Map<String, String> headers, boolean safeExternal) {
+        ObjectNode out = JsonNodeFactory.instance.objectNode();
+        headers.forEach((name, value) -> {
+            String lower = name.toLowerCase(Locale.ROOT);
+            if (!safeExternal || !protectedResponseHeader(lower)) out.put(lower, value);
+        });
+        return out;
+    }
+
+    private static Map<String, List<String>> requestHeaders(JsonNode node) {
+        if (node == null || !node.isObject()) throw new IllegalArgumentException("HTTP headers must be an object");
+        Map<String, List<String>> out = new LinkedHashMap<>();
+        node.fields().forEachRemaining(entry -> {
+            String name = entry.getKey().toLowerCase(Locale.ROOT);
+            JsonNode value = entry.getValue();
+            if (value.isTextual()) out.put(name, List.of(value.asText()));
+            else if (value.isArray()) {
+                List<String> values = new ArrayList<>();
+                value.forEach(item -> { if (!item.isTextual()) throw new IllegalArgumentException("HTTP header array values must be text"); else values.add(item.asText()); });
+                out.put(name, List.copyOf(values));
+            } else throw new IllegalArgumentException("HTTP header values must be text or text arrays");
+        });
+        return Map.copyOf(out);
+    }
+
+    private static Map<String, String> responseHeaders(JsonNode node) {
+        if (node == null || !node.isObject()) throw new IllegalArgumentException("HTTP response headers must be an object");
+        Map<String, String> out = new LinkedHashMap<>();
+        node.fields().forEachRemaining(entry -> {
+            if (!entry.getValue().isTextual()) throw new IllegalArgumentException("HTTP response header values must be text");
+            out.put(entry.getKey().toLowerCase(Locale.ROOT), entry.getValue().asText());
+        });
+        return Map.copyOf(out);
+    }
+
+    private static ClientAddress clientAddress(GatewayRequest request) {
+        if (request.remoteAddress() instanceof InetSocketAddress inet) {
+            String host = inet.getAddress() == null ? inet.getHostString() : inet.getAddress().getHostAddress();
+            return new ClientAddress(host, inet.getPort());
+        }
+        return new ClientAddress(request.remoteAddress() == null ? "" : request.remoteAddress().toString(), -1);
+    }
+
+    private record ClientAddress(String host, int port) {}
 
     private static String requiredText(String value, String label) {
         if (value == null || value.isBlank()) throw new IllegalArgumentException(label + " must not be blank");

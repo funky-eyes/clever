@@ -2,6 +2,7 @@ package icu.funkye.clever.routing;
 
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.observability.TelemetryTracer;
+import icu.funkye.clever.plugins.PluginPipeline;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -13,18 +14,29 @@ public final class Router {
     private final List<Route> routes = new CopyOnWriteArrayList<>();
     private final PlatformRuntimeMetrics metrics;
     private final TelemetryTracer tracer;
+    private final PluginPipeline httpPlugins;
 
     public Router() {
-        this(PlatformRuntimeMetrics.disabled(), TelemetryTracer.disabled());
+        this(PlatformRuntimeMetrics.disabled(), TelemetryTracer.disabled(), PluginPipeline.disabled());
     }
 
     public Router(PlatformRuntimeMetrics metrics) {
-        this(metrics, TelemetryTracer.disabled());
+        this(metrics, TelemetryTracer.disabled(), PluginPipeline.disabled());
     }
 
     public Router(PlatformRuntimeMetrics metrics, TelemetryTracer tracer) {
+        this(metrics, tracer, PluginPipeline.disabled());
+    }
+
+    public Router(PlatformRuntimeMetrics metrics, TelemetryTracer tracer, PluginPipeline httpPlugins) {
         this.metrics = Objects.requireNonNull(metrics, "metrics");
         this.tracer = Objects.requireNonNull(tracer, "tracer");
+        this.httpPlugins = Objects.requireNonNull(httpPlugins, "httpPlugins");
+    }
+
+    public GatewayRequest beforeHttp(GatewayRequest request) { return httpPlugins.beforeHttp(request); }
+    public GatewayResponse afterHttp(GatewayRequest request, GatewayResponse response) {
+        return httpPlugins.afterHttp(request, response);
     }
 
     public void get(String path, GatewayHandler handler) { add("GET", path, handler); }

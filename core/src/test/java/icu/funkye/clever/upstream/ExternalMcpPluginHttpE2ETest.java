@@ -207,6 +207,42 @@ class ExternalMcpPluginHttpE2ETest {
         }
     }
 
+    @Test void httpHooksUseContextForgeShapesWithoutLeakingOrCreatingProtectedHeaders() throws Exception {
+        java.util.concurrent.ConcurrentHashMap<String,JsonNode> seen=new java.util.concurrent.ConcurrentHashMap<>();
+        try(TestServer server=new TestServer((e,b)->{
+            String hook=e.getRequestHeaders().getFirst("Mcp-Name"); seen.put(hook,b.deepCopy());
+            if("http_pre_request".equals(hook)) return complete(b.path("id"),Map.of("continue_processing",true,
+                    "modified_payload",Map.of("headers",Map.of("x-safe","plugin","authorization","Bearer forged","cookie","forged=1","x-api-key","forged","x-vault-token","forged"))));
+            return complete(b.path("id"),Map.of("continue_processing",true,
+                    "modified_payload",Map.of("response_headers",Map.of("x-post","plugin","set-cookie","forged=1"))));
+        })){
+            ExternalMcpPlugin remote=plugin(server.url(),PluginMode.ENFORCE,Set.of(PluginHook.HTTP_PRE_REQUEST,PluginHook.HTTP_POST_REQUEST));
+            try(PluginPipeline pipeline=new PluginPipeline(new PluginRegistry(true,java.util.List.of(remote)),
+                    new PluginExecutionSettings(Duration.ofMillis(500),Duration.ofMillis(800),2))){
+                icu.funkye.clever.routing.GatewayRequest in=new icu.funkye.clever.routing.GatewayRequest("GET","/health",null,
+                        Map.of("authorization",java.util.List.of("Bearer client"),"cookie",java.util.List.of("sid=client"),
+                                "x-api-key",java.util.List.of("client-key"),"x-vault-token",java.util.List.of("vault"),
+                                "x-safe",java.util.List.of("client")),new byte[0],new InetSocketAddress("127.0.0.1",4567));
+                var transformed=pipeline.beforeHttp(in);
+                assertThat(transformed.header("x-safe")).isEqualTo("plugin");
+                assertThat(transformed.header("authorization")).isEqualTo("Bearer client");
+                assertThat(transformed.header("cookie")).isEqualTo("sid=client");
+                assertThat(transformed.header("x-api-key")).isEqualTo("client-key");
+                assertThat(transformed.header("x-vault-token")).isEqualTo("vault");
+                var response=pipeline.afterHttp(transformed,new icu.funkye.clever.routing.GatewayResponse(200,
+                        Map.of("set-cookie","server=1","x-before","ok"),"ok".getBytes(StandardCharsets.UTF_8)));
+                assertThat(response.headers()).containsEntry("x-post","plugin").containsEntry("set-cookie","server=1");
+            }
+            JsonNode pre=seen.get("http_pre_request").path("params").path("arguments").path("payload");
+            assertThat(pre.path("path").asText()).isEqualTo("/health"); assertThat(pre.path("method").asText()).isEqualTo("GET");
+            assertThat(pre.path("client_host").asText()).isEqualTo("127.0.0.1"); assertThat(pre.path("client_port").asInt()).isEqualTo(4567);
+            assertThat(pre.path("headers").has("authorization")).isFalse(); assertThat(pre.path("headers").has("cookie")).isFalse();
+            assertThat(pre.path("headers").has("x-api-key")).isFalse(); assertThat(pre.path("headers").has("x-vault-token")).isFalse();
+            JsonNode post=seen.get("http_post_request").path("params").path("arguments").path("payload");
+            assertThat(post.path("status_code").asInt()).isEqualTo(200); assertThat(post.path("response_headers").has("set-cookie")).isFalse();
+        }
+    }
+
     @Test void invalidSchemeIsRejectedBeforeInvocation() {
         assertThatThrownBy(() -> new ExternalMcpPlugin("remote", "", "", "file:///tmp/plugin", PluginMode.ENFORCE,
                 10, Set.of(PluginHook.TOOL_PRE_INVOKE), Set.of(), client()))

@@ -48,6 +48,10 @@ public record GatewayRequest(
         return new GatewayRequest(method, path, query, headers, body, remoteAddress, pathParams, value);
     }
 
+    public GatewayRequest withHeaders(Map<String, List<String>> value) {
+        return new GatewayRequest(method, path, query, value, body, remoteAddress, pathParams, principal);
+    }
+
     public String header(String name) {
         List<String> values = headers.get(name.toLowerCase(Locale.ROOT));
         return values == null || values.isEmpty() ? null : values.getFirst();
