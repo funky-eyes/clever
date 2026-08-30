@@ -1,4 +1,4 @@
-base=5802254a85dc5d35cc3998fec461a96c7fdf05db
+base=7b149c34334d531fd8ff685470ce169f79a4cc74
 expected_email=jianbin@apache.org
-trigger=20260830T1116+0800
-mode=0.3.34-provider-task-router-jvm-gate
+trigger=20260830T1120+0800
+mode=0.3.34-grpc-stream-registry-integration-jvm-gate
