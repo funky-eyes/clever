@@ -35,6 +35,9 @@ import icu.funkye.clever.localcatalog.LocalToolExecutor;
 import icu.funkye.clever.management.ManagementApi;
 import icu.funkye.clever.mcp.RegistryMcpGatewayService;
 import icu.funkye.clever.mcp.McpGatewayHandler;
+import icu.funkye.clever.mcpapps.AppBridgeSessionCleanupService;
+import icu.funkye.clever.mcpapps.AppBridgeSessionStore;
+import icu.funkye.clever.mcpapps.McpAppsSettings;
 import icu.funkye.clever.oauth.GatewayOAuthApi;
 import icu.funkye.clever.oauth.GatewayOAuthStore;
 import icu.funkye.clever.observability.MetricsApi;
@@ -115,6 +118,9 @@ public final class CleverApplication {
                 : new GrpcMcpToolProvider(grpcServices, new GrpcDynamicInvoker(grpcTargets));
 
         PluginRegistry plugins = PluginRegistry.discoverFromSystem();
+        McpAppsSettings mcpAppsSettings = McpAppsSettings.fromSystem();
+        AppBridgeSessionCleanupService appBridgeCleanup = new AppBridgeSessionCleanupService(
+                stores.require(AppBridgeSessionStore.class), mcpAppsSettings);
         Router router = new Router(platformMetrics, telemetry);
         router.get("/health", request -> GatewayResponse.json(200,
                 "{\"status\":\"UP\",\"name\":\"clever\",\"protocol\":\"2026-07-28\"}"));
@@ -170,6 +176,7 @@ public final class CleverApplication {
         Runtime.getRuntime().addShutdownHook(Thread.ofPlatform().name("clever-shutdown").unstarted(() -> {
             subscriptions.close();
             auditRetention.close();
+            appBridgeCleanup.close();
             try { server.close(); } finally {
                 try { telemetry.close(); } finally { storage.close(); }
             }
@@ -177,6 +184,7 @@ public final class CleverApplication {
         try {
             server.start();
             auditRetention.start();
+            appBridgeCleanup.start();
             LOG.info("Clever started: tcpPort={}, http3Port={}, workerThreads={}, protocol={}, storage={}/{}, management={}",
                     config.tcpPort(), config.http3Port(), config.workerThreads(), config.mcpProtocolVersion(),
                     storage.backendType(), storage.dialect(),
@@ -185,6 +193,7 @@ public final class CleverApplication {
         } catch (Throwable t) {
             subscriptions.close();
             auditRetention.close();
+            appBridgeCleanup.close();
             try { server.close(); } finally {
                 try { telemetry.close(); } finally { storage.close(); }
             }

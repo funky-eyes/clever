@@ -2,6 +2,8 @@ package icu.funkye.clever.mcpapps;
 
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
 import javax.sql.DataSource;
 
@@ -59,6 +61,46 @@ public final class JdbcAppBridgeSessionStore implements AppBridgeSessionStore {
             ps.setString(1, id);
             ps.setString(2, principalSubject);
             return ps.executeUpdate() == 1;
+        }
+    }
+
+    @Override
+    public int deleteExpired(long now, int limit) throws Exception {
+        if (limit <= 0 || limit > 10_000) throw new IllegalArgumentException("limit must be between 1 and 10000");
+        try (var connection = dataSource.getConnection()) {
+            boolean oldAutoCommit = connection.getAutoCommit();
+            connection.setAutoCommit(false);
+            try {
+                List<String> ids = new ArrayList<>();
+                try (PreparedStatement select = connection.prepareStatement(
+                        "SELECT id FROM clever_appbridge_session WHERE expires_at<=? ORDER BY expires_at,id LIMIT ?")) {
+                    select.setLong(1, now);
+                    select.setInt(2, limit);
+                    try (ResultSet rs = select.executeQuery()) {
+                        while (rs.next()) ids.add(rs.getString(1));
+                    }
+                }
+                if (ids.isEmpty()) {
+                    connection.commit();
+                    return 0;
+                }
+                String placeholders = String.join(",", java.util.Collections.nCopies(ids.size(), "?"));
+                int deleted;
+                try (PreparedStatement delete = connection.prepareStatement(
+                        "DELETE FROM clever_appbridge_session WHERE id IN (" + placeholders + ") AND expires_at<=?")) {
+                    int index = 1;
+                    for (String id : ids) delete.setString(index++, id);
+                    delete.setLong(index, now);
+                    deleted = delete.executeUpdate();
+                }
+                connection.commit();
+                return deleted;
+            } catch (Exception e) {
+                connection.rollback();
+                throw e;
+            } finally {
+                connection.setAutoCommit(oldAutoCommit);
+            }
         }
     }
 

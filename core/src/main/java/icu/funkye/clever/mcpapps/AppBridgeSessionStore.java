@@ -9,4 +9,7 @@ public interface AppBridgeSessionStore {
     Optional<AppBridgeSession> findActive(String id, String principalSubject, String mcpSessionId, long now) throws Exception;
 
     boolean deleteOwned(String id, String principalSubject) throws Exception;
+
+    /** Delete at most {@code limit} immutable sessions whose expiry is not later than {@code now}. */
+    int deleteExpired(long now, int limit) throws Exception;
 }

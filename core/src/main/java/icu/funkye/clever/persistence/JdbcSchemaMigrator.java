@@ -94,7 +94,10 @@ public final class JdbcSchemaMigrator {
                         new JdbcMigration(7, "provider-neutral task routing",
                                 JdbcSchemaMigrator.this::createProviderTaskBindingTable),
                         new JdbcMigration(8, "durable MCP Apps AppBridge sessions",
-                                JdbcSchemaMigrator.this::createAppBridgeSessionTable));
+                                JdbcSchemaMigrator.this::createAppBridgeSessionTable),
+                        new JdbcMigration(9, "MCP Apps AppBridge expiry index", connection ->
+                                ensureIndex(connection, "idx_clever_appbridge_expiry",
+                                        "clever_appbridge_session", false, "expires_at")));
             }
         };
     }

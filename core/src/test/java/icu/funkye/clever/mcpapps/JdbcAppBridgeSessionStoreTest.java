@@ -52,6 +52,19 @@ class JdbcAppBridgeSessionStoreTest {
     }
 
     @Test
+    void expiredCleanupIsBoundedAndNeverDeletesActiveRows() throws Exception {
+        store.create(new AppBridgeSession("expired-1", "u", "h", "s", "ui://one", 1, 10));
+        store.create(new AppBridgeSession("expired-2", "u", "h", "s", "ui://two", 1, 20));
+        store.create(new AppBridgeSession("active", "u", "h", "s", "ui://active", 1, 100));
+
+        assertThat(store.deleteExpired(50, 1)).isEqualTo(1);
+        assertThat(store.findActive("active", "u", "h", 50)).isPresent();
+        assertThat(store.deleteExpired(50, 10)).isEqualTo(1);
+        assertThat(store.findActive("active", "u", "h", 50)).isPresent();
+        assertThat(store.deleteExpired(50, 10)).isZero();
+    }
+
+    @Test
     void serviceIsDisabledByDefaultAndCreatesOpaqueBoundSessionsOnlyWhenEnabled() throws Exception {
         AppBridgeSessionService disabled = new AppBridgeSessionService(
                 new McpAppsPolicy(false), store, Duration.ofMinutes(5));
