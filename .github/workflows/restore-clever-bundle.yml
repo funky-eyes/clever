@@ -23,38 +23,28 @@ jobs:
           distribution: 'graalvm'
           github-token: ${{ secrets.GITHUB_TOKEN }}
           cache: 'maven'
-      - name: Integrate gRPC streaming into MCP registry
+      - name: Route subscriptions through task providers
         shell: bash
         run: |
           set -euo pipefail
-          BASE=7b149c34334d531fd8ff685470ce169f79a4cc74
+          BASE=04ea9558c7edc59bdd87506f1bce5fac400ff2f3
           EXPECTED_EMAIL=jianbin@apache.org
-          cp .sync/implement-0.3.34-grpc-stream-registry-integration.py /tmp/implement-0.3.34-grpc-stream-registry-integration.py
-          python3 -m py_compile /tmp/implement-0.3.34-grpc-stream-registry-integration.py
+          cp .sync/implement-0.3.34-grpc-stream-subscription-router.py /tmp/implement-0.3.34-grpc-stream-subscription-router.py
+          python3 -m py_compile /tmp/implement-0.3.34-grpc-stream-subscription-router.py
           git checkout --detach "$BASE"
-          python3 /tmp/implement-0.3.34-grpc-stream-registry-integration.py
+          python3 /tmp/implement-0.3.34-grpc-stream-subscription-router.py
           git diff --check
 
-          git add \
-            core/src/main/java/icu/funkye/clever/grpc/GrpcMcpToolProvider.java \
-            core/src/main/java/icu/funkye/clever/grpc/GrpcStreamTaskService.java \
-            core/src/main/java/icu/funkye/clever/mcp/RegistryMcpGatewayService.java \
-            core/src/test/java/icu/funkye/clever/mcp/RegistryMcpGrpcStreamingIntegrationTest.java
-          expected=$(printf '%s\n' \
-            'core/src/main/java/icu/funkye/clever/grpc/GrpcMcpToolProvider.java' \
-            'core/src/main/java/icu/funkye/clever/grpc/GrpcStreamTaskService.java' \
-            'core/src/main/java/icu/funkye/clever/mcp/RegistryMcpGatewayService.java' \
-            'core/src/test/java/icu/funkye/clever/mcp/RegistryMcpGrpcStreamingIntegrationTest.java')
-          actual=$(git diff --cached --name-only | sort)
-          test "$actual" = "$expected"
+          git add core/src/main/java/icu/funkye/clever/subscriptions/SubscriptionService.java
+          test "$(git diff --cached --name-only)" = 'core/src/main/java/icu/funkye/clever/subscriptions/SubscriptionService.java'
           test -z "$(git ls-files --others --exclude-standard)"
-          grep -Fq 'clever/grpcServerStreaming' core/src/main/java/icu/funkye/clever/grpc/GrpcMcpToolProvider.java
-          grep -Fq 'grpcStreamTasks.start' core/src/main/java/icu/funkye/clever/mcp/RegistryMcpGatewayService.java
-          grep -Fq 'new TaskRouterService' core/src/main/java/icu/funkye/clever/mcp/RegistryMcpGatewayService.java
-          grep -Fq 'mcpTasks.bindToolResultIfTask' core/src/main/java/icu/funkye/clever/mcp/RegistryMcpGatewayService.java
-          grep -Fq 'listsServerStreamingToolAndRoutesCallThroughProviderTaskRouter' core/src/test/java/icu/funkye/clever/mcp/RegistryMcpGrpcStreamingIntegrationTest.java
+          grep -Fq 'private final TaskRouterService taskRouter;' core/src/main/java/icu/funkye/clever/subscriptions/SubscriptionService.java
+          grep -Fq 'new TaskRouterService(tasks, mcpTasks, grpcStreamTasks)' core/src/main/java/icu/funkye/clever/subscriptions/SubscriptionService.java
+          test "$(grep -Fc 'taskRouter.' core/src/main/java/icu/funkye/clever/subscriptions/SubscriptionService.java)" = '2'
+          grep -Fq 'journal.publish(new NotificationEventDraft(' core/src/main/java/icu/funkye/clever/subscriptions/SubscriptionService.java
+          grep -Fq 'tasks.updateStatusFingerprint(taskId, fingerprint, completedAt);' core/src/main/java/icu/funkye/clever/subscriptions/SubscriptionService.java
 
-          GIT_AUTHOR_NAME='funky-eyes' GIT_AUTHOR_EMAIL="$EXPECTED_EMAIL" GIT_AUTHOR_DATE='2026-08-29T19:15:00Z' GIT_COMMITTER_NAME='funky-eyes' GIT_COMMITTER_EMAIL="$EXPECTED_EMAIL" GIT_COMMITTER_DATE='2026-08-29T19:15:00Z' git commit -m 'Expose gRPC server streams as MCP tasks'
+          GIT_AUTHOR_NAME='funky-eyes' GIT_AUTHOR_EMAIL="$EXPECTED_EMAIL" GIT_AUTHOR_DATE='2026-08-29T19:30:00Z' GIT_COMMITTER_NAME='funky-eyes' GIT_COMMITTER_EMAIL="$EXPECTED_EMAIL" GIT_COMMITTER_DATE='2026-08-29T19:30:00Z' git commit -m 'Route subscriptions through task providers'
           TARGET=$(git rev-parse HEAD)
           test "$(git rev-parse HEAD^)" = "$BASE"
           test "$(git log -1 --format='%an <%ae>')" = 'funky-eyes <jianbin@apache.org>'
