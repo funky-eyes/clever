@@ -9,6 +9,8 @@ public enum PluginHook {
     TOOL_POST_INVOKE("tool_post_invoke"),
     RESOURCE_PRE_FETCH("resource_pre_fetch"),
     RESOURCE_POST_FETCH("resource_post_fetch"),
+    AGENT_PRE_INVOKE("agent_pre_invoke"),
+    AGENT_POST_INVOKE("agent_post_invoke"),
     HTTP_PRE_REQUEST("http_pre_request"),
     HTTP_AUTH_RESOLVE_USER("http_auth_resolve_user"),
     HTTP_AUTH_CHECK_PERMISSION("http_auth_check_permission"),

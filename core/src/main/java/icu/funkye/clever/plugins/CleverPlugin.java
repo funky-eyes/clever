@@ -14,4 +14,12 @@ public interface CleverPlugin {
     default Set<String> tags() { return Set.of(); }
     default PluginMode mode() { return PluginMode.ENFORCE; }
     default int priority() { return 100; }
+
+    default PluginDecision onToolPreInvoke(ToolPreInvokeContext context) {
+        return PluginDecision.allow(context.arguments());
+    }
+
+    default PluginDecision onToolPostInvoke(ToolPostInvokeContext context) {
+        return PluginDecision.allow(context.result());
+    }
 }

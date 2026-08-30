@@ -6,18 +6,32 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.ServiceLoader;
+import java.util.Set;
 
 /** Immutable installed-plugin snapshot. Configuration/secrets are intentionally not exposed. */
 public final class PluginRegistry {
     private final boolean globallyEnabled;
     private final List<PluginDescriptor> plugins;
+    private final List<RuntimePlugin> runtimePlugins;
 
     public PluginRegistry(boolean globallyEnabled, Iterable<? extends CleverPlugin> installed) {
         this.globallyEnabled = globallyEnabled;
-        List<PluginDescriptor> discovered = new ArrayList<>();
-        for (CleverPlugin plugin : installed) discovered.add(describe(Objects.requireNonNull(plugin, "plugin")));
-        discovered.sort(Comparator.comparingInt(PluginDescriptor::priority).thenComparing(PluginDescriptor::name));
-        this.plugins = List.copyOf(discovered);
+        List<RuntimePlugin> runtime = new ArrayList<>();
+        java.util.HashSet<String> names = new java.util.HashSet<>();
+        for (CleverPlugin plugin : installed) {
+            CleverPlugin value = Objects.requireNonNull(plugin, "plugin");
+            String name = required(value.name(), "plugin name");
+            PluginMode mode = Objects.requireNonNull(value.mode(), "plugin mode");
+            int priority = value.priority();
+            Set<PluginHook> hooks = Set.copyOf(Objects.requireNonNull(value.hooks(), "plugin hooks"));
+            String identity = name.toLowerCase(Locale.ROOT);
+            if (!names.add(identity)) throw new IllegalArgumentException("duplicate plugin name: " + name);
+            PluginDescriptor descriptor = describe(value, name, mode, hooks, priority);
+            runtime.add(new RuntimePlugin(descriptor, value, mode, priority, hooks));
+        }
+        runtime.sort(Comparator.comparingInt(RuntimePlugin::priority).thenComparing(v -> v.descriptor().name()));
+        this.runtimePlugins = List.copyOf(runtime);
+        this.plugins = runtime.stream().map(RuntimePlugin::descriptor).toList();
     }
 
     public static PluginRegistry discoverFromSystem() {
@@ -31,6 +45,11 @@ public final class PluginRegistry {
 
     public boolean globallyEnabled() { return globallyEnabled; }
     public List<PluginDescriptor> plugins() { return plugins; }
+    boolean hasExecutablePlugins() { return globallyEnabled && runtimePlugins.stream().anyMatch(v -> v.mode() != PluginMode.DISABLED); }
+    List<RuntimePlugin> runtimePlugins(PluginHook hook) {
+        if (!globallyEnabled) return List.of();
+        return runtimePlugins.stream().filter(v -> v.mode() != PluginMode.DISABLED && v.hooks().contains(hook)).toList();
+    }
 
     public List<PluginDescriptor> search(String query, PluginMode mode, PluginHook hook, String tag) {
         String q = normalize(query);
@@ -43,14 +62,14 @@ public final class PluginRegistry {
                 .toList();
     }
 
-    private static PluginDescriptor describe(CleverPlugin plugin) {
-        List<String> hooks = plugin.hooks().stream().map(PluginHook::wireName).sorted().toList();
-        List<String> tags = plugin.tags().stream().filter(Objects::nonNull).map(String::trim)
+    private static PluginDescriptor describe(CleverPlugin plugin, String name, PluginMode mode,
+                                             Set<PluginHook> declaredHooks, int priority) {
+        List<String> hooks = declaredHooks.stream().map(PluginHook::wireName).sorted().toList();
+        Set<String> sourceTags = Objects.requireNonNull(plugin.tags(), "plugin tags");
+        List<String> tags = sourceTags.stream().filter(Objects::nonNull).map(String::trim)
                 .filter(v -> !v.isEmpty()).distinct().sorted().toList();
-        PluginMode mode = Objects.requireNonNull(plugin.mode(), "plugin mode");
-        String name = required(plugin.name(), "plugin name");
         return new PluginDescriptor(name, required(plugin.kind(), "plugin kind"), safe(plugin.description()),
-                safe(plugin.author()), safe(plugin.version()), hooks, tags, mode.wireName(), plugin.priority(),
+                safe(plugin.author()), safe(plugin.version()), hooks, tags, mode.wireName(), priority,
                 mode == PluginMode.DISABLED ? "disabled" : "enabled");
     }
 
@@ -61,4 +80,9 @@ public final class PluginRegistry {
     private static String safe(String value) { return value == null ? "" : value.trim(); }
     private static String normalize(String value) { return value == null || value.isBlank() ? null : value.trim().toLowerCase(Locale.ROOT); }
     private static boolean contains(String value, String query) { return value != null && value.toLowerCase(Locale.ROOT).contains(query); }
+
+    record RuntimePlugin(PluginDescriptor descriptor, CleverPlugin plugin, PluginMode mode, int priority,
+                         Set<PluginHook> hooks) {
+        String name() { return descriptor.name(); }
+    }
 }

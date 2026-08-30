@@ -17,6 +17,8 @@ import icu.funkye.clever.localcatalog.LocalResourceRecord;
 import icu.funkye.clever.localcatalog.LocalToolExecutor;
 import icu.funkye.clever.localcatalog.LocalToolRecord;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
+import icu.funkye.clever.plugins.PluginExecutionException;
+import icu.funkye.clever.plugins.PluginPipeline;
 import icu.funkye.clever.mcpapps.AppBridgeScopedMcpService;
 import icu.funkye.clever.mcpapps.McpAppsMetadataNormalizer;
 import icu.funkye.clever.mcpapps.McpAppsPolicy;
@@ -49,6 +51,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
     private final A2AExecutor a2aExecutor;
     private final GrpcMcpToolProvider grpcTools;
     private final McpAppsPolicy mcpApps;
+    private final PluginPipeline plugins;
 
     public RegistryMcpGatewayService(RegistryStore store, McpUpstreamClient upstream, TaskStore taskStore) {
         this(store, upstream, taskStore, null, null, null, null, null, null);
@@ -97,6 +100,16 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
                                      A2AAgentStore a2aAgents, A2AExecutor a2aExecutor,
                                      PlatformRuntimeMetrics metrics, GrpcMcpToolProvider grpcTools,
                                      McpAppsPolicy mcpApps) {
+        this(store, upstream, taskStore, serverStore, serverScope, localCatalog, localToolExecutor, a2aAgents,
+                a2aExecutor, metrics, grpcTools, mcpApps, PluginPipeline.disabled());
+    }
+
+    public RegistryMcpGatewayService(RegistryStore store, McpUpstreamClient upstream, TaskStore taskStore,
+                                     ServerStore serverStore, ServerRecord serverScope,
+                                     LocalCatalogStore localCatalog, LocalToolExecutor localToolExecutor,
+                                     A2AAgentStore a2aAgents, A2AExecutor a2aExecutor,
+                                     PlatformRuntimeMetrics metrics, GrpcMcpToolProvider grpcTools,
+                                     McpAppsPolicy mcpApps, PluginPipeline plugins) {
         this.store = store;
         this.upstream = upstream;
         this.tasks = new TaskProxyService(store, taskStore, upstream, serverStore, metrics);
@@ -108,6 +121,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         this.a2aExecutor = a2aExecutor;
         this.grpcTools = grpcTools;
         this.mcpApps = java.util.Objects.requireNonNull(mcpApps, "mcpApps");
+        this.plugins = java.util.Objects.requireNonNull(plugins, "plugins");
     }
 
     @Override
@@ -264,36 +278,55 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
                 + (grpc.isPresent() ? 1 : 0), "tool", name);
         JsonNode arguments = params.path("arguments");
         if (!arguments.isObject()) arguments = JSON.createObjectNode();
+        String audienceName = audience.name().toLowerCase(java.util.Locale.ROOT);
+        try {
+            arguments = plugins.beforeTool(name, arguments, request.principal(), serverScopeId(), audienceName);
+        } catch (PluginExecutionException e) {
+            throw pluginFailure(e);
+        }
+
+        JsonNode result;
         if (grpc.isPresent()) {
             ObjectNode definition = grpcTools.toolJson(grpc.get());
             McpHeaderCodec.validateToolCall(definition, arguments, request);
             try {
-                return grpcToolResult(grpcTools.invoke(grpc.get(), arguments));
+                result = grpcToolResult(grpcTools.invoke(grpc.get(), arguments));
             } catch (GrpcInvocationException failure) {
-                return grpcToolFailure(failure.statusCode());
+                result = grpcToolFailure(failure.statusCode());
             } catch (IllegalArgumentException failure) {
                 throw new McpServiceException(-32602, "Invalid gRPC tool arguments");
             } catch (IllegalStateException failure) {
                 throw new McpServiceException(-32603, "gRPC tool metadata is unavailable");
             }
-        }
-        if (a2a.isPresent()) {
+        } else if (a2a.isPresent()) {
             if (a2aExecutor == null) throw new McpServiceException(-32603, "A2A runtime is unavailable");
             ObjectNode definition = a2aToolJson(a2a.get());
             McpHeaderCodec.validateToolCall(definition, arguments, request);
-            return invokeA2ATool(a2a.get(), arguments, request);
-        }
-        if (local.isPresent()) {
+            result = invokeA2ATool(a2a.get(), arguments, request);
+        } else if (local.isPresent()) {
             if (localToolExecutor == null) throw new McpServiceException(-32603, "Local Tool runtime is unavailable");
             ObjectNode definition = toolJson(local.get());
             McpHeaderCodec.validateToolCall(definition, arguments, request);
-            return localToolExecutor.execute(local.get(), arguments);
+            result = localToolExecutor.execute(local.get(), arguments);
+        } else {
+            ToolRecord tool = federated.getFirst();
+            ObjectNode definition = toolJson(tool);
+            McpHeaderCodec.validateToolCall(definition, arguments, request);
+            ObjectNode forwarded = params.deepCopy();
+            forwarded.set("arguments", arguments.deepCopy());
+            result = upstream.invoke(gateway(tool.gatewayId()), "tools/call", name, forwarded, request);
+            result = tasks.bindToolResultIfTask(tool, result, request, serverScopeId());
         }
-        ToolRecord tool = federated.getFirst();
-        ObjectNode definition = toolJson(tool);
-        McpHeaderCodec.validateToolCall(definition, arguments, request);
-        JsonNode result = upstream.invoke(gateway(tool.gatewayId()), "tools/call", name, params, request);
-        return tasks.bindToolResultIfTask(tool, result, request, serverScopeId());
+        try {
+            return plugins.afterTool(name, arguments, result, request.principal(), serverScopeId(), audienceName);
+        } catch (PluginExecutionException e) {
+            try {
+                tasks.discardBoundTaskIfPresent(result);
+            } catch (Exception cleanupFailure) {
+                throw new McpServiceException(-32603, "Plugin policy cleanup failed");
+            }
+            throw pluginFailure(e);
+        }
     }
 
     @Override
@@ -535,6 +568,14 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
     private static ObjectNode promptJson(LocalPromptRecord prompt) {
         ObjectNode node = JSON.createObjectNode(); node.put("name", prompt.name()); if (prompt.description() != null) node.put("description", prompt.description());
         node.set("arguments", prompt.arguments() == null ? JSON.createArrayNode() : prompt.arguments()); return node;
+    }
+
+    private static McpServiceException pluginFailure(PluginExecutionException failure) {
+        return switch (failure.kind()) {
+            case DENIED -> new McpServiceException(-32003, failure.getMessage());
+            case TIMEOUT -> new McpServiceException(-32004, "Plugin policy timed out");
+            case FAILURE, INVALID_TRANSFORM -> new McpServiceException(-32603, "Plugin policy unavailable");
+        };
     }
 
     private enum ToolAudience { MODEL, APP }

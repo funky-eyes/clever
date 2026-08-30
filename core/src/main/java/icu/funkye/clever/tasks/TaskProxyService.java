@@ -110,6 +110,18 @@ public final class TaskProxyService {
         return bindToolResultIfTask(tool, result, request, null);
     }
 
+    /**
+     * Remove a Clever-owned task binding when a downstream policy rejects the just-created response.
+     * The method never interprets non-task payloads and never accepts an upstream id outside a rewritten
+     * Clever task envelope, so synchronous tool results cannot be accidentally deleted.
+     */
+    public boolean discardBoundTaskIfPresent(JsonNode result) throws Exception {
+        if (result == null || !"task".equals(result.path("resultType").asText())) return false;
+        JsonNode id = result.get("taskId");
+        if (id == null || !id.isTextual() || id.asText().isBlank()) return false;
+        return tasks.delete(id.asText());
+    }
+
     public JsonNode get(JsonNode params, GatewayRequest request, String serverId) throws Exception {
         long started = metrics.startTimer();
         try {

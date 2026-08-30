@@ -8,11 +8,13 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.mcpapps.McpAppsPolicy;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
+import icu.funkye.clever.plugins.*;
 import icu.funkye.clever.registry.*;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.tasks.TaskBinding;
 import icu.funkye.clever.tasks.TaskStore;
 import java.net.InetSocketAddress;
+import java.time.Duration;
 import java.util.*;
 import org.junit.jupiter.api.Test;
 
@@ -36,6 +38,50 @@ class McpAppsAudienceIntegrationTest {
         params.set("arguments", JSON.createObjectNode());
         assertThatThrownBy(() -> service.callTool("helper", params, request))
                 .isInstanceOf(McpServiceException.class).hasMessageContaining("Unknown tool");
+    }
+
+    @Test
+    void enforcingPipelineBlocksResolvedFederatedToolBeforeUpstreamAndPreservesAudience() throws Exception {
+        ObjectNode modelMeta = JSON.createObjectNode();
+        ToolRecord modelTool = new ToolRecord("t1", "g1", "modelTool", null,
+                JSON.createObjectNode().put("type", "object"), null, null, modelMeta, true,
+                Visibility.PRIVATE, null, "bootstrap", 1, 1, 0);
+        java.util.concurrent.atomic.AtomicReference<String> audience = new java.util.concurrent.atomic.AtomicReference<>();
+        CleverPlugin blocker = new CleverPlugin() {
+            @Override public String name() { return "blocker"; }
+            @Override public Set<PluginHook> hooks() { return Set.of(PluginHook.TOOL_PRE_INVOKE); }
+            @Override public PluginDecision onToolPreInvoke(ToolPreInvokeContext context) {
+                audience.set(context.audience());
+                return PluginDecision.deny("blocked by test policy");
+            }
+        };
+        try (PluginPipeline pipeline = new PluginPipeline(new PluginRegistry(true, List.of(blocker)),
+                new PluginExecutionSettings(Duration.ofMillis(200), 4))) {
+            RegistryMcpGatewayService service = new RegistryMcpGatewayService(
+                    new FixedRegistry(modelTool), null, disabledTasks(), null, null,
+                    null, null, null, null, PlatformRuntimeMetrics.disabled(), null, new McpAppsPolicy(true), pipeline);
+            ObjectNode params = JSON.createObjectNode();
+            params.set("arguments", JSON.createObjectNode());
+            assertThatThrownBy(() -> service.callTool("modelTool", params, request(Principal.bootstrap())))
+                    .isInstanceOf(McpServiceException.class).hasMessage("blocked by test policy");
+            assertThat(audience).hasValue("model");
+        }
+
+        ObjectNode appMeta = (ObjectNode) JSON.readTree("{\"ui\":{\"audience\":[\"app\"]}}");
+        ToolRecord appTool = new ToolRecord("t2", "g1", "appTool", null,
+                JSON.createObjectNode().put("type", "object"), null, null, appMeta, true,
+                Visibility.PRIVATE, null, "bootstrap", 1, 1, 0);
+        try (PluginPipeline pipeline = new PluginPipeline(new PluginRegistry(true, List.of(blocker)),
+                new PluginExecutionSettings(Duration.ofMillis(200), 4))) {
+            RegistryMcpGatewayService service = new RegistryMcpGatewayService(
+                    new FixedRegistry(appTool), null, disabledTasks(), null, null,
+                    null, null, null, null, PlatformRuntimeMetrics.disabled(), null, new McpAppsPolicy(true), pipeline);
+            ObjectNode params = JSON.createObjectNode();
+            params.set("arguments", JSON.createObjectNode());
+            assertThatThrownBy(() -> service.callAppTool("appTool", params, request(Principal.bootstrap())))
+                    .isInstanceOf(McpServiceException.class).hasMessage("blocked by test policy");
+            assertThat(audience).hasValue("app");
+        }
     }
 
     @Test

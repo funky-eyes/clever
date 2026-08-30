@@ -51,6 +51,8 @@ import icu.funkye.clever.persistence.StorageBackend;
 import icu.funkye.clever.persistence.StorageBackendFactory;
 import icu.funkye.clever.persistence.StoreRegistry;
 import icu.funkye.clever.plugins.PluginApi;
+import icu.funkye.clever.plugins.PluginExecutionSettings;
+import icu.funkye.clever.plugins.PluginPipeline;
 import icu.funkye.clever.plugins.PluginRegistry;
 import icu.funkye.clever.registry.GatewayRegistryService;
 import icu.funkye.clever.registry.RegistryStore;
@@ -121,6 +123,7 @@ public final class CleverApplication {
                 : new GrpcMcpToolProvider(grpcServices, new GrpcDynamicInvoker(grpcTargets));
 
         PluginRegistry plugins = PluginRegistry.discoverFromSystem();
+        PluginPipeline pluginPipeline = new PluginPipeline(plugins, PluginExecutionSettings.fromSystem());
         McpAppsSettings mcpAppsSettings = McpAppsSettings.fromSystem();
         McpAppsPolicy mcpAppsPolicy = new McpAppsPolicy(mcpAppsSettings.enabled());
         AppBridgeSessionStore appBridgeSessions = stores.require(AppBridgeSessionStore.class);
@@ -135,11 +138,11 @@ public final class CleverApplication {
         router.getPrefix("/console/", request -> GatewayResponse.classpathAsset(request.path(), "/static/"));
         router.post("/mcp", new McpGatewayHandler(
                 new RegistryMcpGatewayService(store, upstream, taskStore, serverStore, null, localCatalog,
-                        localToolExecutor, a2aAgents, a2aExecutor, platformMetrics, grpcTools, mcpAppsPolicy), auth,
+                        localToolExecutor, a2aAgents, a2aExecutor, platformMetrics, grpcTools, mcpAppsPolicy, pluginPipeline), auth,
                 config.authRequired(), subscriptions, null, platformMetrics));
         router.post("/servers/{id}/mcp", new VirtualServerMcpHandler(
                 serverStore, store, upstream, taskStore, auth, config.authRequired(), subscriptions, localCatalog,
-                localToolExecutor, a2aAgents, a2aExecutor, platformMetrics, grpcTools, mcpAppsPolicy));
+                localToolExecutor, a2aAgents, a2aExecutor, platformMetrics, grpcTools, mcpAppsPolicy, pluginPipeline));
         new ManagementApi(store, gatewayRegistry, auth, identities, registryChanges, localCatalog, audit).register(router);
         if (localCatalog != null) {
             new LocalCatalogManagementApi(localCatalog, serverStore, auth, identities, registryChanges, audit,
@@ -165,7 +168,7 @@ public final class CleverApplication {
         new PluginApi(auth, plugins).register(router);
         new AppBridgeApi(auth, serverStore, mcpAppsPolicy, appBridgeSessionService,
                 scopedServer -> new RegistryMcpGatewayService(store, upstream, taskStore, serverStore, scopedServer,
-                        localCatalog, localToolExecutor, a2aAgents, a2aExecutor, platformMetrics, grpcTools, mcpAppsPolicy))
+                        localCatalog, localToolExecutor, a2aAgents, a2aExecutor, platformMetrics, grpcTools, mcpAppsPolicy, pluginPipeline))
                 .register(router);
         new RootApi(auth, roots, audit).register(router);
         new MetricsApi(auth, platformMetrics, oauthMetrics).register(router);
@@ -188,6 +191,7 @@ public final class CleverApplication {
             subscriptions.close();
             auditRetention.close();
             appBridgeCleanup.close();
+            pluginPipeline.close();
             try { server.close(); } finally {
                 try { telemetry.close(); } finally { storage.close(); }
             }
@@ -205,6 +209,7 @@ public final class CleverApplication {
             subscriptions.close();
             auditRetention.close();
             appBridgeCleanup.close();
+            pluginPipeline.close();
             try { server.close(); } finally {
                 try { telemetry.close(); } finally { storage.close(); }
             }

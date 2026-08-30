@@ -15,6 +15,7 @@ import icu.funkye.clever.localcatalog.LocalCatalogStore;
 import icu.funkye.clever.localcatalog.LocalToolExecutor;
 import icu.funkye.clever.mcp.McpGatewayHandler;
 import icu.funkye.clever.mcpapps.McpAppsPolicy;
+import icu.funkye.clever.plugins.PluginPipeline;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.registry.RegistryStore;
 import icu.funkye.clever.routing.GatewayHandler;
@@ -44,6 +45,7 @@ public final class VirtualServerMcpHandler implements GatewayHandler {
     private final PlatformRuntimeMetrics metrics;
     private final GrpcMcpToolProvider grpcTools;
     private final McpAppsPolicy mcpApps;
+    private final PluginPipeline plugins;
 
     public VirtualServerMcpHandler(ServerStore servers, RegistryStore registry, McpUpstreamClient upstream,
                                    TaskStore tasks, AuthService auth, boolean authRequired,
@@ -89,6 +91,16 @@ public final class VirtualServerMcpHandler implements GatewayHandler {
                                    SubscriptionService subscriptions, LocalCatalogStore localCatalog,
                                    LocalToolExecutor localToolExecutor, A2AAgentStore a2aAgents, A2AExecutor a2aExecutor,
                                    PlatformRuntimeMetrics metrics, GrpcMcpToolProvider grpcTools, McpAppsPolicy mcpApps) {
+        this(servers, registry, upstream, tasks, auth, authRequired, subscriptions, localCatalog, localToolExecutor,
+                a2aAgents, a2aExecutor, metrics, grpcTools, mcpApps, PluginPipeline.disabled());
+    }
+
+    public VirtualServerMcpHandler(ServerStore servers, RegistryStore registry, McpUpstreamClient upstream,
+                                   TaskStore tasks, AuthService auth, boolean authRequired,
+                                   SubscriptionService subscriptions, LocalCatalogStore localCatalog,
+                                   LocalToolExecutor localToolExecutor, A2AAgentStore a2aAgents, A2AExecutor a2aExecutor,
+                                   PlatformRuntimeMetrics metrics, GrpcMcpToolProvider grpcTools, McpAppsPolicy mcpApps,
+                                   PluginPipeline plugins) {
         this.servers = servers;
         this.registry = registry;
         this.upstream = upstream;
@@ -103,6 +115,7 @@ public final class VirtualServerMcpHandler implements GatewayHandler {
         this.metrics = java.util.Objects.requireNonNull(metrics, "metrics");
         this.grpcTools = grpcTools;
         this.mcpApps = java.util.Objects.requireNonNull(mcpApps, "mcpApps");
+        this.plugins = java.util.Objects.requireNonNull(plugins, "plugins");
     }
 
     @Override
@@ -131,7 +144,7 @@ public final class VirtualServerMcpHandler implements GatewayHandler {
         // associations takes effect immediately without connection-affinity or in-memory session state.
         McpGatewayHandler scoped = new McpGatewayHandler(
                 new RegistryMcpGatewayService(registry, upstream, tasks, servers, server, localCatalog, localToolExecutor,
-                        a2aAgents, a2aExecutor, metrics, grpcTools, mcpApps),
+                        a2aAgents, a2aExecutor, metrics, grpcTools, mcpApps, plugins),
                 null, false, subscriptions, server.id(), metrics);
         return scoped.handle(request.withPrincipal(principal));
     }

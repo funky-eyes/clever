@@ -1,0 +1,181 @@
+package icu.funkye.clever.plugins;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import icu.funkye.clever.auth.Principal;
+import java.time.Duration;
+import java.util.List;
+import java.util.Objects;
+import java.util.concurrent.*;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+/** Deterministic, bounded build-time plugin execution pipeline shared by all MCP-backed tool protocols. */
+public final class PluginPipeline implements AutoCloseable {
+    private static final Logger LOG = LoggerFactory.getLogger(PluginPipeline.class);
+    private final PluginRegistry registry;
+    private final Duration timeout;
+    private final ExecutorService executor;
+    private final Semaphore permits;
+
+    public PluginPipeline(PluginRegistry registry, PluginExecutionSettings settings) {
+        this.registry = Objects.requireNonNull(registry, "registry");
+        PluginExecutionSettings resolved = Objects.requireNonNull(settings, "settings");
+        this.timeout = resolved.timeout();
+        this.executor = registry.globallyEnabled() && registry.hasExecutablePlugins()
+                ? Executors.newVirtualThreadPerTaskExecutor() : null;
+        this.permits = executor == null ? null : new Semaphore(resolved.maxConcurrent(), true);
+    }
+
+    public static PluginPipeline disabled() {
+        return new PluginPipeline(new PluginRegistry(false, List.of()), new PluginExecutionSettings(Duration.ofSeconds(1)));
+    }
+
+    public JsonNode beforeTool(String name, JsonNode arguments, Principal principal, String serverId, String audience)
+            throws PluginExecutionException {
+        JsonNode current = requireObject(arguments == null ? null : arguments.deepCopy(), "tool arguments");
+        if (executor == null) return current;
+        for (PluginRegistry.RuntimePlugin runtime : registry.runtimePlugins(PluginHook.TOOL_PRE_INVOKE)) {
+            ToolPreInvokeContext context = ToolPreInvokeContext.of(name, current, principal, serverId, audience);
+            PluginDecision decision = invoke(runtime, () -> runtime.plugin().onToolPreInvoke(context));
+            if (decision == null) continue;
+            if (!decision.allowed()) {
+                if (runtime.mode() == PluginMode.PERMISSIVE) {
+                    LOG.warn("Permissive plugin {} denied tool invocation; continuing", runtime.name());
+                    continue;
+                }
+                throw new PluginExecutionException(PluginExecutionException.Kind.DENIED,
+                        safeReason(decision.reason(), "Tool invocation blocked by plugin policy"));
+            }
+            if (decision.value() == null || !decision.value().isObject()) {
+                handleInvalid(runtime, "tool pre-invoke plugin returned non-object arguments");
+                continue;
+            }
+            current = decision.value().deepCopy();
+        }
+        return current;
+    }
+
+    public JsonNode afterTool(String name, JsonNode arguments, JsonNode result, Principal principal,
+                              String serverId, String audience) throws PluginExecutionException {
+        JsonNode current = result == null ? null : result.deepCopy();
+        if (executor == null) return current;
+        for (PluginRegistry.RuntimePlugin runtime : registry.runtimePlugins(PluginHook.TOOL_POST_INVOKE)) {
+            ToolPostInvokeContext context = ToolPostInvokeContext.of(name, arguments, current, principal, serverId, audience);
+            PluginDecision decision = invoke(runtime, () -> runtime.plugin().onToolPostInvoke(context));
+            if (decision == null) continue;
+            if (!decision.allowed()) {
+                if (runtime.mode() == PluginMode.PERMISSIVE) {
+                    LOG.warn("Permissive plugin {} denied tool result; continuing", runtime.name());
+                    continue;
+                }
+                throw new PluginExecutionException(PluginExecutionException.Kind.DENIED,
+                        safeReason(decision.reason(), "Tool result blocked by plugin policy"));
+            }
+            if (decision.value() == null) {
+                handleInvalid(runtime, "tool post-invoke plugin returned null result");
+                continue;
+            }
+            current = decision.value().deepCopy();
+        }
+        return current;
+    }
+
+    private PluginDecision invoke(PluginRegistry.RuntimePlugin runtime, Callable<PluginDecision> call)
+            throws PluginExecutionException {
+        long deadline = System.nanoTime() + timeout.toNanos();
+        boolean acquired;
+        try {
+            acquired = permits.tryAcquire(timeout.toNanos(), TimeUnit.NANOSECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new PluginExecutionException(PluginExecutionException.Kind.FAILURE, "Plugin policy interrupted");
+        }
+        if (!acquired) {
+            return handleFailure(runtime, PluginExecutionException.Kind.TIMEOUT, "Plugin policy capacity exhausted", null);
+        }
+        Future<PluginDecision> future;
+        try {
+            future = executor.submit(() -> {
+                try { return call.call(); }
+                finally { permits.release(); }
+            });
+        } catch (RejectedExecutionException e) {
+            permits.release();
+            return handleFailure(runtime, PluginExecutionException.Kind.FAILURE, "Plugin policy unavailable", e);
+        }
+        long remaining = deadline - System.nanoTime();
+        if (remaining <= 0) {
+            future.cancel(true);
+            return handleFailure(runtime, PluginExecutionException.Kind.TIMEOUT, "Plugin policy timed out", null);
+        }
+        try {
+            return future.get(remaining, TimeUnit.NANOSECONDS);
+        } catch (TimeoutException e) {
+            future.cancel(true);
+            return handleFailure(runtime, PluginExecutionException.Kind.TIMEOUT, "Plugin policy timed out", e);
+        } catch (ExecutionException e) {
+            return handleFailure(runtime, PluginExecutionException.Kind.FAILURE, "Plugin policy failed", e.getCause());
+        } catch (InterruptedException e) {
+            future.cancel(true);
+            Thread.currentThread().interrupt();
+            throw new PluginExecutionException(PluginExecutionException.Kind.FAILURE, "Plugin policy interrupted");
+        }
+    }
+
+    private PluginDecision handleFailure(PluginRegistry.RuntimePlugin runtime, PluginExecutionException.Kind kind,
+                                         String safeMessage, Throwable failure) throws PluginExecutionException {
+        if (failure == null) {
+            LOG.warn("Plugin {} {} at hook execution", runtime.name(), kind.name().toLowerCase(java.util.Locale.ROOT));
+        } else {
+            // Never log plugin exception messages or stack traces here: plugins may handle credentials or PII.
+            LOG.warn("Plugin {} {} at hook execution; causeType={}", runtime.name(),
+                    kind.name().toLowerCase(java.util.Locale.ROOT), failure.getClass().getName());
+        }
+        if (runtime.mode() == PluginMode.ENFORCE) throw new PluginExecutionException(kind, safeMessage);
+        return null;
+    }
+
+    private void handleInvalid(PluginRegistry.RuntimePlugin runtime, String detail) throws PluginExecutionException {
+        LOG.warn("Plugin {} produced invalid transform: {}", runtime.name(), detail);
+        if (runtime.mode() == PluginMode.ENFORCE) {
+            throw new PluginExecutionException(PluginExecutionException.Kind.INVALID_TRANSFORM, "Plugin policy returned invalid data");
+        }
+    }
+
+    private static JsonNode requireObject(JsonNode node, String label) {
+        if (node == null || !node.isObject()) throw new IllegalArgumentException(label + " must be a JSON object");
+        return node;
+    }
+    private static String safeReason(String value, String fallback) {
+        if (value == null || value.isBlank()) return fallback;
+        StringBuilder clean = new StringBuilder(Math.min(value.length(), 512));
+        boolean lastSpace = false;
+        for (int i = 0; i < value.length() && clean.length() < 512; i++) {
+            char c = value.charAt(i);
+            boolean control = Character.isISOControl(c);
+            char output = control ? ' ' : c;
+            if (output == ' ') {
+                if (!lastSpace && clean.length() > 0) clean.append(' ');
+                lastSpace = true;
+            } else {
+                clean.append(output);
+                lastSpace = false;
+            }
+        }
+        String result = clean.toString().trim();
+        return result.isEmpty() ? fallback : result;
+    }
+
+    @Override public void close() {
+        if (executor == null) return;
+        executor.shutdownNow();
+        try {
+            if (!executor.awaitTermination(5, TimeUnit.SECONDS)) {
+                LOG.warn("Plugin executor did not terminate within 5 seconds; abandoning non-cooperative plugin tasks");
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+}
