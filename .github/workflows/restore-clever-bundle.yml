@@ -23,23 +23,35 @@ jobs:
           distribution: 'graalvm'
           github-token: ${{ secrets.GITHUB_TOKEN }}
           cache: 'maven'
-      - name: Fix gRPC server stream invoker test import
+      - name: Add bounded gRPC stream task service
         shell: bash
         run: |
           set -euo pipefail
-          BASE=6eb44e4e7cb093b3a9bab138c43c595eb952e4e1
+          BASE=e7d7ffc4207f4071f33d1ce8a06eb18083666b28
           EXPECTED_EMAIL=jianbin@apache.org
-          cp .sync/fix-0.3.34-grpc-stream-invoker-test-import.py /tmp/fix-0.3.34-grpc-stream-invoker-test-import.py
-          python3 -m py_compile /tmp/fix-0.3.34-grpc-stream-invoker-test-import.py
+          cp .sync/implement-0.3.34-grpc-stream-task-service.py /tmp/implement-0.3.34-grpc-stream-task-service.py
+          python3 -m py_compile /tmp/implement-0.3.34-grpc-stream-task-service.py
           git checkout --detach "$BASE"
-          python3 /tmp/fix-0.3.34-grpc-stream-invoker-test-import.py
+          python3 /tmp/implement-0.3.34-grpc-stream-task-service.py
           git diff --check
-          git add core/src/test/java/icu/funkye/clever/grpc/GrpcDynamicInvokerTest.java
-          test "$(git diff --cached --name-only)" = 'core/src/test/java/icu/funkye/clever/grpc/GrpcDynamicInvokerTest.java'
-          test -z "$(git ls-files --others --exclude-standard)"
-          grep -Fq 'import com.fasterxml.jackson.databind.JsonNode;' core/src/test/java/icu/funkye/clever/grpc/GrpcDynamicInvokerTest.java
 
-          GIT_AUTHOR_NAME='funky-eyes' GIT_AUTHOR_EMAIL="$EXPECTED_EMAIL" GIT_AUTHOR_DATE='2026-08-29T18:20:00Z' GIT_COMMITTER_NAME='funky-eyes' GIT_COMMITTER_EMAIL="$EXPECTED_EMAIL" GIT_COMMITTER_DATE='2026-08-29T18:20:00Z' git commit -m 'Fix gRPC stream invoker test import'
+          git add \
+            core/src/main/java/icu/funkye/clever/grpc/GrpcStreamTaskService.java \
+            core/src/test/java/icu/funkye/clever/grpc/GrpcStreamTaskServiceTest.java
+          expected=$(printf '%s\n' \
+            'core/src/main/java/icu/funkye/clever/grpc/GrpcStreamTaskService.java' \
+            'core/src/test/java/icu/funkye/clever/grpc/GrpcStreamTaskServiceTest.java')
+          actual=$(git diff --cached --name-only | sort)
+          test "$actual" = "$expected"
+          test -z "$(git ls-files --others --exclude-standard)"
+          grep -Fq 'MAX_STREAM_MESSAGES = 256' core/src/main/java/icu/funkye/clever/grpc/GrpcStreamTaskService.java
+          grep -Fq 'MAX_RESULT_JSON_BYTES = 16 * 1024 * 1024' core/src/main/java/icu/funkye/clever/grpc/GrpcStreamTaskService.java
+          grep -Fq 'TaskBinding.PROVIDER_GRPC' core/src/main/java/icu/funkye/clever/grpc/GrpcStreamTaskService.java
+          grep -Fq 'PermissionPolicy.can(principal, "grpc.invoke"' core/src/main/java/icu/funkye/clever/grpc/GrpcStreamTaskService.java
+          grep -Fq 'server.grpcServiceIds().contains(serviceId)' core/src/main/java/icu/funkye/clever/grpc/GrpcStreamTaskService.java
+          grep -Fq 'RESOURCE_EXHAUSTED' core/src/test/java/icu/funkye/clever/grpc/GrpcStreamTaskServiceTest.java
+
+          GIT_AUTHOR_NAME='funky-eyes' GIT_AUTHOR_EMAIL="$EXPECTED_EMAIL" GIT_AUTHOR_DATE='2026-08-29T18:35:00Z' GIT_COMMITTER_NAME='funky-eyes' GIT_COMMITTER_EMAIL="$EXPECTED_EMAIL" GIT_COMMITTER_DATE='2026-08-29T18:35:00Z' git commit -m 'Add bounded gRPC stream tasks'
           TARGET=$(git rev-parse HEAD)
           test "$(git rev-parse HEAD^)" = "$BASE"
           test "$(git log -1 --format='%an <%ae>')" = 'funky-eyes <jianbin@apache.org>'
