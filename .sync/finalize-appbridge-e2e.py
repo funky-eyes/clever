@@ -67,6 +67,10 @@ end = s.index('    private final class RecordingScopedService', start)
 s = s[:start] + s[end:]
 s = s.replace('@Override public ServerRecord update(ServerRecord value,long expectedVersion){ current=value; return value; }',
               '@Override public ServerRecord update(ServerRecord value){ current=value; return value; }')
+# Every test method gets a fresh in-memory database. DB_CLOSE_DELAY remains useful inside one test because the
+# pool may transiently release all physical connections, but the random name prevents state leakage across tests.
+s = s.replace('config.setJdbcUrl("jdbc:h2:mem:appbridge-e2e;MODE=MySQL;DB_CLOSE_DELAY=-1");',
+              'config.setJdbcUrl("jdbc:h2:mem:appbridge-e2e-" + UUID.randomUUID() + ";MODE=MySQL;DB_CLOSE_DELAY=-1");')
 # Java text blocks require a line terminator after the opening delimiter. The generator intentionally keeps
 # compact JSON fixtures on one line, so normalize those one-line text blocks into ordinary escaped literals.
 s = re.sub(r'"""(\{[^\n]*\})"""', lambda match: json.dumps(match.group(1)), s)
