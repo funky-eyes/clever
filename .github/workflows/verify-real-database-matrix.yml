@@ -1,0 +1,69 @@
+name: Verify real database compatibility
+
+on:
+  push:
+    branches: [chatgpt-sync-bootstrap]
+    paths: ['.sync/REAL_DB_READY']
+
+permissions:
+  contents: read
+
+jobs:
+  real-databases:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_DATABASE: clever
+          MYSQL_USER: clever
+          MYSQL_PASSWORD: clever
+          MYSQL_ROOT_PASSWORD: root
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -uclever -pclever"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=20
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: clever
+          POSTGRES_USER: clever
+          POSTGRES_PASSWORD: clever
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U clever -d clever"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: graalvm/setup-graalvm@v1
+        with:
+          java-version: '25'
+          distribution: graalvm
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          cache: maven
+      - name: Run real MySQL and PostgreSQL integration tests
+        shell: bash
+        env:
+          CLEVER_TEST_MYSQL_URL: jdbc:mysql://127.0.0.1:3306/clever?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
+          CLEVER_TEST_MYSQL_USER: clever
+          CLEVER_TEST_MYSQL_PASSWORD: clever
+          CLEVER_TEST_POSTGRES_URL: jdbc:postgresql://127.0.0.1:5432/clever
+          CLEVER_TEST_POSTGRES_USER: clever
+          CLEVER_TEST_POSTGRES_PASSWORD: clever
+        run: |
+          set -euo pipefail
+          TARGET=f2e5ae0bf50497fab2ac5fb939aaa597ce6c4683
+          git checkout --detach "$TARGET"
+          test "$(git rev-parse HEAD)" = "$TARGET"
+          mvn -B -ntp -pl core -am \
+            -Dtest=JdbcCrossDatabaseIntegrationTest \
+            -Dsurefire.failIfNoSpecifiedTests=false test
