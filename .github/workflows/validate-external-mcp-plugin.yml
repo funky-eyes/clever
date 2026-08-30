@@ -1,0 +1,40 @@
+name: Validate external MCP plugin
+
+on:
+  push:
+    branches: [chatgpt-sync-bootstrap]
+    paths: ['.sync/EXTERNAL_MCP_PLUGIN_READY']
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: graalvm/setup-graalvm@v1
+        with:
+          java-version: '25'
+          distribution: graalvm
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          cache: maven
+      - name: Materialize and validate external MCP plugin without promotion
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE=$(head -n1 .sync/EXTERNAL_MCP_PLUGIN_READY)
+          cp .sync/implement-external-mcp-plugin.py /tmp/implement-external-mcp-plugin.py
+          python3 -m py_compile /tmp/implement-external-mcp-plugin.py
+          git checkout --detach "$BASE"
+          test "$(git rev-parse HEAD)" = "$BASE"
+          python3 /tmp/implement-external-mcp-plugin.py
+          git diff --check
+          ./scripts/check-native-image-metadata.sh
+          ./scripts/check-native-image-dynamic-features.py
+          mvn -B -ntp test
+          test "$(git rev-parse HEAD)" = "$BASE"
+          echo "EXTERNAL_MCP_PLUGIN_VALIDATED_BASE=$BASE"
