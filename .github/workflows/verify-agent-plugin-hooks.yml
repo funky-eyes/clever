@@ -31,7 +31,8 @@ jobs:
           cp .sync/harden-agent-plugin-hooks-v2.py /tmp/harden-agent-plugin-hooks-v2.py
           cp .sync/harden-agent-plugin-hooks-v3.py /tmp/harden-agent-plugin-hooks-v3.py
           cp .sync/harden-agent-plugin-hooks-v4.py /tmp/harden-agent-plugin-hooks-v4.py
-          python3 -m py_compile /tmp/implement-agent-plugin-hooks.py /tmp/harden-agent-plugin-hooks-v2.py /tmp/harden-agent-plugin-hooks-v3.py /tmp/harden-agent-plugin-hooks-v4.py
+          cp .sync/harden-agent-plugin-hooks-v5.py /tmp/harden-agent-plugin-hooks-v5.py
+          python3 -m py_compile /tmp/implement-agent-plugin-hooks.py /tmp/harden-agent-plugin-hooks-v2.py /tmp/harden-agent-plugin-hooks-v3.py /tmp/harden-agent-plugin-hooks-v4.py /tmp/harden-agent-plugin-hooks-v5.py
           git fetch origin chatgpt-sync-candidate-0334
           test "$(git rev-parse origin/chatgpt-sync-candidate-0334)" = "$BASE"
           git checkout --detach "$BASE"
@@ -39,6 +40,7 @@ jobs:
           python3 /tmp/harden-agent-plugin-hooks-v2.py
           python3 /tmp/harden-agent-plugin-hooks-v3.py
           python3 /tmp/harden-agent-plugin-hooks-v4.py
+          python3 /tmp/harden-agent-plugin-hooks-v5.py
           git diff --check
           git add core/src/main/java core/src/test/java
           test -n "$(git diff --cached --name-only)"
