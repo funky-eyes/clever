@@ -27,12 +27,17 @@ jobs:
         run: |
           set -euo pipefail
           BASE=$(head -n1 .sync/CROSS_PROTOCOL_PLUGIN_E2E_READY)
-          cp .sync/add-cross-protocol-plugin-e2e.py /tmp/add-cross-protocol-plugin-e2e.py
-          python3 -m py_compile /tmp/add-cross-protocol-plugin-e2e.py
+          for script in add-cross-protocol-plugin-e2e.py add-cross-protocol-plugin-e2e-v2.py add-cross-protocol-plugin-e2e-v3.py; do
+            cp ".sync/$script" "/tmp/$script"
+            python3 -m py_compile "/tmp/$script"
+          done
           git checkout --detach "$BASE"
           test "$(git rev-parse HEAD)" = "$BASE"
           python3 /tmp/add-cross-protocol-plugin-e2e.py
+          python3 /tmp/add-cross-protocol-plugin-e2e-v2.py
+          python3 /tmp/add-cross-protocol-plugin-e2e-v3.py
           git diff --check
+          test -z "$(git ls-files --others --exclude-standard | grep -v '^core/src/test/' || true)"
           ./scripts/check-native-image-metadata.sh
           ./scripts/check-native-image-dynamic-features.py
           mvn -B -ntp test
