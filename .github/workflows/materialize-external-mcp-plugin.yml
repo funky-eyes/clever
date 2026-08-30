@@ -1,0 +1,58 @@
+name: Materialize external MCP plugin
+
+on:
+  push:
+    branches: [chatgpt-sync-bootstrap]
+    paths: ['.sync/EXTERNAL_MCP_PLUGIN_PROMOTE']
+
+permissions:
+  contents: write
+
+jobs:
+  materialize:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: graalvm/setup-graalvm@v1
+        with:
+          java-version: '25'
+          distribution: graalvm
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          cache: maven
+      - name: Materialize, gate, and push external MCP plugin
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE=$(head -n1 .sync/EXTERNAL_MCP_PLUGIN_PROMOTE)
+          EXPECTED_EMAIL=jianbin@apache.org
+          cp .sync/implement-external-mcp-plugin.py /tmp/implement-external-mcp-plugin.py
+          cp .sync/harden-external-mcp-plugin-v2.py /tmp/harden-external-mcp-plugin-v2.py
+          cp .sync/harden-external-mcp-plugin-v3.py /tmp/harden-external-mcp-plugin-v3.py
+          python3 -m py_compile /tmp/implement-external-mcp-plugin.py /tmp/harden-external-mcp-plugin-v2.py /tmp/harden-external-mcp-plugin-v3.py
+          git fetch origin chatgpt-sync-candidate-0334
+          test "$(git rev-parse origin/chatgpt-sync-candidate-0334)" = "$BASE"
+          git checkout --detach "$BASE"
+          python3 /tmp/implement-external-mcp-plugin.py
+          python3 /tmp/harden-external-mcp-plugin-v2.py
+          python3 /tmp/harden-external-mcp-plugin-v3.py
+          git diff --check
+          git add core/src/main/java core/src/test/java scripts
+          test -n "$(git diff --cached --name-only)"
+          test -z "$(git ls-files --others --exclude-standard)"
+          ./scripts/check-native-image-metadata.sh
+          ./scripts/check-native-image-dynamic-features.py
+          mvn -B -ntp test
+          GIT_AUTHOR_NAME='funky-eyes' GIT_AUTHOR_EMAIL="$EXPECTED_EMAIL" \
+          GIT_COMMITTER_NAME='funky-eyes' GIT_COMMITTER_EMAIL="$EXPECTED_EMAIL" \
+            git commit -m 'Add Native-safe external MCP plugins'
+          TARGET=$(git rev-parse HEAD)
+          test "$(git rev-parse HEAD^)" = "$BASE"
+          test "$(git log -1 --format='%an <%ae>')" = 'funky-eyes <jianbin@apache.org>'
+          test "$(git log -1 --format='%cn <%ce>')" = 'funky-eyes <jianbin@apache.org>'
+          git fetch origin chatgpt-sync-candidate-0334
+          test "$(git rev-parse origin/chatgpt-sync-candidate-0334)" = "$BASE"
+          git push origin HEAD:refs/heads/chatgpt-sync-candidate-0334
+          echo "EXTERNAL_MCP_PLUGIN_SHA=$TARGET"
