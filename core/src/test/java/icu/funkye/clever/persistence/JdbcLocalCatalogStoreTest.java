@@ -77,8 +77,8 @@ class JdbcLocalCatalogStoreTest {
         try (Connection c = ds.getConnection(); Statement s = c.createStatement();
              ResultSet rs = s.executeQuery("SELECT headers_enc,auth_config_enc FROM clever_local_tool WHERE id='t1'")) {
             assertThat(rs.next()).isTrue();
-            assertThat(rs.getString(1)).startsWith("v1:").doesNotContain("secret-header");
-            assertThat(rs.getString(2)).startsWith("v1:").doesNotContain("secret-token");
+            assertThat(rs.getString(1)).startsWith("v2:").doesNotContain("secret-header");
+            assertThat(rs.getString(2)).startsWith("v2:").doesNotContain("secret-token");
         }
 
         LocalToolRecord changed = new LocalToolRecord("t1", "CaseTool", "Changed", upper.url(), upper.requestType(),

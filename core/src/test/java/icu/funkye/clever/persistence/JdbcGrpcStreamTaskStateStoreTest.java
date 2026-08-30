@@ -49,7 +49,7 @@ class JdbcGrpcStreamTaskStateStoreTest {
         try (Connection c = ds.getConnection(); Statement s = c.createStatement();
              ResultSet rs = s.executeQuery("SELECT result_json_enc FROM clever_grpc_stream_task WHERE task_id='task-1'")) {
             assertThat(rs.next()).isTrue();
-            assertThat(rs.getString(1)).startsWith("v1:").doesNotContain("sensitive-result");
+            assertThat(rs.getString(1)).startsWith("v2:").doesNotContain("sensitive-result");
         }
     }
 

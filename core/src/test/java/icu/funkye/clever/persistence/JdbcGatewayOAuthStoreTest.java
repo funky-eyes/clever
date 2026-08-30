@@ -48,7 +48,7 @@ class JdbcGatewayOAuthStoreTest {
         try (Connection c = ds.getConnection(); Statement s = c.createStatement();
              ResultSet rs = s.executeQuery("SELECT code_verifier_enc,used,expected_issuer,authorization_response_iss_required FROM clever_oauth_state")) {
             assertThat(rs.next()).isTrue();
-            assertThat(rs.getString("code_verifier_enc")).startsWith("v1:")
+            assertThat(rs.getString("code_verifier_enc")).startsWith("v2:")
                     .doesNotContain("pkce-verifier-secret");
             assertThat(rs.getBoolean("used")).isFalse();
             assertThat(rs.getString("expected_issuer")).isEqualTo("https://issuer.example");
@@ -71,8 +71,8 @@ class JdbcGatewayOAuthStoreTest {
                      "SELECT issuer,access_token_enc,refresh_token_enc FROM clever_oauth_token WHERE gateway_id='gateway-1'")) {
             assertThat(rs.next()).isTrue();
             assertThat(rs.getString("issuer")).isEqualTo("https://issuer.example");
-            assertThat(rs.getString("access_token_enc")).startsWith("v1:").doesNotContain("access-secret-1");
-            assertThat(rs.getString("refresh_token_enc")).startsWith("v1:").doesNotContain("refresh-secret-1");
+            assertThat(rs.getString("access_token_enc")).startsWith("v2:").doesNotContain("access-secret-1");
+            assertThat(rs.getString("refresh_token_enc")).startsWith("v2:").doesNotContain("refresh-secret-1");
         }
 
         assertThat(store.tryAcquireRefreshLease("gateway-1", "user-1", "lease-1", 1_200, 1_500)).isTrue();
@@ -109,8 +109,8 @@ class JdbcGatewayOAuthStoreTest {
         try (Connection c = ds.getConnection(); Statement s = c.createStatement();
              ResultSet rs = s.executeQuery("SELECT client_secret_enc,registration_access_token_enc FROM clever_oauth_registered_client")) {
             assertThat(rs.next()).isTrue();
-            assertThat(rs.getString("client_secret_enc")).startsWith("v1:").doesNotContain("dcr-secret");
-            assertThat(rs.getString("registration_access_token_enc")).startsWith("v1:").doesNotContain("registration-secret");
+            assertThat(rs.getString("client_secret_enc")).startsWith("v2:").doesNotContain("dcr-secret");
+            assertThat(rs.getString("registration_access_token_enc")).startsWith("v2:").doesNotContain("registration-secret");
         }
         // Management metadata queries must not even decrypt DCR credentials. Corrupting the ciphertext proves
         // that listing remains independent from the secret-bearing runtime lookup path.
@@ -158,7 +158,7 @@ class JdbcGatewayOAuthStoreTest {
         try (Connection c = ds.getConnection(); Statement s = c.createStatement();
              ResultSet rs = s.executeQuery("SELECT access_token_enc FROM clever_oauth_exchange_token")) {
             assertThat(rs.next()).isTrue();
-            assertThat(rs.getString("access_token_enc")).startsWith("v1:").doesNotContain("exchange-secret-2");
+            assertThat(rs.getString("access_token_enc")).startsWith("v2:").doesNotContain("exchange-secret-2");
         }
         assertThat(store.tryAcquireExchangeLease(
                 "gateway-1", "user-1", audienceHash, exchangeKeyHash, "exchange-lease-3", 370, 430)).isTrue();

@@ -49,7 +49,7 @@ class JdbcGrpcServiceStoreTest {
         try (Connection c = ds.getConnection(); Statement s = c.createStatement();
              ResultSet rs = s.executeQuery("SELECT grpc_metadata_enc FROM clever_grpc_service WHERE id='grpc-1'")) {
             assertThat(rs.next()).isTrue();
-            assertThat(rs.getString(1)).startsWith("v1:").doesNotContain("grpc-secret").doesNotContain("tenant-a");
+            assertThat(rs.getString(1)).startsWith("v2:").doesNotContain("grpc-secret").doesNotContain("tenant-a");
         }
         try (Connection c = ds.getConnection(); Statement s = c.createStatement();
              ResultSet rs = s.executeQuery("SELECT COUNT(*) FROM clever_schema_migration WHERE module_id='grpc' AND version=1")) {
