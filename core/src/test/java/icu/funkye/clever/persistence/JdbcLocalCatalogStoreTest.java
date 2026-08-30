@@ -38,9 +38,12 @@ class JdbcLocalCatalogStoreTest {
 
         var headers = JSON.createObjectNode().put("X-API-Key", "secret-header");
         var auth = JSON.createObjectNode().put("token", "secret-token");
+        var toolExtensions = JSON.createObjectNode();
+        toolExtensions.putObject("io.modelcontextprotocol/ui")
+                .putArray("audience").add("app");
         long now = 10L;
         LocalToolRecord upper = new LocalToolRecord("t1", "CaseTool", "Case Tool", "https://example.test/tool/{id}",
-                "POST", "local", headers, JSON.createObjectNode().put("type", "object"), null, null, null,
+                "POST", "local", headers, JSON.createObjectNode().put("type", "object"), null, null, toolExtensions, null,
                 JSON.createArrayNode(), "bearer", auth, null, 5_000L,
                 "https://example.test", "/tool/{id}", JSON.createObjectNode().put("q", "query"),
                 JSON.createObjectNode().put("requestId", "X-Request-Id"), JSON.createObjectNode().put("session", "sid"),
@@ -69,6 +72,7 @@ class JdbcLocalCatalogStoreTest {
         assertThat(loaded.bodyContentType()).isEqualTo("application/json");
         assertThat(loaded.allowlist().get(0).asText()).isEqualTo("example.test");
         assertThat(loaded.exposePassthrough()).isTrue();
+        assertThat(loaded.extensionMetadata().at("/io.modelcontextprotocol~1ui/audience/0").asText()).isEqualTo("app");
 
         try (Connection c = ds.getConnection(); Statement s = c.createStatement();
              ResultSet rs = s.executeQuery("SELECT headers_enc,auth_config_enc FROM clever_local_tool WHERE id='t1'")) {
@@ -79,7 +83,7 @@ class JdbcLocalCatalogStoreTest {
 
         LocalToolRecord changed = new LocalToolRecord("t1", "CaseTool", "Changed", upper.url(), upper.requestType(),
                 upper.description(), upper.headers(), upper.inputSchema(), upper.outputSchema(), upper.annotations(),
-                upper.jsonPathFilter(), upper.tags(), upper.authType(), upper.authConfig(), upper.rateLimit(), upper.timeoutMs(),
+                upper.extensionMetadata(), upper.jsonPathFilter(), upper.tags(), upper.authType(), upper.authConfig(), upper.rateLimit(), upper.timeoutMs(),
                 upper.baseUrl(), upper.pathTemplate(), upper.queryMapping(), upper.headerMapping(), upper.cookieMapping(),
                 upper.bodyMode(), upper.bodyArgument(), upper.bodyContentType(), upper.exposePassthrough(),
                 upper.allowlist(), upper.pluginChainPre(), upper.pluginChainPost(),
@@ -99,10 +103,16 @@ class JdbcLocalCatalogStoreTest {
         assertThat(store.findToolByName("CaseTool")).get().extracting(LocalToolRecord::id).isEqualTo("t1");
 
         String longUri = "https://example.test/resource/" + "x".repeat(5_000);
+        var resourceExtensions = JSON.createObjectNode();
+        resourceExtensions.putObject("io.modelcontextprotocol/ui")
+                .putObject("csp").putArray("resourceDomains").add("https://cdn.example.test");
         LocalResourceRecord resource = new LocalResourceRecord("r1", longUri, "Long", null, "text/plain", "hello",
-                JSON.createArrayNode(), true, Visibility.PRIVATE, null, "u1", now, now, 0L);
+                resourceExtensions, JSON.createArrayNode(), true, Visibility.PRIVATE, null, "u1", now, now, 0L);
         store.createResource(resource);
         assertThat(store.findResourceByUri(longUri)).get().extracting(LocalResourceRecord::id).isEqualTo("r1");
+        assertThat(store.getResource("r1").orElseThrow().extensionMetadata()
+                .at("/io.modelcontextprotocol~1ui/csp/resourceDomains/0").asText())
+                .isEqualTo("https://cdn.example.test");
 
         LocalPromptRecord prompt = new LocalPromptRecord("p1", "PromptA", "Prompt A", null, "Hello {{name}}",
                 JSON.createArrayNode(), JSON.createArrayNode(), true, Visibility.PRIVATE, null, "u1", now, now, 0L);
@@ -112,7 +122,7 @@ class JdbcLocalCatalogStoreTest {
         try (Connection c = ds.getConnection(); Statement s = c.createStatement();
              ResultSet rs = s.executeQuery("SELECT COUNT(*) FROM clever_schema_migration WHERE module_id='local_catalog'")) {
             assertThat(rs.next()).isTrue();
-            assertThat(rs.getInt(1)).isEqualTo(3);
+            assertThat(rs.getInt(1)).isEqualTo(4);
         }
     }
 

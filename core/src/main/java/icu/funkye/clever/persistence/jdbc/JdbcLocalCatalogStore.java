@@ -25,16 +25,16 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
     private static final String INSERT_TOOL_SQL = """
             INSERT INTO clever_local_tool
             (id,name,name_hash,display_name,url,request_type,description,headers_enc,input_schema,output_schema,
-             annotations_json,jsonpath_filter,tags_json,auth_type,auth_config_enc,rate_limit,timeout_ms,
+             annotations_json,extension_metadata_json,jsonpath_filter,tags_json,auth_type,auth_config_enc,rate_limit,timeout_ms,
              base_url,path_template,query_mapping_json,header_mapping_json,cookie_mapping_json,body_mode,
              body_argument,body_content_type,expose_passthrough,allowlist_json,
              plugin_chain_pre_json,plugin_chain_post_json,enabled,visibility,team_id,owner_id,created_at,updated_at,version)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             """;
     private static final String UPDATE_TOOL_SQL = """
             UPDATE clever_local_tool SET
             name=?,name_hash=?,display_name=?,url=?,request_type=?,description=?,headers_enc=?,input_schema=?,
-            output_schema=?,annotations_json=?,jsonpath_filter=?,tags_json=?,auth_type=?,auth_config_enc=?,
+            output_schema=?,annotations_json=?,extension_metadata_json=?,jsonpath_filter=?,tags_json=?,auth_type=?,auth_config_enc=?,
             rate_limit=?,timeout_ms=?,base_url=?,path_template=?,query_mapping_json=?,header_mapping_json=?,
             cookie_mapping_json=?,body_mode=?,body_argument=?,body_content_type=?,expose_passthrough=?,
             allowlist_json=?,plugin_chain_pre_json=?,plugin_chain_post_json=?,
@@ -169,8 +169,8 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
     public LocalResourceRecord createResource(LocalResourceRecord resource) throws Exception {
         String sql = """
                 INSERT INTO clever_local_resource
-                (id,uri,uri_hash,name,description,mime_type,content,tags_json,enabled,visibility,team_id,owner_id,
-                 created_at,updated_at,version) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                (id,uri,uri_hash,name,description,mime_type,content,extension_metadata_json,tags_json,enabled,visibility,team_id,owner_id,
+                 created_at,updated_at,version) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 """;
         try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
             bindResource(ps, resource, 1);
@@ -182,14 +182,15 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
     @Override
     public LocalResourceRecord updateResource(LocalResourceRecord resource, long expectedVersion) throws Exception {
         String sql = """
-                UPDATE clever_local_resource SET uri=?,uri_hash=?,name=?,description=?,mime_type=?,content=?,tags_json=?,
+                UPDATE clever_local_resource SET uri=?,uri_hash=?,name=?,description=?,mime_type=?,content=?,extension_metadata_json=?,tags_json=?,
                 enabled=?,visibility=?,team_id=?,owner_id=?,updated_at=?,version=version+1 WHERE id=? AND version=?
                 """;
         try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
             int i = 1;
             ps.setString(i++, resource.uri()); ps.setString(i++, StableKeyHash.sha256(resource.uri()));
             ps.setString(i++, resource.name()); ps.setString(i++, resource.description()); ps.setString(i++, resource.mimeType());
-            ps.setString(i++, resource.content()); ps.setString(i++, resource.tags() == null ? "[]" : json(resource.tags())); ps.setBoolean(i++, resource.enabled());
+            ps.setString(i++, resource.content()); ps.setString(i++, json(resource.extensionMetadata()));
+            ps.setString(i++, resource.tags() == null ? "[]" : json(resource.tags())); ps.setBoolean(i++, resource.enabled());
             ps.setString(i++, resource.visibility().wireValue()); ps.setString(i++, resource.teamId()); ps.setString(i++, resource.ownerId());
             ps.setLong(i++, resource.updatedAt()); ps.setString(i++, resource.id()); ps.setLong(i, expectedVersion);
             if (ps.executeUpdate() != 1) throw versionConflict("resource", resource.id(), expectedVersion);
@@ -298,7 +299,8 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
         ps.setString(i++, tool.description()); ps.setString(i++, encryptedJson(tool.headers()));
         ps.setString(i++, tool.inputSchema() == null ? "{}" : json(tool.inputSchema()));
         ps.setString(i++, json(tool.outputSchema()));
-        ps.setString(i++, json(tool.annotations())); ps.setString(i++, tool.jsonPathFilter());
+        ps.setString(i++, json(tool.annotations())); ps.setString(i++, json(tool.extensionMetadata()));
+        ps.setString(i++, tool.jsonPathFilter());
         ps.setString(i++, tool.tags() == null ? "[]" : json(tool.tags()));
         ps.setString(i++, tool.authType()); ps.setString(i++, encryptedJson(tool.authConfig()));
         if (tool.rateLimit() == null) ps.setNull(i++, java.sql.Types.INTEGER); else ps.setInt(i++, tool.rateLimit());
@@ -317,7 +319,8 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
     private void bindResource(PreparedStatement ps, LocalResourceRecord resource, int i) throws Exception {
         ps.setString(i++, resource.id()); ps.setString(i++, resource.uri()); ps.setString(i++, StableKeyHash.sha256(resource.uri()));
         ps.setString(i++, resource.name()); ps.setString(i++, resource.description()); ps.setString(i++, resource.mimeType());
-        ps.setString(i++, resource.content()); ps.setString(i++, resource.tags() == null ? "[]" : json(resource.tags())); ps.setBoolean(i++, resource.enabled());
+        ps.setString(i++, resource.content()); ps.setString(i++, json(resource.extensionMetadata()));
+        ps.setString(i++, resource.tags() == null ? "[]" : json(resource.tags())); ps.setBoolean(i++, resource.enabled());
         ps.setString(i++, resource.visibility().wireValue()); ps.setString(i++, resource.teamId()); ps.setString(i++, resource.ownerId());
         ps.setLong(i++, resource.createdAt()); ps.setLong(i++, resource.updatedAt()); ps.setLong(i, resource.version());
     }
@@ -335,7 +338,7 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
                 rs.getString("url"), rs.getString("request_type"), rs.getString("description"),
                 decryptedJson(rs.getString("headers_enc")), parseJson(rs.getString("input_schema")),
                 parseJson(rs.getString("output_schema")), parseJson(rs.getString("annotations_json")),
-                rs.getString("jsonpath_filter"), parseJson(rs.getString("tags_json")), rs.getString("auth_type"),
+                parseJson(rs.getString("extension_metadata_json")), rs.getString("jsonpath_filter"), parseJson(rs.getString("tags_json")), rs.getString("auth_type"),
                 decryptedJson(rs.getString("auth_config_enc")), nullableInt(rs, "rate_limit"), nullableLong(rs, "timeout_ms"),
                 rs.getString("base_url"), rs.getString("path_template"), parseJson(rs.getString("query_mapping_json")),
                 parseJson(rs.getString("header_mapping_json")), parseJson(rs.getString("cookie_mapping_json")),
@@ -349,7 +352,8 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
 
     private static LocalResourceRecord readResource(ResultSet rs) throws Exception {
         return new LocalResourceRecord(rs.getString("id"), rs.getString("uri"), rs.getString("name"),
-                rs.getString("description"), rs.getString("mime_type"), rs.getString("content"), parseJson(rs.getString("tags_json")),
+                rs.getString("description"), rs.getString("mime_type"), rs.getString("content"),
+                parseJson(rs.getString("extension_metadata_json")), parseJson(rs.getString("tags_json")),
                 rs.getBoolean("enabled"), Visibility.parse(rs.getString("visibility")), rs.getString("team_id"), rs.getString("owner_id"),
                 rs.getLong("created_at"), rs.getLong("updated_at"), rs.getLong("version"));
     }

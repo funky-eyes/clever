@@ -23,7 +23,9 @@ public final class LocalCatalogJdbcModule implements JdbcStoreModule, JdbcMigrat
         return List.of(
                 new JdbcMigration(1, "local catalog base tables", LocalCatalogJdbcModule::createTables),
                 new JdbcMigration(2, "ContextForge REST passthrough fields", LocalCatalogJdbcModule::addRestPassthroughFields),
-                new JdbcMigration(3, "OpenAPI REST request mapping fields", LocalCatalogJdbcModule::addOpenApiRequestFields));
+                new JdbcMigration(3, "OpenAPI REST request mapping fields", LocalCatalogJdbcModule::addOpenApiRequestFields),
+                new JdbcMigration(4, "extension metadata for MCP Apps and protocol extensions",
+                        LocalCatalogJdbcModule::addExtensionMetadataFields));
     }
 
     private static void createTables(Connection connection) throws java.sql.SQLException {
@@ -113,6 +115,11 @@ public final class LocalCatalogJdbcModule implements JdbcStoreModule, JdbcMigrat
         addColumnIfMissing(connection, "clever_local_tool", "body_mode", "VARCHAR(32)");
         addColumnIfMissing(connection, "clever_local_tool", "body_argument", "VARCHAR(255)");
         addColumnIfMissing(connection, "clever_local_tool", "body_content_type", "VARCHAR(255)");
+    }
+
+    private static void addExtensionMetadataFields(Connection connection) throws java.sql.SQLException {
+        addColumnIfMissing(connection, "clever_local_tool", "extension_metadata_json", "TEXT");
+        addColumnIfMissing(connection, "clever_local_resource", "extension_metadata_json", "TEXT");
     }
 
     private static void addColumnIfMissing(Connection connection, String table, String column, String ddl)
