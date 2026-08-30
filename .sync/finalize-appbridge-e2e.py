@@ -1,4 +1,6 @@
 from pathlib import Path
+import json
+import re
 
 # Production compile contract: ObjectMapper.readTree(byte[]) declares IOException.
 p = Path('core/src/main/java/icu/funkye/clever/mcpapps/AppBridgeApi.java')
@@ -65,6 +67,9 @@ end = s.index('    private final class RecordingScopedService', start)
 s = s[:start] + s[end:]
 s = s.replace('@Override public ServerRecord update(ServerRecord value,long expectedVersion){ current=value; return value; }',
               '@Override public ServerRecord update(ServerRecord value){ current=value; return value; }')
+# Java text blocks require a line terminator after the opening delimiter. The generator intentionally keeps
+# compact JSON fixtures on one line, so normalize those one-line text blocks into ordinary escaped literals.
+s = re.sub(r'"""(\{[^\n]*\})"""', lambda match: json.dumps(match.group(1)), s)
 p.write_text(s)
 
 print('finalized AppBridge production and E2E contracts')
