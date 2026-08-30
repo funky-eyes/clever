@@ -1,0 +1,59 @@
+name: Fix MCP Apps runtime migration gate v2
+
+on:
+  push:
+    branches: [chatgpt-sync-bootstrap]
+    paths: ['.sync/MCP_APPS_RUNTIME_GATE_FIX_V2']
+
+permissions:
+  contents: write
+
+jobs:
+  fix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: graalvm/setup-graalvm@v1
+        with:
+          java-version: '25'
+          distribution: graalvm
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          cache: maven
+      - name: Fix and verify migration history assertion
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE=3705888c723fbefaf73eb3903f311c5a420ce32f
+          EXPECTED_EMAIL=jianbin@apache.org
+          git fetch origin chatgpt-sync-candidate-0334
+          test "$(git rev-parse origin/chatgpt-sync-candidate-0334)" = "$BASE"
+          git checkout --detach "$BASE"
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          p=Path('core/src/test/java/icu/funkye/clever/persistence/JdbcSchemaMigratorTest.java')
+          s=p.read_text()
+          pattern=re.compile(r'(assertThat\(rs\.getInt\(1\)\)\.isEqualTo\(7\);\s*assertThat\(rs\.next\(\)\)\.isTrue\(\);\s*)(assertThat\(rs\.getInt\(1\)\)\.isEqualTo\(9\);\s*assertThat\(rs\.next\(\)\)\.isFalse\(\);)')
+          replacement=r'\1assertThat(rs.getInt(1)).isEqualTo(8);\n            assertThat(rs.next()).isTrue();\n            \2'
+          out,n=pattern.subn(replacement,s,count=1)
+          if n != 1: raise SystemExit(f'migration history structural match count={n}')
+          p.write_text(out)
+          PY
+          grep -A8 -F 'isEqualTo(7)' core/src/test/java/icu/funkye/clever/persistence/JdbcSchemaMigratorTest.java | grep -Fq 'isEqualTo(8)'
+          grep -A8 -F 'isEqualTo(8)' core/src/test/java/icu/funkye/clever/persistence/JdbcSchemaMigratorTest.java | grep -Fq 'isEqualTo(9)'
+          git diff --check
+          git add core/src/test/java/icu/funkye/clever/persistence/JdbcSchemaMigratorTest.java
+          GIT_AUTHOR_NAME='funky-eyes' GIT_AUTHOR_EMAIL="$EXPECTED_EMAIL" \
+          GIT_COMMITTER_NAME='funky-eyes' GIT_COMMITTER_EMAIL="$EXPECTED_EMAIL" \
+            git commit -m 'Fix MCP Apps migration history gate'
+          TARGET=$(git rev-parse HEAD)
+          test "$(git rev-parse HEAD^)" = "$BASE"
+          test "$(git log -1 --format='%an <%ae>')" = 'funky-eyes <jianbin@apache.org>'
+          test "$(git log -1 --format='%cn <%ce>')" = 'funky-eyes <jianbin@apache.org>'
+          git push origin HEAD:refs/heads/chatgpt-sync-candidate-0334
+          echo "CLEVER_MCP_APPS_RUNTIME_GATE_FIX_SHA=$TARGET"
+          ./scripts/check-native-image-metadata.sh
+          ./scripts/check-native-image-dynamic-features.py
+          mvn -B -ntp test
