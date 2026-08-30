@@ -32,19 +32,43 @@ public final class GatewayCredentialResolver {
     }
 
     public static void apply(HttpRequest.Builder builder, GatewayRecord gateway) {
+        apply(builder, gateway, Map.of());
+    }
+
+    /** Per-user typed credentials take precedence; missing/empty values fall back to encrypted static gateway auth. */
+    public static void apply(HttpRequest.Builder builder, GatewayRecord gateway, Map<String,String> perUserHeaders) {
         String type = normalize(gateway.authType());
+        Map<String,String> scoped = perUserHeaders == null ? Map.of() : perUserHeaders;
         if (STATIC_BEARER.equals(type)) {
-            validate(gateway);
-            builder.setHeader("authorization", exactCredential(gateway.addHeaders(), "Authorization"));
+            String value = optionalCredential(scoped, "Authorization");
+            if (value == null) { validate(gateway); value = exactCredential(gateway.addHeaders(), "Authorization"); }
+            if (!value.regionMatches(true, 0, "Bearer ", 0, 7) || value.substring(7).trim().isEmpty())
+                throw new IllegalArgumentException("per-user static-bearer credential must be a non-empty Bearer Authorization value");
+            rejectOtherCredentialHeaders(scoped, "authorization");
+            builder.setHeader("authorization", value);
         } else if (STATIC_API_KEY.equals(type)) {
-            validate(gateway);
-            builder.setHeader("X-API-Key", exactCredential(gateway.addHeaders(), "X-API-Key"));
+            String value = optionalCredential(scoped, "X-API-Key");
+            if (value == null) { validate(gateway); value = exactCredential(gateway.addHeaders(), "X-API-Key"); }
+            if (value.isBlank()) throw new IllegalArgumentException("per-user static-api-key credential must be non-empty");
+            rejectOtherCredentialHeaders(scoped, "x-api-key");
+            builder.setHeader("X-API-Key", value);
         }
     }
 
     public static boolean isStaticCredential(String authType) {
         String type = normalize(authType);
         return STATIC_BEARER.equals(type) || STATIC_API_KEY.equals(type);
+    }
+
+    private static String optionalCredential(Map<String,String> headers, String required) {
+        String found = null;
+        for (Map.Entry<String,String> e : headers.entrySet()) {
+            if (e.getKey().equalsIgnoreCase(required)) {
+                if (found != null) throw new IllegalArgumentException("Duplicate credential header: " + required);
+                found = e.getValue();
+            }
+        }
+        return found == null || found.isBlank() ? null : found.trim();
     }
 
     private static String exactCredential(Map<String,String> headers, String required) {

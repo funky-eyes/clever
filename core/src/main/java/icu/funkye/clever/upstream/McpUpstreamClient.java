@@ -41,6 +41,7 @@ public final class McpUpstreamClient {
     private final int maxResponseBytes;
     private final UpstreamTargetPolicy targetPolicy;
     private final GatewayOAuthTokenProvider oauthTokenProvider;
+    private final PerUserCredentialProvider perUserCredentialProvider;
     private final PlatformRuntimeMetrics metrics;
     private final TelemetryTracer tracer;
     private final AtomicLong ids = new AtomicLong();
@@ -74,6 +75,7 @@ public final class McpUpstreamClient {
         this.targetPolicy = new UpstreamTargetPolicy(
                 config.upstreamAllowedPrivateHosts(), config.upstreamAllowPrivateNetworks());
         this.oauthTokenProvider = java.util.Objects.requireNonNull(oauthTokenProvider, "oauthTokenProvider");
+        this.perUserCredentialProvider = VaultPerUserCredentialProvider.fromSystem();
         this.metrics = java.util.Objects.requireNonNull(metrics, "metrics");
         this.tracer = java.util.Objects.requireNonNull(tracer, "tracer");
     }
@@ -94,11 +96,20 @@ public final class McpUpstreamClient {
     McpUpstreamClient(HttpClient client, Duration requestTimeout, int maxResponseBytes,
                       UpstreamTargetPolicy targetPolicy, GatewayOAuthTokenProvider oauthTokenProvider,
                       PlatformRuntimeMetrics metrics, TelemetryTracer tracer) {
+        this(client, requestTimeout, maxResponseBytes, targetPolicy, oauthTokenProvider, metrics, tracer,
+                PerUserCredentialProvider.disabled());
+    }
+
+    McpUpstreamClient(HttpClient client, Duration requestTimeout, int maxResponseBytes,
+                      UpstreamTargetPolicy targetPolicy, GatewayOAuthTokenProvider oauthTokenProvider,
+                      PlatformRuntimeMetrics metrics, TelemetryTracer tracer,
+                      PerUserCredentialProvider perUserCredentialProvider) {
         this.client = client;
         this.requestTimeout = requestTimeout;
         this.maxResponseBytes = maxResponseBytes;
         this.targetPolicy = targetPolicy;
         this.oauthTokenProvider = oauthTokenProvider;
+        this.perUserCredentialProvider = java.util.Objects.requireNonNull(perUserCredentialProvider, "perUserCredentialProvider");
         this.metrics = java.util.Objects.requireNonNull(metrics, "metrics");
         this.tracer = java.util.Objects.requireNonNull(tracer, "tracer");
     }
@@ -159,7 +170,17 @@ public final class McpUpstreamClient {
         boolean oauth = "oauth".equals(gateway.authType());
         // Authentication credentials are injected only through the typed credential resolver. Generic
         // addHeaders remains subject to PROTECTED_HEADERS and therefore cannot spoof Authorization.
-        GatewayCredentialResolver.apply(builder, gateway);
+        Map<String,String> perUserCredentials = Map.of();
+        if (!oauth && inbound != null && inbound.principal() != null && inbound.principal().authenticated()) {
+            try {
+                perUserCredentials = perUserCredentialProvider.resolve(gateway, inbound.principal());
+            } catch (Exception ignored) {
+                // Context Forge #5651 semantics: Vault lookup failure must not make an otherwise valid static
+                // gateway credential unavailable. Never log request-scoped credential material.
+                perUserCredentials = Map.of();
+            }
+        }
+        GatewayCredentialResolver.apply(builder, gateway, perUserCredentials);
         for (Map.Entry<String, String> entry : gateway.addHeaders().entrySet()) {
             String lower = entry.getKey().toLowerCase(Locale.ROOT);
             if (removed.contains(lower) || PROTECTED_HEADERS.contains(lower)) continue;

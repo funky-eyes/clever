@@ -4,6 +4,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.sun.net.httpserver.HttpServer;
+import icu.funkye.clever.auth.CredentialType;
+import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.registry.GatewayRecord;
 import icu.funkye.clever.registry.Visibility;
@@ -51,6 +53,44 @@ class GatewayCredentialResolverE2ETest {
             assertThatThrownBy(() -> client.validateConfiguration(invalid))
                     .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("Authorization");
         } finally { server.stop(0); }
+    }
+
+    @Test
+    void perUserCredentialOverridesStaticAndLookupFailureFallsBackWithoutCallerAuthLeak() throws Exception {
+        AtomicReference<String> authorization = new AtomicReference<>();
+        HttpServer server = server(authorization, new AtomicReference<>());
+        try {
+            HttpClient http = HttpClient.newHttpClient();
+            UpstreamTargetPolicy policy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
+            GatewayOAuthTokenProvider oauth = new GatewayOAuthTokenProvider(http, Duration.ofSeconds(5), 64 * 1024, 0, policy);
+            PerUserCredentialProvider perUser = (gateway, principal) -> Map.of("Authorization", "Bearer per-user");
+            McpUpstreamClient client = new McpUpstreamClient(http, Duration.ofSeconds(5), 64 * 1024, policy, oauth,
+                    PlatformRuntimeMetrics.disabled(), icu.funkye.clever.observability.TelemetryTracer.disabled(), perUser);
+            GatewayRecord gateway = gateway(server, GatewayCredentialResolver.STATIC_BEARER,
+                    Map.of("Authorization", "Bearer static"));
+            Principal principal = new Principal("alice@example.com", CredentialType.API_TOKEN, Set.of("tools.invoke"), Set.of("team-a"), false);
+            icu.funkye.clever.routing.GatewayRequest inbound = new icu.funkye.clever.routing.GatewayRequest("POST","/mcp",null,
+                    Map.of("Authorization",List.of("Bearer caller-secret")),new byte[0],new InetSocketAddress("127.0.0.1",1000)).withPrincipal(principal);
+            client.invoke(gateway, "tools/list", null, new com.fasterxml.jackson.databind.ObjectMapper().createObjectNode(), inbound);
+            assertThat(authorization.get()).isEqualTo("Bearer per-user");
+
+            PerUserCredentialProvider broken = (g,p) -> { throw new IllegalStateException("vault unavailable secret=must-not-surface"); };
+            McpUpstreamClient fallback = new McpUpstreamClient(http, Duration.ofSeconds(5), 64 * 1024, policy, oauth,
+                    PlatformRuntimeMetrics.disabled(), icu.funkye.clever.observability.TelemetryTracer.disabled(), broken);
+            fallback.invoke(gateway, "tools/list", null, new com.fasterxml.jackson.databind.ObjectMapper().createObjectNode(), inbound);
+            assertThat(authorization.get()).isEqualTo("Bearer static");
+        } finally { server.stop(0); }
+    }
+
+    @Test
+    void perUserCredentialCannotSmuggleMismatchedProtectedCredential() throws Exception {
+        java.net.http.HttpRequest.Builder builder = java.net.http.HttpRequest.newBuilder(java.net.URI.create("https://example.com"));
+        GatewayRecord gateway = new GatewayRecord("g","g","https://example.com","streamable-http",
+                GatewayCredentialResolver.STATIC_BEARER,null,true,Visibility.PUBLIC,null,"owner",
+                Map.of("Authorization","Bearer static"),List.of(),1,1,0,0,0,0);
+        assertThatThrownBy(() -> GatewayCredentialResolver.apply(builder, gateway,
+                Map.of("Authorization","Bearer user","X-API-Key","smuggled")))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("does not permit header");
     }
 
     private static McpUpstreamClient client() {
