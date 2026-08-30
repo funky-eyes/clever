@@ -27,13 +27,15 @@ jobs:
         run: |
           set -euo pipefail
           BASE=$(head -n1 .sync/EXTERNAL_MCP_PLUGIN_READY)
-          cp .sync/implement-external-mcp-plugin.py /tmp/implement-external-mcp-plugin.py
-          cp .sync/harden-external-mcp-plugin-v2.py /tmp/harden-external-mcp-plugin-v2.py
-          python3 -m py_compile /tmp/implement-external-mcp-plugin.py /tmp/harden-external-mcp-plugin-v2.py
+          for script in implement-external-mcp-plugin.py harden-external-mcp-plugin-v2.py harden-external-mcp-plugin-v3.py; do
+            cp ".sync/$script" "/tmp/$script"
+            python3 -m py_compile "/tmp/$script"
+          done
           git checkout --detach "$BASE"
           test "$(git rev-parse HEAD)" = "$BASE"
           python3 /tmp/implement-external-mcp-plugin.py
           python3 /tmp/harden-external-mcp-plugin-v2.py
+          python3 /tmp/harden-external-mcp-plugin-v3.py
           git diff --check
           ./scripts/check-native-image-metadata.sh
           ./scripts/check-native-image-dynamic-features.py
