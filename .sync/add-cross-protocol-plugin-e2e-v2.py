@@ -1,0 +1,91 @@
+from pathlib import Path
+p=Path('core/src/test/java/icu/funkye/clever/a2a/RegistryA2APluginE2ETest.java')
+p.write_text(r'''package icu.funkye.clever.a2a;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sun.net.httpserver.HttpServer;
+import icu.funkye.clever.auth.Principal;
+import icu.funkye.clever.mcp.McpServiceException;
+import icu.funkye.clever.mcp.RegistryMcpGatewayService;
+import icu.funkye.clever.mcpapps.McpAppsPolicy;
+import icu.funkye.clever.observability.PlatformRuntimeMetrics;
+import icu.funkye.clever.plugins.*;
+import icu.funkye.clever.registry.*;
+import icu.funkye.clever.routing.GatewayRequest;
+import icu.funkye.clever.tasks.TaskBinding;
+import icu.funkye.clever.tasks.TaskStore;
+import icu.funkye.clever.upstream.UpstreamTargetPolicy;
+import java.net.InetSocketAddress;
+import java.net.http.HttpClient;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.*;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import org.junit.jupiter.api.Test;
+
+class RegistryA2APluginE2ETest {
+    private static final ObjectMapper JSON = new ObjectMapper();
+
+    @Test
+    void preAndPostHooksWrapRealA2AAdapterAndDenyStopsNetwork() throws Exception {
+        AtomicInteger calls = new AtomicInteger();
+        AtomicReference<JsonNode> received = new AtomicReference<>();
+        HttpServer http = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        http.createContext("/a2a", exchange -> {
+            calls.incrementAndGet();
+            received.set(JSON.readTree(exchange.getRequestBody()));
+            String query = received.get().path("params").path("query").asText();
+            byte[] response = ("{\"jsonrpc\":\"2.0\",\"result\":{\"echo\":\"" + query + "\"},\"id\":\"up\"}")
+                    .getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("content-type", "application/json");
+            exchange.sendResponseHeaders(200, response.length);
+            exchange.getResponseBody().write(response);
+            exchange.close();
+        });
+        http.start();
+        try {
+            A2AAgentRecord agent = new A2AAgentRecord("a1", "planner",
+                    "http://127.0.0.1:" + http.getAddress().getPort() + "/a2a", "jsonrpc", "1.0", null,
+                    List.of(), "none", null, List.of(), 2_000L, true, Visibility.PUBLIC, null, null, 1, 1, 0);
+            A2AExecutor executor = new A2AExecutor(HttpClient.newHttpClient(), Duration.ofSeconds(2), 64 * 1024,
+                    new UpstreamTargetPolicy(Set.of("127.0.0.1"), false));
+            CleverPlugin transformer = new CleverPlugin() {
+                public String name(){return "transform";}
+                public Set<PluginHook> hooks(){return Set.of(PluginHook.TOOL_PRE_INVOKE,PluginHook.TOOL_POST_INVOKE);}
+                public PluginDecision onToolPreInvoke(ToolPreInvokeContext c){var v=c.arguments().deepCopy();v.withObject("params").put("query","pre");return PluginDecision.allow(v);}
+                public PluginDecision onToolPostInvoke(ToolPostInvokeContext c){var v=(com.fasterxml.jackson.databind.node.ObjectNode)c.result().deepCopy();v.put("postProcessed",true);return PluginDecision.allow(v);}
+            };
+            try (PluginPipeline pipeline = pipeline(transformer)) {
+                RegistryMcpGatewayService service=service(agent,executor,pipeline);
+                var params=JSON.createObjectNode();
+                params.set("arguments",JSON.createObjectNode().put("method","SendMessage").set("params",JSON.createObjectNode().put("query","client")));
+                JsonNode result=service.callTool("a2a_planner",params,request());
+                assertThat(calls).hasValue(1);
+                assertThat(received.get().path("params").path("query").asText()).isEqualTo("pre");
+                assertThat(result.path("structuredContent").path("result").path("echo").asText()).isEqualTo("pre");
+                assertThat(result.path("postProcessed").asBoolean()).isTrue();
+            }
+            CleverPlugin blocker=new CleverPlugin(){public String name(){return "block";} public Set<PluginHook> hooks(){return Set.of(PluginHook.TOOL_PRE_INVOKE);} public PluginDecision onToolPreInvoke(ToolPreInvokeContext c){return PluginDecision.deny("blocked");}};
+            try (PluginPipeline pipeline=pipeline(blocker)) {
+                RegistryMcpGatewayService service=service(agent,executor,pipeline);
+                var params=JSON.createObjectNode(); params.set("arguments",JSON.createObjectNode().set("params",JSON.createObjectNode()));
+                assertThatThrownBy(() -> service.callTool("a2a_planner",params,request())).isInstanceOf(McpServiceException.class).hasMessage("blocked");
+                assertThat(calls).hasValue(1);
+            }
+        } finally { http.stop(0); }
+    }
+
+    private static RegistryMcpGatewayService service(A2AAgentRecord agent,A2AExecutor executor,PluginPipeline p){return new RegistryMcpGatewayService(emptyRegistry(),null,disabledTasks(),null,null,null,null,fixedAgents(agent),executor,PlatformRuntimeMetrics.disabled(),null,new McpAppsPolicy(false),p);}
+    private static PluginPipeline pipeline(CleverPlugin p){return new PluginPipeline(new PluginRegistry(true,List.of(p)),new PluginExecutionSettings(Duration.ofMillis(500),4));}
+    private static GatewayRequest request(){return new GatewayRequest("POST","/mcp",null,Map.of(),new byte[0],new InetSocketAddress("127.0.0.1",1)).withPrincipal(Principal.bootstrap());}
+    private static A2AAgentStore fixedAgents(A2AAgentRecord a){return new A2AAgentStore(){public List<A2AAgentRecord> list(boolean x){return List.of(a);} public Optional<A2AAgentRecord> get(String id){return Optional.of(a);} public Optional<A2AAgentRecord> findByName(String n){return a.name().equals(n)?Optional.of(a):Optional.empty();} public A2AAgentRecord create(A2AAgentRecord v){throw new UnsupportedOperationException();} public A2AAgentRecord update(A2AAgentRecord v,long e){throw new UnsupportedOperationException();} public boolean delete(String id){return false;}};}
+    private static RegistryStore emptyRegistry(){return new RegistryStore(){public List<GatewayRecord> listGateways(){return List.of();} public Optional<GatewayRecord> getGateway(String id){return Optional.empty();} public GatewayRecord createGateway(GatewayRecord v){throw new UnsupportedOperationException();} public GatewayRecord updateGateway(GatewayRecord v){throw new UnsupportedOperationException();} public boolean deleteGateway(String id){return false;} public void replaceSnapshot(String id,List<ToolRecord> t,List<ResourceRecord> r,List<PromptRecord> p){} public List<ToolRecord> listTools(){return List.of();} public List<ToolRecord> listTools(boolean x){return List.of();} public Optional<ToolRecord> getTool(String id){return Optional.empty();} public List<ResourceRecord> listResources(){return List.of();} public List<ResourceRecord> listResources(boolean x){return List.of();} public Optional<ResourceRecord> getResource(String id){return Optional.empty();} public List<PromptRecord> listPrompts(){return List.of();} public List<PromptRecord> listPrompts(boolean x){return List.of();} public Optional<PromptRecord> getPrompt(String id){return Optional.empty();} public List<ToolRecord> findToolsByName(String n){return List.of();} public List<ResourceRecord> findResourcesByUri(String u){return List.of();} public List<PromptRecord> findPromptsByName(String n){return List.of();}};}
+    private static TaskStore disabledTasks(){return new TaskStore(){public boolean available(){return false;} public TaskBinding create(TaskBinding v){throw new UnsupportedOperationException();} public Optional<TaskBinding> get(String id){return Optional.empty();} public boolean delete(String id){return false;} public boolean acquirePollLease(String id,String o,long l,long n){return false;} public void updateRuntimeHints(String id,Long e,Long p,long n){} public void completePoll(String id,String o,Long p,Long next,long n){} public void failPoll(String id,String o,Long next,long n){} public void updateStatusFingerprint(String id,String f,long n){}};}
+}
+''')
+print('materialized cross-protocol plugin E2E: A2A')
