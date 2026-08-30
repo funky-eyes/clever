@@ -2,6 +2,8 @@ from pathlib import Path
 
 p=Path('core/src/main/java/icu/funkye/clever/plugins/PluginRegistry.java')
 text=p.read_text()
+if 'import java.util.Set;\n' not in text:
+    text=text.replace('import java.util.ServiceLoader;\n', 'import java.util.ServiceLoader;\nimport java.util.Set;\n')
 old='''        List<RuntimePlugin> runtime = new ArrayList<>();
         for (CleverPlugin plugin : installed) {
             CleverPlugin value = Objects.requireNonNull(plugin, "plugin");
@@ -53,8 +55,8 @@ old='''    private static PluginDescriptor describe(CleverPlugin plugin) {
 new='''    private static PluginDescriptor describe(CleverPlugin plugin, String name, PluginMode mode,
                                              Set<PluginHook> declaredHooks, int priority) {
         List<String> hooks = declaredHooks.stream().map(PluginHook::wireName).sorted().toList();
-        Set<String> declaredTags = Set.copyOf(Objects.requireNonNull(plugin.tags(), "plugin tags"));
-        List<String> tags = declaredTags.stream().filter(Objects::nonNull).map(String::trim)
+        Set<String> sourceTags = Objects.requireNonNull(plugin.tags(), "plugin tags");
+        List<String> tags = sourceTags.stream().filter(Objects::nonNull).map(String::trim)
                 .filter(v -> !v.isEmpty()).distinct().sorted().toList();
         return new PluginDescriptor(name, required(plugin.kind(), "plugin kind"), safe(plugin.description()),
                 safe(plugin.author()), safe(plugin.version()), hooks, tags, mode.wireName(), priority,
