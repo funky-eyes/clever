@@ -1,0 +1,129 @@
+name: Validate exact 0.3.33 evidence
+
+on:
+  push:
+    branches: [chatgpt-sync-bootstrap]
+    paths: ['.sync/VALIDATE_0333']
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Set up GraalVM 25
+        uses: graalvm/setup-graalvm@v1
+        with:
+          java-version: '25'
+          distribution: 'graalvm'
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          cache: 'maven'
+      - name: Validate historical import JVM and unified gRPC Native gates
+        shell: bash
+        run: |
+          set -euo pipefail
+          IMPORT_SHA=6f13b8997abcc0c1acdf574a3c442dbb16f751f4
+          GRPC_SHA=59a4a4c3716ba5e91e4fccfccaa99eb064e9b80a
+          RESULT_DIR=/tmp/clever-validation-results
+          mkdir -p "$RESULT_DIR"
+
+          cat >/tmp/summarize-surefire.py <<'PY'
+          import json
+          import sys
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+
+          out_path, sha, gate, maven_exit = sys.argv[1:5]
+          totals = {"tests": 0, "failures": 0, "errors": 0, "skipped": 0}
+          failed_cases = []
+          report_files = sorted(Path('.').glob('**/target/surefire-reports/TEST-*.xml'))
+          for report in report_files:
+              root = ET.parse(report).getroot()
+              suites = [root] if root.tag.rsplit('}', 1)[-1] == 'testsuite' else [n for n in root if n.tag.rsplit('}', 1)[-1] == 'testsuite']
+              for suite in suites:
+                  for key in totals:
+                      totals[key] += int(float(suite.attrib.get(key, '0') or '0'))
+                  for case in suite.iter():
+                      if case.tag.rsplit('}', 1)[-1] != 'testcase':
+                          continue
+                      bad = [child for child in case if child.tag.rsplit('}', 1)[-1] in ('failure', 'error')]
+                      if bad:
+                          failed_cases.append({
+                              "class": case.attrib.get("classname", ""),
+                              "name": case.attrib.get("name", ""),
+                              "kind": bad[0].tag.rsplit('}', 1)[-1],
+                              "message": bad[0].attrib.get("message", "")[:500],
+                          })
+          payload = {
+              "sha": sha,
+              "gate": gate,
+              "maven_exit_code": int(maven_exit),
+              **totals,
+              "surefire_report_files": len(report_files),
+              "failed_cases": failed_cases,
+          }
+          Path(out_path).write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+          print(json.dumps(payload, sort_keys=True))
+          PY
+
+          git checkout --detach "$IMPORT_SHA"
+          git clean -fdx
+          set +e
+          mvn -B -ntp test
+          import_maven_status=$?
+          set -e
+          python3 /tmp/summarize-surefire.py "$RESULT_DIR/6f13b899-import-jvm.json" "$IMPORT_SHA" import-jvm "$import_maven_status"
+
+          git checkout --detach "$GRPC_SHA"
+          git clean -fdx
+          ./scripts/check-native-image-metadata.sh
+          ./scripts/check-native-image-dynamic-features.py
+          set +e
+          mvn -B -ntp test
+          grpc_maven_status=$?
+          set -e
+          python3 /tmp/summarize-surefire.py "$RESULT_DIR/59a4a4c-grpc-native.json" "$GRPC_SHA" exact-native "$grpc_maven_status"
+
+          native_status=99
+          smoke_status=99
+          if [ "$grpc_maven_status" -eq 0 ]; then
+            set +e
+            ./scripts/build-native.sh
+            native_status=$?
+            set -e
+            if [ "$native_status" -eq 0 ] && [ -x core/target/clever ]; then
+              set +e
+              timeout --kill-after=10s 8s core/target/clever
+              smoke_status=$?
+              set -e
+            fi
+          fi
+
+          python3 - "$RESULT_DIR/59a4a4c-grpc-native.json" "$native_status" "$smoke_status" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+          path = Path(sys.argv[1])
+          payload = json.loads(path.read_text(encoding='utf-8'))
+          payload['native_build_exit_code'] = int(sys.argv[2])
+          payload['native_smoke_exit_code'] = int(sys.argv[3])
+          payload['native_smoke_expected_timeout'] = int(sys.argv[3]) == 124
+          path.write_text(json.dumps(payload, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+          print(json.dumps(payload, sort_keys=True))
+          PY
+
+          test "$grpc_maven_status" -eq 0
+          test "$native_status" -eq 0
+          test "$smoke_status" -eq 124
+      - name: Upload exact validation evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: exact-0333-evidence
+          path: /tmp/clever-validation-results/*.json
+          if-no-files-found: error
