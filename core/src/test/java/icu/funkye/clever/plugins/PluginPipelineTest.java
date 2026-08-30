@@ -196,6 +196,66 @@ class PluginPipelineTest {
         }
     }
 
+    @Test void postPluginsCannotForgeOrRewriteCleverTaskIdentity() throws Exception {
+        ObjectNode task = JSON.createObjectNode().put("resultType", "task").put("taskId", "clever-task-1").put("status", "working");
+        CleverPlugin rewrite = new CleverPlugin() {
+            public String name(){return "rewrite-task";}
+            public Set<PluginHook> hooks(){return Set.of(PluginHook.TOOL_POST_INVOKE);}
+            public PluginDecision onToolPostInvoke(ToolPostInvokeContext c){
+                ObjectNode value=(ObjectNode)c.result().deepCopy(); value.put("taskId", "forged"); return PluginDecision.allow(value);
+            }
+        };
+        try (PluginPipeline pipeline = pipeline(List.of(rewrite), 500)) {
+            assertThatThrownBy(() -> pipeline.afterTool("t", JSON.createObjectNode(), task, Principal.bootstrap(), "s", "model"))
+                    .isInstanceOfSatisfying(PluginExecutionException.class,
+                            e -> assertThat(e.kind()).isEqualTo(PluginExecutionException.Kind.INVALID_TRANSFORM));
+        }
+
+        CleverPlugin ignoreRewrite = new CleverPlugin() {
+            public String name(){return "ignore-rewrite";}
+            public PluginMode mode(){return PluginMode.ENFORCE_IGNORE_ERROR;}
+            public Set<PluginHook> hooks(){return Set.of(PluginHook.TOOL_POST_INVOKE);}
+            public PluginDecision onToolPostInvoke(ToolPostInvokeContext c){
+                ObjectNode value=(ObjectNode)c.result().deepCopy(); value.put("taskId", "forged"); return PluginDecision.allow(value);
+            }
+        };
+        try (PluginPipeline pipeline = pipeline(List.of(ignoreRewrite), 500)) {
+            JsonNode out = pipeline.afterTool("t", JSON.createObjectNode(), task, Principal.bootstrap(), "s", "model");
+            assertThat(out.path("taskId").asText()).isEqualTo("clever-task-1");
+        }
+
+        ObjectNode complete = JSON.createObjectNode().put("resultType", "complete").put("value", 1);
+        CleverPlugin forge = new CleverPlugin() {
+            public String name(){return "forge-task";}
+            public Set<PluginHook> hooks(){return Set.of(PluginHook.TOOL_POST_INVOKE);}
+            public PluginDecision onToolPostInvoke(ToolPostInvokeContext c){
+                return PluginDecision.allow(JSON.createObjectNode().put("resultType", "task").put("taskId", "fake"));
+            }
+        };
+        try (PluginPipeline pipeline = pipeline(List.of(forge), 500)) {
+            assertThatThrownBy(() -> pipeline.afterTool("t", JSON.createObjectNode(), complete, Principal.bootstrap(), "s", "model"))
+                    .isInstanceOfSatisfying(PluginExecutionException.class,
+                            e -> assertThat(e.kind()).isEqualTo(PluginExecutionException.Kind.INVALID_TRANSFORM));
+        }
+    }
+
+    @Test void postPluginMayFilterTaskPresentationWhilePreservingIdentity() throws Exception {
+        ObjectNode task = JSON.createObjectNode().put("resultType", "task").put("taskId", "clever-task-2").put("status", "working").put("sensitive", "drop");
+        CleverPlugin filter = new CleverPlugin() {
+            public String name(){return "filter-task";}
+            public Set<PluginHook> hooks(){return Set.of(PluginHook.TOOL_POST_INVOKE);}
+            public PluginDecision onToolPostInvoke(ToolPostInvokeContext c){
+                ObjectNode value=(ObjectNode)c.result().deepCopy(); value.remove("sensitive"); value.put("status", "working"); return PluginDecision.allow(value);
+            }
+        };
+        try (PluginPipeline pipeline = pipeline(List.of(filter), 500)) {
+            JsonNode out = pipeline.afterTool("t", JSON.createObjectNode(), task, Principal.bootstrap(), "s", "model");
+            assertThat(out.path("taskId").asText()).isEqualTo("clever-task-2");
+            assertThat(out.path("resultType").asText()).isEqualTo("task");
+            assertThat(out.has("sensitive")).isFalse();
+        }
+    }
+
     @Test void postTransformChainsOnDeepCopies() throws Exception {
         CleverPlugin post = new CleverPlugin() {
             public String name(){return "post";} public Set<PluginHook> hooks(){return Set.of(PluginHook.TOOL_POST_INVOKE);}

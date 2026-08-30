@@ -59,6 +59,7 @@ public final class PluginPipeline implements AutoCloseable {
     public JsonNode afterTool(String name, JsonNode arguments, JsonNode result, Principal principal,
                               String serverId, String audience) throws PluginExecutionException {
         JsonNode current = result == null ? null : result.deepCopy();
+        TaskEnvelope taskEnvelope = TaskEnvelope.capture(current);
         if (executor == null) return current;
         for (PluginRegistry.RuntimePlugin runtime : registry.runtimePlugins(PluginHook.TOOL_POST_INVOKE)) {
             ToolPostInvokeContext context = ToolPostInvokeContext.of(name, arguments, current, principal, serverId, audience);
@@ -76,7 +77,12 @@ public final class PluginPipeline implements AutoCloseable {
                 handleInvalid(runtime, "tool post-invoke plugin returned null result");
                 continue;
             }
-            current = decision.value().deepCopy();
+            JsonNode candidate = decision.value().deepCopy();
+            if (!taskEnvelope.accepts(candidate)) {
+                handleInvalid(runtime, "tool post-invoke plugin changed the Clever task envelope identity");
+                continue;
+            }
+            current = candidate;
         }
         return current;
     }
@@ -140,6 +146,28 @@ public final class PluginPipeline implements AutoCloseable {
         LOG.warn("Plugin {} produced invalid transform: {}", runtime.name(), detail);
         if (runtime.mode() == PluginMode.ENFORCE) {
             throw new PluginExecutionException(PluginExecutionException.Kind.INVALID_TRANSFORM, "Plugin policy returned invalid data");
+        }
+    }
+
+    private record TaskEnvelope(boolean task, String taskId) {
+        private static TaskEnvelope capture(JsonNode value) {
+            if (value == null || !"task".equals(value.path("resultType").asText())) {
+                return new TaskEnvelope(false, null);
+            }
+            JsonNode id = value.get("taskId");
+            if (id == null || !id.isTextual() || id.asText().isBlank()) {
+                // A malformed task should already have been rejected by the task proxy; fail safe if it reaches plugins.
+                return new TaskEnvelope(true, null);
+            }
+            return new TaskEnvelope(true, id.asText());
+        }
+
+        private boolean accepts(JsonNode candidate) {
+            boolean candidateTask = candidate != null && "task".equals(candidate.path("resultType").asText());
+            if (!task) return !candidateTask;
+            if (!candidateTask || taskId == null) return false;
+            JsonNode id = candidate.get("taskId");
+            return id != null && id.isTextual() && taskId.equals(id.asText());
         }
     }
 
