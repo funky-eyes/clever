@@ -1,4 +1,4 @@
 base=e7d7ffc4207f4071f33d1ce8a06eb18083666b28
 expected_email=jianbin@apache.org
-trigger=20260830T1057+0800
-mode=0.3.34-grpc-stream-task-service-jvm-gate
+trigger=20260830T1101+0800
+mode=0.3.34-grpc-stream-task-service-isolated-jvm-gate
