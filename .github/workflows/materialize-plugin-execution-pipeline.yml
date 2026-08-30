@@ -34,7 +34,8 @@ jobs:
           cp .sync/harden-plugin-pipeline-v3.py /tmp/harden-plugin-pipeline-v3.py
           cp .sync/harden-plugin-pipeline-v4-concurrency.py /tmp/harden-plugin-pipeline-v4.py
           cp .sync/harden-plugin-pipeline-v5-log-safety.py /tmp/harden-plugin-pipeline-v5.py
-          python3 -m py_compile /tmp/implement-plugin-pipeline.py /tmp/finalize-plugin-pipeline.py /tmp/harden-plugin-pipeline-v2.py /tmp/harden-plugin-pipeline-v3.py /tmp/harden-plugin-pipeline-v4.py /tmp/harden-plugin-pipeline-v5.py
+          cp .sync/harden-plugin-pipeline-v6-task-cleanup.py /tmp/harden-plugin-pipeline-v6.py
+          python3 -m py_compile /tmp/implement-plugin-pipeline.py /tmp/finalize-plugin-pipeline.py /tmp/harden-plugin-pipeline-v2.py /tmp/harden-plugin-pipeline-v3.py /tmp/harden-plugin-pipeline-v4.py /tmp/harden-plugin-pipeline-v5.py /tmp/harden-plugin-pipeline-v6.py
           python3 /tmp/finalize-plugin-pipeline.py sanitize
           python3 -m py_compile /tmp/implement-plugin-pipeline.py
           git fetch origin chatgpt-sync-candidate-0334
@@ -46,6 +47,7 @@ jobs:
           python3 /tmp/harden-plugin-pipeline-v3.py
           python3 /tmp/harden-plugin-pipeline-v4.py
           python3 /tmp/harden-plugin-pipeline-v5.py
+          python3 /tmp/harden-plugin-pipeline-v6.py
           git diff --check
           git add core/src/main/java core/src/test/java
           test -n "$(git diff --cached --name-only)"
