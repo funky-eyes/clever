@@ -1,0 +1,40 @@
+name: Validate plugin stage budget
+
+on:
+  push:
+    branches: [chatgpt-sync-bootstrap]
+    paths: ['.sync/PLUGIN_STAGE_BUDGET_READY']
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: graalvm/setup-graalvm@v1
+        with:
+          java-version: '25'
+          distribution: graalvm
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          cache: maven
+      - name: Materialize and validate without promotion
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE=$(head -n1 .sync/PLUGIN_STAGE_BUDGET_READY)
+          cp .sync/harden-plugin-stage-budget.py /tmp/harden-plugin-stage-budget.py
+          python3 -m py_compile /tmp/harden-plugin-stage-budget.py
+          git checkout --detach "$BASE"
+          test "$(git rev-parse HEAD)" = "$BASE"
+          python3 /tmp/harden-plugin-stage-budget.py
+          git diff --check
+          ./scripts/check-native-image-metadata.sh
+          ./scripts/check-native-image-dynamic-features.py
+          mvn -B -ntp test
+          test "$(git rev-parse HEAD)" = "$BASE"
+          echo "PLUGIN_STAGE_BUDGET_VALIDATED_BASE=$BASE"
