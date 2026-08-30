@@ -91,9 +91,22 @@ replace(p,
 ''',
 '''    private static String safeReason(String value, String fallback) {
         if (value == null || value.isBlank()) return fallback;
-        String clean = value.replaceAll("[\\p{Cntrl}&&[^\\r\\n\\t]]", " ").replace('\r', ' ').replace('\n', ' ').replace('\t', ' ').trim();
-        if (clean.isEmpty()) return fallback;
-        return clean.length() <= 512 ? clean : clean.substring(0, 512);
+        StringBuilder clean = new StringBuilder(Math.min(value.length(), 512));
+        boolean lastSpace = false;
+        for (int i = 0; i < value.length() && clean.length() < 512; i++) {
+            char c = value.charAt(i);
+            boolean control = Character.isISOControl(c);
+            char output = control ? ' ' : c;
+            if (output == ' ') {
+                if (!lastSpace && clean.length() > 0) clean.append(' ');
+                lastSpace = true;
+            } else {
+                clean.append(output);
+                lastSpace = false;
+            }
+        }
+        String result = clean.toString().trim();
+        return result.isEmpty() ? fallback : result;
     }
 ''')
 
