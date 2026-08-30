@@ -1,5 +1,6 @@
 package icu.funkye.clever.plugins;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -14,6 +15,10 @@ import java.util.Set;
 /** Out-of-process MCP Streamable HTTP plugin. Caller credentials/headers are never forwarded. */
 public final class ExternalMcpPlugin implements CleverPlugin {
     private static final ObjectMapper JSON = new ObjectMapper();
+    private static final Set<PluginHook> SUPPORTED = Set.of(
+            PluginHook.TOOL_PRE_INVOKE, PluginHook.TOOL_POST_INVOKE,
+            PluginHook.PROMPT_PRE_FETCH, PluginHook.PROMPT_POST_FETCH,
+            PluginHook.RESOURCE_PRE_FETCH, PluginHook.RESOURCE_POST_FETCH);
     private final String name;
     private final String description;
     private final String version;
@@ -34,8 +39,8 @@ public final class ExternalMcpPlugin implements CleverPlugin {
         if (priority < -10000 || priority > 10000) throw new IllegalArgumentException("external plugin priority must be between -10000 and 10000");
         this.hooks = Set.copyOf(Objects.requireNonNull(hooks, "hooks"));
         if (this.hooks.isEmpty()) throw new IllegalArgumentException("external plugin hooks must not be empty");
-        if (this.hooks.stream().anyMatch(v -> v != PluginHook.TOOL_PRE_INVOKE && v != PluginHook.TOOL_POST_INVOKE)) {
-            throw new IllegalArgumentException("external MCP plugins currently support only tool_pre_invoke/tool_post_invoke");
+        if (!SUPPORTED.containsAll(this.hooks)) {
+            throw new IllegalArgumentException("external MCP plugins currently support tool, prompt, and resource pre/post hooks only");
         }
         this.tags = Set.copyOf(tags == null ? Set.of() : tags);
         this.upstream = Objects.requireNonNull(upstream, "upstream");
@@ -59,45 +64,89 @@ public final class ExternalMcpPlugin implements CleverPlugin {
     @Override public Set<String> tags() { return tags; }
 
     @Override public PluginDecision onToolPreInvoke(ToolPreInvokeContext context) {
-        ObjectNode payload=JSON.createObjectNode();
+        ObjectNode payload = JSON.createObjectNode();
         payload.put("name", context.toolName());
         payload.set("args", context.arguments().deepCopy());
         payload.set("headers", JSON.createObjectNode());
-        return invoke(PluginHook.TOOL_PRE_INVOKE, payload, context.toolName(), contextNode(context.subject(), context.credentialType(), context.permissions(), context.teams(), context.serverId(), context.audience()), context.arguments());
+        return invoke(PluginHook.TOOL_PRE_INVOKE, payload, "name", context.toolName(), false,
+                contextNode(context.subject(), context.credentialType(), context.permissions(), context.teams(), context.serverId(), context.audience()), context.arguments());
     }
 
     @Override public PluginDecision onToolPostInvoke(ToolPostInvokeContext context) {
-        ObjectNode payload=JSON.createObjectNode();
+        ObjectNode payload = JSON.createObjectNode();
         payload.put("name", context.toolName());
         payload.set("result", context.result().deepCopy());
-        return invoke(PluginHook.TOOL_POST_INVOKE, payload, context.toolName(), contextNode(context.subject(), context.credentialType(), context.permissions(), context.teams(), context.serverId(), context.audience()), context.result());
+        return invoke(PluginHook.TOOL_POST_INVOKE, payload, "name", context.toolName(), false,
+                contextNode(context.subject(), context.credentialType(), context.permissions(), context.teams(), context.serverId(), context.audience()), context.result());
     }
 
-    private PluginDecision invoke(PluginHook hook, ObjectNode payload, String toolName, ObjectNode context, com.fasterxml.jackson.databind.JsonNode unchanged) {
+    @Override public PluginDecision onPromptPreFetch(PromptPreFetchContext context) {
+        ObjectNode payload = JSON.createObjectNode();
+        payload.put("name", context.promptName());
+        payload.set("args", context.arguments().deepCopy());
+        return invoke(PluginHook.PROMPT_PRE_FETCH, payload, "name", context.promptName(), false,
+                contextNode(context.subject(), context.credentialType(), context.permissions(), context.teams(), context.serverId(), context.audience()), context.arguments());
+    }
+
+    @Override public PluginDecision onPromptPostFetch(PromptPostFetchContext context) {
+        ObjectNode payload = JSON.createObjectNode();
+        payload.put("name", context.promptName());
+        payload.set("result", context.result().deepCopy());
+        return invoke(PluginHook.PROMPT_POST_FETCH, payload, "name", context.promptName(), false,
+                contextNode(context.subject(), context.credentialType(), context.permissions(), context.teams(), context.serverId(), context.audience()), context.result());
+    }
+
+    @Override public PluginDecision onResourcePreFetch(ResourcePreFetchContext context) {
+        ObjectNode payload = context.payload();
+        return invoke(PluginHook.RESOURCE_PRE_FETCH, payload, "uri", context.uri(), true,
+                contextNode(context.subject(), context.credentialType(), context.permissions(), context.teams(), context.serverId(), context.audience()), payload);
+    }
+
+    @Override public PluginDecision onResourcePostFetch(ResourcePostFetchContext context) {
+        ObjectNode payload = JSON.createObjectNode();
+        payload.put("uri", context.uri());
+        payload.set("content", context.content().deepCopy());
+        return invoke(PluginHook.RESOURCE_POST_FETCH, payload, "uri", context.uri(), false,
+                contextNode(context.subject(), context.credentialType(), context.permissions(), context.teams(), context.serverId(), context.audience()), context.content());
+    }
+
+    private PluginDecision invoke(PluginHook hook, ObjectNode payload, String identityField, String expectedIdentity,
+                                  boolean identityMutable, ObjectNode context, JsonNode unchanged) {
         try {
-            ObjectNode args=JSON.createObjectNode();
+            ObjectNode args = JSON.createObjectNode();
+            args.put("plugin_name", name);
             args.set("payload", payload);
             args.set("context", context);
-            ObjectNode params=JSON.createObjectNode();
+            ObjectNode params = JSON.createObjectNode();
             params.set("arguments", args);
             GatewayRequest sanitized = new GatewayRequest("POST", "/external-plugin", null, Map.of(), new byte[0], null);
-            var result=upstream.invoke(target, "tools/call", hook.wireName(), params, sanitized);
-            String returnedName=ExternalPluginCodec.payloadName(result);
-            if (returnedName != null && !returnedName.equals(toolName)) throw new IllegalArgumentException("external plugin cannot change tool identity");
+            JsonNode result = upstream.invoke(target, "tools/call", hook.wireName(), params, sanitized);
+            String returnedIdentity = ExternalPluginCodec.payloadText(result, identityField);
+            if (!identityMutable && returnedIdentity != null && !returnedIdentity.equals(expectedIdentity)) {
+                String label = hook == PluginHook.TOOL_PRE_INVOKE || hook == PluginHook.TOOL_POST_INVOKE
+                        ? "tool" : hook == PluginHook.PROMPT_PRE_FETCH || hook == PluginHook.PROMPT_POST_FETCH
+                        ? "prompt" : "resource";
+                throw new IllegalArgumentException("external plugin cannot change " + label + " identity");
+            }
             return ExternalPluginCodec.decode(result, hook, unchanged);
         } catch (RuntimeException e) { throw e; }
         catch (Exception e) { throw new IllegalStateException("external MCP plugin invocation failed", e); }
     }
 
-    private static ObjectNode contextNode(String subject, String credentialType, Set<String> permissions, Set<String> teams, String serverId, String audience) {
-        ObjectNode out=JSON.createObjectNode();
+    private static ObjectNode contextNode(String subject, String credentialType, Set<String> permissions, Set<String> teams,
+                                          String serverId, String audience) {
+        ObjectNode out = JSON.createObjectNode();
         if (subject != null) out.put("subject", subject);
         out.put("credentialType", credentialType == null ? "anonymous" : credentialType);
-        ArrayNode p=out.putArray("permissions"); permissions.stream().sorted().forEach(p::add);
-        ArrayNode t=out.putArray("teams"); if (teams != null) teams.stream().sorted().forEach(t::add);
+        ArrayNode p = out.putArray("permissions"); permissions.stream().sorted().forEach(p::add);
+        ArrayNode t = out.putArray("teams"); if (teams != null) teams.stream().sorted().forEach(t::add);
         out.put("serverId", serverId == null ? "" : serverId);
         out.put("audience", audience == null ? "model" : audience);
         return out;
     }
-    private static String required(String value,String field){if(value==null||value.isBlank())throw new IllegalArgumentException(field+" must not be blank");return value.trim();}
+
+    private static String required(String value, String field) {
+        if (value == null || value.isBlank()) throw new IllegalArgumentException(field + " must not be blank");
+        return value.trim();
+    }
 }

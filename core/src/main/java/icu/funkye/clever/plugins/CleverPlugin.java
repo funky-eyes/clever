@@ -22,4 +22,20 @@ public interface CleverPlugin {
     default PluginDecision onToolPostInvoke(ToolPostInvokeContext context) {
         return PluginDecision.allow(context.result());
     }
+
+    default PluginDecision onPromptPreFetch(PromptPreFetchContext context) {
+        return PluginDecision.allow(context.arguments());
+    }
+
+    default PluginDecision onPromptPostFetch(PromptPostFetchContext context) {
+        return PluginDecision.allow(context.result());
+    }
+
+    default PluginDecision onResourcePreFetch(ResourcePreFetchContext context) {
+        return PluginDecision.allow(context.payload());
+    }
+
+    default PluginDecision onResourcePostFetch(ResourcePostFetchContext context) {
+        return PluginDecision.allow(context.content());
+    }
 }

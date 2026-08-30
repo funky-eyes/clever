@@ -17,10 +17,10 @@ class ExternalMcpPluginSettingsTest {
                 .hasMessageContaining("priority must be an integer");
     }
 
-    @Test void rejectsUnsupportedHooksBeforeConstructingRuntimePlugin() {
+    @Test void rejectsStillUnsupportedHookFamiliesBeforeConstructingRuntimePlugin() {
         assertThatThrownBy(() -> ExternalMcpPluginSettings.parse(
-                "[{\"name\":\"p\",\"url\":\"https://example.com/mcp\",\"hooks\":[\"resource_pre_fetch\"]}]", null))
+                "[{\"name\":\"p\",\"url\":\"https://example.com/mcp\",\"hooks\":[\"agent_pre_invoke\"]}]", null))
                 .isInstanceOf(IllegalArgumentException.class)
-                .hasMessageContaining("currently support only");
+                .hasMessageContaining("currently support");
     }
 }

@@ -1,6 +1,8 @@
 package icu.funkye.clever.plugins;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.auth.Principal;
 import java.time.Duration;
@@ -89,6 +91,143 @@ public final class PluginPipeline implements AutoCloseable {
             current = candidate;
         }
         return current;
+    }
+
+    public JsonNode beforePrompt(String name, JsonNode arguments, Principal principal, String serverId, String audience)
+            throws PluginExecutionException {
+        JsonNode current = requireObject(arguments == null ? null : arguments.deepCopy(), "prompt arguments");
+        if (executor == null) return current;
+        long stageDeadline = deadlineAfter(stageTimeout);
+        for (PluginRegistry.RuntimePlugin runtime : registry.runtimePlugins(PluginHook.PROMPT_PRE_FETCH)) {
+            PromptPreFetchContext context = PromptPreFetchContext.of(name, current, principal, serverId, audience);
+            PluginDecision decision = invoke(runtime, stageDeadline, () -> runtime.plugin().onPromptPreFetch(context));
+            if (decision == null) continue;
+            if (!decision.allowed()) {
+                if (runtime.mode() == PluginMode.PERMISSIVE) {
+                    LOG.warn("Permissive plugin {} denied prompt fetch; continuing", runtime.name());
+                    continue;
+                }
+                throw new PluginExecutionException(PluginExecutionException.Kind.DENIED,
+                        safeReason(decision.reason(), "Prompt fetch blocked by plugin policy"));
+            }
+            if (decision.value() == null || !decision.value().isObject()) {
+                handleInvalid(runtime, "prompt pre-fetch plugin returned non-object arguments");
+                continue;
+            }
+            current = decision.value().deepCopy();
+        }
+        return current;
+    }
+
+    public JsonNode afterPrompt(String name, JsonNode arguments, JsonNode result, Principal principal,
+                                String serverId, String audience) throws PluginExecutionException {
+        JsonNode current = requireObject(result == null ? null : result.deepCopy(), "prompt result");
+        if (executor == null) return current;
+        long stageDeadline = deadlineAfter(stageTimeout);
+        for (PluginRegistry.RuntimePlugin runtime : registry.runtimePlugins(PluginHook.PROMPT_POST_FETCH)) {
+            PromptPostFetchContext context = PromptPostFetchContext.of(name, arguments, current, principal, serverId, audience);
+            PluginDecision decision = invoke(runtime, stageDeadline, () -> runtime.plugin().onPromptPostFetch(context));
+            if (decision == null) continue;
+            if (!decision.allowed()) {
+                if (runtime.mode() == PluginMode.PERMISSIVE) {
+                    LOG.warn("Permissive plugin {} denied prompt result; continuing", runtime.name());
+                    continue;
+                }
+                throw new PluginExecutionException(PluginExecutionException.Kind.DENIED,
+                        safeReason(decision.reason(), "Prompt result blocked by plugin policy"));
+            }
+            if (decision.value() == null || !decision.value().isObject()) {
+                handleInvalid(runtime, "prompt post-fetch plugin returned non-object result");
+                continue;
+            }
+            current = decision.value().deepCopy();
+        }
+        return current;
+    }
+
+    public ResourceFetchInput beforeResource(String uri, JsonNode metadata, Principal principal,
+                                             String serverId, String audience) throws PluginExecutionException {
+        String currentUri = requiredText(uri, "resource uri");
+        JsonNode currentMetadata = requireObject(metadata == null ? null : metadata.deepCopy(), "resource metadata");
+        if (executor == null) return new ResourceFetchInput(currentUri, currentMetadata);
+        long stageDeadline = deadlineAfter(stageTimeout);
+        for (PluginRegistry.RuntimePlugin runtime : registry.runtimePlugins(PluginHook.RESOURCE_PRE_FETCH)) {
+            ResourcePreFetchContext context = ResourcePreFetchContext.of(currentUri, currentMetadata, principal, serverId, audience);
+            PluginDecision decision = invoke(runtime, stageDeadline, () -> runtime.plugin().onResourcePreFetch(context));
+            if (decision == null) continue;
+            if (!decision.allowed()) {
+                if (runtime.mode() == PluginMode.PERMISSIVE) {
+                    LOG.warn("Permissive plugin {} denied resource fetch; continuing", runtime.name());
+                    continue;
+                }
+                throw new PluginExecutionException(PluginExecutionException.Kind.DENIED,
+                        safeReason(decision.reason(), "Resource fetch blocked by plugin policy"));
+            }
+            if (decision.value() == null || !decision.value().isObject()) {
+                handleInvalid(runtime, "resource pre-fetch plugin returned non-object payload");
+                continue;
+            }
+            JsonNode nextUri = decision.value().get("uri");
+            JsonNode nextMetadata = decision.value().get("metadata");
+            if (nextUri == null || !nextUri.isTextual() || nextUri.asText().isBlank()
+                    || nextMetadata == null || !nextMetadata.isObject()) {
+                handleInvalid(runtime, "resource pre-fetch plugin returned invalid uri/metadata");
+                continue;
+            }
+            currentUri = nextUri.asText().trim();
+            currentMetadata = nextMetadata.deepCopy();
+        }
+        return new ResourceFetchInput(currentUri, currentMetadata);
+    }
+
+    public JsonNode afterResource(String uri, JsonNode result, Principal principal, String serverId, String audience)
+            throws PluginExecutionException {
+        JsonNode copied = requireObject(result == null ? null : result.deepCopy(), "resource result");
+        ObjectNode current = (ObjectNode) copied;
+        JsonNode rawContents = current.get("contents");
+        if (rawContents == null || !rawContents.isArray()) {
+            throw new IllegalArgumentException("resource result.contents must be a JSON array");
+        }
+        if (executor == null) return current;
+        long stageDeadline = deadlineAfter(stageTimeout);
+        for (PluginRegistry.RuntimePlugin runtime : registry.runtimePlugins(PluginHook.RESOURCE_POST_FETCH)) {
+            ArrayNode nextContents = JsonNodeFactory.instance.arrayNode();
+            for (JsonNode content : current.withArray("contents")) {
+                if (content == null || !content.isObject()) {
+                    handleInvalid(runtime, "resource post-fetch received non-object ResourceContent");
+                    nextContents.add(content == null ? JsonNodeFactory.instance.nullNode() : content.deepCopy());
+                    continue;
+                }
+                ResourcePostFetchContext context = ResourcePostFetchContext.of(uri, content, principal, serverId, audience);
+                PluginDecision decision = invoke(runtime, stageDeadline, () -> runtime.plugin().onResourcePostFetch(context));
+                if (decision == null) {
+                    nextContents.add(content.deepCopy());
+                    continue;
+                }
+                if (!decision.allowed()) {
+                    if (runtime.mode() == PluginMode.PERMISSIVE) {
+                        LOG.warn("Permissive plugin {} denied resource content; continuing", runtime.name());
+                        nextContents.add(content.deepCopy());
+                        continue;
+                    }
+                    throw new PluginExecutionException(PluginExecutionException.Kind.DENIED,
+                            safeReason(decision.reason(), "Resource content blocked by plugin policy"));
+                }
+                if (decision.value() == null || !decision.value().isObject()) {
+                    handleInvalid(runtime, "resource post-fetch plugin returned non-object content");
+                    nextContents.add(content.deepCopy());
+                    continue;
+                }
+                nextContents.add(decision.value().deepCopy());
+            }
+            current.set("contents", nextContents);
+        }
+        return current;
+    }
+
+    private static String requiredText(String value, String label) {
+        if (value == null || value.isBlank()) throw new IllegalArgumentException(label + " must not be blank");
+        return value.trim();
     }
 
     private PluginDecision invoke(PluginRegistry.RuntimePlugin runtime, long stageDeadline, Callable<PluginDecision> call)

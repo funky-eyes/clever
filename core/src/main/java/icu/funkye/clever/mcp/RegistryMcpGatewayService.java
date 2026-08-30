@@ -19,6 +19,7 @@ import icu.funkye.clever.localcatalog.LocalToolRecord;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.plugins.PluginExecutionException;
 import icu.funkye.clever.plugins.PluginPipeline;
+import icu.funkye.clever.plugins.ResourceFetchInput;
 import icu.funkye.clever.mcpapps.AppBridgeScopedMcpService;
 import icu.funkye.clever.mcpapps.McpAppsMetadataNormalizer;
 import icu.funkye.clever.mcpapps.McpAppsPolicy;
@@ -332,18 +333,34 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
     @Override
     public JsonNode readResource(String uri, JsonNode params, GatewayRequest request) throws Exception {
         requirePermission(request.principal(), "resources.read");
-        List<ResourceRecord> federated = store.findResourcesByUri(uri).stream()
-                .filter(value -> inServer(value.id(), EntityKind.RESOURCE))
-                .filter(value -> PermissionPolicy.can(request.principal(), "resources.read", value.visibility(), value.teamId(), value.ownerId()))
-                .toList();
-        Optional<LocalResourceRecord> local = localCatalog == null ? Optional.empty() : localCatalog.findResourceByUri(uri)
-                .filter(LocalResourceRecord::enabled)
-                .filter(value -> inServer(value.id(), EntityKind.RESOURCE))
-                .filter(value -> PermissionPolicy.can(request.principal(), "resources.read", value.visibility(), value.teamId(), value.ownerId()));
-        requireExactlyOne(federated.size() + (local.isPresent() ? 1 : 0), "resource", uri);
-        if (local.isPresent()) return readLocalResource(local.get());
-        ResourceRecord resource = federated.getFirst();
-        return upstream.invoke(gateway(resource.gatewayId()), "resources/read", uri, params, request);
+        ResolvedResource original = resolveResource(uri, request);
+        JsonNode rawMetadata = params == null ? null : params.get("_meta");
+        if (rawMetadata != null && !rawMetadata.isNull() && !rawMetadata.isObject()) {
+            throw new McpServiceException(-32602, "Resource _meta must be an object");
+        }
+        ObjectNode metadata = rawMetadata != null && rawMetadata.isObject()
+                ? (ObjectNode) rawMetadata.deepCopy() : JSON.createObjectNode();
+        ResourceFetchInput input;
+        try {
+            input = plugins.beforeResource(uri, metadata, request.principal(), serverScopeId(), "model");
+        } catch (PluginExecutionException e) {
+            throw pluginFailure(e);
+        }
+
+        // A plugin may rewrite the URI, but never the authorization decision: a changed URI is resolved again
+        // through the same Layer-1 visibility and server-scope policy before any local/upstream content is read.
+        ResolvedResource effective = input.uri().equals(uri) ? original : resolveResource(input.uri(), request);
+        ObjectNode forwarded = params != null && params.isObject() ? (ObjectNode) params.deepCopy() : JSON.createObjectNode();
+        forwarded.put("uri", input.uri());
+        forwarded.set("_meta", input.metadata().deepCopy());
+        JsonNode result = effective.local() != null
+                ? readLocalResource(effective.local())
+                : upstream.invoke(gateway(effective.federated().gatewayId()), "resources/read", input.uri(), forwarded, request);
+        try {
+            return plugins.afterResource(input.uri(), result, request.principal(), serverScopeId(), "model");
+        } catch (PluginExecutionException e) {
+            throw pluginFailure(e);
+        }
     }
 
     @Override
@@ -358,9 +375,40 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
                 .filter(value -> inServer(value.id(), EntityKind.PROMPT))
                 .filter(value -> PermissionPolicy.can(request.principal(), "prompts.read", value.visibility(), value.teamId(), value.ownerId()));
         requireExactlyOne(federated.size() + (local.isPresent() ? 1 : 0), "prompt", name);
-        if (local.isPresent()) return renderLocalPrompt(local.get(), params.path("arguments"));
-        PromptRecord prompt = federated.getFirst();
-        return upstream.invoke(gateway(prompt.gatewayId()), "prompts/get", name, params, request);
+        JsonNode rawArguments = params == null ? null : params.get("arguments");
+        if (rawArguments != null && !rawArguments.isNull() && !rawArguments.isObject()) {
+            throw new McpServiceException(-32602, "Prompt arguments must be an object");
+        }
+        JsonNode arguments = rawArguments != null && rawArguments.isObject() ? rawArguments : JSON.createObjectNode();
+        try {
+            arguments = plugins.beforePrompt(name, arguments, request.principal(), serverScopeId(), "model");
+        } catch (PluginExecutionException e) {
+            throw pluginFailure(e);
+        }
+        ObjectNode forwarded = params != null && params.isObject() ? (ObjectNode) params.deepCopy() : JSON.createObjectNode();
+        forwarded.put("name", name);
+        forwarded.set("arguments", arguments.deepCopy());
+        JsonNode result = local.isPresent()
+                ? renderLocalPrompt(local.get(), arguments)
+                : upstream.invoke(gateway(federated.getFirst().gatewayId()), "prompts/get", name, forwarded, request);
+        try {
+            return plugins.afterPrompt(name, arguments, result, request.principal(), serverScopeId(), "model");
+        } catch (PluginExecutionException e) {
+            throw pluginFailure(e);
+        }
+    }
+
+    private ResolvedResource resolveResource(String uri, GatewayRequest request) throws Exception {
+        List<ResourceRecord> federated = store.findResourcesByUri(uri).stream()
+                .filter(value -> inServer(value.id(), EntityKind.RESOURCE))
+                .filter(value -> PermissionPolicy.can(request.principal(), "resources.read", value.visibility(), value.teamId(), value.ownerId()))
+                .toList();
+        Optional<LocalResourceRecord> local = localCatalog == null ? Optional.empty() : localCatalog.findResourceByUri(uri)
+                .filter(LocalResourceRecord::enabled)
+                .filter(value -> inServer(value.id(), EntityKind.RESOURCE))
+                .filter(value -> PermissionPolicy.can(request.principal(), "resources.read", value.visibility(), value.teamId(), value.ownerId()));
+        requireExactlyOne(federated.size() + (local.isPresent() ? 1 : 0), "resource", uri);
+        return new ResolvedResource(federated.isEmpty() ? null : federated.getFirst(), local.orElse(null));
     }
 
     @Override public JsonNode getTask(JsonNode params, GatewayRequest request) throws Exception { requireTasksAvailable(); return tasks.get(params, request, serverScopeId()); }
@@ -577,6 +625,8 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
             case FAILURE, INVALID_TRANSFORM -> new McpServiceException(-32603, "Plugin policy unavailable");
         };
     }
+
+    private record ResolvedResource(ResourceRecord federated, LocalResourceRecord local) {}
 
     private enum ToolAudience { MODEL, APP }
     private enum EntityKind { TOOL, RESOURCE, PROMPT, A2A, GRPC }
