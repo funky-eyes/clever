@@ -16,6 +16,6 @@ for name in files:
     text = text.replace('startsWith("v1:")', 'startsWith("v2:")')
     path.write_text(text)
     changed += count
-if changed != 5:
-    raise SystemExit(f'expected exactly 5 legacy envelope assertions, changed {changed}')
-print('updated 5 persisted-secret assertions from legacy v1 envelope to versioned v2 envelope')
+if changed != 10:
+    raise SystemExit(f'expected exactly 10 legacy envelope assertions, changed {changed}')
+print('updated 10 persisted-secret assertions from legacy v1 envelope to versioned v2 envelope')
