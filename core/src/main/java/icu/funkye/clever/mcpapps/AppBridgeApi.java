@@ -67,10 +67,18 @@ public final class AppBridgeApi {
         if (!principal.hasPermission("resources.read")) {
             return ApiSecurity.error(403, "Missing permission: resources.read");
         }
-        ObjectNode body = parseObject(request);
-        String resourceUri = requiredText(body, "resourceUri");
-        String serverId = requiredText(body, "serverId");
-        String hostSessionId = requiredHeader(request, HOST_SESSION_HEADER);
+        ObjectNode body;
+        String resourceUri;
+        String serverId;
+        String hostSessionId;
+        try {
+            body = parseObject(request);
+            resourceUri = requiredText(body, "resourceUri");
+            serverId = requiredText(body, "serverId");
+            hostSessionId = requiredHeader(request, HOST_SESSION_HEADER);
+        } catch (IllegalArgumentException e) {
+            return ApiSecurity.error(400, e.getMessage());
+        }
 
         ServerAccess access = currentServer(principal, serverId);
         if (access.error() != null) return access.error();
