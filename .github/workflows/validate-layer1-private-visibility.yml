@@ -28,10 +28,12 @@ jobs:
           set -euo pipefail
           BASE=$(head -n1 .sync/LAYER1_PRIVATE_VALIDATE)
           cp .sync/harden-layer1-private-visibility.py /tmp/harden-layer1-private-visibility.py
-          python3 -m py_compile /tmp/harden-layer1-private-visibility.py
+          cp .sync/harden-layer1-private-visibility-v2.py /tmp/harden-layer1-private-visibility-v2.py
+          python3 -m py_compile /tmp/harden-layer1-private-visibility.py /tmp/harden-layer1-private-visibility-v2.py
           git checkout --detach "$BASE"
           test "$(git rev-parse HEAD)" = "$BASE"
           python3 /tmp/harden-layer1-private-visibility.py
+          python3 /tmp/harden-layer1-private-visibility-v2.py
           git diff --check
           ./scripts/check-native-image-metadata.sh
           ./scripts/check-native-image-dynamic-features.py
