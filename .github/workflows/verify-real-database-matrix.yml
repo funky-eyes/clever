@@ -67,3 +67,13 @@ jobs:
           mvn -B -ntp -pl core -am \
             -Dtest=JdbcCrossDatabaseIntegrationTest \
             -Dsurefire.failIfNoSpecifiedTests=false test
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          p='core/target/surefire-reports/TEST-icu.funkye.clever.persistence.JdbcCrossDatabaseIntegrationTest.xml'
+          root=ET.parse(p).getroot()
+          actual={k:int(root.attrib.get(k,'0')) for k in ('tests','failures','errors','skipped')}
+          expected={'tests':2,'failures':0,'errors':0,'skipped':0}
+          if actual != expected:
+              raise SystemExit(f'unexpected real-db test result: {actual}, expected {expected}')
+          print('real database tests exact result:', actual)
+          PY
