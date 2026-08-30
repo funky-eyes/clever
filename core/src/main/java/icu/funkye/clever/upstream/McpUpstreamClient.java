@@ -107,6 +107,7 @@ public final class McpUpstreamClient {
     public void validateConfiguration(GatewayRecord gateway) throws Exception {
         if (gateway == null) throw new IllegalArgumentException("Gateway is required");
         targetPolicy.validate(gateway.url());
+        GatewayCredentialResolver.validate(gateway);
         oauthTokenProvider.validateConfiguration(gateway);
     }
 
@@ -156,6 +157,9 @@ public final class McpUpstreamClient {
             });
         }
         boolean oauth = "oauth".equals(gateway.authType());
+        // Authentication credentials are injected only through the typed credential resolver. Generic
+        // addHeaders remains subject to PROTECTED_HEADERS and therefore cannot spoof Authorization.
+        GatewayCredentialResolver.apply(builder, gateway);
         for (Map.Entry<String, String> entry : gateway.addHeaders().entrySet()) {
             String lower = entry.getKey().toLowerCase(Locale.ROOT);
             if (removed.contains(lower) || PROTECTED_HEADERS.contains(lower)) continue;

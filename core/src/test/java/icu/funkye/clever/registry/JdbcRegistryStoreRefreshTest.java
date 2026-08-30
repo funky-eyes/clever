@@ -23,6 +23,30 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 class JdbcRegistryStoreRefreshTest {
+    @Test
+    void staticCredentialIsEncryptedAtRestAndRoundTripsOnlyThroughStore() throws Exception {
+        String secret = "catalog-super-secret-token";
+        GatewayRecord gateway = new GatewayRecord("credential-gateway", "credential-gateway",
+                "https://8.8.8.8/mcp", "streamable-http", "static-bearer", null, true,
+                Visibility.PRIVATE, null, "owner-1", Map.of("Authorization", "Bearer " + secret), List.of(),
+                10, 10, 0, 0, 0, 0);
+        store.createGateway(gateway);
+
+        String raw;
+        try (Connection c = dataSource.getConnection();
+             var ps = c.prepareStatement("SELECT add_headers_enc FROM clever_gateway WHERE id=?")) {
+            ps.setString(1, gateway.id());
+            try (ResultSet rs = ps.executeQuery()) {
+                assertThat(rs.next()).isTrue();
+                raw = rs.getString(1);
+            }
+        }
+        assertThat(raw).isNotBlank().doesNotContain(secret).doesNotContain("Bearer " + secret);
+        GatewayRecord loaded = store.getGateway(gateway.id()).orElseThrow();
+        assertThat(loaded.authType()).isEqualTo("static-bearer");
+        assertThat(loaded.addHeaders()).containsEntry("Authorization", "Bearer " + secret);
+    }
+
     private static final ObjectMapper JSON = new ObjectMapper();
     private HikariDataSource dataSource;
     private JdbcRegistryStore store;

@@ -165,7 +165,7 @@ public final class CleverApplication {
         new GatewayOAuthApi(auth, store, gatewayOAuth, gatewayOAuthStore, gatewayRegistry, audit).register(router);
         new IdentityAdminApi(auth, identities, audit).register(router);
         new SearchApi(auth, store, identities, serverStore, roots, localCatalog, a2aAgents).register(router);
-        new CatalogApi(auth, store, config).register(router);
+        new CatalogApi(auth, store, gatewayRegistry, identities, config).register(router);
         new PluginApi(auth, plugins).register(router);
         new AppBridgeApi(auth, serverStore, mcpAppsPolicy, appBridgeSessionService,
                 scopedServer -> new RegistryMcpGatewayService(store, upstream, taskStore, serverStore, scopedServer,

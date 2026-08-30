@@ -41,6 +41,17 @@ public final class CatalogService {
         }
     }
 
+    public java.util.Optional<ObjectNode> findServer(String id) throws IOException {
+        if (id == null || id.isBlank()) return java.util.Optional.empty();
+        for (ObjectNode server : snapshot().servers()) {
+            JsonNode value = server.get("id");
+            if (value != null && value.isTextual() && id.equals(value.asText())) {
+                return java.util.Optional.of(server.deepCopy());
+            }
+        }
+        return java.util.Optional.empty();
+    }
+
     private static CatalogSnapshot parse(JsonNode root) throws IOException {
         if (root == null || root.isNull()) return CatalogSnapshot.empty();
         if (!root.isObject()) throw new IOException("Catalog root must be an object");

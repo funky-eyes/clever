@@ -5,9 +5,14 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.auth.AuthService;
+import icu.funkye.clever.auth.AuthenticationException;
+import icu.funkye.clever.auth.Principal;
+import icu.funkye.clever.auth.IdentityStore;
 import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.management.ApiSecurity;
 import icu.funkye.clever.registry.GatewayRecord;
+import icu.funkye.clever.registry.GatewayRegistryService;
+import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.registry.RegistryStore;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
@@ -19,6 +24,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.stream.Collectors;
 
 /** ContextForge v1.0.7 GET /v1/catalog with caller-scoped registration state. */
@@ -27,17 +33,86 @@ public final class CatalogApi {
     private final AuthService auth;
     private final RegistryStore registry;
     private final CatalogService catalog;
+    private final GatewayRegistryService gatewayRegistry;
+    private final IdentityStore identities;
     private final boolean enabled;
 
     public CatalogApi(AuthService auth, RegistryStore registry, CleverConfig config) {
+        this(auth, registry, null, null, config);
+    }
+
+    public CatalogApi(AuthService auth, RegistryStore registry, GatewayRegistryService gatewayRegistry, CleverConfig config) {
+        this(auth, registry, gatewayRegistry, null, config);
+    }
+
+    public CatalogApi(AuthService auth, RegistryStore registry, GatewayRegistryService gatewayRegistry,
+                      IdentityStore identities, CleverConfig config) {
         this.auth = auth;
         this.registry = registry;
+        this.gatewayRegistry = gatewayRegistry;
+        this.identities = identities;
         this.catalog = new CatalogService(config.catalogFile());
         this.enabled = config.catalogEnabled();
     }
 
     public void register(Router router) {
         router.get("/v1/catalog", ApiSecurity.permission(auth, "servers.read", this::list));
+        if (gatewayRegistry != null) router.post("/v1/catalog/{id}/register", this::registerCatalogServer);
+    }
+
+    private GatewayResponse registerCatalogServer(GatewayRequest request) throws Exception {
+        Principal principal;
+        try { principal = auth.authenticate(request); }
+        catch (AuthenticationException e) { return ApiSecurity.error(401, e.getMessage()); }
+        if (!principal.authenticated()) return ApiSecurity.error(401, "Authentication required");
+        // No adminBypass shortcut: the caller must carry both explicit catalog registration capabilities.
+        if (!principal.hasPermission("servers.create")) return ApiSecurity.error(403, "Missing permission: servers.create");
+        if (!principal.hasPermission("gateways.create")) return ApiSecurity.error(403, "Missing permission: gateways.create");
+        if (!enabled) return ApiSecurity.error(404, "Catalog feature is disabled");
+
+        ObjectNode entry = catalog.findServer(request.pathParam("id")).orElse(null);
+        if (entry == null) return ApiSecurity.error(404, "Server not found in catalog");
+        try {
+            ObjectNode body = request.body().length == 0 ? JSON.createObjectNode() : objectBody(request);
+            rejectUnknownRegistrationFields(body);
+
+            String url = text(entry, "url");
+            for (GatewayRecord existing : registry.listGateways()) {
+                if (url.equals(existing.url()) && catalogRegistrationVisible(principal, existing)) {
+                    return ApiSecurity.error(409, "Server already registered");
+                }
+            }
+
+            Visibility visibility = Visibility.parse(body.has("visibility") ? requiredText(body, "visibility") : "private");
+            String teamId = nullableText(body, "team_id");
+            validateRegistrationScope(principal, visibility, teamId);
+            validateCurrentMembership(principal, visibility, teamId);
+            String name = body.has("name") ? requiredText(body, "name") : requiredText(entry, "name");
+            String apiKey = nullableText(body, "api_key");
+            String catalogAuth = text(entry, "auth_type");
+            Map<String,String> addHeaders = registrationHeaders(catalogAuth, apiKey);
+            String authType = normalizeCatalogAuth(catalogAuth, apiKey);
+            boolean oauthNeedsSetup = apiKey == null && isOauthCatalogAuth(catalogAuth);
+            long now = System.currentTimeMillis();
+            GatewayRecord candidate = new GatewayRecord(UUID.randomUUID().toString(), name, url,
+                    catalogTransport(entry), authType, null, !oauthNeedsSetup, visibility, teamId, principal.subject(),
+                    addHeaders, List.of(), now, now, 0, 0, 0, 0);
+            GatewayRecord created = gatewayRegistry.createAndRefresh(candidate);
+            ObjectNode response = JSON.createObjectNode();
+            response.put("catalog_id", request.pathParam("id"));
+            response.put("gateway_id", created.id());
+            response.put("name", created.name());
+            response.put("status", created.enabled() ? "registered" : "requires_oauth_config");
+            response.put("visibility", created.visibility().wireValue());
+            if (created.teamId() != null) response.put("team_id", created.teamId());
+            return GatewayResponse.json(200, response.toString());
+        } catch (RegistrationForbiddenException e) {
+            return ApiSecurity.error(403, e.getMessage());
+        } catch (IllegalArgumentException e) {
+            return ApiSecurity.error(400, e.getMessage());
+        } catch (Exception e) {
+            return ApiSecurity.error(502, "Catalog registration failed");
+        }
     }
 
     private GatewayResponse list(GatewayRequest request) throws Exception {
@@ -102,6 +177,94 @@ public final class CatalogApi {
         }
         return principal.adminBypass() || (principal.teams() != null && gateway.teamId() != null
                 && principal.teams().contains(gateway.teamId()));
+    }
+
+    private static void validateRegistrationScope(Principal principal, Visibility visibility, String teamId) {
+        if (principal.subject() == null || principal.subject().isBlank()) throw new IllegalArgumentException("Authenticated identity required for catalog registration");
+        Set<String> teams = principal.teams();
+        if (teams != null && teams.isEmpty() && visibility != Visibility.PUBLIC) {
+            throw new RegistrationForbiddenException("Public-only tokens can only create public catalog registrations");
+        }
+        if (visibility == Visibility.TEAM) {
+            if (teamId == null) throw new IllegalArgumentException("team_id is required when visibility is 'team'");
+            if (teams == null || !teams.contains(teamId)) throw new RegistrationForbiddenException("Requested team is not in the caller's token scope");
+        } else if (teamId != null) {
+            throw new IllegalArgumentException("team_id is only allowed when visibility is 'team'");
+        }
+    }
+
+    private void validateCurrentMembership(Principal principal, Visibility visibility, String teamId) throws Exception {
+        if (visibility != Visibility.TEAM) return;
+        if (identities == null) throw new IllegalStateException("IdentityStore is required for team catalog registration");
+        boolean active = activeMembershipForTest(principal, teamId, identities.listTeamMembers(teamId));
+        if (!active) throw new RegistrationForbiddenException("Caller is no longer an active member of the requested team");
+    }
+
+    private static Map<String,String> registrationHeaders(String catalogAuth, String apiKey) {
+        if (apiKey == null) return Map.of();
+        String normalized = catalogAuth == null ? "open" : catalogAuth.trim().toLowerCase(Locale.ROOT);
+        if (normalized.equals("open")) throw new IllegalArgumentException("api_key is not valid for an open catalog server");
+        if (normalized.equals("api key") || normalized.equals("api") || normalized.startsWith("oauth")) {
+            return Map.of("Authorization", "Bearer " + apiKey);
+        }
+        return Map.of("X-API-Key", apiKey);
+    }
+
+    private static String normalizeCatalogAuth(String catalogAuth, String apiKey) {
+        if (apiKey != null) {
+            String normalized = catalogAuth == null ? "open" : catalogAuth.trim().toLowerCase(Locale.ROOT);
+            if (normalized.equals("api key") || normalized.equals("api") || normalized.startsWith("oauth")) {
+                return icu.funkye.clever.upstream.GatewayCredentialResolver.STATIC_BEARER;
+            }
+            return icu.funkye.clever.upstream.GatewayCredentialResolver.STATIC_API_KEY;
+        }
+        return isOauthCatalogAuth(catalogAuth) ? "oauth" : "open";
+    }
+
+    private static boolean isOauthCatalogAuth(String value) {
+        return value != null && value.trim().toLowerCase(Locale.ROOT).startsWith("oauth");
+    }
+
+    private static String catalogTransport(ObjectNode entry) {
+        String transport = text(entry, "transport");
+        return transport == null || transport.isBlank() ? "streamable-http" : transport;
+    }
+
+    private static void rejectUnknownRegistrationFields(ObjectNode body) {
+        Set<String> allowed = Set.of("name", "api_key", "visibility", "team_id");
+        body.fieldNames().forEachRemaining(name -> {
+            if (!allowed.contains(name)) throw new IllegalArgumentException("Unsupported catalog registration field: " + name);
+        });
+    }
+
+    private static ObjectNode objectBody(GatewayRequest request) throws Exception {
+        JsonNode parsed = JSON.readTree(request.body());
+        if (!(parsed instanceof ObjectNode object)) throw new IllegalArgumentException("Request body must be a JSON object");
+        return object;
+    }
+
+    private static String requiredText(ObjectNode node, String field) {
+        JsonNode value = node.get(field);
+        if (value == null || !value.isTextual() || value.asText().isBlank()) throw new IllegalArgumentException(field + " is required");
+        return value.asText().trim();
+    }
+
+    private static String nullableText(ObjectNode node, String field) {
+        JsonNode value = node.get(field);
+        if (value == null || value.isNull()) return null;
+        if (!value.isTextual()) throw new IllegalArgumentException(field + " must be a string");
+        String text = value.asText().trim();
+        return text.isEmpty() ? null : text;
+    }
+
+    static void validateRegistrationScopeForTest(Principal p, Visibility v, String team) { validateRegistrationScope(p, v, team); }
+    static boolean activeMembershipForTest(Principal p, String team, java.util.List<icu.funkye.clever.auth.TeamMemberRecord> members) {
+        return members.stream().anyMatch(member -> p.subject().equals(member.userId()));
+    }
+    static Map<String,String> registrationHeadersForTest(String auth, String key) { return registrationHeaders(auth, key); }
+
+    private static final class RegistrationForbiddenException extends IllegalArgumentException {
+        RegistrationForbiddenException(String message) { super(message); }
     }
 
     private static Set<String> queryTags(GatewayRequest request) {
