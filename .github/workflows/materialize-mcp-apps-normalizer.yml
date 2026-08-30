@@ -1,0 +1,58 @@
+name: Materialize MCP Apps metadata normalizer
+
+on:
+  push:
+    branches: [chatgpt-sync-bootstrap]
+    paths: ['.sync/MCP_APPS_NORMALIZER']
+
+permissions:
+  contents: write
+
+jobs:
+  materialize:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Set up GraalVM 25
+        uses: graalvm/setup-graalvm@v1
+        with:
+          java-version: '25'
+          distribution: 'graalvm'
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          cache: 'maven'
+      - name: Normalize upstream MCP Apps extension metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE=83ea3d03fc36e04ca25eadafdf64d51520e92bbe
+          EXPECTED_EMAIL=jianbin@apache.org
+          cp .sync/implement-mcp-apps-normalizer.py /tmp/implement-mcp-apps-normalizer.py
+          python3 -m py_compile /tmp/implement-mcp-apps-normalizer.py
+          git checkout --detach "$BASE"
+          python3 /tmp/implement-mcp-apps-normalizer.py
+          git diff --check
+          git add \
+            core/src/main/java/icu/funkye/clever/mcpapps/McpAppsMetadataNormalizer.java \
+            core/src/test/java/icu/funkye/clever/mcpapps/McpAppsMetadataNormalizerTest.java \
+            core/src/main/java/icu/funkye/clever/mcp/RegistryMcpGatewayService.java
+          test -z "$(git ls-files --others --exclude-standard)"
+          grep -Fq 'LEGACY_RESOURCE_URI = "ui/resourceUri"' core/src/main/java/icu/funkye/clever/mcpapps/McpAppsMetadataNormalizer.java
+          grep -Fq 'setExtensionMetadata(node, null, tool.meta())' core/src/main/java/icu/funkye/clever/mcp/RegistryMcpGatewayService.java
+          grep -Fq 'setExtensionMetadata(node, tool.extensionMetadata(), null)' core/src/main/java/icu/funkye/clever/mcp/RegistryMcpGatewayService.java
+          grep -Fq 'setExtensionMetadata(node, resource.extensionMetadata(), null)' core/src/main/java/icu/funkye/clever/mcp/RegistryMcpGatewayService.java
+
+          GIT_AUTHOR_NAME='funky-eyes' GIT_AUTHOR_EMAIL="$EXPECTED_EMAIL" GIT_AUTHOR_DATE='2026-08-30T04:25:00Z' \
+          GIT_COMMITTER_NAME='funky-eyes' GIT_COMMITTER_EMAIL="$EXPECTED_EMAIL" GIT_COMMITTER_DATE='2026-08-30T04:25:00Z' \
+            git commit -m 'Normalize MCP Apps extension metadata'
+          TARGET=$(git rev-parse HEAD)
+          test "$(git rev-parse HEAD^)" = "$BASE"
+          test "$(git log -1 --format='%an <%ae>')" = 'funky-eyes <jianbin@apache.org>'
+          test "$(git log -1 --format='%cn <%ce>')" = 'funky-eyes <jianbin@apache.org>'
+          git push origin HEAD:refs/heads/chatgpt-sync-candidate-0334
+          echo "CLEVER_MCP_APPS_NORMALIZER_SHA=$TARGET"
+          ./scripts/check-native-image-metadata.sh
+          ./scripts/check-native-image-dynamic-features.py
+          mvn -B -ntp test
