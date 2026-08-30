@@ -28,11 +28,13 @@ jobs:
           set -euo pipefail
           BASE=$(head -n1 .sync/HTTP_HOOKS_VERIFY)
           cp .sync/implement-http-plugin-hooks.py /tmp/implement-http-plugin-hooks.py
-          python3 -m py_compile /tmp/implement-http-plugin-hooks.py
+          cp .sync/harden-http-plugin-hooks-v2.py /tmp/harden-http-plugin-hooks-v2.py
+          python3 -m py_compile /tmp/implement-http-plugin-hooks.py /tmp/harden-http-plugin-hooks-v2.py
           git fetch origin chatgpt-sync-candidate-0334
           test "$(git rev-parse origin/chatgpt-sync-candidate-0334)" = "$BASE"
           git checkout --detach "$BASE"
           python3 /tmp/implement-http-plugin-hooks.py
+          python3 /tmp/harden-http-plugin-hooks-v2.py
           git diff --check
           test -z "$(git ls-files --others --exclude-standard | grep -v '^core/src/' || true)"
           ./scripts/check-native-image-metadata.sh
