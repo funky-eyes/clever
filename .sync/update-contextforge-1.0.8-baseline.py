@@ -1,0 +1,71 @@
+from pathlib import Path
+
+old = Path('docs/CONTEXTFORGE_V1_0_7_BASELINE.md')
+new = Path('docs/CONTEXTFORGE_V1_0_8_BASELINE.md')
+if not old.exists():
+    raise SystemExit('v1.0.7 baseline missing')
+old.rename(new)
+new.write_text('''# ContextForge v1.0.8 replacement baseline
+
+Clever targets behavioral coverage of IBM MCP Context Forge `v1.0.8` while deliberately using a Java/GraalVM-native data plane and a JDBC-first persistence model. Feature parity is measured by externally observable gateway behavior and security invariants, not by copying ContextForge's Python/Redis implementation choices.
+
+## Non-negotiable Clever architecture constraints
+
+- **MCP protocol:** downstream MCP supports only `2026-07-28`. Legacy MCP protocol negotiation and compatibility paths are intentionally excluded.
+- **Persistence:** durable gateway/control-plane and explicit long-running extension state use JDBC. MySQL is a first-class production target.
+- **No Redis runtime dependency:** caches, leases, OAuth exchange coordination, tasks and future AppBridge state must not require Redis.
+- **Protocol-neutral core:** MCP, A2A, gRPC and REST/OpenAPI adapters converge on shared catalog, authorization, routing, task and observability primitives instead of pairwise protocol-specific copies.
+- **Native image:** every dynamic Java feature (reflection, service loading, resources, proxies or runtime discovery) is tracked by the native-image inventory and must pass exact Native validation before a milestone is promoted.
+
+## Carried forward from ContextForge v1.0.7
+
+Clever already carries the major v1.0.7 gateway baseline: root URI deny-by-default policy; API token scope enforcement; `/v1/search` and `/v1/catalog`; team membership operations; OAuth protected-resource behavior and RFC 8693 token exchange; gateway tool/prompt/resource counts; upstream header publication; A2A authorization; outbound REST SSRF controls; race-safe RBAC bootstrap; opaque data-plane subjects; configuration import/export; tool/resource/prompt/server/gateway registries; virtual servers and federation; OpenAPI-to-tool import; REST adapters; metrics, tracing, audit and the admin UI.
+
+The JDBC layer includes MySQL-oriented dialect/migration behavior, refreshable registries, OAuth token-exchange coordination, audit persistence, task state and gRPC stream task state. Redis is not part of the Clever runtime contract.
+
+## ContextForge v1.0.8 delta matrix
+
+| Capability | Clever status | Notes |
+| --- | --- | --- |
+| Plugin discovery `/v1/plugins` | **Implemented foundation** | `plugins.read`, search/mode/hook/tag filters, priority ordering, config redaction and Java `ServiceLoader` SPI. Native dynamic-feature inventory explicitly tracks service loading. |
+| Plugin execution hook pipeline | **Pending** | Next layer will execute typed pre/post hooks with deterministic ordering, failure modes and audit/metrics. |
+| Runtime/external MCP plugins | **Pending** | Java SPI is build-time/native-safe. Runtime extensibility will use an external MCP plugin adapter rather than dynamic JAR loading in a closed-world native image. |
+| MCP Apps / AppBridge | **Pending** | Must be feature-flagged off by default, use JDBC-backed short-lived bridge sessions, strict `ui://` CSP/sandbox validation, audience separation and an explicit RPC allowlist. |
+| Non-admin catalog register endpoint | **Pending** | Must reuse existing catalog RBAC/team visibility rather than create an independent registration store. |
+| Centralized layer-1 visibility filtering | **Partial** | Existing token/team filtering exists across catalog surfaces; v1.0.8 parity requires consolidating all entity visibility through one policy path. |
+| Sandboxed jq filter execution | **Pending / evaluate** | Any implementation must avoid shell execution and preserve Native compatibility. |
+| Login CSRF cookie binding | **Needs parity review** | Keep management login defenses aligned without changing MCP bearer-token semantics. |
+| Vault plugin including A2A credentials | **Pending on plugin runtime** | Credential storage must remain JDBC/external-secret compatible and must not introduce Redis. |
+| Auth-encryption secret migration tooling | **Pending** | Migration must be explicit, restart-safe and auditable. |
+
+## MCP 2026-07-28 data plane
+
+`McpGatewayHandler.PROTOCOL_VERSION` is fixed to `2026-07-28`; its request validator is constructed with that single value, and `server/discover` advertises only that version. The gateway does not preserve old-version fallback logic.
+
+Long-running operations are represented by explicit durable task state rather than an implicit Redis-backed MCP session. This remains compatible with future extensions such as AppBridge: bridge sessions are an application security object with their own TTL and bindings, not a reintroduction of legacy MCP transport sessions.
+
+## AI gateway protocol direction
+
+Clever is not limited to MCP proxying. The target architecture is a protocol-neutral AI gateway in which:
+
+1. REST/OpenAPI operations can be exposed as callable tools.
+2. gRPC unary and streaming services can participate in the same catalog/task model.
+3. A2A agents can be registered, authorized and invoked through shared policy.
+4. MCP tools/resources/prompts/tasks remain the canonical MCP surface at protocol version `2026-07-28`.
+5. Cross-protocol exposure is implemented through adapters over shared internal descriptors and execution contracts, so A2A↔MCP↔REST/gRPC conversion does not bypass authorization, SSRF controls, audit, tracing or task durability.
+
+## Observability and audit baseline
+
+Clever exposes low-cardinality Prometheus metrics for registered HTTP routes, logical MCP requests, actual upstream MCP attempts, A2A, tasks, subscriptions, the virtual-thread executor, audit persistence, JDBC latency/pools, Netty and JVM/process state. Runtime entity identifiers, SQL text/bind values and credentials are excluded from labels.
+
+The JDBC audit trail supports RBAC-protected queries, bounded export, archive acknowledgement, recursive secret redaction and management-plane mutation coverage. W3C Trace Context and an asynchronous OTLP/HTTP JSON exporter provide request and outbound-attempt traces without embedding credentials, bodies or target URLs in default attributes.
+
+## Promotion rule
+
+A parity item is not considered complete merely because its JVM tests pass. Changes that affect transport, serialization, service loading, reflection, resources or other reachability-sensitive behavior must pass the static native metadata checks, the dynamic-feature inventory, a full JVM suite, an exact GraalVM Native Image build and the startup smoke test on the exact product SHA.
+''', encoding='utf-8')
+
+role = Path('core/src/main/java/icu/funkye/clever/auth/RoleCatalog.java')
+text = role.read_text(encoding='utf-8')
+text = text.replace('ContextForge v1.0.7 built-in RBAC roles', 'ContextForge-compatible built-in RBAC roles')
+role.write_text(text, encoding='utf-8')
