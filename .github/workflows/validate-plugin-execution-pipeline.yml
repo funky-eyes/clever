@@ -49,7 +49,12 @@ jobs:
           test -z "$(git ls-files --others --exclude-standard)"
           ./scripts/check-native-image-metadata.sh
           ./scripts/check-native-image-dynamic-features.py
-          mvn -B -ntp test
+          mvn -B -ntp test 2>&1 | tee /tmp/plugin-validation.log
+          grep -Fq 'causeType=java.lang.IllegalStateException' /tmp/plugin-validation.log
+          if grep -Fq 'secret details' /tmp/plugin-validation.log; then
+            echo 'plugin exception detail leaked into logs' >&2
+            exit 1
+          fi
           git reset
           test "$(git rev-parse HEAD)" = "$BASE"
           echo "PLUGIN_PIPELINE_VALIDATED_BASE=$BASE"
