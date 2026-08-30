@@ -1,0 +1,103 @@
+package icu.funkye.clever.plugins;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import icu.funkye.clever.registry.GatewayRecord;
+import icu.funkye.clever.routing.GatewayRequest;
+import icu.funkye.clever.upstream.McpUpstreamClient;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+
+/** Out-of-process MCP Streamable HTTP plugin. Caller credentials/headers are never forwarded. */
+public final class ExternalMcpPlugin implements CleverPlugin {
+    private static final ObjectMapper JSON = new ObjectMapper();
+    private final String name;
+    private final String description;
+    private final String version;
+    private final PluginMode mode;
+    private final int priority;
+    private final Set<PluginHook> hooks;
+    private final Set<String> tags;
+    private final McpUpstreamClient upstream;
+    private final GatewayRecord target;
+
+    public ExternalMcpPlugin(String name, String description, String version, String url, PluginMode mode,
+                             int priority, Set<PluginHook> hooks, Set<String> tags, McpUpstreamClient upstream) {
+        this.name = required(name, "external plugin name");
+        this.description = description == null ? "" : description.trim();
+        this.version = version == null ? "" : version.trim();
+        this.mode = Objects.requireNonNull(mode, "mode");
+        this.priority = priority;
+        if (priority < -10000 || priority > 10000) throw new IllegalArgumentException("external plugin priority must be between -10000 and 10000");
+        this.hooks = Set.copyOf(Objects.requireNonNull(hooks, "hooks"));
+        if (this.hooks.isEmpty()) throw new IllegalArgumentException("external plugin hooks must not be empty");
+        if (this.hooks.stream().anyMatch(v -> v != PluginHook.TOOL_PRE_INVOKE && v != PluginHook.TOOL_POST_INVOKE)) {
+            throw new IllegalArgumentException("external MCP plugins currently support only tool_pre_invoke/tool_post_invoke");
+        }
+        this.tags = Set.copyOf(tags == null ? Set.of() : tags);
+        this.upstream = Objects.requireNonNull(upstream, "upstream");
+        java.net.URI uri;
+        try { uri = java.net.URI.create(required(url, "external plugin url")); }
+        catch (IllegalArgumentException e) { throw new IllegalArgumentException("external plugin url is invalid", e); }
+        if (!("http".equalsIgnoreCase(uri.getScheme()) || "https".equalsIgnoreCase(uri.getScheme())) || uri.getHost() == null) {
+            throw new IllegalArgumentException("external plugin url must be absolute http/https");
+        }
+        this.target = new GatewayRecord("external-plugin:" + this.name, this.name, uri.toString(), "streamable-http", "open", null,
+                true, icu.funkye.clever.registry.Visibility.PRIVATE, null, "system", Map.of(), List.of(), 0, 0, 1, 0, 0, 0);
+    }
+
+    @Override public String name() { return name; }
+    @Override public String kind() { return "external-mcp"; }
+    @Override public String description() { return description; }
+    @Override public String version() { return version; }
+    @Override public PluginMode mode() { return mode; }
+    @Override public int priority() { return priority; }
+    @Override public Set<PluginHook> hooks() { return hooks; }
+    @Override public Set<String> tags() { return tags; }
+
+    @Override public PluginDecision onToolPreInvoke(ToolPreInvokeContext context) {
+        ObjectNode payload=JSON.createObjectNode();
+        payload.put("name", context.toolName());
+        payload.set("args", context.arguments().deepCopy());
+        payload.set("headers", JSON.createObjectNode());
+        return invoke(PluginHook.TOOL_PRE_INVOKE, payload, context.toolName(), contextNode(context.subject(), context.credentialType(), context.permissions(), context.teams(), context.serverId(), context.audience()), context.arguments());
+    }
+
+    @Override public PluginDecision onToolPostInvoke(ToolPostInvokeContext context) {
+        ObjectNode payload=JSON.createObjectNode();
+        payload.put("name", context.toolName());
+        payload.set("result", context.result().deepCopy());
+        return invoke(PluginHook.TOOL_POST_INVOKE, payload, context.toolName(), contextNode(context.subject(), context.credentialType(), context.permissions(), context.teams(), context.serverId(), context.audience()), context.result());
+    }
+
+    private PluginDecision invoke(PluginHook hook, ObjectNode payload, String toolName, ObjectNode context, com.fasterxml.jackson.databind.JsonNode unchanged) {
+        try {
+            ObjectNode args=JSON.createObjectNode();
+            args.set("payload", payload);
+            args.set("context", context);
+            ObjectNode params=JSON.createObjectNode();
+            params.set("arguments", args);
+            GatewayRequest sanitized = new GatewayRequest("POST", "/external-plugin", null, Map.of(), new byte[0], null);
+            var result=upstream.invoke(target, "tools/call", hook.wireName(), params, sanitized);
+            String returnedName=ExternalPluginCodec.payloadName(result);
+            if (returnedName != null && !returnedName.equals(toolName)) throw new IllegalArgumentException("external plugin cannot change tool identity");
+            return ExternalPluginCodec.decode(result, hook, unchanged);
+        } catch (RuntimeException e) { throw e; }
+        catch (Exception e) { throw new IllegalStateException("external MCP plugin invocation failed", e); }
+    }
+
+    private static ObjectNode contextNode(String subject, String credentialType, Set<String> permissions, Set<String> teams, String serverId, String audience) {
+        ObjectNode out=JSON.createObjectNode();
+        if (subject != null) out.put("subject", subject);
+        out.put("credentialType", credentialType == null ? "anonymous" : credentialType);
+        ArrayNode p=out.putArray("permissions"); permissions.stream().sorted().forEach(p::add);
+        ArrayNode t=out.putArray("teams"); if (teams != null) teams.stream().sorted().forEach(t::add);
+        out.put("serverId", serverId == null ? "" : serverId);
+        out.put("audience", audience == null ? "model" : audience);
+        return out;
+    }
+    private static String required(String value,String field){if(value==null||value.isBlank())throw new IllegalArgumentException(field+" must not be blank");return value.trim();}
+}

@@ -34,12 +34,14 @@ public final class PluginRegistry {
         this.plugins = runtime.stream().map(RuntimePlugin::descriptor).toList();
     }
 
-    public static PluginRegistry discoverFromSystem() {
+    public static PluginRegistry discoverFromSystem() { return discoverFromSystem(List.of()); }
+
+    public static PluginRegistry discoverFromSystem(Iterable<? extends CleverPlugin> additional) {
         String raw = System.getenv("CLEVER_PLUGINS_ENABLED");
         boolean enabled = raw == null || raw.isBlank() || Boolean.parseBoolean(raw);
-        List<CleverPlugin> installed = ServiceLoader.load(CleverPlugin.class).stream()
-                .map(ServiceLoader.Provider::get)
-                .toList();
+        List<CleverPlugin> installed = new ArrayList<>(ServiceLoader.load(CleverPlugin.class).stream()
+                .map(ServiceLoader.Provider::get).toList());
+        for (CleverPlugin plugin : additional) installed.add(Objects.requireNonNull(plugin, "additional plugin"));
         return new PluginRegistry(enabled, installed);
     }
 

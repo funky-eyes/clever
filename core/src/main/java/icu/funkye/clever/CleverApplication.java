@@ -51,6 +51,7 @@ import icu.funkye.clever.persistence.StorageBackend;
 import icu.funkye.clever.persistence.StorageBackendFactory;
 import icu.funkye.clever.persistence.StoreRegistry;
 import icu.funkye.clever.plugins.PluginApi;
+import icu.funkye.clever.plugins.ExternalMcpPluginSettings;
 import icu.funkye.clever.plugins.PluginExecutionSettings;
 import icu.funkye.clever.plugins.PluginPipeline;
 import icu.funkye.clever.plugins.PluginRegistry;
@@ -122,7 +123,7 @@ public final class CleverApplication {
         GrpcMcpToolProvider grpcTools = grpcServices == null ? null
                 : new GrpcMcpToolProvider(grpcServices, new GrpcDynamicInvoker(grpcTargets));
 
-        PluginRegistry plugins = PluginRegistry.discoverFromSystem();
+        PluginRegistry plugins = PluginRegistry.discoverFromSystem(ExternalMcpPluginSettings.fromSystem(upstream));
         PluginPipeline pluginPipeline = new PluginPipeline(plugins, PluginExecutionSettings.fromSystem());
         McpAppsSettings mcpAppsSettings = McpAppsSettings.fromSystem();
         McpAppsPolicy mcpAppsPolicy = new McpAppsPolicy(mcpAppsSettings.enabled());
