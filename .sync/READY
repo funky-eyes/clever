@@ -1,4 +1,4 @@
-base=689018f417266804be4eeb022ec2a12cbf49dd74
+target=86676812486b115bca314229531d26d89edcbdaa
 expected_email=jianbin@apache.org
-trigger=20260830T1136+0800
-mode=0.3.34-grpc-stream-application-wiring-jvm-gate
+trigger=20260830T1140+0800
+mode=0.3.34-grpc-stream-final-native-gate
