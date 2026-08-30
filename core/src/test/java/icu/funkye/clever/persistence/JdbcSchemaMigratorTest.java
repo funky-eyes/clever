@@ -131,6 +131,8 @@ class JdbcSchemaMigratorTest {
             assertThat(rs.getInt(1)).isEqualTo(6);
             assertThat(rs.next()).isTrue();
             assertThat(rs.getInt(1)).isEqualTo(7);
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getInt(1)).isEqualTo(8);
             assertThat(rs.next()).isFalse();
         }
     }
