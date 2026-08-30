@@ -1,0 +1,51 @@
+name: Validate plugin execution pipeline without promotion
+
+on:
+  push:
+    branches: [chatgpt-sync-bootstrap]
+    paths: ['.sync/PLUGIN_PIPELINE_VALIDATE']
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: graalvm/setup-graalvm@v1
+        with:
+          java-version: '25'
+          distribution: graalvm
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          cache: maven
+      - name: Materialize and validate without committing or pushing
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE=f2e5ae0bf50497fab2ac5fb939aaa597ce6c4683
+          cp .sync/implement-plugin-pipeline.py /tmp/implement-plugin-pipeline.py
+          cp .sync/finalize-plugin-pipeline.py /tmp/finalize-plugin-pipeline.py
+          cp .sync/harden-plugin-pipeline-v2.py /tmp/harden-plugin-pipeline-v2.py
+          cp .sync/harden-plugin-pipeline-v3.py /tmp/harden-plugin-pipeline-v3.py
+          python3 -m py_compile /tmp/implement-plugin-pipeline.py /tmp/finalize-plugin-pipeline.py /tmp/harden-plugin-pipeline-v2.py /tmp/harden-plugin-pipeline-v3.py
+          python3 /tmp/finalize-plugin-pipeline.py sanitize
+          python3 -m py_compile /tmp/implement-plugin-pipeline.py
+          git checkout --detach "$BASE"
+          python3 /tmp/implement-plugin-pipeline.py
+          python3 /tmp/finalize-plugin-pipeline.py product
+          python3 /tmp/harden-plugin-pipeline-v2.py
+          python3 /tmp/harden-plugin-pipeline-v3.py
+          git diff --check
+          git add core/src/main/java core/src/test/java
+          test -n "$(git diff --cached --name-only)"
+          test -z "$(git ls-files --others --exclude-standard)"
+          ./scripts/check-native-image-metadata.sh
+          ./scripts/check-native-image-dynamic-features.py
+          mvn -B -ntp test
+          git reset
+          test "$(git rev-parse HEAD)" = "$BASE"
+          echo "PLUGIN_PIPELINE_VALIDATED_BASE=$BASE"
