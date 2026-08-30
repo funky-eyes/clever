@@ -40,7 +40,7 @@ jobs:
           test -z "$(git ls-files --others --exclude-standard)"
           grep -Fq 'private final TaskRouterService taskRouter;' core/src/main/java/icu/funkye/clever/subscriptions/SubscriptionService.java
           grep -Fq 'new TaskRouterService(tasks, mcpTasks, grpcStreamTasks)' core/src/main/java/icu/funkye/clever/subscriptions/SubscriptionService.java
-          test "$(grep -Fc 'taskRouter.' core/src/main/java/icu/funkye/clever/subscriptions/SubscriptionService.java)" = '2'
+          test "$(grep -Fc 'taskRouter.' core/src/main/java/icu/funkye/clever/subscriptions/SubscriptionService.java)" = '3'
           grep -Fq 'journal.publish(new NotificationEventDraft(' core/src/main/java/icu/funkye/clever/subscriptions/SubscriptionService.java
           grep -Fq 'tasks.updateStatusFingerprint(taskId, fingerprint, completedAt);' core/src/main/java/icu/funkye/clever/subscriptions/SubscriptionService.java
 
