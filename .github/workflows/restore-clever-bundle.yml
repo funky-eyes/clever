@@ -57,7 +57,7 @@ jobs:
           test "$(git log -1 --format='%an <%ae>')" = 'funky-eyes <jianbin@apache.org>'
           test "$(git log -1 --format='%cn <%ce>')" = 'funky-eyes <jianbin@apache.org>'
           echo "CLEVER_TARGET_SHA=$TARGET"
-          git push origin HEAD:refs/heads/chatgpt-sync-candidate-0334
+          git push origin HEAD:refs/heads/chatgpt-sync-candidate-0334-stream
 
           ./scripts/check-native-image-metadata.sh
           ./scripts/check-native-image-dynamic-features.py
