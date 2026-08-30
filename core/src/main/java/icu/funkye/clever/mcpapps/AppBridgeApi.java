@@ -1,0 +1,254 @@
+package icu.funkye.clever.mcpapps;
+
+import java.io.IOException;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import icu.funkye.clever.auth.AccessPolicy;
+import icu.funkye.clever.auth.AuthService;
+import icu.funkye.clever.auth.PermissionPolicy;
+import icu.funkye.clever.auth.Principal;
+import icu.funkye.clever.management.ApiSecurity;
+import icu.funkye.clever.mcp.McpServiceException;
+import icu.funkye.clever.routing.GatewayRequest;
+import icu.funkye.clever.routing.GatewayResponse;
+import icu.funkye.clever.routing.Router;
+import icu.funkye.clever.servers.ServerRecord;
+import icu.funkye.clever.servers.ServerStore;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.function.LongSupplier;
+
+/**
+ * MCP Apps host bridge. A bridge session is only a short-lived security binding; every RPC reloads the
+ * virtual server and re-authorizes the current principal before reusing the normal scoped MCP execution path.
+ */
+public final class AppBridgeApi {
+    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final String HOST_SESSION_HEADER = "Mcp-Session-Id";
+
+    @FunctionalInterface
+    public interface ScopedServiceFactory {
+        AppBridgeScopedMcpService forServer(ServerRecord server);
+    }
+
+    private final AuthService auth;
+    private final ServerStore servers;
+    private final McpAppsPolicy policy;
+    private final AppBridgeSessionService sessions;
+    private final ScopedServiceFactory scopedServices;
+    private final LongSupplier clock;
+
+    public AppBridgeApi(AuthService auth, ServerStore servers, McpAppsPolicy policy,
+                        AppBridgeSessionService sessions, ScopedServiceFactory scopedServices) {
+        this(auth, servers, policy, sessions, scopedServices, System::currentTimeMillis);
+    }
+
+    AppBridgeApi(AuthService auth, ServerStore servers, McpAppsPolicy policy,
+                 AppBridgeSessionService sessions, ScopedServiceFactory scopedServices, LongSupplier clock) {
+        this.auth = Objects.requireNonNull(auth, "auth");
+        this.servers = Objects.requireNonNull(servers, "servers");
+        this.policy = Objects.requireNonNull(policy, "policy");
+        this.sessions = Objects.requireNonNull(sessions, "sessions");
+        this.scopedServices = Objects.requireNonNull(scopedServices, "scopedServices");
+        this.clock = Objects.requireNonNull(clock, "clock");
+    }
+
+    public void register(Router router) {
+        router.post("/appbridge/sessions", ApiSecurity.authenticated(auth, this::createAuthorized));
+        router.post("/appbridge/sessions/{id}/rpc", ApiSecurity.authenticated(auth, this::rpcAuthorized));
+    }
+
+    GatewayResponse createAuthorized(GatewayRequest request) throws Exception {
+        if (!policy.enabled()) return ApiSecurity.error(404, "MCP Apps is disabled");
+        Principal principal = request.principal();
+        if (!principal.hasPermission("resources.read")) {
+            return ApiSecurity.error(403, "Missing permission: resources.read");
+        }
+        ObjectNode body = parseObject(request);
+        String resourceUri = requiredText(body, "resourceUri");
+        String serverId = requiredText(body, "serverId");
+        String hostSessionId = requiredHeader(request, HOST_SESSION_HEADER);
+
+        ServerAccess access = currentServer(principal, serverId);
+        if (access.error() != null) return access.error();
+        ServerRecord server = access.server();
+        AppBridgeScopedMcpService scoped = scopedServices.forServer(server);
+
+        JsonNode descriptor = uniqueResourceDescriptor(scoped.listResources(request), resourceUri);
+        if (descriptor == null) return ApiSecurity.error(404, "UI resource not found");
+        try {
+            policy.validateUiResource(resourceUri, textOrNull(descriptor, "mimeType"), descriptor.get("extensionMetadata"));
+        } catch (IllegalArgumentException e) {
+            return ApiSecurity.error(400, e.getMessage());
+        }
+
+        // Resolve once before persistence. This proves that the current principal can actually read the resource
+        // through this exact server scope rather than merely seeing a stale descriptor in a catalog.
+        try {
+            ObjectNode params = JSON.createObjectNode().put("uri", resourceUri);
+            scoped.readResource(resourceUri, params, request);
+        } catch (McpServiceException e) {
+            return ApiSecurity.error(e.code() == -32601 ? 404 : 400, e.getMessage());
+        }
+
+        AppBridgeSession session = sessions.create(
+                principal.subject(), hostSessionId, server.id(), resourceUri, clock.getAsLong());
+        ObjectNode response = JSON.createObjectNode();
+        response.put("appSessionId", session.id());
+        response.put("serverId", session.serverId());
+        response.put("resourceUri", session.resourceUri());
+        response.put("expiresAt", session.expiresAt());
+        return GatewayResponse.json(201, response.toString());
+    }
+
+    GatewayResponse rpcAuthorized(GatewayRequest request) throws Exception {
+        if (!policy.enabled()) return ApiSecurity.error(404, "MCP Apps is disabled");
+        ObjectNode body;
+        try { body = parseObject(request); }
+        catch (IllegalArgumentException e) { return rpcError(null, -32600, e.getMessage()); }
+        JsonNode id = body.get("id");
+        if (!"2.0".equals(body.path("jsonrpc").asText())) return rpcError(id, -32600, "Invalid JSON-RPC envelope");
+        String method = body.path("method").asText("");
+        if (method.isBlank()) return rpcError(id, -32600, "JSON-RPC method is required");
+        if (!allowedMethod(method)) return rpcError(id, -32601, "Unsupported AppBridge method");
+        if ("notifications/message".equals(method) && body.has("id")) {
+            return rpcError(id, -32600, "notifications/message must not contain id");
+        }
+
+        Principal principal = request.principal();
+        String requiredPermission = permissionFor(method);
+        if (requiredPermission != null && !principal.hasPermission(requiredPermission)) {
+            // Deliberately precedes session lookup: revoked callers cannot use the endpoint as a session-existence oracle.
+            return ApiSecurity.error(403, "Missing permission: " + requiredPermission);
+        }
+
+        String hostSessionId;
+        try { hostSessionId = requiredHeader(request, HOST_SESSION_HEADER); }
+        catch (IllegalArgumentException e) { return ApiSecurity.error(400, e.getMessage()); }
+        String appSessionId = request.pathParam("id");
+        Optional<AppBridgeSession> resolved = sessions.resolve(
+                appSessionId, principal.subject(), hostSessionId, clock.getAsLong());
+        if (resolved.isEmpty()) return ApiSecurity.error(404, "AppBridge session not found");
+        AppBridgeSession session = resolved.orElseThrow();
+
+        ServerAccess access = currentServer(principal, session.serverId());
+        if (access.error() != null) return access.error();
+        AppBridgeScopedMcpService scoped = scopedServices.forServer(access.server());
+        JsonNode params = body.path("params");
+        if (!params.isObject()) params = JSON.createObjectNode();
+
+        try {
+            return switch (method) {
+                case "ping" -> rpcSuccess(id, JSON.createObjectNode());
+                case "tools/call" -> {
+                    String name = params.path("name").asText("");
+                    if (name.isBlank()) yield rpcError(id, -32602, "Tool name is required");
+                    yield rpcSuccess(id, scoped.callAppTool(name, params, request));
+                }
+                case "resources/read" -> {
+                    String uri = params.path("uri").asText("");
+                    if (uri.isBlank()) yield rpcError(id, -32602, "Resource URI is required");
+                    yield rpcSuccess(id, scoped.readResource(uri, params, request));
+                }
+                case "notifications/message" -> new GatewayResponse(202, Map.of(), new byte[0]);
+                default -> throw new IllegalStateException("validated AppBridge method escaped dispatch");
+            };
+        } catch (McpServiceException e) {
+            return rpcError(id, e.code(), safeMessage(e));
+        } catch (IllegalArgumentException e) {
+            return rpcError(id, -32602, e.getMessage());
+        }
+    }
+
+    private ServerAccess currentServer(Principal principal, String serverId) throws Exception {
+        ServerRecord server = serverId == null ? null : servers.get(serverId).orElse(null);
+        if (server == null || !server.enabled()
+                || !AccessPolicy.canSee(principal, server.visibility(), server.teamId(), server.ownerId())) {
+            return new ServerAccess(null, ApiSecurity.error(404, "Server not found"));
+        }
+        if (!PermissionPolicy.can(principal, "servers.use", server.visibility(), server.teamId(), server.ownerId())) {
+            return new ServerAccess(null, ApiSecurity.error(403, "Missing permission for Server scope"));
+        }
+        return new ServerAccess(server, null);
+    }
+
+    private static JsonNode uniqueResourceDescriptor(ArrayNode resources, String uri) {
+        JsonNode match = null;
+        int count = 0;
+        for (JsonNode resource : resources) {
+            if (!uri.equals(resource.path("uri").asText())) continue;
+            match = resource;
+            count++;
+        }
+        return count == 1 ? match : null;
+    }
+
+    private static boolean allowedMethod(String method) {
+        return switch (method) {
+            case "tools/call", "resources/read", "notifications/message", "ping" -> true;
+            default -> false;
+        };
+    }
+
+    private static String permissionFor(String method) {
+        return switch (method) {
+            case "tools/call" -> "tools.execute";
+            case "resources/read" -> "resources.read";
+            default -> null;
+        };
+    }
+
+    private static ObjectNode parseObject(GatewayRequest request) {
+        try {
+            JsonNode parsed = JSON.readTree(request.body());
+            if (parsed == null || !parsed.isObject()) throw new IllegalArgumentException("JSON object body required");
+            return (ObjectNode) parsed;
+        } catch (IOException e) {
+            throw new IllegalArgumentException("Invalid JSON body", e);
+        }
+    }
+
+    private static String requiredText(ObjectNode body, String key) {
+        JsonNode value = body.get(key);
+        if (value == null || !value.isTextual() || value.asText().isBlank()) {
+            throw new IllegalArgumentException(key + " is required");
+        }
+        return value.asText().trim();
+    }
+
+    private static String requiredHeader(GatewayRequest request, String name) {
+        String value = request.header(name);
+        if (value == null || value.isBlank()) throw new IllegalArgumentException(name + " is required");
+        return value.trim();
+    }
+
+    private static String textOrNull(JsonNode node, String field) {
+        JsonNode value = node == null ? null : node.get(field);
+        return value != null && value.isTextual() ? value.asText() : null;
+    }
+
+    private static String safeMessage(Exception e) {
+        return e.getMessage() == null || e.getMessage().isBlank() ? "AppBridge request failed" : e.getMessage();
+    }
+
+    private static GatewayResponse rpcSuccess(JsonNode id, JsonNode result) {
+        ObjectNode body = JSON.createObjectNode().put("jsonrpc", "2.0");
+        if (id == null) body.putNull("id"); else body.set("id", id.deepCopy());
+        body.set("result", result == null ? JSON.nullNode() : result);
+        return GatewayResponse.json(200, body.toString());
+    }
+
+    private static GatewayResponse rpcError(JsonNode id, int code, String message) {
+        ObjectNode body = JSON.createObjectNode().put("jsonrpc", "2.0");
+        if (id == null) body.putNull("id"); else body.set("id", id.deepCopy());
+        ObjectNode error = body.putObject("error");
+        error.put("code", code);
+        error.put("message", message == null || message.isBlank() ? "AppBridge request failed" : message);
+        return GatewayResponse.json(200, body.toString());
+    }
+
+    private record ServerAccess(ServerRecord server, GatewayResponse error) {}
+}

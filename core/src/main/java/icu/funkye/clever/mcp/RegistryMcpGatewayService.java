@@ -17,6 +17,7 @@ import icu.funkye.clever.localcatalog.LocalResourceRecord;
 import icu.funkye.clever.localcatalog.LocalToolExecutor;
 import icu.funkye.clever.localcatalog.LocalToolRecord;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
+import icu.funkye.clever.mcpapps.AppBridgeScopedMcpService;
 import icu.funkye.clever.mcpapps.McpAppsMetadataNormalizer;
 import icu.funkye.clever.mcpapps.McpAppsPolicy;
 import icu.funkye.clever.registry.GatewayRecord;
@@ -35,7 +36,7 @@ import java.util.Optional;
 import java.util.Set;
 
 /** Aggregates federated and locally-authored entities into one stateless MCP data plane. */
-public final class RegistryMcpGatewayService implements McpGatewayService {
+public final class RegistryMcpGatewayService implements McpGatewayService, AppBridgeScopedMcpService {
     private static final ObjectMapper JSON = new ObjectMapper();
     private final RegistryStore store;
     private final McpUpstreamClient upstream;
@@ -228,6 +229,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService {
         return callToolForAudience(name, params, request, ToolAudience.MODEL);
     }
 
+    @Override
     public JsonNode callAppTool(String name, JsonNode params, GatewayRequest request) throws Exception {
         if (!mcpApps.enabled()) throw new McpServiceException(-32601, "MCP Apps support is disabled");
         return callToolForAudience(name, params, request, ToolAudience.APP);

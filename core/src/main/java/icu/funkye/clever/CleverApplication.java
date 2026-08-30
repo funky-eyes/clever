@@ -35,7 +35,9 @@ import icu.funkye.clever.localcatalog.LocalToolExecutor;
 import icu.funkye.clever.management.ManagementApi;
 import icu.funkye.clever.mcp.RegistryMcpGatewayService;
 import icu.funkye.clever.mcp.McpGatewayHandler;
+import icu.funkye.clever.mcpapps.AppBridgeApi;
 import icu.funkye.clever.mcpapps.AppBridgeSessionCleanupService;
+import icu.funkye.clever.mcpapps.AppBridgeSessionService;
 import icu.funkye.clever.mcpapps.AppBridgeSessionStore;
 import icu.funkye.clever.mcpapps.McpAppsSettings;
 import icu.funkye.clever.mcpapps.McpAppsPolicy;
@@ -121,8 +123,11 @@ public final class CleverApplication {
         PluginRegistry plugins = PluginRegistry.discoverFromSystem();
         McpAppsSettings mcpAppsSettings = McpAppsSettings.fromSystem();
         McpAppsPolicy mcpAppsPolicy = new McpAppsPolicy(mcpAppsSettings.enabled());
+        AppBridgeSessionStore appBridgeSessions = stores.require(AppBridgeSessionStore.class);
         AppBridgeSessionCleanupService appBridgeCleanup = new AppBridgeSessionCleanupService(
-                stores.require(AppBridgeSessionStore.class), mcpAppsSettings);
+                appBridgeSessions, mcpAppsSettings);
+        AppBridgeSessionService appBridgeSessionService = new AppBridgeSessionService(
+                mcpAppsPolicy, appBridgeSessions, mcpAppsSettings.sessionTtl());
         Router router = new Router(platformMetrics, telemetry);
         router.get("/health", request -> GatewayResponse.json(200,
                 "{\"status\":\"UP\",\"name\":\"clever\",\"protocol\":\"2026-07-28\"}"));
@@ -158,6 +163,10 @@ public final class CleverApplication {
         new SearchApi(auth, store, identities, serverStore, roots, localCatalog, a2aAgents).register(router);
         new CatalogApi(auth, store, config).register(router);
         new PluginApi(auth, plugins).register(router);
+        new AppBridgeApi(auth, serverStore, mcpAppsPolicy, appBridgeSessionService,
+                scopedServer -> new RegistryMcpGatewayService(store, upstream, taskStore, serverStore, scopedServer,
+                        localCatalog, localToolExecutor, a2aAgents, a2aExecutor, platformMetrics, grpcTools, mcpAppsPolicy))
+                .register(router);
         new RootApi(auth, roots, audit).register(router);
         new MetricsApi(auth, platformMetrics, oauthMetrics).register(router);
         new AuditApi(auth, auditStore, audit).register(router);
