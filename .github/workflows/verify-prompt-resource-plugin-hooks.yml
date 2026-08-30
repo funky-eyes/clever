@@ -29,12 +29,14 @@ jobs:
           BASE=$(head -n1 .sync/PROMPT_RESOURCE_HOOKS_READY)
           cp .sync/implement-prompt-resource-plugin-hooks.py /tmp/implement-prompt-resource-plugin-hooks.py
           cp .sync/harden-prompt-resource-plugin-hooks-v2.py /tmp/harden-prompt-resource-plugin-hooks-v2.py
-          python3 -m py_compile /tmp/implement-prompt-resource-plugin-hooks.py /tmp/harden-prompt-resource-plugin-hooks-v2.py
+          cp .sync/harden-prompt-resource-plugin-hooks-v3.py /tmp/harden-prompt-resource-plugin-hooks-v3.py
+          python3 -m py_compile /tmp/implement-prompt-resource-plugin-hooks.py /tmp/harden-prompt-resource-plugin-hooks-v2.py /tmp/harden-prompt-resource-plugin-hooks-v3.py
           git fetch origin chatgpt-sync-candidate-0334
           test "$(git rev-parse origin/chatgpt-sync-candidate-0334)" = "$BASE"
           git checkout --detach "$BASE"
           python3 /tmp/implement-prompt-resource-plugin-hooks.py
           python3 /tmp/harden-prompt-resource-plugin-hooks-v2.py
+          python3 /tmp/harden-prompt-resource-plugin-hooks-v3.py
           git diff --check
           git add core/src/main/java core/src/test/java
           test -n "$(git diff --cached --name-only)"
