@@ -29,11 +29,13 @@ jobs:
           BASE=$(head -n1 .sync/CATALOG_REGISTER_VALIDATE)
           cp .sync/implement-catalog-registration.py /tmp/implement-catalog-registration.py
           cp .sync/harden-catalog-registration-v2.py /tmp/harden-catalog-registration-v2.py
-          python3 -m py_compile /tmp/implement-catalog-registration.py /tmp/harden-catalog-registration-v2.py
+          cp .sync/harden-catalog-registration-v3.py /tmp/harden-catalog-registration-v3.py
+          python3 -m py_compile /tmp/implement-catalog-registration.py /tmp/harden-catalog-registration-v2.py /tmp/harden-catalog-registration-v3.py
           git checkout --detach "$BASE"
           test "$(git rev-parse HEAD)" = "$BASE"
           python3 /tmp/implement-catalog-registration.py
           python3 /tmp/harden-catalog-registration-v2.py
+          python3 /tmp/harden-catalog-registration-v3.py
           git diff --check
           ./scripts/check-native-image-metadata.sh
           ./scripts/check-native-image-dynamic-features.py
