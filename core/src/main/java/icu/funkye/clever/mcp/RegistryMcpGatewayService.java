@@ -18,6 +18,7 @@ import icu.funkye.clever.localcatalog.LocalToolExecutor;
 import icu.funkye.clever.localcatalog.LocalToolRecord;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.mcpapps.McpAppsMetadataNormalizer;
+import icu.funkye.clever.mcpapps.McpAppsPolicy;
 import icu.funkye.clever.registry.GatewayRecord;
 import icu.funkye.clever.registry.PromptRecord;
 import icu.funkye.clever.registry.RegistryStore;
@@ -46,6 +47,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService {
     private final A2AAgentStore a2aAgents;
     private final A2AExecutor a2aExecutor;
     private final GrpcMcpToolProvider grpcTools;
+    private final McpAppsPolicy mcpApps;
 
     public RegistryMcpGatewayService(RegistryStore store, McpUpstreamClient upstream, TaskStore taskStore) {
         this(store, upstream, taskStore, null, null, null, null, null, null);
@@ -84,6 +86,16 @@ public final class RegistryMcpGatewayService implements McpGatewayService {
                                      LocalCatalogStore localCatalog, LocalToolExecutor localToolExecutor,
                                      A2AAgentStore a2aAgents, A2AExecutor a2aExecutor,
                                      PlatformRuntimeMetrics metrics, GrpcMcpToolProvider grpcTools) {
+        this(store, upstream, taskStore, serverStore, serverScope, localCatalog, localToolExecutor,
+                a2aAgents, a2aExecutor, metrics, grpcTools, new McpAppsPolicy(false));
+    }
+
+    public RegistryMcpGatewayService(RegistryStore store, McpUpstreamClient upstream, TaskStore taskStore,
+                                     ServerStore serverStore, ServerRecord serverScope,
+                                     LocalCatalogStore localCatalog, LocalToolExecutor localToolExecutor,
+                                     A2AAgentStore a2aAgents, A2AExecutor a2aExecutor,
+                                     PlatformRuntimeMetrics metrics, GrpcMcpToolProvider grpcTools,
+                                     McpAppsPolicy mcpApps) {
         this.store = store;
         this.upstream = upstream;
         this.tasks = new TaskProxyService(store, taskStore, upstream, serverStore, metrics);
@@ -94,6 +106,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService {
         this.a2aAgents = a2aAgents;
         this.a2aExecutor = a2aExecutor;
         this.grpcTools = grpcTools;
+        this.mcpApps = java.util.Objects.requireNonNull(mcpApps, "mcpApps");
     }
 
     @Override
@@ -114,6 +127,17 @@ public final class RegistryMcpGatewayService implements McpGatewayService {
     }
 
     @Override
+    public ObjectNode capabilities(GatewayRequest request) {
+        ObjectNode capabilities = capabilities();
+        Principal principal = request == null ? null : request.principal();
+        if (mcpApps.enabled() && principal != null && principal.authenticated()
+                && principal.hasPermission("resources.read")) {
+            capabilities.withObject("extensions").set(McpAppsPolicy.EXTENSION_ID, mcpApps.capability());
+        }
+        return capabilities;
+    }
+
+    @Override
     public ArrayNode listTools(GatewayRequest request) throws Exception {
         ArrayNode result = JSON.createArrayNode();
         requirePermission(request.principal(), "tools.read");
@@ -123,6 +147,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService {
             if (!inServer(tool.id(), EntityKind.TOOL)) continue;
             if (!PermissionPolicy.can(request.principal(), "tools.read", tool.visibility(), tool.teamId(), tool.ownerId())) continue;
             ObjectNode node = toolJson(tool);
+            if (!modelVisible(node.path("extensionMetadata"))) continue;
             if (McpHeaderCodec.validToolDefinition(node)) result.add(node);
         }
         if (localCatalog != null) {
@@ -130,6 +155,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService {
                 if (!inServer(tool.id(), EntityKind.TOOL)) continue;
                 if (!PermissionPolicy.can(request.principal(), "tools.read", tool.visibility(), tool.teamId(), tool.ownerId())) continue;
                 ObjectNode node = toolJson(tool);
+                if (!modelVisible(node.path("extensionMetadata"))) continue;
                 if (McpHeaderCodec.validToolDefinition(node)) result.add(node);
             }
         }
@@ -199,24 +225,37 @@ public final class RegistryMcpGatewayService implements McpGatewayService {
 
     @Override
     public JsonNode callTool(String name, JsonNode params, GatewayRequest request) throws Exception {
+        return callToolForAudience(name, params, request, ToolAudience.MODEL);
+    }
+
+    public JsonNode callAppTool(String name, JsonNode params, GatewayRequest request) throws Exception {
+        if (!mcpApps.enabled()) throw new McpServiceException(-32601, "MCP Apps support is disabled");
+        return callToolForAudience(name, params, request, ToolAudience.APP);
+    }
+
+    private JsonNode callToolForAudience(String name, JsonNode params, GatewayRequest request, ToolAudience audience)
+            throws Exception {
         requirePermission(request.principal(), "tools.execute");
         List<ToolRecord> federated = store.findToolsByName(name).stream()
                 .filter(value -> inServer(value.id(), EntityKind.TOOL))
                 .filter(value -> PermissionPolicy.can(request.principal(), "tools.execute", value.visibility(), value.teamId(), value.ownerId()))
+                .filter(value -> audienceVisible(audience, McpAppsMetadataNormalizer.normalize(null, value.meta())))
                 .toList();
         Optional<LocalToolRecord> local = localCatalog == null ? Optional.empty() : localCatalog.findToolByName(name)
                 .filter(LocalToolRecord::enabled)
                 .filter(value -> inServer(value.id(), EntityKind.TOOL))
-                .filter(value -> PermissionPolicy.can(request.principal(), "tools.execute", value.visibility(), value.teamId(), value.ownerId()));
+                .filter(value -> PermissionPolicy.can(request.principal(), "tools.execute", value.visibility(), value.teamId(), value.ownerId()))
+                .filter(value -> audienceVisible(audience, value.extensionMetadata()));
         Optional<A2AAgentRecord> a2a = Optional.empty();
-        if (a2aAgents != null && name != null && name.startsWith("a2a_") && request.principal().hasPermission("a2a.invoke")) {
+        if (audience == ToolAudience.MODEL && a2aAgents != null && name != null && name.startsWith("a2a_")
+                && request.principal().hasPermission("a2a.invoke")) {
             String agentName = name.substring("a2a_".length());
             a2a = a2aAgents.findByName(agentName)
                     .filter(A2AAgentRecord::enabled)
                     .filter(value -> inServer(value.id(), EntityKind.A2A))
                     .filter(value -> PermissionPolicy.can(request.principal(), "a2a.invoke", value.visibility(), value.teamId(), value.ownerId()));
         }
-        Optional<GrpcMcpToolProvider.Binding> grpc = grpcTools == null
+        Optional<GrpcMcpToolProvider.Binding> grpc = audience != ToolAudience.MODEL || grpcTools == null
                 ? Optional.empty() : grpcTools.findForInvoke(name, request.principal())
                         .filter(value -> inServer(value.service().id(), EntityKind.GRPC));
         requireExactlyOne(federated.size() + (local.isPresent() ? 1 : 0) + (a2a.isPresent() ? 1 : 0)
@@ -340,6 +379,17 @@ public final class RegistryMcpGatewayService implements McpGatewayService {
             case PROMPT -> serverScope.promptIds().contains(id);
             case A2A -> serverScope.a2aAgentIds().contains(id);
             case GRPC -> serverScope.grpcServiceIds().contains(id);
+        };
+    }
+
+    private boolean modelVisible(JsonNode extensionMetadata) {
+        return !mcpApps.enabled() || mcpApps.modelVisible(extensionMetadata);
+    }
+
+    private boolean audienceVisible(ToolAudience audience, JsonNode extensionMetadata) {
+        return switch (audience) {
+            case MODEL -> modelVisible(extensionMetadata);
+            case APP -> mcpApps.enabled() && mcpApps.appVisible(extensionMetadata);
         };
     }
 
@@ -485,5 +535,6 @@ public final class RegistryMcpGatewayService implements McpGatewayService {
         node.set("arguments", prompt.arguments() == null ? JSON.createArrayNode() : prompt.arguments()); return node;
     }
 
+    private enum ToolAudience { MODEL, APP }
     private enum EntityKind { TOOL, RESOURCE, PROMPT, A2A, GRPC }
 }

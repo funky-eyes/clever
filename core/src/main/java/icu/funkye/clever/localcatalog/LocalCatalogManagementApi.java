@@ -14,6 +14,7 @@ import icu.funkye.clever.audit.AuditTrailService;
 import icu.funkye.clever.audit.ManagementAuditSupport;
 import icu.funkye.clever.auth.UserRecord;
 import icu.funkye.clever.registry.Visibility;
+import icu.funkye.clever.mcpapps.McpAppsPolicy;
 import icu.funkye.clever.routing.GatewayHandler;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
@@ -38,6 +39,7 @@ public final class LocalCatalogManagementApi {
     private final AuditTrailService audit;
     private final OpenApiToolImportService openApi = new OpenApiToolImportService();
     private final OpenApiSchemaCompatibilityService openApiSchemas;
+    private final McpAppsPolicy mcpApps;
 
     public LocalCatalogManagementApi(LocalCatalogStore catalog, ServerStore servers, AuthService auth,
                                      IdentityStore identities, RegistryChangePublisher changes) {
@@ -52,6 +54,12 @@ public final class LocalCatalogManagementApi {
     public LocalCatalogManagementApi(LocalCatalogStore catalog, ServerStore servers, AuthService auth,
                                      IdentityStore identities, RegistryChangePublisher changes, AuditTrailService audit,
                                      OpenApiSchemaCompatibilityService openApiSchemas) {
+        this(catalog, servers, auth, identities, changes, audit, openApiSchemas, new McpAppsPolicy(false));
+    }
+
+    public LocalCatalogManagementApi(LocalCatalogStore catalog, ServerStore servers, AuthService auth,
+                                     IdentityStore identities, RegistryChangePublisher changes, AuditTrailService audit,
+                                     OpenApiSchemaCompatibilityService openApiSchemas, McpAppsPolicy mcpApps) {
         this.catalog = catalog;
         this.servers = servers;
         this.auth = auth;
@@ -59,6 +67,7 @@ public final class LocalCatalogManagementApi {
         this.changes = changes;
         this.audit = audit;
         this.openApiSchemas = openApiSchemas;
+        this.mcpApps = java.util.Objects.requireNonNull(mcpApps, "mcpApps");
     }
 
     public void register(Router router) {
@@ -124,6 +133,8 @@ public final class LocalCatalogManagementApi {
         long now = System.currentTimeMillis();
         Long timeout = nullableLong(first(body, "timeout_ms", "timeout"));
         String url = requiredText(body, "url");
+        JsonNode extensionMetadata = objectOrNull(first(body, "extensionMetadata", "extension_metadata"));
+        mcpApps.validateToolExtensionMetadata(extensionMetadata);
         String baseUrl = nullableText(body, "base_url");
         String pathTemplate = nullableText(body, "path_template");
         ObjectNode queryMapping = objectOrEmpty(body.get("query_mapping"));
@@ -142,7 +153,7 @@ public final class LocalCatalogManagementApi {
                 normalizeMethod(firstTextOr(body, "POST", "request_type", "requestType")), nullableText(body, "description"),
                 objectOrEmpty(first(body, "headers")), objectOrDefault(first(body, "input_schema", "inputSchema"), defaultInputSchema()),
                 copyOrNull(first(body, "output_schema", "outputSchema")), copyOrNull(body.get("annotations")),
-                nullableText(body, "jsonpath_filter"), arrayOrEmpty(body.get("tags")), nullableText(body, "auth_type"),
+                extensionMetadata, nullableText(body, "jsonpath_filter"), arrayOrEmpty(body.get("tags")), nullableText(body, "auth_type"),
                 objectOrNull(first(body, "auth_config", "auth_value")), nullableInt(body, "rate_limit"),
                 timeout, baseUrl, pathTemplate, queryMapping, headerMapping, cookieMapping,
                 bodyMode, bodyArgument, bodyContentType, bool(body, "expose_passthrough", true),
@@ -173,6 +184,9 @@ public final class LocalCatalogManagementApi {
         Optional<LocalToolRecord> conflict = catalog.findToolByName(name);
         if (conflict.isPresent() && !conflict.get().id().equals(existing.id())) return error(409, "Tool name already exists: " + name);
         String url = body.has("url") ? requiredText(body, "url") : existing.url();
+        JsonNode extensionMetadata = hasAny(body, "extensionMetadata", "extension_metadata")
+                ? objectOrNull(first(body, "extensionMetadata", "extension_metadata")) : existing.extensionMetadata();
+        mcpApps.validateToolExtensionMetadata(extensionMetadata);
         String baseUrl = body.has("base_url") ? nullableText(body, "base_url") : existing.baseUrl();
         String pathTemplate = body.has("path_template") ? nullableText(body, "path_template") : existing.pathTemplate();
         ObjectNode queryMapping = body.has("query_mapping") ? objectOrEmpty(body.get("query_mapping"))
@@ -201,6 +215,7 @@ public final class LocalCatalogManagementApi {
                 hasAny(body, "input_schema", "inputSchema") ? objectOrDefault(first(body, "input_schema", "inputSchema"), defaultInputSchema()) : existing.inputSchema(),
                 hasAny(body, "output_schema", "outputSchema") ? copyOrNull(first(body, "output_schema", "outputSchema")) : existing.outputSchema(),
                 body.has("annotations") ? copyOrNull(body.get("annotations")) : existing.annotations(),
+                extensionMetadata,
                 body.has("jsonpath_filter") ? nullableText(body, "jsonpath_filter") : existing.jsonPathFilter(),
                 body.has("tags") ? arrayOrEmpty(body.get("tags")) : existing.tags(),
                 body.has("auth_type") ? nullableText(body, "auth_type") : existing.authType(),
@@ -639,9 +654,12 @@ public final class LocalCatalogManagementApi {
         if (catalog.findResourceByUri(uri).isPresent()) return error(409, "Resource URI already exists: " + uri);
         Scope scope = createScope(request.principal(), body, "resources.create");
         long now = System.currentTimeMillis();
+        String mimeType = firstText(body, "mime_type", "mimeType");
+        JsonNode extensionMetadata = objectOrNull(first(body, "extensionMetadata", "extension_metadata"));
+        mcpApps.validateUiResource(uri, mimeType, extensionMetadata);
         LocalResourceRecord created = catalog.createResource(new LocalResourceRecord(UUID.randomUUID().toString(), uri,
-                requiredText(body, "name"), nullableText(body, "description"), firstText(body, "mime_type", "mimeType"),
-                nullableText(body, "content"), arrayOrEmpty(body.get("tags")), bool(body, "enabled", bool(body, "is_active", true)),
+                requiredText(body, "name"), nullableText(body, "description"), mimeType,
+                nullableText(body, "content"), extensionMetadata, arrayOrEmpty(body.get("tags")), bool(body, "enabled", bool(body, "is_active", true)),
                 scope.visibility(), scope.teamId(), scope.ownerId(), now, now, 0L));
         publishResource(created);
         return GatewayResponse.json(201, resourceJson(created, false).toString());
@@ -662,13 +680,18 @@ public final class LocalCatalogManagementApi {
         ObjectNode body = objectBody(request); checkVersion(body, existing.version());
         Scope scope = updateScope(request.principal(), body, existing.visibility(), existing.teamId(), existing.ownerId(), "resources.update");
         String uri = body.has("uri") ? requiredText(body, "uri") : existing.uri();
+        String mimeType = hasAny(body, "mime_type", "mimeType") ? firstText(body, "mime_type", "mimeType") : existing.mimeType();
+        JsonNode extensionMetadata = hasAny(body, "extensionMetadata", "extension_metadata")
+                ? objectOrNull(first(body, "extensionMetadata", "extension_metadata")) : existing.extensionMetadata();
+        mcpApps.validateUiResource(uri, mimeType, extensionMetadata);
         Optional<LocalResourceRecord> conflict = catalog.findResourceByUri(uri);
         if (conflict.isPresent() && !conflict.get().id().equals(existing.id())) return error(409, "Resource URI already exists: " + uri);
         LocalResourceRecord written = catalog.updateResource(new LocalResourceRecord(existing.id(), uri,
                 body.has("name") ? requiredText(body, "name") : existing.name(),
                 body.has("description") ? nullableText(body, "description") : existing.description(),
-                hasAny(body, "mime_type", "mimeType") ? firstText(body, "mime_type", "mimeType") : existing.mimeType(),
+                mimeType,
                 body.has("content") ? nullableText(body, "content") : existing.content(),
+                extensionMetadata,
                 body.has("tags") ? arrayOrEmpty(body.get("tags")) : existing.tags(),
                 body.has("enabled") ? bool(body, "enabled", existing.enabled()) : bool(body, "is_active", existing.enabled()),
                 scope.visibility(), scope.teamId(), scope.ownerId(), existing.createdAt(), System.currentTimeMillis(), existing.version()), existing.version());
@@ -781,7 +804,9 @@ public final class LocalCatalogManagementApi {
         node.put("integration_type", "REST"); node.put("request_type", value.requestType()); node.put("url", value.url());
         nullable(node, "displayName", value.displayName()); nullable(node, "description", value.description());
         node.set("inputSchema", value.inputSchema()); if (value.outputSchema() != null) node.set("outputSchema", value.outputSchema());
-        if (value.annotations() != null) node.set("annotations", value.annotations()); nullable(node, "jsonpath_filter", value.jsonPathFilter());
+        if (value.annotations() != null) node.set("annotations", value.annotations());
+        if (value.extensionMetadata() != null) node.set("extensionMetadata", value.extensionMetadata());
+        nullable(node, "jsonpath_filter", value.jsonPathFilter());
         node.set("tags", value.tags() == null ? JSON.createArrayNode() : value.tags()); nullable(node, "auth_type", value.authType());
         node.put("auth_configured", value.authConfig() != null && !value.authConfig().isNull() && !value.authConfig().isEmpty());
         if (value.headers() != null && value.headers().isObject()) {
@@ -807,6 +832,7 @@ public final class LocalCatalogManagementApi {
     private ObjectNode resourceJson(LocalResourceRecord value, boolean revealContent) throws Exception {
         ObjectNode node = JSON.createObjectNode(); node.put("id", value.id()); node.put("uri", value.uri());
         nullable(node, "name", value.name()); nullable(node, "description", value.description()); nullable(node, "mimeType", value.mimeType());
+        if (value.extensionMetadata() != null) node.set("extensionMetadata", value.extensionMetadata());
         if (revealContent) nullable(node, "content", value.content());
         node.set("tags", value.tags() == null ? JSON.createArrayNode() : value.tags());
         appendScope(node, value.enabled(), value.visibility(), value.teamId(), value.ownerId(), value.createdAt(), value.updatedAt(), value.version());

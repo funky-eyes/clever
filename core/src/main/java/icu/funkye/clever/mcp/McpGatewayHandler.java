@@ -103,7 +103,7 @@ public final class McpGatewayHandler implements GatewayHandler {
 
         try {
             ObjectNode response = switch (method) {
-                case "server/discover" -> discover(envelope.id());
+                case "server/discover" -> discover(envelope.id(), request);
                 case "tools/list" -> list(envelope.id(), "tools", service.listTools(request));
                 case "resources/list" -> list(envelope.id(), "resources", service.listResources(request));
                 case "prompts/list" -> list(envelope.id(), "prompts", service.listPrompts(request));
@@ -154,11 +154,11 @@ public final class McpGatewayHandler implements GatewayHandler {
         return "internal_error";
     }
 
-    private ObjectNode discover(JsonNode id) {
+    private ObjectNode discover(JsonNode id, GatewayRequest request) {
         ObjectNode response = rpcResult(id);
         ObjectNode result = (ObjectNode) response.get("result");
         result.putArray("supportedVersions").add(PROTOCOL_VERSION);
-        result.set("capabilities", service.capabilities());
+        result.set("capabilities", service.capabilities(request));
         result.put("instructions", "Clever MCP gateway: stateless 2026-07-28 data plane");
         result.put("ttlMs", CACHE_TTL_MS);
         result.put("cacheScope", "private");

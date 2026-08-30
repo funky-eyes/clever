@@ -1,0 +1,93 @@
+package icu.funkye.clever.mcp;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import icu.funkye.clever.auth.Principal;
+import icu.funkye.clever.mcpapps.McpAppsPolicy;
+import icu.funkye.clever.observability.PlatformRuntimeMetrics;
+import icu.funkye.clever.registry.*;
+import icu.funkye.clever.routing.GatewayRequest;
+import icu.funkye.clever.tasks.TaskBinding;
+import icu.funkye.clever.tasks.TaskStore;
+import java.net.InetSocketAddress;
+import java.util.*;
+import org.junit.jupiter.api.Test;
+
+class McpAppsAudienceIntegrationTest {
+    private static final ObjectMapper JSON = new ObjectMapper();
+
+    @Test
+    void appOnlyFederatedToolIsHiddenAndCannotBeInvokedByTheModelPath() throws Exception {
+        ObjectNode meta = (ObjectNode) JSON.readTree("""
+                {"ui":{"audience":["app"],"resourceUri":"ui://widgets/helper"}}
+                """);
+        ToolRecord helper = new ToolRecord("t1", "g1", "helper", null,
+                JSON.createObjectNode().put("type", "object"), null, null, meta, true,
+                Visibility.PRIVATE, null, "bootstrap", 1, 1, 0);
+        RegistryMcpGatewayService service = new RegistryMcpGatewayService(
+                new FixedRegistry(helper), null, disabledTasks(), null, null,
+                null, null, null, null, PlatformRuntimeMetrics.disabled(), null, new McpAppsPolicy(true));
+        GatewayRequest request = request(Principal.bootstrap());
+        assertThat(service.listTools(request)).isEmpty();
+        ObjectNode params = JSON.createObjectNode().put("name", "helper");
+        params.set("arguments", JSON.createObjectNode());
+        assertThatThrownBy(() -> service.callTool("helper", params, request))
+                .isInstanceOf(McpServiceException.class).hasMessageContaining("Unknown tool");
+    }
+
+    @Test
+    void discoverCapabilityRequiresCurrentAuthenticatedResourcesPermission() {
+        RegistryMcpGatewayService service = new RegistryMcpGatewayService(
+                new FixedRegistry(null), null, disabledTasks(), null, null,
+                null, null, null, null, PlatformRuntimeMetrics.disabled(), null, new McpAppsPolicy(true));
+        ObjectNode authorized = service.capabilities(request(Principal.bootstrap()));
+        assertThat(authorized.path("extensions").has(McpAppsPolicy.EXTENSION_ID)).isTrue();
+        assertThat(service.capabilities(request(Principal.anonymous())).path("extensions")
+                .has(McpAppsPolicy.EXTENSION_ID)).isFalse();
+    }
+
+    private static GatewayRequest request(Principal principal) {
+        return new GatewayRequest("POST", "/mcp", null, Map.of(), new byte[0],
+                new InetSocketAddress("127.0.0.1", 1234)).withPrincipal(principal);
+    }
+
+    private static TaskStore disabledTasks() {
+        return new TaskStore() {
+            @Override public boolean available() { return false; }
+            @Override public TaskBinding create(TaskBinding value) { throw new UnsupportedOperationException(); }
+            @Override public Optional<TaskBinding> get(String id) { return Optional.empty(); }
+            @Override public boolean delete(String id) { return false; }
+            @Override public boolean acquirePollLease(String id,String owner,long leaseUntil,long now){return false;}
+            @Override public void updateRuntimeHints(String id,Long expiresAt,Long pollIntervalMs,long now){}
+            @Override public void completePoll(String id,String owner,Long pollIntervalMs,Long nextPollAt,long now){}
+            @Override public void failPoll(String id,String owner,Long nextPollAt,long now){}
+            @Override public void updateStatusFingerprint(String id,String fingerprint,long now){}
+        };
+    }
+
+    private static final class FixedRegistry implements RegistryStore {
+        private final ToolRecord tool;
+        FixedRegistry(ToolRecord tool) { this.tool=tool; }
+        @Override public List<GatewayRecord> listGateways(){ return tool == null ? List.of() : List.of(new GatewayRecord("g1", "g", "http://example.test/mcp", "streamable_http", "open", null, true, Visibility.PRIVATE, null, "bootstrap", Map.of(), List.of(), 1, 1, 0, 1, 0, 0)); }
+        @Override public Optional<GatewayRecord> getGateway(String id){ return listGateways().stream().findFirst(); }
+        @Override public GatewayRecord createGateway(GatewayRecord v){throw new UnsupportedOperationException();}
+        @Override public GatewayRecord updateGateway(GatewayRecord v){throw new UnsupportedOperationException();}
+        @Override public boolean deleteGateway(String id){return false;}
+        @Override public void replaceSnapshot(String gatewayId,List<ToolRecord> tools,List<ResourceRecord> resources,List<PromptRecord> prompts){}
+        @Override public List<ToolRecord> listTools(){return tool==null?List.of():List.of(tool);}
+        @Override public List<ToolRecord> listTools(boolean includeInactive){return listTools();}
+        @Override public Optional<ToolRecord> getTool(String id){return tool!=null&&tool.id().equals(id)?Optional.of(tool):Optional.empty();}
+        @Override public List<ResourceRecord> listResources(){return List.of();}
+        @Override public List<ResourceRecord> listResources(boolean includeInactive){return List.of();}
+        @Override public Optional<ResourceRecord> getResource(String id){return Optional.empty();}
+        @Override public List<PromptRecord> listPrompts(){return List.of();}
+        @Override public List<PromptRecord> listPrompts(boolean includeInactive){return List.of();}
+        @Override public Optional<PromptRecord> getPrompt(String id){return Optional.empty();}
+        @Override public List<ToolRecord> findToolsByName(String name){return tool!=null&&tool.name().equals(name)?List.of(tool):List.of();}
+        @Override public List<ResourceRecord> findResourcesByUri(String uri){return List.of();}
+        @Override public List<PromptRecord> findPromptsByName(String name){return List.of();}
+    }
+}

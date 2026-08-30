@@ -7,6 +7,7 @@ import icu.funkye.clever.routing.GatewayRequest;
 
 public interface McpGatewayService {
     ObjectNode capabilities();
+    default ObjectNode capabilities(GatewayRequest request) { return capabilities(); }
     ArrayNode listTools(GatewayRequest request) throws Exception;
     ArrayNode listResources(GatewayRequest request) throws Exception;
     ArrayNode listPrompts(GatewayRequest request) throws Exception;

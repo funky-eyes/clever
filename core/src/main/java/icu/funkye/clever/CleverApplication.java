@@ -38,6 +38,7 @@ import icu.funkye.clever.mcp.McpGatewayHandler;
 import icu.funkye.clever.mcpapps.AppBridgeSessionCleanupService;
 import icu.funkye.clever.mcpapps.AppBridgeSessionStore;
 import icu.funkye.clever.mcpapps.McpAppsSettings;
+import icu.funkye.clever.mcpapps.McpAppsPolicy;
 import icu.funkye.clever.oauth.GatewayOAuthApi;
 import icu.funkye.clever.oauth.GatewayOAuthStore;
 import icu.funkye.clever.observability.MetricsApi;
@@ -119,6 +120,7 @@ public final class CleverApplication {
 
         PluginRegistry plugins = PluginRegistry.discoverFromSystem();
         McpAppsSettings mcpAppsSettings = McpAppsSettings.fromSystem();
+        McpAppsPolicy mcpAppsPolicy = new McpAppsPolicy(mcpAppsSettings.enabled());
         AppBridgeSessionCleanupService appBridgeCleanup = new AppBridgeSessionCleanupService(
                 stores.require(AppBridgeSessionStore.class), mcpAppsSettings);
         Router router = new Router(platformMetrics, telemetry);
@@ -128,15 +130,15 @@ public final class CleverApplication {
         router.getPrefix("/console/", request -> GatewayResponse.classpathAsset(request.path(), "/static/"));
         router.post("/mcp", new McpGatewayHandler(
                 new RegistryMcpGatewayService(store, upstream, taskStore, serverStore, null, localCatalog,
-                        localToolExecutor, a2aAgents, a2aExecutor, platformMetrics, grpcTools), auth,
+                        localToolExecutor, a2aAgents, a2aExecutor, platformMetrics, grpcTools, mcpAppsPolicy), auth,
                 config.authRequired(), subscriptions, null, platformMetrics));
         router.post("/servers/{id}/mcp", new VirtualServerMcpHandler(
                 serverStore, store, upstream, taskStore, auth, config.authRequired(), subscriptions, localCatalog,
-                localToolExecutor, a2aAgents, a2aExecutor, platformMetrics, grpcTools));
+                localToolExecutor, a2aAgents, a2aExecutor, platformMetrics, grpcTools, mcpAppsPolicy));
         new ManagementApi(store, gatewayRegistry, auth, identities, registryChanges, localCatalog, audit).register(router);
         if (localCatalog != null) {
             new LocalCatalogManagementApi(localCatalog, serverStore, auth, identities, registryChanges, audit,
-                    new OpenApiSchemaCompatibilityService(config)).register(router);
+                    new OpenApiSchemaCompatibilityService(config), mcpAppsPolicy).register(router);
         }
         if (a2aAgents != null) {
             UpstreamTargetPolicy a2aTargets = new UpstreamTargetPolicy(
