@@ -23,35 +23,23 @@ jobs:
           distribution: 'graalvm'
           github-token: ${{ secrets.GITHUB_TOKEN }}
           cache: 'maven'
-      - name: Add bounded gRPC stream task service
+      - name: Fix gRPC stream task authorization helper
         shell: bash
         run: |
           set -euo pipefail
-          BASE=e7d7ffc4207f4071f33d1ce8a06eb18083666b28
+          BASE=efcb398c15dbc1c05f0d6d2ce14c303a7df24861
           EXPECTED_EMAIL=jianbin@apache.org
-          cp .sync/implement-0.3.34-grpc-stream-task-service.py /tmp/implement-0.3.34-grpc-stream-task-service.py
-          python3 -m py_compile /tmp/implement-0.3.34-grpc-stream-task-service.py
+          cp .sync/fix-0.3.34-grpc-stream-task-authorized-helper.py /tmp/fix-0.3.34-grpc-stream-task-authorized-helper.py
+          python3 -m py_compile /tmp/fix-0.3.34-grpc-stream-task-authorized-helper.py
           git checkout --detach "$BASE"
-          python3 /tmp/implement-0.3.34-grpc-stream-task-service.py
+          python3 /tmp/fix-0.3.34-grpc-stream-task-authorized-helper.py
           git diff --check
-
-          git add \
-            core/src/main/java/icu/funkye/clever/grpc/GrpcStreamTaskService.java \
-            core/src/test/java/icu/funkye/clever/grpc/GrpcStreamTaskServiceTest.java
-          expected=$(printf '%s\n' \
-            'core/src/main/java/icu/funkye/clever/grpc/GrpcStreamTaskService.java' \
-            'core/src/test/java/icu/funkye/clever/grpc/GrpcStreamTaskServiceTest.java')
-          actual=$(git diff --cached --name-only | sort)
-          test "$actual" = "$expected"
+          git add core/src/main/java/icu/funkye/clever/grpc/GrpcStreamTaskService.java
+          test "$(git diff --cached --name-only)" = 'core/src/main/java/icu/funkye/clever/grpc/GrpcStreamTaskService.java'
           test -z "$(git ls-files --others --exclude-standard)"
-          grep -Fq 'MAX_STREAM_MESSAGES = 256' core/src/main/java/icu/funkye/clever/grpc/GrpcStreamTaskService.java
-          grep -Fq 'MAX_RESULT_JSON_BYTES = 16 * 1024 * 1024' core/src/main/java/icu/funkye/clever/grpc/GrpcStreamTaskService.java
-          grep -Fq 'TaskBinding.PROVIDER_GRPC' core/src/main/java/icu/funkye/clever/grpc/GrpcStreamTaskService.java
-          grep -Fq 'PermissionPolicy.can(principal, "grpc.invoke"' core/src/main/java/icu/funkye/clever/grpc/GrpcStreamTaskService.java
-          grep -Fq 'server.grpcServiceIds().contains(serviceId)' core/src/main/java/icu/funkye/clever/grpc/GrpcStreamTaskService.java
-          grep -Fq 'RESOURCE_EXHAUSTED' core/src/test/java/icu/funkye/clever/grpc/GrpcStreamTaskServiceTest.java
+          test "$(grep -Fc 'AuthorizedTask authorized = requireAuthorizedInternal(params, request, serverId);' core/src/main/java/icu/funkye/clever/grpc/GrpcStreamTaskService.java)" = '2'
 
-          GIT_AUTHOR_NAME='funky-eyes' GIT_AUTHOR_EMAIL="$EXPECTED_EMAIL" GIT_AUTHOR_DATE='2026-08-29T18:35:00Z' GIT_COMMITTER_NAME='funky-eyes' GIT_COMMITTER_EMAIL="$EXPECTED_EMAIL" GIT_COMMITTER_DATE='2026-08-29T18:35:00Z' git commit -m 'Add bounded gRPC stream tasks'
+          GIT_AUTHOR_NAME='funky-eyes' GIT_AUTHOR_EMAIL="$EXPECTED_EMAIL" GIT_AUTHOR_DATE='2026-08-29T18:40:00Z' GIT_COMMITTER_NAME='funky-eyes' GIT_COMMITTER_EMAIL="$EXPECTED_EMAIL" GIT_COMMITTER_DATE='2026-08-29T18:40:00Z' git commit -m 'Fix gRPC stream task authorization helper'
           TARGET=$(git rev-parse HEAD)
           test "$(git rev-parse HEAD^)" = "$BASE"
           test "$(git log -1 --format='%an <%ae>')" = 'funky-eyes <jianbin@apache.org>'
