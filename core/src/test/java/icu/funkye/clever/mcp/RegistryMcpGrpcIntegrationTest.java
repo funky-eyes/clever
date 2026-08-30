@@ -14,6 +14,8 @@ import icu.funkye.clever.grpc.GrpcMethodDefinition;
 import icu.funkye.clever.grpc.GrpcServiceRecord;
 import icu.funkye.clever.grpc.GrpcServiceStore;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
+import icu.funkye.clever.mcpapps.McpAppsPolicy;
+import icu.funkye.clever.plugins.*;
 import icu.funkye.clever.registry.GatewayRecord;
 import icu.funkye.clever.registry.PromptRecord;
 import icu.funkye.clever.registry.RegistryStore;
@@ -29,6 +31,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.time.Duration;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 
 class RegistryMcpGrpcIntegrationTest {
@@ -58,6 +63,57 @@ class RegistryMcpGrpcIntegrationTest {
         assertThat(result.path("isError").asBoolean()).isFalse();
         assertThat(result.path("structuredContent").path("status").asText()).isEqualTo("SERVING");
         assertThat(result.path("content").get(0).path("text").asText()).contains("SERVING");
+    }
+
+    @Test
+    void pluginPipelineTransformsGrpcArgumentsAndResultAndDenyStopsInvoker() throws Exception {
+        AtomicInteger calls = new AtomicInteger();
+        AtomicReference<JsonNode> received = new AtomicReference<>();
+        Fixture fixture = fixture((service, snapshot, method, arguments) -> {
+            calls.incrementAndGet();
+            received.set(arguments.deepCopy());
+            return JSON.createObjectNode().put("status", arguments.path("service").asText());
+        });
+        String name = service(fixture.provider()).listTools(request()).get(0).path("name").asText();
+        CleverPlugin transformer = new CleverPlugin() {
+            @Override public String name() { return "transform"; }
+            @Override public Set<PluginHook> hooks() { return Set.of(PluginHook.TOOL_PRE_INVOKE, PluginHook.TOOL_POST_INVOKE); }
+            @Override public PluginDecision onToolPreInvoke(ToolPreInvokeContext context) {
+                ObjectNode value = (ObjectNode) context.arguments().deepCopy();
+                value.put("service", "pre");
+                return PluginDecision.allow(value);
+            }
+            @Override public PluginDecision onToolPostInvoke(ToolPostInvokeContext context) {
+                ObjectNode value = (ObjectNode) context.result().deepCopy();
+                value.put("postProcessed", true);
+                return PluginDecision.allow(value);
+            }
+        };
+        try (PluginPipeline pipeline = new PluginPipeline(new PluginRegistry(true, List.of(transformer)),
+                new PluginExecutionSettings(Duration.ofMillis(500), 4))) {
+            RegistryMcpGatewayService gateway = service(fixture.provider(), null, pipeline);
+            ObjectNode params = JSON.createObjectNode();
+            params.set("arguments", JSON.createObjectNode().put("service", "client"));
+            JsonNode result = gateway.callTool(name, params, request());
+            assertThat(calls).hasValue(1);
+            assertThat(received.get().path("service").asText()).isEqualTo("pre");
+            assertThat(result.path("structuredContent").path("status").asText()).isEqualTo("pre");
+            assertThat(result.path("postProcessed").asBoolean()).isTrue();
+        }
+        CleverPlugin blocker = new CleverPlugin() {
+            @Override public String name() { return "block"; }
+            @Override public Set<PluginHook> hooks() { return Set.of(PluginHook.TOOL_PRE_INVOKE); }
+            @Override public PluginDecision onToolPreInvoke(ToolPreInvokeContext context) { return PluginDecision.deny("blocked"); }
+        };
+        try (PluginPipeline pipeline = new PluginPipeline(new PluginRegistry(true, List.of(blocker)),
+                new PluginExecutionSettings(Duration.ofMillis(500), 4))) {
+            RegistryMcpGatewayService gateway = service(fixture.provider(), null, pipeline);
+            ObjectNode params = JSON.createObjectNode();
+            params.set("arguments", JSON.createObjectNode().put("service", "client"));
+            org.assertj.core.api.Assertions.assertThatThrownBy(() -> gateway.callTool(name, params, request()))
+                    .isInstanceOf(McpServiceException.class).hasMessage("blocked");
+            assertThat(calls).hasValue(1);
+        }
     }
 
     @Test
@@ -103,6 +159,11 @@ class RegistryMcpGrpcIntegrationTest {
     private static RegistryMcpGatewayService service(GrpcMcpToolProvider grpc, ServerRecord server) {
         return new RegistryMcpGatewayService(emptyRegistry(), null, disabledTasks(), null, server,
                 null, null, null, null, PlatformRuntimeMetrics.disabled(), grpc);
+    }
+
+    private static RegistryMcpGatewayService service(GrpcMcpToolProvider grpc, ServerRecord server, PluginPipeline plugins) {
+        return new RegistryMcpGatewayService(emptyRegistry(), null, disabledTasks(), null, server,
+                null, null, null, null, PlatformRuntimeMetrics.disabled(), grpc, new McpAppsPolicy(false), plugins);
     }
 
     private static GatewayRequest request() {
