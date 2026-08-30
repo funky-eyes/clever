@@ -230,6 +230,59 @@ public final class PluginPipeline implements AutoCloseable {
         return value.trim();
     }
 
+    public AgentInvocationInput beforeAgent(String agentId, JsonNode parameters, JsonNode headers,
+                                            Principal principal, String serverId, String audience)
+            throws PluginExecutionException {
+        JsonNode currentParameters = requireObject(parameters == null ? null : parameters.deepCopy(), "agent parameters");
+        JsonNode currentHeaders = requireObject(headers == null ? null : headers.deepCopy(), "agent headers");
+        if (executor == null) return new AgentInvocationInput(currentParameters, currentHeaders);
+        long stageDeadline = deadlineAfter(stageTimeout);
+        for (PluginRegistry.RuntimePlugin runtime : registry.runtimePlugins(PluginHook.AGENT_PRE_INVOKE)) {
+            AgentPreInvokeContext context = AgentPreInvokeContext.of(agentId, currentParameters, currentHeaders, principal, serverId, audience);
+            PluginDecision decision = invoke(runtime, stageDeadline, () -> runtime.plugin().onAgentPreInvoke(context));
+            if (decision == null) continue;
+            if (!decision.allowed()) {
+                if (runtime.mode() == PluginMode.PERMISSIVE) {
+                    LOG.warn("Permissive plugin {} denied agent invocation; continuing", runtime.name());
+                    continue;
+                }
+                throw new PluginExecutionException(PluginExecutionException.Kind.DENIED,
+                        safeReason(decision.reason(), "Agent invocation blocked by plugin policy"));
+            }
+            if (decision.value() == null || !decision.value().isObject()) {
+                handleInvalid(runtime, "agent pre-invoke plugin returned non-object payload");
+                continue;
+            }
+            JsonNode nextParameters = decision.value().get("parameters");
+            JsonNode nextHeaders = decision.value().get("headers");
+            if (nextParameters == null || !nextParameters.isObject() || nextHeaders == null || !nextHeaders.isObject()) {
+                handleInvalid(runtime, "agent pre-invoke plugin returned invalid parameters/headers");
+                continue;
+            }
+            currentParameters = nextParameters.deepCopy();
+            currentHeaders = nextHeaders.deepCopy();
+        }
+        return new AgentInvocationInput(currentParameters, currentHeaders);
+    }
+
+    /**
+     * ContextForge A2A post hooks are observational: they run in finally, their output is not applied, and failures
+     * do not fail the completed request. Preserve that contract while retaining the same bounded stage deadline.
+     */
+    public void observeAgentPost(String agentId, JsonNode response, boolean success, Principal principal,
+                                 String serverId, String audience) {
+        if (executor == null) return;
+        long stageDeadline = deadlineAfter(stageTimeout);
+        for (PluginRegistry.RuntimePlugin runtime : registry.runtimePlugins(PluginHook.AGENT_POST_INVOKE)) {
+            AgentPostInvokeContext context = AgentPostInvokeContext.of(agentId, response, success, principal, serverId, audience);
+            try {
+                invoke(runtime, stageDeadline, () -> runtime.plugin().onAgentPostInvoke(context));
+            } catch (Exception failure) {
+                LOG.warn("Agent post-invoke plugin {} failed; preserving A2A result", runtime.name());
+            }
+        }
+    }
+
     private PluginDecision invoke(PluginRegistry.RuntimePlugin runtime, long stageDeadline, Callable<PluginDecision> call)
             throws PluginExecutionException {
         long now = System.nanoTime();

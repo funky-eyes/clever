@@ -18,7 +18,8 @@ public final class ExternalMcpPlugin implements CleverPlugin {
     private static final Set<PluginHook> SUPPORTED = Set.of(
             PluginHook.TOOL_PRE_INVOKE, PluginHook.TOOL_POST_INVOKE,
             PluginHook.PROMPT_PRE_FETCH, PluginHook.PROMPT_POST_FETCH,
-            PluginHook.RESOURCE_PRE_FETCH, PluginHook.RESOURCE_POST_FETCH);
+            PluginHook.RESOURCE_PRE_FETCH, PluginHook.RESOURCE_POST_FETCH,
+            PluginHook.AGENT_PRE_INVOKE, PluginHook.AGENT_POST_INVOKE);
     private final String name;
     private final String description;
     private final String version;
@@ -40,7 +41,7 @@ public final class ExternalMcpPlugin implements CleverPlugin {
         this.hooks = Set.copyOf(Objects.requireNonNull(hooks, "hooks"));
         if (this.hooks.isEmpty()) throw new IllegalArgumentException("external plugin hooks must not be empty");
         if (!SUPPORTED.containsAll(this.hooks)) {
-            throw new IllegalArgumentException("external MCP plugins currently support tool, prompt, and resource pre/post hooks only");
+            throw new IllegalArgumentException("external MCP plugins currently support tool, prompt, resource, and agent pre/post hooks only");
         }
         this.tags = Set.copyOf(tags == null ? Set.of() : tags);
         this.upstream = Objects.requireNonNull(upstream, "upstream");
@@ -110,6 +111,36 @@ public final class ExternalMcpPlugin implements CleverPlugin {
                 contextNode(context.subject(), context.credentialType(), context.permissions(), context.teams(), context.serverId(), context.audience()), context.content());
     }
 
+    @Override public PluginDecision onAgentPreInvoke(AgentPreInvokeContext context) {
+        ObjectNode payload = JSON.createObjectNode();
+        payload.put("agent_id", context.agentId());
+        ArrayNode messages = payload.putArray("messages");
+        if (!context.parameters().isEmpty()) {
+            ObjectNode message = messages.addObject();
+            message.put("role", "user");
+            message.set("content", context.parameters().deepCopy());
+        }
+        payload.set("headers", context.headers().deepCopy());
+        payload.set("parameters", context.parameters().deepCopy());
+        return invoke(PluginHook.AGENT_PRE_INVOKE, payload, "agent_id", context.agentId(), false,
+                contextNode(context.subject(), context.credentialType(), context.permissions(), context.teams(), context.serverId(), context.audience()), context.mutablePayload());
+    }
+
+    @Override public PluginDecision onAgentPostInvoke(AgentPostInvokeContext context) {
+        ObjectNode payload = JSON.createObjectNode();
+        payload.put("agent_id", context.agentId());
+        ArrayNode messages = payload.putArray("messages");
+        if (context.success() && context.response() != null) {
+            ObjectNode message = messages.addObject();
+            message.put("role", "assistant");
+            message.set("content", context.response().deepCopy());
+        }
+        payload.putNull("tool_calls");
+        JsonNode unchanged = context.response() == null ? JSON.createObjectNode() : context.response();
+        return invoke(PluginHook.AGENT_POST_INVOKE, payload, "agent_id", context.agentId(), false,
+                contextNode(context.subject(), context.credentialType(), context.permissions(), context.teams(), context.serverId(), context.audience()), unchanged);
+    }
+
     private PluginDecision invoke(PluginHook hook, ObjectNode payload, String identityField, String expectedIdentity,
                                   boolean identityMutable, ObjectNode context, JsonNode unchanged) {
         try {
@@ -125,7 +156,8 @@ public final class ExternalMcpPlugin implements CleverPlugin {
             if (!identityMutable && returnedIdentity != null && !returnedIdentity.equals(expectedIdentity)) {
                 String label = hook == PluginHook.TOOL_PRE_INVOKE || hook == PluginHook.TOOL_POST_INVOKE
                         ? "tool" : hook == PluginHook.PROMPT_PRE_FETCH || hook == PluginHook.PROMPT_POST_FETCH
-                        ? "prompt" : "resource";
+                        ? "prompt" : hook == PluginHook.AGENT_PRE_INVOKE || hook == PluginHook.AGENT_POST_INVOKE
+                        ? "agent" : "resource";
                 throw new IllegalArgumentException("external plugin cannot change " + label + " identity");
             }
             return ExternalPluginCodec.decode(result, hook, unchanged);

@@ -18,6 +18,8 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Base64;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -87,6 +89,11 @@ public final class A2AExecutor {
     }
 
     public GatewayResponse invokeJsonRpc(A2AAgentRecord agent, JsonNode requestBody, GatewayRequest incoming) throws Exception {
+        return invokeJsonRpc(agent, requestBody, incoming, null);
+    }
+
+    public GatewayResponse invokeJsonRpc(A2AAgentRecord agent, JsonNode requestBody, GatewayRequest incoming,
+                                         Map<String, List<String>> pluginHeaderOverride) throws Exception {
         if (!agent.enabled()) return GatewayResponse.json(409, error("A2A agent is disabled"));
         if (!"jsonrpc".equalsIgnoreCase(agent.agentType()) && !"generic".equalsIgnoreCase(agent.agentType())) {
             throw new IllegalArgumentException("Only jsonrpc A2A agents are supported by Clever in this release");
@@ -104,7 +111,7 @@ public final class A2AExecutor {
                 .header("accept", "application/json")
                 .header("A2A-Version", normalizedVersion(agent.protocolVersion()))
                 .POST(HttpRequest.BodyPublishers.ofString(body.toString(), StandardCharsets.UTF_8));
-        applyPassthroughHeaders(builder, agent, incoming, tracer.enabled());
+        applyPassthroughHeaders(builder, agent, incoming, pluginHeaderOverride, tracer.enabled());
         applyConfiguredAuth(builder, agent);
 
         long started = metrics.startTimer();
@@ -141,16 +148,32 @@ public final class A2AExecutor {
         }
     }
 
+    public static Map<String, List<String>> safePluginHeaders(A2AAgentRecord agent, GatewayRequest incoming) {
+        LinkedHashMap<String, List<String>> safe = new LinkedHashMap<>();
+        for (String configured : agent.passthroughHeaders()) {
+            if (configured == null || configured.isBlank()) continue;
+            String name = configured.trim();
+            String lower = name.toLowerCase(Locale.ROOT);
+            if (BLOCKED_PASSTHROUGH.contains(lower) || "x-vault-tokens".equals(lower)) continue;
+            List<String> values = incoming.headerValues(name).stream().filter(v -> v != null && !v.isBlank()).toList();
+            if (!values.isEmpty()) safe.put(name, values);
+        }
+        return Map.copyOf(safe);
+    }
+
     private static void applyPassthroughHeaders(HttpRequest.Builder builder, A2AAgentRecord agent,
-                                                GatewayRequest incoming, boolean tracingEnabled) {
+                                                GatewayRequest incoming, Map<String, List<String>> pluginHeaderOverride,
+                                                boolean tracingEnabled) {
+        Map<String, List<String>> source = pluginHeaderOverride == null ? safePluginHeaders(agent, incoming) : pluginHeaderOverride;
         for (String configured : agent.passthroughHeaders()) {
             if (configured == null || configured.isBlank()) continue;
             String lower = configured.trim().toLowerCase(Locale.ROOT);
-            if (BLOCKED_PASSTHROUGH.contains(lower)) continue;
+            if (BLOCKED_PASSTHROUGH.contains(lower) || "x-vault-tokens".equals(lower)) continue;
             if (tracingEnabled && ("traceparent".equals(lower) || "tracestate".equals(lower))) continue;
-            for (String value : incoming.headerValues(configured)) {
-                if (value != null && !value.isBlank()) builder.header(configured, value);
-            }
+            List<String> values = source.entrySet().stream()
+                    .filter(entry -> entry.getKey().equalsIgnoreCase(configured))
+                    .map(Map.Entry::getValue).findFirst().orElse(List.of());
+            for (String value : values) if (value != null && !value.isBlank()) builder.header(configured, value);
         }
     }
 

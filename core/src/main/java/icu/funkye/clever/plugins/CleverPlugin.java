@@ -38,4 +38,12 @@ public interface CleverPlugin {
     default PluginDecision onResourcePostFetch(ResourcePostFetchContext context) {
         return PluginDecision.allow(context.content());
     }
+
+    default PluginDecision onAgentPreInvoke(AgentPreInvokeContext context) {
+        return PluginDecision.allow(context.mutablePayload());
+    }
+
+    default PluginDecision onAgentPostInvoke(AgentPostInvokeContext context) {
+        return PluginDecision.allow(context.response());
+    }
 }

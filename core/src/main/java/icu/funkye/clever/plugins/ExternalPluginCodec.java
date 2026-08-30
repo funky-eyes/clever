@@ -25,6 +25,8 @@ final class ExternalPluginCodec {
             case TOOL_POST_INVOKE, PROMPT_POST_FETCH -> objectField(modified, "result", hook.wireName());
             case RESOURCE_POST_FETCH -> objectField(modified, "content", hook.wireName());
             case RESOURCE_PRE_FETCH -> resourcePre(modified);
+            case AGENT_PRE_INVOKE -> agentPre(modified);
+            case AGENT_POST_INVOKE -> PluginDecision.allow(unchanged);
             default -> throw new IllegalArgumentException("unsupported external plugin hook result: " + hook.wireName());
         };
     }
@@ -32,6 +34,21 @@ final class ExternalPluginCodec {
     static String payloadText(JsonNode mcpResult, String field) {
         JsonNode modified = modifiedPayload(mcpResult);
         return modified != null && modified.isObject() ? text(modified, field) : null;
+    }
+
+    private static PluginDecision agentPre(JsonNode modified) {
+        JsonNode parameters = modified.get("parameters");
+        JsonNode headers = modified.get("headers");
+        if (parameters == null || !parameters.isObject()) {
+            throw new IllegalArgumentException("external plugin modified_payload.parameters must be an object");
+        }
+        if (headers == null || !headers.isObject()) {
+            throw new IllegalArgumentException("external plugin modified_payload.headers must be an object");
+        }
+        com.fasterxml.jackson.databind.node.ObjectNode out = com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode();
+        out.set("parameters", parameters.deepCopy());
+        out.set("headers", headers.deepCopy());
+        return PluginDecision.allow(out);
     }
 
     private static PluginDecision resourcePre(JsonNode modified) {

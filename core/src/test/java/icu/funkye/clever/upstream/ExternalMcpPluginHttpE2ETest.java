@@ -183,6 +183,30 @@ class ExternalMcpPluginHttpE2ETest {
         }
     }
 
+    @Test void agentHooksUseContextForgeA2AShapesAndNoCallerTransportCredential() throws Exception {
+        java.util.concurrent.ConcurrentHashMap<String,JsonNode> seen=new java.util.concurrent.ConcurrentHashMap<>();
+        AtomicReference<String> auth=new AtomicReference<>();
+        try(TestServer server=new TestServer((x,b)->{
+            String hook=x.getRequestHeaders().getFirst("Mcp-Name");seen.put(hook,b.deepCopy());auth.set(x.getRequestHeaders().getFirst("Authorization"));
+            if("agent_pre_invoke".equals(hook)) return complete(b.path("id"),Map.of("continue_processing",true,"modified_payload",Map.of("agent_id","a1","messages",java.util.List.of(),"parameters",Map.of("query","safe"),"headers",Map.of("x-request-id","plugin"))));
+            return complete(b.path("id"),Map.of("continue_processing",true));
+        })){
+            ExternalMcpPlugin remote=plugin(server.url(),PluginMode.ENFORCE,Set.of(PluginHook.AGENT_PRE_INVOKE,PluginHook.AGENT_POST_INVOKE));
+            PluginDecision pre=remote.onAgentPreInvoke(new AgentPreInvokeContext("a1",JSON.createObjectNode().put("query","client"),JSON.createObjectNode().put("x-request-id","r1"),"alice","api_token",Set.of("a2a.invoke"),Set.of("team-a"),"server-1","model"));
+            assertThat(pre.value().path("parameters").path("query").asText()).isEqualTo("safe");
+            remote.onAgentPostInvoke(new AgentPostInvokeContext("a1",JSON.createObjectNode().put("result","ok"),true,"alice","api_token",Set.of("a2a.invoke"),Set.of("team-a"),"server-1","model"));
+            JsonNode preArgs=seen.get("agent_pre_invoke").path("params").path("arguments");
+            assertThat(preArgs.path("payload").path("agent_id").asText()).isEqualTo("a1");
+            assertThat(preArgs.path("payload").path("messages").get(0).path("role").asText()).isEqualTo("user");
+            assertThat(preArgs.path("payload").path("parameters").path("query").asText()).isEqualTo("client");
+            assertThat(preArgs.path("context").path("subject").asText()).isEqualTo("alice");
+            JsonNode post=seen.get("agent_post_invoke").path("params").path("arguments").path("payload");
+            assertThat(post.path("messages").get(0).path("role").asText()).isEqualTo("assistant");
+            assertThat(post.path("tool_calls").isNull()).isTrue();
+            assertThat(auth.get()).isNull();
+        }
+    }
+
     @Test void invalidSchemeIsRejectedBeforeInvocation() {
         assertThatThrownBy(() -> new ExternalMcpPlugin("remote", "", "", "file:///tmp/plugin", PluginMode.ENFORCE,
                 10, Set.of(PluginHook.TOOL_PRE_INVOKE), Set.of(), client()))

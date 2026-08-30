@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sun.net.httpserver.HttpServer;
 import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.mcp.McpServiceException;
@@ -76,6 +77,77 @@ class RegistryA2APluginE2ETest {
                 assertThat(calls).hasValue(1);
             }
         } finally { http.stop(0); }
+    }
+
+    @Test
+    void agentHooksTransformParamsRefilterHeadersAndPostFailureIsFailOpen() throws Exception {
+        AtomicInteger network = new AtomicInteger();
+        AtomicReference<JsonNode> receivedBody = new AtomicReference<>();
+        AtomicReference<com.sun.net.httpserver.Headers> receivedHeaders = new AtomicReference<>();
+        HttpServer http = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        http.createContext("/a2a", exchange -> {
+            network.incrementAndGet();
+            receivedBody.set(JSON.readTree(exchange.getRequestBody()));
+            receivedHeaders.set(exchange.getRequestHeaders());
+            byte[] response="{\"jsonrpc\":\"2.0\",\"result\":{\"ok\":true},\"id\":\"up\"}".getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("content-type","application/json");
+            exchange.sendResponseHeaders(200,response.length);exchange.getResponseBody().write(response);exchange.close();
+        });
+        http.start();
+        try {
+            A2AAgentRecord agent = new A2AAgentRecord("a1", "planner",
+                    "http://127.0.0.1:" + http.getAddress().getPort() + "/a2a", "jsonrpc", "1.0", null,
+                    List.of("x-keep","x-drop","authorization","cookie","x-vault-tokens"), "none", null, List.of(), 2_000L,
+                    true, Visibility.PUBLIC, null, null, 1, 1, 0);
+            A2AExecutor executor = new A2AExecutor(HttpClient.newHttpClient(), Duration.ofSeconds(2), 64 * 1024,
+                    new UpstreamTargetPolicy(Set.of("127.0.0.1"), false));
+            AtomicInteger postCalls=new AtomicInteger();
+            CleverPlugin plugin=new CleverPlugin(){
+                public String name(){return "agent-policy";}
+                public Set<PluginHook> hooks(){return Set.of(PluginHook.AGENT_PRE_INVOKE,PluginHook.AGENT_POST_INVOKE);}
+                public PluginDecision onAgentPreInvoke(AgentPreInvokeContext c){
+                    ObjectNode p=c.mutablePayload();
+                    ((ObjectNode)p.get("parameters")).put("query","agent-pre");
+                    ObjectNode h=(ObjectNode)p.get("headers");h.remove("x-drop");h.put("x-keep","plugin");h.put("authorization","Bearer injected");h.put("cookie","evil=1");h.put("x-vault-tokens","vault-secret");h.put("x-not-whitelisted","nope");
+                    return PluginDecision.allow(p);
+                }
+                public PluginDecision onAgentPostInvoke(AgentPostInvokeContext c){postCalls.incrementAndGet();throw new IllegalStateException("post failure must not fail response");}
+            };
+            try(PluginPipeline pipeline=pipeline(plugin)){
+                RegistryMcpGatewayService service=service(agent,executor,pipeline);
+                var params=JSON.createObjectNode();params.set("arguments",JSON.createObjectNode().set("params",JSON.createObjectNode().put("query","client")));
+                GatewayRequest req=new GatewayRequest("POST","/mcp",null,Map.of(
+                        "x-keep",List.of("client"),"x-drop",List.of("drop"),"authorization",List.of("Bearer caller"),
+                        "cookie",List.of("sid=caller"),"x-vault-tokens",List.of("caller-vault")),new byte[0],new InetSocketAddress("127.0.0.1",1)).withPrincipal(Principal.bootstrap());
+                JsonNode result=service.callTool("a2a_planner",params,req);
+                assertThat(result.path("isError").asBoolean()).isFalse();
+                assertThat(receivedBody.get().path("params").path("query").asText()).isEqualTo("agent-pre");
+                assertThat(receivedHeaders.get().getFirst("x-keep")).isEqualTo("plugin");
+                assertThat(receivedHeaders.get().getFirst("x-drop")).isNull();
+                assertThat(receivedHeaders.get().getFirst("authorization")).isNull();
+                assertThat(receivedHeaders.get().getFirst("cookie")).isNull();
+                assertThat(receivedHeaders.get().getFirst("x-vault-tokens")).isNull();
+                assertThat(receivedHeaders.get().getFirst("x-not-whitelisted")).isNull();
+                assertThat(postCalls).hasValue(1);assertThat(network).hasValue(1);
+            }
+        } finally { http.stop(0); }
+    }
+
+    @Test
+    void agentPreDenyStopsA2ANetwork() throws Exception {
+        AtomicInteger network=new AtomicInteger();
+        HttpServer http=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
+        http.createContext("/a2a",e->{network.incrementAndGet();e.sendResponseHeaders(500,-1);e.close();});http.start();
+        try {
+            A2AAgentRecord agent=new A2AAgentRecord("a1","planner","http://127.0.0.1:"+http.getAddress().getPort()+"/a2a","jsonrpc","1.0",null,List.of(),"none",null,List.of(),2_000L,true,Visibility.PUBLIC,null,null,1,1,0);
+            A2AExecutor executor=new A2AExecutor(HttpClient.newHttpClient(),Duration.ofSeconds(2),64*1024,new UpstreamTargetPolicy(Set.of("127.0.0.1"),false));
+            CleverPlugin deny=new CleverPlugin(){public String name(){return "deny-agent";}public Set<PluginHook> hooks(){return Set.of(PluginHook.AGENT_PRE_INVOKE);}public PluginDecision onAgentPreInvoke(AgentPreInvokeContext c){return PluginDecision.deny("agent denied");}};
+            try(PluginPipeline pipeline=pipeline(deny)){
+                RegistryMcpGatewayService service=service(agent,executor,pipeline);var params=JSON.createObjectNode();params.set("arguments",JSON.createObjectNode().set("params",JSON.createObjectNode()));
+                assertThatThrownBy(()->service.callTool("a2a_planner",params,request())).isInstanceOf(McpServiceException.class).hasMessage("agent denied");
+                assertThat(network).hasValue(0);
+            }
+        } finally {http.stop(0);}
     }
 
     private static RegistryMcpGatewayService service(A2AAgentRecord agent,A2AExecutor executor,PluginPipeline p){return new RegistryMcpGatewayService(emptyRegistry(),null,disabledTasks(),null,null,null,null,fixedAgents(agent),executor,PlatformRuntimeMetrics.disabled(),null,new McpAppsPolicy(false),p);}

@@ -20,6 +20,7 @@ import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.plugins.PluginExecutionException;
 import icu.funkye.clever.plugins.PluginPipeline;
 import icu.funkye.clever.plugins.ResourceFetchInput;
+import icu.funkye.clever.plugins.AgentInvocationInput;
 import icu.funkye.clever.mcpapps.AppBridgeScopedMcpService;
 import icu.funkye.clever.mcpapps.McpAppsMetadataNormalizer;
 import icu.funkye.clever.mcpapps.McpAppsPolicy;
@@ -35,6 +36,7 @@ import icu.funkye.clever.tasks.TaskProxyService;
 import icu.funkye.clever.tasks.TaskStore;
 import icu.funkye.clever.upstream.McpUpstreamClient;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
@@ -301,9 +303,32 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
             }
         } else if (a2a.isPresent()) {
             if (a2aExecutor == null) throw new McpServiceException(-32603, "A2A runtime is unavailable");
-            ObjectNode definition = a2aToolJson(a2a.get());
+            A2AAgentRecord agent = a2a.get();
+            ObjectNode definition = a2aToolJson(agent);
             McpHeaderCodec.validateToolCall(definition, arguments, request);
-            result = invokeA2ATool(a2a.get(), arguments, request);
+            JsonNode rawAgentParams = arguments.get("params");
+            ObjectNode agentParams = rawAgentParams != null && rawAgentParams.isObject()
+                    ? (ObjectNode) rawAgentParams.deepCopy() : JSON.createObjectNode();
+            ObjectNode pluginHeaders = pluginHeaderJson(icu.funkye.clever.a2a.A2AExecutor.safePluginHeaders(agent, request));
+            AgentInvocationInput agentInput;
+            try {
+                agentInput = plugins.beforeAgent(agent.id(), agentParams, pluginHeaders, request.principal(), serverScopeId(), audienceName);
+            } catch (PluginExecutionException e) {
+                throw pluginFailure(e);
+            }
+            ObjectNode effectiveArguments = (ObjectNode) arguments.deepCopy();
+            effectiveArguments.set("params", agentInput.parameters().deepCopy());
+            Map<String, List<String>> effectiveHeaders = pluginHeaderMap(agentInput.headers());
+            JsonNode agentResult = null;
+            boolean agentSuccess = false;
+            try {
+                agentResult = invokeA2ATool(agent, effectiveArguments, request, effectiveHeaders);
+                agentSuccess = !agentResult.path("isError").asBoolean(false);
+                result = agentResult;
+            } finally {
+                JsonNode observed = agentResult == null ? null : agentResult.get("structuredContent");
+                plugins.observeAgentPost(agent.id(), observed, agentSuccess, request.principal(), serverScopeId(), audienceName);
+            }
         } else if (local.isPresent()) {
             if (localToolExecutor == null) throw new McpServiceException(-32603, "Local Tool runtime is unavailable");
             ObjectNode definition = toolJson(local.get());
@@ -535,7 +560,8 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         return result;
     }
 
-    private JsonNode invokeA2ATool(A2AAgentRecord agent, JsonNode arguments, GatewayRequest request) throws Exception {
+    private JsonNode invokeA2ATool(A2AAgentRecord agent, JsonNode arguments, GatewayRequest request,
+                                   Map<String, List<String>> pluginHeaders) throws Exception {
         ObjectNode jsonrpc = JSON.createObjectNode();
         jsonrpc.put("jsonrpc", "2.0");
         String method = arguments.path("method").asText("");
@@ -544,7 +570,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         JsonNode rawParams = arguments.get("params");
         jsonrpc.set("params", rawParams == null || rawParams.isNull() ? JSON.createObjectNode() : rawParams.deepCopy());
         jsonrpc.put("id", java.util.UUID.randomUUID().toString());
-        icu.funkye.clever.routing.GatewayResponse response = a2aExecutor.invokeJsonRpc(agent, jsonrpc, request);
+        icu.funkye.clever.routing.GatewayResponse response = a2aExecutor.invokeJsonRpc(agent, jsonrpc, request, pluginHeaders);
         String raw = new String(response.body(), java.nio.charset.StandardCharsets.UTF_8);
         JsonNode parsed;
         try { parsed = raw.isBlank() ? JSON.nullNode() : JSON.readTree(raw); }
@@ -557,6 +583,29 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         boolean failed = response.status() >= 400 || (parsed.isObject() && parsed.has("error"));
         result.put("isError", failed);
         return result;
+    }
+
+    private static ObjectNode pluginHeaderJson(Map<String, List<String>> headers) {
+        ObjectNode out = JSON.createObjectNode();
+        headers.forEach((name, values) -> {
+            if (values != null && !values.isEmpty() && values.getFirst() != null) out.put(name, values.getFirst());
+        });
+        return out;
+    }
+
+    private static Map<String, List<String>> pluginHeaderMap(JsonNode headers) throws McpServiceException {
+        if (headers == null || !headers.isObject()) throw new McpServiceException(-32603, "Agent plugin headers are invalid");
+        java.util.LinkedHashMap<String, List<String>> out = new java.util.LinkedHashMap<>();
+        var fields = headers.fields();
+        while (fields.hasNext()) {
+            var entry = fields.next();
+            JsonNode value = entry.getValue();
+            if (entry.getKey() == null || entry.getKey().isBlank() || value == null || !value.isTextual()) {
+                throw new McpServiceException(-32603, "Agent plugin headers must contain string values");
+            }
+            if (!value.asText().isBlank()) out.put(entry.getKey(), List.of(value.asText()));
+        }
+        return Map.copyOf(out);
     }
 
     private static ObjectNode a2aToolJson(A2AAgentRecord agent) {
