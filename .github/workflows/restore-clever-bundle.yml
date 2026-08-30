@@ -23,23 +23,40 @@ jobs:
           distribution: 'graalvm'
           github-token: ${{ secrets.GITHUB_TOKEN }}
           cache: 'maven'
-      - name: Fix gRPC stream task principal fixture
+      - name: Add provider-neutral task routing
         shell: bash
         run: |
           set -euo pipefail
-          BASE=449c2cc63fda7abb7560ec2a6f1e3b599406990c
+          BASE=5802254a85dc5d35cc3998fec461a96c7fdf05db
           EXPECTED_EMAIL=jianbin@apache.org
-          cp .sync/fix-0.3.34-grpc-stream-task-test-principal.py /tmp/fix-0.3.34-grpc-stream-task-test-principal.py
-          python3 -m py_compile /tmp/fix-0.3.34-grpc-stream-task-test-principal.py
+          cp .sync/implement-0.3.34-provider-task-router.py /tmp/implement-0.3.34-provider-task-router.py
+          python3 -m py_compile /tmp/implement-0.3.34-provider-task-router.py
           git checkout --detach "$BASE"
-          python3 /tmp/fix-0.3.34-grpc-stream-task-test-principal.py
+          python3 /tmp/implement-0.3.34-provider-task-router.py
           git diff --check
-          git add core/src/test/java/icu/funkye/clever/grpc/GrpcStreamTaskServiceTest.java
-          test "$(git diff --cached --name-only)" = 'core/src/test/java/icu/funkye/clever/grpc/GrpcStreamTaskServiceTest.java'
-          test -z "$(git ls-files --others --exclude-standard)"
-          grep -Fq 'Set.of("team-a")' core/src/test/java/icu/funkye/clever/grpc/GrpcStreamTaskServiceTest.java
 
-          GIT_AUTHOR_NAME='funky-eyes' GIT_AUTHOR_EMAIL="$EXPECTED_EMAIL" GIT_AUTHOR_DATE='2026-08-29T18:50:00Z' GIT_COMMITTER_NAME='funky-eyes' GIT_COMMITTER_EMAIL="$EXPECTED_EMAIL" GIT_COMMITTER_DATE='2026-08-29T18:50:00Z' git commit -m 'Use scoped principal in gRPC stream task tests'
+          git add \
+            core/src/main/java/icu/funkye/clever/tasks/ProviderTaskService.java \
+            core/src/main/java/icu/funkye/clever/tasks/TaskRouterService.java \
+            core/src/main/java/icu/funkye/clever/tasks/TaskProxyService.java \
+            core/src/main/java/icu/funkye/clever/grpc/GrpcStreamTaskService.java \
+            core/src/test/java/icu/funkye/clever/tasks/TaskRouterServiceTest.java
+          expected=$(printf '%s\n' \
+            'core/src/main/java/icu/funkye/clever/grpc/GrpcStreamTaskService.java' \
+            'core/src/main/java/icu/funkye/clever/tasks/ProviderTaskService.java' \
+            'core/src/main/java/icu/funkye/clever/tasks/TaskProxyService.java' \
+            'core/src/main/java/icu/funkye/clever/tasks/TaskRouterService.java' \
+            'core/src/test/java/icu/funkye/clever/tasks/TaskRouterServiceTest.java')
+          actual=$(git diff --cached --name-only | sort)
+          test "$actual" = "$expected"
+          test -z "$(git ls-files --others --exclude-standard)"
+          grep -Fq 'interface ProviderTaskService' core/src/main/java/icu/funkye/clever/tasks/ProviderTaskService.java
+          grep -Fq 'TaskCapability.require(params)' core/src/main/java/icu/funkye/clever/tasks/TaskRouterService.java
+          grep -Fq 'providers.get(binding.providerType())' core/src/main/java/icu/funkye/clever/tasks/TaskRouterService.java
+          grep -Fq 'implements ProviderTaskService' core/src/main/java/icu/funkye/clever/tasks/TaskProxyService.java
+          grep -Fq 'implements ProviderTaskService' core/src/main/java/icu/funkye/clever/grpc/GrpcStreamTaskService.java
+
+          GIT_AUTHOR_NAME='funky-eyes' GIT_AUTHOR_EMAIL="$EXPECTED_EMAIL" GIT_AUTHOR_DATE='2026-08-29T19:00:00Z' GIT_COMMITTER_NAME='funky-eyes' GIT_COMMITTER_EMAIL="$EXPECTED_EMAIL" GIT_COMMITTER_DATE='2026-08-29T19:00:00Z' git commit -m 'Add provider-neutral task routing'
           TARGET=$(git rev-parse HEAD)
           test "$(git rev-parse HEAD^)" = "$BASE"
           test "$(git log -1 --format='%an <%ae>')" = 'funky-eyes <jianbin@apache.org>'
