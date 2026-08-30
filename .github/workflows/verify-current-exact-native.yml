@@ -1,0 +1,63 @@
+name: Verify current exact Native
+
+on:
+  push:
+    branches: [chatgpt-sync-bootstrap]
+    paths: ['.sync/EXACT_NATIVE_READY']
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: graalvm/setup-graalvm@v1
+        with:
+          java-version: '25'
+          distribution: graalvm
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          cache: maven
+      - name: Verify exact product SHA with Native image and process smoke
+        shell: bash
+        run: |
+          set -euo pipefail
+          TARGET=$(head -n1 .sync/EXACT_NATIVE_READY)
+          test -n "$TARGET"
+          git fetch origin chatgpt-sync-candidate-0334
+          test "$(git rev-parse origin/chatgpt-sync-candidate-0334)" = "$TARGET"
+          git checkout --detach "$TARGET"
+          test "$(git rev-parse HEAD)" = "$TARGET"
+          test "$(git log -1 --format='%an <%ae>')" = 'funky-eyes <jianbin@apache.org>'
+          test "$(git log -1 --format='%cn <%ce>')" = 'funky-eyes <jianbin@apache.org>'
+          ./scripts/check-native-image-metadata.sh
+          ./scripts/check-native-image-dynamic-features.py
+          mvn -B -ntp test
+          ./scripts/build-native.sh
+          BIN=core/target/clever
+          test -x "$BIN"
+          ls -lh "$BIN"
+          set +e
+          timeout --kill-after=10s 8s env \
+            CLEVER_PORT=18083 \
+            CLEVER_STORAGE=jdbc \
+            CLEVER_DB_DIALECT=h2 \
+            CLEVER_DB_URL='jdbc:h2:mem:clever-current-native;MODE=MySQL;DB_CLOSE_DELAY=-1' \
+            CLEVER_DB_USER=sa \
+            CLEVER_DB_PASSWORD= \
+            CLEVER_AUTH_REQUIRE=false \
+            CLEVER_MCP_APPS_ENABLED=true \
+            CLEVER_PLUGINS_ENABLED=true \
+            "$BIN" > /tmp/clever-current-native.log 2>&1
+          STATUS=$?
+          set -e
+          cat /tmp/clever-current-native.log
+          test "$STATUS" -eq 124
+          grep -F 'protocol=2026-07-28' /tmp/clever-current-native.log
+          grep -F 'storage=jdbc/h2' /tmp/clever-current-native.log
+          grep -F 'MCP Apps session cleanup enabled' /tmp/clever-current-native.log
+          echo "EXACT_NATIVE_VALIDATED_SHA=$TARGET"
