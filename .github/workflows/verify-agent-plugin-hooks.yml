@@ -1,0 +1,55 @@
+name: Verify A2A agent plugin hooks
+
+on:
+  push:
+    branches: [chatgpt-sync-bootstrap]
+    paths: ['.sync/AGENT_HOOKS_READY']
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: graalvm/setup-graalvm@v1
+        with:
+          java-version: '25'
+          distribution: graalvm
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          cache: maven
+      - name: Materialize and verify without modifying candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE=$(head -n1 .sync/AGENT_HOOKS_READY)
+          cp .sync/implement-agent-plugin-hooks.py /tmp/implement-agent-plugin-hooks.py
+          cp .sync/harden-agent-plugin-hooks-v2.py /tmp/harden-agent-plugin-hooks-v2.py
+          python3 -m py_compile /tmp/implement-agent-plugin-hooks.py /tmp/harden-agent-plugin-hooks-v2.py
+          git fetch origin chatgpt-sync-candidate-0334
+          test "$(git rev-parse origin/chatgpt-sync-candidate-0334)" = "$BASE"
+          git checkout --detach "$BASE"
+          python3 /tmp/implement-agent-plugin-hooks.py
+          python3 /tmp/harden-agent-plugin-hooks-v2.py
+          git diff --check
+          git add core/src/main/java core/src/test/java
+          test -n "$(git diff --cached --name-only)"
+          test -z "$(git ls-files --others --exclude-standard)"
+          ./scripts/check-native-image-metadata.sh
+          ./scripts/check-native-image-dynamic-features.py
+          mvn -B -ntp test
+          python3 - <<'PY'
+          import glob, xml.etree.ElementTree as ET
+          totals={k:0 for k in ('tests','failures','errors','skipped')}
+          for p in glob.glob('**/target/surefire-reports/TEST-*.xml', recursive=True):
+              r=ET.parse(p).getroot()
+              for k in totals: totals[k]+=int(r.attrib.get(k,'0'))
+          print('agent-hook dry-run exact result:', totals)
+          if totals['failures'] or totals['errors'] or totals['skipped'] != 2:
+              raise SystemExit(f'unexpected test result: {totals}')
+          PY
+          echo "AGENT_HOOKS_VALIDATED_BASE=$BASE"
