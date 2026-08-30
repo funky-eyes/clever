@@ -1,0 +1,45 @@
+name: Validate plugin task envelope invariants
+
+on:
+  push:
+    branches: [chatgpt-sync-bootstrap]
+    paths: ['.sync/PLUGIN_TASK_ENVELOPE_VALIDATE']
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: graalvm/setup-graalvm@v1
+        with:
+          java-version: '25'
+          distribution: graalvm
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          cache: maven
+      - name: Validate task envelope invariants without promotion
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE=$(head -n1 .sync/PLUGIN_TASK_ENVELOPE_VALIDATE)
+          test -n "$BASE"
+          cp .sync/harden-plugin-task-envelope.py /tmp/harden-plugin-task-envelope.py
+          python3 -m py_compile /tmp/harden-plugin-task-envelope.py
+          git fetch origin chatgpt-sync-candidate-0334
+          test "$(git rev-parse origin/chatgpt-sync-candidate-0334)" = "$BASE"
+          git checkout --detach "$BASE"
+          python3 /tmp/harden-plugin-task-envelope.py
+          git diff --check
+          git add core/src/main/java core/src/test/java
+          test -n "$(git diff --cached --name-only)"
+          test -z "$(git ls-files --others --exclude-standard)"
+          ./scripts/check-native-image-metadata.sh
+          ./scripts/check-native-image-dynamic-features.py
+          mvn -B -ntp test
+          test "$(git rev-parse HEAD)" = "$BASE"
+          echo "PLUGIN_TASK_ENVELOPE_VALIDATED_BASE=$BASE"
