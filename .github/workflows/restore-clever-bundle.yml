@@ -23,41 +23,36 @@ jobs:
           distribution: 'graalvm'
           github-token: ${{ secrets.GITHUB_TOKEN }}
           cache: 'maven'
-      - name: Add durable gRPC stream task state
+      - name: Add dynamic gRPC server streaming transport
         shell: bash
         run: |
           set -euo pipefail
-          BASE=ae5441a928c9a2ffd57ad108ad7b1ee6c18fb62d
+          BASE=c2c4bd1aa50c6ef7677f55cb66b53021d3945dfe
           EXPECTED_EMAIL=jianbin@apache.org
-          cp .sync/implement-0.3.34-grpc-stream-task-store.py /tmp/implement-0.3.34-grpc-stream-task-store.py
-          python3 -m py_compile /tmp/implement-0.3.34-grpc-stream-task-store.py
+          cp .sync/implement-0.3.34-grpc-server-stream-invoker.py /tmp/implement-0.3.34-grpc-server-stream-invoker.py
+          python3 -m py_compile /tmp/implement-0.3.34-grpc-server-stream-invoker.py
           git checkout --detach "$BASE"
-          python3 /tmp/implement-0.3.34-grpc-stream-task-store.py
+          python3 /tmp/implement-0.3.34-grpc-server-stream-invoker.py
           git diff --check
 
           git add \
-            core/src/main/java/icu/funkye/clever/grpc/GrpcStreamTaskState.java \
-            core/src/main/java/icu/funkye/clever/grpc/GrpcStreamTaskStateStore.java \
-            core/src/main/java/icu/funkye/clever/persistence/GrpcJdbcModule.java \
-            core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcGrpcStreamTaskStateStore.java \
-            core/src/test/java/icu/funkye/clever/persistence/JdbcGrpcStreamTaskStateStoreTest.java
+            core/src/main/java/icu/funkye/clever/grpc/GrpcServerStreamingInvoker.java \
+            core/src/main/java/icu/funkye/clever/grpc/GrpcDynamicInvoker.java \
+            core/src/test/java/icu/funkye/clever/grpc/GrpcDynamicInvokerTest.java
           expected=$(printf '%s\n' \
-            'core/src/main/java/icu/funkye/clever/grpc/GrpcStreamTaskState.java' \
-            'core/src/main/java/icu/funkye/clever/grpc/GrpcStreamTaskStateStore.java' \
-            'core/src/main/java/icu/funkye/clever/persistence/GrpcJdbcModule.java' \
-            'core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcGrpcStreamTaskStateStore.java' \
-            'core/src/test/java/icu/funkye/clever/persistence/JdbcGrpcStreamTaskStateStoreTest.java')
+            'core/src/main/java/icu/funkye/clever/grpc/GrpcDynamicInvoker.java' \
+            'core/src/main/java/icu/funkye/clever/grpc/GrpcServerStreamingInvoker.java' \
+            'core/src/test/java/icu/funkye/clever/grpc/GrpcDynamicInvokerTest.java')
           actual=$(git diff --cached --name-only | sort)
           test "$actual" = "$expected"
           test -z "$(git ls-files --others --exclude-standard)"
-          grep -Fq 'clever_grpc_stream_task' core/src/main/java/icu/funkye/clever/persistence/GrpcJdbcModule.java
-          grep -Fq 'REFERENCES clever_provider_task_binding(id) ON DELETE CASCADE' core/src/main/java/icu/funkye/clever/persistence/GrpcJdbcModule.java
-          grep -Fq 'result_json_enc' core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcGrpcStreamTaskStateStore.java
-          grep -Fq 'secretCipher.encrypt' core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcGrpcStreamTaskStateStore.java
-          grep -Fq 'worker_lease_until' core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcGrpcStreamTaskStateStore.java
-          grep -Fq 'failExpiredWorker' core/src/main/java/icu/funkye/clever/grpc/GrpcStreamTaskStateStore.java
+          grep -Fq 'implements GrpcUnaryInvoker, GrpcServerStreamingInvoker' core/src/main/java/icu/funkye/clever/grpc/GrpcDynamicInvoker.java
+          grep -Fq 'MethodDescriptor.MethodType.SERVER_STREAMING' core/src/main/java/icu/funkye/clever/grpc/GrpcDynamicInvoker.java
+          grep -Fq 'withDeadlineAfter' core/src/main/java/icu/funkye/clever/grpc/GrpcDynamicInvoker.java
+          grep -Fq 'Status.fromThrowable' core/src/main/java/icu/funkye/clever/grpc/GrpcDynamicInvoker.java
+          grep -Fq 'firstMessage.await' core/src/test/java/icu/funkye/clever/grpc/GrpcDynamicInvokerTest.java
 
-          GIT_AUTHOR_NAME='funky-eyes' GIT_AUTHOR_EMAIL="$EXPECTED_EMAIL" GIT_AUTHOR_DATE='2026-08-29T18:00:00Z' GIT_COMMITTER_NAME='funky-eyes' GIT_COMMITTER_EMAIL="$EXPECTED_EMAIL" GIT_COMMITTER_DATE='2026-08-29T18:00:00Z' git commit -m 'Add durable gRPC stream task state'
+          GIT_AUTHOR_NAME='funky-eyes' GIT_AUTHOR_EMAIL="$EXPECTED_EMAIL" GIT_AUTHOR_DATE='2026-08-29T18:15:00Z' GIT_COMMITTER_NAME='funky-eyes' GIT_COMMITTER_EMAIL="$EXPECTED_EMAIL" GIT_COMMITTER_DATE='2026-08-29T18:15:00Z' git commit -m 'Add dynamic gRPC server streaming transport'
           TARGET=$(git rev-parse HEAD)
           test "$(git rev-parse HEAD^)" = "$BASE"
           test "$(git log -1 --format='%an <%ae>')" = 'funky-eyes <jianbin@apache.org>'
