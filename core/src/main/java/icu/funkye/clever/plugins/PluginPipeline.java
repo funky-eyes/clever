@@ -15,6 +15,7 @@ public final class PluginPipeline implements AutoCloseable {
     private static final Logger LOG = LoggerFactory.getLogger(PluginPipeline.class);
     private final PluginRegistry registry;
     private final Duration timeout;
+    private final Duration stageTimeout;
     private final ExecutorService executor;
     private final Semaphore permits;
 
@@ -22,6 +23,7 @@ public final class PluginPipeline implements AutoCloseable {
         this.registry = Objects.requireNonNull(registry, "registry");
         PluginExecutionSettings resolved = Objects.requireNonNull(settings, "settings");
         this.timeout = resolved.timeout();
+        this.stageTimeout = resolved.stageTimeout();
         this.executor = registry.globallyEnabled() && registry.hasExecutablePlugins()
                 ? Executors.newVirtualThreadPerTaskExecutor() : null;
         this.permits = executor == null ? null : new Semaphore(resolved.maxConcurrent(), true);
@@ -35,9 +37,10 @@ public final class PluginPipeline implements AutoCloseable {
             throws PluginExecutionException {
         JsonNode current = requireObject(arguments == null ? null : arguments.deepCopy(), "tool arguments");
         if (executor == null) return current;
+        long stageDeadline = deadlineAfter(stageTimeout);
         for (PluginRegistry.RuntimePlugin runtime : registry.runtimePlugins(PluginHook.TOOL_PRE_INVOKE)) {
             ToolPreInvokeContext context = ToolPreInvokeContext.of(name, current, principal, serverId, audience);
-            PluginDecision decision = invoke(runtime, () -> runtime.plugin().onToolPreInvoke(context));
+            PluginDecision decision = invoke(runtime, stageDeadline, () -> runtime.plugin().onToolPreInvoke(context));
             if (decision == null) continue;
             if (!decision.allowed()) {
                 if (runtime.mode() == PluginMode.PERMISSIVE) {
@@ -61,9 +64,10 @@ public final class PluginPipeline implements AutoCloseable {
         JsonNode current = result == null ? null : result.deepCopy();
         TaskEnvelope taskEnvelope = TaskEnvelope.capture(current);
         if (executor == null) return current;
+        long stageDeadline = deadlineAfter(stageTimeout);
         for (PluginRegistry.RuntimePlugin runtime : registry.runtimePlugins(PluginHook.TOOL_POST_INVOKE)) {
             ToolPostInvokeContext context = ToolPostInvokeContext.of(name, arguments, current, principal, serverId, audience);
-            PluginDecision decision = invoke(runtime, () -> runtime.plugin().onToolPostInvoke(context));
+            PluginDecision decision = invoke(runtime, stageDeadline, () -> runtime.plugin().onToolPostInvoke(context));
             if (decision == null) continue;
             if (!decision.allowed()) {
                 if (runtime.mode() == PluginMode.PERMISSIVE) {
@@ -87,12 +91,22 @@ public final class PluginPipeline implements AutoCloseable {
         return current;
     }
 
-    private PluginDecision invoke(PluginRegistry.RuntimePlugin runtime, Callable<PluginDecision> call)
+    private PluginDecision invoke(PluginRegistry.RuntimePlugin runtime, long stageDeadline, Callable<PluginDecision> call)
             throws PluginExecutionException {
-        long deadline = System.nanoTime() + timeout.toNanos();
+        long now = System.nanoTime();
+        long stageRemaining = remainingNanos(stageDeadline, now);
+        if (stageRemaining <= 0) {
+            return handleFailure(runtime, PluginExecutionException.Kind.TIMEOUT, "Plugin stage timed out", null);
+        }
+        long perPluginDeadline = saturatedAdd(now, timeout.toNanos());
+        long deadline = Math.min(perPluginDeadline, stageDeadline);
+        long permitBudget = remainingNanos(deadline, System.nanoTime());
+        if (permitBudget <= 0) {
+            return handleFailure(runtime, PluginExecutionException.Kind.TIMEOUT, "Plugin policy timed out", null);
+        }
         boolean acquired;
         try {
-            acquired = permits.tryAcquire(timeout.toNanos(), TimeUnit.NANOSECONDS);
+            acquired = permits.tryAcquire(permitBudget, TimeUnit.NANOSECONDS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new PluginExecutionException(PluginExecutionException.Kind.FAILURE, "Plugin policy interrupted");
@@ -169,6 +183,19 @@ public final class PluginPipeline implements AutoCloseable {
             JsonNode id = candidate.get("taskId");
             return id != null && id.isTextual() && taskId.equals(id.asText());
         }
+    }
+
+    private static long deadlineAfter(Duration duration) {
+        return saturatedAdd(System.nanoTime(), duration.toNanos());
+    }
+
+    private static long saturatedAdd(long base, long delta) {
+        if (delta > 0 && base > Long.MAX_VALUE - delta) return Long.MAX_VALUE;
+        return base + delta;
+    }
+
+    private static long remainingNanos(long deadline, long now) {
+        return deadline <= now ? 0L : deadline - now;
     }
 
     private static JsonNode requireObject(JsonNode node, String label) {

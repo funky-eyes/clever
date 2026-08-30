@@ -196,6 +196,42 @@ class PluginPipelineTest {
         }
     }
 
+    @Test void wholeHookStageHasAbsoluteBudgetAcrossMultiplePlugins() throws Exception {
+        AtomicInteger completed = new AtomicInteger();
+        CleverPlugin first = plugin("first-slow", 1, PluginMode.ENFORCE_IGNORE_ERROR,
+                Set.of(PluginHook.TOOL_PRE_INVOKE), c -> {
+                    Thread.sleep(45); completed.incrementAndGet(); return PluginDecision.allow(c.arguments());
+                });
+        CleverPlugin second = plugin("second-slow", 2, PluginMode.ENFORCE,
+                Set.of(PluginHook.TOOL_PRE_INVOKE), c -> {
+                    Thread.sleep(45); completed.incrementAndGet(); return PluginDecision.allow(c.arguments());
+                });
+        try (PluginPipeline pipeline = new PluginPipeline(new PluginRegistry(true, List.of(first, second)),
+                new PluginExecutionSettings(Duration.ofMillis(100), Duration.ofMillis(60), 2))) {
+            long started = System.nanoTime();
+            assertThatThrownBy(() -> pipeline.beforeTool("t", JSON.createObjectNode(), Principal.bootstrap(), "s", "model"))
+                    .isInstanceOfSatisfying(PluginExecutionException.class,
+                            e -> assertThat(e.kind()).isEqualTo(PluginExecutionException.Kind.TIMEOUT));
+            Duration elapsed = Duration.ofNanos(System.nanoTime() - started);
+            assertThat(elapsed).isLessThan(Duration.ofMillis(160));
+            assertThat(completed.get()).isLessThanOrEqualTo(1);
+        }
+    }
+
+    @Test void ignoredStageTimeoutNeverExecutesLaterPluginAfterBudgetIsExhausted() throws Exception {
+        AtomicInteger laterCalls = new AtomicInteger();
+        CleverPlugin first = plugin("first", 1, PluginMode.ENFORCE_IGNORE_ERROR,
+                Set.of(PluginHook.TOOL_PRE_INVOKE), c -> { Thread.sleep(100); return PluginDecision.allow(c.arguments()); });
+        CleverPlugin later = plugin("later", 2, PluginMode.ENFORCE_IGNORE_ERROR,
+                Set.of(PluginHook.TOOL_PRE_INVOKE), c -> { laterCalls.incrementAndGet(); return PluginDecision.allow(c.arguments()); });
+        try (PluginPipeline pipeline = new PluginPipeline(new PluginRegistry(true, List.of(first, later)),
+                new PluginExecutionSettings(Duration.ofMillis(200), Duration.ofMillis(25), 2))) {
+            JsonNode out = pipeline.beforeTool("t", JSON.createObjectNode().put("x", 1), Principal.bootstrap(), "s", "model");
+            assertThat(out.path("x").asInt()).isEqualTo(1);
+            assertThat(laterCalls).hasValue(0);
+        }
+    }
+
     @Test void postPluginsCannotForgeOrRewriteCleverTaskIdentity() throws Exception {
         ObjectNode task = JSON.createObjectNode().put("resultType", "task").put("taskId", "clever-task-1").put("status", "working");
         CleverPlugin rewrite = new CleverPlugin() {
