@@ -27,7 +27,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          BASE=c2c4bd1aa50c6ef7677f55cb66b53021d3945dfe
+          BASE=e7d7ffc4207f4071f33d1ce8a06eb18083666b28
           EXPECTED_EMAIL=jianbin@apache.org
           cp .sync/implement-0.3.34-plugin-discovery.py /tmp/implement-plugin-discovery.py
           python3 -m py_compile /tmp/implement-plugin-discovery.py
@@ -54,8 +54,8 @@ jobs:
           grep -Fq 'config_summary' core/src/main/java/icu/funkye/clever/plugins/PluginApi.java
           grep -Fq 'service-loader|core/src/main/java/icu/funkye/clever/plugins/PluginRegistry.java' scripts/native-image-dynamic-features.expected
 
-          GIT_AUTHOR_NAME='funky-eyes' GIT_AUTHOR_EMAIL="$EXPECTED_EMAIL" GIT_AUTHOR_DATE='2026-08-30T03:00:00Z' \
-          GIT_COMMITTER_NAME='funky-eyes' GIT_COMMITTER_EMAIL="$EXPECTED_EMAIL" GIT_COMMITTER_DATE='2026-08-30T03:00:00Z' \
+          GIT_AUTHOR_NAME='funky-eyes' GIT_AUTHOR_EMAIL="$EXPECTED_EMAIL" GIT_AUTHOR_DATE='2026-08-30T03:10:00Z' \
+          GIT_COMMITTER_NAME='funky-eyes' GIT_COMMITTER_EMAIL="$EXPECTED_EMAIL" GIT_COMMITTER_DATE='2026-08-30T03:10:00Z' \
             git commit -m 'Add plugin discovery foundation'
           TARGET=$(git rev-parse HEAD)
           test "$(git rev-parse HEAD^)" = "$BASE"
