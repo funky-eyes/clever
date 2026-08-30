@@ -1,3 +1,3 @@
-trigger=2026-08-30T11:00:00+08:00
-base=c2c4bd1aa50c6ef7677f55cb66b53021d3945dfe
+trigger=2026-08-30T11:12:00+08:00
+base=e7d7ffc4207f4071f33d1ce8a06eb18083666b28
 target=contextforge-1.0.8-plugin-discovery
