@@ -29,11 +29,15 @@ jobs:
           BASE=f2e5ae0bf50497fab2ac5fb939aaa597ce6c4683
           EXPECTED_EMAIL=jianbin@apache.org
           cp .sync/implement-plugin-pipeline.py /tmp/implement-plugin-pipeline.py
+          cp .sync/finalize-plugin-pipeline.py /tmp/finalize-plugin-pipeline.py
+          python3 -m py_compile /tmp/implement-plugin-pipeline.py /tmp/finalize-plugin-pipeline.py
+          python3 /tmp/finalize-plugin-pipeline.py sanitize
           python3 -m py_compile /tmp/implement-plugin-pipeline.py
           git fetch origin chatgpt-sync-candidate-0334
           test "$(git rev-parse origin/chatgpt-sync-candidate-0334)" = "$BASE"
           git checkout --detach "$BASE"
           python3 /tmp/implement-plugin-pipeline.py
+          python3 /tmp/finalize-plugin-pipeline.py product
           git diff --check
           git add core/src/main/java core/src/test/java
           test -z "$(git ls-files --others --exclude-standard)"
