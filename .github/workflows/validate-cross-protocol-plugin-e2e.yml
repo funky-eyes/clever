@@ -1,0 +1,40 @@
+name: Validate cross-protocol plugin E2E
+
+on:
+  push:
+    branches: [chatgpt-sync-bootstrap]
+    paths: ['.sync/CROSS_PROTOCOL_PLUGIN_E2E_READY']
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: graalvm/setup-graalvm@v1
+        with:
+          java-version: '25'
+          distribution: graalvm
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          cache: maven
+      - name: Materialize cross-protocol E2E without promotion
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE=$(head -n1 .sync/CROSS_PROTOCOL_PLUGIN_E2E_READY)
+          cp .sync/add-cross-protocol-plugin-e2e.py /tmp/add-cross-protocol-plugin-e2e.py
+          python3 -m py_compile /tmp/add-cross-protocol-plugin-e2e.py
+          git checkout --detach "$BASE"
+          test "$(git rev-parse HEAD)" = "$BASE"
+          python3 /tmp/add-cross-protocol-plugin-e2e.py
+          git diff --check
+          ./scripts/check-native-image-metadata.sh
+          ./scripts/check-native-image-dynamic-features.py
+          mvn -B -ntp test
+          test "$(git rev-parse HEAD)" = "$BASE"
+          echo "CROSS_PROTOCOL_PLUGIN_E2E_VALIDATED_BASE=$BASE"
