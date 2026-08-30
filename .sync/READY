@@ -1,4 +1,4 @@
-base=c727b8f01e690b7c0bea155bf48b037b34c9d292
+base=449c2cc63fda7abb7560ec2a6f1e3b599406990c
 expected_email=jianbin@apache.org
-trigger=20260830T1108+0800
-mode=0.3.34-grpc-stream-task-migration-test-fix-jvm-gate
+trigger=20260830T1112+0800
+mode=0.3.34-grpc-stream-task-principal-fixture-jvm-gate
