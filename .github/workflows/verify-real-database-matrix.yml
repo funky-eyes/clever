@@ -61,7 +61,9 @@ jobs:
           CLEVER_TEST_POSTGRES_PASSWORD: clever
         run: |
           set -euo pipefail
-          TARGET=f2e5ae0bf50497fab2ac5fb939aaa597ce6c4683
+          TARGET=$(head -n1 .sync/REAL_DB_READY)
+          test -n "$TARGET"
+          git fetch origin "$TARGET"
           git checkout --detach "$TARGET"
           test "$(git rev-parse HEAD)" = "$TARGET"
           mvn -B -ntp -pl core -am \
@@ -77,3 +79,4 @@ jobs:
               raise SystemExit(f'unexpected real-db test result: {actual}, expected {expected}')
           print('real database tests exact result:', actual)
           PY
+          echo "REAL_DB_VALIDATED_SHA=$TARGET"
