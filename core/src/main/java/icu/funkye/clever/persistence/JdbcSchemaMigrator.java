@@ -92,7 +92,9 @@ public final class JdbcSchemaMigrator {
                                 ensureColumn(connection, "clever_task_binding", "provider_type",
                                         "VARCHAR(32) NOT NULL DEFAULT 'mcp_gateway'")),
                         new JdbcMigration(7, "provider-neutral task routing",
-                                JdbcSchemaMigrator.this::createProviderTaskBindingTable));
+                                JdbcSchemaMigrator.this::createProviderTaskBindingTable),
+                        new JdbcMigration(8, "durable MCP Apps AppBridge sessions",
+                                JdbcSchemaMigrator.this::createAppBridgeSessionTable));
             }
         };
     }
@@ -231,6 +233,20 @@ public final class JdbcSchemaMigrator {
                 if (!alreadyExists.getAsBoolean()) throw e;
             }
         }
+    }
+
+    private void createAppBridgeSessionTable(Connection connection) throws SQLException {
+        execute(connection, """
+                CREATE TABLE IF NOT EXISTS clever_appbridge_session (
+                  id VARCHAR(64) PRIMARY KEY,
+                  principal_subject VARCHAR(512) NOT NULL,
+                  mcp_session_id VARCHAR(512) NOT NULL,
+                  server_id VARCHAR(36) NOT NULL,
+                  resource_uri VARCHAR(2048) NOT NULL,
+                  created_at BIGINT NOT NULL,
+                  expires_at BIGINT NOT NULL
+                )
+                """);
     }
 
     private void createTables(Connection connection) throws SQLException {
