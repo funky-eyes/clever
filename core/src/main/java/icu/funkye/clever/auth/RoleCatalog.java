@@ -4,7 +4,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
 
-/** ContextForge v1.0.7 built-in RBAC roles, kept as code so bootstrap is deterministic. */
+/** ContextForge-compatible built-in RBAC roles, kept as code so bootstrap is deterministic. */
 public final class RoleCatalog {
     public enum Scope { GLOBAL, TEAM }
     public record RoleDefinition(String name, Scope scope, Set<String> permissions) {
