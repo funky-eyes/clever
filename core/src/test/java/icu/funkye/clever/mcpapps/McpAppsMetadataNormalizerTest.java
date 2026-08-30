@@ -1,0 +1,88 @@
+package icu.funkye.clever.mcpapps;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import org.junit.jupiter.api.Test;
+
+class McpAppsMetadataNormalizerTest {
+    private static final ObjectMapper JSON = new ObjectMapper();
+
+    @Test
+    void canonicalUiMetadataBecomesExtensionMetadataAndOtherNamespacesArePreserved() throws Exception {
+        ObjectNode existing = (ObjectNode) JSON.readTree("""
+                {"com.example/other":{"enabled":true}}
+                """);
+        ObjectNode meta = (ObjectNode) JSON.readTree("""
+                {"ui":{"resourceUri":"ui://widgets/search","audience":["app"]}}
+                """);
+        ObjectNode normalized = McpAppsMetadataNormalizer.normalize(existing, meta);
+        assertThat(normalized.at("/com.example~1other/enabled").asBoolean()).isTrue();
+        assertThat(normalized.at("/io.modelcontextprotocol~1ui/resourceUri").asText())
+                .isEqualTo("ui://widgets/search");
+        assertThat(normalized.at("/io.modelcontextprotocol~1ui/audience/0").asText()).isEqualTo("app");
+    }
+
+    @Test
+    void legacyFlatResourceUriIsSupportedButCanonicalNestedValueWins() throws Exception {
+        ObjectNode legacyOnly = (ObjectNode) JSON.readTree("""
+                {"ui/resourceUri":"ui://widgets/legacy"}
+                """);
+        assertThat(McpAppsMetadataNormalizer.normalize(null, legacyOnly)
+                .at("/io.modelcontextprotocol~1ui/resourceUri").asText())
+                .isEqualTo("ui://widgets/legacy");
+
+        ObjectNode both = (ObjectNode) JSON.readTree("""
+                {"ui":{"resourceUri":"ui://widgets/canonical"},"ui/resourceUri":"ui://widgets/legacy"}
+                """);
+        assertThat(McpAppsMetadataNormalizer.normalize(null, both)
+                .at("/io.modelcontextprotocol~1ui/resourceUri").asText())
+                .isEqualTo("ui://widgets/canonical");
+    }
+
+    @Test
+    void canonicalUiObjectReplacesStaleExistingUiButNotOtherExtensions() throws Exception {
+        ObjectNode existing = (ObjectNode) JSON.readTree("""
+                {
+                  "io.modelcontextprotocol/ui":{"resourceUri":"ui://widgets/stale","old":true},
+                  "com.example/other":{"value":7}
+                }
+                """);
+        ObjectNode meta = (ObjectNode) JSON.readTree("""
+                {"ui":{"resourceUri":"ui://widgets/fresh"}}
+                """);
+        ObjectNode normalized = McpAppsMetadataNormalizer.normalize(existing, meta);
+        assertThat(normalized.at("/io.modelcontextprotocol~1ui/resourceUri").asText())
+                .isEqualTo("ui://widgets/fresh");
+        assertThat(normalized.at("/io.modelcontextprotocol~1ui/old").isMissingNode()).isTrue();
+        assertThat(normalized.at("/com.example~1other/value").asInt()).isEqualTo(7);
+    }
+
+    @Test
+    void malformedMetaDoesNotEraseExistingExtensionMetadata() throws Exception {
+        ObjectNode existing = (ObjectNode) JSON.readTree("""
+                {"io.modelcontextprotocol/ui":{"resourceUri":"ui://widgets/local"}}
+                """);
+        ObjectNode malformed = (ObjectNode) JSON.readTree("""
+                {"ui":"not-an-object","ui/resourceUri":12}
+                """);
+        assertThat(McpAppsMetadataNormalizer.normalize(existing, malformed)).isEqualTo(existing);
+        assertThat(McpAppsMetadataNormalizer.normalize(existing, null)).isEqualTo(existing);
+    }
+
+    @Test
+    void normalizerNeverMutatesCallerOwnedTrees() throws Exception {
+        ObjectNode existing = (ObjectNode) JSON.readTree("""
+                {"com.example/other":{"value":1}}
+                """);
+        ObjectNode meta = (ObjectNode) JSON.readTree("""
+                {"ui":{"resourceUri":"ui://widgets/a"}}
+                """);
+        ObjectNode normalized = McpAppsMetadataNormalizer.normalize(existing, meta);
+        normalized.withObject("com.example/other").put("value", 2);
+        normalized.withObject(McpAppsPolicy.EXTENSION_ID).put("resourceUri", "ui://widgets/b");
+        assertThat(existing.at("/com.example~1other/value").asInt()).isEqualTo(1);
+        assertThat(meta.at("/ui/resourceUri").asText()).isEqualTo("ui://widgets/a");
+    }
+}

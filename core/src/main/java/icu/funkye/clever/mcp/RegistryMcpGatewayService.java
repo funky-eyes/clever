@@ -17,6 +17,7 @@ import icu.funkye.clever.localcatalog.LocalResourceRecord;
 import icu.funkye.clever.localcatalog.LocalToolExecutor;
 import icu.funkye.clever.localcatalog.LocalToolRecord;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
+import icu.funkye.clever.mcpapps.McpAppsMetadataNormalizer;
 import icu.funkye.clever.registry.GatewayRecord;
 import icu.funkye.clever.registry.PromptRecord;
 import icu.funkye.clever.registry.RegistryStore;
@@ -372,7 +373,10 @@ public final class RegistryMcpGatewayService implements McpGatewayService {
         ObjectNode node = JSON.createObjectNode(); node.put("name", tool.name());
         if (tool.description() != null) node.put("description", tool.description()); node.set("inputSchema", tool.inputSchema());
         if (tool.outputSchema() != null) node.set("outputSchema", tool.outputSchema());
-        if (tool.annotations() != null) node.set("annotations", tool.annotations()); if (tool.meta() != null) node.set("_meta", tool.meta()); return node;
+        if (tool.annotations() != null) node.set("annotations", tool.annotations());
+        if (tool.meta() != null) node.set("_meta", tool.meta());
+        setExtensionMetadata(node, null, tool.meta());
+        return node;
     }
 
     private static ObjectNode grpcToolResult(JsonNode payload) {
@@ -445,18 +449,30 @@ public final class RegistryMcpGatewayService implements McpGatewayService {
         ObjectNode node = JSON.createObjectNode(); node.put("name", tool.name());
         if (tool.description() != null) node.put("description", tool.description());
         node.set("inputSchema", tool.inputSchema() == null ? JSON.createObjectNode().put("type", "object") : tool.inputSchema());
-        if (tool.outputSchema() != null) node.set("outputSchema", tool.outputSchema()); if (tool.annotations() != null) node.set("annotations", tool.annotations()); return node;
+        if (tool.outputSchema() != null) node.set("outputSchema", tool.outputSchema());
+        if (tool.annotations() != null) node.set("annotations", tool.annotations());
+        setExtensionMetadata(node, tool.extensionMetadata(), null);
+        return node;
     }
 
     private static ObjectNode resourceJson(ResourceRecord resource) {
         ObjectNode node = JSON.createObjectNode(); node.put("uri", resource.uri()); if (resource.name() != null) node.put("name", resource.name());
         if (resource.description() != null) node.put("description", resource.description()); if (resource.mimeType() != null) node.put("mimeType", resource.mimeType());
-        if (resource.meta() != null) node.set("_meta", resource.meta()); return node;
+        if (resource.meta() != null) node.set("_meta", resource.meta());
+        setExtensionMetadata(node, null, resource.meta());
+        return node;
     }
 
     private static ObjectNode resourceJson(LocalResourceRecord resource) {
         ObjectNode node = JSON.createObjectNode(); node.put("uri", resource.uri()); if (resource.name() != null) node.put("name", resource.name());
-        if (resource.description() != null) node.put("description", resource.description()); if (resource.mimeType() != null) node.put("mimeType", resource.mimeType()); return node;
+        if (resource.description() != null) node.put("description", resource.description()); if (resource.mimeType() != null) node.put("mimeType", resource.mimeType());
+        setExtensionMetadata(node, resource.extensionMetadata(), null);
+        return node;
+    }
+
+    private static void setExtensionMetadata(ObjectNode descriptor, JsonNode existing, JsonNode meta) {
+        ObjectNode normalized = McpAppsMetadataNormalizer.normalize(existing, meta);
+        if (!normalized.isEmpty()) descriptor.set("extensionMetadata", normalized);
     }
 
     private static ObjectNode promptJson(PromptRecord prompt) {
