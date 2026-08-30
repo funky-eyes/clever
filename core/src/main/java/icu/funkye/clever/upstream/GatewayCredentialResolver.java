@@ -12,6 +12,8 @@ import java.util.Map;
 public final class GatewayCredentialResolver {
     public static final String STATIC_BEARER = "static-bearer";
     public static final String STATIC_API_KEY = "static-api-key";
+    public static final String VAULT_BEARER = "vault-bearer";
+    public static final String VAULT_API_KEY = "vault-api-key";
 
     private GatewayCredentialResolver() {}
 
@@ -28,6 +30,8 @@ public final class GatewayCredentialResolver {
             String value = exactCredential(gateway.addHeaders(), "X-API-Key");
             if (value.isBlank()) throw new IllegalArgumentException("static-api-key Gateway requires a non-empty X-API-Key credential");
             rejectOtherCredentialHeaders(gateway.addHeaders(), "x-api-key");
+        } else if (VAULT_BEARER.equals(type) || VAULT_API_KEY.equals(type)) {
+            rejectCredentialHeaders(gateway.addHeaders());
         }
     }
 
@@ -52,12 +56,29 @@ public final class GatewayCredentialResolver {
             if (value.isBlank()) throw new IllegalArgumentException("per-user static-api-key credential must be non-empty");
             rejectOtherCredentialHeaders(scoped, "x-api-key");
             builder.setHeader("X-API-Key", value);
+        } else if (VAULT_BEARER.equals(type)) {
+            validate(gateway);
+            String value = exactCredential(scoped, "Authorization");
+            if (!value.regionMatches(true, 0, "Bearer ", 0, 7) || value.substring(7).trim().isEmpty())
+                throw new IllegalArgumentException("vault-bearer requires a non-empty per-user Bearer Authorization credential");
+            rejectOtherCredentialHeaders(scoped, "authorization");
+            builder.setHeader("authorization", value);
+        } else if (VAULT_API_KEY.equals(type)) {
+            validate(gateway);
+            String value = exactCredential(scoped, "X-API-Key");
+            rejectOtherCredentialHeaders(scoped, "x-api-key");
+            builder.setHeader("X-API-Key", value);
         }
     }
 
     public static boolean isStaticCredential(String authType) {
         String type = normalize(authType);
         return STATIC_BEARER.equals(type) || STATIC_API_KEY.equals(type);
+    }
+
+    public static boolean isPerUserCredential(String authType) {
+        String type = normalize(authType);
+        return VAULT_BEARER.equals(type) || VAULT_API_KEY.equals(type);
     }
 
     private static String optionalCredential(Map<String,String> headers, String required) {
@@ -81,6 +102,14 @@ public final class GatewayCredentialResolver {
         }
         if (found == null || found.isBlank()) throw new IllegalArgumentException("Missing Gateway credential header: " + required);
         return found.trim();
+    }
+
+    private static void rejectCredentialHeaders(Map<String,String> headers) {
+        for (String key : headers.keySet()) {
+            String lower = key.toLowerCase(Locale.ROOT);
+            if ("authorization".equals(lower) || "x-api-key".equals(lower))
+                throw new IllegalArgumentException("Vault-only Gateway must not persist credential header: " + key);
+        }
     }
 
     private static void rejectOtherCredentialHeaders(Map<String,String> headers, String allowedLower) {

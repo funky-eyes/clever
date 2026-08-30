@@ -109,7 +109,9 @@ public final class GatewayRegistryService {
     }
 
     private static boolean requiresCallerScopedAuthentication(GatewayRecord gateway) {
-        if (gateway == null || !"oauth".equalsIgnoreCase(gateway.authType())) return false;
+        if (gateway == null) return false;
+        if (icu.funkye.clever.upstream.GatewayCredentialResolver.isPerUserCredential(gateway.authType())) return true;
+        if (!"oauth".equalsIgnoreCase(gateway.authType())) return false;
         JsonNode config = gateway.oauthConfig();
         if (config == null || !config.isObject()) return false;
         String grant = config.path("grant_type").asText("");
