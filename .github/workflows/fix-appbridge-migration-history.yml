@@ -1,0 +1,57 @@
+name: Fix AppBridge migration history test
+
+on:
+  push:
+    branches: [chatgpt-sync-bootstrap]
+    paths: ['.sync/FIX_APPBRIDGE_MIGRATION_HISTORY']
+
+permissions:
+  contents: write
+
+jobs:
+  fix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Set up GraalVM 25
+        uses: graalvm/setup-graalvm@v1
+        with:
+          java-version: '25'
+          distribution: 'graalvm'
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          cache: 'maven'
+      - name: Update migration history invariant to core v8
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE=9832f82b415116c270e88c3365ea4e0e495c0fd1
+          EXPECTED_EMAIL=jianbin@apache.org
+          git checkout --detach "$BASE"
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('core/src/test/java/icu/funkye/clever/persistence/JdbcSchemaMigratorTest.java')
+          s = p.read_text(encoding='utf-8')
+          old = '''            assertThat(rs.next()).isTrue();\n            assertThat(rs.getInt(1)).isEqualTo(7);\n            assertThat(rs.next()).isFalse();\n'''
+          new = '''            assertThat(rs.next()).isTrue();\n            assertThat(rs.getInt(1)).isEqualTo(7);\n            assertThat(rs.next()).isTrue();\n            assertThat(rs.getInt(1)).isEqualTo(8);\n            assertThat(rs.next()).isFalse();\n'''
+          if old not in s:
+              raise SystemExit('migration history v7 anchor missing')
+          p.write_text(s.replace(old, new, 1), encoding='utf-8')
+          PY
+          git diff --check
+          test "$(git diff --name-only)" = 'core/src/test/java/icu/funkye/clever/persistence/JdbcSchemaMigratorTest.java'
+          git add core/src/test/java/icu/funkye/clever/persistence/JdbcSchemaMigratorTest.java
+          GIT_AUTHOR_NAME='funky-eyes' GIT_AUTHOR_EMAIL="$EXPECTED_EMAIL" GIT_AUTHOR_DATE='2026-08-30T03:55:00Z' \
+          GIT_COMMITTER_NAME='funky-eyes' GIT_COMMITTER_EMAIL="$EXPECTED_EMAIL" GIT_COMMITTER_DATE='2026-08-30T03:55:00Z' \
+            git commit -m 'Update JDBC migration history for AppBridge'
+          TARGET=$(git rev-parse HEAD)
+          test "$(git rev-parse HEAD^)" = "$BASE"
+          test "$(git log -1 --format='%an <%ae>')" = 'funky-eyes <jianbin@apache.org>'
+          test "$(git log -1 --format='%cn <%ce>')" = 'funky-eyes <jianbin@apache.org>'
+          git push origin HEAD:refs/heads/chatgpt-sync-candidate-0334
+          echo "CLEVER_APPBRIDGE_HISTORY_FIX_SHA=$TARGET"
+          ./scripts/check-native-image-metadata.sh
+          ./scripts/check-native-image-dynamic-features.py
+          mvn -B -ntp test
