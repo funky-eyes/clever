@@ -1,0 +1,40 @@
+name: Validate Layer-1 private visibility
+
+on:
+  push:
+    branches: [chatgpt-sync-bootstrap]
+    paths: ['.sync/LAYER1_PRIVATE_VALIDATE']
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: graalvm/setup-graalvm@v1
+        with:
+          java-version: '25'
+          distribution: graalvm
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          cache: maven
+      - name: Materialize and validate Layer-1 visibility without promotion
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE=$(head -n1 .sync/LAYER1_PRIVATE_VALIDATE)
+          cp .sync/harden-layer1-private-visibility.py /tmp/harden-layer1-private-visibility.py
+          python3 -m py_compile /tmp/harden-layer1-private-visibility.py
+          git checkout --detach "$BASE"
+          test "$(git rev-parse HEAD)" = "$BASE"
+          python3 /tmp/harden-layer1-private-visibility.py
+          git diff --check
+          ./scripts/check-native-image-metadata.sh
+          ./scripts/check-native-image-dynamic-features.py
+          mvn -B -ntp test
+          test "$(git rev-parse HEAD)" = "$BASE"
+          echo "LAYER1_PRIVATE_VALIDATED_BASE=$BASE"
