@@ -44,6 +44,8 @@ import icu.funkye.clever.observability.TelemetryTracer;
 import icu.funkye.clever.persistence.StorageBackend;
 import icu.funkye.clever.persistence.StorageBackendFactory;
 import icu.funkye.clever.persistence.StoreRegistry;
+import icu.funkye.clever.plugins.PluginApi;
+import icu.funkye.clever.plugins.PluginRegistry;
 import icu.funkye.clever.registry.GatewayRegistryService;
 import icu.funkye.clever.registry.RegistryStore;
 import icu.funkye.clever.routing.GatewayResponse;
@@ -112,6 +114,7 @@ public final class CleverApplication {
         GrpcMcpToolProvider grpcTools = grpcServices == null ? null
                 : new GrpcMcpToolProvider(grpcServices, new GrpcDynamicInvoker(grpcTargets));
 
+        PluginRegistry plugins = PluginRegistry.discoverFromSystem();
         Router router = new Router(platformMetrics, telemetry);
         router.get("/health", request -> GatewayResponse.json(200,
                 "{\"status\":\"UP\",\"name\":\"clever\",\"protocol\":\"2026-07-28\"}"));
@@ -146,6 +149,7 @@ public final class CleverApplication {
         new IdentityAdminApi(auth, identities, audit).register(router);
         new SearchApi(auth, store, identities, serverStore, roots, localCatalog, a2aAgents).register(router);
         new CatalogApi(auth, store, config).register(router);
+        new PluginApi(auth, plugins).register(router);
         new RootApi(auth, roots, audit).register(router);
         new MetricsApi(auth, platformMetrics, oauthMetrics).register(router);
         new AuditApi(auth, auditStore, audit).register(router);

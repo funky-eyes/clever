@@ -23,7 +23,7 @@ public final class RoleCatalog {
             "prompts.read", "prompts.create", "prompts.update", "prompts.delete",
             "a2a.read", "a2a.create", "a2a.update", "a2a.delete", "a2a.invoke",
             "grpc.read", "grpc.create", "grpc.update", "grpc.delete", "grpc.invoke",
-            "llm.read", "llm.invoke",
+            "llm.read", "llm.invoke", "plugins.read",
             "tokens.create", "tokens.read", "tokens.update", "tokens.revoke");
 
     private static final Set<String> DEVELOPER = Set.of(
@@ -36,18 +36,18 @@ public final class RoleCatalog {
             "prompts.read", "prompts.create", "prompts.update", "prompts.delete",
             "a2a.read", "a2a.create", "a2a.update", "a2a.delete", "a2a.invoke",
             "grpc.read", "grpc.create", "grpc.update", "grpc.delete", "grpc.invoke",
-            "llm.read", "llm.invoke",
+            "llm.read", "llm.invoke", "plugins.read",
             "tokens.create", "tokens.read", "tokens.update", "tokens.revoke");
 
     private static final Set<String> VIEWER = Set.of(
             "admin.dashboard", "admin.overview", "gateways.read", "servers.read", "servers.use",
             "teams.read", "teams.join", "tools.read", "tools.execute", "resources.read", "prompts.read",
-            "a2a.read", "grpc.read", "llm.read", "tokens.create", "tokens.read", "tokens.update", "tokens.revoke");
+            "a2a.read", "grpc.read", "llm.read", "plugins.read", "tokens.create", "tokens.read", "tokens.update", "tokens.revoke");
 
     private static final Set<String> PLATFORM_VIEWER = Set.of(
             "admin.dashboard", "admin.overview", "gateways.read", "servers.read", "servers.use",
             "teams.read", "teams.join", "tools.read", "resources.read", "prompts.read",
-            "a2a.read", "grpc.read", "llm.read", "tokens.create", "tokens.read", "tokens.update", "tokens.revoke");
+            "a2a.read", "grpc.read", "llm.read", "plugins.read", "tokens.create", "tokens.read", "tokens.update", "tokens.revoke");
 
     private static final Map<String, RoleDefinition> BUILT_INS;
     static {

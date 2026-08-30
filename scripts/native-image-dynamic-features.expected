@@ -5,3 +5,4 @@ service-loader|core/src/main/java/icu/funkye/clever/persistence/DatabaseDialectR
 service-loader|core/src/main/java/icu/funkye/clever/persistence/JdbcSchemaMigrator.java|for (JdbcMigrationModule module : ServiceLoader.load(JdbcMigrationModule.class)) registerModule(modules, module);
 service-loader|core/src/main/java/icu/funkye/clever/persistence/JdbcStorageBackend.java|for (JdbcStoreModule module : ServiceLoader.load(JdbcStoreModule.class)) registerModule(modules, module);
 service-loader|core/src/main/java/icu/funkye/clever/persistence/StorageBackendFactory.java|for (StorageBackendProvider provider : ServiceLoader.load(StorageBackendProvider.class)) {
+service-loader|core/src/main/java/icu/funkye/clever/plugins/PluginRegistry.java|List<CleverPlugin> installed = ServiceLoader.load(CleverPlugin.class).stream()
