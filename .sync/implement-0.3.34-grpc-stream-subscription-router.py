@@ -46,6 +46,6 @@ new_ctor = '''    public SubscriptionService(AuthService auth, boolean authRequi
 if old_ctor not in text: raise SystemExit('Subscription constructor anchor missing')
 text = text.replace(old_ctor, new_ctor, 1)
 count = text.count('taskProxy.')
-if count != 2: raise SystemExit(f'expected 2 TaskProxy call sites, got {count}')
+if count != 3: raise SystemExit(f'expected 3 TaskProxy call sites, got {count}')
 text = text.replace('taskProxy.', 'taskRouter.')
 path.write_text(text)
