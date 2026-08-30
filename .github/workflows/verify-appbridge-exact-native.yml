@@ -11,6 +11,7 @@ permissions:
 jobs:
   verify:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
@@ -35,11 +36,11 @@ jobs:
           ./scripts/check-native-image-metadata.sh
           ./scripts/check-native-image-dynamic-features.py
           mvn -B -ntp test
-          mvn -pl core -am -Pnative -DskipTests package
-          BIN=core/target/clever-core-0.3.0-SNAPSHOT-native-runner
+          ./scripts/build-native.sh
+          BIN=core/target/clever
           test -x "$BIN"
           set +e
-          timeout 8s env \
+          timeout --kill-after=10s 8s env \
             CLEVER_PORT=18082 \
             CLEVER_STORAGE=jdbc \
             CLEVER_DB_DIALECT=h2 \
@@ -53,6 +54,7 @@ jobs:
           set -e
           cat /tmp/clever-appbridge-native.log
           test "$STATUS" -eq 124
-          grep -F '2026-07-28' /tmp/clever-appbridge-native.log
+          grep -F 'protocol=2026-07-28' /tmp/clever-appbridge-native.log
+          grep -F 'storage=jdbc/h2' /tmp/clever-appbridge-native.log
           grep -F 'MCP Apps session cleanup enabled' /tmp/clever-appbridge-native.log
           echo "CLEVER_APPBRIDGE_EXACT_NATIVE_SHA=$TARGET"
