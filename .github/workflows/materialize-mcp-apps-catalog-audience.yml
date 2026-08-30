@@ -1,0 +1,63 @@
+name: Materialize MCP Apps catalog and audience
+
+on:
+  push:
+    branches: [chatgpt-sync-bootstrap]
+    paths: ['.sync/MCP_APPS_CATALOG_AUDIENCE_READY']
+
+permissions:
+  contents: write
+
+jobs:
+  materialize:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: graalvm/setup-graalvm@v1
+        with:
+          java-version: '25'
+          distribution: graalvm
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          cache: maven
+      - name: Materialize and gate catalog/audience changes before push
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE=1d860bbaccb2b589b10991478ca11310b4872f79
+          EXPECTED_EMAIL=jianbin@apache.org
+          cp .sync/implement-mcp-apps-catalog-audience.py /tmp/implement.py
+          python3 -m py_compile /tmp/implement.py
+          git fetch origin chatgpt-sync-candidate-0334
+          test "$(git rev-parse origin/chatgpt-sync-candidate-0334)" = "$BASE"
+          git checkout --detach "$BASE"
+          python3 /tmp/implement.py
+          # Correct the fixed-registry fixture to the current GatewayRecord contract.
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('core/src/test/java/icu/funkye/clever/mcp/McpAppsAudienceIntegrationTest.java')
+          s=p.read_text()
+          old='new GatewayRecord("g1","g","http://example.test/mcp",true,null,null,null,null,null,null,Visibility.PRIVATE,null,"bootstrap",1,1,0)'
+          new='new GatewayRecord("g1", "g", "http://example.test/mcp", "streamable_http", "open", null, true, Visibility.PRIVATE, null, "bootstrap", Map.of(), List.of(), 1, 1, 0, 1, 0, 0)'
+          if s.count(old) != 1: raise SystemExit('GatewayRecord test fixture anchor mismatch')
+          p.write_text(s.replace(old,new))
+          PY
+          git diff --check
+          ./scripts/check-native-image-metadata.sh
+          ./scripts/check-native-image-dynamic-features.py
+          mvn -B -ntp test
+          git add core/src/main/java core/src/test/java
+          test -z "$(git ls-files --others --exclude-standard)"
+          GIT_AUTHOR_NAME='funky-eyes' GIT_AUTHOR_EMAIL="$EXPECTED_EMAIL" \
+          GIT_COMMITTER_NAME='funky-eyes' GIT_COMMITTER_EMAIL="$EXPECTED_EMAIL" \
+            git commit -m 'Enforce MCP Apps catalog audience policy'
+          TARGET=$(git rev-parse HEAD)
+          test "$(git rev-parse HEAD^)" = "$BASE"
+          test "$(git log -1 --format='%an <%ae>')" = 'funky-eyes <jianbin@apache.org>'
+          test "$(git log -1 --format='%cn <%ce>')" = 'funky-eyes <jianbin@apache.org>'
+          # Re-fetch immediately before push; never overwrite a concurrent candidate update.
+          git fetch origin chatgpt-sync-candidate-0334
+          test "$(git rev-parse origin/chatgpt-sync-candidate-0334)" = "$BASE"
+          git push origin HEAD:refs/heads/chatgpt-sync-candidate-0334
+          echo "CLEVER_MCP_APPS_CATALOG_AUDIENCE_SHA=$TARGET"
