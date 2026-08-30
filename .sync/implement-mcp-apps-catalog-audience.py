@@ -8,14 +8,12 @@ def replace(path, old, new):
     if s.count(old)!=1: raise SystemExit(f'anchor mismatch {path}: {s.count(old)} for {old[:100]!r}')
     write(path,s.replace(old,new))
 
-# Request-aware capabilities without breaking simple service implementations.
 replace('core/src/main/java/icu/funkye/clever/mcp/McpGatewayService.java',
 '''    ObjectNode capabilities();
     ArrayNode listTools(GatewayRequest request) throws Exception;''',
 '''    ObjectNode capabilities();
     default ObjectNode capabilities(GatewayRequest request) { return capabilities(); }
     ArrayNode listTools(GatewayRequest request) throws Exception;''')
-
 replace('core/src/main/java/icu/funkye/clever/mcp/McpGatewayHandler.java',
 '''                case "server/discover" -> discover(envelope.id());''',
 '''                case "server/discover" -> discover(envelope.id(), request);''')
@@ -31,18 +29,14 @@ replace('core/src/main/java/icu/funkye/clever/mcp/McpGatewayHandler.java',
         result.putArray("supportedVersions").add(PROTOCOL_VERSION);
         result.set("capabilities", service.capabilities(request));''')
 
-# Registry gets one policy object and one shared audience-aware execution path.
 p='core/src/main/java/icu/funkye/clever/mcp/RegistryMcpGatewayService.java'
 s=read(p)
-s=s.replace('import icu.funkye.clever.mcpapps.McpAppsMetadataNormalizer;\n',
-'''import icu.funkye.clever.mcpapps.McpAppsMetadataNormalizer;
+s=s.replace('import icu.funkye.clever.mcpapps.McpAppsMetadataNormalizer;\n','''import icu.funkye.clever.mcpapps.McpAppsMetadataNormalizer;
 import icu.funkye.clever.mcpapps.McpAppsPolicy;
 ''')
-s=s.replace('    private final GrpcMcpToolProvider grpcTools;\n',
-'''    private final GrpcMcpToolProvider grpcTools;
+s=s.replace('    private final GrpcMcpToolProvider grpcTools;\n','''    private final GrpcMcpToolProvider grpcTools;
     private final McpAppsPolicy mcpApps;
 ''')
-# Final constructor remains compatibility entrypoint.
 old='''    public RegistryMcpGatewayService(RegistryStore store, McpUpstreamClient upstream, TaskStore taskStore,
                                      ServerStore serverStore, ServerRecord serverScope,
                                      LocalCatalogStore localCatalog, LocalToolExecutor localToolExecutor,
@@ -90,7 +84,6 @@ new='''    public RegistryMcpGatewayService(RegistryStore store, McpUpstreamClie
 '''
 if s.count(old)!=1: raise SystemExit('registry final constructor anchor')
 s=s.replace(old,new)
-# Add request-aware app capability, merging extension map rather than replacing tasks.
 anchor='''    @Override
     public ArrayNode listTools(GatewayRequest request) throws Exception {'''
 insert='''    @Override
@@ -107,18 +100,14 @@ insert='''    @Override
 '''+anchor
 if s.count(anchor)!=1: raise SystemExit('listTools anchor')
 s=s.replace(anchor,insert)
-# List filtering for federated/local only; A2A/gRPC have no Apps audience and remain model-facing.
 s=s.replace('''            ObjectNode node = toolJson(tool);
-            if (McpHeaderCodec.validToolDefinition(node)) result.add(node);''',
-'''            ObjectNode node = toolJson(tool);
+            if (McpHeaderCodec.validToolDefinition(node)) result.add(node);''','''            ObjectNode node = toolJson(tool);
             if (!modelVisible(node.path("extensionMetadata"))) continue;
             if (McpHeaderCodec.validToolDefinition(node)) result.add(node);''',1)
 s=s.replace('''                ObjectNode node = toolJson(tool);
-                if (McpHeaderCodec.validToolDefinition(node)) result.add(node);''',
-'''                ObjectNode node = toolJson(tool);
+                if (McpHeaderCodec.validToolDefinition(node)) result.add(node);''','''                ObjectNode node = toolJson(tool);
                 if (!modelVisible(node.path("extensionMetadata"))) continue;
                 if (McpHeaderCodec.validToolDefinition(node)) result.add(node);''',1)
-# Refactor callTool to common audience.
 old='''    @Override
     public JsonNode callTool(String name, JsonNode params, GatewayRequest request) throws Exception {
         requirePermission(request.principal(), "tools.execute");'''
@@ -127,7 +116,6 @@ new='''    @Override
         return callToolForAudience(name, params, request, ToolAudience.MODEL);
     }
 
-    /** AppBridge entrypoint: identical routing/execution semantics, but only app-visible tools are callable. */
     public JsonNode callAppTool(String name, JsonNode params, GatewayRequest request) throws Exception {
         if (!mcpApps.enabled()) throw new McpServiceException(-32601, "MCP Apps support is disabled");
         return callToolForAudience(name, params, request, ToolAudience.APP);
@@ -138,26 +126,19 @@ new='''    @Override
         requirePermission(request.principal(), "tools.execute");'''
 if s.count(old)!=1: raise SystemExit('callTool anchor')
 s=s.replace(old,new)
-# Apply audience filters to federated and local streams before exact-one resolution.
 s=s.replace('''.filter(value -> PermissionPolicy.can(request.principal(), "tools.execute", value.visibility(), value.teamId(), value.ownerId()))
-                .toList();''',
-'''.filter(value -> PermissionPolicy.can(request.principal(), "tools.execute", value.visibility(), value.teamId(), value.ownerId()))
+                .toList();''','''.filter(value -> PermissionPolicy.can(request.principal(), "tools.execute", value.visibility(), value.teamId(), value.ownerId()))
                 .filter(value -> audienceVisible(audience, McpAppsMetadataNormalizer.normalize(null, value.meta())))
                 .toList();''',1)
-s=s.replace('''.filter(value -> PermissionPolicy.can(request.principal(), "tools.execute", value.visibility(), value.teamId(), value.ownerId()));''',
-'''.filter(value -> PermissionPolicy.can(request.principal(), "tools.execute", value.visibility(), value.teamId(), value.ownerId()))
+s=s.replace('''.filter(value -> PermissionPolicy.can(request.principal(), "tools.execute", value.visibility(), value.teamId(), value.ownerId()));''','''.filter(value -> PermissionPolicy.can(request.principal(), "tools.execute", value.visibility(), value.teamId(), value.ownerId()))
                 .filter(value -> audienceVisible(audience, value.extensionMetadata()));''',1)
-# A2A/gRPC are model-only until they explicitly carry extension metadata.
 s=s.replace('''        Optional<A2AAgentRecord> a2a = Optional.empty();
-        if (a2aAgents != null && name != null && name.startsWith("a2a_") && request.principal().hasPermission("a2a.invoke")) {''',
-'''        Optional<A2AAgentRecord> a2a = Optional.empty();
+        if (a2aAgents != null && name != null && name.startsWith("a2a_") && request.principal().hasPermission("a2a.invoke")) {''','''        Optional<A2AAgentRecord> a2a = Optional.empty();
         if (audience == ToolAudience.MODEL && a2aAgents != null && name != null && name.startsWith("a2a_")
                 && request.principal().hasPermission("a2a.invoke")) {''')
 s=s.replace('''        Optional<GrpcMcpToolProvider.Binding> grpc = grpcTools == null
-                ? Optional.empty() : grpcTools.findForInvoke(name, request.principal())''',
-'''        Optional<GrpcMcpToolProvider.Binding> grpc = audience != ToolAudience.MODEL || grpcTools == null
+                ? Optional.empty() : grpcTools.findForInvoke(name, request.principal())''','''        Optional<GrpcMcpToolProvider.Binding> grpc = audience != ToolAudience.MODEL || grpcTools == null
                 ? Optional.empty() : grpcTools.findForInvoke(name, request.principal())''')
-# helper methods near requireTasksAvailable.
 anchor='''    private void requireTasksAvailable() {'''
 helpers='''    private boolean modelVisible(JsonNode extensionMetadata) {
         return !mcpApps.enabled() || mcpApps.modelVisible(extensionMetadata);
@@ -174,17 +155,14 @@ helpers='''    private boolean modelVisible(JsonNode extensionMetadata) {
 if s.count(anchor)!=1: raise SystemExit('tasks helper anchor')
 s=s.replace(anchor,helpers)
 s=s.replace('''    private enum EntityKind { TOOL, RESOURCE, PROMPT, A2A, GRPC }
-}''',
-'''    private enum ToolAudience { MODEL, APP }
+}''','''    private enum ToolAudience { MODEL, APP }
     private enum EntityKind { TOOL, RESOURCE, PROMPT, A2A, GRPC }
 }''')
 write(p,s)
 
-# Local catalog CRUD accepts, validates and returns canonical extensionMetadata.
 p='core/src/main/java/icu/funkye/clever/localcatalog/LocalCatalogManagementApi.java'
 s=read(p)
-s=s.replace('import icu.funkye.clever.registry.Visibility;\n',
-'''import icu.funkye.clever.registry.Visibility;
+s=s.replace('import icu.funkye.clever.registry.Visibility;\n','''import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.mcpapps.McpAppsPolicy;
 ''')
 s=s.replace('''    private final OpenApiSchemaCompatibilityService openApiSchemas;
@@ -224,41 +202,33 @@ new='''    public LocalCatalogManagementApi(LocalCatalogStore catalog, ServerSto
 '''
 if s.count(old)!=1: raise SystemExit('local constructor anchor')
 s=s.replace(old,new)
-# create tool metadata after URL parsing.
 s=s.replace('''        String url = requiredText(body, "url");
-        String baseUrl = nullableText(body, "base_url");''',
-'''        String url = requiredText(body, "url");
+        String baseUrl = nullableText(body, "base_url");''','''        String url = requiredText(body, "url");
         JsonNode extensionMetadata = objectOrNull(first(body, "extensionMetadata", "extension_metadata"));
         mcpApps.validateToolExtensionMetadata(extensionMetadata);
         String baseUrl = nullableText(body, "base_url");''',1)
 s=s.replace('''                objectOrEmpty(first(body, "headers")), objectOrDefault(first(body, "input_schema", "inputSchema"), defaultInputSchema()),
                 copyOrNull(first(body, "output_schema", "outputSchema")), copyOrNull(body.get("annotations")),
-                nullableText(body, "jsonpath_filter"),''',
-'''                objectOrEmpty(first(body, "headers")), objectOrDefault(first(body, "input_schema", "inputSchema"), defaultInputSchema()),
+                nullableText(body, "jsonpath_filter"),''','''                objectOrEmpty(first(body, "headers")), objectOrDefault(first(body, "input_schema", "inputSchema"), defaultInputSchema()),
                 copyOrNull(first(body, "output_schema", "outputSchema")), copyOrNull(body.get("annotations")),
                 extensionMetadata, nullableText(body, "jsonpath_filter"),''',1)
-# update tool extension field.
 s=s.replace('''        String url = body.has("url") ? requiredText(body, "url") : existing.url();
-        String baseUrl = body.has("base_url") ? nullableText(body, "base_url") : existing.baseUrl();''',
-'''        String url = body.has("url") ? requiredText(body, "url") : existing.url();
+        String baseUrl = body.has("base_url") ? nullableText(body, "base_url") : existing.baseUrl();''','''        String url = body.has("url") ? requiredText(body, "url") : existing.url();
         JsonNode extensionMetadata = hasAny(body, "extensionMetadata", "extension_metadata")
                 ? objectOrNull(first(body, "extensionMetadata", "extension_metadata")) : existing.extensionMetadata();
         mcpApps.validateToolExtensionMetadata(extensionMetadata);
         String baseUrl = body.has("base_url") ? nullableText(body, "base_url") : existing.baseUrl();''',1)
 s=s.replace('''                hasAny(body, "output_schema", "outputSchema") ? copyOrNull(first(body, "output_schema", "outputSchema")) : existing.outputSchema(),
                 body.has("annotations") ? copyOrNull(body.get("annotations")) : existing.annotations(),
-                body.has("jsonpath_filter") ?''',
-'''                hasAny(body, "output_schema", "outputSchema") ? copyOrNull(first(body, "output_schema", "outputSchema")) : existing.outputSchema(),
+                body.has("jsonpath_filter") ?''','''                hasAny(body, "output_schema", "outputSchema") ? copyOrNull(first(body, "output_schema", "outputSchema")) : existing.outputSchema(),
                 body.has("annotations") ? copyOrNull(body.get("annotations")) : existing.annotations(),
                 extensionMetadata,
                 body.has("jsonpath_filter") ?''',1)
-# create resource canonical constructor.
 s=s.replace('''        Scope scope = createScope(request.principal(), body, "resources.create");
         long now = System.currentTimeMillis();
         LocalResourceRecord created = catalog.createResource(new LocalResourceRecord(UUID.randomUUID().toString(), uri,
                 requiredText(body, "name"), nullableText(body, "description"), firstText(body, "mime_type", "mimeType"),
-                nullableText(body, "content"), arrayOrEmpty(body.get("tags")), bool(body, "enabled", bool(body, "is_active", true)),''',
-'''        Scope scope = createScope(request.principal(), body, "resources.create");
+                nullableText(body, "content"), arrayOrEmpty(body.get("tags")), bool(body, "enabled", bool(body, "is_active", true)),''','''        Scope scope = createScope(request.principal(), body, "resources.create");
         long now = System.currentTimeMillis();
         String mimeType = firstText(body, "mime_type", "mimeType");
         JsonNode extensionMetadata = objectOrNull(first(body, "extensionMetadata", "extension_metadata"));
@@ -266,10 +236,8 @@ s=s.replace('''        Scope scope = createScope(request.principal(), body, "res
         LocalResourceRecord created = catalog.createResource(new LocalResourceRecord(UUID.randomUUID().toString(), uri,
                 requiredText(body, "name"), nullableText(body, "description"), mimeType,
                 nullableText(body, "content"), extensionMetadata, arrayOrEmpty(body.get("tags")), bool(body, "enabled", bool(body, "is_active", true)),''',1)
-# update resource.
 s=s.replace('''        String uri = body.has("uri") ? requiredText(body, "uri") : existing.uri();
-        Optional<LocalResourceRecord> conflict = catalog.findResourceByUri(uri);''',
-'''        String uri = body.has("uri") ? requiredText(body, "uri") : existing.uri();
+        Optional<LocalResourceRecord> conflict = catalog.findResourceByUri(uri);''','''        String uri = body.has("uri") ? requiredText(body, "uri") : existing.uri();
         String mimeType = hasAny(body, "mime_type", "mimeType") ? firstText(body, "mime_type", "mimeType") : existing.mimeType();
         JsonNode extensionMetadata = hasAny(body, "extensionMetadata", "extension_metadata")
                 ? objectOrNull(first(body, "extensionMetadata", "extension_metadata")) : existing.extensionMetadata();
@@ -278,47 +246,36 @@ s=s.replace('''        String uri = body.has("uri") ? requiredText(body, "uri") 
 s=s.replace('''                body.has("description") ? nullableText(body, "description") : existing.description(),
                 hasAny(body, "mime_type", "mimeType") ? firstText(body, "mime_type", "mimeType") : existing.mimeType(),
                 body.has("content") ? nullableText(body, "content") : existing.content(),
-                body.has("tags") ?''',
-'''                body.has("description") ? nullableText(body, "description") : existing.description(),
+                body.has("tags") ?''','''                body.has("description") ? nullableText(body, "description") : existing.description(),
                 mimeType,
                 body.has("content") ? nullableText(body, "content") : existing.content(),
                 extensionMetadata,
                 body.has("tags") ?''',1)
-# JSON output.
-s=s.replace('''        if (value.annotations() != null) node.set("annotations", value.annotations()); nullable(node, "jsonpath_filter", value.jsonPathFilter());''',
-'''        if (value.annotations() != null) node.set("annotations", value.annotations());
+s=s.replace('''        if (value.annotations() != null) node.set("annotations", value.annotations()); nullable(node, "jsonpath_filter", value.jsonPathFilter());''','''        if (value.annotations() != null) node.set("annotations", value.annotations());
         if (value.extensionMetadata() != null) node.set("extensionMetadata", value.extensionMetadata());
         nullable(node, "jsonpath_filter", value.jsonPathFilter());''',1)
 s=s.replace('''        nullable(node, "name", value.name()); nullable(node, "description", value.description()); nullable(node, "mimeType", value.mimeType());
-        if (revealContent) nullable(node, "content", value.content());''',
-'''        nullable(node, "name", value.name()); nullable(node, "description", value.description()); nullable(node, "mimeType", value.mimeType());
+        if (revealContent) nullable(node, "content", value.content());''','''        nullable(node, "name", value.name()); nullable(node, "description", value.description()); nullable(node, "mimeType", value.mimeType());
         if (value.extensionMetadata() != null) node.set("extensionMetadata", value.extensionMetadata());
         if (revealContent) nullable(node, "content", value.content());''',1)
 write(p,s)
 
-# Application constructs one shared policy object and passes it to all MCP Apps-aware surfaces.
 p='core/src/main/java/icu/funkye/clever/CleverApplication.java'; s=read(p)
-s=s.replace('import icu.funkye.clever.mcpapps.McpAppsSettings;\n',
-'''import icu.funkye.clever.mcpapps.McpAppsSettings;
+s=s.replace('import icu.funkye.clever.mcpapps.McpAppsSettings;\n','''import icu.funkye.clever.mcpapps.McpAppsSettings;
 import icu.funkye.clever.mcpapps.McpAppsPolicy;
 ''')
 s=s.replace('''        McpAppsSettings mcpAppsSettings = McpAppsSettings.fromSystem();
-        AppBridgeSessionCleanupService appBridgeCleanup = new AppBridgeSessionCleanupService(''',
-'''        McpAppsSettings mcpAppsSettings = McpAppsSettings.fromSystem();
+        AppBridgeSessionCleanupService appBridgeCleanup = new AppBridgeSessionCleanupService(''','''        McpAppsSettings mcpAppsSettings = McpAppsSettings.fromSystem();
         McpAppsPolicy mcpAppsPolicy = new McpAppsPolicy(mcpAppsSettings.enabled());
         AppBridgeSessionCleanupService appBridgeCleanup = new AppBridgeSessionCleanupService(''')
-s=s.replace('''                        localToolExecutor, a2aAgents, a2aExecutor, platformMetrics, grpcTools), auth,''',
-'''                        localToolExecutor, a2aAgents, a2aExecutor, platformMetrics, grpcTools, mcpAppsPolicy), auth,''',1)
+s=s.replace('''                        localToolExecutor, a2aAgents, a2aExecutor, platformMetrics, grpcTools), auth,''','''                        localToolExecutor, a2aAgents, a2aExecutor, platformMetrics, grpcTools, mcpAppsPolicy), auth,''',1)
 s=s.replace('''            new LocalCatalogManagementApi(localCatalog, serverStore, auth, identities, registryChanges, audit,
-                    new OpenApiSchemaCompatibilityService(config)).register(router);''',
-'''            new LocalCatalogManagementApi(localCatalog, serverStore, auth, identities, registryChanges, audit,
+                    new OpenApiSchemaCompatibilityService(config)).register(router);''','''            new LocalCatalogManagementApi(localCatalog, serverStore, auth, identities, registryChanges, audit,
                     new OpenApiSchemaCompatibilityService(config), mcpAppsPolicy).register(router);''')
 write(p,s)
 
-# Virtual server passes shared policy through; all old ctors stay compatible with disabled policy.
 p='core/src/main/java/icu/funkye/clever/servers/VirtualServerMcpHandler.java'; s=read(p)
-s=s.replace('import icu.funkye.clever.mcp.McpGatewayHandler;\n',
-'''import icu.funkye.clever.mcp.McpGatewayHandler;
+s=s.replace('import icu.funkye.clever.mcp.McpGatewayHandler;\n','''import icu.funkye.clever.mcp.McpGatewayHandler;
 import icu.funkye.clever.mcpapps.McpAppsPolicy;
 ''')
 s=s.replace('    private final GrpcMcpToolProvider grpcTools;\n','''    private final GrpcMcpToolProvider grpcTools;
@@ -351,31 +308,22 @@ s=s.replace('''        this.grpcTools = grpcTools;
     }''','''        this.grpcTools = grpcTools;
         this.mcpApps = java.util.Objects.requireNonNull(mcpApps, "mcpApps");
     }''',1)
-s=s.replace('''                        a2aAgents, a2aExecutor, metrics, grpcTools),''',
-'''                        a2aAgents, a2aExecutor, metrics, grpcTools, mcpApps),''')
+s=s.replace('''                        a2aAgents, a2aExecutor, metrics, grpcTools),''','''                        a2aAgents, a2aExecutor, metrics, grpcTools, mcpApps),''')
 write(p,s)
-# Application virtual constructor gets policy.
 p='core/src/main/java/icu/funkye/clever/CleverApplication.java'; s=read(p)
-s=s.replace('''                localToolExecutor, a2aAgents, a2aExecutor, platformMetrics, grpcTools));''',
-'''                localToolExecutor, a2aAgents, a2aExecutor, platformMetrics, grpcTools, mcpAppsPolicy));''',1)
+s=s.replace('''                localToolExecutor, a2aAgents, a2aExecutor, platformMetrics, grpcTools));''','''                localToolExecutor, a2aAgents, a2aExecutor, platformMetrics, grpcTools, mcpAppsPolicy));''',1)
 write(p,s)
 
-# Focused audience/capability test with fake registry/local store; avoids network.
 write('core/src/test/java/icu/funkye/clever/mcp/McpAppsAudienceIntegrationTest.java', r'''package icu.funkye.clever.mcp;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.auth.Principal;
-import icu.funkye.clever.localcatalog.LocalCatalogStore;
-import icu.funkye.clever.localcatalog.LocalPromptRecord;
-import icu.funkye.clever.localcatalog.LocalResourceRecord;
-import icu.funkye.clever.localcatalog.LocalToolRecord;
-import icu.funkye.clever.localcatalog.LocalToolExecutor;
 import icu.funkye.clever.mcpapps.McpAppsPolicy;
+import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.registry.*;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.tasks.TaskBinding;
@@ -397,7 +345,7 @@ class McpAppsAudienceIntegrationTest {
                 Visibility.PRIVATE, null, "bootstrap", 1, 1, 0);
         RegistryMcpGatewayService service = new RegistryMcpGatewayService(
                 new FixedRegistry(helper), null, disabledTasks(), null, null,
-                null, null, null, null, null, null, new McpAppsPolicy(true));
+                null, null, null, null, PlatformRuntimeMetrics.disabled(), null, new McpAppsPolicy(true));
         GatewayRequest request = request(Principal.bootstrap());
         assertThat(service.listTools(request)).isEmpty();
         ObjectNode params = JSON.createObjectNode().put("name", "helper");
@@ -410,12 +358,11 @@ class McpAppsAudienceIntegrationTest {
     void discoverCapabilityRequiresCurrentAuthenticatedResourcesPermission() {
         RegistryMcpGatewayService service = new RegistryMcpGatewayService(
                 new FixedRegistry(null), null, disabledTasks(), null, null,
-                null, null, null, null, null, null, new McpAppsPolicy(true));
+                null, null, null, null, PlatformRuntimeMetrics.disabled(), null, new McpAppsPolicy(true));
         ObjectNode authorized = service.capabilities(request(Principal.bootstrap()));
         assertThat(authorized.path("extensions").has(McpAppsPolicy.EXTENSION_ID)).isTrue();
-
-        Principal anonymous = Principal.anonymous();
-        assertThat(service.capabilities(request(anonymous)).path("extensions").has(McpAppsPolicy.EXTENSION_ID)).isFalse();
+        assertThat(service.capabilities(request(Principal.anonymous())).path("extensions")
+                .has(McpAppsPolicy.EXTENSION_ID)).isFalse();
     }
 
     private static GatewayRequest request(Principal principal) {
@@ -461,5 +408,4 @@ class McpAppsAudienceIntegrationTest {
     }
 }
 ''')
-
 print('materialized MCP Apps catalog/audience layer')
