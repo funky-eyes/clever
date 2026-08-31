@@ -17,6 +17,11 @@ public final class PasswordHasher {
     private static final SecureRandom RANDOM = new SecureRandom();
     private static final Base64.Encoder B64 = Base64.getUrlEncoder().withoutPadding();
     private static final Base64.Decoder B64D = Base64.getUrlDecoder();
+    private static final byte[] DUMMY_SALT = new byte[] {
+            0x43, 0x6c, 0x65, 0x76, 0x65, 0x72, 0x2d, 0x4c,
+            0x6f, 0x67, 0x69, 0x6e, 0x2d, 0x44, 0x75, 0x6d
+    };
+    private static final byte[] DUMMY_EXPECTED = new byte[KEY_BITS / 8];
 
     private PasswordHasher() {}
 
@@ -44,6 +49,13 @@ public final class PasswordHasher {
         } catch (RuntimeException e) {
             return false;
         }
+    }
+
+    /** Spend the same PBKDF2 work for a login that has no usable stored password hash. */
+    static void consumeVerificationWork(char[] password) {
+        if (password == null) return;
+        byte[] actual = derive(password, DUMMY_SALT, ITERATIONS);
+        MessageDigest.isEqual(actual, DUMMY_EXPECTED);
     }
 
     private static byte[] derive(char[] password, byte[] salt, int iterations) {

@@ -9,6 +9,8 @@ import icu.funkye.clever.auth.AuthService;
 import icu.funkye.clever.auth.IdentityAdminApi;
 import icu.funkye.clever.auth.IdentityStore;
 import icu.funkye.clever.auth.LocalJwtService;
+import icu.funkye.clever.auth.LoginProtectionSettings;
+import icu.funkye.clever.auth.LoginProtectionStore;
 import icu.funkye.clever.auth.PasswordHasher;
 import icu.funkye.clever.auth.TokenApi;
 import icu.funkye.clever.audit.AuditApi;
@@ -102,6 +104,8 @@ public final class CleverApplication {
         RegistryChangePublisher registryChanges = new RegistryChangePublisher(notificationJournal, store, serverStore);
         ApiTokenStore tokenStore = stores.require(ApiTokenStore.class);
         IdentityStore identities = stores.require(IdentityStore.class);
+        LoginProtectionStore loginProtection = stores.require(LoginProtectionStore.class);
+        LoginProtectionSettings loginProtectionSettings = LoginProtectionSettings.fromSystem();
         identities.ensureBuiltInRoles();
         seedBootstrapAdmin(config, identities);
         LocalJwtService jwt = new LocalJwtService(config.jwtSecret());
@@ -164,7 +168,7 @@ public final class CleverApplication {
         }
         new ServerManagementApi(serverStore, serverRegistry, auth, identities, registryChanges, audit).register(router);
         new TokenApi(auth, tokenStore, jwt, audit).register(router);
-        new AuthApi(identities, jwt, config).register(router);
+        new AuthApi(identities, jwt, config, loginProtection, loginProtectionSettings).register(router);
         new GatewayOAuthApi(auth, store, gatewayOAuth, gatewayOAuthStore, gatewayRegistry, audit).register(router);
         new IdentityAdminApi(auth, identities, audit).register(router);
         new SearchApi(auth, store, identities, serverStore, roots, localCatalog, a2aAgents).register(router);
