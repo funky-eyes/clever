@@ -1,0 +1,45 @@
+name: Verify token exchange 401 fencing
+
+on:
+  push:
+    branches: [chatgpt-sync-bootstrap]
+    paths: ['.sync/TOKEN_EXCHANGE_401_VERIFY']
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+      - name: Materialize on exact candidate and verify
+        shell: bash
+        run: |
+          set -euo pipefail
+          EXPECTED='1b26cfc8cac0e215bc3a0a0627cc33b5d64cb1df'
+          BOOTSTRAP=$(git rev-parse HEAD)
+          test "$(head -n1 .sync/TOKEN_EXCHANGE_401_VERIFY)" = "$EXPECTED"
+          git fetch origin chatgpt-sync-candidate-0334
+          test "$(git rev-parse origin/chatgpt-sync-candidate-0334)" = "$EXPECTED"
+          git checkout --detach "$EXPECTED"
+          git show "$BOOTSTRAP:.sync/implement-token-exchange-401-fencing.py" > /tmp/implement-token-exchange-401-fencing.py
+          python3 /tmp/implement-token-exchange-401-fencing.py
+          git diff --check
+          ./scripts/check-native-image-metadata.sh
+          ./scripts/check-native-image-dynamic-features.py
+          mvn -B -ntp -pl core -am \
+            -Dtest=GatewayOAuthTokenProviderTest,McpUpstreamOAuthTest,JdbcGatewayOAuthStoreTest \
+            -Dsurefire.failIfNoSpecifiedTests=false test
+          mvn -B -ntp test
+          git fetch origin chatgpt-sync-candidate-0334
+          test "$(git rev-parse origin/chatgpt-sync-candidate-0334)" = "$EXPECTED"
+          echo "TOKEN_EXCHANGE_401_DRY_RUN_SHA=$EXPECTED"
