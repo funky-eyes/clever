@@ -191,30 +191,30 @@ public final class McpUpstreamClient {
         }
         Principal upstreamPrincipal = inbound == null ? Principal.anonymous() : inbound.principal();
         String inboundAuthorization = inbound == null ? null : inbound.header("authorization");
-        String oauthAccessToken = null;
+        GatewayOAuthTokenProvider.ResolvedAccessToken oauthCredential = null;
         if (oauth) {
-            oauthAccessToken = oauthTokenProvider.accessToken(gateway, upstreamPrincipal, inboundAuthorization);
-            builder.setHeader("authorization", "Bearer " + oauthAccessToken);
+            oauthCredential = oauthTokenProvider.resolveAccessToken(gateway, upstreamPrincipal, inboundAuthorization);
+            builder.setHeader("authorization", "Bearer " + oauthCredential.accessToken());
         }
 
         String outboundBody = JSON.writeValueAsString(body);
         UpstreamResponse response = send(builder, outboundBody, method);
         boolean tokenExchangeRetried = false;
         if (oauth && response.statusCode() == 401
-                && oauthTokenProvider.invalidateTokenExchange(gateway, upstreamPrincipal)) {
+                && oauthTokenProvider.invalidateTokenExchange(oauthCredential)) {
             // A 401 means the exchanged credential was rejected before the MCP request could be authorized.
             // Evict the cache and perform exactly one fresh exchange/retry; never forward the original user JWT.
             tokenExchangeRetried = true;
             oauthTokenProvider.metrics().upstream401Retry();
-            oauthAccessToken = oauthTokenProvider.accessToken(gateway, upstreamPrincipal, inboundAuthorization);
-            builder.setHeader("authorization", "Bearer " + oauthAccessToken);
+            oauthCredential = oauthTokenProvider.resolveAccessToken(gateway, upstreamPrincipal, inboundAuthorization);
+            builder.setHeader("authorization", "Bearer " + oauthCredential.accessToken());
             response = send(builder, outboundBody, method, Map.of(
                     "retry.reason", "oauth_token_exchange_401",
                     "retry.attempt", 2));
         }
         if (tokenExchangeRetried && response.statusCode() == 401) {
             oauthTokenProvider.metrics().upstream401Failure();
-            oauthTokenProvider.invalidateTokenExchange(gateway, upstreamPrincipal);
+            oauthTokenProvider.invalidateTokenExchange(oauthCredential);
             throw new McpServiceException(-32001,
                     "Upstream Gateway rejected a freshly exchanged OAuth token with HTTP 401");
         }
@@ -222,7 +222,8 @@ public final class McpUpstreamClient {
             // RFC 9728 challenges must be processed before JSON-RPC parsing because an OAuth 401 body need not be
             // a JSON-RPC envelope. A resource_metadata challenge also invalidates the rejected local credential.
             oauthTokenProvider.handleUnauthorizedChallenge(
-                    gateway, upstreamPrincipal, response.headers(), oauthAccessToken);
+                    gateway, upstreamPrincipal, response.headers(),
+                    oauthCredential == null ? null : oauthCredential.accessToken());
         }
 
         JsonNode envelope = parseResponseEnvelope(response, response.body(), requestId);

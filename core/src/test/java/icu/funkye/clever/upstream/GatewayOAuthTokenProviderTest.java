@@ -294,6 +294,41 @@ class GatewayOAuthTokenProviderTest {
     }
 
     @Test
+    void delayedTokenExchange401CannotDeleteReplacementForSameTrustKey() throws Exception {
+        AtomicInteger requests = new AtomicInteger();
+        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/token", exchange -> {
+            int request = requests.incrementAndGet();
+            json(exchange, 200, "{\"access_token\":\"successor-" + request
+                    + "\",\"expires_in\":300}");
+        });
+        server.start();
+
+        int port = server.getAddress().getPort();
+        GatewayRecord gateway = gateway("http://localhost:" + port + "/mcp", tokenExchangeConfig(port));
+        InMemoryOAuthStore sharedStore = new InMemoryOAuthStore();
+        GatewayOAuthTokenProvider provider = provider(1024 * 1024, 0, sharedStore);
+        Principal user = new Principal("user-1", CredentialType.SESSION, Set.of(), Set.of(), false);
+        String jwt = jwt("user-1", "delayed-401");
+
+        GatewayOAuthTokenProvider.ResolvedAccessToken rejected =
+                provider.resolveAccessToken(gateway, user, "Bearer " + jwt);
+        assertThat(rejected.accessToken()).isEqualTo("successor-1");
+        assertThat(provider.invalidateTokenExchange(rejected)).isTrue();
+        GatewayOAuthTokenProvider.ResolvedAccessToken replacement =
+                provider.resolveAccessToken(gateway, user, "Bearer " + jwt);
+        assertThat(replacement.accessToken()).isEqualTo("successor-2");
+        assertThat(requests.get()).isEqualTo(2);
+
+        // The delayed duplicate 401 is still recognized as token-exchange, but compare-invalidation must not
+        // remove the replacement that now occupies the same hashed exchange key.
+        assertThat(provider.invalidateTokenExchange(rejected)).isTrue();
+        GatewayOAuthTokenProvider freshReplica = provider(1024 * 1024, 0, sharedStore);
+        assertThat(freshReplica.accessToken(gateway, user, "Bearer " + jwt)).isEqualTo("successor-2");
+        assertThat(requests.get()).isEqualTo(2);
+    }
+
+    @Test
     void tokenExchangeRejectsOpaqueOrBootstrapCredentialsWithoutCallingIdentityProvider() throws Exception {
         AtomicInteger requests = new AtomicInteger();
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -1317,6 +1352,14 @@ class GatewayOAuthTokenProviderTest {
             String key = exchangeKey(gatewayId, userId, audienceHash, exchangeKeyHash);
             RefreshLease lease = exchangeLeases.get(key);
             if (lease != null && lease.id.equals(leaseId)) exchangeLeases.remove(key);
+        }
+        @Override public synchronized boolean deleteExchangeTokenIfAccessToken(
+                String gatewayId, String userId, String audienceHash, String exchangeKeyHash,
+                String rejectedAccessToken) {
+            String key = exchangeKey(gatewayId, userId, audienceHash, exchangeKeyHash);
+            GatewayOAuthExchangeToken current = exchangeTokens.get(key);
+            if (current == null || !java.util.Objects.equals(current.accessToken(), rejectedAccessToken)) return false;
+            return exchangeTokens.remove(key, current);
         }
         @Override public synchronized int deleteExchangeTokens(String gatewayId, String userId, String audienceHash) {
             String prefix = gatewayId + "\n" + userId + "\n" + audienceHash + "\n";

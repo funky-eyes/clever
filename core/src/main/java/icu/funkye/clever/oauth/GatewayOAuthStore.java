@@ -103,7 +103,19 @@ public interface GatewayOAuthStore {
     default void releaseExchangeLease(
             String gatewayId, String userId, String audienceHash, String exchangeKeyHash, String leaseId) throws Exception {}
 
-    /** Invalidates all exchanged tokens and in-flight leases for one Gateway/user/audience trust scope. */
+    /**
+     * Deletes exactly one exchanged credential only when its current decrypted access token equals the token rejected
+     * by the resource server. Implementations must make compare + delete atomic. The exchange lease is intentionally
+     * left untouched: a concurrent exchange is a potential successor and must not be fenced by a delayed 401 for its
+     * predecessor.
+     */
+    default boolean deleteExchangeTokenIfAccessToken(
+            String gatewayId, String userId, String audienceHash, String exchangeKeyHash,
+            String rejectedAccessToken) throws Exception {
+        return false;
+    }
+
+    /** Broad administrative invalidation for one Gateway/user/audience trust scope. */
     default int deleteExchangeTokens(String gatewayId, String userId, String audienceHash) throws Exception {
         return 0;
     }

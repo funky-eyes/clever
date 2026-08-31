@@ -102,6 +102,19 @@ final class GatewayOAuthTokenExchangeCache {
         negativeUntil.remove(key);
     }
 
+    boolean invalidateIfAccessToken(Key key, String rejectedAccessToken) {
+        if (key == null || rejectedAccessToken == null || rejectedAccessToken.isBlank()) return false;
+        boolean[] removed = {false};
+        positive.computeIfPresent(key, (ignored, current) -> {
+            if (sameToken(current.accessToken(), rejectedAccessToken)) {
+                removed[0] = true;
+                return null;
+            }
+            return current;
+        });
+        return removed[0];
+    }
+
     void invalidateScope(String gatewayId, String userId, String audience) {
         positive.keySet().removeIf(key -> key.gatewayId().equals(gatewayId)
                 && key.userId().equals(userId) && key.audience().equals(audience));
@@ -164,6 +177,13 @@ final class GatewayOAuthTokenExchangeCache {
     private static long safeAddMillis(long left, long right) {
         try { return Math.addExact(left, right); }
         catch (ArithmeticException ignored) { return Long.MAX_VALUE; }
+    }
+
+    private static boolean sameToken(String left, String right) {
+        if (left == null || right == null) return left == right;
+        return MessageDigest.isEqual(
+                left.getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                right.getBytes(java.nio.charset.StandardCharsets.UTF_8));
     }
 
     private static String fingerprint(String token) {

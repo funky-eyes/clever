@@ -162,6 +162,16 @@ class JdbcGatewayOAuthStoreTest {
         assertThat(store.saveExchangeTokenIfLease(successorExchange, "exchange-lease-2")).isTrue();
         assertThat(store.findExchangeToken("gateway-1", "user-1", audienceHash, exchangeKeyHash)).get()
                 .usingRecursiveComparison().isEqualTo(successorExchange);
+        assertThat(store.deleteExchangeTokenIfAccessToken(
+                "gateway-1", "user-1", audienceHash, exchangeKeyHash, "exchange-secret-1")).isFalse();
+        assertThat(store.findExchangeToken("gateway-1", "user-1", audienceHash, exchangeKeyHash)).get()
+                .extracting(GatewayOAuthExchangeToken::accessToken).isEqualTo("exchange-secret-2");
+        assertThat(store.deleteExchangeTokenIfAccessToken(
+                "gateway-1", "user-1", audienceHash, exchangeKeyHash, "exchange-secret-2")).isTrue();
+        assertThat(store.findExchangeToken("gateway-1", "user-1", audienceHash, exchangeKeyHash)).isEmpty();
+        assertThat(store.tryAcquireExchangeLease(
+                "gateway-1", "user-1", audienceHash, exchangeKeyHash, "exchange-restore", 362, 422)).isTrue();
+        assertThat(store.saveExchangeTokenIfLease(successorExchange, "exchange-restore")).isTrue();
         try (Connection c = ds.getConnection(); Statement s = c.createStatement();
              ResultSet rs = s.executeQuery("SELECT access_token_enc FROM clever_oauth_exchange_token")) {
             assertThat(rs.next()).isTrue();

@@ -3,6 +3,7 @@ package icu.funkye.clever.persistence;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import icu.funkye.clever.oauth.GatewayOAuthExchangeToken;
 import icu.funkye.clever.persistence.jdbc.JdbcGatewayOAuthStore;
 import icu.funkye.clever.security.JdbcSecretReencryptionService;
 import icu.funkye.clever.security.SecretCipher;
@@ -208,6 +209,22 @@ class JdbcCrossDatabaseIntegrationTest {
                     .isEqualTo("portable-access-secret");
             assertThat(oauthStore.deleteTokenIfAccessToken(gatewayId, userId, "portable-access-secret")).isTrue();
             assertThat(oauthStore.findToken(gatewayId, userId)).isEmpty();
+
+            String audienceHash = "e".repeat(64);
+            String exchangeKeyHash = "f".repeat(64);
+            assertThat(oauthStore.tryAcquireExchangeLease(
+                    gatewayId, userId, audienceHash, exchangeKeyHash, "portable-exchange-lease", 1000, 1060)).isTrue();
+            GatewayOAuthExchangeToken exchanged = new GatewayOAuthExchangeToken(
+                    gatewayId, userId, audienceHash, exchangeKeyHash, "portable-exchanged-access",
+                    1300, 1000, 1000);
+            assertThat(oauthStore.saveExchangeTokenIfLease(exchanged, "portable-exchange-lease")).isTrue();
+            assertThat(oauthStore.deleteExchangeTokenIfAccessToken(
+                    gatewayId, userId, audienceHash, exchangeKeyHash, "stale-exchanged-access")).isFalse();
+            assertThat(oauthStore.findExchangeToken(gatewayId, userId, audienceHash, exchangeKeyHash)).get()
+                    .extracting(GatewayOAuthExchangeToken::accessToken).isEqualTo("portable-exchanged-access");
+            assertThat(oauthStore.deleteExchangeTokenIfAccessToken(
+                    gatewayId, userId, audienceHash, exchangeKeyHash, "portable-exchanged-access")).isTrue();
+            assertThat(oauthStore.findExchangeToken(gatewayId, userId, audienceHash, exchangeKeyHash)).isEmpty();
         } finally {
             try (Connection connection = dataSource.getConnection()) {
                 if (sequence > 0) {

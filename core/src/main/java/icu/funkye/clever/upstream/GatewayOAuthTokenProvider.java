@@ -124,11 +124,23 @@ public final class GatewayOAuthTokenProvider {
 
     /** Resolves an upstream OAuth credential. inboundAuthorization is consumed only by RFC 8693 token exchange. */
     public String accessToken(GatewayRecord gateway, Principal principal, String inboundAuthorization) throws Exception {
+        return resolveAccessToken(gateway, principal, inboundAuthorization).accessToken();
+    }
+
+    /**
+     * Internal request-scoped credential context. For token exchange it retains only the already-hashed trust key,
+     * never the raw subject token, so a later 401 can invalidate exactly what this request sent without re-resolving
+     * mutable user credentials.
+     */
+    ResolvedAccessToken resolveAccessToken(
+            GatewayRecord gateway, Principal principal, String inboundAuthorization) throws Exception {
         JsonNode config = oauthConfig(gateway);
         String grantType = text(config, "grant_type", "client_credentials").toLowerCase(Locale.ROOT);
         return switch (grantType) {
-            case "client_credentials" -> clientCredentials(gateway, clientResolver.resolve(gateway, config, false));
-            case "authorization_code" -> authorizationCodeToken(gateway, config, principal);
+            case "client_credentials" -> new ResolvedAccessToken(
+                    clientCredentials(gateway, clientResolver.resolve(gateway, config, false)), null);
+            case "authorization_code" -> new ResolvedAccessToken(
+                    authorizationCodeToken(gateway, config, principal), null);
             case "token-exchange" -> tokenExchange(gateway, config, principal, inboundAuthorization);
             default -> throw new McpServiceException(-32001, "Unsupported Gateway OAuth grant_type");
         };
@@ -377,8 +389,8 @@ public final class GatewayOAuthTokenProvider {
         return requireAccessToken(response.body());
     }
 
-    private String tokenExchange(GatewayRecord gateway, JsonNode config, Principal principal,
-                                 String inboundAuthorization) throws Exception {
+    private ResolvedAccessToken tokenExchange(GatewayRecord gateway, JsonNode config, Principal principal,
+                                               String inboundAuthorization) throws Exception {
         metrics.tokenExchangeAccess();
         validateTokenExchangeConfig(config);
         SubjectToken subject = resolveSubjectToken(gateway, config, principal, inboundAuthorization);
@@ -387,10 +399,27 @@ public final class GatewayOAuthTokenProvider {
                 gateway.id(), subject.userId(), audience, subject.token(), tokenExchangeConfiguration(config));
         GatewayOAuthTokenExchangeCache.Value value = tokenExchangeCache.getOrExchange(key,
                 () -> exchangeSubjectTokenDistributed(gateway, config, subject, audience, key));
-        return value.accessToken();
+        return new ResolvedAccessToken(value.accessToken(), key);
     }
 
-    /** Invalidates cached RFC 8693 credentials for this user/Gateway/audience after a downstream 401. */
+    /**
+     * Request-path invalidation after a 401. The original hashed exchange key and exact rejected bearer are used so
+     * a delayed response cannot evict a successor credential or a sibling trust fingerprint in the same audience.
+     */
+    boolean invalidateTokenExchange(ResolvedAccessToken rejected) throws Exception {
+        if (rejected == null || rejected.exchangeKey() == null) return false;
+        GatewayOAuthTokenExchangeCache.Key key = rejected.exchangeKey();
+        tokenExchangeCache.invalidateIfAccessToken(key, rejected.accessToken());
+        metrics.invalidation();
+        if (distributedExchangeCacheAvailable()) {
+            store.deleteExchangeTokenIfAccessToken(
+                    key.gatewayId(), key.userId(), key.audienceFingerprint(), key.exchangeKeyFingerprint(),
+                    rejected.accessToken());
+        }
+        return true;
+    }
+
+    /** Broad compatibility/administrative invalidation for this user/Gateway/audience. */
     public boolean invalidateTokenExchange(GatewayRecord gateway, Principal principal) throws Exception {
         JsonNode config = oauthConfig(gateway);
         if (!"token-exchange".equalsIgnoreCase(text(config, "grant_type", "client_credentials"))) return false;
@@ -1093,6 +1122,14 @@ public final class GatewayOAuthTokenProvider {
     }
 
     public record AuthorizationStart(URI authorizationUri, long expiresAt) { }
+    record ResolvedAccessToken(String accessToken, GatewayOAuthTokenExchangeCache.Key exchangeKey) {
+        ResolvedAccessToken {
+            if (accessToken == null || accessToken.isBlank()) {
+                throw new IllegalArgumentException("OAuth access token must not be blank");
+            }
+        }
+    }
+
     public record AuthorizationStatus(boolean authorized, boolean accessTokenExpired, boolean refreshable,
                                       Long expiresAt, List<String> scopes) {
         public AuthorizationStatus { scopes = List.copyOf(scopes == null ? List.of() : scopes); }
