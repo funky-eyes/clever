@@ -57,6 +57,21 @@ class OAuthTokenEndpointClientTest {
     }
 
     @Test
+    void neverReplaysAuthorizationCodeOnRetryableServerFailure() throws Exception {
+        assertGrantIsSingleAttempt("authorization_code");
+    }
+
+    @Test
+    void neverReplaysRefreshTokenOnRetryableServerFailure() throws Exception {
+        assertGrantIsSingleAttempt("refresh_token");
+    }
+
+    @Test
+    void conservativelyNeverReplaysTokenExchangeOnRetryableServerFailure() throws Exception {
+        assertGrantIsSingleAttempt("urn:ietf:params:oauth:grant-type:token-exchange");
+    }
+
+    @Test
     void malformedNonSuccessBodyPreservesHttpStatus() throws Exception {
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/token", exchange -> {
@@ -79,6 +94,33 @@ class OAuthTokenEndpointClientTest {
 
             assertThat(response.status()).isEqualTo(400);
             assertThat(response.body().isObject()).isTrue();
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    private static void assertGrantIsSingleAttempt(String grantType) throws Exception {
+        AtomicInteger requests = new AtomicInteger();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/token", exchange -> {
+            requests.incrementAndGet();
+            byte[] body = "{\"error\":\"temporarily_unavailable\"}".getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(503, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        server.start();
+        try {
+            int port = server.getAddress().getPort();
+            var config = JSON.createObjectNode()
+                    .put("token_url", "http://127.0.0.1:" + port + "/token")
+                    .put("client_id", "client")
+                    .put("client_secret", "secret");
+            var response = client(3).request(config,
+                    List.of(new OAuthTokenEndpointClient.FormField("grant_type", grantType)));
+            assertThat(response.status()).isEqualTo(503);
+            assertThat(requests.get()).isEqualTo(1);
         } finally {
             server.stop(0);
         }

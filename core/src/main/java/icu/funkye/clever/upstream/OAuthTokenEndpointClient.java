@@ -27,7 +27,8 @@ import java.util.zip.InflaterInputStream;
  *
  * <p>This class deliberately knows nothing about Gateways, users, JDBC or DCR. Callers provide grant-specific form
  * fields; this transport owns the common security boundary: token URL validation, client authentication, redirects,
- * bounded retries and bounded response parsing.</p>
+ * replay-safe bounded retries and bounded response parsing. Only client_credentials is automatically replayed;
+ * authorization codes, refresh tokens and token-exchange credentials are never re-sent after an ambiguous attempt.</p>
  */
 public final class OAuthTokenEndpointClient {
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -84,8 +85,14 @@ public final class OAuthTokenEndpointClient {
             default -> throw new McpServiceException(-32001, "Unsupported OAuth token_endpoint_auth_method");
         }
 
+        // Authorization codes and rotating refresh tokens are one-time credentials. A request may have been
+        // consumed by the AS even when Clever observes an IOException/429/5xx; replaying it can turn an ambiguous
+        // success into invalid_grant or trigger refresh-token reuse detection. Keep automatic retries exclusively
+        // for client_credentials, whose client authentication is not consumed by the request. Token exchange is
+        // conservatively single-attempt because deployments may impose one-time subject-token semantics.
+        int allowedRetries = replaySafe(baseFields) ? maxRetries : 0;
         Response last = null;
-        for (int attempt = 0; attempt <= maxRetries; attempt++) {
+        for (int attempt = 0; attempt <= allowedRetries; attempt++) {
             HttpRequest request = template.POST(HttpRequest.BodyPublishers.ofString(
                     encodeForm(fields), StandardCharsets.UTF_8)).build();
             HttpResponse<InputStream> response;
@@ -97,7 +104,7 @@ public final class OAuthTokenEndpointClient {
                     responseBody = readBounded(stream, maxResponseBytes);
                 }
             } catch (IOException transientFailure) {
-                if (attempt == maxRetries) throw transientFailure;
+                if (attempt == allowedRetries) throw transientFailure;
                 sleepBeforeRetry(attempt);
                 continue;
             }
@@ -106,7 +113,7 @@ public final class OAuthTokenEndpointClient {
                     ? parseTokenResponse(response, responseBody)
                     : parseNonSuccessTokenResponse(response, responseBody);
             last = new Response(response.statusCode(), parsed);
-            if (!retryable(response.statusCode()) || attempt == maxRetries) break;
+            if (!retryable(response.statusCode()) || attempt == allowedRetries) break;
             sleepBeforeRetry(attempt);
         }
         if (last == null) throw new McpServiceException(-32001, "OAuth token request failed");
@@ -179,6 +186,17 @@ public final class OAuthTokenEndpointClient {
             out.write(buffer, 0, read);
         }
         return out.toString(StandardCharsets.UTF_8);
+    }
+
+    private static boolean replaySafe(List<FormField> fields) {
+        if (fields == null) return false;
+        String grantType = null;
+        for (FormField field : fields) {
+            if (!"grant_type".equals(field.name())) continue;
+            if (grantType != null && !grantType.equals(field.value())) return false;
+            grantType = field.value();
+        }
+        return "client_credentials".equals(grantType);
     }
 
     private static boolean retryable(int status) { return status == 429 || (status >= 500 && status <= 599); }

@@ -187,7 +187,7 @@ class JdbcCrossDatabaseIntegrationTest {
             assertThat(reencryption.narrowWriteFenceToCurrent().retirementReady()).isTrue();
             try (PreparedStatement blockedLegacyWrite = connection.prepareStatement(
                     "UPDATE clever_oauth_token SET access_token_enc=? WHERE gateway_id=? AND user_id=?")) {
-                blockedLegacyWrite.setString(1, legacyV1(encryptionKey, "must-be-blocked"));
+                blockedLegacyWrite.setString(1, "v1:blocked-sentinel");
                 blockedLegacyWrite.setString(2, gatewayId);
                 blockedLegacyWrite.setString(3, userId);
                 assertThatThrownBy(blockedLegacyWrite::executeUpdate).isInstanceOf(SQLException.class);
