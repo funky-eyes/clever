@@ -53,7 +53,7 @@ jobs:
           CLEVER_TEST_POSTGRES_PASSWORD: clever
         run: |
           set -euo pipefail
-          EXPECTED='402aeca1afa94633e7e31aa8032bc2c0a356d1ff'
+          EXPECTED='aa9b2fe2afc71eb86f52f1cb16779ee25669ec19'
           BOOTSTRAP=$(git rev-parse HEAD)
           test "$(head -n1 .sync/OAUTH_REPLAY_SAFE_RETRIES_REAL_DB_VERIFY)" = "$EXPECTED"
           git fetch origin chatgpt-sync-candidate-0334
