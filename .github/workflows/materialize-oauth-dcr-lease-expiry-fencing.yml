@@ -1,4 +1,4 @@
-name: Materialize OAuth DCR lease-expiry fencing
+name: Materialize OAuth lease-expiry fencing
 
 on:
   push:
@@ -31,11 +31,13 @@ jobs:
           EXPECTED_EMAIL='jianbin@apache.org'
           test "$BASE" = "$EXPECTED"
           cp .sync/implement-oauth-dcr-lease-expiry-fencing.py /tmp/implement-oauth-dcr-lease-expiry-fencing.py
-          python3 -m py_compile /tmp/implement-oauth-dcr-lease-expiry-fencing.py
+          cp .sync/harden-oauth-lease-expiry-fencing.py /tmp/harden-oauth-lease-expiry-fencing.py
+          python3 -m py_compile /tmp/implement-oauth-dcr-lease-expiry-fencing.py /tmp/harden-oauth-lease-expiry-fencing.py
           git fetch origin chatgpt-sync-candidate-0334
           test "$(git rev-parse origin/chatgpt-sync-candidate-0334)" = "$BASE"
           git checkout --detach "$BASE"
           python3 /tmp/implement-oauth-dcr-lease-expiry-fencing.py
+          python3 /tmp/harden-oauth-lease-expiry-fencing.py
           git diff --check
           git add core/src/main/java core/src/test/java
           test -n "$(git diff --cached --name-only)"
@@ -57,7 +59,7 @@ jobs:
           PY
           GIT_AUTHOR_NAME='funky-eyes' GIT_AUTHOR_EMAIL="$EXPECTED_EMAIL" \
           GIT_COMMITTER_NAME='funky-eyes' GIT_COMMITTER_EMAIL="$EXPECTED_EMAIL" \
-            git commit -m 'Fence expired OAuth DCR leases'
+            git commit -m 'Fence expired OAuth leases'
           TARGET=$(git rev-parse HEAD)
           test "$(git rev-parse HEAD^)" = "$BASE"
           test "$(git log -1 --format='%an <%ae>')" = 'funky-eyes <jianbin@apache.org>'
@@ -65,4 +67,4 @@ jobs:
           git fetch origin chatgpt-sync-candidate-0334
           test "$(git rev-parse origin/chatgpt-sync-candidate-0334)" = "$BASE"
           git push origin HEAD:refs/heads/chatgpt-sync-candidate-0334
-          echo "OAUTH_DCR_LEASE_EXPIRY_SHA=$TARGET"
+          echo "OAUTH_LEASE_EXPIRY_SHA=$TARGET"
