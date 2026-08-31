@@ -82,17 +82,13 @@ jobs:
           if total != expected:
               raise SystemExit(f'unexpected promotion JVM result: {total}, expected {expected}')
           print('promotion full JVM exact result:', total)
-          PY
-          mvn -B -ntp -pl core -am -Dtest=JdbcCrossDatabaseIntegrationTest -Dsurefire.failIfNoSpecifiedTests=false test
-          python3 - <<'PY'
-          import xml.etree.ElementTree as ET
           p='core/target/surefire-reports/TEST-icu.funkye.clever.persistence.JdbcCrossDatabaseIntegrationTest.xml'
           root=ET.parse(p).getroot()
           actual={k:int(root.attrib.get(k,'0')) for k in ('tests','failures','errors','skipped')}
-          expected={'tests':2,'failures':0,'errors':0,'skipped':0}
-          if actual != expected:
-              raise SystemExit(f'unexpected promotion real-db result: {actual}, expected {expected}')
-          print('promotion real-db exact result:', actual)
+          expected_db={'tests':2,'failures':0,'errors':0,'skipped':0}
+          if actual != expected_db:
+              raise SystemExit(f'unexpected promotion real-db result: {actual}, expected {expected_db}')
+          print('promotion real-db exact result from full JVM run:', actual)
           PY
           git add core/src/main/java/icu/funkye/clever/upstream/OAuthTokenEndpointClient.java \
                   core/src/test/java/icu/funkye/clever/upstream/OAuthTokenEndpointClientTest.java \
