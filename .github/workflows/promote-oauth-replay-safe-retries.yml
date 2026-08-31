@@ -1,0 +1,112 @@
+name: Promote OAuth replay-safe retries
+
+on:
+  push:
+    branches: [chatgpt-sync-bootstrap]
+    paths: ['.sync/OAUTH_REPLAY_SAFE_RETRIES_PROMOTE']
+
+permissions:
+  contents: write
+
+jobs:
+  promote:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_DATABASE: clever
+          MYSQL_USER: clever
+          MYSQL_PASSWORD: clever
+          MYSQL_ROOT_PASSWORD: root
+        ports: ['3306:3306']
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -uclever -pclever"
+          --health-interval=5s --health-timeout=5s --health-retries=20
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: clever
+          POSTGRES_USER: clever
+          POSTGRES_PASSWORD: clever
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd="pg_isready -U clever -d clever"
+          --health-interval=5s --health-timeout=5s --health-retries=20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+      - name: Materialize, validate, commit, and fast-forward candidate
+        shell: bash
+        env:
+          CLEVER_TEST_MYSQL_URL: jdbc:mysql://127.0.0.1:3306/clever?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
+          CLEVER_TEST_MYSQL_USER: clever
+          CLEVER_TEST_MYSQL_PASSWORD: clever
+          CLEVER_TEST_POSTGRES_URL: jdbc:postgresql://127.0.0.1:5432/clever
+          CLEVER_TEST_POSTGRES_USER: clever
+          CLEVER_TEST_POSTGRES_PASSWORD: clever
+        run: |
+          set -euo pipefail
+          BASE=$(head -n1 .sync/OAUTH_REPLAY_SAFE_RETRIES_PROMOTE)
+          EXPECTED='aa9b2fe2afc71eb86f52f1cb16779ee25669ec19'
+          test "$BASE" = "$EXPECTED"
+          BOOTSTRAP=$(git rev-parse HEAD)
+          git fetch origin chatgpt-sync-candidate-0334
+          test "$(git rev-parse origin/chatgpt-sync-candidate-0334)" = "$BASE"
+          git checkout --detach "$BASE"
+          git show "$BOOTSTRAP:.sync/implement-oauth-replay-safe-retries.py" > /tmp/implement-oauth-replay-safe-retries.py
+          python3 -m py_compile /tmp/implement-oauth-replay-safe-retries.py
+          python3 /tmp/implement-oauth-replay-safe-retries.py
+          git diff --check
+          ./scripts/check-native-image-metadata.sh
+          ./scripts/check-native-image-dynamic-features.py
+          mvn -B -ntp -pl core -am \
+            -Dtest=OAuthTokenEndpointClientTest,GatewayOAuthTokenProviderTest,LocalToolOAuthTokenProviderTest \
+            -Dsurefire.failIfNoSpecifiedTests=false test
+          mvn -B -ntp test
+          python3 - <<'PY'
+          import glob, xml.etree.ElementTree as ET
+          total={'tests':0,'failures':0,'errors':0,'skipped':0}
+          for p in glob.glob('core/target/surefire-reports/TEST-*.xml'):
+              root=ET.parse(p).getroot()
+              for k in total:
+                  total[k]+=int(root.attrib.get(k,'0'))
+          expected={'tests':409,'failures':0,'errors':0,'skipped':2}
+          if total != expected:
+              raise SystemExit(f'unexpected promotion JVM result: {total}, expected {expected}')
+          print('promotion full JVM exact result:', total)
+          PY
+          mvn -B -ntp -pl core -am -Dtest=JdbcCrossDatabaseIntegrationTest -Dsurefire.failIfNoSpecifiedTests=false test
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          p='core/target/surefire-reports/TEST-icu.funkye.clever.persistence.JdbcCrossDatabaseIntegrationTest.xml'
+          root=ET.parse(p).getroot()
+          actual={k:int(root.attrib.get(k,'0')) for k in ('tests','failures','errors','skipped')}
+          expected={'tests':2,'failures':0,'errors':0,'skipped':0}
+          if actual != expected:
+              raise SystemExit(f'unexpected promotion real-db result: {actual}, expected {expected}')
+          print('promotion real-db exact result:', actual)
+          PY
+          git add core/src/main/java/icu/funkye/clever/upstream/OAuthTokenEndpointClient.java \
+                  core/src/test/java/icu/funkye/clever/upstream/OAuthTokenEndpointClientTest.java \
+                  core/src/test/java/icu/funkye/clever/persistence/JdbcCrossDatabaseIntegrationTest.java
+          test -n "$(git diff --cached --name-only)"
+          test -z "$(git ls-files --others --exclude-standard)"
+          GIT_AUTHOR_NAME='funky-eyes' GIT_AUTHOR_EMAIL='jianbin@apache.org' \
+          GIT_COMMITTER_NAME='funky-eyes' GIT_COMMITTER_EMAIL='jianbin@apache.org' \
+            git commit -m 'Make OAuth token retries replay-safe'
+          TARGET=$(git rev-parse HEAD)
+          test "$(git rev-parse HEAD^)" = "$BASE"
+          test "$(git log -1 --format='%an <%ae>')" = 'funky-eyes <jianbin@apache.org>'
+          test "$(git log -1 --format='%cn <%ce>')" = 'funky-eyes <jianbin@apache.org>'
+          git fetch origin chatgpt-sync-candidate-0334
+          test "$(git rev-parse origin/chatgpt-sync-candidate-0334)" = "$BASE"
+          git push origin HEAD:refs/heads/chatgpt-sync-candidate-0334
+          echo "OAUTH_REPLAY_SAFE_RETRIES_SHA=$TARGET"
