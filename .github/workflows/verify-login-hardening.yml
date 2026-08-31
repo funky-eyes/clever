@@ -1,0 +1,59 @@
+name: Verify login hardening
+
+on:
+  push:
+    branches: [chatgpt-sync-bootstrap]
+    paths: ['.sync/LOGIN_HARDENING_VERIFY']
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+      - name: Materialize and verify login hardening
+        shell: bash
+        run: |
+          set -euo pipefail
+          TARGET=$(head -n1 .sync/LOGIN_HARDENING_VERIFY)
+          EXPECTED='9f996dcd82b8fba7eb027be2f4a48bb4e451e849'
+          test "$TARGET" = "$EXPECTED"
+          BOOTSTRAP=$(git rev-parse HEAD)
+          git fetch origin chatgpt-sync-candidate-0334
+          test "$(git rev-parse origin/chatgpt-sync-candidate-0334)" = "$TARGET"
+          git checkout --detach "$TARGET"
+          git show "$BOOTSTRAP:.sync/implement-login-hardening.py" > /tmp/implement-login-hardening.py
+          python3 -m py_compile /tmp/implement-login-hardening.py
+          python3 /tmp/implement-login-hardening.py
+          git diff --check
+          ./scripts/check-native-image-metadata.sh
+          ./scripts/check-native-image-dynamic-features.py
+          mvn -B -ntp -pl core -am \
+            -Dtest=LoginProtectionSettingsTest,AuthApiLoginProtectionTest,JdbcLoginProtectionStoreTest,JdbcLoginProtectionCrossDatabaseTest \
+            -Dsurefire.failIfNoSpecifiedTests=false test
+          mvn -B -ntp test
+          python3 - <<'PY'
+          import glob, xml.etree.ElementTree as ET
+          total={'tests':0,'failures':0,'errors':0,'skipped':0}
+          for p in glob.glob('core/target/surefire-reports/TEST-*.xml'):
+              root=ET.parse(p).getroot()
+              for k in total:
+                  total[k]+=int(root.attrib.get(k,'0'))
+          expected={'tests':418,'failures':0,'errors':0,'skipped':4}
+          if total != expected:
+              raise SystemExit(f'unexpected login hardening JVM result: {total}, expected {expected}')
+          print('login hardening full JVM exact result:', total)
+          PY
+          git fetch origin chatgpt-sync-candidate-0334
+          test "$(git rev-parse origin/chatgpt-sync-candidate-0334)" = "$TARGET"
+          echo "LOGIN_HARDENING_DRY_RUN_SHA=$TARGET"
