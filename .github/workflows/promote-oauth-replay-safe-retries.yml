@@ -90,11 +90,35 @@ jobs:
               raise SystemExit(f'unexpected promotion real-db result: {actual}, expected {expected_db}')
           print('promotion real-db exact result from full JVM run:', actual)
           PY
+
+          # frontend-maven-plugin intentionally runs npm install; the base tree does not track a lockfile,
+          # so npm creates this build-only artifact. Remove only that confirmed untracked by-product and
+          # keep every other untracked path fail-closed.
+          GENERATED_LOCK='console/src/main/frontend/package-lock.json'
+          if test -f "$GENERATED_LOCK"; then
+            test -z "$(git ls-files "$GENERATED_LOCK")"
+            rm -f "$GENERATED_LOCK"
+          fi
+
           git add core/src/main/java/icu/funkye/clever/upstream/OAuthTokenEndpointClient.java \
                   core/src/test/java/icu/funkye/clever/upstream/OAuthTokenEndpointClientTest.java \
                   core/src/test/java/icu/funkye/clever/persistence/JdbcCrossDatabaseIntegrationTest.java
-          test -n "$(git diff --cached --name-only)"
-          test -z "$(git ls-files --others --exclude-standard)"
+          EXPECTED_FILES=$(printf '%s\n' \
+            core/src/main/java/icu/funkye/clever/upstream/OAuthTokenEndpointClient.java \
+            core/src/test/java/icu/funkye/clever/persistence/JdbcCrossDatabaseIntegrationTest.java \
+            core/src/test/java/icu/funkye/clever/upstream/OAuthTokenEndpointClientTest.java | sort)
+          ACTUAL_FILES=$(git diff --cached --name-only | sort)
+          if test "$ACTUAL_FILES" != "$EXPECTED_FILES"; then
+            echo 'unexpected staged product diff:' >&2
+            git diff --cached --name-only >&2
+            exit 1
+          fi
+          UNTRACKED=$(git ls-files --others --exclude-standard)
+          if test -n "$UNTRACKED"; then
+            echo 'unexpected untracked files after build:' >&2
+            printf '%s\n' "$UNTRACKED" >&2
+            exit 1
+          fi
           GIT_AUTHOR_NAME='funky-eyes' GIT_AUTHOR_EMAIL='jianbin@apache.org' \
           GIT_COMMITTER_NAME='funky-eyes' GIT_COMMITTER_EMAIL='jianbin@apache.org' \
             git commit -m 'Make OAuth token retries replay-safe'
