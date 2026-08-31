@@ -2,6 +2,8 @@ package icu.funkye.clever.persistence;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import icu.funkye.clever.security.JdbcSecretReencryptionService;
+import icu.funkye.clever.security.SecretCipher;
 import java.io.PrintWriter;
 import java.sql.Connection;
 import java.sql.DriverManager;
@@ -10,6 +12,9 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.SQLFeatureNotSupportedException;
 import java.sql.Statement;
+import java.nio.charset.StandardCharsets;
+import java.util.Base64;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.logging.Logger;
 import javax.sql.DataSource;
@@ -52,12 +57,24 @@ class JdbcCrossDatabaseIntegrationTest {
 
         String suffix = UUID.randomUUID().toString().replace("-", "");
         String gatewayId = UUID.randomUUID().toString();
+        String userId = UUID.randomUUID().toString();
         String resourceId = UUID.randomUUID().toString();
+        String encryptionKey = Base64.getEncoder().encodeToString(new byte[32]);
+        SecretCipher secretCipher = SecretCipher.fromBase64(Optional.of(encryptionKey));
         String serverId = UUID.randomUUID().toString();
         String providerEntityId = "external-provider-" + "x".repeat(120) + suffix;
         String longUri = "https://portable.example/" + "x".repeat(5000) + "/" + suffix;
         long sequence = -1L;
         try (Connection connection = dataSource.getConnection()) {
+            try (PreparedStatement userRow = connection.prepareStatement("""
+                    INSERT INTO clever_user
+                    (id,username,email,display_name,password_hash,enabled,is_admin,created_at,updated_at,version)
+                    VALUES (?,?,NULL,NULL,NULL,TRUE,FALSE,1,1,0)
+                    """)) {
+                userRow.setString(1, userId);
+                userRow.setString(2, "portable-user-" + suffix);
+                assertThat(userRow.executeUpdate()).isEqualTo(1);
+            }
             try (PreparedStatement gateway = connection.prepareStatement("""
                     INSERT INTO clever_gateway
                     (id,name,url,transport,auth_type,enabled,visibility,remove_headers_json,created_at,updated_at,version)
@@ -75,6 +92,17 @@ class JdbcCrossDatabaseIntegrationTest {
                 gateway.setLong(10, 1L);
                 gateway.setLong(11, 0L);
                 assertThat(gateway.executeUpdate()).isEqualTo(1);
+            }
+            try (PreparedStatement oauthToken = connection.prepareStatement("""
+                    INSERT INTO clever_oauth_token
+                    (gateway_id,user_id,issuer,access_token_enc,refresh_token_enc,token_type,expires_at,scopes_json,
+                     refresh_lease_id,refresh_lease_until,created_at,updated_at)
+                    VALUES (?,?,NULL,?,NULL,'Bearer',10000,'[]',NULL,NULL,1,1)
+                    """)) {
+                oauthToken.setString(1, gatewayId);
+                oauthToken.setString(2, userId);
+                oauthToken.setString(3, legacyV1(encryptionKey, "portable-access-secret"));
+                assertThat(oauthToken.executeUpdate()).isEqualTo(1);
             }
             try (PreparedStatement resource = connection.prepareStatement("""
                     INSERT INTO clever_resource
@@ -132,6 +160,26 @@ class JdbcCrossDatabaseIntegrationTest {
                 association.setString(3, providerEntityId);
                 assertThat(association.executeUpdate()).isEqualTo(1);
             }
+
+            JdbcSecretReencryptionService reencryption = new JdbcSecretReencryptionService(dataSource, secretCipher);
+            assertThat(reencryption.staleSecretCount()).isEqualTo(1);
+            JdbcSecretReencryptionService.RotationReport rotation = reencryption.reencryptBatch(32);
+            assertThat(rotation.reencrypted()).isEqualTo(1);
+            assertThat(rotation.conflicts()).isZero();
+            assertThat(rotation.staleAfter()).isZero();
+            assertThat(reencryption.migrationComplete()).isTrue();
+            assertThat(reencryption.verifyDecryptable().encryptedValuesChecked()).isGreaterThanOrEqualTo(1);
+            try (PreparedStatement verify = connection.prepareStatement(
+                    "SELECT access_token_enc FROM clever_oauth_token WHERE gateway_id=? AND user_id=?")) {
+                verify.setString(1, gatewayId);
+                verify.setString(2, userId);
+                try (ResultSet rs = verify.executeQuery()) {
+                    assertThat(rs.next()).isTrue();
+                    String encoded = rs.getString(1);
+                    assertThat(encoded).startsWith(secretCipher.currentEnvelopePrefix());
+                    assertThat(secretCipher.decrypt(encoded)).isEqualTo("portable-access-secret");
+                }
+            }
         } finally {
             try (Connection connection = dataSource.getConnection()) {
                 if (sequence > 0) {
@@ -151,6 +199,11 @@ class JdbcCrossDatabaseIntegrationTest {
                     deleteGateway.setString(1, gatewayId);
                     deleteGateway.executeUpdate();
                 }
+                try (PreparedStatement deleteUser = connection.prepareStatement(
+                        "DELETE FROM clever_user WHERE id=?")) {
+                    deleteUser.setString(1, userId);
+                    deleteUser.executeUpdate();
+                }
             }
         }
     }
@@ -162,6 +215,19 @@ class JdbcCrossDatabaseIntegrationTest {
             rs.next();
             return rs.getInt(1);
         }
+    }
+
+    private static String legacyV1(String base64Key, String plaintext) throws Exception {
+        byte[] key = Base64.getDecoder().decode(base64Key);
+        byte[] nonce = new byte[] {0,1,2,3,4,5,6,7,8,9,10,11};
+        javax.crypto.Cipher cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding");
+        cipher.init(javax.crypto.Cipher.ENCRYPT_MODE, new javax.crypto.spec.SecretKeySpec(key, "AES"),
+                new javax.crypto.spec.GCMParameterSpec(128, nonce));
+        byte[] encrypted = cipher.doFinal(plaintext.getBytes(StandardCharsets.UTF_8));
+        byte[] envelope = new byte[nonce.length + encrypted.length];
+        System.arraycopy(nonce, 0, envelope, 0, nonce.length);
+        System.arraycopy(encrypted, 0, envelope, nonce.length, encrypted.length);
+        return "v1:" + Base64.getUrlEncoder().withoutPadding().encodeToString(envelope);
     }
 
     private static String valueOrEmpty(String value) {

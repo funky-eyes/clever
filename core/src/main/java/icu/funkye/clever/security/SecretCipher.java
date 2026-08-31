@@ -63,6 +63,13 @@ public final class SecretCipher {
 
     public boolean configured() { return current != null; }
 
+    /** Non-secret marker used by maintenance code to identify envelopes already written with the active key. */
+    public String currentEnvelopePrefix() {
+        if (current == null) throw new IllegalStateException(
+                "CLEVER_ENCRYPTION_KEY is required to inspect persisted credentials");
+        return V2_PREFIX + current.id() + ":";
+    }
+
     public String encrypt(String plaintext) {
         if (plaintext == null || plaintext.isBlank()) return null;
         if (current == null) throw new IllegalStateException(
