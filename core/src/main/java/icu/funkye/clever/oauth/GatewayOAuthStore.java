@@ -46,11 +46,18 @@ public interface GatewayOAuthStore {
     boolean tryAcquireRefreshLease(String gatewayId, String userId, String leaseId,
                                    long nowEpochSeconds, long leaseUntilEpochSeconds) throws Exception;
 
-    /** Stores a refresh result only when the caller still owns the lease, and releases that lease atomically. */
+    /**
+     * Stores a refresh result only while the caller owns an unexpired lease, then releases that lease atomically.
+     * GatewayOAuthToken.updatedAt is the credential publication timestamp used for the expiry fence.
+     */
     boolean saveRefreshedToken(GatewayOAuthToken token, String leaseId) throws Exception;
 
-    /** Deletes an invalid credential only when the caller still owns the refresh lease. */
-    boolean deleteTokenIfRefreshLease(String gatewayId, String userId, String leaseId) throws Exception;
+    /**
+     * Deletes an invalid credential only while the caller owns an unexpired refresh lease. The explicit current
+     * time prevents a paused invalid_grant handler from deleting a credential after its ownership window ended.
+     */
+    boolean deleteTokenIfRefreshLease(
+            String gatewayId, String userId, String leaseId, long nowEpochSeconds) throws Exception;
 
     /** Best-effort lease release; a stale owner cannot release a successor's lease. */
     void releaseRefreshLease(String gatewayId, String userId, String leaseId) throws Exception;

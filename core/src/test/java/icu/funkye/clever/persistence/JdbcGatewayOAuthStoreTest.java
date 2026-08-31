@@ -96,6 +96,23 @@ class JdbcGatewayOAuthStoreTest {
         assertThat(store.findToken("gateway-1", "user-1")).isEmpty();
         store.saveToken(refreshed);
 
+        assertThat(store.tryAcquireRefreshLease("gateway-1", "user-1", "expired-refresh", 1_800, 1_900)).isTrue();
+        GatewayOAuthToken expiredRefresh = new GatewayOAuthToken("gateway-1", "user-1", "https://issuer.example",
+                "expired-refresh-must-not-win", "expired-refresh-secret", "Bearer", 12_000L,
+                List.of("read"), refreshed.createdAt(), 1_900);
+        assertThat(store.saveRefreshedToken(expiredRefresh, "expired-refresh")).isFalse();
+        assertThat(store.deleteTokenIfRefreshLease("gateway-1", "user-1", "expired-refresh", 1_900)).isFalse();
+        assertThat(store.findToken("gateway-1", "user-1")).get()
+                .extracting(GatewayOAuthToken::accessToken).isEqualTo("access-secret-2");
+        assertThat(store.tryAcquireRefreshLease("gateway-1", "user-1", "refresh-winner", 1_900, 2_000)).isTrue();
+        GatewayOAuthToken refreshWinner = new GatewayOAuthToken("gateway-1", "user-1", "https://issuer.example",
+                "refresh-winner-access", "refresh-winner-secret", "Bearer", 13_000L,
+                List.of("read"), refreshed.createdAt(), 1_901);
+        assertThat(store.saveRefreshedToken(refreshWinner, "refresh-winner")).isTrue();
+        assertThat(store.findToken("gateway-1", "user-1")).get()
+                .extracting(GatewayOAuthToken::accessToken).isEqualTo("refresh-winner-access");
+        store.saveToken(refreshed);
+
         // Two independently valid authorization attempts can complete out of order. Starting the successor must
         // revoke the predecessor's commit capability even after the predecessor state has already been consumed.
         GatewayOAuthState staleCallbackState = new GatewayOAuthState("c".repeat(64), "gateway-1", 0, "user-1", "client-1",
@@ -156,7 +173,15 @@ class JdbcGatewayOAuthStoreTest {
         assertThat(store.tryAcquireRegistrationLease("gateway-1", "https://issuer.example", "dcr-lease-2", 201, 261)).isFalse();
         store.releaseRegistrationLease("gateway-1", "https://issuer.example", "wrong-owner");
         assertThat(store.tryAcquireRegistrationLease("gateway-1", "https://issuer.example", "dcr-lease-3", 202, 262)).isFalse();
-        // Lease takeover fences the slow former owner from publishing a stale DCR result.
+        // Expiry itself is a fencing event. A paused owner must not publish merely because no peer has taken over yet.
+        RegisteredOAuthClient expiredOwner = new RegisteredOAuthClient("gateway-1", "https://issuer.example",
+                "dcr-expired-owner", "dcr-expired-secret", registered.redirectUris(), registered.grantTypes(),
+                registered.responseTypes(), registered.scopes(), registered.tokenEndpointAuthMethod(),
+                null, null, null, registered.createdAt(), 260);
+        assertThat(store.saveRegisteredClientIfRegistrationLease(expiredOwner, "dcr-lease-1")).isFalse();
+        assertThat(store.listRegisteredClients("gateway-1")).singleElement()
+                .extracting(RegisteredOAuthClientMetadata::clientId).isEqualTo("dcr-client");
+        // Lease takeover independently fences the slow former owner from publishing a stale DCR result.
         assertThat(store.tryAcquireRegistrationLease("gateway-1", "https://issuer.example", "dcr-lease-2", 261, 321)).isTrue();
         assertThat(store.saveRegisteredClientIfRegistrationLease(registered, "dcr-lease-1")).isFalse();
         RegisteredOAuthClient successor = new RegisteredOAuthClient("gateway-1", "https://issuer.example",

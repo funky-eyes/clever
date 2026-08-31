@@ -198,25 +198,29 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
                 UPDATE clever_oauth_token
                 SET issuer=?,access_token_enc=?,refresh_token_enc=?,token_type=?,expires_at=?,scopes_json=?,
                     refresh_lease_id=NULL,refresh_lease_until=NULL,updated_at=?
-                WHERE gateway_id=? AND user_id=? AND refresh_lease_id=?
+                WHERE gateway_id=? AND user_id=? AND refresh_lease_id=? AND refresh_lease_until>?
                 """;
         try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
             bindMutableToken(ps, token);
             ps.setString(8, token.gatewayId());
             ps.setString(9, token.userId());
             ps.setString(10, leaseId);
+            ps.setLong(11, token.updatedAt());
             return ps.executeUpdate() == 1;
         }
     }
 
     @Override
-    public boolean deleteTokenIfRefreshLease(String gatewayId, String userId, String leaseId) throws Exception {
+    public boolean deleteTokenIfRefreshLease(
+            String gatewayId, String userId, String leaseId, long nowEpochSeconds) throws Exception {
         requireAvailable();
         try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(
-                "DELETE FROM clever_oauth_token WHERE gateway_id=? AND user_id=? AND refresh_lease_id=?")) {
+                "DELETE FROM clever_oauth_token WHERE gateway_id=? AND user_id=? "
+                        + "AND refresh_lease_id=? AND refresh_lease_until>?")) {
             ps.setString(1, gatewayId);
             ps.setString(2, userId);
             ps.setString(3, leaseId);
+            ps.setLong(4, nowEpochSeconds);
             return ps.executeUpdate() == 1;
         }
     }
@@ -397,7 +401,7 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
             boolean oldAutoCommit = c.getAutoCommit();
             c.setAutoCommit(false);
             try {
-                if (!ownsRegistrationLease(c, client.gatewayId(), hash, leaseId)) {
+                if (!ownsUnexpiredRegistrationLease(c, client, hash, leaseId)) {
                     c.commit();
                     return false;
                 }
@@ -775,14 +779,17 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
         ps.setString(4, exchangeKeyHash);
     }
 
-    private boolean ownsRegistrationLease(Connection c, String gatewayId, String issuerHash, String leaseId)
-            throws Exception {
+    private boolean ownsUnexpiredRegistrationLease(
+            Connection c, RegisteredOAuthClient client, String issuerHash, String leaseId) throws Exception {
         try (PreparedStatement ps = c.prepareStatement(
-                "SELECT lease_id FROM clever_oauth_registration_lease WHERE gateway_id=? AND issuer_hash=? FOR UPDATE")) {
-            ps.setString(1, gatewayId);
+                "SELECT lease_id,lease_until FROM clever_oauth_registration_lease "
+                        + "WHERE gateway_id=? AND issuer_hash=? FOR UPDATE")) {
+            ps.setString(1, client.gatewayId());
             ps.setString(2, issuerHash);
             try (ResultSet rs = ps.executeQuery()) {
-                return rs.next() && leaseId.equals(rs.getString(1));
+                // registered.updatedAt is captured after the DCR response is fully validated. A response that
+                // completed at/after lease expiry is not owned even when no peer has taken the row over yet.
+                return rs.next() && leaseId.equals(rs.getString(1)) && rs.getLong(2) > client.updatedAt();
             }
         }
     }

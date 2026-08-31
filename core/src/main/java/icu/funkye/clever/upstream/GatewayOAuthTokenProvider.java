@@ -741,7 +741,7 @@ public final class GatewayOAuthTokenProvider {
             current = store.findToken(gateway.id(), userId).orElse(null);
             if (current == null) throw authorizationRequired(gateway);
             if (!sameIssuer(expectedIssuer, current.issuer())) {
-                if (store.deleteTokenIfRefreshLease(gateway.id(), userId, leaseId)) leaseOwned = false;
+                if (store.deleteTokenIfRefreshLease(gateway.id(), userId, leaseId, Instant.now().getEpochSecond())) leaseOwned = false;
                 throw authorizationRequired(gateway);
             }
             now = Instant.now().getEpochSecond();
@@ -750,7 +750,7 @@ public final class GatewayOAuthTokenProvider {
             if (current.refreshToken() == null || current.refreshToken().isBlank()) {
                 // Do not force early re-authorization merely because the token entered refresh skew.
                 if (notExpired(current, now)) return current.accessToken();
-                if (store.deleteTokenIfRefreshLease(gateway.id(), userId, leaseId)) {
+                if (store.deleteTokenIfRefreshLease(gateway.id(), userId, leaseId, Instant.now().getEpochSecond())) {
                     leaseOwned = false;
                     throw authorizationRequired(gateway);
                 }
@@ -766,7 +766,7 @@ public final class GatewayOAuthTokenProvider {
             TokenEndpointResponse response = tokenRequest(gateway, config, fields);
             if (!response.success()) {
                 if (isInvalidGrant(response.body())) {
-                    if (store.deleteTokenIfRefreshLease(gateway.id(), userId, leaseId)) {
+                    if (store.deleteTokenIfRefreshLease(gateway.id(), userId, leaseId, Instant.now().getEpochSecond())) {
                         leaseOwned = false;
                         throw authorizationRequired(gateway);
                     }

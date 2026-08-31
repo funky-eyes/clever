@@ -1343,15 +1343,16 @@ class GatewayOAuthTokenProviderTest {
         @Override public synchronized boolean saveRefreshedToken(GatewayOAuthToken token, String leaseId) {
             String key = key(token.gatewayId(), token.userId());
             RefreshLease lease = leases.get(key);
-            if (lease == null || !lease.id.equals(leaseId)) return false;
+            if (lease == null || !lease.id.equals(leaseId) || lease.until <= token.updatedAt()) return false;
             tokens.put(key, token);
             leases.remove(key);
             return true;
         }
-        @Override public synchronized boolean deleteTokenIfRefreshLease(String gatewayId, String userId, String leaseId) {
+        @Override public synchronized boolean deleteTokenIfRefreshLease(
+                String gatewayId, String userId, String leaseId, long nowEpochSeconds) {
             String key = key(gatewayId, userId);
             RefreshLease lease = leases.get(key);
-            if (lease == null || !lease.id.equals(leaseId)) return false;
+            if (lease == null || !lease.id.equals(leaseId) || lease.until <= nowEpochSeconds) return false;
             leases.remove(key);
             return tokens.remove(key) != null;
         }

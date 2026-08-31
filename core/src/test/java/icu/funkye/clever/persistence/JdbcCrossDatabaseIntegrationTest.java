@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import icu.funkye.clever.oauth.GatewayOAuthExchangeToken;
 import icu.funkye.clever.oauth.GatewayOAuthState;
 import icu.funkye.clever.oauth.GatewayOAuthToken;
+import icu.funkye.clever.oauth.RegisteredOAuthClient;
 import icu.funkye.clever.persistence.jdbc.JdbcGatewayOAuthStore;
 import icu.funkye.clever.security.JdbcSecretReencryptionService;
 import icu.funkye.clever.security.SecretCipher;
@@ -238,6 +239,54 @@ class JdbcCrossDatabaseIntegrationTest {
             assertThat(oauthStore.findToken(gatewayId, userId)).get()
                     .extracting(GatewayOAuthToken::accessToken).isEqualTo("portable-winner");
             assertThat(oauthStore.deleteToken(gatewayId, userId)).isTrue();
+
+            GatewayOAuthToken refreshBaseline = new GatewayOAuthToken(
+                    gatewayId, userId, null, "portable-refresh-baseline", "portable-refresh-secret",
+                    "Bearer", 23_000L, java.util.List.of("mcp:read"), 1_100, 1_100);
+            oauthStore.saveToken(refreshBaseline);
+            assertThat(oauthStore.tryAcquireRefreshLease(
+                    gatewayId, userId, "portable-expired-refresh", 1_200, 1_260)).isTrue();
+            GatewayOAuthToken expiredRefresh = new GatewayOAuthToken(
+                    gatewayId, userId, null, "portable-expired-refresh", "portable-expired-refresh-secret",
+                    "Bearer", 24_000L, java.util.List.of("mcp:read"), 1_100, 1_260);
+            assertThat(oauthStore.saveRefreshedToken(expiredRefresh, "portable-expired-refresh")).isFalse();
+            assertThat(oauthStore.deleteTokenIfRefreshLease(
+                    gatewayId, userId, "portable-expired-refresh", 1_260)).isFalse();
+            assertThat(oauthStore.findToken(gatewayId, userId)).get()
+                    .extracting(GatewayOAuthToken::accessToken).isEqualTo("portable-refresh-baseline");
+            assertThat(oauthStore.tryAcquireRefreshLease(
+                    gatewayId, userId, "portable-refresh-winner", 1_260, 1_320)).isTrue();
+            GatewayOAuthToken refreshWinner = new GatewayOAuthToken(
+                    gatewayId, userId, null, "portable-refresh-winner", "portable-refresh-winner-secret",
+                    "Bearer", 25_000L, java.util.List.of("mcp:read"), 1_100, 1_261);
+            assertThat(oauthStore.saveRefreshedToken(refreshWinner, "portable-refresh-winner")).isTrue();
+            assertThat(oauthStore.findToken(gatewayId, userId)).get()
+                    .extracting(GatewayOAuthToken::accessToken).isEqualTo("portable-refresh-winner");
+            assertThat(oauthStore.deleteToken(gatewayId, userId)).isTrue();
+
+            String portableIssuer = "https://issuer.example/" + suffix;
+            assertThat(oauthStore.tryAcquireRegistrationLease(
+                    gatewayId, portableIssuer, "portable-dcr-expired", 1_000, 1_060)).isTrue();
+            RegisteredOAuthClient expiredRegistration = new RegisteredOAuthClient(
+                    gatewayId, portableIssuer, "portable-must-not-publish", "portable-expired-secret",
+                    java.util.List.of("https://clever.example/oauth/callback"),
+                    java.util.List.of("authorization_code"), java.util.List.of("code"),
+                    java.util.List.of("mcp:read"), "client_secret_basic", null, null, null, 1_000, 1_060);
+            assertThat(oauthStore.saveRegisteredClientIfRegistrationLease(
+                    expiredRegistration, "portable-dcr-expired")).isFalse();
+            assertThat(oauthStore.findRegisteredClient(gatewayId, portableIssuer)).isEmpty();
+            assertThat(oauthStore.tryAcquireRegistrationLease(
+                    gatewayId, portableIssuer, "portable-dcr-winner", 1_060, 1_120)).isTrue();
+            RegisteredOAuthClient winningRegistration = new RegisteredOAuthClient(
+                    gatewayId, portableIssuer, "portable-dcr-winner", "portable-winner-secret",
+                    expiredRegistration.redirectUris(), expiredRegistration.grantTypes(),
+                    expiredRegistration.responseTypes(), expiredRegistration.scopes(),
+                    expiredRegistration.tokenEndpointAuthMethod(), null, null, null, 1_000, 1_061);
+            assertThat(oauthStore.saveRegisteredClientIfRegistrationLease(
+                    winningRegistration, "portable-dcr-winner")).isTrue();
+            assertThat(oauthStore.findRegisteredClient(gatewayId, portableIssuer)).get()
+                    .extracting(RegisteredOAuthClient::clientId).isEqualTo("portable-dcr-winner");
+            assertThat(oauthStore.deleteRegisteredClient(gatewayId, portableIssuer)).isTrue();
 
             String audienceHash = "e".repeat(64);
             String exchangeKeyHash = "f".repeat(64);
