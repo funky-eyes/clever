@@ -3,9 +3,16 @@ package icu.funkye.clever.security;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
+import java.sql.Statement;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
+import java.util.Set;
 import javax.sql.DataSource;
 
 /**
@@ -16,7 +23,7 @@ import javax.sql.DataSource;
  * because ciphertext rotation does not change the plaintext model. Concurrent domain writes are fenced by a
  * compare-and-swap predicate on the exact ciphertext that was selected.</p>
  */
-public final class JdbcSecretReencryptionService {
+public final class JdbcSecretReencryptionService implements SecretMaintenance {
     private static final List<SecretColumn> INVENTORY = List.of(
             new SecretColumn("clever_gateway", List.of("id"), "oauth_config_enc"),
             new SecretColumn("clever_gateway", List.of("id"), "add_headers_enc"),
@@ -50,6 +57,53 @@ public final class JdbcSecretReencryptionService {
         this.dataSource = Objects.requireNonNull(dataSource, "dataSource");
         this.secretCipher = Objects.requireNonNull(secretCipher, "secretCipher");
         this.observer = Objects.requireNonNull(observer, "observer");
+    }
+
+    @Override public String currentKeyId() { return secretCipher.currentKeyId(); }
+    @Override public List<String> readableKeyIds() { return secretCipher.readableKeyIds(); }
+
+    @Override
+    public long verifyDecryptableCount() throws Exception {
+        return verifyDecryptable().encryptedValuesChecked();
+    }
+
+    @Override
+    public SecretMaintenance.ReencryptSummary reencrypt(int maxRowsPerColumn) throws Exception {
+        RotationReport report = reencryptBatch(maxRowsPerColumn);
+        return new SecretMaintenance.ReencryptSummary(report.staleBefore(), report.scanned(), report.reencrypted(),
+                report.conflicts(), report.staleAfter());
+    }
+
+    /**
+     * Installs a transition fence that accepts legacy v1 plus every configured v2 reader key.
+     * This is the safe state while a rolling key rotation is in progress.
+     */
+    @Override
+    public SecretMaintenance.WriteFenceResult widenWriteFenceToConfiguredKeyring() throws Exception {
+        List<String> allowed = normalizedKeyIds(secretCipher.readableKeyIds());
+        int protectedColumns = applyWriteFence(allowed, true);
+        return new SecretMaintenance.WriteFenceResult("keyring", allowed, true, protectedColumns, 0, false);
+    }
+
+    /**
+     * Narrows every encrypted column to the active v2 key only. The transition is add-before-drop: the new
+     * constraint must validate successfully before any older Clever-managed fence is removed. A legacy writer
+     * racing this operation therefore either makes the new CHECK fail while the old fence remains, or is rejected
+     * by the newly installed current-only fence. There is no DROP-then-ADD protection gap.
+     */
+    @Override
+    public SecretMaintenance.WriteFenceResult narrowWriteFenceToCurrent() throws Exception {
+        if (!migrationComplete()) {
+            throw new IllegalArgumentException("Secret migration is incomplete; stale envelopes must reach zero before narrowing the write fence");
+        }
+        verifyDecryptable();
+        List<String> allowed = List.of(secretCipher.currentKeyId());
+        int protectedColumns = applyWriteFence(allowed, false);
+        if (!migrationComplete()) {
+            throw new IllegalStateException("Stale secret appeared while installing the current-key write fence");
+        }
+        long checked = verifyDecryptable().encryptedValuesChecked();
+        return new SecretMaintenance.WriteFenceResult("current", allowed, false, protectedColumns, checked, true);
     }
 
     /** Returns one non-secret stale-envelope count for every explicitly supported encrypted column. */
@@ -200,6 +254,134 @@ public final class JdbcSecretReencryptionService {
         return sql.append(" AND ").append(spec.column()).append("=?").toString();
     }
 
+    private int applyWriteFence(List<String> allowedKeyIds, boolean allowLegacyV1) throws Exception {
+        List<String> ids = normalizedKeyIds(allowedKeyIds);
+        String policyHash = shortHash((allowLegacyV1 ? "v1|" : "v2|") + String.join(",", ids), 8);
+        try (Connection connection = dataSource.getConnection()) {
+            String dialect = detectFenceDialect(connection);
+            for (SecretColumn spec : INVENTORY) {
+                String prefix = managedConstraintPrefix(spec);
+                String desired = prefix + policyHash;
+                List<String> existing = managedConstraints(connection, spec, prefix);
+                if (existing.stream().noneMatch(name -> name.equalsIgnoreCase(desired))) {
+                    String expression = fenceExpression(spec.column(), ids, allowLegacyV1);
+                    try (Statement statement = connection.createStatement()) {
+                        statement.execute("ALTER TABLE " + spec.table() + " ADD CONSTRAINT " + desired + " CHECK (" + expression + ")");
+                    } catch (java.sql.SQLException addFailure) {
+                        // A concurrent maintenance caller may have installed the identical desired fence after our
+                        // metadata snapshot. Treat that race as idempotent only when the exact managed constraint
+                        // is now visible; never suppress a validation or syntax failure.
+                        if (!managedConstraintExists(connection, spec, desired)) throw addFailure;
+                    }
+                }
+                // Remove superseded managed fences only after the desired fence exists and has validated.
+                for (String previous : existing) {
+                    if (previous.equalsIgnoreCase(desired)) continue;
+                    dropManagedConstraint(connection, dialect, spec, previous);
+                }
+            }
+        }
+        return INVENTORY.size();
+    }
+
+    private static List<String> normalizedKeyIds(List<String> values) {
+        if (values == null || values.isEmpty()) throw new IllegalArgumentException("At least one encryption key-id is required");
+        LinkedHashSet<String> unique = new LinkedHashSet<>();
+        for (String value : values) {
+            String id = value == null ? "" : value.trim().toLowerCase(Locale.ROOT);
+            if (!id.matches("[0-9a-f]{12}")) throw new IllegalArgumentException("Invalid encryption key-id fingerprint");
+            unique.add(id);
+        }
+        ArrayList<String> sorted = new ArrayList<>(unique);
+        sorted.sort(Comparator.naturalOrder());
+        return List.copyOf(sorted);
+    }
+
+    private static String fenceExpression(String column, List<String> allowedKeyIds, boolean allowLegacyV1) {
+        StringBuilder expression = new StringBuilder(column).append(" IS NULL OR CHAR_LENGTH(").append(column).append(")=0 ");
+        if (allowLegacyV1) expression.append("OR ").append(column).append(" LIKE 'v1:%' ");
+        for (String id : allowedKeyIds) {
+            expression.append("OR ").append(column).append(" LIKE 'v2:").append(id).append(":%' ");
+        }
+        return expression.toString().trim();
+    }
+
+    private static String managedConstraintPrefix(SecretColumn spec) {
+        return "ck_csec_" + shortHash(spec.table() + "." + spec.column(), 12) + "_";
+    }
+
+    private static String shortHash(String value, int hexChars) {
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8));
+            String hex = java.util.HexFormat.of().formatHex(digest);
+            return hex.substring(0, hexChars);
+        } catch (Exception e) {
+            throw new IllegalStateException("Unable to fingerprint secret fence", e);
+        }
+    }
+
+    private static String detectFenceDialect(Connection connection) throws Exception {
+        String product = connection.getMetaData().getDatabaseProductName().toLowerCase(Locale.ROOT);
+        if (product.contains("mysql") || product.contains("mariadb")) return "mysql";
+        if (product.contains("postgresql")) return "postgresql";
+        if (product.equals("h2") || product.contains("h2")) return "h2";
+        throw new IllegalStateException("Secret write fencing is unsupported for JDBC product: "
+                + connection.getMetaData().getDatabaseProductName());
+    }
+
+    private static List<String> managedConstraints(Connection connection, SecretColumn spec, String prefix) throws Exception {
+        String scope = connection.getSchema();
+        if (scope == null || scope.isBlank()) scope = connection.getCatalog();
+        String sql = scope == null || scope.isBlank()
+                ? "SELECT constraint_name FROM information_schema.table_constraints "
+                    + "WHERE LOWER(table_name)=LOWER(?) AND constraint_type='CHECK'"
+                : "SELECT constraint_name FROM information_schema.table_constraints "
+                    + "WHERE LOWER(table_schema)=LOWER(?) AND LOWER(table_name)=LOWER(?) AND constraint_type='CHECK'";
+        ArrayList<String> result = new ArrayList<>();
+        try (PreparedStatement ps = connection.prepareStatement(sql)) {
+            int i = 1;
+            if (scope != null && !scope.isBlank()) ps.setString(i++, scope);
+            ps.setString(i, spec.table());
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    String name = rs.getString(1);
+                    if (name == null) continue;
+                    String normalized = name.toLowerCase(Locale.ROOT);
+                    if (!normalized.startsWith(prefix)) continue;
+                    if (!normalized.matches("ck_csec_[0-9a-f]{12}_[0-9a-f]{8}")) {
+                        throw new IllegalStateException("Refusing to manage unexpected secret fence identifier");
+                    }
+                    result.add(normalized);
+                }
+            }
+        }
+        result.sort(String::compareTo);
+        return List.copyOf(result);
+    }
+
+    private static boolean managedConstraintExists(Connection connection, SecretColumn spec, String constraint)
+            throws Exception {
+        String prefix = managedConstraintPrefix(spec);
+        return managedConstraints(connection, spec, prefix).stream()
+                .anyMatch(name -> name.equalsIgnoreCase(constraint));
+    }
+
+    private static void dropManagedConstraint(Connection connection, String dialect, SecretColumn spec, String constraint)
+            throws Exception {
+        String table = spec.table();
+        if (!table.matches("[a-z0-9_]+") || !constraint.matches("ck_csec_[0-9a-f]{12}_[0-9a-f]{8}")) {
+            throw new IllegalStateException("Refusing unsafe secret fence identifier");
+        }
+        String operation = "mysql".equals(dialect) ? " DROP CHECK " : " DROP CONSTRAINT ";
+        try (Statement statement = connection.createStatement()) {
+            statement.execute("ALTER TABLE " + table + operation + constraint);
+        } catch (java.sql.SQLException dropFailure) {
+            // Another caller may have removed the same superseded fence after our snapshot. Suppress only that
+            // converged state; all other DDL failures remain visible to the operator.
+            if (managedConstraintExists(connection, spec, constraint)) throw dropFailure;
+        }
+    }
+
     public record ColumnStatus(String table, String column, long staleCount) {
         public ColumnStatus {
             Objects.requireNonNull(table, "table");
@@ -230,6 +412,10 @@ public final class JdbcSecretReencryptionService {
             keyColumns = List.copyOf(keyColumns);
             if (keyColumns.isEmpty()) throw new IllegalArgumentException("Secret inventory key must not be empty");
             Objects.requireNonNull(column, "column");
+            if (!table.matches("[a-z0-9_]+") || !column.matches("[a-z0-9_]+")
+                    || keyColumns.stream().anyMatch(key -> key == null || !key.matches("[a-z0-9_]+"))) {
+                throw new IllegalArgumentException("Secret inventory identifiers must be compile-time-safe SQL identifiers");
+            }
         }
         private String label() { return table + "." + column; }
     }

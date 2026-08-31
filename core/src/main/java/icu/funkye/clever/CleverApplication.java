@@ -67,6 +67,8 @@ import icu.funkye.clever.servers.ServerRegistryService;
 import icu.funkye.clever.servers.ServerStore;
 import icu.funkye.clever.servers.VirtualServerMcpHandler;
 import icu.funkye.clever.search.SearchApi;
+import icu.funkye.clever.security.SecretMaintenance;
+import icu.funkye.clever.security.SecretMaintenanceApi;
 import icu.funkye.clever.server.CleverServer;
 import icu.funkye.clever.tasks.TaskStore;
 import icu.funkye.clever.subscriptions.NotificationJournal;
@@ -108,6 +110,7 @@ public final class CleverApplication {
         AuditTrailStore auditStore = stores.require(AuditTrailStore.class);
         AuditTrailService audit = new AuditTrailService(auditStore, identities, platformMetrics);
         AuditRetentionService auditRetention = new AuditRetentionService(auditStore, AuditRetentionSettings.fromSystem());
+        SecretMaintenance secretMaintenance = stores.find(SecretMaintenance.class).orElse(null);
         GatewayOAuthStore gatewayOAuthStore = stores.find(GatewayOAuthStore.class).orElse(null);
         OAuthRuntimeMetrics oauthMetrics = new OAuthRuntimeMetrics();
         GatewayOAuthTokenProvider gatewayOAuth = new GatewayOAuthTokenProvider(config, gatewayOAuthStore, oauthMetrics);

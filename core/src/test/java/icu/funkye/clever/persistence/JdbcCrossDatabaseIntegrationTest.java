@@ -1,6 +1,7 @@
 package icu.funkye.clever.persistence;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import icu.funkye.clever.security.JdbcSecretReencryptionService;
 import icu.funkye.clever.security.SecretCipher;
@@ -169,6 +170,23 @@ class JdbcCrossDatabaseIntegrationTest {
             assertThat(rotation.staleAfter()).isZero();
             assertThat(reencryption.migrationComplete()).isTrue();
             assertThat(reencryption.verifyDecryptable().encryptedValuesChecked()).isGreaterThanOrEqualTo(1);
+            assertThat(reencryption.widenWriteFenceToConfiguredKeyring().protectedColumns()).isEqualTo(17);
+            try (PreparedStatement legacyWrite = connection.prepareStatement(
+                    "UPDATE clever_oauth_token SET access_token_enc=? WHERE gateway_id=? AND user_id=?")) {
+                legacyWrite.setString(1, legacyV1(encryptionKey, "portable-access-secret"));
+                legacyWrite.setString(2, gatewayId);
+                legacyWrite.setString(3, userId);
+                assertThat(legacyWrite.executeUpdate()).isEqualTo(1);
+            }
+            assertThat(reencryption.reencryptBatch(32).staleAfter()).isZero();
+            assertThat(reencryption.narrowWriteFenceToCurrent().retirementReady()).isTrue();
+            try (PreparedStatement blockedLegacyWrite = connection.prepareStatement(
+                    "UPDATE clever_oauth_token SET access_token_enc=? WHERE gateway_id=? AND user_id=?")) {
+                blockedLegacyWrite.setString(1, legacyV1(encryptionKey, "must-be-blocked"));
+                blockedLegacyWrite.setString(2, gatewayId);
+                blockedLegacyWrite.setString(3, userId);
+                assertThatThrownBy(blockedLegacyWrite::executeUpdate).isInstanceOf(SQLException.class);
+            }
             try (PreparedStatement verify = connection.prepareStatement(
                     "SELECT access_token_enc FROM clever_oauth_token WHERE gateway_id=? AND user_id=?")) {
                 verify.setString(1, gatewayId);

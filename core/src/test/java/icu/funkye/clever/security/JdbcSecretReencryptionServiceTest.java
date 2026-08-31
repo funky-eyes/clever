@@ -117,6 +117,43 @@ final class JdbcSecretReencryptionServiceTest {
     }
 
     @Test
+    void databaseWriteFenceSupportsRollingKeyringThenFencesLegacyWritersForRetirement() throws Exception {
+        DataSource ds = dataSource("secret-write-fence");
+        SecretCipher oldCipher = SecretCipher.forTest(OLD);
+        SecretCipher rotated = SecretCipher.forTest(NEW, OLD);
+        migrateAndInsertPrincipal(ds);
+        insertGateway(ds, "gateway-1", rotated.encrypt("current-secret"), null);
+        JdbcSecretReencryptionService service = new JdbcSecretReencryptionService(ds, rotated);
+
+        SecretMaintenance.WriteFenceResult wide = service.widenWriteFenceToConfiguredKeyring();
+        assertThat(wide.mode()).isEqualTo("keyring");
+        assertThat(wide.legacyV1Allowed()).isTrue();
+        assertThat(wide.protectedColumns()).isEqualTo(17);
+        assertThat(wide.retirementReady()).isFalse();
+        setGatewaySecret(ds, "gateway-1", oldCipher.encrypt("historical-v2"));
+        setGatewaySecret(ds, "gateway-1", legacyV1(OLD, "historical-v1"));
+
+        assertThat(service.reencryptBatch(100).staleAfter()).isZero();
+        SecretMaintenance.WriteFenceResult narrow = service.narrowWriteFenceToCurrent();
+        assertThat(narrow.mode()).isEqualTo("current");
+        assertThat(narrow.allowedKeyIds()).containsExactly(rotated.currentKeyId());
+        assertThat(narrow.legacyV1Allowed()).isFalse();
+        assertThat(narrow.protectedColumns()).isEqualTo(17);
+        assertThat(narrow.retirementReady()).isTrue();
+
+        assertThatThrownBy(() -> setGatewaySecret(ds, "gateway-1", oldCipher.encrypt("blocked-old-v2")))
+                .isInstanceOf(SQLException.class);
+        assertThatThrownBy(() -> setGatewaySecret(ds, "gateway-1", legacyV1(OLD, "blocked-v1")))
+                .isInstanceOf(SQLException.class);
+        setGatewaySecret(ds, "gateway-1", rotated.encrypt("allowed-current"));
+        assertEncryptedValue(ds, rotated, "SELECT oauth_config_enc FROM clever_gateway WHERE id='gateway-1'",
+                "allowed-current");
+
+        // Reapplying current-only is idempotent and never creates a DROP/ADD gap.
+        assertThat(service.narrowWriteFenceToCurrent().retirementReady()).isTrue();
+    }
+
+    @Test
     void compareAndSwapDoesNotClobberAConcurrentCredentialWrite() throws Exception {
         DataSource ds = dataSource("secret-cas");
         SecretCipher oldCipher = SecretCipher.forTest(OLD);
@@ -167,6 +204,15 @@ final class JdbcSecretReencryptionServiceTest {
             ps.setString(4, oauth);
             ps.setString(5, headers);
             ps.executeUpdate();
+        }
+    }
+
+    private static void setGatewaySecret(DataSource ds, String id, String encoded) throws Exception {
+        try (Connection c = ds.getConnection(); PreparedStatement ps = c.prepareStatement(
+                "UPDATE clever_gateway SET oauth_config_enc=? WHERE id=?")) {
+            ps.setString(1, encoded);
+            ps.setString(2, id);
+            if (ps.executeUpdate() != 1) throw new SQLException("gateway secret update affected unexpected row count");
         }
     }
 

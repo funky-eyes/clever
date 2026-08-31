@@ -70,6 +70,20 @@ public final class SecretCipher {
         return V2_PREFIX + current.id() + ":";
     }
 
+    /** Active key fingerprint only; key material is never exposed. */
+    public String currentKeyId() {
+        if (current == null) throw new IllegalStateException(
+                "CLEVER_ENCRYPTION_KEY is required to inspect persisted credentials");
+        return current.id();
+    }
+
+    /** Readable key fingerprints in deterministic current-first order; key material is never exposed. */
+    public List<String> readableKeyIds() {
+        if (current == null) throw new IllegalStateException(
+                "CLEVER_ENCRYPTION_KEY is required to inspect persisted credentials");
+        return readers.stream().map(KeyEntry::id).toList();
+    }
+
     public String encrypt(String plaintext) {
         if (plaintext == null || plaintext.isBlank()) return null;
         if (current == null) throw new IllegalStateException(
