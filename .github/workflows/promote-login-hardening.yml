@@ -125,10 +125,10 @@ jobs:
           core/src/test/java/icu/funkye/clever/persistence/JdbcLoginProtectionStoreTest.java
           EOF
           )
-          ACTUAL_CHANGED=$(git diff --name-only | sort)
+          ACTUAL_CHANGED=$({ git diff --name-only; git ls-files --others --exclude-standard; } | sort)
           if test "$ACTUAL_CHANGED" != "$EXPECTED_FILES"; then
             echo 'unexpected login hardening product diff:' >&2
-            git diff --name-only >&2
+            printf '%s\n' "$ACTUAL_CHANGED" >&2
             exit 1
           fi
           git add -- $EXPECTED_FILES
