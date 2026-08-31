@@ -1,4 +1,4 @@
-name: Verify OAuth DCR lease-expiry fencing real databases
+name: Verify OAuth lease-expiry fencing real databases
 
 on:
   push:
@@ -61,8 +61,10 @@ jobs:
           test "$(git rev-parse origin/chatgpt-sync-candidate-0334)" = "$EXPECTED"
           git checkout --detach "$EXPECTED"
           git show "$BOOTSTRAP:.sync/implement-oauth-dcr-lease-expiry-fencing.py" > /tmp/implement-oauth-dcr-lease-expiry-fencing.py
-          python3 -m py_compile /tmp/implement-oauth-dcr-lease-expiry-fencing.py
+          git show "$BOOTSTRAP:.sync/harden-oauth-lease-expiry-fencing.py" > /tmp/harden-oauth-lease-expiry-fencing.py
+          python3 -m py_compile /tmp/implement-oauth-dcr-lease-expiry-fencing.py /tmp/harden-oauth-lease-expiry-fencing.py
           python3 /tmp/implement-oauth-dcr-lease-expiry-fencing.py
+          python3 /tmp/harden-oauth-lease-expiry-fencing.py
           git diff --check
           mvn -B -ntp -pl core -am \
             -Dtest=JdbcCrossDatabaseIntegrationTest \
@@ -75,8 +77,8 @@ jobs:
           expected={'tests':2,'failures':0,'errors':0,'skipped':0}
           if actual != expected:
               raise SystemExit(f'unexpected real-db result: {actual}, expected {expected}')
-          print('OAuth DCR lease-expiry real-db exact result:', actual)
+          print('OAuth lease-expiry real-db exact result:', actual)
           PY
           git fetch origin chatgpt-sync-candidate-0334
           test "$(git rev-parse origin/chatgpt-sync-candidate-0334)" = "$EXPECTED"
-          echo "OAUTH_DCR_LEASE_EXPIRY_REAL_DB_DRY_RUN_SHA=$EXPECTED"
+          echo "OAUTH_LEASE_EXPIRY_REAL_DB_DRY_RUN_SHA=$EXPECTED"
