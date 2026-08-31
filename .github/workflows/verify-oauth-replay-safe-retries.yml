@@ -25,7 +25,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          EXPECTED='402aeca1afa94633e7e31aa8032bc2c0a356d1ff'
+          EXPECTED='aa9b2fe2afc71eb86f52f1cb16779ee25669ec19'
           BOOTSTRAP=$(git rev-parse HEAD)
           test "$(head -n1 .sync/OAUTH_REPLAY_SAFE_RETRIES_VERIFY)" = "$EXPECTED"
           git fetch origin chatgpt-sync-candidate-0334
@@ -48,7 +48,7 @@ jobs:
               root=ET.parse(p).getroot()
               for k in total:
                   total[k]+=int(root.attrib.get(k,'0'))
-          expected={'tests':405,'failures':0,'errors':0,'skipped':2}
+          expected={'tests':409,'failures':0,'errors':0,'skipped':2}
           if total != expected:
               raise SystemExit(f'unexpected OAuth replay-safe JVM result: {total}, expected {expected}')
           print('OAuth replay-safe full JVM exact result:', total)
