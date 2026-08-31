@@ -33,8 +33,10 @@ jobs:
           test "$(git rev-parse origin/chatgpt-sync-candidate-0334)" = "$TARGET"
           git checkout --detach "$TARGET"
           git show "$BOOTSTRAP:.sync/implement-login-hardening.py" > /tmp/implement-login-hardening.py
-          python3 -m py_compile /tmp/implement-login-hardening.py
+          git show "$BOOTSTRAP:.sync/harden-login-timestamps-v2.py" > /tmp/harden-login-timestamps-v2.py
+          python3 -m py_compile /tmp/implement-login-hardening.py /tmp/harden-login-timestamps-v2.py
           python3 /tmp/implement-login-hardening.py
+          python3 /tmp/harden-login-timestamps-v2.py
           git diff --check
           ./scripts/check-native-image-metadata.sh
           ./scripts/check-native-image-dynamic-features.py
@@ -49,11 +51,11 @@ jobs:
               root=ET.parse(p).getroot()
               for k in total:
                   total[k]+=int(root.attrib.get(k,'0'))
-          expected={'tests':418,'failures':0,'errors':0,'skipped':4}
+          expected={'tests':419,'failures':0,'errors':0,'skipped':4}
           if total != expected:
               raise SystemExit(f'unexpected login hardening JVM result: {total}, expected {expected}')
-          print('login hardening full JVM exact result:', total)
+          print('login hardening v2 full JVM exact result:', total)
           PY
           git fetch origin chatgpt-sync-candidate-0334
           test "$(git rev-parse origin/chatgpt-sync-candidate-0334)" = "$TARGET"
-          echo "LOGIN_HARDENING_DRY_RUN_SHA=$TARGET"
+          echo "LOGIN_HARDENING_V2_DRY_RUN_SHA=$TARGET"
