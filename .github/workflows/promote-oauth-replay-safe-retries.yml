@@ -78,7 +78,7 @@ jobs:
               root=ET.parse(p).getroot()
               for k in total:
                   total[k]+=int(root.attrib.get(k,'0'))
-          expected={'tests':409,'failures':0,'errors':0,'skipped':2}
+          expected={'tests':409,'failures':0,'errors':0,'skipped':0}
           if total != expected:
               raise SystemExit(f'unexpected promotion JVM result: {total}, expected {expected}')
           print('promotion full JVM exact result:', total)
