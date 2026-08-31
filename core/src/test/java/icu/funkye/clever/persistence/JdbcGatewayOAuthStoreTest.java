@@ -95,6 +95,31 @@ class JdbcGatewayOAuthStoreTest {
         assertThat(store.deleteTokenIfAccessToken("gateway-1", "user-1", "access-secret-2")).isTrue();
         assertThat(store.findToken("gateway-1", "user-1")).isEmpty();
         store.saveToken(refreshed);
+
+        // Two independently valid authorization attempts can complete out of order. Starting the successor must
+        // revoke the predecessor's commit capability even after the predecessor state has already been consumed.
+        GatewayOAuthState staleCallbackState = new GatewayOAuthState("c".repeat(64), "gateway-1", 0, "user-1", "client-1",
+                "stale-callback-verifier", "https://clever.example/oauth/callback", 4_000, 2_000);
+        store.createState(staleCallbackState);
+        assertThat(store.consumeState(staleCallbackState.stateHash(), 2_100)).isPresent();
+        assertThat(store.tryAcquireRefreshLease("gateway-1", "user-1", "stale-refresh", 2_100, 2_500)).isTrue();
+        GatewayOAuthState successorState = new GatewayOAuthState("d".repeat(64), "gateway-1", 0, "user-1", "client-1",
+                "successor-verifier", "https://clever.example/oauth/callback", 4_100, 2_101);
+        store.createState(successorState);
+        GatewayOAuthToken staleCallback = new GatewayOAuthToken("gateway-1", "user-1", "https://issuer.example",
+                "must-not-win", "stale-refresh-token", "Bearer", 10_000L, List.of("read"), 2_000, 2_102);
+        assertThat(store.saveAuthorizedToken(staleCallback, staleCallbackState.stateHash())).isFalse();
+        assertThat(store.findToken("gateway-1", "user-1")).get()
+                .extracting(GatewayOAuthToken::accessToken).isEqualTo("access-secret-2");
+        assertThat(store.consumeState(successorState.stateHash(), 2_102)).isPresent();
+        GatewayOAuthToken reauthorized = new GatewayOAuthToken("gateway-1", "user-1", "https://issuer.example",
+                "reauthorized-access", "reauthorized-refresh", "Bearer", 11_000L, List.of("read", "write"),
+                2_000, 2_103);
+        assertThat(store.saveAuthorizedToken(reauthorized, successorState.stateHash())).isTrue();
+        assertThat(store.saveRefreshedToken(refreshed, "stale-refresh")).isFalse();
+        assertThat(store.findToken("gateway-1", "user-1")).get()
+                .extracting(GatewayOAuthToken::accessToken).isEqualTo("reauthorized-access");
+        assertThat(store.saveAuthorizedToken(reauthorized, successorState.stateHash())).isFalse();
         assertThat(store.deleteToken("gateway-1", "user-1")).isTrue();
         assertThat(store.findToken("gateway-1", "user-1")).isEmpty();
 

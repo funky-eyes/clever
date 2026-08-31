@@ -9,8 +9,20 @@ public interface GatewayOAuthStore {
 
     Optional<GatewayOAuthToken> findToken(String gatewayId, String userId) throws Exception;
 
-    /** Saves a newly authorized token and clears any stale refresh lease for the same user/Gateway. */
+    /**
+     * Unfenced compatibility/maintenance write. Interactive authorization callbacks must use
+     * {@link #saveAuthorizedToken(GatewayOAuthToken, String)} so an older callback cannot overwrite a newer flow.
+     */
     void saveToken(GatewayOAuthToken token) throws Exception;
+
+    /**
+     * Publishes a newly authorized token only while the exact consumed state remains the current authorization
+     * transaction for this Gateway/user. Implementations must make ownership validation, token write, stale refresh
+     * lease invalidation and state deletion one atomic operation. The conservative default fails closed.
+     */
+    default boolean saveAuthorizedToken(GatewayOAuthToken token, String stateHash) throws Exception {
+        return false;
+    }
 
     boolean deleteToken(String gatewayId, String userId) throws Exception;
 

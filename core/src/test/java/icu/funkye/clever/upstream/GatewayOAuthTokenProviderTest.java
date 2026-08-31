@@ -1154,6 +1154,41 @@ class GatewayOAuthTokenProviderTest {
     }
 
     @Test
+    void newerAuthorizationFencesOlderCallbackAfterRemoteTokenExchange() throws Exception {
+        AtomicInteger tokenRequests = new AtomicInteger();
+        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/token", exchange -> {
+            int request = tokenRequests.incrementAndGet();
+            json(exchange, 200, "{\"access_token\":\"callback-token-" + request
+                    + "\",\"refresh_token\":\"callback-refresh-" + request + "\"}");
+        });
+        server.start();
+
+        int port = server.getAddress().getPort();
+        GatewayRecord gateway = gateway("http://localhost:" + port + "/mcp", authorizationCodeConfig(port));
+        InMemoryOAuthStore store = new InMemoryOAuthStore();
+        GatewayOAuthTokenProvider provider = provider(1024 * 1024, 0, store);
+
+        GatewayOAuthTokenProvider.AuthorizationStart first = provider.beginAuthorization(gateway, "user-1");
+        String firstRawState = parseForm(first.authorizationUri().getRawQuery()).get("state");
+        GatewayOAuthState firstState = provider.consumeAuthorizationState(firstRawState);
+        GatewayOAuthTokenProvider.AuthorizationStart second = provider.beginAuthorization(gateway, "user-1");
+        String secondRawState = parseForm(second.authorizationUri().getRawQuery()).get("state");
+
+        assertThatThrownBy(() -> provider.completeAuthorization(gateway, firstState, "old-code"))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("superseded");
+        assertThat(tokenRequests.get()).isEqualTo(1);
+        assertThat(store.findToken("g1", "user-1")).isEmpty();
+
+        GatewayOAuthState secondState = provider.consumeAuthorizationState(secondRawState);
+        GatewayOAuthToken winner = provider.completeAuthorization(gateway, secondState, "new-code");
+        assertThat(winner.accessToken()).isEqualTo("callback-token-2");
+        assertThat(store.findToken("g1", "user-1")).get()
+                .extracting(GatewayOAuthToken::accessToken).isEqualTo("callback-token-2");
+    }
+
+    @Test
     void authorizationCodeWithoutUserReturnsStructuredAuthorizationRequiredError() throws Exception {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.start();
@@ -1247,6 +1282,7 @@ class GatewayOAuthTokenProviderTest {
 
     private static final class InMemoryOAuthStore implements GatewayOAuthStore {
         private final Map<String, GatewayOAuthState> states = new ConcurrentHashMap<>();
+        private final Set<String> consumedStates = ConcurrentHashMap.newKeySet();
         private final Map<String, GatewayOAuthToken> tokens = new ConcurrentHashMap<>();
         private final Map<String, RefreshLease> leases = new ConcurrentHashMap<>();
         private final Map<String, RegisteredOAuthClient> registeredClients = new ConcurrentHashMap<>();
@@ -1267,6 +1303,17 @@ class GatewayOAuthTokenProviderTest {
             String key = key(token.gatewayId(), token.userId());
             tokens.put(key, token);
             leases.remove(key);
+        }
+        @Override public synchronized boolean saveAuthorizedToken(GatewayOAuthToken token, String stateHash) {
+            GatewayOAuthState state = states.get(stateHash);
+            if (state == null || !consumedStates.contains(stateHash)
+                    || !token.gatewayId().equals(state.gatewayId()) || !token.userId().equals(state.userId())) return false;
+            String key = key(token.gatewayId(), token.userId());
+            tokens.put(key, token);
+            leases.remove(key);
+            states.remove(stateHash);
+            consumedStates.remove(stateHash);
+            return true;
         }
         @Override public synchronized boolean deleteToken(String gatewayId, String userId) {
             String key = key(gatewayId, userId);
@@ -1406,15 +1453,29 @@ class GatewayOAuthTokenProviderTest {
             exchangeTokens.entrySet().removeIf(entry -> entry.getValue().expiresAt() <= now);
             return before - exchangeTokens.size();
         }
-        @Override public void createState(GatewayOAuthState state) { states.put(state.stateHash(), state); }
-        @Override public java.util.Optional<GatewayOAuthState> consumeState(String stateHash, long nowEpochSeconds) {
-            GatewayOAuthState state = states.remove(stateHash);
-            if (state == null || state.expiresAt() <= nowEpochSeconds) return java.util.Optional.empty();
+        @Override public synchronized void createState(GatewayOAuthState state) {
+            states.entrySet().removeIf(entry -> {
+                GatewayOAuthState existing = entry.getValue();
+                if (!state.gatewayId().equals(existing.gatewayId()) || !state.userId().equals(existing.userId())) return false;
+                consumedStates.remove(entry.getKey());
+                return true;
+            });
+            states.put(state.stateHash(), state);
+        }
+        @Override public synchronized java.util.Optional<GatewayOAuthState> consumeState(String stateHash, long nowEpochSeconds) {
+            GatewayOAuthState state = states.get(stateHash);
+            if (state == null || state.expiresAt() <= nowEpochSeconds || !consumedStates.add(stateHash)) {
+                return java.util.Optional.empty();
+            }
             return java.util.Optional.of(state);
         }
-        @Override public int deleteExpiredStates(long nowEpochSeconds) {
+        @Override public synchronized int deleteExpiredStates(long nowEpochSeconds) {
             int before = states.size();
-            states.entrySet().removeIf(e -> e.getValue().expiresAt() <= nowEpochSeconds);
+            states.entrySet().removeIf(entry -> {
+                if (entry.getValue().expiresAt() > nowEpochSeconds) return false;
+                consumedStates.remove(entry.getKey());
+                return true;
+            });
             return before - states.size();
         }
         private static String key(String gatewayId, String userId) { return gatewayId + "\n" + userId; }

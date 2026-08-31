@@ -54,20 +54,58 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
     @Override
     public void saveToken(GatewayOAuthToken token) throws Exception {
         requireAvailable();
-        // Keep each statement in its own transaction. PostgreSQL marks a transaction failed after a
-        // duplicate-key INSERT, so retrying UPDATE in that same transaction is not portable. The
-        // update/insert/update sequence remains race-safe for concurrent callbacks across replicas.
         try (Connection c = dataSource.getConnection()) {
-            if (updateToken(c, token) > 0) return;
-        }
-        try (Connection c = dataSource.getConnection()) {
-            insertToken(c, token);
-            return;
-        } catch (SQLException insertFailure) {
-            try (Connection c = dataSource.getConnection()) {
-                if (updateToken(c, token) > 0) return;
+            boolean oldAutoCommit = c.getAutoCommit();
+            c.setAutoCommit(false);
+            try {
+                // The user row is a pre-existing, portable durable mutex. It also serializes this compatibility
+                // write with state creation and fenced callback publication on every Clever replica.
+                lockAuthorizationScope(c, token.userId());
+                if (updateToken(c, token) == 0) insertToken(c, token);
+                c.commit();
+            } catch (Exception e) {
+                c.rollback();
+                throw e;
+            } finally {
+                c.setAutoCommit(oldAutoCommit);
             }
-            throw insertFailure;
+        }
+    }
+
+    @Override
+    public boolean saveAuthorizedToken(GatewayOAuthToken token, String stateHash) throws Exception {
+        requireAvailable();
+        if (stateHash == null || stateHash.isBlank()) throw new IllegalArgumentException("stateHash is required");
+        try (Connection c = dataSource.getConnection()) {
+            boolean oldAutoCommit = c.getAutoCommit();
+            c.setAutoCommit(false);
+            try {
+                lockAuthorizationScope(c, token.userId());
+                if (!ownsConsumedAuthorizationState(c, token.gatewayId(), token.userId(), stateHash)) {
+                    c.commit();
+                    return false;
+                }
+                // updateToken clears refresh_lease_id/refresh_lease_until, fencing any slow refresher before it
+                // can publish a predecessor credential after this authorization succeeds.
+                if (updateToken(c, token) == 0) insertToken(c, token);
+                try (PreparedStatement ps = c.prepareStatement(
+                        "DELETE FROM clever_oauth_state WHERE state_hash=? AND gateway_id=? AND user_id=? AND used=?")) {
+                    ps.setString(1, stateHash);
+                    ps.setString(2, token.gatewayId());
+                    ps.setString(3, token.userId());
+                    ps.setBoolean(4, true);
+                    if (ps.executeUpdate() != 1) {
+                        throw new SQLException("OAuth authorization state changed during fenced credential publication");
+                    }
+                }
+                c.commit();
+                return true;
+            } catch (Exception e) {
+                c.rollback();
+                throw e;
+            } finally {
+                c.setAutoCommit(oldAutoCommit);
+            }
         }
     }
 
@@ -199,26 +237,28 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
     @Override
     public void createState(GatewayOAuthState state) throws Exception {
         requireAvailable();
-        String sql = """
-                INSERT INTO clever_oauth_state
-                (state_hash,gateway_id,gateway_version,user_id,client_id,code_verifier_enc,redirect_uri,expected_issuer,
-                 authorization_response_iss_required,expires_at,used,created_at)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
-                """;
-        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
-            ps.setString(1, state.stateHash());
-            ps.setString(2, state.gatewayId());
-            ps.setLong(3, state.gatewayVersion());
-            ps.setString(4, state.userId());
-            ps.setString(5, state.clientId());
-            ps.setString(6, secretCipher.encrypt(state.codeVerifier()));
-            ps.setString(7, state.redirectUri());
-            ps.setString(8, state.expectedIssuer());
-            ps.setBoolean(9, state.authorizationResponseIssuerRequired());
-            ps.setLong(10, state.expiresAt());
-            ps.setBoolean(11, false);
-            ps.setLong(12, state.createdAt());
-            ps.executeUpdate();
+        try (Connection c = dataSource.getConnection()) {
+            boolean oldAutoCommit = c.getAutoCommit();
+            c.setAutoCommit(false);
+            try {
+                lockAuthorizationScope(c, state.userId());
+                // Starting a newer authorization transaction supersedes both unconsumed and already-consumed
+                // predecessors for this exact Gateway/user. A slow predecessor callback therefore loses its
+                // database commit capability even if its remote token exchange is already in flight.
+                try (PreparedStatement ps = c.prepareStatement(
+                        "DELETE FROM clever_oauth_state WHERE gateway_id=? AND user_id=?")) {
+                    ps.setString(1, state.gatewayId());
+                    ps.setString(2, state.userId());
+                    ps.executeUpdate();
+                }
+                insertState(c, state);
+                c.commit();
+            } catch (Exception e) {
+                c.rollback();
+                throw e;
+            } finally {
+                c.setAutoCommit(oldAutoCommit);
+            }
         }
     }
 
@@ -265,10 +305,11 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
     @Override
     public int deleteExpiredStates(long nowEpochSeconds) throws Exception {
         requireAvailable();
+        // A consumed state is intentionally retained until fenced callback publication succeeds. Removing all
+        // used states here would let an unrelated beginAuthorization invalidate an in-flight callback globally.
         try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(
-                "DELETE FROM clever_oauth_state WHERE expires_at<=? OR used=?")) {
+                "DELETE FROM clever_oauth_state WHERE expires_at<=?")) {
             ps.setLong(1, nowEpochSeconds);
-            ps.setBoolean(2, true);
             return ps.executeUpdate();
         }
     }
@@ -812,6 +853,52 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
         nullable(ps, 10, encryptNullable(client.registrationAccessToken()));
         nullableLong(ps, 11, client.clientSecretExpiresAt());
         ps.setLong(12, client.updatedAt());
+    }
+
+    private void lockAuthorizationScope(Connection c, String userId) throws Exception {
+        try (PreparedStatement ps = c.prepareStatement("SELECT id FROM clever_user WHERE id=? FOR UPDATE")) {
+            ps.setString(1, userId);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) throw new SQLException("OAuth authorization user does not exist");
+            }
+        }
+    }
+
+    private boolean ownsConsumedAuthorizationState(
+            Connection c, String gatewayId, String userId, String stateHash) throws Exception {
+        try (PreparedStatement ps = c.prepareStatement(
+                "SELECT used FROM clever_oauth_state WHERE state_hash=? AND gateway_id=? AND user_id=? FOR UPDATE")) {
+            ps.setString(1, stateHash);
+            ps.setString(2, gatewayId);
+            ps.setString(3, userId);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() && rs.getBoolean(1);
+            }
+        }
+    }
+
+    private void insertState(Connection c, GatewayOAuthState state) throws Exception {
+        String sql = """
+                INSERT INTO clever_oauth_state
+                (state_hash,gateway_id,gateway_version,user_id,client_id,code_verifier_enc,redirect_uri,expected_issuer,
+                 authorization_response_iss_required,expires_at,used,created_at)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+                """;
+        try (PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setString(1, state.stateHash());
+            ps.setString(2, state.gatewayId());
+            ps.setLong(3, state.gatewayVersion());
+            ps.setString(4, state.userId());
+            ps.setString(5, state.clientId());
+            ps.setString(6, secretCipher.encrypt(state.codeVerifier()));
+            ps.setString(7, state.redirectUri());
+            ps.setString(8, state.expectedIssuer());
+            ps.setBoolean(9, state.authorizationResponseIssuerRequired());
+            ps.setLong(10, state.expiresAt());
+            ps.setBoolean(11, false);
+            ps.setLong(12, state.createdAt());
+            ps.executeUpdate();
+        }
     }
 
     private int updateToken(Connection c, GatewayOAuthToken token) throws Exception {

@@ -4,6 +4,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import icu.funkye.clever.oauth.GatewayOAuthExchangeToken;
+import icu.funkye.clever.oauth.GatewayOAuthState;
+import icu.funkye.clever.oauth.GatewayOAuthToken;
 import icu.funkye.clever.persistence.jdbc.JdbcGatewayOAuthStore;
 import icu.funkye.clever.security.JdbcSecretReencryptionService;
 import icu.funkye.clever.security.SecretCipher;
@@ -209,6 +211,33 @@ class JdbcCrossDatabaseIntegrationTest {
                     .isEqualTo("portable-access-secret");
             assertThat(oauthStore.deleteTokenIfAccessToken(gatewayId, userId, "portable-access-secret")).isTrue();
             assertThat(oauthStore.findToken(gatewayId, userId)).isEmpty();
+
+            GatewayOAuthToken baseline = new GatewayOAuthToken(gatewayId, userId, null, "portable-baseline",
+                    "portable-refresh", "Bearer", 20_000L, java.util.List.of("mcp:read"), 900, 900);
+            oauthStore.saveToken(baseline);
+            String staleHash = StableKeyHash.sha256("stale-callback-" + suffix);
+            GatewayOAuthState staleState = new GatewayOAuthState(staleHash, gatewayId, 0, userId, "portable-client",
+                    "portable-old-verifier", "https://clever.example/oauth/callback", 10_000, 900);
+            oauthStore.createState(staleState);
+            assertThat(oauthStore.consumeState(staleHash, 1_000)).isPresent();
+            assertThat(oauthStore.tryAcquireRefreshLease(gatewayId, userId, "portable-stale-refresh", 1_000, 1_300)).isTrue();
+            String winnerHash = StableKeyHash.sha256("winner-callback-" + suffix);
+            GatewayOAuthState winnerState = new GatewayOAuthState(winnerHash, gatewayId, 0, userId, "portable-client",
+                    "portable-new-verifier", "https://clever.example/oauth/callback", 10_100, 1_001);
+            oauthStore.createState(winnerState);
+            GatewayOAuthToken staleCallback = new GatewayOAuthToken(gatewayId, userId, null, "portable-must-not-win",
+                    "portable-old-refresh", "Bearer", 21_000L, java.util.List.of("mcp:read"), 900, 1_002);
+            assertThat(oauthStore.saveAuthorizedToken(staleCallback, staleHash)).isFalse();
+            assertThat(oauthStore.findToken(gatewayId, userId)).get()
+                    .extracting(GatewayOAuthToken::accessToken).isEqualTo("portable-baseline");
+            assertThat(oauthStore.consumeState(winnerHash, 1_002)).isPresent();
+            GatewayOAuthToken winner = new GatewayOAuthToken(gatewayId, userId, null, "portable-winner",
+                    "portable-winner-refresh", "Bearer", 22_000L, java.util.List.of("mcp:read"), 900, 1_003);
+            assertThat(oauthStore.saveAuthorizedToken(winner, winnerHash)).isTrue();
+            assertThat(oauthStore.saveRefreshedToken(baseline, "portable-stale-refresh")).isFalse();
+            assertThat(oauthStore.findToken(gatewayId, userId)).get()
+                    .extracting(GatewayOAuthToken::accessToken).isEqualTo("portable-winner");
+            assertThat(oauthStore.deleteToken(gatewayId, userId)).isTrue();
 
             String audienceHash = "e".repeat(64);
             String exchangeKeyHash = "f".repeat(64);

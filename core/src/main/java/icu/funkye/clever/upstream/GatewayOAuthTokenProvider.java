@@ -296,7 +296,10 @@ public final class GatewayOAuthTokenProvider {
         long now = Instant.now().getEpochSecond();
         GatewayOAuthToken token = tokenFromResponse(gateway.id(), state.userId(),
                 GatewayOAuthProtectedResourceResolver.selectedIssuer(config), response.body(), null, now);
-        store.saveToken(token);
+        if (!store.saveAuthorizedToken(token, state.stateHash())) {
+            throw new McpServiceException(-32001,
+                    "OAuth authorization was superseded before credential publication; restart authorization");
+        }
         return token;
     }
 
