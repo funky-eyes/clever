@@ -812,6 +812,30 @@ class GatewayOAuthTokenProviderTest {
     }
 
     @Test
+    void staleIssuerMismatchCannotDeleteConcurrentCorrectlyBoundAuthorization() throws Exception {
+        ObjectNode oauth = JSON.createObjectNode();
+        oauth.put("grant_type", "authorization_code");
+        oauth.put("issuer", "https://issuer-a.example");
+        GatewayRecord gateway = gateway("https://resource.example/mcp", oauth);
+        InMemoryOAuthStore store = new InMemoryOAuthStore();
+        long now = Instant.now().getEpochSecond();
+        GatewayOAuthToken stale = new GatewayOAuthToken(
+                "g1", "user-1", "https://issuer-b.example", "wrong-as-token", null,
+                "Bearer", now + 3600, List.of("mcp:read"), now, now);
+        GatewayOAuthToken replacement = new GatewayOAuthToken(
+                "g1", "user-1", "https://issuer-a.example", "correct-as-token", "correct-refresh",
+                "Bearer", now + 3600, List.of("mcp:read"), now, now + 1);
+        store.saveToken(stale);
+        store.beforeDeleteTokenIfAccessToken(() -> store.saveToken(replacement));
+        GatewayOAuthTokenProvider provider = provider(1024 * 1024, 0, store);
+        Principal user = new Principal("user-1", CredentialType.SESSION, Set.of(), Set.of(), false);
+
+        assertThat(provider.accessToken(gateway, user)).isEqualTo("correct-as-token");
+        assertThat(store.findToken("g1", "user-1")).get()
+                .usingRecursiveComparison().isEqualTo(replacement);
+    }
+
+    @Test
     void protectedResourceChallengeInvalidatesRejectedAuthorizationCodeToken() throws Exception {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         int port = server.getAddress().getPort();
@@ -1229,6 +1253,11 @@ class GatewayOAuthTokenProviderTest {
         private final Map<String, RefreshLease> registrationLeases = new ConcurrentHashMap<>();
         private final Map<String, GatewayOAuthExchangeToken> exchangeTokens = new ConcurrentHashMap<>();
         private final Map<String, RefreshLease> exchangeLeases = new ConcurrentHashMap<>();
+        private Runnable beforeDeleteTokenIfAccessToken;
+
+        void beforeDeleteTokenIfAccessToken(Runnable hook) {
+            beforeDeleteTokenIfAccessToken = hook;
+        }
 
         @Override public boolean available() { return true; }
         @Override public java.util.Optional<GatewayOAuthToken> findToken(String gatewayId, String userId) {
@@ -1246,6 +1275,9 @@ class GatewayOAuthTokenProviderTest {
         }
         @Override public synchronized boolean deleteTokenIfAccessToken(
                 String gatewayId, String userId, String rejectedAccessToken) {
+            Runnable hook = beforeDeleteTokenIfAccessToken;
+            beforeDeleteTokenIfAccessToken = null;
+            if (hook != null) hook.run();
             String key = key(gatewayId, userId);
             GatewayOAuthToken current = tokens.get(key);
             if (current == null || !java.util.Objects.equals(current.accessToken(), rejectedAccessToken)) return false;

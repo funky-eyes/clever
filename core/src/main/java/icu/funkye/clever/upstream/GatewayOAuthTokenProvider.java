@@ -708,8 +708,15 @@ public final class GatewayOAuthTokenProvider {
         GatewayOAuthToken current = store.findToken(gateway.id(), userId).orElse(null);
         if (current == null) throw authorizationRequired(gateway);
         if (!sameIssuer(expectedIssuer, current.issuer())) {
-            store.deleteToken(gateway.id(), userId);
-            throw authorizationRequired(gateway);
+            // Fence the invalidation to the exact stale credential we inspected. A concurrent authorization
+            // callback may publish a correctly issuer-bound successor between this read and deletion.
+            if (store.deleteTokenIfAccessToken(gateway.id(), userId, current.accessToken())) {
+                throw authorizationRequired(gateway);
+            }
+            GatewayOAuthToken replacement = usableCurrentToken(gateway.id(), userId, expectedIssuer);
+            if (replacement != null) return replacement.accessToken();
+            throw new McpServiceException(-32001,
+                    "OAuth credential changed while issuer validation was in progress; retry the request");
         }
         config = clientResolver.resolve(gateway, config, false);
 
