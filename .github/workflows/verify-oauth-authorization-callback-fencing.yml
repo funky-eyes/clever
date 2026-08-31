@@ -1,0 +1,57 @@
+name: Verify OAuth authorization callback fencing
+
+on:
+  push:
+    branches: [chatgpt-sync-bootstrap]
+    paths: ['.sync/OAUTH_CALLBACK_FENCE_VERIFY']
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+      - name: Materialize on exact candidate and verify
+        shell: bash
+        run: |
+          set -euo pipefail
+          EXPECTED='a97ffc47358b404cd87a356197466e066e283fbe'
+          BOOTSTRAP=$(git rev-parse HEAD)
+          test "$(head -n1 .sync/OAUTH_CALLBACK_FENCE_VERIFY)" = "$EXPECTED"
+          git fetch origin chatgpt-sync-candidate-0334
+          test "$(git rev-parse origin/chatgpt-sync-candidate-0334)" = "$EXPECTED"
+          git checkout --detach "$EXPECTED"
+          git show "$BOOTSTRAP:.sync/implement-oauth-authorization-callback-fencing.py" > /tmp/implement-oauth-authorization-callback-fencing.py
+          python3 -m py_compile /tmp/implement-oauth-authorization-callback-fencing.py
+          python3 /tmp/implement-oauth-authorization-callback-fencing.py
+          git diff --check
+          ./scripts/check-native-image-metadata.sh
+          ./scripts/check-native-image-dynamic-features.py
+          mvn -B -ntp -pl core -am \
+            -Dtest=GatewayOAuthTokenProviderTest,JdbcGatewayOAuthStoreTest \
+            -Dsurefire.failIfNoSpecifiedTests=false test
+          mvn -B -ntp test
+          python3 - <<'PY'
+          import glob, xml.etree.ElementTree as ET
+          total={'tests':0,'failures':0,'errors':0,'skipped':0}
+          for p in glob.glob('core/target/surefire-reports/TEST-*.xml'):
+              root=ET.parse(p).getroot()
+              for k in total:
+                  total[k]+=int(root.attrib.get(k,'0'))
+          print('OAuth callback fencing full JVM result:', total)
+          if total['failures'] or total['errors'] or total['skipped'] != 2:
+              raise SystemExit(f'unexpected JVM outcome: {total}')
+          PY
+          git fetch origin chatgpt-sync-candidate-0334
+          test "$(git rev-parse origin/chatgpt-sync-candidate-0334)" = "$EXPECTED"
+          echo "OAUTH_CALLBACK_FENCE_DRY_RUN_SHA=$EXPECTED"
