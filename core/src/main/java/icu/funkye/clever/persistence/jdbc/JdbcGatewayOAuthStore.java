@@ -83,6 +83,55 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
     }
 
     @Override
+    public boolean deleteTokenIfAccessToken(String gatewayId, String userId, String rejectedAccessToken) throws Exception {
+        requireAvailable();
+        if (rejectedAccessToken == null || rejectedAccessToken.isBlank()) return false;
+        try (Connection c = dataSource.getConnection()) {
+            boolean oldAutoCommit = c.getAutoCommit();
+            c.setAutoCommit(false);
+            try {
+                String encoded;
+                try (PreparedStatement ps = c.prepareStatement(
+                        "SELECT access_token_enc FROM clever_oauth_token "
+                                + "WHERE gateway_id=? AND user_id=? FOR UPDATE")) {
+                    ps.setString(1, gatewayId);
+                    ps.setString(2, userId);
+                    try (ResultSet rs = ps.executeQuery()) {
+                        if (!rs.next()) {
+                            c.commit();
+                            return false;
+                        }
+                        encoded = rs.getString(1);
+                    }
+                }
+                String currentAccessToken = secretCipher.decrypt(encoded);
+                boolean same = MessageDigest.isEqual(
+                        currentAccessToken.getBytes(StandardCharsets.UTF_8),
+                        rejectedAccessToken.getBytes(StandardCharsets.UTF_8));
+                if (!same) {
+                    c.commit();
+                    return false;
+                }
+                int deleted;
+                try (PreparedStatement ps = c.prepareStatement(
+                        "DELETE FROM clever_oauth_token WHERE gateway_id=? AND user_id=?")) {
+                    ps.setString(1, gatewayId);
+                    ps.setString(2, userId);
+                    deleted = ps.executeUpdate();
+                }
+                if (deleted != 1) throw new SQLException("OAuth credential disappeared during fenced 401 invalidation");
+                c.commit();
+                return true;
+            } catch (Exception e) {
+                c.rollback();
+                throw e;
+            } finally {
+                c.setAutoCommit(oldAutoCommit);
+            }
+        }
+    }
+
+    @Override
     public boolean tryAcquireRefreshLease(String gatewayId, String userId, String leaseId,
                                           long nowEpochSeconds, long leaseUntilEpochSeconds) throws Exception {
         requireAvailable();

@@ -3,6 +3,7 @@ package icu.funkye.clever.persistence;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import icu.funkye.clever.persistence.jdbc.JdbcGatewayOAuthStore;
 import icu.funkye.clever.security.JdbcSecretReencryptionService;
 import icu.funkye.clever.security.SecretCipher;
 import java.io.PrintWriter;
@@ -198,6 +199,15 @@ class JdbcCrossDatabaseIntegrationTest {
                     assertThat(secretCipher.decrypt(encoded)).isEqualTo("portable-access-secret");
                 }
             }
+
+            // SELECT ... FOR UPDATE + decrypt/compare/delete must be portable on both acceptance databases.
+            JdbcGatewayOAuthStore oauthStore = new JdbcGatewayOAuthStore(dataSource, secretCipher);
+            assertThat(oauthStore.deleteTokenIfAccessToken(gatewayId, userId, "stale-portable-access")).isFalse();
+            assertThat(oauthStore.findToken(gatewayId, userId)).get()
+                    .extracting(icu.funkye.clever.oauth.GatewayOAuthToken::accessToken)
+                    .isEqualTo("portable-access-secret");
+            assertThat(oauthStore.deleteTokenIfAccessToken(gatewayId, userId, "portable-access-secret")).isTrue();
+            assertThat(oauthStore.findToken(gatewayId, userId)).isEmpty();
         } finally {
             try (Connection connection = dataSource.getConnection()) {
                 if (sequence > 0) {

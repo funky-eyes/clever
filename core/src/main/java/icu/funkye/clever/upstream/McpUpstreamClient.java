@@ -191,9 +191,10 @@ public final class McpUpstreamClient {
         }
         Principal upstreamPrincipal = inbound == null ? Principal.anonymous() : inbound.principal();
         String inboundAuthorization = inbound == null ? null : inbound.header("authorization");
+        String oauthAccessToken = null;
         if (oauth) {
-            builder.setHeader("authorization", "Bearer "
-                    + oauthTokenProvider.accessToken(gateway, upstreamPrincipal, inboundAuthorization));
+            oauthAccessToken = oauthTokenProvider.accessToken(gateway, upstreamPrincipal, inboundAuthorization);
+            builder.setHeader("authorization", "Bearer " + oauthAccessToken);
         }
 
         String outboundBody = JSON.writeValueAsString(body);
@@ -205,8 +206,8 @@ public final class McpUpstreamClient {
             // Evict the cache and perform exactly one fresh exchange/retry; never forward the original user JWT.
             tokenExchangeRetried = true;
             oauthTokenProvider.metrics().upstream401Retry();
-            builder.setHeader("authorization", "Bearer "
-                    + oauthTokenProvider.accessToken(gateway, upstreamPrincipal, inboundAuthorization));
+            oauthAccessToken = oauthTokenProvider.accessToken(gateway, upstreamPrincipal, inboundAuthorization);
+            builder.setHeader("authorization", "Bearer " + oauthAccessToken);
             response = send(builder, outboundBody, method, Map.of(
                     "retry.reason", "oauth_token_exchange_401",
                     "retry.attempt", 2));
@@ -220,7 +221,8 @@ public final class McpUpstreamClient {
         if (oauth && response.statusCode() == 401) {
             // RFC 9728 challenges must be processed before JSON-RPC parsing because an OAuth 401 body need not be
             // a JSON-RPC envelope. A resource_metadata challenge also invalidates the rejected local credential.
-            oauthTokenProvider.handleUnauthorizedChallenge(gateway, upstreamPrincipal, response.headers());
+            oauthTokenProvider.handleUnauthorizedChallenge(
+                    gateway, upstreamPrincipal, response.headers(), oauthAccessToken);
         }
 
         JsonNode envelope = parseResponseEnvelope(response, response.body(), requestId);

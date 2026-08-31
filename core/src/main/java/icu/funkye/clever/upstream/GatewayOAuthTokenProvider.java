@@ -293,6 +293,15 @@ public final class GatewayOAuthTokenProvider {
      * before returning authorization-required so Clever never keeps replaying a token rejected by the resource.
      */
     public void handleUnauthorizedChallenge(GatewayRecord gateway, Principal principal, HttpHeaders headers) throws Exception {
+        handleUnauthorizedChallenge(gateway, principal, headers, null);
+    }
+
+    /**
+     * Handles a resource challenge while fencing invalidation to the exact bearer credential used by the rejected
+     * request. A delayed 401 therefore cannot delete a newer token published by refresh or re-authorization.
+     */
+    public void handleUnauthorizedChallenge(GatewayRecord gateway, Principal principal, HttpHeaders headers,
+                                            String rejectedAccessToken) throws Exception {
         JsonNode config = oauthConfig(gateway);
         if (!"authorization_code".equalsIgnoreCase(text(config, "grant_type", "client_credentials"))) {
             // RFC 9728 metadata can also accompany a service-credential rejection. Clever has no interactive
@@ -312,9 +321,14 @@ public final class GatewayOAuthTokenProvider {
         }
         GatewayOAuthToken current = store == null ? null : store.findToken(gateway.id(), principal.subject()).orElse(null);
         if (current != null) {
-            // A 401 invalidates this credential regardless of whether the AS stayed the same. If the issuer changed,
-            // the comparison also ensures an old-AS token can never be reused after refreshed PRM is observed.
-            store.deleteToken(gateway.id(), principal.subject());
+            // Product callers provide the exact bearer used by the rejected request. Compatibility callers that do
+            // not have that context retain the historical invalidation behavior, while the normal upstream path is
+            // protected from stale-response deletion of a successor credential.
+            if (rejectedAccessToken == null || rejectedAccessToken.isBlank()) {
+                store.deleteToken(gateway.id(), principal.subject());
+            } else {
+                store.deleteTokenIfAccessToken(gateway.id(), principal.subject(), rejectedAccessToken);
+            }
         }
         if (configuredIssuer != null && !sameIssuer(configuredIssuer, challenge.get().issuer())) {
             // An explicit issuer is an operator trust pin. Never silently follow a resource-server challenge to a

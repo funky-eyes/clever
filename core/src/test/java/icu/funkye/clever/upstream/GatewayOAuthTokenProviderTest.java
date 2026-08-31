@@ -797,10 +797,38 @@ class GatewayOAuthTokenProviderTest {
         HttpHeaders headers = HttpHeaders.of(Map.of("WWW-Authenticate",
                 List.of("Bearer error=\"invalid_token\", resource_metadata=\"" + metadata + "\"")), (a, b) -> true);
 
-        assertThatThrownBy(() -> provider.handleUnauthorizedChallenge(gateway, user, headers))
+        assertThatThrownBy(() -> provider.handleUnauthorizedChallenge(gateway, user, headers, "old-token"))
                 .isInstanceOf(McpServiceException.class)
                 .hasMessageContaining("authorization is required");
         assertThat(store.findToken("g1", "user-1")).isEmpty();
+    }
+
+    @Test
+    void delayedProtectedResource401CannotDeleteReplacementAuthorizationCodeToken() throws Exception {
+        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        int port = server.getAddress().getPort();
+        String resource = "http://localhost:" + port + "/mcp";
+        String metadata = "http://localhost:" + port + "/resource-metadata";
+        String issuer = "http://localhost:" + port + "/new-as";
+        server.createContext("/resource-metadata", exchange -> json(exchange, 200,
+                "{\"resource\":\"" + resource + "\",\"authorization_servers\":[\"" + issuer + "\"]}"));
+        server.start();
+
+        GatewayRecord gateway = gateway(resource, authorizationCodeConfig(port));
+        InMemoryOAuthStore store = new InMemoryOAuthStore();
+        long now = Instant.now().getEpochSecond();
+        store.saveToken(new GatewayOAuthToken("g1", "user-1", "replacement-token", "replacement-refresh", "Bearer",
+                now + 3600, List.of(), now, now));
+        GatewayOAuthTokenProvider provider = provider(1024 * 1024, 0, store);
+        Principal user = new Principal("user-1", CredentialType.SESSION, Set.of(), Set.of(), false);
+        HttpHeaders headers = HttpHeaders.of(Map.of("WWW-Authenticate",
+                List.of("Bearer error=\"invalid_token\", resource_metadata=\"" + metadata + "\"")), (a, b) -> true);
+
+        assertThatThrownBy(() -> provider.handleUnauthorizedChallenge(gateway, user, headers, "rejected-old-token"))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("authorization is required");
+        assertThat(store.findToken("g1", "user-1")).get()
+                .extracting(GatewayOAuthToken::accessToken).isEqualTo("replacement-token");
     }
 
     @Test
@@ -1180,6 +1208,14 @@ class GatewayOAuthTokenProviderTest {
             String key = key(gatewayId, userId);
             leases.remove(key);
             return tokens.remove(key) != null;
+        }
+        @Override public synchronized boolean deleteTokenIfAccessToken(
+                String gatewayId, String userId, String rejectedAccessToken) {
+            String key = key(gatewayId, userId);
+            GatewayOAuthToken current = tokens.get(key);
+            if (current == null || !java.util.Objects.equals(current.accessToken(), rejectedAccessToken)) return false;
+            leases.remove(key);
+            return tokens.remove(key, current);
         }
         @Override public synchronized boolean tryAcquireRefreshLease(String gatewayId, String userId, String leaseId,
                                                                       long now, long leaseUntil) {

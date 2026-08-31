@@ -88,6 +88,13 @@ class JdbcGatewayOAuthStoreTest {
         store.releaseRefreshLease("gateway-1", "user-1", "wrong-owner");
         assertThat(store.tryAcquireRefreshLease("gateway-1", "user-1", "lease-4", 1_301, 1_800)).isFalse();
         store.releaseRefreshLease("gateway-1", "user-1", "lease-3");
+        // A delayed 401 for the pre-refresh credential must not remove the newly refreshed token.
+        assertThat(store.deleteTokenIfAccessToken("gateway-1", "user-1", "access-secret-1")).isFalse();
+        assertThat(store.findToken("gateway-1", "user-1")).get()
+                .extracting(GatewayOAuthToken::accessToken).isEqualTo("access-secret-2");
+        assertThat(store.deleteTokenIfAccessToken("gateway-1", "user-1", "access-secret-2")).isTrue();
+        assertThat(store.findToken("gateway-1", "user-1")).isEmpty();
+        store.saveToken(refreshed);
         assertThat(store.deleteToken("gateway-1", "user-1")).isTrue();
         assertThat(store.findToken("gateway-1", "user-1")).isEmpty();
 
