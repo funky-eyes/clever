@@ -91,14 +91,17 @@ jobs:
           print('promotion real-db exact result from full JVM run:', actual)
           PY
 
-          # frontend-maven-plugin intentionally runs npm install; the base tree does not track a lockfile,
-          # so npm creates this build-only artifact. Remove only that confirmed untracked by-product and
-          # keep every other untracked path fail-closed.
-          GENERATED_LOCK='console/src/main/frontend/package-lock.json'
-          if test -f "$GENERATED_LOCK"; then
-            test -z "$(git ls-files "$GENERATED_LOCK")"
-            rm -f "$GENERATED_LOCK"
-          fi
+          # frontend-maven-plugin runs npm install and tsc -b. The base tree tracks neither generated file,
+          # so remove only these two confirmed build by-products before enforcing the strict untracked guard.
+          for GENERATED in \
+            console/src/main/frontend/package-lock.json \
+            console/src/main/frontend/tsconfig.tsbuildinfo
+          do
+            if test -f "$GENERATED"; then
+              test -z "$(git ls-files "$GENERATED")"
+              rm -f "$GENERATED"
+            fi
+          done
 
           git add core/src/main/java/icu/funkye/clever/upstream/OAuthTokenEndpointClient.java \
                   core/src/test/java/icu/funkye/clever/upstream/OAuthTokenEndpointClientTest.java \
