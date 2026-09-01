@@ -26,8 +26,8 @@ public final class PasswordHasher {
     private PasswordHasher() {}
 
     public static String hash(char[] password) {
-        if (password == null || password.length < 12) {
-            throw new IllegalArgumentException("bootstrap password must contain at least 12 characters");
+        if (password == null || password.length == 0) {
+            throw new IllegalArgumentException("password must not be empty");
         }
         byte[] salt = new byte[SALT_BYTES];
         RANDOM.nextBytes(salt);

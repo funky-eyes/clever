@@ -28,24 +28,39 @@ public final class PasswordApi {
     private final LocalCredentialStore credentials;
     private final LoginProtectionStore loginProtection;
     private final LoginProtectionSettings loginSettings;
+    private final PasswordPolicy passwordPolicy;
     private final LongSupplier epochMillis;
     private final LongSupplier nanoTime;
     private final LongConsumer parkNanos;
 
     public PasswordApi(AuthService auth, IdentityStore identities, LocalCredentialStore credentials,
                        LoginProtectionStore loginProtection, LoginProtectionSettings loginSettings) {
-        this(auth, identities, credentials, loginProtection, loginSettings,
+        this(auth, identities, credentials, loginProtection, loginSettings, PasswordPolicy.defaults());
+    }
+
+    public PasswordApi(AuthService auth, IdentityStore identities, LocalCredentialStore credentials,
+                       LoginProtectionStore loginProtection, LoginProtectionSettings loginSettings,
+                       PasswordPolicy passwordPolicy) {
+        this(auth, identities, credentials, loginProtection, loginSettings, passwordPolicy,
                 System::currentTimeMillis, System::nanoTime, LockSupport::parkNanos);
     }
 
     PasswordApi(AuthService auth, IdentityStore identities, LocalCredentialStore credentials,
                 LoginProtectionStore loginProtection, LoginProtectionSettings loginSettings,
                 LongSupplier epochMillis, LongSupplier nanoTime, LongConsumer parkNanos) {
+        this(auth, identities, credentials, loginProtection, loginSettings, PasswordPolicy.defaults(),
+                epochMillis, nanoTime, parkNanos);
+    }
+
+    PasswordApi(AuthService auth, IdentityStore identities, LocalCredentialStore credentials,
+                LoginProtectionStore loginProtection, LoginProtectionSettings loginSettings,
+                PasswordPolicy passwordPolicy, LongSupplier epochMillis, LongSupplier nanoTime, LongConsumer parkNanos) {
         this.auth = Objects.requireNonNull(auth, "auth");
         this.identities = Objects.requireNonNull(identities, "identities");
         this.credentials = Objects.requireNonNull(credentials, "credentials");
         this.loginProtection = Objects.requireNonNull(loginProtection, "loginProtection");
         this.loginSettings = Objects.requireNonNull(loginSettings, "loginSettings");
+        this.passwordPolicy = Objects.requireNonNull(passwordPolicy, "passwordPolicy");
         this.epochMillis = Objects.requireNonNull(epochMillis, "epochMillis");
         this.nanoTime = Objects.requireNonNull(nanoTime, "nanoTime");
         this.parkNanos = Objects.requireNonNull(parkNanos, "parkNanos");
@@ -94,6 +109,7 @@ public final class PasswordApi {
                 return invalidCurrentPassword(startedNanos);
             }
 
+            passwordPolicy.validate(replacement);
             String newHash = PasswordHasher.hash(replacement);
             long commitNowMillis = epochMillis.getAsLong();
             long revokedAtSeconds = Math.max(1L, Math.floorDiv(commitNowMillis, 1_000L));

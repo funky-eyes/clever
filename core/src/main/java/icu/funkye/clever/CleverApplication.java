@@ -12,6 +12,8 @@ import icu.funkye.clever.auth.LocalCredentialStore;
 import icu.funkye.clever.auth.LocalJwtService;
 import icu.funkye.clever.auth.PasswordApi;
 import icu.funkye.clever.auth.PasswordHasher;
+import icu.funkye.clever.auth.PasswordPolicy;
+import icu.funkye.clever.auth.PasswordPolicySettings;
 import icu.funkye.clever.auth.LoginProtectionSettings;
 import icu.funkye.clever.auth.LoginProtectionStore;
 import icu.funkye.clever.auth.SessionTokenService;
@@ -110,10 +112,11 @@ public final class CleverApplication {
         IdentityStore identities = stores.require(IdentityStore.class);
         LoginProtectionStore loginProtection = stores.require(LoginProtectionStore.class);
         LoginProtectionSettings loginProtectionSettings = LoginProtectionSettings.fromSystem();
+        PasswordPolicy passwordPolicy = new PasswordPolicy(PasswordPolicySettings.fromSystem());
         SessionTokenService sessions = new SessionTokenService(stores.require(SessionTokenStore.class));
         LocalCredentialStore localCredentials = stores.require(LocalCredentialStore.class);
         identities.ensureBuiltInRoles();
-        seedBootstrapAdmin(config, identities);
+        seedBootstrapAdmin(config, identities, passwordPolicy);
         LocalJwtService jwt = new LocalJwtService(config.jwtSecret());
         AuthService auth = new AuthService(config, jwt, tokenStore, identities, sessions);
         TelemetryTracer telemetry = TelemetryTracer.fromSystem(platformMetrics);
@@ -175,9 +178,9 @@ public final class CleverApplication {
         new ServerManagementApi(serverStore, serverRegistry, auth, identities, registryChanges, audit).register(router);
         new TokenApi(auth, tokenStore, jwt, audit).register(router);
         new AuthApi(identities, jwt, config, loginProtection, loginProtectionSettings, sessions).register(router);
-        new PasswordApi(auth, identities, localCredentials, loginProtection, loginProtectionSettings).register(router);
+        new PasswordApi(auth, identities, localCredentials, loginProtection, loginProtectionSettings, passwordPolicy).register(router);
         new GatewayOAuthApi(auth, store, gatewayOAuth, gatewayOAuthStore, gatewayRegistry, audit).register(router);
-        new IdentityAdminApi(auth, identities, audit).register(router);
+        new IdentityAdminApi(auth, identities, audit, passwordPolicy).register(router);
         new SearchApi(auth, store, identities, serverStore, roots, localCatalog, a2aAgents).register(router);
         new CatalogApi(auth, store, gatewayRegistry, identities, config).register(router);
         new PluginApi(auth, plugins).register(router);
@@ -232,7 +235,8 @@ public final class CleverApplication {
         }
     }
 
-    private static void seedBootstrapAdmin(CleverConfig config, IdentityStore identities) throws Exception {
+    private static void seedBootstrapAdmin(CleverConfig config, IdentityStore identities,
+                                           PasswordPolicy passwordPolicy) throws Exception {
         boolean hasUsername = config.bootstrapAdminUsername().isPresent();
         boolean hasPassword = config.bootstrapAdminPassword().isPresent();
         if (hasUsername != hasPassword) {
@@ -242,6 +246,7 @@ public final class CleverApplication {
         if (!hasUsername) return;
         char[] password = config.bootstrapAdminPassword().orElseThrow().toCharArray();
         try {
+            passwordPolicy.validate(password);
             identities.ensureBootstrapAdmin(config.bootstrapAdminUsername().orElseThrow(),
                     config.bootstrapAdminEmail().orElse(null), PasswordHasher.hash(password));
         } finally {

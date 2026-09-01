@@ -54,6 +54,19 @@ class PasswordApiE2ETest {
     }
 
     @Test
+    void configuredPasswordPolicyRejectsWeakReplacementWithoutMutatingCredential() throws Exception {
+        PasswordPolicy strict = new PasswordPolicy(new PasswordPolicySettings(12, 128, true, true, true, true));
+        Fixture f = fixture(strict);
+        String token = JSON.readTree(f.login.login(f.loginRequest(OLD)).body()).path("access_token").asText();
+        GatewayResponse weak = f.passwords.changePassword(changeRequest(
+                token, OLD, "lowercase-only-123", "lowercase-only-123"));
+        assertThat(weak.status()).isEqualTo(400);
+        assertThat(new String(weak.body(), StandardCharsets.UTF_8)).contains("uppercase");
+        assertThat(f.login.login(f.loginRequest(OLD)).status()).isEqualTo(200);
+        assertThat(f.identities.findUserById(f.user.id())).get().extracting(UserRecord::version).isEqualTo(0L);
+    }
+
+    @Test
     void wrongCurrentPasswordUsesLoginFailureThrottleAndDoesNotChangeCredential() throws Exception {
         Fixture f = fixture();
         String token = JSON.readTree(f.login.login(f.loginRequest(OLD)).body()).path("access_token").asText();
@@ -66,6 +79,10 @@ class PasswordApiE2ETest {
     }
 
     private static Fixture fixture() throws Exception {
+        return fixture(PasswordPolicy.defaults());
+    }
+
+    private static Fixture fixture(PasswordPolicy policy) throws Exception {
         String suffix = UUID.randomUUID().toString().replace("-", "");
         DataSource ds = new DriverManagerDataSource(
                 "jdbc:h2:mem:password_api_" + suffix + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1", "sa", "");
@@ -82,7 +99,7 @@ class PasswordApiE2ETest {
         AuthApi login = new AuthApi(identities, jwt, 3600, protection, settings, sessions,
                 System::currentTimeMillis, System::nanoTime, ignored -> { });
         PasswordApi passwords = new PasswordApi(auth, identities, new JdbcLocalCredentialStore(ds), protection, settings,
-                System::currentTimeMillis, System::nanoTime, ignored -> { });
+                policy, System::currentTimeMillis, System::nanoTime, ignored -> { });
         return new Fixture(identities, user, auth, login, passwords);
     }
 

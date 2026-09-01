@@ -23,15 +23,22 @@ public final class IdentityAdminApi {
     private final AuthService auth;
     private final IdentityStore identities;
     private final AuditTrailService audit;
+    private final PasswordPolicy passwordPolicy;
 
     public IdentityAdminApi(AuthService auth, IdentityStore identities) {
-        this(auth, identities, null);
+        this(auth, identities, null, PasswordPolicy.defaults());
     }
 
     public IdentityAdminApi(AuthService auth, IdentityStore identities, AuditTrailService audit) {
+        this(auth, identities, audit, PasswordPolicy.defaults());
+    }
+
+    public IdentityAdminApi(AuthService auth, IdentityStore identities, AuditTrailService audit,
+                            PasswordPolicy passwordPolicy) {
         this.auth = auth;
         this.identities = identities;
         this.audit = audit;
+        this.passwordPolicy = java.util.Objects.requireNonNull(passwordPolicy, "passwordPolicy");
     }
 
     public void register(Router router) {
@@ -93,6 +100,7 @@ public final class IdentityAdminApi {
         List<RoleAssignmentSeed> assignments = roleAssignments(body.get("role_assignments"));
         UserRecord user;
         try {
+            passwordPolicy.validate(password);
             user = identities.createUser(username, email, displayName, PasswordHasher.hash(password),
                     booleanValue(body, "is_admin", false), assignments);
         } finally {
