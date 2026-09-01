@@ -1,0 +1,174 @@
+name: Promote authoritative session JTI catalog
+
+on:
+  push:
+    branches: [chatgpt-sync-bootstrap]
+    paths: ['.sync/SESSION_JTI_PROMOTE']
+
+permissions:
+  contents: write
+
+jobs:
+  promote:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_DATABASE: clever
+          MYSQL_USER: clever
+          MYSQL_PASSWORD: clever
+          MYSQL_ROOT_PASSWORD: root
+        ports: ['3306:3306']
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -uclever -pclever"
+          --health-interval=5s --health-timeout=5s --health-retries=20
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: clever
+          POSTGRES_USER: clever
+          POSTGRES_PASSWORD: clever
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd="pg_isready -U clever -d clever"
+          --health-interval=5s --health-timeout=5s --health-retries=20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+      - name: Materialize, validate, commit, and fast-forward candidate
+        shell: bash
+        env:
+          CLEVER_TEST_MYSQL_URL: jdbc:mysql://127.0.0.1:3306/clever?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
+          CLEVER_TEST_MYSQL_USER: clever
+          CLEVER_TEST_MYSQL_PASSWORD: clever
+          CLEVER_TEST_POSTGRES_URL: jdbc:postgresql://127.0.0.1:5432/clever
+          CLEVER_TEST_POSTGRES_USER: clever
+          CLEVER_TEST_POSTGRES_PASSWORD: clever
+        run: |
+          set -euo pipefail
+          BASE=$(head -n1 .sync/SESSION_JTI_PROMOTE)
+          EXPECTED='ede6927701ebae9c988e56d43b18f70aa0be2ccd'
+          test "$BASE" = "$EXPECTED"
+          BOOTSTRAP=$(git rev-parse HEAD)
+          git fetch origin chatgpt-sync-candidate-0334
+          test "$(git rev-parse origin/chatgpt-sync-candidate-0334)" = "$BASE"
+          git checkout --detach "$BASE"
+
+          git show "$BOOTSTRAP:.sync/implement-session-jti-catalog.py" > /tmp/implement-session-jti-catalog.py
+          git show "$BOOTSTRAP:.sync/harden-session-jti-v2.py" > /tmp/harden-session-jti-v2.py
+          git show "$BOOTSTRAP:.sync/fix-session-jti-test-fixtures-v3.py" > /tmp/fix-session-jti-test-fixtures-v3.py
+          git show "$BOOTSTRAP:.sync/fix-session-jti-test-clocks-v4.py" > /tmp/fix-session-jti-test-clocks-v4.py
+          python3 -m py_compile /tmp/implement-session-jti-catalog.py /tmp/harden-session-jti-v2.py /tmp/fix-session-jti-test-fixtures-v3.py /tmp/fix-session-jti-test-clocks-v4.py
+          python3 /tmp/implement-session-jti-catalog.py
+          python3 /tmp/harden-session-jti-v2.py
+          python3 /tmp/fix-session-jti-test-fixtures-v3.py
+          python3 /tmp/fix-session-jti-test-clocks-v4.py
+
+          git diff --check
+          ./scripts/check-native-image-metadata.sh
+          ./scripts/check-native-image-dynamic-features.py
+
+          SIGNERS=$(grep -R -n --include='*.java' 'issueSessionToken(' core/src/main/java || true)
+          printf '%s\n' "$SIGNERS"
+          test "$(printf '%s\n' "$SIGNERS" | grep -c 'issueSessionToken(')" -eq 2
+          printf '%s\n' "$SIGNERS" | grep -F 'LocalJwtService.java'
+          printf '%s\n' "$SIGNERS" | grep -F 'SessionTokenService.java'
+          if printf '%s\n' "$SIGNERS" | grep -F 'AuthApi.java'; then
+            echo 'AuthApi still bypasses authoritative SessionTokenService' >&2
+            exit 1
+          fi
+
+          # Fresh MySQL/PostgreSQL are present, so run the complete suite exactly once. The cross-DB
+          # state-transition tests are intentionally not repeated on the same databases.
+          mvn -B -ntp test
+          python3 - <<'PY'
+          import glob, xml.etree.ElementTree as ET
+          total={'tests':0,'failures':0,'errors':0,'skipped':0}
+          for p in glob.glob('core/target/surefire-reports/TEST-*.xml'):
+              root=ET.parse(p).getroot()
+              for k in total: total[k]+=int(root.attrib.get(k,'0'))
+          expected={'tests':431,'failures':0,'errors':0,'skipped':0}
+          if total != expected:
+              raise SystemExit(f'unexpected session JTI promotion JVM result: {total}, expected {expected}')
+          print('session JTI promotion full JVM exact result:', total)
+
+          names=[
+              'icu.funkye.clever.persistence.JdbcCrossDatabaseIntegrationTest',
+              'icu.funkye.clever.persistence.JdbcLoginProtectionCrossDatabaseTest',
+              'icu.funkye.clever.persistence.JdbcSessionTokenCrossDatabaseTest',
+          ]
+          db={'tests':0,'failures':0,'errors':0,'skipped':0}
+          for name in names:
+              root=ET.parse(f'core/target/surefire-reports/TEST-{name}.xml').getroot()
+              for k in db: db[k]+=int(root.attrib.get(k,'0'))
+          expected_db={'tests':6,'failures':0,'errors':0,'skipped':0}
+          if db != expected_db:
+              raise SystemExit(f'unexpected session JTI promotion real-db result: {db}, expected {expected_db}')
+          print('session JTI promotion real-db exact result from full JVM run:', db)
+          PY
+
+          for GENERATED in \
+            console/src/main/frontend/package-lock.json \
+            console/src/main/frontend/tsconfig.tsbuildinfo
+          do
+            if test -f "$GENERATED"; then
+              test -z "$(git ls-files "$GENERATED")"
+              rm -f "$GENERATED"
+            fi
+          done
+
+          EXPECTED_FILES=$(cat <<'EOF' | sort
+          core/src/main/java/icu/funkye/clever/CleverApplication.java
+          core/src/main/java/icu/funkye/clever/auth/AuthApi.java
+          core/src/main/java/icu/funkye/clever/auth/AuthService.java
+          core/src/main/java/icu/funkye/clever/auth/SessionTokenRecord.java
+          core/src/main/java/icu/funkye/clever/auth/SessionTokenService.java
+          core/src/main/java/icu/funkye/clever/auth/SessionTokenStore.java
+          core/src/main/java/icu/funkye/clever/persistence/AuthJdbcModule.java
+          core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcSessionTokenStore.java
+          core/src/test/java/icu/funkye/clever/auth/AuthApiLoginProtectionTest.java
+          core/src/test/java/icu/funkye/clever/auth/AuthApiSessionLogoutTest.java
+          core/src/test/java/icu/funkye/clever/auth/SessionTokenServiceTest.java
+          core/src/test/java/icu/funkye/clever/mcpapps/TestAuthFactory.java
+          core/src/test/java/icu/funkye/clever/persistence/JdbcSessionTokenCrossDatabaseTest.java
+          core/src/test/java/icu/funkye/clever/persistence/JdbcSessionTokenStoreTest.java
+          EOF
+          )
+          ACTUAL_CHANGED=$({ git diff --name-only; git ls-files --others --exclude-standard; } | sort)
+          if test "$ACTUAL_CHANGED" != "$EXPECTED_FILES"; then
+            echo 'unexpected authoritative session JTI product diff:' >&2
+            printf '%s\n' "$ACTUAL_CHANGED" >&2
+            exit 1
+          fi
+          test "$(printf '%s\n' "$EXPECTED_FILES" | grep -c .)" -eq 14
+
+          git add -- $EXPECTED_FILES
+          ACTUAL_STAGED=$(git diff --cached --name-only | sort)
+          test "$ACTUAL_STAGED" = "$EXPECTED_FILES"
+          UNTRACKED=$(git ls-files --others --exclude-standard)
+          if test -n "$UNTRACKED"; then
+            echo 'unexpected untracked files after session JTI build:' >&2
+            printf '%s\n' "$UNTRACKED" >&2
+            exit 1
+          fi
+
+          GIT_AUTHOR_NAME='funky-eyes' GIT_AUTHOR_EMAIL='jianbin@apache.org' \
+          GIT_COMMITTER_NAME='funky-eyes' GIT_COMMITTER_EMAIL='jianbin@apache.org' \
+            git commit -m 'Make interactive sessions server-revocable'
+          TARGET=$(git rev-parse HEAD)
+          test "$(git rev-parse HEAD^)" = "$BASE"
+          test "$(git log -1 --format='%an <%ae>')" = 'funky-eyes <jianbin@apache.org>'
+          test "$(git log -1 --format='%cn <%ce>')" = 'funky-eyes <jianbin@apache.org>'
+
+          git fetch origin chatgpt-sync-candidate-0334
+          test "$(git rev-parse origin/chatgpt-sync-candidate-0334)" = "$BASE"
+          git push origin HEAD:refs/heads/chatgpt-sync-candidate-0334
+          echo "SESSION_JTI_SHA=$TARGET"
