@@ -1,0 +1,90 @@
+name: Promote session lifecycle hardening
+
+on:
+  push:
+    branches: [chatgpt-sync-bootstrap]
+    paths: ['.sync/SESSION_LIFECYCLE_PROMOTE']
+
+permissions:
+  contents: write
+
+jobs:
+  materialize:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: graalvm/setup-graalvm@v1
+        with:
+          java-version: '25'
+          distribution: graalvm
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          cache: maven
+      - name: Materialize gate and fast-forward candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE=$(head -n1 .sync/SESSION_LIFECYCLE_PROMOTE)
+          EXPECTED='3088249d2b816fd1c32193583cb27cf1757708ad'
+          EXPECTED_EMAIL='jianbin@apache.org'
+          test "$BASE" = "$EXPECTED"
+
+          cp .sync/implement-session-lifecycle-hardening.py /tmp/implement-session-lifecycle-hardening.py
+          cp .sync/harden-session-lifecycle-concurrency.py /tmp/harden-session-lifecycle-concurrency.py
+          python3 -m py_compile /tmp/implement-session-lifecycle-hardening.py /tmp/harden-session-lifecycle-concurrency.py
+
+          git fetch origin chatgpt-sync-candidate-0334
+          test "$(git rev-parse origin/chatgpt-sync-candidate-0334)" = "$BASE"
+          git checkout --detach "$BASE"
+          python3 /tmp/implement-session-lifecycle-hardening.py
+          python3 /tmp/harden-session-lifecycle-concurrency.py
+          git diff --check
+          git add core/src/main/java core/src/test/java
+          test -n "$(git diff --cached --name-only)"
+          test -z "$(git ls-files --others --exclude-standard)"
+
+          cat > /tmp/expected-files <<'EOF'
+          core/src/main/java/icu/funkye/clever/CleverApplication.java
+          core/src/main/java/icu/funkye/clever/auth/AuthApi.java
+          core/src/main/java/icu/funkye/clever/auth/SessionTokenCleanupService.java
+          core/src/main/java/icu/funkye/clever/auth/SessionTokenCleanupSettings.java
+          core/src/main/java/icu/funkye/clever/auth/SessionTokenService.java
+          core/src/test/java/icu/funkye/clever/auth/AuthApiSessionLogoutTest.java
+          core/src/test/java/icu/funkye/clever/auth/SessionTokenCleanupServiceTest.java
+          core/src/test/java/icu/funkye/clever/auth/SessionTokenCleanupSettingsTest.java
+          core/src/test/java/icu/funkye/clever/auth/SessionTokenServiceTest.java
+          EOF
+          git diff --cached --name-only | sort > /tmp/actual-files
+          sort -o /tmp/expected-files /tmp/expected-files
+          diff -u /tmp/expected-files /tmp/actual-files
+
+          ./scripts/check-native-image-metadata.sh
+          ./scripts/check-native-image-dynamic-features.py
+          mvn -B -ntp test
+          python3 - <<'PY'
+          import glob, xml.etree.ElementTree as ET
+          total={'tests':0,'failures':0,'errors':0,'skipped':0}
+          for path in glob.glob('core/target/surefire-reports/TEST-*.xml'):
+              root=ET.parse(path).getroot()
+              for key in total:
+                  total[key]+=int(root.attrib.get(key,'0'))
+          expected={'tests':439,'failures':0,'errors':0,'skipped':6}
+          if total != expected:
+              raise SystemExit(f'unexpected full JVM result: {total}, expected {expected}')
+          print('session-lifecycle promotion full JVM exact result:', total)
+          PY
+
+          GIT_AUTHOR_NAME='funky-eyes' GIT_AUTHOR_EMAIL="$EXPECTED_EMAIL" \
+          GIT_COMMITTER_NAME='funky-eyes' GIT_COMMITTER_EMAIL="$EXPECTED_EMAIL" \
+            git commit -m 'Harden interactive session lifecycle'
+          TARGET=$(git rev-parse HEAD)
+          test "$(git rev-parse HEAD^)" = "$BASE"
+          test "$(git log -1 --format='%an <%ae>')" = 'funky-eyes <jianbin@apache.org>'
+          test "$(git log -1 --format='%cn <%ce>')" = 'funky-eyes <jianbin@apache.org>'
+
+          git fetch origin chatgpt-sync-candidate-0334
+          test "$(git rev-parse origin/chatgpt-sync-candidate-0334)" = "$BASE"
+          git push origin HEAD:refs/heads/chatgpt-sync-candidate-0334
+          echo "SESSION_LIFECYCLE_SHA=$TARGET"
