@@ -35,10 +35,12 @@ jobs:
           git show "$BOOTSTRAP:.sync/implement-session-jti-catalog.py" > /tmp/implement-session-jti-catalog.py
           git show "$BOOTSTRAP:.sync/harden-session-jti-v2.py" > /tmp/harden-session-jti-v2.py
           git show "$BOOTSTRAP:.sync/fix-session-jti-test-fixtures-v3.py" > /tmp/fix-session-jti-test-fixtures-v3.py
-          python3 -m py_compile /tmp/implement-session-jti-catalog.py /tmp/harden-session-jti-v2.py /tmp/fix-session-jti-test-fixtures-v3.py
+          git show "$BOOTSTRAP:.sync/fix-session-jti-test-clocks-v4.py" > /tmp/fix-session-jti-test-clocks-v4.py
+          python3 -m py_compile /tmp/implement-session-jti-catalog.py /tmp/harden-session-jti-v2.py /tmp/fix-session-jti-test-fixtures-v3.py /tmp/fix-session-jti-test-clocks-v4.py
           python3 /tmp/implement-session-jti-catalog.py
           python3 /tmp/harden-session-jti-v2.py
           python3 /tmp/fix-session-jti-test-fixtures-v3.py
+          python3 /tmp/fix-session-jti-test-clocks-v4.py
           git diff --check
           ./scripts/check-native-image-metadata.sh
           ./scripts/check-native-image-dynamic-features.py
