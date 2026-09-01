@@ -129,7 +129,8 @@ replace_once(p,
                         .put("message", "Password reset successfully").toString().getBytes(StandardCharsets.UTF_8));
 ''')
 
-# Fix test request construction to match the current GatewayRequest record shape exactly.
+# Fix test request construction to match the current GatewayRequest record shape exactly, and use the public
+# ServiceLoader-backed migration constructor from the auth-package E2E fixture.
 p = 'core/src/test/java/icu/funkye/clever/auth/PasswordResetApiE2ETest.java'
 replace_once(p,
 '''        return new GatewayRequest("POST", path, Map.of(), params, null,
@@ -137,6 +138,29 @@ replace_once(p,
 ''',
 '''        return new GatewayRequest("POST", path, "", Map.of(),
                 body == null ? new byte[0] : body.getBytes(StandardCharsets.UTF_8), null, params);
+''')
+replace_once(p,
+'''        new JdbcSchemaMigrator(ds, StandardDatabaseDialect.H2, List.of(new AuthJdbcModule())).migrate();
+''',
+'''        new JdbcSchemaMigrator(ds, StandardDatabaseDialect.H2).migrate();
+''')
+
+# Map.of is capped at ten entries; this fixture intentionally exercises more Context Forge-compatible aliases.
+p = 'core/src/test/java/icu/funkye/clever/auth/PasswordResetSettingsTest.java'
+replace_once(p,
+'''        PasswordResetSettings settings = PasswordResetSettings.from(Map.of(
+                "PASSWORD_RESET_RATE_LIMIT", "7", "PASSWORD_RESET_MIN_RESPONSE_MS", "10",
+                "SMTP_ENABLED", "true", "SMTP_HOST", "mail.example.com", "SMTP_PORT", "465",
+                "SMTP_FROM_EMAIL", "noreply@example.com", "SMTP_FROM_NAME", "Clever Ops",
+                "SMTP_USE_TLS", "false", "SMTP_USE_SSL", "true", "SMTP_USER", "u", "SMTP_PASSWORD", "p",
+                "UI_BASE_URL", "https://ui.example.com/base"));
+''',
+'''        PasswordResetSettings settings = PasswordResetSettings.from(Map.ofEntries(
+                Map.entry("PASSWORD_RESET_RATE_LIMIT", "7"), Map.entry("PASSWORD_RESET_MIN_RESPONSE_MS", "10"),
+                Map.entry("SMTP_ENABLED", "true"), Map.entry("SMTP_HOST", "mail.example.com"), Map.entry("SMTP_PORT", "465"),
+                Map.entry("SMTP_FROM_EMAIL", "noreply@example.com"), Map.entry("SMTP_FROM_NAME", "Clever Ops"),
+                Map.entry("SMTP_USE_TLS", "false"), Map.entry("SMTP_USE_SSL", "true"), Map.entry("SMTP_USER", "u"),
+                Map.entry("SMTP_PASSWORD", "p"), Map.entry("UI_BASE_URL", "https://ui.example.com/base")));
 ''')
 
 print('hardened password reset materialization')
