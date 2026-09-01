@@ -1,0 +1,92 @@
+name: Gateway Refresh Parity Verify
+
+on:
+  push:
+    branches: [chatgpt-sync-bootstrap]
+    paths:
+      - '.sync/GATEWAY_REFRESH_PARITY_VERIFY'
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+      - name: Materialize and verify gateway refresh parity
+        shell: bash
+        run: |
+          set -euo pipefail
+          TARGET=$(head -n1 .sync/GATEWAY_REFRESH_PARITY_VERIFY)
+          EXPECTED='64946a85ce36857ff7999b4a810766de4be298cb'
+          test "$TARGET" = "$EXPECTED"
+          BOOTSTRAP=$(git rev-parse HEAD)
+          git fetch origin chatgpt-sync-candidate-0334
+          test "$(git rev-parse origin/chatgpt-sync-candidate-0334)" = "$TARGET"
+          git checkout --detach "$TARGET"
+          git show "$BOOTSTRAP:.sync/implement-gateway-refresh-parity.py" > /tmp/implement-gateway-refresh-parity.py
+          python3 -m py_compile /tmp/implement-gateway-refresh-parity.py
+          python3 /tmp/implement-gateway-refresh-parity.py
+          git diff --check
+          ./scripts/check-native-image-metadata.sh
+          ./scripts/check-native-image-dynamic-features.py
+
+          grep -F 'router.post("/gateways/{id}/tools/refresh"' core/src/main/java/icu/funkye/clever/management/ManagementApi.java
+          grep -F '"token-exchange".equals(grantType)' core/src/main/java/icu/funkye/clever/oauth/GatewayOAuthApi.java
+          grep -F 'return RefreshResult.skipped(gateway);' core/src/main/java/icu/funkye/clever/registry/GatewayRegistryService.java
+
+          EXPECTED_FILES=$(cat <<'EOF' | sort
+          core/src/main/java/icu/funkye/clever/management/ManagementApi.java
+          core/src/main/java/icu/funkye/clever/oauth/GatewayOAuthApi.java
+          core/src/main/java/icu/funkye/clever/registry/GatewayRegistryService.java
+          core/src/test/java/icu/funkye/clever/oauth/GatewayOAuthApiTest.java
+          core/src/test/java/icu/funkye/clever/upstream/GatewayRegistryRefreshE2ETest.java
+          EOF
+          )
+          ACTUAL_CHANGED=$({ git diff --name-only; git ls-files --others --exclude-standard; } | sort)
+          test "$ACTUAL_CHANGED" = "$EXPECTED_FILES"
+
+          mvn -B -ntp -pl core -am \
+            -Dtest=GatewayOAuthApiTest,GatewayOAuthTokenProviderTest,McpUpstreamOAuthTest,GatewayRegistryRefreshE2ETest \
+            -Dsurefire.failIfNoSpecifiedTests=false test
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          names=[
+              'icu.funkye.clever.oauth.GatewayOAuthApiTest',
+              'icu.funkye.clever.upstream.GatewayOAuthTokenProviderTest',
+              'icu.funkye.clever.upstream.McpUpstreamOAuthTest',
+              'icu.funkye.clever.upstream.GatewayRegistryRefreshE2ETest',
+          ]
+          total={'tests':0,'failures':0,'errors':0,'skipped':0}
+          for name in names:
+              root=ET.parse(f'core/target/surefire-reports/TEST-{name}.xml').getroot()
+              for k in total: total[k]+=int(root.attrib.get(k,'0'))
+          expected={'tests':47,'failures':0,'errors':0,'skipped':0}
+          if total != expected:
+              raise SystemExit(f'unexpected gateway-refresh specialized result: {total}, expected {expected}')
+          print('gateway-refresh specialized exact result:', total)
+          PY
+
+          mvn -B -ntp test
+          python3 - <<'PY'
+          import glob, xml.etree.ElementTree as ET
+          total={'tests':0,'failures':0,'errors':0,'skipped':0}
+          for p in glob.glob('core/target/surefire-reports/TEST-*.xml'):
+              root=ET.parse(p).getroot()
+              for k in total: total[k]+=int(root.attrib.get(k,'0'))
+          expected={'tests':450,'failures':0,'errors':0,'skipped':8}
+          if total != expected:
+              raise SystemExit(f'unexpected gateway-refresh full JVM result: {total}, expected {expected}')
+          print('gateway-refresh full JVM exact result:', total)
+          PY
+          git fetch origin chatgpt-sync-candidate-0334
+          test "$(git rev-parse origin/chatgpt-sync-candidate-0334)" = "$TARGET"
+          echo "GATEWAY_REFRESH_PARITY_DRY_RUN_SHA=$TARGET"
