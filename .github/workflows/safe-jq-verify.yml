@@ -35,7 +35,9 @@ jobs:
           git show "$BOOTSTRAP:.sync/implement-safe-jq.py" > /tmp/implement-safe-jq.py
           git show "$BOOTSTRAP:.sync/repair-safe-jq-materializer.py" > /tmp/repair-safe-jq-materializer.py
           git show "$BOOTSTRAP:.sync/add-safe-jq-tests.py" > /tmp/add-safe-jq-tests.py
+          git show "$BOOTSTRAP:.sync/repair-safe-jq-tests.py" > /tmp/repair-safe-jq-tests.py
           python3 /tmp/repair-safe-jq-materializer.py /tmp/implement-safe-jq.py
+          python3 /tmp/repair-safe-jq-tests.py /tmp/add-safe-jq-tests.py
           python3 -m py_compile /tmp/implement-safe-jq.py /tmp/add-safe-jq-tests.py
           python3 /tmp/implement-safe-jq.py
           python3 /tmp/add-safe-jq-tests.py
