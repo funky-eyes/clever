@@ -18,25 +18,34 @@ import org.junit.jupiter.api.Test;
 
 class JdbcSessionTokenStoreTest {
     @Test
-    void createFindAndRevokeAreExactAndIdempotent() throws Exception {
+    void createFindRevokeAndUserVersionFenceAreExact() throws Exception {
         Fixture f = fixture();
         SessionTokenRecord record = new SessionTokenRecord("jti-one", f.userId, 1_000, 2_000, 0);
-        f.store.create(record);
+        assertThat(f.store.createForUserVersion(record, 0)).isTrue();
         assertThat(f.store.find("jti-one")).contains(record);
         assertThat(f.store.revoke("jti-one", "other-user", 1_500)).isFalse();
         assertThat(f.store.revoke("jti-one", f.userId, 1_500)).isTrue();
         assertThat(f.store.revoke("jti-one", f.userId, 1_501)).isFalse();
         assertThat(f.store.find("jti-one")).get().extracting(SessionTokenRecord::revokedAt).isEqualTo(1_500L);
+
+        try (Connection c = f.dataSource.getConnection(); Statement s = c.createStatement()) {
+            assertThat(s.executeUpdate("UPDATE clever_user SET version=1 WHERE id='" + f.userId + "' AND version=0")).isEqualTo(1);
+        }
+        assertThat(f.store.createForUserVersion(
+                new SessionTokenRecord("stale", f.userId, 1_600, 2_100, 0), 0)).isFalse();
+        assertThat(f.store.find("stale")).isEmpty();
+        assertThat(f.store.createForUserVersion(
+                new SessionTokenRecord("fresh", f.userId, 1_600, 2_100, 0), 1)).isTrue();
     }
 
     @Test
     void revokeAllAndBoundedExpiryCleanupDoNotTouchOtherUsersOrLiveSessions() throws Exception {
         Fixture f = fixture();
         String otherUser = insertUser(f.dataSource, "other");
-        f.store.create(new SessionTokenRecord("old-a", f.userId, 100, 200, 0));
-        f.store.create(new SessionTokenRecord("old-b", f.userId, 100, 200, 0));
-        f.store.create(new SessionTokenRecord("live-a", f.userId, 100, 5_000, 0));
-        f.store.create(new SessionTokenRecord("live-b", otherUser, 100, 5_000, 0));
+        assertThat(f.store.createForUserVersion(new SessionTokenRecord("old-a", f.userId, 100, 200, 0), 0)).isTrue();
+        assertThat(f.store.createForUserVersion(new SessionTokenRecord("old-b", f.userId, 100, 200, 0), 0)).isTrue();
+        assertThat(f.store.createForUserVersion(new SessionTokenRecord("live-a", f.userId, 100, 5_000, 0), 0)).isTrue();
+        assertThat(f.store.createForUserVersion(new SessionTokenRecord("live-b", otherUser, 100, 5_000, 0), 0)).isTrue();
         assertThat(f.store.deleteExpiredBefore(300, 1)).isEqualTo(1);
         assertThat(f.store.find("old-a").isPresent() ^ f.store.find("old-b").isPresent()).isTrue();
         assertThat(f.store.revokeAllForUser(f.userId, 400)).isEqualTo(2);

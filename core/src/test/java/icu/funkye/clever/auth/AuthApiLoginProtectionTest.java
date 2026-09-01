@@ -136,7 +136,7 @@ class AuthApiLoginProtectionTest {
 
     private static final class InMemorySessionTokenStore implements SessionTokenStore {
         private final java.util.Map<String, SessionTokenRecord> records = new java.util.HashMap<>();
-        @Override public synchronized void create(SessionTokenRecord record) { records.put(record.jti(), record); }
+        @Override public synchronized boolean createForUserVersion(SessionTokenRecord record, long expectedUserVersion) { records.put(record.jti(), record); return expectedUserVersion == 0; }
         @Override public synchronized Optional<SessionTokenRecord> find(String jti) { return Optional.ofNullable(records.get(jti)); }
         @Override public synchronized boolean revoke(String jti, String userId, long revokedAt) {
             SessionTokenRecord current = records.get(jti);

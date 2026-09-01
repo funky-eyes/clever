@@ -19,19 +19,48 @@ public final class JdbcSessionTokenStore implements SessionTokenStore {
     }
 
     @Override
-    public void create(SessionTokenRecord record) throws Exception {
-        try (Connection connection = dataSource.getConnection();
-             PreparedStatement statement = connection.prepareStatement("""
-                     INSERT INTO clever_session_token(jti,user_id,issued_at,expires_at,revoked_at,created_at)
-                     VALUES (?,?,?,?,?,?)
-                     """)) {
-            statement.setString(1, record.jti());
-            statement.setString(2, record.userId());
-            statement.setLong(3, record.issuedAt());
-            statement.setLong(4, record.expiresAt());
-            statement.setLong(5, record.revokedAt());
-            statement.setLong(6, record.issuedAt());
-            if (statement.executeUpdate() != 1) throw new IllegalStateException("session token insert did not affect one row");
+    public boolean createForUserVersion(SessionTokenRecord record, long expectedUserVersion) throws Exception {
+        if (record == null) throw new IllegalArgumentException("record is required");
+        if (expectedUserVersion < 0) throw new IllegalArgumentException("expectedUserVersion must be non-negative");
+        try (Connection connection = dataSource.getConnection()) {
+            connection.setAutoCommit(false);
+            try {
+                long currentVersion;
+                try (PreparedStatement lock = connection.prepareStatement(
+                        "SELECT version FROM clever_user WHERE id=? FOR UPDATE")) {
+                    lock.setString(1, record.userId());
+                    try (ResultSet rs = lock.executeQuery()) {
+                        if (!rs.next()) {
+                            connection.rollback();
+                            return false;
+                        }
+                        currentVersion = rs.getLong(1);
+                    }
+                }
+                if (currentVersion != expectedUserVersion) {
+                    connection.rollback();
+                    return false;
+                }
+                try (PreparedStatement statement = connection.prepareStatement("""
+                        INSERT INTO clever_session_token(jti,user_id,issued_at,expires_at,revoked_at,created_at)
+                        VALUES (?,?,?,?,?,?)
+                        """)) {
+                    statement.setString(1, record.jti());
+                    statement.setString(2, record.userId());
+                    statement.setLong(3, record.issuedAt());
+                    statement.setLong(4, record.expiresAt());
+                    statement.setLong(5, record.revokedAt());
+                    statement.setLong(6, record.issuedAt());
+                    if (statement.executeUpdate() != 1) {
+                        throw new IllegalStateException("session token insert did not affect one row");
+                    }
+                }
+                connection.commit();
+                return true;
+            } catch (Exception e) {
+                try { connection.rollback(); } catch (Exception ignored) { }
+                throw e;
+            }
         }
     }
 

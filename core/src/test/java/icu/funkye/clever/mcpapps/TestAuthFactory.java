@@ -16,7 +16,7 @@ final class TestAuthFactory {
     }
 
     private static final class EmptySessionTokenStore implements SessionTokenStore {
-        @Override public void create(SessionTokenRecord record) { throw new UnsupportedOperationException(); }
+        @Override public boolean createForUserVersion(SessionTokenRecord record, long expectedUserVersion) { throw new UnsupportedOperationException(); }
         @Override public Optional<SessionTokenRecord> find(String jti) { return Optional.empty(); }
         @Override public boolean revoke(String jti, String userId, long revokedAt) { return false; }
         @Override public int revokeAllForUser(String userId, long revokedAt) { return 0; }

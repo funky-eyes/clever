@@ -49,7 +49,7 @@ class AuthApiSessionLogoutTest {
     void loginDoesNotReturnBearerWhenCatalogPublicationFails() throws Exception {
         long now = Instant.now().getEpochSecond();
         SessionTokenStore failing = new SessionTokenStore() {
-            @Override public void create(SessionTokenRecord record) { throw new IllegalStateException("catalog unavailable"); }
+            @Override public boolean createForUserVersion(SessionTokenRecord record, long expectedUserVersion) { throw new IllegalStateException("catalog unavailable"); }
             @Override public Optional<SessionTokenRecord> find(String jti) { return Optional.empty(); }
             @Override public boolean revoke(String jti, String userId, long revokedAt) { return false; }
             @Override public int revokeAllForUser(String userId, long revokedAt) { return 0; }
@@ -135,7 +135,7 @@ class AuthApiSessionLogoutTest {
 
     private static final class MemorySessionStore implements SessionTokenStore {
         private final Map<String, SessionTokenRecord> records = new HashMap<>();
-        @Override public synchronized void create(SessionTokenRecord record) { records.put(record.jti(), record); }
+        @Override public synchronized boolean createForUserVersion(SessionTokenRecord record, long expectedUserVersion) { records.put(record.jti(), record); return expectedUserVersion == 0; }
         @Override public synchronized Optional<SessionTokenRecord> find(String jti) { return Optional.ofNullable(records.get(jti)); }
         @Override public synchronized boolean revoke(String jti, String userId, long revokedAt) {
             SessionTokenRecord current = records.get(jti);

@@ -21,7 +21,7 @@ class SessionTokenServiceTest {
         SessionTokenService service = new SessionTokenService(store, now::get);
         LocalJwtService jwt = new LocalJwtService(Optional.of(JWT_SECRET));
 
-        SessionTokenService.IssuedSession issued = service.issue(jwt, "user-1", Set.of("team-a"),
+        SessionTokenService.IssuedSession issued = service.issue(jwt, "user-1", Set.of("team-a"), 0,
                 base, base + 3600);
         LocalJwtService.TokenClaims claims = jwt.verify(issued.token());
         assertThat(store.find(claims.jti())).contains(issued.record());
@@ -37,7 +37,7 @@ class SessionTokenServiceTest {
                 "user-1", "jti-1", "session", Set.of(), Set.of(), false, false, 9_000, 11_000);
 
         assertThatThrownBy(() -> service.requireActive(claims)).isInstanceOf(AuthenticationException.class);
-        store.create(new SessionTokenRecord("jti-1", "other-user", 9_000, 11_000, 0));
+        store.createForUserVersion(new SessionTokenRecord("jti-1", "other-user", 9_000, 11_000, 0), 0);
         assertThatThrownBy(() -> service.requireActive(claims)).isInstanceOf(AuthenticationException.class);
         store.records.put("jti-1", new SessionTokenRecord("jti-1", "user-1", 9_000, 11_000, 9_999));
         assertThatThrownBy(() -> service.requireActive(claims)).isInstanceOf(AuthenticationException.class);
@@ -55,7 +55,7 @@ class SessionTokenServiceTest {
         SessionTokenService replicaB = new SessionTokenService(store, now::get);
         LocalJwtService jwt = new LocalJwtService(Optional.of(JWT_SECRET));
 
-        SessionTokenService.IssuedSession issued = replicaA.issue(jwt, "user-1", Set.of(), base, base + 1_000);
+        SessionTokenService.IssuedSession issued = replicaA.issue(jwt, "user-1", Set.of(), 0, base, base + 1_000);
         LocalJwtService.TokenClaims claims = jwt.verify(issued.token());
         assertThat(replicaB.requireActive(claims)).isEqualTo(issued.record());
         replicaB.revokeActive(claims);
@@ -65,7 +65,7 @@ class SessionTokenServiceTest {
     @Test
     void issuanceFailsClosedWhenAuthoritativeCatalogWriteFails() {
         SessionTokenStore failing = new SessionTokenStore() {
-            @Override public void create(SessionTokenRecord record) { throw new IllegalStateException("catalog unavailable"); }
+            @Override public boolean createForUserVersion(SessionTokenRecord record, long expectedUserVersion) { throw new IllegalStateException("catalog unavailable"); }
             @Override public Optional<SessionTokenRecord> find(String jti) { return Optional.empty(); }
             @Override public boolean revoke(String jti, String userId, long revokedAt) { return false; }
             @Override public int revokeAllForUser(String userId, long revokedAt) { return 0; }
@@ -74,9 +74,27 @@ class SessionTokenServiceTest {
         long base = java.time.Instant.now().getEpochSecond();
         SessionTokenService service = new SessionTokenService(failing, () -> base);
         LocalJwtService jwt = new LocalJwtService(Optional.of(JWT_SECRET));
-        assertThatThrownBy(() -> service.issue(jwt, "user-1", Set.of(), base, base + 1_000))
+        assertThatThrownBy(() -> service.issue(jwt, "user-1", Set.of(), 0, base, base + 1_000))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("catalog unavailable");
+    }
+
+    @Test
+    void stalePasswordVerifiedUserVersionCannotPublishSession() {
+        MemoryStore store = new MemoryStore();
+        long base = java.time.Instant.now().getEpochSecond();
+        SessionTokenService service = new SessionTokenService(new SessionTokenStore() {
+            @Override public boolean createForUserVersion(SessionTokenRecord record, long expectedUserVersion) {
+                return false;
+            }
+            @Override public Optional<SessionTokenRecord> find(String jti) { return Optional.empty(); }
+            @Override public boolean revoke(String jti, String userId, long revokedAt) { return false; }
+            @Override public int revokeAllForUser(String userId, long revokedAt) { return 0; }
+            @Override public int deleteExpiredBefore(long nowEpochSeconds, int limit) { return 0; }
+        }, () -> base);
+        LocalJwtService jwt = new LocalJwtService(Optional.of(JWT_SECRET));
+        assertThatThrownBy(() -> service.issue(jwt, "user-1", Set.of(), 7, base, base + 1000))
+                .isInstanceOf(AuthenticationException.class);
     }
 
     @Test
@@ -84,9 +102,9 @@ class SessionTokenServiceTest {
         MemoryStore store = new MemoryStore();
         AtomicLong now = new AtomicLong(20_000L);
         SessionTokenService service = new SessionTokenService(store, now::get);
-        store.create(new SessionTokenRecord("one", "user-1", 19_000, 21_000, 0));
-        store.create(new SessionTokenRecord("two", "user-1", 19_000, 21_000, 0));
-        store.create(new SessionTokenRecord("three", "user-2", 19_000, 21_000, 0));
+        store.createForUserVersion(new SessionTokenRecord("one", "user-1", 19_000, 21_000, 0), 0);
+        store.createForUserVersion(new SessionTokenRecord("two", "user-1", 19_000, 21_000, 0), 0);
+        store.createForUserVersion(new SessionTokenRecord("three", "user-2", 19_000, 21_000, 0), 0);
         assertThat(service.revokeAllForUser("user-1")).isEqualTo(2);
         assertThat(store.records.get("one").revokedAt()).isEqualTo(20_000L);
         assertThat(store.records.get("two").revokedAt()).isEqualTo(20_000L);
@@ -95,7 +113,7 @@ class SessionTokenServiceTest {
 
     private static final class MemoryStore implements SessionTokenStore {
         private final Map<String, SessionTokenRecord> records = new HashMap<>();
-        @Override public synchronized void create(SessionTokenRecord record) { records.put(record.jti(), record); }
+        @Override public synchronized boolean createForUserVersion(SessionTokenRecord record, long expectedUserVersion) { records.put(record.jti(), record); return expectedUserVersion == 0; }
         @Override public synchronized Optional<SessionTokenRecord> find(String jti) { return Optional.ofNullable(records.get(jti)); }
         @Override public synchronized boolean revoke(String jti, String userId, long revokedAt) {
             SessionTokenRecord current = records.get(jti);

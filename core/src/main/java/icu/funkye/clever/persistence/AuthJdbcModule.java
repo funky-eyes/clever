@@ -1,7 +1,9 @@
 package icu.funkye.clever.persistence;
 
+import icu.funkye.clever.auth.LocalCredentialStore;
 import icu.funkye.clever.auth.LoginProtectionStore;
 import icu.funkye.clever.auth.SessionTokenStore;
+import icu.funkye.clever.persistence.jdbc.JdbcLocalCredentialStore;
 import icu.funkye.clever.persistence.jdbc.JdbcLoginProtectionStore;
 import icu.funkye.clever.persistence.jdbc.JdbcSessionTokenStore;
 import java.sql.Connection;
@@ -16,6 +18,7 @@ public final class AuthJdbcModule implements JdbcStoreModule, JdbcMigrationModul
     public void register(StoreRegistry.Builder stores, JdbcStoreContext context) {
         stores.add(LoginProtectionStore.class, new JdbcLoginProtectionStore(context.dataSource()));
         stores.add(SessionTokenStore.class, new JdbcSessionTokenStore(context.dataSource()));
+        stores.add(LocalCredentialStore.class, new JdbcLocalCredentialStore(context.dataSource()));
     }
 
     @Override

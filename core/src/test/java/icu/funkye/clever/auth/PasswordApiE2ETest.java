@@ -1,0 +1,138 @@
+package icu.funkye.clever.auth;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import icu.funkye.clever.config.CleverConfig;
+import icu.funkye.clever.persistence.AuthJdbcModule;
+import icu.funkye.clever.persistence.JdbcSchemaMigrator;
+import icu.funkye.clever.persistence.StandardDatabaseDialect;
+import icu.funkye.clever.persistence.jdbc.JdbcIdentityStore;
+import icu.funkye.clever.persistence.jdbc.JdbcLocalCredentialStore;
+import icu.funkye.clever.persistence.jdbc.JdbcLoginProtectionStore;
+import icu.funkye.clever.persistence.jdbc.JdbcSessionTokenStore;
+import icu.funkye.clever.routing.GatewayRequest;
+import icu.funkye.clever.routing.GatewayResponse;
+import java.io.PrintWriter;
+import java.nio.charset.StandardCharsets;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.SQLException;
+import java.sql.SQLFeatureNotSupportedException;
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
+import java.util.logging.Logger;
+import javax.sql.DataSource;
+import org.junit.jupiter.api.Test;
+
+class PasswordApiE2ETest {
+    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final String JWT_SECRET = "password-change-e2e-secret-password-change-123";
+    private static final String OLD = "correct-password-123";
+    private static final String NEXT = "replacement-password-456";
+
+    @Test
+    void passwordChangeRevokesCurrentSessionAndRotatesLoginCredential() throws Exception {
+        Fixture f = fixture();
+        GatewayResponse login = f.login.login(f.loginRequest(OLD));
+        assertThat(login.status()).isEqualTo(200);
+        String token = JSON.readTree(login.body()).path("access_token").asText();
+        GatewayRequest bearer = bearerRequest(token);
+        assertThat(f.auth.authenticate(bearer).credentialType()).isEqualTo(CredentialType.SESSION);
+
+        GatewayResponse changed = f.passwords.changePassword(changeRequest(token, OLD, NEXT, NEXT));
+        assertThat(changed.status()).isEqualTo(204);
+        assertThat(changed.headers()).containsEntry("cache-control", "no-store").containsEntry("pragma", "no-cache");
+        assertThatThrownBy(() -> f.auth.authenticate(bearer)).isInstanceOf(AuthenticationException.class);
+        assertThat(f.login.login(f.loginRequest(OLD)).status()).isEqualTo(401);
+        assertThat(f.login.login(f.loginRequest(NEXT)).status()).isEqualTo(200);
+        assertThat(f.identities.findUserById(f.user.id())).get().extracting(UserRecord::version).isEqualTo(1L);
+    }
+
+    @Test
+    void wrongCurrentPasswordUsesLoginFailureThrottleAndDoesNotChangeCredential() throws Exception {
+        Fixture f = fixture();
+        String token = JSON.readTree(f.login.login(f.loginRequest(OLD)).body()).path("access_token").asText();
+        GatewayResponse wrong = f.passwords.changePassword(changeRequest(token, "wrong-password-123", NEXT, NEXT));
+        assertThat(wrong.status()).isEqualTo(401);
+        assertThat(new String(wrong.body(), StandardCharsets.UTF_8)).contains("Invalid current password");
+        assertThat(f.login.login(f.loginRequest(OLD)).status()).isEqualTo(200);
+        assertThat(f.login.login(f.loginRequest(NEXT)).status()).isEqualTo(401);
+        assertThat(f.identities.findUserById(f.user.id())).get().extracting(UserRecord::version).isEqualTo(0L);
+    }
+
+    private static Fixture fixture() throws Exception {
+        String suffix = UUID.randomUUID().toString().replace("-", "");
+        DataSource ds = new DriverManagerDataSource(
+                "jdbc:h2:mem:password_api_" + suffix + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1", "sa", "");
+        new JdbcSchemaMigrator(ds, StandardDatabaseDialect.H2).migrate();
+        JdbcIdentityStore identities = new JdbcIdentityStore(ds);
+        identities.ensureBuiltInRoles();
+        UserRecord user = identities.createUser("alice-" + suffix.substring(0, 8), null, "Alice", hash(OLD), false, List.of());
+        JdbcSessionTokenStore sessionStore = new JdbcSessionTokenStore(ds);
+        SessionTokenService sessions = new SessionTokenService(sessionStore);
+        JdbcLoginProtectionStore protection = new JdbcLoginProtectionStore(ds);
+        LoginProtectionSettings settings = new LoginProtectionSettings(10, Duration.ofSeconds(60), Duration.ZERO);
+        LocalJwtService jwt = new LocalJwtService(Optional.of(JWT_SECRET));
+        AuthService auth = new AuthService(CleverConfig.fromSystem(), jwt, new EmptyApiTokenStore(), identities, sessions);
+        AuthApi login = new AuthApi(identities, jwt, 3600, protection, settings, sessions,
+                System::currentTimeMillis, System::nanoTime, ignored -> { });
+        PasswordApi passwords = new PasswordApi(auth, identities, new JdbcLocalCredentialStore(ds), protection, settings,
+                System::currentTimeMillis, System::nanoTime, ignored -> { });
+        return new Fixture(identities, user, auth, login, passwords);
+    }
+
+    private static String hash(String raw) {
+        char[] chars = raw.toCharArray();
+        try { return PasswordHasher.hash(chars); }
+        finally { java.util.Arrays.fill(chars, '\0'); }
+    }
+
+    private static GatewayRequest loginRequest(String username, String password) {
+        String json = "{\"username\":\"" + username + "\",\"password\":\"" + password + "\"}";
+        return new GatewayRequest("POST", "/auth/login", null, Map.of("content-type", List.of("application/json")),
+                json.getBytes(StandardCharsets.UTF_8), null);
+    }
+
+    private static GatewayRequest changeRequest(String token, String current, String replacement, String confirmation) {
+        String json = "{\"current_password\":\"" + current + "\",\"new_password\":\"" + replacement
+                + "\",\"confirm_password\":\"" + confirmation + "\"}";
+        return new GatewayRequest("POST", "/users/me/change-password", null,
+                Map.of("authorization", List.of("Bearer " + token), "content-type", List.of("application/json")),
+                json.getBytes(StandardCharsets.UTF_8), null);
+    }
+
+    private static GatewayRequest bearerRequest(String token) {
+        return new GatewayRequest("GET", "/whoami", null, Map.of("authorization", List.of("Bearer " + token)),
+                new byte[0], null);
+    }
+
+    private static final class EmptyApiTokenStore implements ApiTokenStore {
+        @Override public ApiTokenRecord create(ApiTokenRecord record) { throw new UnsupportedOperationException(); }
+        @Override public Optional<ApiTokenRecord> find(String jti) { return Optional.empty(); }
+        @Override public List<ApiTokenRecord> list(String subject, boolean allSubjects) { return List.of(); }
+        @Override public boolean revoke(String jti, String subject, boolean allSubjects, long revokedAt) { return false; }
+    }
+
+    private record Fixture(JdbcIdentityStore identities, UserRecord user, AuthService auth, AuthApi login, PasswordApi passwords) {
+        private GatewayRequest loginRequest(String password) {
+            return PasswordApiE2ETest.loginRequest(user.username(), password);
+        }
+    }
+
+    private record DriverManagerDataSource(String url, String username, String password) implements DataSource {
+        @Override public Connection getConnection() throws SQLException { return DriverManager.getConnection(url, username, password); }
+        @Override public Connection getConnection(String user, String pass) throws SQLException { return DriverManager.getConnection(url, user, pass); }
+        @Override public PrintWriter getLogWriter() { return null; }
+        @Override public void setLogWriter(PrintWriter out) { }
+        @Override public void setLoginTimeout(int seconds) { DriverManager.setLoginTimeout(seconds); }
+        @Override public int getLoginTimeout() { return DriverManager.getLoginTimeout(); }
+        @Override public Logger getParentLogger() throws SQLFeatureNotSupportedException { throw new SQLFeatureNotSupportedException(); }
+        @Override public <T> T unwrap(Class<T> iface) throws SQLException { throw new SQLException("not a wrapper"); }
+        @Override public boolean isWrapperFor(Class<?> iface) { return false; }
+    }
+}

@@ -24,9 +24,13 @@ public final class SessionTokenService {
         this.epochSeconds = Objects.requireNonNull(epochSeconds, "epochSeconds");
     }
 
-    /** Sign first, persist the exact signed JTI, and return the JWT only after the catalog write commits. */
+    /**
+     * Sign first, then publish the exact signed JTI only while the password-verified user version is still current.
+     * The JWT is returned only after that fenced catalog write commits.
+     */
     public IssuedSession issue(LocalJwtService jwt, String subject, Set<String> narrowedTeams,
-                               long issuedAt, long expiresAt) throws Exception {
+                               long expectedUserVersion, long issuedAt, long expiresAt) throws Exception {
+        if (expectedUserVersion < 0) throw new IllegalArgumentException("expectedUserVersion must be non-negative");
         String token = jwt.issueSessionToken(subject, narrowedTeams, issuedAt, expiresAt);
         LocalJwtService.TokenClaims claims = jwt.verify(token);
         if (!"session".equals(claims.tokenUse()) || !subject.equals(claims.subject())
@@ -35,11 +39,12 @@ public final class SessionTokenService {
         }
         SessionTokenRecord record = new SessionTokenRecord(
                 claims.jti(), claims.subject(), claims.issuedAt(), claims.expiresAt(), 0);
-        store.create(record);
+        if (!store.createForUserVersion(record, expectedUserVersion)) {
+            throw new AuthenticationException("Credential changed during session issuance");
+        }
         try {
             store.deleteExpiredBefore(epochSeconds.getAsLong(), PRUNE_BATCH);
         } catch (Exception e) {
-            // Cleanup is bounded housekeeping; it must never turn a committed fresh session into a failed login.
             LOG.warn("Session-token expiry cleanup failed after issuance; causeType={}", e.getClass().getName());
         }
         return new IssuedSession(token, record);
@@ -73,7 +78,6 @@ public final class SessionTokenService {
         }
     }
 
-    /** Foundation for password reset / account-security workflows. */
     public int revokeAllForUser(String userId) throws Exception {
         if (userId == null || userId.isBlank()) throw new IllegalArgumentException("userId is required");
         return store.revokeAllForUser(userId, epochSeconds.getAsLong());

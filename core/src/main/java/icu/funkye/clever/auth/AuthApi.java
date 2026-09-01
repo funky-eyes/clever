@@ -96,7 +96,13 @@ public final class AuthApi {
             }
             long nowSeconds = Math.floorDiv(successNow, 1_000L);
             long expires = Math.addExact(nowSeconds, sessionTtlSeconds);
-            SessionTokenService.IssuedSession issued = sessions.issue(jwt, user.id(), null, nowSeconds, expires);
+            SessionTokenService.IssuedSession issued;
+            try {
+                issued = sessions.issue(jwt, user.id(), null, user.version(), nowSeconds, expires);
+            } catch (AuthenticationException staleCredential) {
+                // A concurrent password change/reset won the user-version fence after PBKDF2 completed.
+                return invalidCredentials(startedNanos);
+            }
             ObjectNode body = JSON.createObjectNode();
             body.put("access_token", issued.token());
             body.put("token_type", "bearer");

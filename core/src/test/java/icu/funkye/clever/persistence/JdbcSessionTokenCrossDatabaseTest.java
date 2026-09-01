@@ -51,7 +51,7 @@ class JdbcSessionTokenCrossDatabaseTest {
         }
         JdbcSessionTokenStore store = new JdbcSessionTokenStore(ds);
         SessionTokenRecord record = new SessionTokenRecord("jti-" + userId, userId, 1_000, 2_000, 0);
-        store.create(record);
+        assertThat(store.createForUserVersion(record, 0)).isTrue();
         assertThat(store.find(record.jti())).contains(record);
         assertThat(store.revoke(record.jti(), userId, 1_500)).isTrue();
         assertThat(store.find(record.jti())).get().extracting(SessionTokenRecord::revokedAt).isEqualTo(1_500L);
