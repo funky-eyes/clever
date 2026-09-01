@@ -24,8 +24,14 @@ new_tls = 'SSLSocket tls = (SSLSocket) ((SSLSocketFactory) SSLSocketFactory.getD
 if text.count(old_tls) != 1:
     raise SystemExit(f'expected one STARTTLS socket wrapper; count={text.count(old_tls)}')
 text = text.replace(old_tls, new_tls, 1)
-# Normal Python triple-quoted strings interpret Java char literal \\0 as a NUL byte. Double the escape in the
-# materializer source so generated .java files remain ordinary UTF-8 text containing the Java char literal '\\0'.
-text = text.replace('\\0', '\\\\0')
+# PasswordResetApi is emitted from a normal Python triple-quoted string, so only those Java NUL char literals
+# need a doubled backslash in the materializer source. Raw-string SMTP/tests already preserve the correct escape.
+for old_char, new_char in [
+    (r"Arrays.fill(replacement, '\0');", r"Arrays.fill(replacement, '\\0');"),
+    (r"Arrays.fill(confirmation, '\0');", r"Arrays.fill(confirmation, '\\0');"),
+]:
+    if text.count(old_char) != 1:
+        raise SystemExit(f'expected one password-reset char literal anchor: {old_char!r}; count={text.count(old_char)}')
+    text = text.replace(old_char, new_char, 1)
 path.write_text(text, encoding='utf-8')
 print('repaired password reset schema/materialized Java source')
