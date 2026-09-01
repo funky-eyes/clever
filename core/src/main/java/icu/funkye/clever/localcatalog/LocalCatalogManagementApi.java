@@ -146,6 +146,7 @@ public final class LocalCatalogManagementApi {
         ArrayNode allowlist = arrayOrEmpty(body.get("allowlist"));
         ArrayNode pluginChainPre = arrayOrEmpty(body.get("plugin_chain_pre"));
         ArrayNode pluginChainPost = arrayOrEmpty(body.get("plugin_chain_post"));
+        String jsonPathFilter = JqFilterProgram.validateForStorage(nullableText(body, "jsonpath_filter"));
         validatePassthrough(url, baseUrl, pathTemplate, queryMapping, headerMapping, cookieMapping,
                 bodyMode, bodyArgument, bodyContentType, allowlist, pluginChainPre, pluginChainPost, timeout);
         LocalToolRecord record = new LocalToolRecord(UUID.randomUUID().toString(), name,
@@ -153,7 +154,7 @@ public final class LocalCatalogManagementApi {
                 normalizeMethod(firstTextOr(body, "POST", "request_type", "requestType")), nullableText(body, "description"),
                 objectOrEmpty(first(body, "headers")), objectOrDefault(first(body, "input_schema", "inputSchema"), defaultInputSchema()),
                 copyOrNull(first(body, "output_schema", "outputSchema")), copyOrNull(body.get("annotations")),
-                extensionMetadata, nullableText(body, "jsonpath_filter"), arrayOrEmpty(body.get("tags")), nullableText(body, "auth_type"),
+                extensionMetadata, jsonPathFilter, arrayOrEmpty(body.get("tags")), nullableText(body, "auth_type"),
                 objectOrNull(first(body, "auth_config", "auth_value")), nullableInt(body, "rate_limit"),
                 timeout, baseUrl, pathTemplate, queryMapping, headerMapping, cookieMapping,
                 bodyMode, bodyArgument, bodyContentType, bool(body, "expose_passthrough", true),
@@ -204,6 +205,8 @@ public final class LocalCatalogManagementApi {
         ArrayNode pluginChainPost = body.has("plugin_chain_post") ? arrayOrEmpty(body.get("plugin_chain_post"))
                 : arrayOrEmpty(existing.pluginChainPost());
         Long timeout = hasAny(body, "timeout_ms", "timeout") ? nullableLong(first(body, "timeout_ms", "timeout")) : existing.timeoutMs();
+        String jsonPathFilter = body.has("jsonpath_filter")
+                ? JqFilterProgram.validateForStorage(nullableText(body, "jsonpath_filter")) : existing.jsonPathFilter();
         validatePassthrough(url, baseUrl, pathTemplate, queryMapping, headerMapping, cookieMapping,
                 bodyMode, bodyArgument, bodyContentType, allowlist, pluginChainPre, pluginChainPost, timeout);
         LocalToolRecord update = new LocalToolRecord(existing.id(), name,
@@ -216,7 +219,7 @@ public final class LocalCatalogManagementApi {
                 hasAny(body, "output_schema", "outputSchema") ? copyOrNull(first(body, "output_schema", "outputSchema")) : existing.outputSchema(),
                 body.has("annotations") ? copyOrNull(body.get("annotations")) : existing.annotations(),
                 extensionMetadata,
-                body.has("jsonpath_filter") ? nullableText(body, "jsonpath_filter") : existing.jsonPathFilter(),
+                jsonPathFilter,
                 body.has("tags") ? arrayOrEmpty(body.get("tags")) : existing.tags(),
                 body.has("auth_type") ? nullableText(body, "auth_type") : existing.authType(),
                 hasAny(body, "auth_config", "auth_value") ? objectOrNull(first(body, "auth_config", "auth_value")) : existing.authConfig(),

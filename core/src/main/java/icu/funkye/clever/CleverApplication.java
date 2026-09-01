@@ -46,6 +46,7 @@ import icu.funkye.clever.localcatalog.LocalCatalogStore;
 import icu.funkye.clever.localcatalog.LocalCatalogManagementApi;
 import icu.funkye.clever.localcatalog.OpenApiSchemaCompatibilityService;
 import icu.funkye.clever.localcatalog.LocalToolExecutor;
+import icu.funkye.clever.localcatalog.JqWorkerMain;
 import icu.funkye.clever.management.ManagementApi;
 import icu.funkye.clever.mcp.RegistryMcpGatewayService;
 import icu.funkye.clever.mcp.McpGatewayHandler;
@@ -100,6 +101,7 @@ public final class CleverApplication {
     private CleverApplication() {}
 
     public static void main(String[] args) throws Exception {
+        if (JqWorkerMain.isWorkerInvocation(args)) { JqWorkerMain.run(); return; }
         CleverConfig config = CleverConfig.fromSystem();
         SecretCipher secretCipher = SecretCipher.fromBase64(config.encryptionKey());
         PlatformRuntimeMetrics platformMetrics = new PlatformRuntimeMetrics();
@@ -222,6 +224,7 @@ public final class CleverApplication {
             subscriptions.close();
             auditRetention.close();
             appBridgeCleanup.close();
+            if (localToolExecutor != null) localToolExecutor.close();
             pluginPipeline.close();
             try { server.close(); } finally {
                 try { telemetry.close(); } finally { storage.close(); }
@@ -240,6 +243,7 @@ public final class CleverApplication {
             subscriptions.close();
             auditRetention.close();
             appBridgeCleanup.close();
+            if (localToolExecutor != null) localToolExecutor.close();
             pluginPipeline.close();
             try { server.close(); } finally {
                 try { telemetry.close(); } finally { storage.close(); }

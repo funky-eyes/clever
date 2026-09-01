@@ -29,7 +29,7 @@ import java.util.zip.GZIPInputStream;
 import java.util.zip.InflaterInputStream;
 
 /** Executes locally-authored ContextForge-style REST tools without coupling MCP dispatch to JDBC. */
-public final class LocalToolExecutor {
+public final class LocalToolExecutor implements AutoCloseable {
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final Set<String> PROTECTED_HEADERS = Set.of(
             "host", "content-length", "connection", "transfer-encoding", "upgrade",
@@ -43,6 +43,7 @@ public final class LocalToolExecutor {
     private final UpstreamTargetPolicy targetPolicy;
     private final LocalToolOAuthTokenProvider oauthTokens;
     private final PlatformRuntimeMetrics metrics;
+    private final JqFilterSandbox jqFilters;
     private final JsonSchemaOutputValidator outputValidator = new JsonSchemaOutputValidator();
 
     public LocalToolExecutor(CleverConfig config) {
@@ -76,6 +77,13 @@ public final class LocalToolExecutor {
     LocalToolExecutor(HttpClient client, Duration defaultTimeout, int maxRequestBytes, int maxResponseBytes,
                       UpstreamTargetPolicy targetPolicy, LocalToolOAuthTokenProvider oauthTokens,
                       PlatformRuntimeMetrics metrics) {
+        this(client, defaultTimeout, maxRequestBytes, maxResponseBytes, targetPolicy, oauthTokens, metrics,
+                new JqFilterSandbox(JqFilterSettings.fromSystem(), maxResponseBytes));
+    }
+
+    LocalToolExecutor(HttpClient client, Duration defaultTimeout, int maxRequestBytes, int maxResponseBytes,
+                      UpstreamTargetPolicy targetPolicy, LocalToolOAuthTokenProvider oauthTokens,
+                      PlatformRuntimeMetrics metrics, JqFilterSandbox jqFilters) {
         this.client = java.util.Objects.requireNonNull(client, "client");
         this.defaultTimeout = java.util.Objects.requireNonNull(defaultTimeout, "defaultTimeout");
         if (maxRequestBytes <= 0) throw new IllegalArgumentException("maxRequestBytes must be positive");
@@ -85,7 +93,11 @@ public final class LocalToolExecutor {
         this.targetPolicy = java.util.Objects.requireNonNull(targetPolicy, "targetPolicy");
         this.oauthTokens = oauthTokens;
         this.metrics = java.util.Objects.requireNonNull(metrics, "metrics");
+        this.jqFilters = java.util.Objects.requireNonNull(jqFilters, "jqFilters");
     }
+
+    @Override
+    public void close() { jqFilters.close(); }
 
     private static HttpClient newHttpClient(CleverConfig config) {
         return HttpClient.newBuilder()
@@ -139,7 +151,18 @@ public final class LocalToolExecutor {
         }
         String mediaType = response.headers().firstValue("content-type").orElse("").toLowerCase(Locale.ROOT);
         JsonNode parsed = parseBody(body, mediaType);
-        JsonNode selected = applySimpleJsonPath(parsed, tool.jsonPathFilter());
+        JsonNode selected;
+        try {
+            selected = jqFilters.apply(parsed, tool.jsonPathFilter());
+        } catch (JqFilterSandbox.BusyException e) {
+            throw new McpServiceException(-32001, "Local Tool response filter capacity is exhausted");
+        } catch (JqFilterSandbox.TimeoutException e) {
+            throw new McpServiceException(-32001, "Local Tool response filter timed out");
+        } catch (JqFilterSandbox.OutputLimitException e) {
+            throw new McpServiceException(-32001, "Local Tool response filter output exceeds its configured limit");
+        } catch (JqFilterSandbox.JqExecutionException e) {
+            throw new McpServiceException(-32603, "Local Tool response filter failed");
+        }
 
         boolean success = response.statusCode() >= 200 && response.statusCode() < 300;
         JsonSchemaOutputValidator.Result validation = success
@@ -915,18 +938,6 @@ public final class LocalToolExecutor {
     }
 
     /** Small dependency-free subset: $, $.a.b and $['a']; unsupported JSONPath fails explicitly. */
-    private static JsonNode applySimpleJsonPath(JsonNode value, String filter) throws McpServiceException {
-        if (filter == null || filter.isBlank() || "$".equals(filter.trim())) return value;
-        String path = filter.trim();
-        if (!path.startsWith("$.")) throw new McpServiceException(-32602, "Unsupported jsonpath_filter; supported form is $.field.nested");
-        JsonNode current = value;
-        for (String segment : path.substring(2).split("\\.")) {
-            if (segment.isBlank() || current == null || !current.isObject()) return JSON.nullNode();
-            current = current.get(segment);
-            if (current == null) return JSON.nullNode();
-        }
-        return current;
-    }
 
     private static String renderText(JsonNode selected, String rawBody) {
         if (selected == null || selected.isNull() || selected.isMissingNode()) return rawBody == null ? "" : rawBody;

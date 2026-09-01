@@ -1,0 +1,200 @@
+package icu.funkye.clever.localcatalog;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+/** Hard process isolation for attacker-controlled jq filters. */
+public final class JqFilterSandbox implements AutoCloseable {
+    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final int RESPONSE_OVERHEAD_BYTES = 64 * 1024;
+    private final JqFilterSettings settings;
+    private final int maxInputBytes;
+    private final Semaphore permits;
+    private final ConcurrentLinkedQueue<Worker> idle = new ConcurrentLinkedQueue<>();
+    private final ExecutorService io = Executors.newVirtualThreadPerTaskExecutor();
+    private final AtomicBoolean closed = new AtomicBoolean();
+
+    public JqFilterSandbox(JqFilterSettings settings, int maxInputBytes) {
+        this.settings = java.util.Objects.requireNonNull(settings, "settings");
+        if (maxInputBytes <= 0 || maxInputBytes > 64 * 1024 * 1024) {
+            throw new IllegalArgumentException("jq filter max input bytes must be between 1 byte and 64 MiB");
+        }
+        this.maxInputBytes = maxInputBytes;
+        this.permits = new Semaphore(settings.workers(), true);
+    }
+
+    public JsonNode apply(JsonNode input, String rawProgram) throws BusyException, TimeoutException,
+            OutputLimitException, JqExecutionException {
+        String program = JqFilterProgram.normalize(rawProgram);
+        if (program == null || "$".equals(program)) return input == null ? JSON.nullNode() : input.deepCopy();
+        JqFilterGuard.validate(program);
+        if (closed.get()) throw new JqExecutionException("jq filter sandbox is closed");
+        if (!permits.tryAcquire()) throw new BusyException();
+        Worker worker = null;
+        boolean reusable = false;
+        try {
+            worker = idle.poll();
+            if (worker == null || !worker.alive()) {
+                if (worker != null) worker.destroy();
+                worker = Worker.start();
+            }
+            Worker leased = worker;
+            Future<JsonNode> future = io.submit(() -> leased.invoke(program, input, maxInputBytes, settings.maxOutputBytes()));
+            try {
+                JsonNode result = future.get(settings.timeout().toMillis(), TimeUnit.MILLISECONDS);
+                reusable = true;
+                return result;
+            } catch (java.util.concurrent.TimeoutException timeout) {
+                future.cancel(true);
+                worker.destroy();
+                worker = null;
+                throw new TimeoutException("jq filter execution exceeded its deadline");
+            } catch (java.util.concurrent.ExecutionException failure) {
+                Throwable cause = failure.getCause();
+                if (cause instanceof OutputLimitException outputLimit) throw outputLimit;
+                if (cause instanceof JqExecutionException jqFailure) throw jqFailure;
+                throw new JqExecutionException("jq filter worker failed");
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                worker.destroy();
+                worker = null;
+                throw new JqExecutionException("jq filter execution was interrupted");
+            }
+        } catch (TimeoutException | OutputLimitException | JqExecutionException known) {
+            throw known;
+        } catch (Exception failure) {
+            if (worker != null) worker.destroy();
+            worker = null;
+            throw new JqExecutionException("jq filter worker failed");
+        } finally {
+            if (worker != null) {
+                if (reusable && !closed.get() && worker.alive()) idle.offer(worker);
+                else worker.destroy();
+            }
+            permits.release();
+        }
+    }
+
+    @Override
+    public void close() {
+        if (!closed.compareAndSet(false, true)) return;
+        Worker worker;
+        while ((worker = idle.poll()) != null) worker.destroy();
+        io.shutdownNow();
+    }
+
+    public static final class BusyException extends Exception {
+        private BusyException() { super("jq filter workers are busy", null, false, false); }
+    }
+    public static final class TimeoutException extends Exception {
+        private TimeoutException(String message) { super(message, null, false, false); }
+    }
+    public static final class OutputLimitException extends Exception {
+        private OutputLimitException() { super("jq filter output exceeds the configured limit", null, false, false); }
+    }
+    public static final class JqExecutionException extends Exception {
+        private JqExecutionException(String message) { super(message, null, false, false); }
+    }
+
+    private static final class Worker {
+        private final Process process;
+        private final DataInputStream input;
+        private final DataOutputStream output;
+
+        private Worker(Process process) {
+            this.process = process;
+            this.input = new DataInputStream(new BufferedInputStream(process.getInputStream()));
+            this.output = new DataOutputStream(new BufferedOutputStream(process.getOutputStream()));
+        }
+
+        static Worker start() throws Exception {
+            ProcessBuilder builder = new ProcessBuilder(command());
+            builder.environment().clear();
+            builder.redirectError(ProcessBuilder.Redirect.DISCARD);
+            return new Worker(builder.start());
+        }
+
+        JsonNode invoke(String filter, JsonNode value, int maxInputBytes, int maxOutputBytes) throws Exception {
+            byte[] inputBytes = JSON.writeValueAsBytes(value == null ? JSON.nullNode() : value);
+            if (inputBytes.length > maxInputBytes) throw new OutputLimitException();
+            ObjectNode request = JSON.createObjectNode().put("filter", filter).put("max_output_bytes", maxOutputBytes);
+            request.set("input", value == null ? JSON.nullNode() : value);
+            byte[] frame = JSON.writeValueAsBytes(request);
+            if (frame.length > maxInputBytes + JqFilterGuard.MAX_PROGRAM_CHARS + RESPONSE_OVERHEAD_BYTES) {
+                throw new OutputLimitException();
+            }
+            output.writeInt(frame.length);
+            output.write(frame);
+            output.flush();
+            int length = input.readInt();
+            if (length <= 0 || length > maxOutputBytes + RESPONSE_OVERHEAD_BYTES) {
+                throw new JqExecutionException("jq filter worker returned an invalid frame");
+            }
+            byte[] responseBytes = input.readNBytes(length);
+            if (responseBytes.length != length) throw new JqExecutionException("jq filter worker closed unexpectedly");
+            JsonNode response = JSON.readTree(responseBytes);
+            if (response == null || !response.isObject()) throw new JqExecutionException("jq filter worker returned an invalid response");
+            if (!response.path("ok").asBoolean(false)) {
+                String code = response.path("error").asText("execution");
+                if ("output_limit".equals(code)) throw new OutputLimitException();
+                throw new JqExecutionException("jq filter worker rejected the program");
+            }
+            JsonNode result = response.get("result");
+            if (result == null || !result.isArray()) throw new JqExecutionException("jq filter worker returned an invalid result");
+            return result.deepCopy();
+        }
+
+        boolean alive() { return process.isAlive(); }
+
+        void destroy() {
+            try { output.close(); } catch (Exception ignored) { }
+            try { input.close(); } catch (Exception ignored) { }
+            process.destroyForcibly();
+        }
+
+        private static List<String> command() {
+            if (System.getProperty("org.graalvm.nativeimage.imagecode") != null) {
+                String executable = ProcessHandle.current().info().command().orElseGet(() -> {
+                    Path proc = Path.of("/proc/self/exe");
+                    try { return Files.readSymbolicLink(proc).toString(); }
+                    catch (Exception e) { throw new IllegalStateException("Cannot resolve native executable for jq worker", e); }
+                });
+                return List.of(executable, JqWorkerMain.INTERNAL_ARGUMENT);
+            }
+            String java = Path.of(System.getProperty("java.home"), "bin", isWindows() ? "java.exe" : "java").toString();
+            String classpath = System.getProperty("surefire.test.class.path", System.getProperty("java.class.path"));
+            List<String> command = new ArrayList<>();
+            command.add(java);
+            command.add("-Xms16m");
+            command.add("-Xmx64m");
+            command.add("-XX:+ExitOnOutOfMemoryError");
+            command.add("-cp");
+            command.add(classpath);
+            command.add(JqWorkerMain.class.getName());
+            command.add(JqWorkerMain.INTERNAL_ARGUMENT);
+            return List.copyOf(command);
+        }
+
+        private static boolean isWindows() {
+            return System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("win");
+        }
+    }
+}

@@ -1,0 +1,109 @@
+package icu.funkye.clever.localcatalog;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.io.EOFException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import net.thisptr.jackson.jq.JsonQuery;
+
+/** Internal process entry point used by {@link JqFilterSandbox}; not a public application mode. */
+public final class JqWorkerMain {
+    public static final String INTERNAL_ARGUMENT = "--internal-jq-worker";
+    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final int MAX_FRAME_BYTES = 80 * 1024 * 1024;
+    private static final int CACHE_SIZE = 256;
+
+    private JqWorkerMain() {}
+
+    public static boolean isWorkerInvocation(String[] args) {
+        return args != null && args.length == 1 && INTERNAL_ARGUMENT.equals(args[0]);
+    }
+
+    public static void main(String[] args) throws Exception {
+        if (!isWorkerInvocation(args)) throw new IllegalArgumentException("internal jq worker argument is required");
+        run();
+    }
+
+    public static void run() throws Exception { run(System.in, System.out); }
+
+    static void run(InputStream input, OutputStream output) throws Exception {
+        DataInputStream in = new DataInputStream(new BufferedInputStream(input));
+        DataOutputStream out = new DataOutputStream(new BufferedOutputStream(output));
+        Map<String, JsonQuery> cache = new LinkedHashMap<>(32, 0.75f, true) {
+            @Override protected boolean removeEldestEntry(Map.Entry<String, JsonQuery> eldest) {
+                return size() > CACHE_SIZE;
+            }
+        };
+        while (true) {
+            int length;
+            try { length = in.readInt(); }
+            catch (EOFException eof) { return; }
+            if (length <= 0 || length > MAX_FRAME_BYTES) return;
+            byte[] frame = in.readNBytes(length);
+            if (frame.length != length) return;
+            byte[] response = handle(frame, cache);
+            if (response.length > MAX_FRAME_BYTES) response = error("output_limit");
+            out.writeInt(response.length);
+            out.write(response);
+            out.flush();
+        }
+    }
+
+    private static byte[] handle(byte[] frame, Map<String, JsonQuery> cache) {
+        try {
+            JsonNode request = JSON.readTree(frame);
+            if (request == null || !request.isObject() || !request.path("filter").isTextual()) return error("invalid");
+            String filter = request.path("filter").asText();
+            int maxOutput = request.path("max_output_bytes").asInt(0);
+            if (maxOutput < 1024 || maxOutput > 64 * 1024 * 1024) return error("invalid");
+            JsonNode input = request.get("input");
+            if (input == null) input = JSON.nullNode();
+            JqFilterGuard.validate(filter);
+            JsonQuery query = cache.get(filter);
+            if (query == null) {
+                query = JqFilterProgram.compileValidated(filter);
+                cache.put(filter, query);
+            }
+            ArrayNode result = JSON.createArrayNode();
+            long[] bytes = {2L};
+            JqFilterProgram.execute(query, input, value -> {
+                byte[] encoded;
+                try { encoded = JSON.writeValueAsBytes(value); }
+                catch (Exception e) { throw new WorkerFailure("execution"); }
+                bytes[0] += encoded.length + (result.isEmpty() ? 0 : 1);
+                if (bytes[0] > maxOutput) throw new WorkerFailure("output_limit");
+                result.add(value == null ? JSON.nullNode() : value.deepCopy());
+            });
+            ObjectNode response = JSON.createObjectNode().put("ok", true);
+            response.set("result", result);
+            byte[] encoded = JSON.writeValueAsBytes(response);
+            if (encoded.length > maxOutput + 128) return error("output_limit");
+            return encoded;
+        } catch (WorkerFailure failure) {
+            return error(failure.code);
+        } catch (IllegalArgumentException invalid) {
+            return error("invalid");
+        } catch (Throwable failure) {
+            return error("execution");
+        }
+    }
+
+    private static byte[] error(String code) {
+        try { return JSON.createObjectNode().put("ok", false).put("error", code).toString().getBytes(java.nio.charset.StandardCharsets.UTF_8); }
+        catch (Throwable ignored) { return "{\"ok\":false,\"error\":\"execution\"}".getBytes(java.nio.charset.StandardCharsets.UTF_8); }
+    }
+
+    private static final class WorkerFailure extends RuntimeException {
+        private final String code;
+        private WorkerFailure(String code) { super(code, null, false, false); this.code = code; }
+    }
+}

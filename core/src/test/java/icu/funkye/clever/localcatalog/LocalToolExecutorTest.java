@@ -557,6 +557,38 @@ class LocalToolExecutorTest {
         }
     }
 
+
+    @Test
+    void appliesJqResponseFilterAsContextForgeCompatibleOutputList() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/jq", exchange -> {
+            byte[] response = "{\"items\":[{\"id\":3},{\"id\":5}]}".getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, response.length);
+            exchange.getResponseBody().write(response);
+            exchange.close();
+        });
+        server.start();
+        try {
+            int port = server.getAddress().getPort();
+            LocalToolRecord base = tool("http://127.0.0.1:" + port + "/jq",
+                    "http://127.0.0.1:" + port, "/jq", JSON.createObjectNode(), JSON.createObjectNode(),
+                    JSON.createArrayNode().add("127.0.0.1:" + port), JSON.createArrayNode(), JSON.createArrayNode());
+            LocalToolRecord filtered = withJsonPathFilter(base, ".items[].id");
+            try (LocalToolExecutor executor = executor()) {
+                var result = executor.execute(filtered, JSON.createObjectNode());
+                assertThat(result.path("structuredContent")).isEqualTo(JSON.readTree("[3,5]"));
+                assertThat(result.path("content").get(0).path("text").asText()).isEqualTo("[3,5]");
+            }
+            try (LocalToolExecutor executor = executor()) {
+                var legacy = executor.execute(withJsonPathFilter(base, "$"), JSON.createObjectNode());
+                assertThat(legacy.path("structuredContent").path("items").size()).isEqualTo(2);
+            }
+        } finally {
+            server.stop(0);
+        }
+    }
+
     private static LocalToolExecutor executor() {
         HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2))
                 .followRedirects(HttpClient.Redirect.NEVER).build();
@@ -564,6 +596,18 @@ class LocalToolExecutorTest {
                 new UpstreamTargetPolicy(Set.of("127.0.0.1"), false));
     }
 
+
+
+    private static LocalToolRecord withJsonPathFilter(LocalToolRecord tool, String filter) {
+        return new LocalToolRecord(tool.id(), tool.name(), tool.displayName(), tool.url(), tool.requestType(),
+                tool.description(), tool.headers(), tool.inputSchema(), tool.outputSchema(), tool.annotations(),
+                filter, tool.tags(), tool.authType(), tool.authConfig(), tool.rateLimit(),
+                tool.timeoutMs(), tool.baseUrl(), tool.pathTemplate(), tool.queryMapping(), tool.headerMapping(),
+                tool.cookieMapping(), tool.bodyMode(), tool.bodyArgument(), tool.bodyContentType(),
+                tool.exposePassthrough(), tool.allowlist(), tool.pluginChainPre(), tool.pluginChainPost(),
+                tool.enabled(), tool.visibility(), tool.teamId(), tool.ownerId(), tool.createdAt(),
+                tool.updatedAt(), tool.version());
+    }
 
     private static LocalToolRecord withOutputSchema(LocalToolRecord tool,
                                                     com.fasterxml.jackson.databind.JsonNode outputSchema) {
