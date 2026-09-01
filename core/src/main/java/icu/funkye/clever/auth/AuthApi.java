@@ -31,25 +31,28 @@ public final class AuthApi {
     private final long sessionTtlSeconds;
     private final LoginProtectionStore loginProtection;
     private final LoginProtectionSettings loginSettings;
+    private final SessionTokenService sessions;
     private final LongSupplier epochMillis;
     private final LongSupplier nanoTime;
     private final LongConsumer parkNanos;
 
     public AuthApi(IdentityStore identities, LocalJwtService jwt, CleverConfig config,
-                   LoginProtectionStore loginProtection, LoginProtectionSettings loginSettings) {
-        this(identities, jwt, config.sessionTtl().toSeconds(), loginProtection, loginSettings,
+                   LoginProtectionStore loginProtection, LoginProtectionSettings loginSettings,
+                   SessionTokenService sessions) {
+        this(identities, jwt, config.sessionTtl().toSeconds(), loginProtection, loginSettings, sessions,
                 System::currentTimeMillis, System::nanoTime, LockSupport::parkNanos);
     }
 
     AuthApi(IdentityStore identities, LocalJwtService jwt, long sessionTtlSeconds,
             LoginProtectionStore loginProtection, LoginProtectionSettings loginSettings,
-            LongSupplier epochMillis, LongSupplier nanoTime, LongConsumer parkNanos) {
+            SessionTokenService sessions, LongSupplier epochMillis, LongSupplier nanoTime, LongConsumer parkNanos) {
         this.identities = java.util.Objects.requireNonNull(identities, "identities");
         this.jwt = java.util.Objects.requireNonNull(jwt, "jwt");
         if (sessionTtlSeconds <= 0) throw new IllegalArgumentException("sessionTtlSeconds must be positive");
         this.sessionTtlSeconds = sessionTtlSeconds;
         this.loginProtection = java.util.Objects.requireNonNull(loginProtection, "loginProtection");
         this.loginSettings = java.util.Objects.requireNonNull(loginSettings, "loginSettings");
+        this.sessions = java.util.Objects.requireNonNull(sessions, "sessions");
         this.epochMillis = java.util.Objects.requireNonNull(epochMillis, "epochMillis");
         this.nanoTime = java.util.Objects.requireNonNull(nanoTime, "nanoTime");
         this.parkNanos = java.util.Objects.requireNonNull(parkNanos, "parkNanos");
@@ -57,6 +60,7 @@ public final class AuthApi {
 
     public void register(Router router) {
         router.post("/auth/login", this::login);
+        router.post("/auth/logout", this::logout);
     }
 
     GatewayResponse login(GatewayRequest request) {
@@ -92,9 +96,9 @@ public final class AuthApi {
             }
             long nowSeconds = Math.floorDiv(successNow, 1_000L);
             long expires = Math.addExact(nowSeconds, sessionTtlSeconds);
-            String accessToken = jwt.issueSessionToken(user.id(), null, nowSeconds, expires);
+            SessionTokenService.IssuedSession issued = sessions.issue(jwt, user.id(), null, nowSeconds, expires);
             ObjectNode body = JSON.createObjectNode();
-            body.put("access_token", accessToken);
+            body.put("access_token", issued.token());
             body.put("token_type", "bearer");
             body.put("token_use", "session");
             body.put("expires_in", sessionTtlSeconds);
@@ -106,6 +110,27 @@ public final class AuthApi {
             return error(500, "Authentication service unavailable");
         } finally {
             if (password != null) Arrays.fill(password, '\0');
+        }
+    }
+
+    GatewayResponse logout(GatewayRequest request) {
+        try {
+            String authorization = request.header("authorization");
+            if (authorization == null || !authorization.regionMatches(true, 0, "Bearer ", 0, 7)) {
+                return unauthorized("Invalid session");
+            }
+            String raw = authorization.substring(7).trim();
+            if (raw.isEmpty()) return unauthorized("Invalid session");
+            LocalJwtService.TokenClaims claims = jwt.verify(raw);
+            if (!"session".equals(claims.tokenUse())) return unauthorized("Invalid session");
+            sessions.revokeActive(claims);
+            return new GatewayResponse(204, Map.of(
+                    "cache-control", "no-store",
+                    "pragma", "no-cache"), new byte[0]);
+        } catch (AuthenticationException e) {
+            return unauthorized("Invalid session");
+        } catch (Exception e) {
+            return error(500, "Authentication service unavailable");
         }
     }
 

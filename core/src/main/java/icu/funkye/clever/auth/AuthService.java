@@ -13,14 +13,17 @@ public final class AuthService {
     private final LocalJwtService jwt;
     private final ApiTokenStore tokenStore;
     private final IdentityStore identities;
+    private final SessionTokenService sessions;
     private final OidcAuthenticator oidc;
     private final boolean oidcJitProvisioning;
 
-    public AuthService(CleverConfig config, LocalJwtService jwt, ApiTokenStore tokenStore, IdentityStore identities) {
+    public AuthService(CleverConfig config, LocalJwtService jwt, ApiTokenStore tokenStore, IdentityStore identities,
+                       SessionTokenService sessions) {
         this.bootstrapToken = config.managementBootstrapToken();
         this.jwt = jwt;
         this.tokenStore = tokenStore;
         this.identities = identities;
+        this.sessions = java.util.Objects.requireNonNull(sessions, "sessions");
         this.oidc = new OidcAuthenticator(config);
         this.oidcJitProvisioning = config.oidcJitProvisioning();
     }
@@ -56,12 +59,14 @@ public final class AuthService {
         }
         if ("session".equals(claims.tokenUse())) {
             try {
+                // Fail closed for legacy/unregistered JTI values before consulting identity authorization state.
+                sessions.requireActive(claims);
                 return identities.resolveSessionPrincipal(
                         claims.subject(), claims.teams(), claims.teamsClaimPresent());
             } catch (AuthenticationException e) {
                 throw e;
             } catch (Exception e) {
-                throw new AuthenticationException("Session identity store unavailable");
+                throw new AuthenticationException("Session catalog or identity store unavailable");
             }
         }
         if (!"api".equals(claims.tokenUse())) throw new AuthenticationException("Unsupported token_use");

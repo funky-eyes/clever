@@ -1,0 +1,88 @@
+package icu.funkye.clever.auth;
+
+import java.time.Instant;
+import java.util.Objects;
+import java.util.Set;
+import java.util.function.LongSupplier;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+/** Authoritative session issuance, validation, and revocation over the durable JTI catalog. */
+public final class SessionTokenService {
+    private static final Logger LOG = LoggerFactory.getLogger(SessionTokenService.class);
+    private static final int PRUNE_BATCH = 256;
+
+    private final SessionTokenStore store;
+    private final LongSupplier epochSeconds;
+
+    public SessionTokenService(SessionTokenStore store) {
+        this(store, () -> Instant.now().getEpochSecond());
+    }
+
+    SessionTokenService(SessionTokenStore store, LongSupplier epochSeconds) {
+        this.store = Objects.requireNonNull(store, "store");
+        this.epochSeconds = Objects.requireNonNull(epochSeconds, "epochSeconds");
+    }
+
+    /** Sign first, persist the exact signed JTI, and return the JWT only after the catalog write commits. */
+    public IssuedSession issue(LocalJwtService jwt, String subject, Set<String> narrowedTeams,
+                               long issuedAt, long expiresAt) throws Exception {
+        String token = jwt.issueSessionToken(subject, narrowedTeams, issuedAt, expiresAt);
+        LocalJwtService.TokenClaims claims = jwt.verify(token);
+        if (!"session".equals(claims.tokenUse()) || !subject.equals(claims.subject())
+                || claims.issuedAt() != issuedAt || claims.expiresAt() != expiresAt) {
+            throw new IllegalStateException("locally issued session JWT did not round-trip exactly");
+        }
+        SessionTokenRecord record = new SessionTokenRecord(
+                claims.jti(), claims.subject(), claims.issuedAt(), claims.expiresAt(), 0);
+        store.create(record);
+        try {
+            store.deleteExpiredBefore(epochSeconds.getAsLong(), PRUNE_BATCH);
+        } catch (Exception e) {
+            // Cleanup is bounded housekeeping; it must never turn a committed fresh session into a failed login.
+            LOG.warn("Session-token expiry cleanup failed after issuance; causeType={}", e.getClass().getName());
+        }
+        return new IssuedSession(token, record);
+    }
+
+    public SessionTokenRecord requireActive(LocalJwtService.TokenClaims claims)
+            throws AuthenticationException, Exception {
+        if (claims == null || !"session".equals(claims.tokenUse())) {
+            throw new AuthenticationException("Session bearer token required");
+        }
+        SessionTokenRecord record = store.find(claims.jti())
+                .orElseThrow(() -> new AuthenticationException("Unknown session"));
+        long now = epochSeconds.getAsLong();
+        if (record.revoked() || record.expiresAt() <= now) {
+            throw new AuthenticationException("Session revoked or expired");
+        }
+        if (!record.jti().equals(claims.jti())
+                || !record.userId().equals(claims.subject())
+                || record.issuedAt() != claims.issuedAt()
+                || record.expiresAt() != claims.expiresAt()) {
+            throw new AuthenticationException("Session claims do not match the authoritative catalog");
+        }
+        return record;
+    }
+
+    public void revokeActive(LocalJwtService.TokenClaims claims) throws AuthenticationException, Exception {
+        SessionTokenRecord record = requireActive(claims);
+        long now = epochSeconds.getAsLong();
+        if (!store.revoke(record.jti(), record.userId(), now)) {
+            throw new AuthenticationException("Session already revoked");
+        }
+    }
+
+    /** Foundation for password reset / account-security workflows. */
+    public int revokeAllForUser(String userId) throws Exception {
+        if (userId == null || userId.isBlank()) throw new IllegalArgumentException("userId is required");
+        return store.revokeAllForUser(userId, epochSeconds.getAsLong());
+    }
+
+    public record IssuedSession(String token, SessionTokenRecord record) {
+        public IssuedSession {
+            Objects.requireNonNull(token, "token");
+            Objects.requireNonNull(record, "record");
+        }
+    }
+}

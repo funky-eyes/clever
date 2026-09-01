@@ -11,6 +11,8 @@ import icu.funkye.clever.auth.IdentityStore;
 import icu.funkye.clever.auth.LocalJwtService;
 import icu.funkye.clever.auth.LoginProtectionSettings;
 import icu.funkye.clever.auth.LoginProtectionStore;
+import icu.funkye.clever.auth.SessionTokenService;
+import icu.funkye.clever.auth.SessionTokenStore;
 import icu.funkye.clever.auth.PasswordHasher;
 import icu.funkye.clever.auth.TokenApi;
 import icu.funkye.clever.audit.AuditApi;
@@ -106,10 +108,11 @@ public final class CleverApplication {
         IdentityStore identities = stores.require(IdentityStore.class);
         LoginProtectionStore loginProtection = stores.require(LoginProtectionStore.class);
         LoginProtectionSettings loginProtectionSettings = LoginProtectionSettings.fromSystem();
+        SessionTokenService sessions = new SessionTokenService(stores.require(SessionTokenStore.class));
         identities.ensureBuiltInRoles();
         seedBootstrapAdmin(config, identities);
         LocalJwtService jwt = new LocalJwtService(config.jwtSecret());
-        AuthService auth = new AuthService(config, jwt, tokenStore, identities);
+        AuthService auth = new AuthService(config, jwt, tokenStore, identities, sessions);
         TelemetryTracer telemetry = TelemetryTracer.fromSystem(platformMetrics);
         AuditTrailStore auditStore = stores.require(AuditTrailStore.class);
         AuditTrailService audit = new AuditTrailService(auditStore, identities, platformMetrics);
@@ -168,7 +171,7 @@ public final class CleverApplication {
         }
         new ServerManagementApi(serverStore, serverRegistry, auth, identities, registryChanges, audit).register(router);
         new TokenApi(auth, tokenStore, jwt, audit).register(router);
-        new AuthApi(identities, jwt, config, loginProtection, loginProtectionSettings).register(router);
+        new AuthApi(identities, jwt, config, loginProtection, loginProtectionSettings, sessions).register(router);
         new GatewayOAuthApi(auth, store, gatewayOAuth, gatewayOAuthStore, gatewayRegistry, audit).register(router);
         new IdentityAdminApi(auth, identities, audit).register(router);
         new SearchApi(auth, store, identities, serverStore, roots, localCatalog, a2aAgents).register(router);

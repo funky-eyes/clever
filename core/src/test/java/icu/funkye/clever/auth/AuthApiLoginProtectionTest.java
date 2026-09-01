@@ -22,21 +22,21 @@ class AuthApiLoginProtectionTest {
     void locksKnownAccountWithoutDisclosingLockAndRecoversAfterExpiry() {
         UserRecord user = user("alice", PASSWORD);
         InMemoryLoginProtectionStore protection = new InMemoryLoginProtectionStore();
-        AtomicLong now = new AtomicLong(1_800_000_000_000L);
+        AtomicLong now = new AtomicLong(System.currentTimeMillis());
         AuthApi api = api(identity(user), protection, now, new LoginProtectionSettings(
-                1, Duration.ofSeconds(60), Duration.ZERO), new AtomicLong(), ignored -> { });
+                1, Duration.ofSeconds(1), Duration.ZERO), new AtomicLong(), ignored -> { });
 
         GatewayResponse bad = api.login(request("alice", "wrong-password-123"));
         assertThat(bad.status()).isEqualTo(401);
         assertSensitiveNoStore(bad);
-        assertThat(protection.lockedUntil).isEqualTo(now.get() + 60_000L);
+        assertThat(protection.lockedUntil).isEqualTo(now.get() + 1_000L);
 
         GatewayResponse lockedCorrect = api.login(request("alice", PASSWORD));
         assertThat(lockedCorrect.status()).isEqualTo(401);
         assertThat(lockedCorrect.body()).isEqualTo(bad.body());
-        assertThat(protection.lockedUntil).isEqualTo(now.get() + 60_000L);
+        assertThat(protection.lockedUntil).isEqualTo(now.get() + 1_000L);
 
-        now.addAndGet(60_001L);
+        now.addAndGet(1_001L);
         GatewayResponse recovered = api.login(request("alice", PASSWORD));
         assertThat(recovered.status()).isEqualTo(200);
         assertSensitiveNoStore(recovered);
@@ -68,7 +68,7 @@ class AuthApiLoginProtectionTest {
         AtomicLong nanos = new AtomicLong();
         AuthApi api = new AuthApi(identity(user), new LocalJwtService(Optional.of(JWT_SECRET)), 3600,
                 protection, new LoginProtectionSettings(10, Duration.ofSeconds(60), Duration.ZERO),
-                epoch, nanos::get, ignored -> { });
+                sessionService(), epoch, nanos::get, ignored -> { });
 
         GatewayResponse response = api.login(request("alice", "wrong-password-123"));
         assertThat(response.status()).isEqualTo(401);
@@ -96,7 +96,12 @@ class AuthApiLoginProtectionTest {
     private static AuthApi api(IdentityStore identities, LoginProtectionStore protection, AtomicLong now,
                                LoginProtectionSettings settings, AtomicLong nanos, LongConsumer park) {
         return new AuthApi(identities, new LocalJwtService(Optional.of(JWT_SECRET)), 3600,
-                protection, settings, now::get, nanos::get, park);
+                protection, settings, sessionService(), now::get, nanos::get, park);
+    }
+
+    private static SessionTokenService sessionService() {
+        return new SessionTokenService(new InMemorySessionTokenStore(),
+                () -> java.time.Instant.now().getEpochSecond());
     }
 
     private static IdentityStore identity(UserRecord user) {
@@ -127,6 +132,20 @@ class AuthApiLoginProtectionTest {
         assertThat(response.headers()).containsEntry("cache-control", "no-store")
                 .containsEntry("pragma", "no-cache")
                 .containsEntry("content-type", "application/json; charset=utf-8");
+    }
+
+    private static final class InMemorySessionTokenStore implements SessionTokenStore {
+        private final java.util.Map<String, SessionTokenRecord> records = new java.util.HashMap<>();
+        @Override public synchronized void create(SessionTokenRecord record) { records.put(record.jti(), record); }
+        @Override public synchronized Optional<SessionTokenRecord> find(String jti) { return Optional.ofNullable(records.get(jti)); }
+        @Override public synchronized boolean revoke(String jti, String userId, long revokedAt) {
+            SessionTokenRecord current = records.get(jti);
+            if (current == null || current.revoked() || !current.userId().equals(userId)) return false;
+            records.put(jti, new SessionTokenRecord(jti, userId, current.issuedAt(), current.expiresAt(), revokedAt));
+            return true;
+        }
+        @Override public int revokeAllForUser(String userId, long revokedAt) { return 0; }
+        @Override public int deleteExpiredBefore(long nowEpochSeconds, int limit) { return 0; }
     }
 
     private static final class InMemoryLoginProtectionStore implements LoginProtectionStore {

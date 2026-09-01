@@ -11,7 +11,16 @@ final class TestAuthFactory {
 
     static AuthService unauthenticatedOnly() {
         return new AuthService(CleverConfig.fromSystem(), new LocalJwtService(Optional.empty()),
-                new EmptyApiTokenStore(), new EmptyIdentityStore());
+                new EmptyApiTokenStore(), new EmptyIdentityStore(),
+                new SessionTokenService(new EmptySessionTokenStore()));
+    }
+
+    private static final class EmptySessionTokenStore implements SessionTokenStore {
+        @Override public void create(SessionTokenRecord record) { throw new UnsupportedOperationException(); }
+        @Override public Optional<SessionTokenRecord> find(String jti) { return Optional.empty(); }
+        @Override public boolean revoke(String jti, String userId, long revokedAt) { return false; }
+        @Override public int revokeAllForUser(String userId, long revokedAt) { return 0; }
+        @Override public int deleteExpiredBefore(long nowEpochSeconds, int limit) { return 0; }
     }
 
     private static final class EmptyApiTokenStore implements ApiTokenStore {
