@@ -109,9 +109,10 @@ jobs:
           git show "$BOOTSTRAP:.sync/repair-safe-jq-materializer.py" > /tmp/repair-safe-jq-materializer.py
           git show "$BOOTSTRAP:.sync/add-safe-jq-tests.py" > /tmp/add-safe-jq-tests.py
           git show "$BOOTSTRAP:.sync/repair-safe-jq-tests.py" > /tmp/repair-safe-jq-tests.py
+          git show "$BOOTSTRAP:.sync/safe-jq-native-smoke.py" > /tmp/safe-jq-native-smoke.py
           python3 /tmp/repair-safe-jq-materializer.py /tmp/implement-safe-jq.py
           python3 /tmp/repair-safe-jq-tests.py /tmp/add-safe-jq-tests.py
-          python3 -m py_compile /tmp/implement-safe-jq.py /tmp/add-safe-jq-tests.py
+          python3 -m py_compile /tmp/implement-safe-jq.py /tmp/add-safe-jq-tests.py /tmp/safe-jq-native-smoke.py
           python3 /tmp/implement-safe-jq.py
           python3 /tmp/add-safe-jq-tests.py
           git diff --check
@@ -120,31 +121,7 @@ jobs:
           ./scripts/build-native.sh
           test -x core/target/clever
           ls -lh core/target/clever
-          python3 - <<'PY'
-          import json, struct, subprocess
-          p=subprocess.Popen(['core/target/clever','--internal-jq-worker'], stdin=subprocess.PIPE,
-                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, env={})
-          def request(payload):
-              raw=json.dumps(payload,separators=(',',':')).encode()
-              p.stdin.write(struct.pack('>I',len(raw))); p.stdin.write(raw); p.stdin.flush()
-              header=p.stdout.read(4)
-              if len(header)!=4:
-                  raise SystemExit(f'native jq worker closed early: {p.stderr.read().decode(errors="replace")[:500]}')
-              size=struct.unpack('>I',header)[0]
-              if size<=0 or size>2*1024*1024: raise SystemExit(f'invalid native jq frame: {size}')
-              body=p.stdout.read(size)
-              if len(body)!=size: raise SystemExit('truncated native jq frame')
-              return json.loads(body)
-          first=request({'filter':'.items[].id','max_output_bytes':1048576,'input':{'items':[{'id':2},{'id':4}]}})
-          regex=request({'filter':'.name | test("^a"; "i")','max_output_bytes':1048576,'input':{'name':'Alice'}})
-          denied=request({'filter':'env | keys','max_output_bytes':1048576,'input':{}})
-          if first != {'ok':True,'result':[2,4]}: raise SystemExit(f'unexpected field jq result: {first!r}')
-          if regex != {'ok':True,'result':[True]}: raise SystemExit(f'unexpected regex jq result: {regex!r}')
-          if denied != {'ok':False,'error':'invalid'}: raise SystemExit(f'unsafe builtin accepted: {denied!r}')
-          p.stdin.close(); code=p.wait(timeout=5)
-          if code!=0: raise SystemExit(f'native jq worker exited {code}')
-          print('safe-jq promotion native worker smoke: OK')
-          PY
+          python3 /tmp/safe-jq-native-smoke.py core/target/clever
           set +e
           timeout --kill-after=10s 8s core/target/clever >/tmp/clever-safe-jq-promote-native.txt 2>&1
           status=$?
