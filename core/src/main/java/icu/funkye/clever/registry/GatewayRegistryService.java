@@ -54,12 +54,21 @@ public final class GatewayRegistryService {
         return refresh(gatewayId, null);
     }
 
-    /** Refreshes a Gateway catalog using the caller identity when upstream OAuth is user-scoped. */
+    /** Compatibility return type for existing callers. */
     public GatewayRecord refresh(String gatewayId, icu.funkye.clever.routing.GatewayRequest inbound) throws Exception {
+        return refreshCatalog(gatewayId, inbound).gateway();
+    }
+
+    /**
+     * Refreshes a Gateway catalog using the caller identity when upstream OAuth is user-scoped and returns
+     * deterministic add/update/remove deltas. Caller-scoped Gateways deliberately no-op without an inbound caller:
+     * background jobs must never invent or reuse a user's identity.
+     */
+    public RefreshResult refreshCatalog(String gatewayId, icu.funkye.clever.routing.GatewayRequest inbound) throws Exception {
         GatewayRecord gateway = store.getGateway(gatewayId)
                 .orElseThrow(() -> new IllegalArgumentException("Gateway not found: " + gatewayId));
-        if (!gateway.enabled()) return gateway;
-        if (requiresCallerScopedAuthentication(gateway) && inbound == null) return gateway;
+        if (!gateway.enabled()) return RefreshResult.skipped(gateway);
+        if (requiresCallerScopedAuthentication(gateway) && inbound == null) return RefreshResult.skipped(gateway);
 
         JsonNode discovery = upstream.invoke(gateway, "server/discover", inbound);
         verifyDiscovery(discovery);
@@ -83,9 +92,12 @@ public final class GatewayRegistryService {
         List<ToolRecord> tools = parseTools(gateway, toolsResult.path("tools"), now);
         List<ResourceRecord> resources = parseResources(gateway, resourcesResult.path("resources"), now);
         List<PromptRecord> prompts = parsePrompts(gateway, promptsResult.path("prompts"), now);
-        boolean toolsChanged = !sameTools(oldTools, tools);
-        boolean resourcesChanged = !sameResources(oldResources, resources);
-        boolean promptsChanged = !samePrompts(oldPrompts, prompts);
+        Delta toolDelta = delta(oldTools, tools, ToolRecord::id, GatewayRegistryService::sameToolRecord);
+        Delta resourceDelta = delta(oldResources, resources, ResourceRecord::id, GatewayRegistryService::sameResourceRecord);
+        Delta promptDelta = delta(oldPrompts, prompts, PromptRecord::id, GatewayRegistryService::samePromptRecord);
+        boolean toolsChanged = toolDelta.changed();
+        boolean resourcesChanged = resourceDelta.changed();
+        boolean promptsChanged = promptDelta.changed();
         Set<String> toolServers = changes == null ? Set.of()
                 : changes.serverIdsForTools(unionIds(oldTools.stream().map(ToolRecord::id).toList(), tools.stream().map(ToolRecord::id).toList()));
         Set<String> resourceServers = changes == null ? Set.of()
@@ -100,7 +112,10 @@ public final class GatewayRegistryService {
             if (resourcesChanged) publishBestEffort("resources", () -> changes.resourcesChanged(refreshed, resourceServers));
             if (promptsChanged) publishBestEffort("prompts", () -> changes.promptsChanged(refreshed, promptServers));
         }
-        return refreshed;
+        return new RefreshResult(refreshed, true,
+                toolDelta.added(), toolDelta.updated(), toolDelta.removed(),
+                resourceDelta.added(), resourceDelta.updated(), resourceDelta.removed(),
+                promptDelta.added(), promptDelta.updated(), promptDelta.removed());
     }
 
     /** Validates static egress/configuration boundaries without requiring an end-user credential. */
@@ -116,6 +131,84 @@ public final class GatewayRegistryService {
         if (config == null || !config.isObject()) return false;
         String grant = config.path("grant_type").asText("");
         return "authorization_code".equalsIgnoreCase(grant) || "token-exchange".equalsIgnoreCase(grant);
+    }
+
+    /** Exact catalog delta returned by manual refresh APIs. */
+    public record RefreshResult(
+            GatewayRecord gateway,
+            boolean refreshed,
+            int toolsAdded,
+            int toolsUpdated,
+            int toolsRemoved,
+            int resourcesAdded,
+            int resourcesUpdated,
+            int resourcesRemoved,
+            int promptsAdded,
+            int promptsUpdated,
+            int promptsRemoved) {
+        static RefreshResult skipped(GatewayRecord gateway) {
+            return new RefreshResult(gateway, false, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+        }
+    }
+
+    private record Delta(int added, int updated, int removed) {
+        boolean changed() { return added != 0 || updated != 0 || removed != 0; }
+    }
+
+    private static <T> Delta delta(List<T> previous, List<T> current,
+                                   java.util.function.Function<T, String> id,
+                                   java.util.function.BiPredicate<T, T> same) {
+        java.util.Map<String, T> oldById = new java.util.HashMap<>();
+        for (T value : previous) oldById.put(id.apply(value), value);
+        Set<String> retained = new HashSet<>();
+        int added = 0;
+        int updated = 0;
+        for (T value : current) {
+            String valueId = id.apply(value);
+            T old = oldById.get(valueId);
+            if (old == null) added++;
+            else {
+                retained.add(valueId);
+                if (!same.test(old, value)) updated++;
+            }
+        }
+        return new Delta(added, updated, oldById.size() - retained.size());
+    }
+
+    private static boolean sameToolRecord(ToolRecord old, ToolRecord value) {
+        return old != null && Objects.equals(old.name(), value.name())
+                && Objects.equals(old.description(), value.description())
+                && Objects.equals(old.inputSchema(), value.inputSchema())
+                && Objects.equals(old.outputSchema(), value.outputSchema())
+                && Objects.equals(old.annotations(), value.annotations())
+                && Objects.equals(old.meta(), value.meta())
+                && old.enabled() == value.enabled()
+                && old.visibility() == value.visibility()
+                && Objects.equals(old.teamId(), value.teamId())
+                && Objects.equals(old.ownerId(), value.ownerId());
+    }
+
+    private static boolean sameResourceRecord(ResourceRecord old, ResourceRecord value) {
+        return old != null && Objects.equals(old.uri(), value.uri())
+                && Objects.equals(old.name(), value.name())
+                && Objects.equals(old.description(), value.description())
+                && Objects.equals(old.mimeType(), value.mimeType())
+                && Objects.equals(old.meta(), value.meta())
+                && old.enabled() == value.enabled()
+                && old.visibility() == value.visibility()
+                && Objects.equals(old.teamId(), value.teamId())
+                && Objects.equals(old.ownerId(), value.ownerId());
+    }
+
+    private static boolean samePromptRecord(PromptRecord old, PromptRecord value) {
+        return old != null && Objects.equals(old.name(), value.name())
+                && Objects.equals(old.description(), value.description())
+                && Objects.equals(old.arguments(), value.arguments())
+                && Objects.equals(old.meta(), value.meta())
+                && old.enabled() == value.enabled()
+                && old.visibility() == value.visibility()
+                && Objects.equals(old.teamId(), value.teamId())
+                && Objects.equals(old.ownerId(), value.ownerId());
     }
 
     private static void publishBestEffort(String kind, CheckedAction action) {
@@ -243,60 +336,15 @@ public final class GatewayRegistryService {
     }
 
     private static boolean sameTools(List<ToolRecord> left, List<ToolRecord> right) {
-        if (left.size() != right.size()) return false;
-        java.util.Map<String, ToolRecord> byId = new java.util.HashMap<>();
-        left.forEach(value -> byId.put(value.id(), value));
-        for (ToolRecord value : right) {
-            ToolRecord old = byId.get(value.id());
-            if (old == null || !Objects.equals(old.name(), value.name())
-                    || !Objects.equals(old.description(), value.description())
-                    || !Objects.equals(old.inputSchema(), value.inputSchema())
-                    || !Objects.equals(old.outputSchema(), value.outputSchema())
-                    || !Objects.equals(old.annotations(), value.annotations())
-                    || !Objects.equals(old.meta(), value.meta())
-                    || old.enabled() != value.enabled()
-                    || old.visibility() != value.visibility()
-                    || !Objects.equals(old.teamId(), value.teamId())
-                    || !Objects.equals(old.ownerId(), value.ownerId())) return false;
-        }
-        return true;
+        return !delta(left, right, ToolRecord::id, GatewayRegistryService::sameToolRecord).changed();
     }
 
     private static boolean sameResources(List<ResourceRecord> left, List<ResourceRecord> right) {
-        if (left.size() != right.size()) return false;
-        java.util.Map<String, ResourceRecord> byId = new java.util.HashMap<>();
-        left.forEach(value -> byId.put(value.id(), value));
-        for (ResourceRecord value : right) {
-            ResourceRecord old = byId.get(value.id());
-            if (old == null || !Objects.equals(old.uri(), value.uri())
-                    || !Objects.equals(old.name(), value.name())
-                    || !Objects.equals(old.description(), value.description())
-                    || !Objects.equals(old.mimeType(), value.mimeType())
-                    || !Objects.equals(old.meta(), value.meta())
-                    || old.enabled() != value.enabled()
-                    || old.visibility() != value.visibility()
-                    || !Objects.equals(old.teamId(), value.teamId())
-                    || !Objects.equals(old.ownerId(), value.ownerId())) return false;
-        }
-        return true;
+        return !delta(left, right, ResourceRecord::id, GatewayRegistryService::sameResourceRecord).changed();
     }
 
     private static boolean samePrompts(List<PromptRecord> left, List<PromptRecord> right) {
-        if (left.size() != right.size()) return false;
-        java.util.Map<String, PromptRecord> byId = new java.util.HashMap<>();
-        left.forEach(value -> byId.put(value.id(), value));
-        for (PromptRecord value : right) {
-            PromptRecord old = byId.get(value.id());
-            if (old == null || !Objects.equals(old.name(), value.name())
-                    || !Objects.equals(old.description(), value.description())
-                    || !Objects.equals(old.arguments(), value.arguments())
-                    || !Objects.equals(old.meta(), value.meta())
-                    || old.enabled() != value.enabled()
-                    || old.visibility() != value.visibility()
-                    || !Objects.equals(old.teamId(), value.teamId())
-                    || !Objects.equals(old.ownerId(), value.ownerId())) return false;
-        }
-        return true;
+        return !delta(left, right, PromptRecord::id, GatewayRegistryService::samePromptRecord).changed();
     }
 
 }

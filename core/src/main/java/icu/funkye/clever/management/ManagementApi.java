@@ -18,6 +18,7 @@ import icu.funkye.clever.localcatalog.LocalCatalogStore;
 import icu.funkye.clever.localcatalog.LocalPromptRecord;
 import icu.funkye.clever.localcatalog.LocalResourceRecord;
 import icu.funkye.clever.localcatalog.LocalToolRecord;
+import icu.funkye.clever.mcp.McpServiceException;
 import icu.funkye.clever.registry.GatewayRecord;
 import icu.funkye.clever.registry.GatewayRegistryService;
 import icu.funkye.clever.registry.OptimisticLockException;
@@ -83,6 +84,7 @@ public final class ManagementApi {
         router.put("/gateways/{id}", secure("gateways.update", AuditAction.UPDATE, "gateway", this::updateGateway));
         router.delete("/gateways/{id}", secure("gateways.delete", AuditAction.DELETE, "gateway", this::deleteGateway));
         router.post("/gateways/{id}/refresh", secure("gateways.update", AuditAction.EXECUTE, "gateway", this::refreshGateway));
+        router.post("/gateways/{id}/tools/refresh", secure("gateways.update", AuditAction.EXECUTE, "gateway", this::refreshGatewayCatalog));
         router.get("/tools", secure("tools.read", this::listTools));
         router.get("/resources", secure("resources.read", this::listResources));
         router.get("/prompts", secure("prompts.read", this::listPrompts));
@@ -211,8 +213,64 @@ public final class ManagementApi {
         GatewayRecord existing = store.getGateway(request.pathParam("id")).orElse(null);
         if (existing == null || !visible(request.principal(), existing)) return error(404, "Gateway not found");
         if (!can(request.principal(), "gateways.update", existing)) return error(403, "Missing permission for Gateway scope");
-        GatewayRecord refreshed = registry.refresh(existing.id(), request);
-        return GatewayResponse.json(200, gatewayJson(refreshed).toString());
+        try {
+            GatewayRecord refreshed = registry.refresh(existing.id(), request);
+            return GatewayResponse.json(200, gatewayJson(refreshed).toString());
+        } catch (McpServiceException e) {
+            return refreshMcpFailure(existing, e);
+        }
+    }
+
+    /** Context Forge-compatible manual catalog refresh with deterministic delta counts. */
+    private GatewayResponse refreshGatewayCatalog(GatewayRequest request) throws Exception {
+        GatewayRecord existing = store.getGateway(request.pathParam("id")).orElse(null);
+        if (existing == null || !visible(request.principal(), existing)) return error(404, "Gateway not found");
+        if (!can(request.principal(), "gateways.update", existing)) return error(403, "Missing permission for Gateway scope");
+        if (!existing.enabled()) return error(409, "Gateway is disabled");
+        try {
+            GatewayRegistryService.RefreshResult result = registry.refreshCatalog(existing.id(), request);
+            return GatewayResponse.json(200, refreshResultJson(result).toString());
+        } catch (McpServiceException e) {
+            return refreshMcpFailure(existing, e);
+        }
+    }
+
+    private static ObjectNode refreshResultJson(GatewayRegistryService.RefreshResult result) {
+        ObjectNode body = JSON.createObjectNode();
+        body.put("success", true);
+        body.put("gateway_id", result.gateway().id());
+        body.put("refreshed", result.refreshed());
+        body.put("tools_added", result.toolsAdded());
+        body.put("tools_updated", result.toolsUpdated());
+        body.put("tools_removed", result.toolsRemoved());
+        body.put("resources_added", result.resourcesAdded());
+        body.put("resources_updated", result.resourcesUpdated());
+        body.put("resources_removed", result.resourcesRemoved());
+        body.put("prompts_added", result.promptsAdded());
+        body.put("prompts_updated", result.promptsUpdated());
+        body.put("prompts_removed", result.promptsRemoved());
+        body.put("tool_count", result.gateway().toolCount());
+        body.put("resource_count", result.gateway().resourceCount());
+        body.put("prompt_count", result.gateway().promptCount());
+        return body;
+    }
+
+    private static GatewayResponse refreshMcpFailure(GatewayRecord gateway, McpServiceException error) {
+        if (error.code() == -32004) {
+            ObjectNode body = JSON.createObjectNode();
+            body.put("detail", "Gateway refresh requires a valid caller-scoped upstream credential");
+            body.put("gateway_id", gateway.id());
+            if ("authorization_code".equalsIgnoreCase(oauthGrantType(gateway))) {
+                body.put("authorize_url", "/oauth/authorize/" + gateway.id());
+            }
+            return GatewayResponse.json(409, body.toString());
+        }
+        return error(502, "Gateway refresh failed because the upstream request could not be completed");
+    }
+
+    private static String oauthGrantType(GatewayRecord gateway) {
+        JsonNode config = gateway == null ? null : gateway.oauthConfig();
+        return config == null || !config.isObject() ? "" : config.path("grant_type").asText("");
     }
 
     private GatewayResponse listTools(GatewayRequest request) throws Exception {

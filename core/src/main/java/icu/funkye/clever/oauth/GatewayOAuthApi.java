@@ -194,35 +194,43 @@ public final class GatewayOAuthApi {
         if (principal == null) return unauthorizedOrForbidden(request, "refresh the Gateway catalog");
         GatewayRequest authenticated = request.withPrincipal(principal);
         GatewayResponse response;
+        GatewayRecord gateway = null;
         try {
-            GatewayRecord gateway = registry.getGateway(request.pathParam("id")).orElse(null);
+            gateway = registry.getGateway(request.pathParam("id")).orElse(null);
             if (gateway == null || !visible(principal, gateway)) {
                 response = error(404, "Gateway not found");
             } else if (!PermissionPolicy.can(principal, "gateways.update", gateway.visibility(), gateway.teamId(), gateway.ownerId())) {
                 response = error(403, "Missing gateways.update permission for Gateway scope");
             } else {
-                GatewayOAuthTokenProvider.AuthorizationStatus status = oauth.authorizationStatus(gateway, principal.subject());
-                if (!status.authorized()) {
-                    ObjectNode body = JSON.createObjectNode();
-                    body.put("detail", "Gateway OAuth authorization is required before fetching the catalog");
-                    body.put("gateway_id", gateway.id());
-                    body.put("authorize_url", "/oauth/authorize/" + gateway.id());
-                    response = noStoreJson(409, body);
+                String grantType = gatewayGrantType(gateway);
+                if (!("authorization_code".equals(grantType) || "token-exchange".equals(grantType))) {
+                    response = error(400, "Gateway is not configured for an interactive or token-exchange OAuth catalog refresh");
+                } else if (requiresStoredAuthorization(gateway)) {
+                    GatewayOAuthTokenProvider.AuthorizationStatus status = oauth.authorizationStatus(gateway, principal.subject());
+                    if (!status.authorized()) {
+                        ObjectNode body = JSON.createObjectNode();
+                        body.put("detail", "Gateway OAuth authorization is required before fetching the catalog");
+                        body.put("gateway_id", gateway.id());
+                        body.put("authorize_url", "/oauth/authorize/" + gateway.id());
+                        response = noStoreJson(409, body);
+                    } else {
+                        response = noStoreJson(200, catalogRefreshJson(gatewayRegistry.refreshCatalog(gateway.id(), authenticated)));
+                    }
                 } else {
-                    GatewayRecord refreshed = gatewayRegistry.refresh(gateway.id(), authenticated);
-                    ObjectNode body = JSON.createObjectNode();
-                    body.put("gateway_id", refreshed.id());
-                    body.put("tool_count", registry.listTools(true).stream()
-                            .filter(value -> refreshed.id().equals(value.gatewayId())).count());
-                    body.put("resource_count", registry.listResources(true).stream()
-                            .filter(value -> refreshed.id().equals(value.gatewayId())).count());
-                    body.put("prompt_count", registry.listPrompts(true).stream()
-                            .filter(value -> refreshed.id().equals(value.gatewayId())).count());
-                    response = noStoreJson(200, body);
+                    // RFC 8693 token exchange has no consent step. The inbound caller JWT is exchanged on demand;
+                    // only the exchanged bearer reaches the MCP server.
+                    response = noStoreJson(200, catalogRefreshJson(gatewayRegistry.refreshCatalog(gateway.id(), authenticated)));
                 }
             }
         } catch (McpServiceException e) {
-            response = error(e.code() == -32004 ? 409 : 502, e.getMessage());
+            if (e.code() == -32004) {
+                ObjectNode body = JSON.createObjectNode();
+                body.put("detail", "A valid caller credential is required to refresh this Gateway catalog");
+                if (gateway != null) body.put("gateway_id", gateway.id());
+                response = noStoreJson(400, body);
+            } else {
+                response = error(502, "Unable to refresh the Gateway catalog through upstream OAuth");
+            }
         } catch (IllegalArgumentException e) {
             response = error(400, e.getMessage());
         } catch (Exception e) {
@@ -231,6 +239,35 @@ public final class GatewayOAuthApi {
         ManagementAuditSupport.record(audit, authenticated, AuditAction.EXECUTE, "gateway",
                 "gateways.update", response);
         return response;
+    }
+
+    static String gatewayGrantType(GatewayRecord gateway) {
+        JsonNode config = gateway == null ? null : gateway.oauthConfig();
+        return config == null || !config.isObject()
+                ? "" : config.path("grant_type").asText("").trim().toLowerCase(Locale.ROOT);
+    }
+
+    static boolean requiresStoredAuthorization(GatewayRecord gateway) {
+        return "authorization_code".equals(gatewayGrantType(gateway));
+    }
+
+    private ObjectNode catalogRefreshJson(GatewayRegistryService.RefreshResult result) {
+        ObjectNode body = JSON.createObjectNode();
+        body.put("success", true);
+        body.put("gateway_id", result.gateway().id());
+        body.put("tools_added", result.toolsAdded());
+        body.put("tools_updated", result.toolsUpdated());
+        body.put("tools_removed", result.toolsRemoved());
+        body.put("resources_added", result.resourcesAdded());
+        body.put("resources_updated", result.resourcesUpdated());
+        body.put("resources_removed", result.resourcesRemoved());
+        body.put("prompts_added", result.promptsAdded());
+        body.put("prompts_updated", result.promptsUpdated());
+        body.put("prompts_removed", result.promptsRemoved());
+        body.put("tool_count", result.gateway().toolCount());
+        body.put("resource_count", result.gateway().resourceCount());
+        body.put("prompt_count", result.gateway().promptCount());
+        return body;
     }
 
     private GatewayResponse revoke(GatewayRequest request) {

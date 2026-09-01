@@ -1,0 +1,190 @@
+package icu.funkye.clever.upstream;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
+import icu.funkye.clever.registry.GatewayRecord;
+import icu.funkye.clever.registry.GatewayRegistryService;
+import icu.funkye.clever.registry.PromptRecord;
+import icu.funkye.clever.registry.RegistryStore;
+import icu.funkye.clever.registry.ResourceRecord;
+import icu.funkye.clever.registry.ToolRecord;
+import icu.funkye.clever.registry.Visibility;
+import java.net.InetSocketAddress;
+import java.net.http.HttpClient;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import org.junit.jupiter.api.Test;
+
+class GatewayRegistryRefreshE2ETest {
+    private static final ObjectMapper JSON = new ObjectMapper();
+
+    @Test
+    void refreshReportsExactDeltasAndFailureNeverDestroysCommittedSnapshot() throws Exception {
+        AtomicBoolean malformedTools = new AtomicBoolean();
+        try (CatalogServer server = new CatalogServer(malformedTools)) {
+            MemoryStore store = new MemoryStore(openGateway("g1", server.url()));
+            GatewayRegistryService registry = new GatewayRegistryService(store, client());
+
+            GatewayRegistryService.RefreshResult result = registry.refreshCatalog("g1", null);
+            assertThat(result.refreshed()).isTrue();
+            assertThat(result.toolsAdded()).isEqualTo(1);
+            assertThat(result.resourcesAdded()).isEqualTo(1);
+            assertThat(result.promptsAdded()).isEqualTo(1);
+            assertThat(result.toolsUpdated() + result.toolsRemoved()
+                    + result.resourcesUpdated() + result.resourcesRemoved()
+                    + result.promptsUpdated() + result.promptsRemoved()).isZero();
+            assertThat(store.listTools(true)).extracting(ToolRecord::name).containsExactly("weather");
+            assertThat(store.listResources(true)).extracting(ResourceRecord::uri).containsExactly("demo://one");
+            assertThat(store.listPrompts(true)).extracting(PromptRecord::name).containsExactly("hello");
+
+            malformedTools.set(true);
+            assertThatThrownBy(() -> registry.refreshCatalog("g1", null))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("inputSchema");
+
+            // Parsing is completed before replaceSnapshot, so a bad discovery response cannot erase the last
+            // authoritative catalog that callers are already using.
+            assertThat(store.listTools(true)).extracting(ToolRecord::name).containsExactly("weather");
+            assertThat(store.listResources(true)).extracting(ResourceRecord::uri).containsExactly("demo://one");
+            assertThat(store.listPrompts(true)).extracting(PromptRecord::name).containsExactly("hello");
+        }
+    }
+
+    @Test
+    void callerScopedGatewayNeverRefreshesInBackgroundWithoutCallerIdentity() throws Exception {
+        AtomicBoolean malformed = new AtomicBoolean();
+        try (CatalogServer server = new CatalogServer(malformed)) {
+            ObjectNode oauth = JSON.createObjectNode().put("grant_type", "authorization_code");
+            GatewayRecord gateway = new GatewayRecord("g2", "g2", server.url(), "STREAMABLEHTTP", "oauth", oauth,
+                    true, Visibility.PRIVATE, null, "alice", Map.of(), List.of(), 1, 1, 0, 0, 0, 0);
+            MemoryStore store = new MemoryStore(gateway);
+            GatewayRegistryService registry = new GatewayRegistryService(store, client());
+
+            GatewayRegistryService.RefreshResult result = registry.refreshCatalog("g2", null);
+            assertThat(result.refreshed()).isFalse();
+            assertThat(server.requests()).isZero();
+            assertThat(store.listTools(true)).isEmpty();
+        }
+    }
+
+    private static GatewayRecord openGateway(String id, String url) {
+        return new GatewayRecord(id, id, url, "STREAMABLEHTTP", "open", null,
+                true, Visibility.PUBLIC, null, null, Map.of(), List.of(), 1, 1, 0, 0, 0, 0);
+    }
+
+    private static McpUpstreamClient client() {
+        UpstreamTargetPolicy policy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
+        HttpClient http = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build();
+        GatewayOAuthTokenProvider oauth = new GatewayOAuthTokenProvider(
+                http, Duration.ofSeconds(2), 1_048_576, 0, policy);
+        return new McpUpstreamClient(http, Duration.ofSeconds(2), 1_048_576, policy, oauth);
+    }
+
+    private static final class CatalogServer implements AutoCloseable {
+        private final HttpServer server;
+        private final AtomicBoolean malformedTools;
+        private final AtomicInteger requests = new AtomicInteger();
+
+        CatalogServer(AtomicBoolean malformedTools) throws Exception {
+            this.malformedTools = malformedTools;
+            server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+            server.createContext("/mcp", this::handle);
+            server.start();
+        }
+
+        String url() { return "http://127.0.0.1:" + server.getAddress().getPort() + "/mcp"; }
+        int requests() { return requests.get(); }
+
+        private void handle(HttpExchange exchange) {
+            try {
+                requests.incrementAndGet();
+                JsonNode request = JSON.readTree(exchange.getRequestBody());
+                String method = request.path("method").asText();
+                ObjectNode result = JSON.createObjectNode();
+                result.put("resultType", "complete");
+                switch (method) {
+                    case "server/discover" -> {
+                        result.putArray("supportedVersions").add("2026-07-28");
+                        ObjectNode caps = result.putObject("capabilities");
+                        caps.putObject("tools");
+                        caps.putObject("resources");
+                        caps.putObject("prompts");
+                    }
+                    case "tools/list" -> {
+                        var tools = result.putArray("tools");
+                        ObjectNode tool = tools.addObject().put("name", "weather").put("description", "Weather");
+                        if (!malformedTools.get()) tool.putObject("inputSchema").put("type", "object");
+                    }
+                    case "resources/list" -> result.putArray("resources").addObject()
+                            .put("uri", "demo://one").put("name", "one");
+                    case "prompts/list" -> result.putArray("prompts").addObject()
+                            .put("name", "hello").putArray("arguments");
+                    default -> throw new IllegalArgumentException("unexpected method " + method);
+                }
+                ObjectNode envelope = JSON.createObjectNode();
+                envelope.put("jsonrpc", "2.0");
+                envelope.set("id", request.get("id"));
+                envelope.set("result", result);
+                byte[] payload = JSON.writeValueAsBytes(envelope);
+                exchange.getResponseHeaders().set("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, payload.length);
+                exchange.getResponseBody().write(payload);
+            } catch (Exception e) {
+                try { exchange.sendResponseHeaders(500, -1); } catch (Exception ignored) { }
+            } finally {
+                exchange.close();
+            }
+        }
+
+        @Override public void close() { server.stop(0); }
+    }
+
+    private static final class MemoryStore implements RegistryStore {
+        private GatewayRecord gateway;
+        private List<ToolRecord> tools = new ArrayList<>();
+        private List<ResourceRecord> resources = new ArrayList<>();
+        private List<PromptRecord> prompts = new ArrayList<>();
+
+        MemoryStore(GatewayRecord gateway) { this.gateway = gateway; }
+        @Override public List<GatewayRecord> listGateways() { return List.of(gateway); }
+        @Override public Optional<GatewayRecord> getGateway(String id) { return gateway.id().equals(id) ? Optional.of(gateway) : Optional.empty(); }
+        @Override public GatewayRecord createGateway(GatewayRecord value) { gateway = value; return value; }
+        @Override public GatewayRecord updateGateway(GatewayRecord value) { gateway = value; return value; }
+        @Override public boolean deleteGateway(String id) { return false; }
+        @Override public void replaceSnapshot(String gatewayId, List<ToolRecord> newTools,
+                                              List<ResourceRecord> newResources, List<PromptRecord> newPrompts) {
+            tools = List.copyOf(newTools);
+            resources = List.copyOf(newResources);
+            prompts = List.copyOf(newPrompts);
+            gateway = new GatewayRecord(gateway.id(), gateway.name(), gateway.url(), gateway.transport(), gateway.authType(),
+                    gateway.oauthConfig(), gateway.enabled(), gateway.visibility(), gateway.teamId(), gateway.ownerId(),
+                    gateway.addHeaders(), gateway.removeHeaders(), gateway.createdAt(), System.currentTimeMillis(),
+                    gateway.version() + 1, tools.size(), prompts.size(), resources.size());
+        }
+        @Override public List<ToolRecord> listTools() { return tools; }
+        @Override public List<ToolRecord> listTools(boolean includeInactive) { return tools; }
+        @Override public Optional<ToolRecord> getTool(String id) { return tools.stream().filter(v -> v.id().equals(id)).findFirst(); }
+        @Override public List<ResourceRecord> listResources() { return resources; }
+        @Override public Optional<ResourceRecord> getResource(String id) { return resources.stream().filter(v -> v.id().equals(id)).findFirst(); }
+        @Override public List<ResourceRecord> listResources(boolean includeInactive) { return resources; }
+        @Override public List<PromptRecord> listPrompts() { return prompts; }
+        @Override public Optional<PromptRecord> getPrompt(String id) { return prompts.stream().filter(v -> v.id().equals(id)).findFirst(); }
+        @Override public List<PromptRecord> listPrompts(boolean includeInactive) { return prompts; }
+        @Override public List<ToolRecord> findToolsByName(String name) { return tools.stream().filter(v -> v.name().equals(name)).toList(); }
+        @Override public List<ResourceRecord> findResourcesByUri(String uri) { return resources.stream().filter(v -> v.uri().equals(uri)).toList(); }
+        @Override public List<PromptRecord> findPromptsByName(String name) { return prompts.stream().filter(v -> v.name().equals(name)).toList(); }
+    }
+}

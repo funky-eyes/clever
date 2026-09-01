@@ -4,6 +4,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import icu.funkye.clever.auth.CredentialType;
 import icu.funkye.clever.auth.Principal;
+import icu.funkye.clever.registry.GatewayRecord;
+import icu.funkye.clever.registry.Visibility;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -63,6 +66,25 @@ class GatewayOAuthApiTest {
         assertThat(projected).hasSize(2);
         assertThat(projected.get(0).path("client_id").asText()).isEqualTo("client-1");
         assertThat(projected.get(1).path("client_id").asText()).isEqualTo("client-2");
+    }
+
+    @Test
+    void tokenExchangeFetchToolsUsesOnDemandRefreshInsteadOfInteractiveAuthorizationStatus() {
+        var json = new ObjectMapper().createObjectNode();
+        json.put("grant_type", "token-exchange");
+        GatewayRecord tokenExchange = gateway("tx", json);
+        assertThat(GatewayOAuthApi.gatewayGrantType(tokenExchange)).isEqualTo("token-exchange");
+        assertThat(GatewayOAuthApi.requiresStoredAuthorization(tokenExchange)).isFalse();
+
+        var authCodeJson = new ObjectMapper().createObjectNode();
+        authCodeJson.put("grant_type", "authorization_code");
+        GatewayRecord authCode = gateway("code", authCodeJson);
+        assertThat(GatewayOAuthApi.requiresStoredAuthorization(authCode)).isTrue();
+    }
+
+    private static GatewayRecord gateway(String id, com.fasterxml.jackson.databind.JsonNode oauthConfig) {
+        return new GatewayRecord(id, id, "https://mcp.example/mcp", "STREAMABLEHTTP", "oauth", oauthConfig,
+                true, Visibility.PRIVATE, null, "alice", Map.of(), List.of(), 1, 1, 0, 0, 0, 0);
     }
 
 }
