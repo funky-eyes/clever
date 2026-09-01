@@ -1,0 +1,134 @@
+name: JQ Worker Readiness Exact Native
+
+on:
+  push:
+    branches: [chatgpt-sync-bootstrap]
+    paths:
+      - '.sync/JQ_WORKER_READINESS_NATIVE'
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Set up GraalVM
+        uses: graalvm/setup-graalvm@v1
+        with:
+          java-version: '25'
+          distribution: 'graalvm'
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          cache: 'maven'
+      - name: Verify exact Native jq worker readiness
+        shell: bash
+        run: |
+          set -euo pipefail
+          TARGET=$(head -n1 .sync/JQ_WORKER_READINESS_NATIVE)
+          test -n "$TARGET"
+          git fetch origin chatgpt-sync-candidate-0334
+          test "$(git rev-parse origin/chatgpt-sync-candidate-0334)" = "$TARGET"
+          git checkout --detach "$TARGET"
+          test "$(git rev-parse HEAD)" = "$TARGET"
+
+          ./scripts/check-native-image-metadata.sh
+          ./scripts/check-native-image-dynamic-features.py
+
+          mvn -B -ntp test
+          python3 - <<'PY'
+          import glob, xml.etree.ElementTree as ET
+          total={'tests':0,'failures':0,'errors':0,'skipped':0}
+          for p in glob.glob('core/target/surefire-reports/TEST-*.xml'):
+              root=ET.parse(p).getroot()
+              for k in total:
+                  total[k]+=int(root.attrib.get(k,'0'))
+          expected={'tests':477,'failures':0,'errors':0,'skipped':10}
+          if total != expected:
+              raise SystemExit(f'unexpected exact Native prebuild JVM result: {total}, expected {expected}')
+          print('exact Native prebuild JVM result:', total)
+          PY
+
+          ./scripts/build-native.sh
+          test -x core/target/clever
+          ls -lh core/target/clever
+
+          python3 - <<'PY'
+          import json, struct, subprocess
+
+          exe = 'core/target/clever'
+          ready_magic = 0x4A515731
+          p = subprocess.Popen([exe, '--internal-jq-worker'], stdin=subprocess.PIPE,
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, env={})
+
+          startup = p.stdout.read(4)
+          if len(startup) != 4:
+              raise SystemExit(f'jq native worker closed before readiness: stderr={p.stderr.read().decode(errors="replace")[:500]}')
+          actual_magic = struct.unpack('>I', startup)[0]
+          if actual_magic != ready_magic:
+              raise SystemExit(f'unexpected jq native worker readiness magic: 0x{actual_magic:08x}')
+
+          def request(payload):
+              raw = json.dumps(payload, separators=(',', ':')).encode()
+              p.stdin.write(struct.pack('>I', len(raw)))
+              p.stdin.write(raw)
+              p.stdin.flush()
+              header = p.stdout.read(4)
+              if len(header) != 4:
+                  raise SystemExit(f'jq native worker closed before response: stderr={p.stderr.read().decode(errors="replace")[:500]}')
+              size = struct.unpack('>I', header)[0]
+              if size <= 0 or size > 2 * 1024 * 1024:
+                  raise SystemExit(f'invalid jq native worker response length: {size}')
+              body = p.stdout.read(size)
+              if len(body) != size:
+                  raise SystemExit('truncated jq native worker response')
+              return json.loads(body)
+
+          field = request({
+              'filter': '.items[].id',
+              'max_output_bytes': 1048576,
+              'input': {'items': [{'id': 2}, {'id': 4}]},
+          })
+          if field != {'ok': True, 'result': [2, 4]}:
+              raise SystemExit(f'unexpected jq field result: {field!r}')
+
+          regex = request({
+              'filter': '.name | test("^a"; "i")',
+              'max_output_bytes': 1048576,
+              'input': {'name': 'Alice'},
+          })
+          if regex != {'ok': True, 'result': [True]}:
+              raise SystemExit(f'unexpected jq regex result: {regex!r}')
+
+          denied = request({
+              'filter': 'env | keys',
+              'max_output_bytes': 1048576,
+              'input': {},
+          })
+          if denied != {'ok': False, 'error': 'invalid'}:
+              raise SystemExit(f'unsafe jq builtin was not rejected: {denied!r}')
+
+          p.stdin.close()
+          code = p.wait(timeout=5)
+          if code != 0:
+              raise SystemExit(f'jq native worker exited with {code}: {p.stderr.read().decode(errors="replace")[:500]}')
+          print('jq native readiness worker smoke: OK')
+          PY
+
+          set +e
+          timeout --kill-after=10s 8s core/target/clever >/tmp/clever-jq-readiness-native-startup.txt 2>&1
+          status=$?
+          set -e
+          if [ "$status" -ne 124 ]; then
+            cat /tmp/clever-jq-readiness-native-startup.txt
+            exit 1
+          fi
+          grep -F 'protocol=2026-07-28' /tmp/clever-jq-readiness-native-startup.txt
+          grep -F 'storage=jdbc/h2' /tmp/clever-jq-readiness-native-startup.txt
+
+          git fetch origin chatgpt-sync-candidate-0334
+          test "$(git rev-parse origin/chatgpt-sync-candidate-0334)" = "$TARGET"
+          echo "JQ_WORKER_READINESS_NATIVE_SHA=$TARGET"
