@@ -81,19 +81,19 @@ replace_once(
 ''',
     '''        AtomicLong now = new AtomicLong(System.currentTimeMillis());
         AuthApi api = api(identity(user), protection, now, new LoginProtectionSettings(
-                1, Duration.ofMillis(1), Duration.ZERO), new AtomicLong(), ignored -> { });
+                1, Duration.ofSeconds(1), Duration.ZERO), new AtomicLong(), ignored -> { });
 
         GatewayResponse bad = api.login(request("alice", "wrong-password-123"));
         assertThat(bad.status()).isEqualTo(401);
         assertSensitiveNoStore(bad);
-        assertThat(protection.lockedUntil).isEqualTo(now.get() + 1L);
+        assertThat(protection.lockedUntil).isEqualTo(now.get() + 1_000L);
 
         GatewayResponse lockedCorrect = api.login(request("alice", PASSWORD));
         assertThat(lockedCorrect.status()).isEqualTo(401);
         assertThat(lockedCorrect.body()).isEqualTo(bad.body());
-        assertThat(protection.lockedUntil).isEqualTo(now.get() + 1L);
+        assertThat(protection.lockedUntil).isEqualTo(now.get() + 1_000L);
 
-        now.addAndGet(2L);
+        now.addAndGet(1_001L);
 '''
 )
 replace_once(
