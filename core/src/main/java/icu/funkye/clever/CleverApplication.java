@@ -14,6 +14,12 @@ import icu.funkye.clever.auth.PasswordApi;
 import icu.funkye.clever.auth.PasswordHasher;
 import icu.funkye.clever.auth.PasswordPolicy;
 import icu.funkye.clever.auth.PasswordPolicySettings;
+import icu.funkye.clever.auth.PasswordResetApi;
+import icu.funkye.clever.auth.PasswordResetNotifier;
+import icu.funkye.clever.auth.PasswordResetService;
+import icu.funkye.clever.auth.PasswordResetSettings;
+import icu.funkye.clever.auth.PasswordResetStore;
+import icu.funkye.clever.auth.SmtpPasswordResetNotifier;
 import icu.funkye.clever.auth.LoginProtectionSettings;
 import icu.funkye.clever.auth.LoginProtectionStore;
 import icu.funkye.clever.auth.SessionTokenService;
@@ -113,6 +119,12 @@ public final class CleverApplication {
         LoginProtectionStore loginProtection = stores.require(LoginProtectionStore.class);
         LoginProtectionSettings loginProtectionSettings = LoginProtectionSettings.fromSystem();
         PasswordPolicy passwordPolicy = new PasswordPolicy(PasswordPolicySettings.fromSystem());
+        PasswordResetSettings passwordResetSettings = PasswordResetSettings.fromSystem();
+        PasswordResetStore passwordResets = stores.require(PasswordResetStore.class);
+        PasswordResetNotifier passwordResetNotifier = passwordResetSettings.smtp().enabled()
+                ? new SmtpPasswordResetNotifier(passwordResetSettings.smtp()) : PasswordResetNotifier.disabled();
+        PasswordResetService passwordResetService = new PasswordResetService(
+                identities, passwordResets, passwordPolicy, passwordResetSettings, passwordResetNotifier);
         SessionTokenService sessions = new SessionTokenService(stores.require(SessionTokenStore.class));
         LocalCredentialStore localCredentials = stores.require(LocalCredentialStore.class);
         identities.ensureBuiltInRoles();
@@ -179,6 +191,7 @@ public final class CleverApplication {
         new TokenApi(auth, tokenStore, jwt, audit).register(router);
         new AuthApi(identities, jwt, config, loginProtection, loginProtectionSettings, sessions).register(router);
         new PasswordApi(auth, identities, localCredentials, loginProtection, loginProtectionSettings, passwordPolicy).register(router);
+        new PasswordResetApi(passwordResetService).register(router);
         new GatewayOAuthApi(auth, store, gatewayOAuth, gatewayOAuthStore, gatewayRegistry, audit).register(router);
         new IdentityAdminApi(auth, identities, audit, passwordPolicy).register(router);
         new SearchApi(auth, store, identities, serverStore, roots, localCatalog, a2aAgents).register(router);

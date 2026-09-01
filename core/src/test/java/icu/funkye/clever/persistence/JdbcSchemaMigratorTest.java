@@ -26,6 +26,7 @@ class JdbcSchemaMigratorTest {
         assertAuditArchiveReceiptSchema(ds);
         assertProviderAwareTaskBinding(ds);
         assertProviderNeutralTaskBinding(ds);
+        assertPasswordResetSchema(ds);
         assertMigrationHistory(ds);
     }
 
@@ -40,6 +41,7 @@ class JdbcSchemaMigratorTest {
         assertAuditArchiveReceiptSchema(ds);
         assertProviderAwareTaskBinding(ds);
         assertProviderNeutralTaskBinding(ds);
+        assertPasswordResetSchema(ds);
         assertMigrationHistory(ds);
     }
 
@@ -71,6 +73,17 @@ class JdbcSchemaMigratorTest {
             insertTool(c, "t1", "CaseTool");
             insertTool(c, "t2", "casetool");
             assertThatThrownBy(() -> insertTool(c, "t3", "CaseTool")).isInstanceOf(SQLException.class);
+        }
+    }
+
+    private static void assertPasswordResetSchema(DataSource ds) throws Exception {
+        try (Connection c = ds.getConnection(); Statement s = c.createStatement()) {
+            try (ResultSet rs = s.executeQuery("SELECT token_hash,user_id,user_version,expires_at,consumed_at,created_at FROM clever_password_reset_token WHERE 1=0")) {
+                assertThat(rs.getMetaData().getColumnCount()).isEqualTo(6);
+            }
+            try (ResultSet rs = s.executeQuery("SELECT identifier_hash,window_started_at,request_count,updated_at FROM clever_password_reset_rate WHERE 1=0")) {
+                assertThat(rs.getMetaData().getColumnCount()).isEqualTo(4);
+            }
         }
     }
 
