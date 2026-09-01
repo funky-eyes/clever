@@ -73,7 +73,6 @@ jobs:
 
           ./scripts/build-native.sh
           test -x core/target/clever
-          core/target/clever --version >/dev/null 2>&1 || true
           ls -lh core/target/clever
 
           python3 - <<'PY'
