@@ -1,0 +1,97 @@
+name: Safe JQ Verify
+
+on:
+  push:
+    branches: [chatgpt-sync-bootstrap]
+    paths:
+      - '.sync/SAFE_JQ_VERIFY'
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+      - name: Materialize and verify safe jq filtering
+        shell: bash
+        run: |
+          set -euo pipefail
+          TARGET=$(head -n1 .sync/SAFE_JQ_VERIFY)
+          EXPECTED='db628d9a7f8bad7f231604253e4bec9ff7e910f4'
+          test "$TARGET" = "$EXPECTED"
+          BOOTSTRAP=$(git rev-parse HEAD)
+          git fetch origin chatgpt-sync-candidate-0334
+          test "$(git rev-parse origin/chatgpt-sync-candidate-0334)" = "$TARGET"
+          git checkout --detach "$TARGET"
+          git show "$BOOTSTRAP:.sync/implement-safe-jq.py" > /tmp/implement-safe-jq.py
+          git show "$BOOTSTRAP:.sync/repair-safe-jq-materializer.py" > /tmp/repair-safe-jq-materializer.py
+          git show "$BOOTSTRAP:.sync/add-safe-jq-tests.py" > /tmp/add-safe-jq-tests.py
+          python3 /tmp/repair-safe-jq-materializer.py /tmp/implement-safe-jq.py
+          python3 -m py_compile /tmp/implement-safe-jq.py /tmp/add-safe-jq-tests.py
+          python3 /tmp/implement-safe-jq.py
+          python3 /tmp/add-safe-jq-tests.py
+          git diff --check
+          ./scripts/check-native-image-metadata.sh
+          ./scripts/check-native-image-dynamic-features.py
+
+          grep -F 'builder.environment().clear();' core/src/main/java/icu/funkye/clever/localcatalog/JqFilterSandbox.java
+          grep -F 'process.destroyForcibly();' core/src/main/java/icu/funkye/clever/localcatalog/JqFilterSandbox.java
+          grep -F 'new Semaphore(settings.workers(), true)' core/src/main/java/icu/funkye/clever/localcatalog/JqFilterSandbox.java
+          grep -F 'BuiltinFunctionLoader.getInstance().loadFunctions(Versions.JQ_1_6, root);' core/src/main/java/icu/funkye/clever/localcatalog/JqFilterProgram.java
+          grep -F 'JqFilterProgram.validateForStorage(nullableText(body, "jsonpath_filter"))' core/src/main/java/icu/funkye/clever/localcatalog/LocalCatalogManagementApi.java
+          ! grep -R -n --include='*.java' -E 'ProcessBuilder\([^)]*(jq|sh|bash)|Runtime\.getRuntime\(\)\.exec' core/src/main/java/icu/funkye/clever/localcatalog
+
+          EXPECTED_FILES=$(cat <<'EOF' | sort
+          pom.xml
+          dependencies/pom.xml
+          core/pom.xml
+          core/src/main/java/icu/funkye/clever/CleverApplication.java
+          core/src/main/java/icu/funkye/clever/localcatalog/JqFilterGuard.java
+          core/src/main/java/icu/funkye/clever/localcatalog/JqFilterProgram.java
+          core/src/main/java/icu/funkye/clever/localcatalog/JqFilterSandbox.java
+          core/src/main/java/icu/funkye/clever/localcatalog/JqFilterSettings.java
+          core/src/main/java/icu/funkye/clever/localcatalog/JqWorkerMain.java
+          core/src/main/java/icu/funkye/clever/localcatalog/LocalCatalogManagementApi.java
+          core/src/main/java/icu/funkye/clever/localcatalog/LocalToolExecutor.java
+          core/src/test/java/icu/funkye/clever/localcatalog/JqFilterGuardTest.java
+          core/src/test/java/icu/funkye/clever/localcatalog/JqFilterProgramTest.java
+          core/src/test/java/icu/funkye/clever/localcatalog/JqFilterSandboxTest.java
+          core/src/test/java/icu/funkye/clever/localcatalog/JqFilterSettingsTest.java
+          core/src/test/java/icu/funkye/clever/localcatalog/LocalToolExecutorTest.java
+          EOF
+          )
+          ACTUAL_CHANGED=$({ git diff --name-only; git ls-files --others --exclude-standard; } | sort)
+          if test "$ACTUAL_CHANGED" != "$EXPECTED_FILES"; then
+            echo 'unexpected safe-jq diff:' >&2
+            printf '%s\n' "$ACTUAL_CHANGED" >&2
+            exit 1
+          fi
+
+          mvn -B -ntp -pl core -am \
+            -Dtest=JqFilterGuardTest,JqFilterProgramTest,JqFilterSettingsTest,JqFilterSandboxTest,LocalToolExecutorTest \
+            -Dsurefire.failIfNoSpecifiedTests=false test
+
+          mvn -B -ntp test
+          python3 - <<'PY'
+          import glob, xml.etree.ElementTree as ET
+          total={'tests':0,'failures':0,'errors':0,'skipped':0}
+          for p in glob.glob('core/target/surefire-reports/TEST-*.xml'):
+              root=ET.parse(p).getroot()
+              for k in total: total[k]+=int(root.attrib.get(k,'0'))
+          expected={'tests':477,'failures':0,'errors':0,'skipped':10}
+          if total != expected:
+              raise SystemExit(f'unexpected safe-jq full JVM result: {total}, expected {expected}')
+          print('safe-jq full JVM exact result:', total)
+          PY
+          git fetch origin chatgpt-sync-candidate-0334
+          test "$(git rev-parse origin/chatgpt-sync-candidate-0334)" = "$TARGET"
+          echo "SAFE_JQ_DRY_RUN_SHA=$TARGET"
