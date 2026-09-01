@@ -36,7 +36,7 @@ class JqFilterSandboxTest {
 
     @Test
     void killsTimedOutWorkerAndRecoversWithReplacement() throws Exception {
-        try (JqFilterSandbox sandbox = new JqFilterSandbox(new JqFilterSettings(Duration.ofMillis(1500), 1, 1024 * 1024), 1024 * 1024)) {
+        try (JqFilterSandbox sandbox = new JqFilterSandbox(new JqFilterSettings(Duration.ofMillis(300), 1, 1024 * 1024), 1024 * 1024)) {
             assertThat(sandbox.apply(JSON.readTree("{\"warm\":1}"), ".warm")).isEqualTo(JSON.readTree("[1]"));
             assertThatThrownBy(() -> sandbox.apply(JSON.readTree("{}"),
                     "reduce range(0; 1000000000) as $i (0; . + $i)"))

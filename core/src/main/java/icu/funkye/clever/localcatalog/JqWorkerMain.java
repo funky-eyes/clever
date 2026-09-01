@@ -20,6 +20,7 @@ public final class JqWorkerMain {
     public static final String INTERNAL_ARGUMENT = "--internal-jq-worker";
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final int MAX_FRAME_BYTES = 80 * 1024 * 1024;
+    static final int READY_MAGIC = 0x4A515731;
     private static final int CACHE_SIZE = 256;
 
     private JqWorkerMain() {}
@@ -43,6 +44,11 @@ public final class JqWorkerMain {
                 return size() > CACHE_SIZE;
             }
         };
+        // Worker startup is outside the tenant jq deadline. Warm the jq engine before announcing readiness.
+        JsonQuery warmup = JqFilterProgram.compileValidated(".");
+        JqFilterProgram.execute(warmup, JSON.nullNode(), ignored -> { });
+        out.writeInt(READY_MAGIC);
+        out.flush();
         while (true) {
             int length;
             try { length = in.readInt(); }

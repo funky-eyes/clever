@@ -25,6 +25,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class JqFilterSandbox implements AutoCloseable {
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final int RESPONSE_OVERHEAD_BYTES = 64 * 1024;
+    private static final Duration WORKER_STARTUP_TIMEOUT = Duration.ofSeconds(5);
     private final JqFilterSettings settings;
     private final int maxInputBytes;
     private final Semaphore permits;
@@ -54,7 +55,7 @@ public final class JqFilterSandbox implements AutoCloseable {
             worker = idle.poll();
             if (worker == null || !worker.alive()) {
                 if (worker != null) worker.destroy();
-                worker = Worker.start();
+                worker = Worker.start(io, WORKER_STARTUP_TIMEOUT);
             }
             Worker leased = worker;
             Future<JsonNode> future = io.submit(() -> leased.invoke(program, input, maxInputBytes, settings.maxOutputBytes()));
@@ -125,11 +126,29 @@ public final class JqFilterSandbox implements AutoCloseable {
             this.output = new DataOutputStream(new BufferedOutputStream(process.getOutputStream()));
         }
 
-        static Worker start() throws Exception {
+        static Worker start(ExecutorService io, Duration startupTimeout) throws Exception {
             ProcessBuilder builder = new ProcessBuilder(command());
             builder.environment().clear();
             builder.redirectError(ProcessBuilder.Redirect.DISCARD);
-            return new Worker(builder.start());
+            Worker worker = new Worker(builder.start());
+            Future<Integer> ready = io.submit(worker.input::readInt);
+            try {
+                int magic = ready.get(startupTimeout.toMillis(), TimeUnit.MILLISECONDS);
+                if (magic != JqWorkerMain.READY_MAGIC) {
+                    worker.destroy();
+                    throw new JqExecutionException("jq filter worker returned an invalid startup frame");
+                }
+                return worker;
+            } catch (java.util.concurrent.TimeoutException | java.util.concurrent.ExecutionException failure) {
+                ready.cancel(true);
+                worker.destroy();
+                throw new JqExecutionException("jq filter worker failed to start");
+            } catch (InterruptedException interrupted) {
+                ready.cancel(true);
+                worker.destroy();
+                Thread.currentThread().interrupt();
+                throw new JqExecutionException("jq filter worker startup was interrupted");
+            }
         }
 
         JsonNode invoke(String filter, JsonNode value, int maxInputBytes, int maxOutputBytes) throws Exception {
