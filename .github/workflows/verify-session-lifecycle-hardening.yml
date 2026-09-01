@@ -32,8 +32,10 @@ jobs:
           test "$(git rev-parse origin/chatgpt-sync-candidate-0334)" = "$EXPECTED"
           git checkout --detach "$EXPECTED"
           git show "$BOOTSTRAP:.sync/implement-session-lifecycle-hardening.py" > /tmp/implement-session-lifecycle-hardening.py
-          python3 -m py_compile /tmp/implement-session-lifecycle-hardening.py
+          git show "$BOOTSTRAP:.sync/harden-session-lifecycle-concurrency.py" > /tmp/harden-session-lifecycle-concurrency.py
+          python3 -m py_compile /tmp/implement-session-lifecycle-hardening.py /tmp/harden-session-lifecycle-concurrency.py
           python3 /tmp/implement-session-lifecycle-hardening.py
+          python3 /tmp/harden-session-lifecycle-concurrency.py
           git diff --check
           ./scripts/check-native-image-metadata.sh
           ./scripts/check-native-image-dynamic-features.py
