@@ -17,5 +17,15 @@ if text.count(needle) != 2:
     raise SystemExit(f'expected MySQL and PostgreSQL schema assertion anchors; count={text.count(needle)}')
 write('core/src/test/java/icu/funkye/clever/persistence/JdbcSchemaMigratorTest.java', text.replace(needle, replacement))
 """
-path.write_text(text[:start] + new_block + text[end:], encoding='utf-8')
-print('repaired password reset schema materializer')
+text = text[:start] + new_block + text[end:]
+# SSLSocketFactory.getDefault() is declared through SocketFactory, so STARTTLS wrapping needs the concrete cast.
+old_tls = 'SSLSocket tls = (SSLSocket) SSLSocketFactory.getDefault().createSocket(socket,'
+new_tls = 'SSLSocket tls = (SSLSocket) ((SSLSocketFactory) SSLSocketFactory.getDefault()).createSocket(socket,'
+if text.count(old_tls) != 1:
+    raise SystemExit(f'expected one STARTTLS socket wrapper; count={text.count(old_tls)}')
+text = text.replace(old_tls, new_tls, 1)
+# Normal Python triple-quoted strings interpret Java char literal \\0 as a NUL byte. Double the escape in the
+# materializer source so generated .java files remain ordinary UTF-8 text containing the Java char literal '\\0'.
+text = text.replace('\\0', '\\\\0')
+path.write_text(text, encoding='utf-8')
+print('repaired password reset schema/materialized Java source')
