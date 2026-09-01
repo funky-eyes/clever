@@ -1,0 +1,91 @@
+name: Verify session JTI real databases
+
+on:
+  push:
+    branches: [chatgpt-sync-bootstrap]
+    paths: ['.sync/SESSION_JTI_REAL_DB_VERIFY']
+
+permissions:
+  contents: read
+
+jobs:
+  real-databases:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_DATABASE: clever
+          MYSQL_USER: clever
+          MYSQL_PASSWORD: clever
+          MYSQL_ROOT_PASSWORD: root
+        ports: ['3306:3306']
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -uclever -pclever"
+          --health-interval=5s --health-timeout=5s --health-retries=20
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: clever
+          POSTGRES_USER: clever
+          POSTGRES_PASSWORD: clever
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd="pg_isready -U clever -d clever"
+          --health-interval=5s --health-timeout=5s --health-retries=20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+      - name: Materialize and verify session JTI catalog on MySQL and PostgreSQL
+        shell: bash
+        env:
+          CLEVER_TEST_MYSQL_URL: jdbc:mysql://127.0.0.1:3306/clever?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
+          CLEVER_TEST_MYSQL_USER: clever
+          CLEVER_TEST_MYSQL_PASSWORD: clever
+          CLEVER_TEST_POSTGRES_URL: jdbc:postgresql://127.0.0.1:5432/clever
+          CLEVER_TEST_POSTGRES_USER: clever
+          CLEVER_TEST_POSTGRES_PASSWORD: clever
+        run: |
+          set -euo pipefail
+          TARGET=$(head -n1 .sync/SESSION_JTI_REAL_DB_VERIFY)
+          EXPECTED='ede6927701ebae9c988e56d43b18f70aa0be2ccd'
+          test "$TARGET" = "$EXPECTED"
+          BOOTSTRAP=$(git rev-parse HEAD)
+          git fetch origin chatgpt-sync-candidate-0334
+          test "$(git rev-parse origin/chatgpt-sync-candidate-0334)" = "$TARGET"
+          git checkout --detach "$TARGET"
+          git show "$BOOTSTRAP:.sync/implement-session-jti-catalog.py" > /tmp/implement-session-jti-catalog.py
+          git show "$BOOTSTRAP:.sync/harden-session-jti-v2.py" > /tmp/harden-session-jti-v2.py
+          python3 -m py_compile /tmp/implement-session-jti-catalog.py /tmp/harden-session-jti-v2.py
+          python3 /tmp/implement-session-jti-catalog.py
+          python3 /tmp/harden-session-jti-v2.py
+          git diff --check
+          mvn -B -ntp -pl core -am \
+            -Dtest=JdbcCrossDatabaseIntegrationTest,JdbcLoginProtectionCrossDatabaseTest,JdbcSessionTokenCrossDatabaseTest \
+            -Dsurefire.failIfNoSpecifiedTests=false test
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          names=[
+              'icu.funkye.clever.persistence.JdbcCrossDatabaseIntegrationTest',
+              'icu.funkye.clever.persistence.JdbcLoginProtectionCrossDatabaseTest',
+              'icu.funkye.clever.persistence.JdbcSessionTokenCrossDatabaseTest',
+          ]
+          total={'tests':0,'failures':0,'errors':0,'skipped':0}
+          for name in names:
+              root=ET.parse(f'core/target/surefire-reports/TEST-{name}.xml').getroot()
+              for k in total: total[k]+=int(root.attrib.get(k,'0'))
+          expected={'tests':6,'failures':0,'errors':0,'skipped':0}
+          if total != expected:
+              raise SystemExit(f'unexpected session JTI real-db result: {total}, expected {expected}')
+          print('session JTI real-db exact result:', total)
+          PY
+          git fetch origin chatgpt-sync-candidate-0334
+          test "$(git rev-parse origin/chatgpt-sync-candidate-0334)" = "$TARGET"
+          echo "SESSION_JTI_REAL_DB_DRY_RUN_SHA=$TARGET"
