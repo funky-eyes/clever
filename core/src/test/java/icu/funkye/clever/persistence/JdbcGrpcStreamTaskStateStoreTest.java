@@ -26,7 +26,8 @@ class JdbcGrpcStreamTaskStateStoreTest {
     @Test
     void storesEncryptedResultAndUsesOwnedWorkerTransitions() throws Exception {
         DataSource ds = dataSource("jdbc:h2:mem:grpc-stream-state;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1");
-        new JdbcSchemaMigrator(ds, StandardDatabaseDialect.H2, List.of(new GrpcJdbcModule())).migrate();
+        new JdbcSchemaMigrator(ds, StandardDatabaseDialect.H2,
+                List.of(new GrpcJdbcModule(), new TaskOwnershipJdbcModule())).migrate();
         SecretCipher cipher = cipher();
         JdbcTaskStore tasks = new JdbcTaskStore(ds, cipher);
         tasks.create(binding("task-1"));
@@ -56,7 +57,8 @@ class JdbcGrpcStreamTaskStateStoreTest {
     @Test
     void stateIsCascadeOwnedByProviderNeutralTaskAndAbandonedWorkersFailClosed() throws Exception {
         DataSource ds = dataSource("jdbc:h2:mem:grpc-stream-state-cascade;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1");
-        new JdbcSchemaMigrator(ds, StandardDatabaseDialect.H2, List.of(new GrpcJdbcModule())).migrate();
+        new JdbcSchemaMigrator(ds, StandardDatabaseDialect.H2,
+                List.of(new GrpcJdbcModule(), new TaskOwnershipJdbcModule())).migrate();
         SecretCipher cipher = cipher();
         JdbcTaskStore tasks = new JdbcTaskStore(ds, cipher);
         JdbcGrpcStreamTaskStateStore store = new JdbcGrpcStreamTaskStateStore(ds, cipher);
