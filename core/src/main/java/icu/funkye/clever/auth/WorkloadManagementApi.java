@@ -12,7 +12,6 @@ import icu.funkye.clever.routing.GatewayHandler;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.routing.Router;
-import icu.funkye.clever.servers.ServerStore;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.LinkedHashSet;
@@ -29,23 +28,15 @@ public final class WorkloadManagementApi {
     private final AuthService auth;
     private final WorkloadStore workloads;
     private final WorkloadCredentialService credentials;
-    private final WorkloadServerScopeValidator serverScopes;
     private final WorkloadConfigurationService configuration;
     private final AuditTrailService audit;
 
     public WorkloadManagementApi(AuthService auth, WorkloadStore workloads,
                                  WorkloadCredentialService credentials, AuditTrailService audit) {
-        this(auth, workloads, credentials, null, audit);
-    }
-
-    public WorkloadManagementApi(AuthService auth, WorkloadStore workloads,
-                                 WorkloadCredentialService credentials, ServerStore servers,
-                                 AuditTrailService audit) {
         this.auth = java.util.Objects.requireNonNull(auth, "auth");
         this.workloads = java.util.Objects.requireNonNull(workloads, "workloads");
         this.credentials = java.util.Objects.requireNonNull(credentials, "credentials");
-        this.serverScopes = servers == null ? null : new WorkloadServerScopeValidator(servers);
-        this.configuration = new WorkloadConfigurationService(workloads, serverScopes);
+        this.configuration = new WorkloadConfigurationService(workloads);
         this.audit = audit;
     }
 
@@ -111,7 +102,7 @@ public final class WorkloadManagementApi {
         Set<String> permissions = stringSet(body.get("permissions"), "permissions", 256, 256, Set.of());
         Set<String> teams = teamScope(body, null, true);
         Set<String> serverIds = serverScope(body, null, true);
-        validateServers(serverIds);
+        workloads.validateServerScope(serverIds);
         long now = Instant.now().getEpochSecond();
         WorkloadRecord created = workloads.create(new WorkloadRecord(
                 UUID.randomUUID().toString(), kind, name, permissions, teams, serverIds,
@@ -133,17 +124,13 @@ public final class WorkloadManagementApi {
                 ? stringSet(body.get("permissions"), "permissions", 256, 256, Set.of()) : existing.permissions();
         Set<String> teams = teamScope(body, existing.teams(), false);
         Set<String> serverIds = serverScope(body, existing.serverIds(), false);
-        validateServers(serverIds);
+        workloads.validateServerScope(serverIds);
         WorkloadRecord updated = workloads.update(new WorkloadRecord(
                 existing.id(), kind, name, permissions, teams, serverIds,
                 body.has("enabled") ? bool(body.get("enabled"), existing.enabled()) : existing.enabled(),
                 existing.createdBy(), existing.createdAt(), Instant.now().getEpochSecond(), existing.version()),
                 existing.version());
         return GatewayResponse.json(200, json(updated).toString());
-    }
-
-    private void validateServers(Set<String> serverIds) throws Exception {
-        if (serverScopes != null) serverScopes.validate(serverIds);
     }
 
     private GatewayResponse delete(GatewayRequest request) throws Exception {
