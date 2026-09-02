@@ -78,9 +78,11 @@ public final class TaskProxyService {
             rewritten.put("taskId", cleverTaskId);
             TaskBinding binding = new TaskBinding(
                     cleverTaskId,
+                    TaskBinding.PROVIDER_MCP_GATEWAY,
                     tool.gatewayId(),
                     upstreamTaskId,
                     principal.subject(),
+                    currentWorkloadId(principal),
                     "tools/call",
                     tool.name(),
                     tool.id(),
@@ -218,6 +220,11 @@ public final class TaskProxyService {
         if (binding.creatorSubject() != null && !binding.creatorSubject().equals(principal.subject())) {
             throw new McpServiceException(-32602, "Task not found");
         }
+        if (!Objects.equals(binding.creatorWorkloadId(), currentWorkloadId(principal))) {
+            // A task created under Agent/Application A cannot be replayed by the same user directly or
+            // through Agent/Application B. Legacy pre-ownership rows carry an unclaimable sentinel.
+            throw new McpServiceException(-32602, "Task not found");
+        }
         if (!PermissionPolicy.can(principal, binding.requiredPermission(), binding.visibility(),
                 binding.teamId(), binding.ownerId())) {
             throw new McpServiceException(-32602, "Task not found");
@@ -250,6 +257,10 @@ public final class TaskProxyService {
 
     public TaskBinding requireAuthorized(JsonNode params, GatewayRequest request) throws Exception {
         return requireAuthorized(params, request, null);
+    }
+
+    private static String currentWorkloadId(Principal principal) {
+        return principal != null && principal.workloadIdentity() != null ? principal.workloadIdentity().id() : null;
     }
 
     private static String taskOutcome(Throwable failure) {
