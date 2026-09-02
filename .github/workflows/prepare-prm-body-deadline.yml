@@ -1,0 +1,134 @@
+name: Prepare PRM Body Deadline
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/prepare-prm-body-deadline.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  prepare:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'chatgpt-promotion-permission-gate'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      TARGET_BRANCH: chatgpt-prm-body-deadline-gate
+      EXPECTED_HEAD: 44e23bde76597cab4ba1f4adfd94e9e5f976a567
+      AUTHOR_NAME: funky-eyes
+      AUTHOR_EMAIL: jianbin@apache.org
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: graalvm/setup-graalvm@v1
+        with:
+          java-version: '25'
+          distribution: 'graalvm'
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          cache: maven
+      - name: Patch PRM transport
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch origin "refs/heads/${TARGET_BRANCH}:refs/remotes/origin/${TARGET_BRANCH}"
+          actual="$(git rev-parse "refs/remotes/origin/${TARGET_BRANCH}")"
+          test "$actual" = "$EXPECTED_HEAD"
+          git checkout -B prm-body-deadline-work "$EXPECTED_HEAD"
+          git config user.name "$AUTHOR_NAME"
+          git config user.email "$AUTHOR_EMAIL"
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthProtectedResourceResolver.java')
+          s = p.read_text()
+          old_import = 'import java.io.ByteArrayOutputStream;\nimport java.io.InputStream;\n'
+          new_import = 'import java.io.ByteArrayOutputStream;\nimport java.io.IOException;\nimport java.io.InputStream;\n'
+          if s.count(old_import) != 1: raise SystemExit('PRM import guard failed')
+          s = s.replace(old_import, new_import, 1)
+          old_fetch = '''        HttpResponse<InputStream> response = getWithRetries(target);\n        String body;\n        try (InputStream stream = response.body()) {\n            body = readBounded(stream, maxResponseBytes);\n        }\n'''
+          new_fetch = '''        HttpResponse<byte[]> response = getWithRetries(target);\n        String body = new String(response.body(), StandardCharsets.UTF_8);\n'''
+          if s.count(old_fetch) != 1: raise SystemExit('PRM fetch guard failed')
+          s = s.replace(old_fetch, new_fetch, 1)
+          old_retry = '''    private HttpResponse<InputStream> getWithRetries(URI target) throws Exception {\n        HttpResponse<InputStream> last = null;\n        for (int attempt = 0; attempt <= maxRetries; attempt++) {\n            HttpRequest request = HttpRequest.newBuilder(target)\n                    .timeout(requestTimeout)\n                    .version(HttpClient.Version.HTTP_2)\n                    .header("accept", "application/json")\n                    .GET().build();\n            last = client.send(request, HttpResponse.BodyHandlers.ofInputStream());\n            if (!retryable(last.statusCode()) || attempt == maxRetries) return last;\n            try (InputStream stream = last.body()) { readBounded(stream, maxResponseBytes); }\n            Thread.sleep(Math.min(1_000L, 100L * (attempt + 1L)));\n        }\n        return last;\n    }\n'''
+          new_retry = '''    private HttpResponse<byte[]> getWithRetries(URI target) throws Exception {\n        HttpResponse<byte[]> last = null;\n        for (int attempt = 0; attempt <= maxRetries; attempt++) {\n            HttpRequest request = HttpRequest.newBuilder(target)\n                    .timeout(requestTimeout)\n                    .version(HttpClient.Version.HTTP_2)\n                    .header("accept", "application/json")\n                    .GET().build();\n            try {\n                last = BoundedHttpClient.send(client, request, requestTimeout, maxResponseBytes);\n            } catch (IOException failure) {\n                if (BoundedHttpClient.isResponseLimitFailure(failure)) {\n                    throw new McpServiceException(-32001,\n                            "OAuth resource metadata response exceeds CLEVER_OAUTH_MAX_RESPONSE_BYTES");\n                }\n                throw failure;\n            }\n            if (!retryable(last.statusCode()) || attempt == maxRetries) return last;\n            Thread.sleep(Math.min(1_000L, 100L * (attempt + 1L)));\n        }\n        return last;\n    }\n'''
+          if s.count(old_retry) != 1: raise SystemExit('PRM retry guard failed')
+          p.write_text(s.replace(old_retry, new_retry, 1))
+          PY
+          cat > core/src/test/java/icu/funkye/clever/upstream/GatewayOAuthProtectedResourceBodyDeadlineTest.java <<'JAVA'
+          package icu.funkye.clever.upstream;
+
+          import static org.assertj.core.api.Assertions.assertThat;
+          import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+          import com.fasterxml.jackson.databind.ObjectMapper;
+          import com.sun.net.httpserver.HttpServer;
+          import icu.funkye.clever.registry.GatewayRecord;
+          import icu.funkye.clever.registry.Visibility;
+          import java.net.InetSocketAddress;
+          import java.net.http.HttpClient;
+          import java.net.http.HttpTimeoutException;
+          import java.nio.charset.StandardCharsets;
+          import java.time.Duration;
+          import java.util.List;
+          import java.util.Map;
+          import java.util.Set;
+          import java.util.concurrent.TimeUnit;
+          import org.junit.jupiter.api.Test;
+
+          class GatewayOAuthProtectedResourceBodyDeadlineTest {
+              private static final ObjectMapper JSON = new ObjectMapper();
+
+              @Test
+              void metadataBodyCannotOutliveRequestDeadline() throws Exception {
+                  HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+                  int port = server.getAddress().getPort();
+                  String resource = "http://localhost:" + port + "/mcp";
+                  server.createContext("/.well-known/oauth-protected-resource/mcp", exchange -> {
+                      byte[] body = ("{\"resource\":\"" + resource
+                              + "\",\"authorization_servers\":[\"https://issuer.example\"]}")
+                              .getBytes(StandardCharsets.UTF_8);
+                      try {
+                          exchange.getResponseHeaders().set("content-type", "application/json");
+                          exchange.sendResponseHeaders(200, body.length);
+                          exchange.getResponseBody().flush();
+                          Thread.sleep(1_500);
+                          exchange.getResponseBody().write(body);
+                      } catch (Exception ignored) { } finally { exchange.close(); }
+                  });
+                  server.start();
+                  try {
+                      Duration timeout = Duration.ofMillis(250);
+                      GatewayOAuthProtectedResourceResolver resolver = new GatewayOAuthProtectedResourceResolver(
+                              HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build(),
+                              timeout, 64 * 1024, 0,
+                              new UpstreamTargetPolicy(Set.of("localhost"), false), true, Duration.ofSeconds(60));
+                      var config = JSON.createObjectNode().put("grant_type", "authorization_code").put("client_id", "client");
+                      GatewayRecord gateway = new GatewayRecord("g", "gateway", resource, "STREAMABLEHTTP", "oauth",
+                              config, true, Visibility.PRIVATE, null, "owner", Map.of(), List.of(), 1, 1, 1, 0, 0, 0);
+                      long started = System.nanoTime();
+                      assertThatThrownBy(() -> resolver.resolveForAuthorization(gateway, config))
+                              .isInstanceOf(HttpTimeoutException.class);
+                      assertThat(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)).isLessThan(1_000L);
+                  } finally { server.stop(0); }
+              }
+          }
+          JAVA
+          git diff --check
+          git add core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthProtectedResourceResolver.java \
+                  core/src/test/java/icu/funkye/clever/upstream/GatewayOAuthProtectedResourceBodyDeadlineTest.java
+          git diff --cached --check
+      - name: Focused PRM tests
+        run: mvn -B -ntp -pl core -am -Dsurefire.failIfNoSpecifiedTests=false -Dtest=GatewayOAuthProtectedResourceResolverTest,GatewayOAuthProtectedResourceBodyDeadlineTest test
+      - name: Commit prepared branch
+        shell: bash
+        run: |
+          set -euo pipefail
+          git commit -m "Enforce OAuth resource metadata body deadline"
+          identity="$(git log -1 --format='%an <%ae>|%cn <%ce>')"
+          test "$identity" = "$AUTHOR_NAME <$AUTHOR_EMAIL>|$AUTHOR_NAME <$AUTHOR_EMAIL>"
+          sha="$(git rev-parse HEAD)"
+          git push --force-with-lease="refs/heads/${TARGET_BRANCH}:${EXPECTED_HEAD}" origin HEAD:"refs/heads/${TARGET_BRANCH}"
+          test "$(git ls-remote origin "refs/heads/${TARGET_BRANCH}" | cut -f1)" = "$sha"
+          echo "PREPARED_PRM_BODY_DEADLINE_SHA=$sha"
