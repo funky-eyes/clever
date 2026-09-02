@@ -78,7 +78,7 @@ class JqFilterSandboxTest {
                     return null;
                 } catch (Throwable failure) { return failure; }
             });
-            awaitBusy(sandbox);
+            awaitLeased(sandbox);
             sandbox.close();
 
             assertThat(active.get(5, TimeUnit.SECONDS)).isInstanceOf(JqFilterSandbox.JqExecutionException.class);
@@ -111,14 +111,10 @@ class JqFilterSandboxTest {
         throw new AssertionError("jq worker child process not found");
     }
 
-    private static void awaitBusy(JqFilterSandbox sandbox) throws Exception {
+    private static void awaitLeased(JqFilterSandbox sandbox) throws InterruptedException {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
         while (System.nanoTime() < deadline) {
-            try {
-                sandbox.apply(JSON.readTree("{}"), ".");
-            } catch (JqFilterSandbox.BusyException expected) {
-                return;
-            }
+            if (sandbox.leasedWorkersForTesting() == 1) return;
             Thread.sleep(10);
         }
         throw new AssertionError("jq worker was never observed as leased");
