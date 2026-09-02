@@ -62,7 +62,7 @@ public record Principal(
                 identity, workloadIdentity);
     }
 
-    public Principal withWorkloadIdentity(WorkloadIdentity identity) {
+    Principal withWorkloadIdentity(WorkloadIdentity identity) {
         if (identity == null) return this;
         return new Principal(subject, credentialType, permissions, teamPermissions, teams, adminBypass,
                 userIdentity, identity);
@@ -88,12 +88,15 @@ public record Principal(
     }
 
     /**
-     * Global-only control-plane permission. Team-role assignments never satisfy this gate. API-token
-     * permissions are flattened into {@code permissions}, so any token with an explicit scope
-     * ({@code teams != null}, including public-only and team-scoped tokens) is intentionally rejected.
+     * Global-only control-plane permission. Scoped API/workload credentials and a human request narrowed by a
+     * workload never satisfy global control-plane gates merely because the effective permission set contains the
+     * action name.
      */
     public boolean hasGlobalPermission(String permission) {
-        if (credentialType == CredentialType.API_TOKEN && teams != null) return false;
+        boolean scopedCredential = credentialType == CredentialType.API_TOKEN
+                || credentialType == CredentialType.WORKLOAD_TOKEN
+                || workloadIdentity != null;
+        if (scopedCredential && teams != null) return false;
         return permissions.contains("*") || permissions.contains(permission);
     }
 
