@@ -31,6 +31,7 @@ class WorkloadAuthorizationTest {
         assertThat(effective.permissions()).containsExactly("tools.read");
         assertThat(effective.hasPermission("tools.call", "finance")).isTrue();
         assertThat(effective.hasPermission("finance.export", "finance")).isFalse();
+        assertThat(effective.hasGlobalPermission("tools.read")).isFalse();
         assertThat(PermissionPolicy.can(effective, "hr.read", Visibility.TEAM, "hr", null)).isFalse();
     }
 
@@ -45,6 +46,7 @@ class WorkloadAuthorizationTest {
         assertThat(effective.adminBypass()).isFalse();
         assertThat(effective.teams()).containsExactly("finance");
         assertThat(effective.hasPermission("tools.read", "finance")).isTrue();
+        assertThat(effective.hasGlobalPermission("tools.read")).isFalse();
         assertThat(effective.hasPermission("tools.delete", "finance")).isFalse();
         assertThat(PermissionPolicy.can(effective, "tools.read", Visibility.TEAM, "other", null)).isFalse();
     }
@@ -84,5 +86,14 @@ class WorkloadAuthorizationTest {
                 .restrictUser(legacyApiToken, AGENT))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("authoritative user identity");
+    }
+
+    @Test
+    void scopedWorkloadTokenCannotSatisfyGlobalControlPlanePermission() {
+        Principal workload = new Principal("agent-1", CredentialType.WORKLOAD_TOKEN, Set.of("audit.read"), Map.of(),
+                Set.of("finance"), false, null, AGENT);
+
+        assertThat(workload.hasPermission("audit.read")).isTrue();
+        assertThat(workload.hasGlobalPermission("audit.read")).isFalse();
     }
 }
