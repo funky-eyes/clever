@@ -79,6 +79,12 @@ public final class SessionTokenService {
         }
     }
 
+    public boolean revokeForUser(String jti, String userId) throws Exception {
+        if (jti == null || jti.isBlank()) throw new IllegalArgumentException("session id is required");
+        if (userId == null || userId.isBlank()) throw new IllegalArgumentException("userId is required");
+        return store.revoke(jti, userId, epochSeconds.getAsLong());
+    }
+
     public int revokeAllForUser(String userId) throws Exception {
         if (userId == null || userId.isBlank()) throw new IllegalArgumentException("userId is required");
         return store.revokeAllForUser(userId, epochSeconds.getAsLong());
