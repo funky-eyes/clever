@@ -63,6 +63,7 @@ public final class AuthApi {
         router.post("/auth/logout", this::logout);
         router.post("/auth/logout-all", this::logoutAll);
         router.get("/auth/sessions", this::listSessions);
+        router.delete("/auth/sessions/{sessionId}", this::revokeSession);
     }
 
     GatewayResponse login(GatewayRequest request) {
@@ -164,6 +165,25 @@ public final class AuthApi {
                     body.toString().getBytes(StandardCharsets.UTF_8));
         } catch (AuthenticationException e) {
             return unauthorized("Invalid session");
+        } catch (Exception e) {
+            return error(500, "Authentication service unavailable");
+        }
+    }
+
+    GatewayResponse revokeSession(GatewayRequest request) {
+        try {
+            LocalJwtService.TokenClaims claims = sessionClaims(request);
+            SessionTokenRecord active = sessions.requireActive(claims);
+            String sessionId = request.pathParam("sessionId");
+            if (sessionId == null || sessionId.isBlank()) return error(400, "session id is required");
+            // Deliberately ignore the boolean result: DELETE is idempotent and must not reveal whether an opaque
+            // session id exists for another user.
+            sessions.revokeForUser(sessionId, active.userId());
+            return noContent();
+        } catch (AuthenticationException e) {
+            return unauthorized("Invalid session");
+        } catch (IllegalArgumentException e) {
+            return error(400, e.getMessage());
         } catch (Exception e) {
             return error(500, "Authentication service unavailable");
         }
