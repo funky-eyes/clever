@@ -10,6 +10,7 @@ public record WorkloadRecord(
         String name,
         Set<String> permissions,
         Set<String> teams,
+        Set<String> serverIds,
         boolean enabled,
         String createdBy,
         long createdAt,
@@ -22,14 +23,21 @@ public record WorkloadRecord(
         name = required(name, "workload name");
         permissions = copyNonBlank(permissions == null ? Set.of() : permissions, "workload permission");
         teams = teams == null ? null : copyNonBlank(teams, "workload team");
+        serverIds = serverIds == null ? null : copyNonBlank(serverIds, "workload server id");
         createdBy = required(createdBy, "workload creator");
         if (createdAt < 0 || updatedAt < 0 || version < 0) {
             throw new IllegalArgumentException("workload timestamps/version must be non-negative");
         }
     }
 
+    /** Compatibility constructor. Existing callers default to no Virtual Server access. */
+    public WorkloadRecord(String id, WorkloadKind kind, String name, Set<String> permissions, Set<String> teams,
+                          boolean enabled, String createdBy, long createdAt, long updatedAt, long version) {
+        this(id, kind, name, permissions, teams, Set.of(), enabled, createdBy, createdAt, updatedAt, version);
+    }
+
     public WorkloadIdentity identity() {
-        return new WorkloadIdentity(id, kind, name);
+        return new WorkloadIdentity(id, kind, name, serverIds);
     }
 
     public WorkloadAuthorization authorization() {
