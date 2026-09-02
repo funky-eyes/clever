@@ -523,7 +523,7 @@ public final class JdbcIdentityStore implements IdentityStore {
         String hash = pendingMatchHash(issuer, matchType, matchValue);
         try (PreparedStatement ps = connection.prepareStatement(
                 "SELECT id,team_id,issuer,match_type,match_value,role_name,created_at "
-                        + "FROM clever_pending_external_team_member WHERE match_hash=? ORDER BY created_at,id")) {
+                        + "FROM clever_pending_external_team_member WHERE match_hash=? ORDER BY created_at,id FOR UPDATE")) {
             ps.setString(1, hash);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
