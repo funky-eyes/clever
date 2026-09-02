@@ -14,6 +14,7 @@ import icu.funkye.clever.oauth.GatewayOAuthStore;
 import icu.funkye.clever.registry.GatewayRecord;
 import icu.funkye.clever.routing.GatewayRequest;
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -276,13 +277,19 @@ public final class McpUpstreamClient {
             }
             if (span.traceparent() != null) builder.setHeader("traceparent", span.traceparent());
             if (span.tracestate() != null) builder.setHeader("tracestate", span.tracestate());
-            HttpResponse<InputStream> response = client.send(
-                    builder.POST(HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8)).build(),
-                    HttpResponse.BodyHandlers.ofInputStream());
-            String responseBody;
-            try (InputStream stream = response.body()) {
-                responseBody = readBounded(stream, maxResponseBytes);
+            HttpRequest request = builder.POST(HttpRequest.BodyPublishers.ofString(
+                    body, StandardCharsets.UTF_8)).build();
+            HttpResponse<byte[]> response;
+            try {
+                response = BoundedHttpClient.send(client, request, requestTimeout, maxResponseBytes);
+            } catch (IOException failure) {
+                if (BoundedHttpClient.isResponseLimitFailure(failure)) {
+                    throw new McpServiceException(-32001,
+                            "Upstream MCP response exceeds CLEVER_UPSTREAM_MAX_RESPONSE_BYTES");
+                }
+                throw failure;
             }
+            String responseBody = new String(response.body(), StandardCharsets.UTF_8);
             metrics.observeUpstreamMcp(method, response.statusCode(),
                     response.statusCode() >= 200 && response.statusCode() < 300 ? "success" : "upstream_error", started);
             span.setHttpStatus(response.statusCode(), true);
