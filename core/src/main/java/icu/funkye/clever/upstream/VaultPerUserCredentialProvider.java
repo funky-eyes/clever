@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.registry.GatewayRecord;
+import java.io.IOException;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.net.http.HttpClient;
@@ -47,8 +48,16 @@ public final class VaultPerUserCredentialProvider implements PerUserCredentialPr
         // JDK HttpClient's request timeout does not portably bound manual BodyHandlers.ofInputStream() reads after
         // headers arrive. Use the shared bounded transport so slow Vault bodies cannot pin a request past the
         // operator-configured deadline.
-        HttpResponse<byte[]> response = BoundedHttpClient.send(
-                client, request.build(), settings.requestTimeout(), settings.maxResponseBytes());
+        HttpResponse<byte[]> response;
+        try {
+            response = BoundedHttpClient.send(
+                    client, request.build(), settings.requestTimeout(), settings.maxResponseBytes());
+        } catch (IOException failure) {
+            if (BoundedHttpClient.isResponseLimitFailure(failure)) {
+                throw new IllegalStateException("Vault response exceeds configured maximum");
+            }
+            throw failure;
+        }
         String body = new String(response.body(), StandardCharsets.UTF_8);
         if (response.statusCode() == 404) return Map.of();
         if (response.statusCode() < 200 || response.statusCode() >= 300)
