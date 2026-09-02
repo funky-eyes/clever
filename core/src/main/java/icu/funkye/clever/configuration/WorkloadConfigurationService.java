@@ -10,7 +10,6 @@ import icu.funkye.clever.auth.WorkloadRecord;
 import icu.funkye.clever.auth.WorkloadStore;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -105,8 +104,11 @@ public final class WorkloadConfigurationService {
     }
 
     public Plan dryRun(Principal principal, ObjectNode importData, ConflictStrategy strategy) throws Exception {
+        java.util.Objects.requireNonNull(principal, "principal");
+        java.util.Objects.requireNonNull(strategy, "strategy");
         List<String> errors = new ArrayList<>();
         ArrayNode values = validateEnvelope(importData, errors);
+        if (values.size() > MAX_WORKLOADS) return new Plan(values.size(), 0, 0, 0, 0, errors);
         int creates = 0, updates = 0, skips = 0, conflicts = 0;
         Set<String> incomingNames = new HashSet<>();
         for (JsonNode item : values) {
@@ -175,19 +177,22 @@ public final class WorkloadConfigurationService {
                 }
                 String name = candidate.name();
                 if (existing != null && strategy == ConflictStrategy.RENAME) {
+                    requireGlobal(principal, "workloads.create");
                     name = uniqueName(candidate.name());
                     existing = null;
                 }
                 long now = Instant.now().getEpochSecond();
                 if (existing == null) {
+                    requireGlobal(principal, "workloads.create");
                     String id = importId(candidate.id());
                     workloads.create(new WorkloadRecord(
                             id, candidate.kind(), name, candidate.permissions(), candidate.teams(), candidate.enabled(),
                             requiredSubject(principal), now, now, 0L));
                     created++;
                 } else {
+                    requireGlobal(principal, "workloads.update");
                     workloads.update(new WorkloadRecord(
-                            existing.id(), candidate.kind(), existing.name(), candidate.permissions(), candidate.teams(),
+                            existing.id(), candidate.kind(), candidate.name(), candidate.permissions(), candidate.teams(),
                             candidate.enabled(), existing.createdBy(), existing.createdAt(), now, existing.version()),
                             existing.version());
                     updated++;
@@ -327,6 +332,12 @@ public final class WorkloadConfigurationService {
         String text = value.asText().trim();
         if (text.isEmpty() || text.length() > max) throw new IllegalArgumentException("invalid " + field);
         return text;
+    }
+
+    private static void requireGlobal(Principal principal, String permission) {
+        if (principal == null || !principal.hasGlobalPermission(permission)) {
+            throw new SecurityException("Missing global permission: " + permission);
+        }
     }
 
     private static String requiredSubject(Principal principal) {
