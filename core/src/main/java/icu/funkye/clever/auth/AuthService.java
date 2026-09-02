@@ -50,7 +50,7 @@ public final class AuthService {
                         external.preferredUsername(), external.email(), external.emailVerified(), external.name(),
                         oidcJitProvisioning);
                 // No external roles/groups/admin claims are consulted here. JDBC is the sole authorization authority.
-                return identities.resolveOidcPrincipal(user.id());
+                return identities.resolveOidcPrincipal(user.id()).withUserIdentity(UserIdentity.from(user));
             } catch (AuthenticationException e) {
                 throw e;
             } catch (Exception e) {
@@ -61,8 +61,11 @@ public final class AuthService {
             try {
                 // Fail closed for legacy/unregistered JTI values before consulting identity authorization state.
                 sessions.requireActive(claims);
-                return identities.resolveSessionPrincipal(
+                Principal principal = identities.resolveSessionPrincipal(
                         claims.subject(), claims.teams(), claims.teamsClaimPresent());
+                UserRecord user = identities.findUserById(principal.subject())
+                        .orElseThrow(() -> new AuthenticationException("Authenticated user no longer exists"));
+                return principal.withUserIdentity(UserIdentity.from(user));
             } catch (AuthenticationException e) {
                 throw e;
             } catch (Exception e) {
@@ -88,6 +91,9 @@ public final class AuthService {
             throw new AuthenticationException("API token claims do not match the authoritative catalog");
         }
         boolean bypass = record.admin() && record.teams() == null;
+        // API tokens intentionally remain token/workload identities here. They are not silently reclassified as a
+        // human user merely because their subject happens to equal a local user id. Explicit delegated-user binding
+        // is modeled separately by the workload/delegation layer.
         return new Principal(record.subject(), CredentialType.API_TOKEN, record.permissions(), record.teams(), bypass);
     }
 
