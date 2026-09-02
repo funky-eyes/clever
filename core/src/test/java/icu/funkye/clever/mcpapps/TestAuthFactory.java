@@ -44,6 +44,9 @@ final class TestAuthFactory {
         @Override public List<TeamMemberRecord> listTeamMembers(String teamId) { return List.of(); }
         @Override public List<TeamMemberRecord> addTeamMembers(String teamId, List<MemberSeed> members) { return List.of(); }
         @Override public boolean removeTeamMember(String teamId, String userId) { return false; }
+        @Override public List<PendingExternalTeamMemberRecord> listPendingExternalTeamMembers(String teamId) { return List.of(); }
+        @Override public PendingExternalTeamMemberRecord addPendingExternalTeamMember(String teamId, PendingExternalMemberSeed member) { throw new UnsupportedOperationException(); }
+        @Override public boolean removePendingExternalTeamMember(String teamId, String pendingMemberId) { return false; }
         @Override public void assignRole(String userId, String role, RoleCatalog.Scope scope, String scopeId) { throw new UnsupportedOperationException(); }
         @Override public Principal resolveSessionPrincipal(String userId, Set<String> narrowedTeams, boolean narrowingRequested) { throw new UnsupportedOperationException(); }
         @Override public Principal resolveOidcPrincipal(String userId) { throw new UnsupportedOperationException(); }
