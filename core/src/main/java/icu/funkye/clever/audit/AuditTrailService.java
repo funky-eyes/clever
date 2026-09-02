@@ -10,6 +10,8 @@ import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.routing.GatewayRequest;
 import java.net.InetSocketAddress;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -51,7 +53,7 @@ public final class AuditTrailService {
             String subject = principal == null ? null : principal.subject();
             String email = resolveEmail(subject);
             String correlationId = correlationId(request);
-            String contextJson = serializedContext(context);
+            String contextJson = serializedContext(enrichActorContext(context, principal));
             store.append(new AuditRecord(
                     UUID.randomUUID().toString(), System.currentTimeMillis(), correlationId, action,
                     resourceType, resourceId, resourceName, subject, email, singleTeam(principal),
@@ -73,6 +75,55 @@ public final class AuditTrailService {
 
     static JsonNode sanitizeContext(JsonNode context) {
         return sanitize(context, 0);
+    }
+
+    /**
+     * Adds a reserved, authoritative actor chain before the existing sanitizer/fingerprint path.
+     * Caller-provided _actor data is always replaced; permissions and bearer material are never included.
+     */
+    static JsonNode enrichActorContext(JsonNode context, Principal principal) {
+        if (principal == null || !principal.authenticated()) return context;
+        ObjectNode result;
+        if (context instanceof ObjectNode object) {
+            result = object.deepCopy();
+        } else {
+            result = JSON.createObjectNode();
+            if (context != null && !context.isNull()) result.set("details", context.deepCopy());
+        }
+
+        ObjectNode actor = result.putObject("_actor");
+        if (principal.subject() != null && !principal.subject().isBlank()) actor.put("subject", principal.subject());
+        if (principal.credentialType() != null) {
+            actor.put("credential_type", principal.credentialType().name().toLowerCase(Locale.ROOT));
+        }
+        actor.put("delegated", principal.delegatedWorkload());
+
+        if (principal.userIdentity() != null) {
+            var user = principal.userIdentity();
+            ObjectNode node = actor.putObject("user");
+            node.put("id", user.id());
+            putOptional(node, "username", user.username());
+            putOptional(node, "email", user.email());
+            putOptional(node, "display_name", user.displayName());
+        }
+        if (principal.workloadIdentity() != null) {
+            var workload = principal.workloadIdentity();
+            ObjectNode node = actor.putObject("workload");
+            node.put("id", workload.id());
+            node.put("kind", workload.kind().name().toLowerCase(Locale.ROOT));
+            putOptional(node, "name", workload.name());
+        }
+
+        if (principal.teams() == null) {
+            actor.put("team_scope", "all");
+        } else {
+            actor.put("team_scope", "restricted");
+            ArrayNode teams = actor.putArray("team_ids");
+            ArrayList<String> sorted = new ArrayList<>(principal.teams());
+            sorted.sort(Comparator.naturalOrder());
+            sorted.forEach(teams::add);
+        }
+        return result;
     }
 
     private static JsonNode sanitize(JsonNode value, int depth) {
@@ -150,6 +201,10 @@ public final class AuditTrailService {
     private static String singleTeam(Principal principal) {
         if (principal == null || principal.teams() == null || principal.teams().size() != 1) return null;
         return principal.teams().iterator().next();
+    }
+
+    private static void putOptional(ObjectNode node, String name, String value) {
+        if (value != null && !value.isBlank()) node.put(name, value);
     }
 
     private static String truncate(String value, int max) {

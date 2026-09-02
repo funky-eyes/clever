@@ -8,8 +8,7 @@ import icu.funkye.clever.mcp.McpServiceException;
 import icu.funkye.clever.oauth.GatewayOAuthStore;
 import icu.funkye.clever.oauth.RegisteredOAuthClient;
 import icu.funkye.clever.registry.GatewayRecord;
-import java.io.ByteArrayOutputStream;
-import java.io.InputStream;
+import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -238,9 +237,16 @@ final class GatewayOAuthClientResolver {
                 .POST(HttpRequest.BodyPublishers.ofString(requestBody.toString(), StandardCharsets.UTF_8))
                 .build();
         // RFC 7591 registration is not automatically retried: a lost success response can otherwise create duplicate clients.
-        HttpResponse<InputStream> response = client.send(request, HttpResponse.BodyHandlers.ofInputStream());
-        String body;
-        try (InputStream stream = response.body()) { body = readBounded(stream, maxResponseBytes); }
+        HttpResponse<byte[]> response;
+        try {
+            response = BoundedHttpClient.send(client, request, requestTimeout, maxResponseBytes);
+        } catch (IOException e) {
+            if (BoundedHttpClient.isResponseLimitFailure(e)) {
+                throw new McpServiceException(-32001, "OAuth response exceeds CLEVER_OAUTH_MAX_RESPONSE_BYTES");
+            }
+            throw e;
+        }
+        String body = new String(response.body(), StandardCharsets.UTF_8);
         if (response.statusCode() != 200 && response.statusCode() != 201) {
             throw new McpServiceException(-32001,
                     "OAuth Dynamic Client Registration failed with HTTP " + response.statusCode());
@@ -317,9 +323,16 @@ final class GatewayOAuthClientResolver {
 
     private AuthorizationServerMetadata fetchMetadata(String issuer, URI discoveryUri) throws Exception {
         URI target = targetPolicy.validate(discoveryUri.toString());
-        HttpResponse<InputStream> response = getWithRetries(target);
-        String body;
-        try (InputStream stream = response.body()) { body = readBounded(stream, maxResponseBytes); }
+        HttpResponse<byte[]> response;
+        try {
+            response = getWithRetries(target);
+        } catch (IOException e) {
+            if (BoundedHttpClient.isResponseLimitFailure(e)) {
+                throw new McpServiceException(-32001, "OAuth response exceeds CLEVER_OAUTH_MAX_RESPONSE_BYTES");
+            }
+            throw e;
+        }
+        String body = new String(response.body(), StandardCharsets.UTF_8);
         if (response.statusCode() != 200) {
             throw new McpServiceException(-32001,
                     "OAuth metadata discovery failed with HTTP " + response.statusCode());
@@ -353,17 +366,16 @@ final class GatewayOAuthClientResolver {
                 node.path("authorization_response_iss_parameter_supported").asBoolean(false));
     }
 
-    private HttpResponse<InputStream> getWithRetries(URI target) throws Exception {
-        HttpResponse<InputStream> last = null;
+    private HttpResponse<byte[]> getWithRetries(URI target) throws Exception {
+        HttpResponse<byte[]> last = null;
         for (int attempt = 0; attempt <= maxRetries; attempt++) {
             HttpRequest request = HttpRequest.newBuilder(target)
                     .timeout(requestTimeout)
                     .version(HttpClient.Version.HTTP_2)
                     .header("accept", "application/json")
                     .GET().build();
-            last = client.send(request, HttpResponse.BodyHandlers.ofInputStream());
+            last = BoundedHttpClient.send(client, request, requestTimeout, maxResponseBytes);
             if (!retryable(last.statusCode()) || attempt == maxRetries) return last;
-            try (InputStream stream = last.body()) { readBounded(stream, maxResponseBytes); }
             Thread.sleep(Math.min(1_000L, 100L * (attempt + 1L)));
         }
         return last;
@@ -696,18 +708,6 @@ final class GatewayOAuthClientResolver {
     private static String text(JsonNode node, String field, String fallback) throws McpServiceException {
         String value = optionalText(node, field);
         return value == null ? fallback : value;
-    }
-
-    private static String readBounded(InputStream stream, int maxBytes) throws Exception {
-        ByteArrayOutputStream output = new ByteArrayOutputStream(Math.min(maxBytes, 8192));
-        byte[] buffer = new byte[8192];
-        int total = 0;
-        for (int n; (n = stream.read(buffer)) >= 0;) {
-            total += n;
-            if (total > maxBytes) throw new McpServiceException(-32001, "OAuth response exceeds CLEVER_OAUTH_MAX_RESPONSE_BYTES");
-            output.write(buffer, 0, n);
-        }
-        return output.toString(StandardCharsets.UTF_8);
     }
 
     private static boolean retryable(int status) { return status == 429 || status >= 500; }

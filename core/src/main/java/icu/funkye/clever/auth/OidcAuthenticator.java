@@ -3,14 +3,14 @@ package icu.funkye.clever.auth;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import icu.funkye.clever.config.CleverConfig;
-import java.io.ByteArrayOutputStream;
+import icu.funkye.clever.upstream.BoundedHttpClient;
 import java.io.IOException;
-import java.io.InputStream;
 import java.math.BigInteger;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyFactory;
 import java.security.MessageDigest;
@@ -22,6 +22,7 @@ import java.time.Instant;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 
@@ -32,6 +33,7 @@ public final class OidcAuthenticator {
     private static final long CLOCK_SKEW_SECONDS = 30;
     private static final int MAX_TOKEN_CHARS = 64 * 1024;
     private static final int MAX_METADATA_BYTES = 2 * 1024 * 1024;
+    private static final Duration DEFAULT_METADATA_DEADLINE = Duration.ofSeconds(10);
     private static final long UNKNOWN_KID_REFRESH_FLOOR_MILLIS = 10_000;
 
     private final Optional<String> issuer;
@@ -42,6 +44,7 @@ public final class OidcAuthenticator {
     private final boolean allowHttp;
     private final long cacheTtlMillis;
     private final HttpClient http;
+    private final Duration metadataDeadline;
     private volatile URI discoveredJwksUri;
     private volatile KeyCache keyCache = new KeyCache(Map.of(), 0, 0);
 
@@ -59,6 +62,24 @@ public final class OidcAuthenticator {
         }
         this.http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5))
                 .followRedirects(HttpClient.Redirect.NEVER).version(HttpClient.Version.HTTP_2).build();
+        this.metadataDeadline = DEFAULT_METADATA_DEADLINE;
+    }
+
+    /** Package-private transport injection for deterministic OIDC HTTP boundary tests. */
+    OidcAuthenticator(String issuer, String audience, URI jwksUri, Duration metadataDeadline, HttpClient http) {
+        this.issuer = Optional.of(Objects.requireNonNull(issuer, "issuer"));
+        this.audience = Optional.of(Objects.requireNonNull(audience, "audience"));
+        this.allowHttp = "http".equalsIgnoreCase(URI.create(issuer).getScheme())
+                || "http".equalsIgnoreCase(Objects.requireNonNull(jwksUri, "jwksUri").getScheme());
+        this.cacheTtlMillis = 1_000;
+        this.allowedDiscoveredJwksHosts = Set.of();
+        this.issuerUri = Optional.of(validatedEndpoint(issuer));
+        this.configuredJwksUri = Optional.of(validatedEndpoint(jwksUri.toString()));
+        this.metadataDeadline = Objects.requireNonNull(metadataDeadline, "metadataDeadline");
+        if (metadataDeadline.isZero() || metadataDeadline.isNegative()) {
+            throw new IllegalArgumentException("metadataDeadline must be positive");
+        }
+        this.http = Objects.requireNonNull(http, "http");
     }
 
     public boolean configured() { return issuer.isPresent() && audience.isPresent(); }
@@ -182,20 +203,25 @@ public final class OidcAuthenticator {
 
     private JsonNode fetchJson(URI uri) throws AuthenticationException {
         try {
-            HttpRequest request = HttpRequest.newBuilder(uri).GET().timeout(Duration.ofSeconds(10))
+            HttpRequest request = HttpRequest.newBuilder(uri).GET().timeout(metadataDeadline)
                     .header("Accept", "application/json").build();
-            HttpResponse<InputStream> response = http.send(request, HttpResponse.BodyHandlers.ofInputStream());
+            HttpResponse<byte[]> response = BoundedHttpClient.send(http, request, metadataDeadline, MAX_METADATA_BYTES);
             if (response.statusCode() < 200 || response.statusCode() >= 300) {
-                try (InputStream ignored = response.body()) { }
                 throw new AuthenticationException("OIDC metadata endpoint returned HTTP " + response.statusCode());
             }
-            try (InputStream body = response.body()) {
-                return JSON.readTree(readLimited(body, MAX_METADATA_BYTES));
-            }
+            return JSON.readTree(response.body());
         } catch (AuthenticationException e) {
             throw e;
         } catch (InterruptedException e) {
-            Thread.currentThread().interrupt(); throw new AuthenticationException("OIDC metadata request interrupted");
+            Thread.currentThread().interrupt();
+            throw new AuthenticationException("OIDC metadata request interrupted");
+        } catch (HttpTimeoutException e) {
+            throw new AuthenticationException("OIDC metadata request timed out");
+        } catch (IOException e) {
+            if (BoundedHttpClient.isResponseLimitFailure(e)) {
+                throw new AuthenticationException("OIDC metadata response is too large");
+            }
+            throw new AuthenticationException("OIDC metadata endpoint unavailable");
         } catch (Exception e) {
             throw new AuthenticationException("OIDC metadata endpoint unavailable");
         }
@@ -212,15 +238,6 @@ public final class OidcAuthenticator {
             throw new IllegalArgumentException("OIDC endpoints must use HTTPS unless CLEVER_OIDC_ALLOW_HTTP=true");
         }
         return uri;
-    }
-
-    private static byte[] readLimited(InputStream input, int max) throws IOException, AuthenticationException {
-        ByteArrayOutputStream out = new ByteArrayOutputStream(); byte[] buffer = new byte[8192]; int total = 0;
-        for (int read; (read = input.read(buffer)) >= 0;) {
-            total += read; if (total > max) throw new AuthenticationException("OIDC metadata response is too large");
-            out.write(buffer, 0, read);
-        }
-        return out.toByteArray();
     }
 
     private static RSAPublicKey rsaKey(String n, String e) throws Exception {

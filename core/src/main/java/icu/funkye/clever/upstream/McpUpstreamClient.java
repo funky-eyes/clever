@@ -3,6 +3,8 @@ package icu.funkye.clever.upstream;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import icu.funkye.clever.auth.IdentityPropagationCodec;
+import icu.funkye.clever.auth.IdentityPropagationSettings;
 import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.mcp.McpGatewayHandler;
@@ -33,7 +35,7 @@ import java.util.concurrent.atomic.AtomicLong;
 public final class McpUpstreamClient {
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final Set<String> PROTECTED_HEADERS = Set.of(
-            "host", "content-length", "content-type", "accept", "authorization",
+            "host", "content-length", "content-type", "accept", "authorization", "clever-workload-authorization",
             "mcp-protocol-version", "mcp-method", "mcp-name", "mcp-session-id", "last-event-id");
     private static final Set<String> PASSTHROUGH_HEADERS = Set.of("traceparent", "tracestate", "baggage");
 
@@ -43,6 +45,7 @@ public final class McpUpstreamClient {
     private final UpstreamTargetPolicy targetPolicy;
     private final GatewayOAuthTokenProvider oauthTokenProvider;
     private final PerUserCredentialProvider perUserCredentialProvider;
+    private final IdentityPropagationSettings identityPropagation;
     private final PlatformRuntimeMetrics metrics;
     private final TelemetryTracer tracer;
     private final AtomicLong ids = new AtomicLong();
@@ -77,6 +80,7 @@ public final class McpUpstreamClient {
                 config.upstreamAllowedPrivateHosts(), config.upstreamAllowPrivateNetworks());
         this.oauthTokenProvider = java.util.Objects.requireNonNull(oauthTokenProvider, "oauthTokenProvider");
         this.perUserCredentialProvider = VaultPerUserCredentialProvider.fromSystem();
+        this.identityPropagation = IdentityPropagationSettings.fromSystem();
         this.metrics = java.util.Objects.requireNonNull(metrics, "metrics");
         this.tracer = java.util.Objects.requireNonNull(tracer, "tracer");
     }
@@ -105,12 +109,22 @@ public final class McpUpstreamClient {
                       UpstreamTargetPolicy targetPolicy, GatewayOAuthTokenProvider oauthTokenProvider,
                       PlatformRuntimeMetrics metrics, TelemetryTracer tracer,
                       PerUserCredentialProvider perUserCredentialProvider) {
-        this.client = client;
-        this.requestTimeout = requestTimeout;
+        this(client, requestTimeout, maxResponseBytes, targetPolicy, oauthTokenProvider, metrics, tracer,
+                perUserCredentialProvider, IdentityPropagationSettings.disabled());
+    }
+
+    McpUpstreamClient(HttpClient client, Duration requestTimeout, int maxResponseBytes,
+                      UpstreamTargetPolicy targetPolicy, GatewayOAuthTokenProvider oauthTokenProvider,
+                      PlatformRuntimeMetrics metrics, TelemetryTracer tracer,
+                      PerUserCredentialProvider perUserCredentialProvider,
+                      IdentityPropagationSettings identityPropagation) {
+        this.client = java.util.Objects.requireNonNull(client, "client");
+        this.requestTimeout = java.util.Objects.requireNonNull(requestTimeout, "requestTimeout");
         this.maxResponseBytes = maxResponseBytes;
-        this.targetPolicy = targetPolicy;
-        this.oauthTokenProvider = oauthTokenProvider;
+        this.targetPolicy = java.util.Objects.requireNonNull(targetPolicy, "targetPolicy");
+        this.oauthTokenProvider = java.util.Objects.requireNonNull(oauthTokenProvider, "oauthTokenProvider");
         this.perUserCredentialProvider = java.util.Objects.requireNonNull(perUserCredentialProvider, "perUserCredentialProvider");
+        this.identityPropagation = java.util.Objects.requireNonNull(identityPropagation, "identityPropagation");
         this.metrics = java.util.Objects.requireNonNull(metrics, "metrics");
         this.tracer = java.util.Objects.requireNonNull(tracer, "tracer");
     }
@@ -125,7 +139,18 @@ public final class McpUpstreamClient {
 
     public JsonNode invoke(GatewayRecord gateway, String method, String name, JsonNode params,
                            GatewayRequest inbound) throws Exception {
+        return invoke(gateway, method, name, params, inbound, null);
+    }
+
+    /**
+     * Invokes one MCP operation and optionally identifies the already-authorized team-scoped entity being invoked.
+     * The team id is used only as identity context; it never performs or replaces the local authorization decision.
+     */
+    public JsonNode invoke(GatewayRecord gateway, String method, String name, JsonNode params,
+                           GatewayRequest inbound, String identityTeamId) throws Exception {
         URI uri = targetPolicy.validate(gateway.url());
+        Principal upstreamPrincipal = inbound == null || inbound.principal() == null
+                ? Principal.anonymous() : inbound.principal();
         String requestId = Long.toString(ids.incrementAndGet());
         ObjectNode body = JSON.createObjectNode();
         body.put("jsonrpc", "2.0");
@@ -145,6 +170,10 @@ public final class McpUpstreamClient {
         if (!meta.path("io.modelcontextprotocol/clientCapabilities").isObject()) {
             meta.putObject("io.modelcontextprotocol/clientCapabilities");
         }
+        // io.clever/identity is a reserved trust-boundary field. Caller-provided values are removed even when
+        // propagation is disabled, and enabled values are rebuilt solely from the authenticated Principal.
+        IdentityPropagationCodec.applyMcpMeta(meta,
+                identityPropagation.mcpMetaEnabled() ? upstreamPrincipal : null, identityTeamId);
         body.set("params", requestParams);
 
         HttpRequest.Builder builder = HttpRequest.newBuilder(uri)
@@ -162,7 +191,8 @@ public final class McpUpstreamClient {
         if (inbound != null) {
             inbound.headers().forEach((header, values) -> {
                 String lower = header.toLowerCase(Locale.ROOT);
-                if (removed.contains(lower) || PROTECTED_HEADERS.contains(lower)) return;
+                if (removed.contains(lower) || PROTECTED_HEADERS.contains(lower)
+                        || IdentityPropagationCodec.reservedHeader(lower)) return;
                 if (!(lower.startsWith("mcp-param-") || PASSTHROUGH_HEADERS.contains(lower))) return;
                 if (tracer.enabled() && ("traceparent".equals(lower) || "tracestate".equals(lower))) return;
                 for (String value : values) builder.header(header, value);
@@ -172,9 +202,9 @@ public final class McpUpstreamClient {
         // Authentication credentials are injected only through the typed credential resolver. Generic
         // addHeaders remains subject to PROTECTED_HEADERS and therefore cannot spoof Authorization.
         Map<String,String> perUserCredentials = Map.of();
-        if (!oauth && inbound != null && inbound.principal() != null && inbound.principal().authenticated()) {
+        if (!oauth && inbound != null && upstreamPrincipal.authenticated()) {
             try {
-                perUserCredentials = perUserCredentialProvider.resolve(gateway, inbound.principal());
+                perUserCredentials = perUserCredentialProvider.resolve(gateway, upstreamPrincipal);
             } catch (Exception ignored) {
                 // Context Forge #5651 semantics: Vault lookup failure must not make an otherwise valid static
                 // gateway credential unavailable. Never log request-scoped credential material.
@@ -184,13 +214,20 @@ public final class McpUpstreamClient {
         GatewayCredentialResolver.apply(builder, gateway, perUserCredentials);
         for (Map.Entry<String, String> entry : gateway.addHeaders().entrySet()) {
             String lower = entry.getKey().toLowerCase(Locale.ROOT);
-            if (removed.contains(lower) || PROTECTED_HEADERS.contains(lower)) continue;
+            if (removed.contains(lower) || PROTECTED_HEADERS.contains(lower)
+                    || IdentityPropagationCodec.reservedHeader(lower)) continue;
             // OAuth owns the upstream Authorization header. Never let a stale static credential
             // override the freshly acquired token.
             if (oauth && "authorization".equals(lower)) continue;
             builder.header(entry.getKey(), entry.getValue());
         }
-        Principal upstreamPrincipal = inbound == null ? Principal.anonymous() : inbound.principal();
+        if (identityPropagation.headerMode() != IdentityPropagationCodec.HeaderMode.NONE) {
+            IdentityPropagationCodec.headers(upstreamPrincipal, identityPropagation.headerMode(), identityTeamId)
+                    .forEach((header, value) -> {
+                        if (!removed.contains(header.toLowerCase(Locale.ROOT))) builder.setHeader(header, value);
+                    });
+        }
+
         String inboundAuthorization = inbound == null ? null : inbound.header("authorization");
         GatewayOAuthTokenProvider.ResolvedAccessToken oauthCredential = null;
         if (oauth) {
@@ -253,12 +290,12 @@ public final class McpUpstreamClient {
     }
 
     public JsonNode invoke(GatewayRecord gateway, String method) throws Exception {
-        return invoke(gateway, method, null, JSON.createObjectNode(), null);
+        return invoke(gateway, method, null, JSON.createObjectNode(), null, null);
     }
 
     /** Invokes a discovery/list method while preserving the authenticated Clever caller for user-scoped OAuth. */
     public JsonNode invoke(GatewayRecord gateway, String method, GatewayRequest inbound) throws Exception {
-        return invoke(gateway, method, null, JSON.createObjectNode(), inbound);
+        return invoke(gateway, method, null, JSON.createObjectNode(), inbound, gateway == null ? null : gateway.teamId());
     }
 
     private UpstreamResponse send(HttpRequest.Builder builder, String body, String method) throws Exception {
@@ -393,5 +430,6 @@ public final class McpUpstreamClient {
         for (String value : values) result.add(value.toLowerCase(Locale.ROOT));
         return result;
     }
+
     private record UpstreamResponse(int statusCode, HttpHeaders headers, String body) { }
 }

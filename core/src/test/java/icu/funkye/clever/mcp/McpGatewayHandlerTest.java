@@ -4,6 +4,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import icu.funkye.clever.auth.CredentialType;
+import icu.funkye.clever.auth.Principal;
+import icu.funkye.clever.auth.WorkloadIdentity;
+import icu.funkye.clever.auth.WorkloadKind;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
@@ -11,6 +15,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
 
 class McpGatewayHandlerTest {
@@ -29,6 +34,37 @@ class McpGatewayHandlerTest {
         assertThat(body.path("result").path("ttlMs").asInt()).isZero();
         assertThat(body.path("result").path("_meta")
                 .path("io.modelcontextprotocol/serverInfo").path("name").asText()).isEqualTo("clever");
+    }
+
+    @Test
+    void restrictedWorkloadCannotBypassVirtualServerScopeThroughGlobalMcp() throws Exception {
+        Principal workload = new Principal(
+                "agent-1", CredentialType.WORKLOAD_TOKEN, Set.of("tools.read"), Map.of(), Set.of("finance"), false,
+                null, new WorkloadIdentity("agent-1", WorkloadKind.AGENT, "Finance Agent", Set.of("server-a")));
+        GatewayRequest scoped = request("server/discover", Map.of(), Map.of(), "2026-07-28")
+                .withPrincipal(workload);
+        McpGatewayHandler handler = new McpGatewayHandler(
+                McpGatewayService.empty(JSON), null, false, null, null, PlatformRuntimeMetrics.disabled());
+
+        GatewayResponse response = handler.handle(scoped);
+
+        assertThat(response.status()).isEqualTo(403);
+        assertThat(JSON.readTree(response.body()).path("detail").asText()).contains("Virtual Server");
+    }
+
+    @Test
+    void explicitlyUnrestrictedWorkloadMayUseGlobalMcp() throws Exception {
+        Principal workload = new Principal(
+                "agent-1", CredentialType.WORKLOAD_TOKEN, Set.of("tools.read"), Map.of(), Set.of("finance"), false,
+                null, new WorkloadIdentity("agent-1", WorkloadKind.AGENT, "Finance Agent", null));
+        GatewayRequest unrestricted = request("server/discover", Map.of(), Map.of(), "2026-07-28")
+                .withPrincipal(workload);
+        McpGatewayHandler handler = new McpGatewayHandler(
+                McpGatewayService.empty(JSON), null, false, null, null, PlatformRuntimeMetrics.disabled());
+
+        GatewayResponse response = handler.handle(unrestricted);
+
+        assertThat(response.status()).isEqualTo(200);
     }
 
     @Test
@@ -97,7 +133,6 @@ class McpGatewayHandlerTest {
 
         assertThat(response.status()).isEqualTo(406);
     }
-
 
     @Test
     void recordsBoundedMcpMethodOutcomeMetrics() throws Exception {

@@ -5,5 +5,6 @@ public enum CredentialType {
     BOOTSTRAP_SESSION,
     SESSION,
     OIDC,
-    API_TOKEN
+    API_TOKEN,
+    WORKLOAD_TOKEN
 }

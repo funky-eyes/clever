@@ -25,6 +25,10 @@ import icu.funkye.clever.auth.LoginProtectionStore;
 import icu.funkye.clever.auth.SessionTokenService;
 import icu.funkye.clever.auth.SessionTokenStore;
 import icu.funkye.clever.auth.TokenApi;
+import icu.funkye.clever.auth.WorkloadCredentialService;
+import icu.funkye.clever.auth.WorkloadCredentialStore;
+import icu.funkye.clever.auth.WorkloadManagementApi;
+import icu.funkye.clever.auth.WorkloadStore;
 import icu.funkye.clever.audit.AuditApi;
 import icu.funkye.clever.audit.AuditRetentionService;
 import icu.funkye.clever.audit.AuditRetentionSettings;
@@ -117,6 +121,9 @@ public final class CleverApplication {
         NotificationJournal notificationJournal = stores.require(NotificationJournal.class);
         RegistryChangePublisher registryChanges = new RegistryChangePublisher(notificationJournal, store, serverStore);
         ApiTokenStore tokenStore = stores.require(ApiTokenStore.class);
+        WorkloadStore workloadStore = stores.require(WorkloadStore.class);
+        WorkloadCredentialStore workloadCredentialStore = stores.require(WorkloadCredentialStore.class);
+        WorkloadCredentialService workloadCredentials = new WorkloadCredentialService(workloadStore, workloadCredentialStore);
         IdentityStore identities = stores.require(IdentityStore.class);
         LoginProtectionStore loginProtection = stores.require(LoginProtectionStore.class);
         LoginProtectionSettings loginProtectionSettings = LoginProtectionSettings.fromSystem();
@@ -132,7 +139,7 @@ public final class CleverApplication {
         identities.ensureBuiltInRoles();
         seedBootstrapAdmin(config, identities, passwordPolicy);
         LocalJwtService jwt = new LocalJwtService(config.jwtSecret());
-        AuthService auth = new AuthService(config, jwt, tokenStore, identities, sessions);
+        AuthService auth = new AuthService(config, jwt, tokenStore, identities, sessions, workloadCredentials);
         TelemetryTracer telemetry = TelemetryTracer.fromSystem(platformMetrics);
         AuditTrailStore auditStore = stores.require(AuditTrailStore.class);
         AuditTrailService audit = new AuditTrailService(auditStore, identities, platformMetrics);
@@ -189,13 +196,14 @@ public final class CleverApplication {
         if (grpcServices != null) {
             new GrpcManagementApi(grpcServices, auth, identities, grpcTargets, grpcReflection, audit).register(router);
         }
-        new ServerManagementApi(serverStore, serverRegistry, auth, identities, registryChanges, audit).register(router);
+        new ServerManagementApi(serverStore, serverRegistry, auth, identities, registryChanges, audit, workloadStore).register(router);
         new TokenApi(auth, tokenStore, jwt, audit).register(router);
         new AuthApi(identities, jwt, config, loginProtection, loginProtectionSettings, sessions).register(router);
         new PasswordApi(auth, identities, localCredentials, loginProtection, loginProtectionSettings, passwordPolicy).register(router);
         new PasswordResetApi(passwordResetService).register(router);
         new GatewayOAuthApi(auth, store, gatewayOAuth, gatewayOAuthStore, gatewayRegistry, audit).register(router);
         new IdentityAdminApi(auth, identities, audit, passwordPolicy).register(router);
+        new WorkloadManagementApi(auth, workloadStore, workloadCredentials, audit).register(router);
         new SearchApi(auth, store, identities, serverStore, roots, localCatalog, a2aAgents).register(router);
         new CatalogApi(auth, store, gatewayRegistry, identities, config).register(router);
         new PluginApi(auth, plugins).register(router);

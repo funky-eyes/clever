@@ -12,7 +12,9 @@ public record Principal(
         Set<String> permissions,
         Map<String, Set<String>> teamPermissions,
         Set<String> teams,
-        boolean adminBypass) {
+        boolean adminBypass,
+        UserIdentity userIdentity,
+        WorkloadIdentity workloadIdentity) {
 
     public Principal {
         permissions = Set.copyOf(permissions == null ? Set.of() : permissions);
@@ -22,20 +24,53 @@ public record Principal(
         }
         teamPermissions = Map.copyOf(scoped);
         teams = teams == null ? null : Set.copyOf(teams);
+        if (userIdentity != null && subject != null && !subject.equals(userIdentity.id())) {
+            throw new IllegalArgumentException("principal subject must match user identity id");
+        }
+    }
+
+    /** Compatibility constructor for authenticated user identities before workload binding. */
+    public Principal(String subject, CredentialType credentialType, Set<String> permissions,
+                     Map<String, Set<String>> teamPermissions, Set<String> teams, boolean adminBypass,
+                     UserIdentity userIdentity) {
+        this(subject, credentialType, permissions, teamPermissions, teams, adminBypass, userIdentity, null);
+    }
+
+    /** Compatibility constructor for callers that do not yet attach authoritative identity metadata. */
+    public Principal(String subject, CredentialType credentialType, Set<String> permissions,
+                     Map<String, Set<String>> teamPermissions, Set<String> teams, boolean adminBypass) {
+        this(subject, credentialType, permissions, teamPermissions, teams, adminBypass, null, null);
     }
 
     /** Compatibility constructor for API/bootstrap identities whose permissions apply to their whole token scope. */
     public Principal(String subject, CredentialType credentialType, Set<String> permissions,
                      Set<String> teams, boolean adminBypass) {
-        this(subject, credentialType, permissions, Map.of(), teams, adminBypass);
+        this(subject, credentialType, permissions, Map.of(), teams, adminBypass, null, null);
     }
 
     public static Principal anonymous() {
-        return new Principal(null, CredentialType.ANONYMOUS, Set.of(), Map.of(), Set.of(), false);
+        return new Principal(null, CredentialType.ANONYMOUS, Set.of(), Map.of(), Set.of(), false, null, null);
     }
 
     public static Principal bootstrap() {
-        return new Principal("bootstrap", CredentialType.BOOTSTRAP_SESSION, Set.of("*"), Map.of(), null, true);
+        return new Principal("bootstrap", CredentialType.BOOTSTRAP_SESSION, Set.of("*"), Map.of(), null, true, null, null);
+    }
+
+    public Principal withUserIdentity(UserIdentity identity) {
+        if (identity == null) return this;
+        return new Principal(subject, credentialType, permissions, teamPermissions, teams, adminBypass,
+                identity, workloadIdentity);
+    }
+
+    Principal withWorkloadIdentity(WorkloadIdentity identity) {
+        if (identity == null) return this;
+        return new Principal(subject, credentialType, permissions, teamPermissions, teams, adminBypass,
+                userIdentity, identity);
+    }
+
+    /** True when the authenticated request carries both a human and a workload/agent identity. */
+    public boolean delegatedWorkload() {
+        return userIdentity != null && workloadIdentity != null;
     }
 
     public boolean authenticated() { return credentialType != CredentialType.ANONYMOUS; }
@@ -53,12 +88,15 @@ public record Principal(
     }
 
     /**
-     * Global-only control-plane permission. Team-role assignments never satisfy this gate. API-token
-     * permissions are flattened into {@code permissions}, so any token with an explicit scope
-     * ({@code teams != null}, including public-only and team-scoped tokens) is intentionally rejected.
+     * Global-only control-plane permission. Scoped API/workload credentials and a human request narrowed by a
+     * workload never satisfy global control-plane gates merely because the effective permission set contains the
+     * action name.
      */
     public boolean hasGlobalPermission(String permission) {
-        if (credentialType == CredentialType.API_TOKEN && teams != null) return false;
+        boolean scopedCredential = credentialType == CredentialType.API_TOKEN
+                || credentialType == CredentialType.WORKLOAD_TOKEN
+                || workloadIdentity != null;
+        if (scopedCredential && teams != null) return false;
         return permissions.contains("*") || permissions.contains(permission);
     }
 

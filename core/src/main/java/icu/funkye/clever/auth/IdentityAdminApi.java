@@ -52,6 +52,11 @@ public final class IdentityAdminApi {
         router.get("/teams/{id}/members", secure("teams.read", this::listMembers));
         router.post("/teams/{id}/members", secure("teams.manage_members", AuditAction.UPDATE, "team", this::addMembers));
         router.delete("/teams/{id}/members/{user}", secure("teams.manage_members", AuditAction.UPDATE, "team", this::removeMember));
+        router.get("/teams/{id}/external-members", secure("teams.read", this::listExternalMembers));
+        router.post("/teams/{id}/external-members",
+                secure("teams.manage_members", AuditAction.UPDATE, "team", this::addExternalMember));
+        router.delete("/teams/{id}/external-members/{pending}",
+                secure("teams.manage_members", AuditAction.UPDATE, "team", this::removeExternalMember));
     }
 
     private GatewayHandler secure(String permission, GatewayHandler delegate) {
@@ -164,7 +169,6 @@ public final class IdentityAdminApi {
         ObjectNode response = teamJson(team, identities.listTeamMembers(team.id()).size());
         ArrayNode added = response.putArray("members_added");
         for (TeamMemberRecord member : identities.listTeamMembers(team.id())) added.add(memberJson(member));
-        // Clever intentionally has no invitation subsystem: every seeded member must already exist locally.
         response.putArray("invitations_sent");
         return GatewayResponse.json(201, response.toString());
     }
@@ -217,6 +221,40 @@ public final class IdentityAdminApi {
                 : error(404, "Team member not found");
     }
 
+    private GatewayResponse listExternalMembers(GatewayRequest request) throws Exception {
+        String teamId = request.pathParam("id");
+        if (identities.findTeam(teamId).isEmpty()) return error(404, "Team not found");
+        if (!teamVisible(request.principal(), teamId)) return error(403, "Team access denied");
+        ArrayNode members = JSON.createArrayNode();
+        for (PendingExternalTeamMemberRecord member : identities.listPendingExternalTeamMembers(teamId)) {
+            members.add(externalMemberJson(member));
+        }
+        ObjectNode response = JSON.createObjectNode();
+        response.set("external_members", members);
+        response.put("total", members.size());
+        return GatewayResponse.json(200, response.toString());
+    }
+
+    private GatewayResponse addExternalMember(GatewayRequest request) throws Exception {
+        String teamId = request.pathParam("id");
+        if (!hasTeamPermission(request.principal(), "teams.manage_members", teamId)) {
+            return error(403, "Missing permission for team scope");
+        }
+        PendingExternalMemberSeed seed = pendingExternalMemberSeed(objectBody(request));
+        PendingExternalTeamMemberRecord member = identities.addPendingExternalTeamMember(teamId, seed);
+        return GatewayResponse.json(201, externalMemberJson(member).toString());
+    }
+
+    private GatewayResponse removeExternalMember(GatewayRequest request) throws Exception {
+        String teamId = request.pathParam("id");
+        if (!hasTeamPermission(request.principal(), "teams.manage_members", teamId)) {
+            return error(403, "Missing permission for team scope");
+        }
+        return identities.removePendingExternalTeamMember(teamId, request.pathParam("pending"))
+                ? GatewayResponse.json(200, "{\"message\":\"Pending external Team member removed\"}")
+                : error(404, "Pending external Team member not found");
+    }
+
     private static boolean hasTeamPermission(Principal principal, String permission, String teamId) {
         if (principal.adminBypass()) return true;
         return principal.teams() != null && principal.teams().contains(teamId)
@@ -242,6 +280,12 @@ public final class IdentityAdminApi {
         String identifier = firstText(node, "user_id", "email", "username", "identifier");
         if (identifier == null) throw new IllegalArgumentException("member requires user_id, email, username, or identifier");
         return new MemberSeed(identifier, nullableText(node, "role"));
+    }
+
+    private static PendingExternalMemberSeed pendingExternalMemberSeed(JsonNode node) {
+        if (node == null || !node.isObject()) throw new IllegalArgumentException("external member must be an object");
+        return new PendingExternalMemberSeed(requiredText(node, "issuer"), nullableText(node, "subject"),
+                nullableText(node, "verified_email"), nullableText(node, "role"));
     }
 
     private static String firstText(JsonNode node, String... names) {
@@ -276,6 +320,22 @@ public final class IdentityAdminApi {
         node.put("team_id", member.teamId()); node.put("user_id", member.userId());
         node.put("username", member.username()); if (member.email() != null) node.put("email", member.email());
         node.put("role", member.role()); node.put("joined_at", member.joinedAt()); return node;
+    }
+
+    private static ObjectNode externalMemberJson(PendingExternalTeamMemberRecord member) {
+        ObjectNode node = JSON.createObjectNode();
+        node.put("id", member.id());
+        node.put("team_id", member.teamId());
+        node.put("issuer", member.issuer());
+        node.put("match_type", member.matchType());
+        if ("subject".equals(member.matchType())) {
+            node.put("subject", member.matchValue());
+        } else {
+            node.put("verified_email", member.matchValue());
+        }
+        node.put("role", member.role());
+        node.put("created_at", member.createdAt());
+        return node;
     }
 
     private static ObjectNode objectBody(GatewayRequest request) throws Exception {

@@ -68,6 +68,14 @@ public final class McpGatewayHandler implements GatewayHandler {
             }
             request = request.withPrincipal(principal);
         }
+        Principal principal = request.principal();
+        if (principal.workloadIdentity() != null && serverId == null
+                && !principal.workloadIdentity().unrestrictedServers()) {
+            // A scoped workload must enter through /servers/{id}/mcp so the Virtual Server association boundary
+            // is evaluated before any global catalog operation. Otherwise the global endpoint would bypass its allowlist.
+            return observed("other", "client_error", started,
+                    forbidden("Workload is restricted to authorized Virtual Server endpoints"));
+        }
         McpEnvelope envelope;
         try {
             envelope = validator.validate(request);
@@ -225,6 +233,11 @@ public final class McpGatewayHandler implements GatewayHandler {
                 "content-type", "application/json; charset=utf-8",
                 "www-authenticate", "Bearer realm=\"clever-mcp\""),
                 body.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    }
+
+    private static GatewayResponse forbidden(String message) {
+        ObjectNode body = JSON.createObjectNode().put("detail", message == null ? "Forbidden" : message);
+        return GatewayResponse.json(403, body.toString());
     }
 
     private static ObjectNode rpcError(JsonNode id, int code, String message) {

@@ -17,10 +17,10 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
 /** Shared bounded full-body transport for JDK HttpClient streaming-response call sites. */
-final class BoundedHttpClient {
+public final class BoundedHttpClient {
     private BoundedHttpClient() { }
 
-    static HttpResponse<byte[]> send(HttpClient client, HttpRequest request, Duration deadline, int maxBytes)
+    public static HttpResponse<byte[]> send(HttpClient client, HttpRequest request, Duration deadline, int maxBytes)
             throws IOException, InterruptedException {
         Objects.requireNonNull(client, "client");
         Objects.requireNonNull(request, "request");
@@ -48,7 +48,7 @@ final class BoundedHttpClient {
         }
     }
 
-    static boolean isResponseLimitFailure(Throwable failure) {
+    public static boolean isResponseLimitFailure(Throwable failure) {
         for (Throwable current = failure; current != null; current = current.getCause()) {
             if (current instanceof ResponseLimitException) return true;
         }

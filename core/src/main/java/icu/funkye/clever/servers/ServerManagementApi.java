@@ -10,10 +10,11 @@ import icu.funkye.clever.auth.AuthenticationException;
 import icu.funkye.clever.auth.IdentityStore;
 import icu.funkye.clever.auth.PermissionPolicy;
 import icu.funkye.clever.auth.Principal;
+import icu.funkye.clever.auth.UserRecord;
+import icu.funkye.clever.auth.WorkloadStore;
 import icu.funkye.clever.audit.AuditAction;
 import icu.funkye.clever.audit.AuditTrailService;
 import icu.funkye.clever.audit.ManagementAuditSupport;
-import icu.funkye.clever.auth.UserRecord;
 import icu.funkye.clever.registry.OptimisticLockException;
 import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.routing.GatewayHandler;
@@ -41,27 +42,36 @@ public final class ServerManagementApi {
     private final IdentityStore identities;
     private final RegistryChangePublisher changes;
     private final AuditTrailService audit;
+    private final WorkloadStore workloads;
 
     public ServerManagementApi(ServerStore store, ServerRegistryService registry,
                                AuthService auth, IdentityStore identities) {
-        this(store, registry, auth, identities, null, null);
+        this(store, registry, auth, identities, null, null, null);
     }
 
     public ServerManagementApi(ServerStore store, ServerRegistryService registry,
                                AuthService auth, IdentityStore identities,
                                RegistryChangePublisher changes) {
-        this(store, registry, auth, identities, changes, null);
+        this(store, registry, auth, identities, changes, null, null);
     }
 
     public ServerManagementApi(ServerStore store, ServerRegistryService registry,
                                AuthService auth, IdentityStore identities,
                                RegistryChangePublisher changes, AuditTrailService audit) {
+        this(store, registry, auth, identities, changes, audit, null);
+    }
+
+    public ServerManagementApi(ServerStore store, ServerRegistryService registry,
+                               AuthService auth, IdentityStore identities,
+                               RegistryChangePublisher changes, AuditTrailService audit,
+                               WorkloadStore workloads) {
         this.store = store;
         this.registry = registry;
         this.auth = auth;
         this.identities = identities;
         this.changes = changes;
         this.audit = audit;
+        this.workloads = workloads;
     }
 
     public void register(Router router) {
@@ -237,6 +247,9 @@ public final class ServerManagementApi {
         if (!PermissionPolicy.can(request.principal(), "servers.delete", existing.visibility(),
                 existing.teamId(), existing.ownerId())) {
             return error(403, "Missing permission for Server scope");
+        }
+        if (workloads != null && workloads.referencesServer(existing.id())) {
+            return error(409, "Server is referenced by a Workload; remove the Workload Server assignment before deletion");
         }
         if (!store.delete(existing.id())) return error(404, "Server not found");
         ObjectNode result = JSON.createObjectNode();

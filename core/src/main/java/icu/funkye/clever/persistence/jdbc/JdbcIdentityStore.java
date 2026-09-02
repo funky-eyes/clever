@@ -4,6 +4,8 @@ import icu.funkye.clever.auth.AuthenticationException;
 import icu.funkye.clever.auth.CredentialType;
 import icu.funkye.clever.auth.IdentityStore;
 import icu.funkye.clever.auth.MemberSeed;
+import icu.funkye.clever.auth.PendingExternalMemberSeed;
+import icu.funkye.clever.auth.PendingExternalTeamMemberRecord;
 import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.auth.RoleAssignmentSeed;
 import icu.funkye.clever.auth.RoleCatalog;
@@ -11,13 +13,13 @@ import icu.funkye.clever.auth.TeamMemberRecord;
 import icu.funkye.clever.auth.TeamRecord;
 import icu.funkye.clever.auth.UserRecord;
 import icu.funkye.clever.persistence.StableKeyHash;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Savepoint;
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -164,35 +166,54 @@ public final class JdbcIdentityStore implements IdentityStore {
         if (issuer == null || issuer.isBlank() || issuer.length() > 1024) throw new AuthenticationException("Invalid OIDC issuer");
         if (subject == null || subject.isBlank() || subject.length() > 1024) throw new AuthenticationException("Invalid OIDC subject");
         return inTransaction(connection -> {
+            String verifiedEmail = emailVerified ? normalizeOptional(email) : null;
+            List<PendingExternalTeamMemberRecord> pending = matchingPendingExternalMembers(
+                    connection, issuer, subject, verifiedEmail);
             Optional<String> mapped = findExternalUserId(connection, issuer, subject);
-            if (mapped.isPresent()) return requireUser(connection, mapped.orElseThrow());
-            if (!jitProvisioning) throw new AuthenticationException("OIDC identity is not provisioned");
+            if (mapped.isPresent()) {
+                String userId = mapped.orElseThrow();
+                consumePendingExternalMembers(connection, userId, pending);
+                return requireUser(connection, userId);
+            }
+            if (!jitProvisioning && pending.isEmpty()) {
+                throw new AuthenticationException("OIDC identity is not provisioned");
+            }
 
             Savepoint provision = connection.setSavepoint();
             String suffix = stableSuffix(issuer + "\n" + subject);
-            String username = uniqueOidcUsername(connection, preferredUsername, emailVerified ? email : null, suffix);
-            String storedEmail = normalizeOptional(emailVerified ? email : null);
+            String username = uniqueOidcUsername(connection, preferredUsername, verifiedEmail, suffix);
+            String storedEmail = verifiedEmail;
             if (storedEmail != null && findByLogin(connection, storedEmail).isPresent()) storedEmail = null;
             String display = displayName == null || displayName.isBlank() ? username : truncate(displayName.trim(), 512);
             try {
                 String userId = insertOidcUser(connection, issuer, subject, username, storedEmail, display);
+                consumePendingExternalMembers(connection, userId, pending);
                 return requireUser(connection, userId);
             } catch (SQLException e) {
                 if (!isIntegrityViolation(e)) throw e;
                 connection.rollback(provision);
                 Optional<String> raced = findExternalUserId(connection, issuer, subject);
-                if (raced.isPresent()) return requireUser(connection, raced.orElseThrow());
+                if (raced.isPresent()) {
+                    String userId = raced.orElseThrow();
+                    consumePendingExternalMembers(connection, userId, pending);
+                    return requireUser(connection, userId);
+                }
                 // Never auto-link by email/username. A collision retries with a guaranteed distinct local identity.
                 Savepoint retry = connection.setSavepoint();
                 String retryName = "oidc-" + suffix + "-" + UUID.randomUUID().toString().substring(0, 8);
                 try {
                     String userId = insertOidcUser(connection, issuer, subject, retryName, null, display);
+                    consumePendingExternalMembers(connection, userId, pending);
                     return requireUser(connection, userId);
                 } catch (SQLException second) {
                     if (!isIntegrityViolation(second)) throw second;
                     connection.rollback(retry);
                     Optional<String> secondRace = findExternalUserId(connection, issuer, subject);
-                    if (secondRace.isPresent()) return requireUser(connection, secondRace.orElseThrow());
+                    if (secondRace.isPresent()) {
+                        String userId = secondRace.orElseThrow();
+                        consumePendingExternalMembers(connection, userId, pending);
+                        return requireUser(connection, userId);
+                    }
                     throw second;
                 }
             }
@@ -272,6 +293,62 @@ public final class JdbcIdentityStore implements IdentityStore {
             try (PreparedStatement ps = connection.prepareStatement(
                     "DELETE FROM clever_team_member WHERE team_id=? AND user_id=?")) {
                 ps.setString(1, teamId); ps.setString(2, userId); return ps.executeUpdate() == 1;
+            }
+        });
+    }
+
+    @Override
+    public List<PendingExternalTeamMemberRecord> listPendingExternalTeamMembers(String teamId) throws Exception {
+        try (Connection connection = dataSource.getConnection()) {
+            requireTeam(connection, teamId);
+            return listPendingExternalTeamMembers(connection, teamId);
+        }
+    }
+
+    @Override
+    public PendingExternalTeamMemberRecord addPendingExternalTeamMember(String teamId, PendingExternalMemberSeed member)
+            throws Exception {
+        if (member == null) throw new IllegalArgumentException("pending external member is required");
+        return inTransaction(connection -> {
+            requireTeam(connection, teamId);
+            Optional<PendingExternalTeamMemberRecord> existing = findPendingExternalTeamMember(connection, teamId, member);
+            if (existing.isPresent()) return existing.orElseThrow();
+
+            String id = UUID.randomUUID().toString();
+            long now = System.currentTimeMillis();
+            Savepoint savepoint = connection.setSavepoint();
+            try (PreparedStatement ps = connection.prepareStatement(
+                    "INSERT INTO clever_pending_external_team_member "
+                            + "(id,team_id,match_hash,issuer,match_type,match_value,role_name,created_at) VALUES (?,?,?,?,?,?,?,?)")) {
+                ps.setString(1, id);
+                ps.setString(2, teamId);
+                ps.setString(3, pendingMatchHash(member.issuer(), member.matchType(), member.matchValue()));
+                ps.setString(4, member.issuer());
+                ps.setString(5, member.matchType());
+                ps.setString(6, member.matchValue());
+                ps.setString(7, member.role());
+                ps.setLong(8, now);
+                ps.executeUpdate();
+            } catch (SQLException e) {
+                if (!isIntegrityViolation(e)) throw e;
+                connection.rollback(savepoint);
+                return findPendingExternalTeamMember(connection, teamId, member).orElseThrow(() -> e);
+            }
+            return new PendingExternalTeamMemberRecord(id, teamId, member.issuer(), member.matchType(),
+                    member.matchValue(), member.role(), now);
+        });
+    }
+
+    @Override
+    public boolean removePendingExternalTeamMember(String teamId, String pendingMemberId) throws Exception {
+        if (pendingMemberId == null || pendingMemberId.isBlank()) return false;
+        return inTransaction(connection -> {
+            requireTeam(connection, teamId);
+            try (PreparedStatement ps = connection.prepareStatement(
+                    "DELETE FROM clever_pending_external_team_member WHERE team_id=? AND id=?")) {
+                ps.setString(1, teamId);
+                ps.setString(2, pendingMemberId);
+                return ps.executeUpdate() == 1;
             }
         });
     }
@@ -392,6 +469,97 @@ public final class JdbcIdentityStore implements IdentityStore {
                 return List.copyOf(result);
             }
         }
+    }
+
+    private static List<PendingExternalTeamMemberRecord> listPendingExternalTeamMembers(Connection connection, String teamId)
+            throws SQLException {
+        try (PreparedStatement ps = connection.prepareStatement(
+                "SELECT id,team_id,issuer,match_type,match_value,role_name,created_at "
+                        + "FROM clever_pending_external_team_member WHERE team_id=? ORDER BY created_at,id")) {
+            ps.setString(1, teamId);
+            try (ResultSet rs = ps.executeQuery()) {
+                List<PendingExternalTeamMemberRecord> result = new ArrayList<>();
+                while (rs.next()) result.add(readPendingExternalTeamMember(rs));
+                return List.copyOf(result);
+            }
+        }
+    }
+
+    private static Optional<PendingExternalTeamMemberRecord> findPendingExternalTeamMember(
+            Connection connection, String teamId, PendingExternalMemberSeed member) throws SQLException {
+        String hash = pendingMatchHash(member.issuer(), member.matchType(), member.matchValue());
+        try (PreparedStatement ps = connection.prepareStatement(
+                "SELECT id,team_id,issuer,match_type,match_value,role_name,created_at "
+                        + "FROM clever_pending_external_team_member WHERE team_id=? AND match_hash=?")) {
+            ps.setString(1, teamId);
+            ps.setString(2, hash);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    PendingExternalTeamMemberRecord record = readPendingExternalTeamMember(rs);
+                    if (record.issuer().equals(member.issuer()) && record.matchType().equals(member.matchType())
+                            && record.matchValue().equals(member.matchValue())) {
+                        return Optional.of(record);
+                    }
+                }
+                return Optional.empty();
+            }
+        }
+    }
+
+    private static List<PendingExternalTeamMemberRecord> matchingPendingExternalMembers(
+            Connection connection, String issuer, String subject, String verifiedEmail) throws SQLException {
+        LinkedHashMap<String, PendingExternalTeamMemberRecord> result = new LinkedHashMap<>();
+        collectPendingExternalMatches(connection, result, issuer, "subject", subject);
+        if (verifiedEmail != null) {
+            collectPendingExternalMatches(connection, result, issuer, "verified_email", verifiedEmail);
+        }
+        return List.copyOf(result.values());
+    }
+
+    private static void collectPendingExternalMatches(Connection connection,
+                                                      Map<String, PendingExternalTeamMemberRecord> result,
+                                                      String issuer, String matchType, String matchValue)
+            throws SQLException {
+        String hash = pendingMatchHash(issuer, matchType, matchValue);
+        try (PreparedStatement ps = connection.prepareStatement(
+                "SELECT id,team_id,issuer,match_type,match_value,role_name,created_at "
+                        + "FROM clever_pending_external_team_member WHERE match_hash=? ORDER BY created_at,id FOR UPDATE")) {
+            ps.setString(1, hash);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    PendingExternalTeamMemberRecord record = readPendingExternalTeamMember(rs);
+                    // Hashes provide portable fixed-width lookup only. Authorization equality stays exact in Java.
+                    if (record.issuer().equals(issuer) && record.matchType().equals(matchType)
+                            && record.matchValue().equals(matchValue)) {
+                        result.putIfAbsent(record.id(), record);
+                    }
+                }
+            }
+        }
+    }
+
+    private static void consumePendingExternalMembers(Connection connection, String userId,
+                                                      List<PendingExternalTeamMemberRecord> pending)
+            throws SQLException {
+        for (PendingExternalTeamMemberRecord member : pending) {
+            addMembership(connection, member.teamId(), userId);
+            ensureRoleAssignment(connection, userId, member.role(), RoleCatalog.Scope.TEAM, member.teamId());
+            try (PreparedStatement ps = connection.prepareStatement(
+                    "DELETE FROM clever_pending_external_team_member WHERE id=?")) {
+                ps.setString(1, member.id());
+                ps.executeUpdate();
+            }
+        }
+    }
+
+    private static PendingExternalTeamMemberRecord readPendingExternalTeamMember(ResultSet rs) throws SQLException {
+        return new PendingExternalTeamMemberRecord(rs.getString("id"), rs.getString("team_id"),
+                rs.getString("issuer"), rs.getString("match_type"), rs.getString("match_value"),
+                rs.getString("role_name"), rs.getLong("created_at"));
+    }
+
+    private static String pendingMatchHash(String issuer, String matchType, String matchValue) {
+        return StableKeyHash.composite(issuer, matchType + "\n" + matchValue);
     }
 
     private static String preferRole(String current, String candidate) {

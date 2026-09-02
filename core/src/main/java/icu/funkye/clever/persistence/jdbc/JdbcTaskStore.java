@@ -37,10 +37,11 @@ public final class JdbcTaskStore implements TaskStore {
     public TaskBinding create(TaskBinding value) throws Exception {
         String sql = """
                 INSERT INTO clever_provider_task_binding
-                (id,provider_type,provider_id,provider_task_id_enc,creator_subject,source_method,source_name,source_entity_id,
-                 required_permission,visibility,team_id,owner_id,server_id,created_at,expires_at,updated_at,
-                 poll_interval_ms,next_poll_at,status_fingerprint,poll_lease_owner,poll_lease_until)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                (id,provider_type,provider_id,provider_task_id_enc,creator_subject,creator_workload_id,
+                 source_method,source_name,source_entity_id,required_permission,visibility,team_id,owner_id,server_id,
+                 created_at,expires_at,updated_at,poll_interval_ms,next_poll_at,status_fingerprint,poll_lease_owner,
+                 poll_lease_until)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 """;
         try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
             int i = 1;
@@ -49,6 +50,7 @@ public final class JdbcTaskStore implements TaskStore {
             ps.setString(i++, value.providerId());
             ps.setString(i++, secretCipher.encrypt(value.providerTaskId()));
             nullable(ps, i++, value.creatorSubject());
+            nullable(ps, i++, value.creatorWorkloadId());
             ps.setString(i++, value.sourceMethod());
             nullable(ps, i++, value.sourceName());
             nullable(ps, i++, value.sourceEntityId());
@@ -213,24 +215,28 @@ public final class JdbcTaskStore implements TaskStore {
         return new TaskBinding(
                 rs.getString("id"), rs.getString("provider_type"), rs.getString("provider_id"),
                 secretCipher.decrypt(rs.getString("provider_task_id_enc")),
-                rs.getString("creator_subject"), rs.getString("source_method"), rs.getString("source_name"),
-                rs.getString("source_entity_id"), rs.getString("required_permission"),
-                Visibility.parse(rs.getString("visibility")), rs.getString("team_id"), rs.getString("owner_id"),
-                rs.getString("server_id"), rs.getLong("created_at"), nullableLong(rs, "expires_at"),
-                rs.getLong("updated_at"), nullableLong(rs, "poll_interval_ms"), nullableLong(rs, "next_poll_at"),
-                rs.getString("status_fingerprint"), rs.getString("poll_lease_owner"), nullableLong(rs, "poll_lease_until"));
+                rs.getString("creator_subject"), rs.getString("creator_workload_id"),
+                rs.getString("source_method"), rs.getString("source_name"), rs.getString("source_entity_id"),
+                rs.getString("required_permission"), Visibility.parse(rs.getString("visibility")),
+                rs.getString("team_id"), rs.getString("owner_id"), rs.getString("server_id"),
+                rs.getLong("created_at"), nullableLong(rs, "expires_at"), rs.getLong("updated_at"),
+                nullableLong(rs, "poll_interval_ms"), nullableLong(rs, "next_poll_at"),
+                rs.getString("status_fingerprint"), rs.getString("poll_lease_owner"),
+                nullableLong(rs, "poll_lease_until"));
     }
 
     private TaskBinding readLegacy(ResultSet rs) throws Exception {
         return new TaskBinding(
                 rs.getString("id"), rs.getString("provider_type"), rs.getString("gateway_id"),
                 secretCipher.decrypt(rs.getString("upstream_task_id_enc")),
-                rs.getString("creator_subject"), rs.getString("source_method"), rs.getString("source_name"),
-                rs.getString("source_entity_id"), rs.getString("required_permission"),
-                Visibility.parse(rs.getString("visibility")), rs.getString("team_id"), rs.getString("owner_id"),
-                rs.getString("server_id"), rs.getLong("created_at"), nullableLong(rs, "expires_at"),
-                rs.getLong("updated_at"), nullableLong(rs, "poll_interval_ms"), nullableLong(rs, "next_poll_at"),
-                rs.getString("status_fingerprint"), rs.getString("poll_lease_owner"), nullableLong(rs, "poll_lease_until"));
+                rs.getString("creator_subject"), rs.getString("creator_workload_id"),
+                rs.getString("source_method"), rs.getString("source_name"), rs.getString("source_entity_id"),
+                rs.getString("required_permission"), Visibility.parse(rs.getString("visibility")),
+                rs.getString("team_id"), rs.getString("owner_id"), rs.getString("server_id"),
+                rs.getLong("created_at"), nullableLong(rs, "expires_at"), rs.getLong("updated_at"),
+                nullableLong(rs, "poll_interval_ms"), nullableLong(rs, "next_poll_at"),
+                rs.getString("status_fingerprint"), rs.getString("poll_lease_owner"),
+                nullableLong(rs, "poll_lease_until"));
     }
 
     private static void nullable(PreparedStatement ps, int index, String value) throws Exception {
