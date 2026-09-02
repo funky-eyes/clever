@@ -86,6 +86,14 @@ final class GatewayOAuthTokenExchangeCache {
             }
             mine.complete(value);
             return value;
+        } catch (InterruptedException interrupted) {
+            // A local request cancellation is not evidence that the Authorization Server is unhealthy. Do not poison
+            // this trust key's negative cache. Waiters receive a retryable service failure rather than inheriting the
+            // owner thread's interruption, while the owner keeps normal Java interruption semantics.
+            mine.completeExceptionally(new McpServiceException(-32001,
+                    "OAuth token exchange was interrupted; retry the request"));
+            Thread.currentThread().interrupt();
+            throw interrupted;
         } catch (Throwable failure) {
             trimIfNeeded();
             negativeUntil.put(key, safeAddMillis(nowMillis, negativeTtlMillis));
