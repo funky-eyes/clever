@@ -29,13 +29,13 @@ public final class JdbcWorkloadStore implements WorkloadStore {
 
     @Override
     public WorkloadRecord create(WorkloadRecord record) throws Exception {
-        String sql = "INSERT INTO clever_workload (id,kind,name,name_hash,permissions_json,teams_json,enabled,created_by,created_at,updated_at,version) VALUES (?,?,?,?,?,?,?,?,?,?,?)";
+        String sql = "INSERT INTO clever_workload (id,kind,name,name_hash,permissions_json,teams_json,servers_json,enabled,created_by,created_at,updated_at,version) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)";
         try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
             bindMutable(ps, record, 1);
-            ps.setString(8, record.createdBy());
-            ps.setLong(9, record.createdAt());
-            ps.setLong(10, record.updatedAt());
-            ps.setLong(11, record.version());
+            ps.setString(9, record.createdBy());
+            ps.setLong(10, record.createdAt());
+            ps.setLong(11, record.updatedAt());
+            ps.setLong(12, record.version());
             ps.executeUpdate();
         }
         return record;
@@ -78,7 +78,7 @@ public final class JdbcWorkloadStore implements WorkloadStore {
 
     @Override
     public WorkloadRecord update(WorkloadRecord record, long expectedVersion) throws Exception {
-        String sql = "UPDATE clever_workload SET kind=?,name=?,name_hash=?,permissions_json=?,teams_json=?,enabled=?,updated_at=?,version=version+1 WHERE id=? AND version=?";
+        String sql = "UPDATE clever_workload SET kind=?,name=?,name_hash=?,permissions_json=?,teams_json=?,servers_json=?,enabled=?,updated_at=?,version=version+1 WHERE id=? AND version=?";
         try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
             ps.setString(1, record.kind().name());
             ps.setString(2, record.name());
@@ -86,10 +86,12 @@ public final class JdbcWorkloadStore implements WorkloadStore {
             ps.setString(4, JSON.writeValueAsString(record.permissions()));
             if (record.teams() == null) ps.setNull(5, Types.VARCHAR);
             else ps.setString(5, JSON.writeValueAsString(record.teams()));
-            ps.setBoolean(6, record.enabled());
-            ps.setLong(7, record.updatedAt());
-            ps.setString(8, record.id());
-            ps.setLong(9, expectedVersion);
+            if (record.serverIds() == null) ps.setNull(6, Types.VARCHAR);
+            else ps.setString(6, JSON.writeValueAsString(record.serverIds()));
+            ps.setBoolean(7, record.enabled());
+            ps.setLong(8, record.updatedAt());
+            ps.setString(9, record.id());
+            ps.setLong(10, expectedVersion);
             if (ps.executeUpdate() != 1) throw new IllegalStateException("workload version conflict or missing record");
         }
         return get(record.id()).orElseThrow(() -> new IllegalStateException("workload disappeared after update"));
@@ -113,6 +115,8 @@ public final class JdbcWorkloadStore implements WorkloadStore {
         ps.setString(i++, JSON.writeValueAsString(record.permissions()));
         if (record.teams() == null) ps.setNull(i++, Types.VARCHAR);
         else ps.setString(i++, JSON.writeValueAsString(record.teams()));
+        if (record.serverIds() == null) ps.setNull(i++, Types.VARCHAR);
+        else ps.setString(i++, JSON.writeValueAsString(record.serverIds()));
         ps.setBoolean(i++, record.enabled());
         return i;
     }
@@ -120,12 +124,15 @@ public final class JdbcWorkloadStore implements WorkloadStore {
     private static WorkloadRecord read(ResultSet rs) throws Exception {
         String teamsJson = rs.getString("teams_json");
         Set<String> teams = teamsJson == null ? null : JSON.readValue(teamsJson, STRING_SET);
+        String serversJson = rs.getString("servers_json");
+        Set<String> serverIds = serversJson == null ? null : JSON.readValue(serversJson, STRING_SET);
         return new WorkloadRecord(
                 rs.getString("id"),
                 WorkloadKind.valueOf(rs.getString("kind")),
                 rs.getString("name"),
                 JSON.readValue(rs.getString("permissions_json"), STRING_SET),
                 teams,
+                serverIds,
                 rs.getBoolean("enabled"),
                 rs.getString("created_by"),
                 rs.getLong("created_at"),
