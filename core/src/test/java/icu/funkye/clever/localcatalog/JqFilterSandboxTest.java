@@ -74,7 +74,7 @@ class JqFilterSandboxTest {
             ProcessHandle worker = newChildProcess(baselineChildren);
             CompletableFuture<Throwable> active = CompletableFuture.supplyAsync(() -> {
                 try {
-                    sandbox.apply(JSON.readTree("{}"), "reduce range(0; 1000000000) as $i (0; . + $i)");
+                    sandbox.apply(JSON.readTree("{}"), "reduce range(0; 1000000000000) as $i (0; . + $i)");
                     return null;
                 } catch (Throwable failure) { return failure; }
             });
