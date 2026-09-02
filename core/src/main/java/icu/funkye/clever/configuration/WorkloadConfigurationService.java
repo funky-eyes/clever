@@ -7,7 +7,6 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.auth.WorkloadKind;
 import icu.funkye.clever.auth.WorkloadRecord;
-import icu.funkye.clever.auth.WorkloadServerScopeValidator;
 import icu.funkye.clever.auth.WorkloadStore;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -70,15 +69,9 @@ public final class WorkloadConfigurationService {
     }
 
     private final WorkloadStore workloads;
-    private final WorkloadServerScopeValidator serverScopes;
 
     public WorkloadConfigurationService(WorkloadStore workloads) {
-        this(workloads, null);
-    }
-
-    public WorkloadConfigurationService(WorkloadStore workloads, WorkloadServerScopeValidator serverScopes) {
         this.workloads = java.util.Objects.requireNonNull(workloads, "workloads");
-        this.serverScopes = serverScopes;
     }
 
     public ObjectNode export(boolean includeDisabled) throws Exception {
@@ -103,7 +96,7 @@ public final class WorkloadConfigurationService {
         for (JsonNode item : values) {
             try {
                 ImportWorkload candidate = parse(item);
-                validateServerScope(candidate.serverIds());
+                workloads.validateServerScope(candidate.serverIds());
                 String normalized = candidate.name().toLowerCase(Locale.ROOT);
                 if (!incomingNames.add(normalized)) {
                     errors.add("Duplicate workload name in import: " + candidate.name());
@@ -145,7 +138,7 @@ public final class WorkloadConfigurationService {
             ImportWorkload candidate = parse(item);
             try {
                 // Revalidate immediately before each write so a Server deleted after dry-run cannot create stale scope.
-                validateServerScope(candidate.serverIds());
+                workloads.validateServerScope(candidate.serverIds());
                 WorkloadRecord existing = workloads.findByName(candidate.name()).orElse(null);
                 if (existing != null && strategy == ConflictStrategy.SKIP) { skipped++; continue; }
                 if (existing != null && strategy == ConflictStrategy.FAIL) {
@@ -176,10 +169,6 @@ public final class WorkloadConfigurationService {
         }
         String status = failed == 0 ? "completed" : (created + updated + skipped == 0 ? "failed" : "completed_with_errors");
         return new ApplyResult(status, values.size(), created, updated, skipped, failed, errors);
-    }
-
-    private void validateServerScope(Set<String> serverIds) throws Exception {
-        if (serverScopes != null) serverScopes.validate(serverIds);
     }
 
     private static ObjectNode exportWorkload(WorkloadRecord workload) {
