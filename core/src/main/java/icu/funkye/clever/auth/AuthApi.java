@@ -61,6 +61,7 @@ public final class AuthApi {
     public void register(Router router) {
         router.post("/auth/login", this::login);
         router.post("/auth/logout", this::logout);
+        router.post("/auth/logout-all", this::logoutAll);
     }
 
     GatewayResponse login(GatewayRequest request) {
@@ -121,23 +122,44 @@ public final class AuthApi {
 
     GatewayResponse logout(GatewayRequest request) {
         try {
-            String authorization = request.header("authorization");
-            if (authorization == null || !authorization.regionMatches(true, 0, "Bearer ", 0, 7)) {
-                return unauthorized("Invalid session");
-            }
-            String raw = authorization.substring(7).trim();
-            if (raw.isEmpty()) return unauthorized("Invalid session");
-            LocalJwtService.TokenClaims claims = jwt.verify(raw);
-            if (!"session".equals(claims.tokenUse())) return unauthorized("Invalid session");
-            sessions.revokeActive(claims);
-            return new GatewayResponse(204, Map.of(
-                    "cache-control", "no-store",
-                    "pragma", "no-cache"), new byte[0]);
+            sessions.revokeActive(sessionClaims(request));
+            return noContent();
         } catch (AuthenticationException e) {
             return unauthorized("Invalid session");
         } catch (Exception e) {
             return error(500, "Authentication service unavailable");
         }
+    }
+
+    GatewayResponse logoutAll(GatewayRequest request) {
+        try {
+            LocalJwtService.TokenClaims claims = sessionClaims(request);
+            SessionTokenRecord active = sessions.requireActive(claims);
+            sessions.revokeAllForUser(active.userId());
+            return noContent();
+        } catch (AuthenticationException e) {
+            return unauthorized("Invalid session");
+        } catch (Exception e) {
+            return error(500, "Authentication service unavailable");
+        }
+    }
+
+    private LocalJwtService.TokenClaims sessionClaims(GatewayRequest request) throws AuthenticationException {
+        String authorization = request.header("authorization");
+        if (authorization == null || !authorization.regionMatches(true, 0, "Bearer ", 0, 7)) {
+            throw new AuthenticationException("Session bearer token required");
+        }
+        String raw = authorization.substring(7).trim();
+        if (raw.isEmpty()) throw new AuthenticationException("Session bearer token required");
+        LocalJwtService.TokenClaims claims = jwt.verify(raw);
+        if (!"session".equals(claims.tokenUse())) throw new AuthenticationException("Session bearer token required");
+        return claims;
+    }
+
+    private static GatewayResponse noContent() {
+        return new GatewayResponse(204, Map.of(
+                "cache-control", "no-store",
+                "pragma", "no-cache"), new byte[0]);
     }
 
     private GatewayResponse invalidCredentials(long startedNanos) {
