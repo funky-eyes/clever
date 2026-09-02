@@ -61,7 +61,6 @@ class GatewayOAuthClientResolverBodyDeadlineTest {
     @Test
     void retryableMetadataBodyCannotHangRetryDrain() throws Exception {
         AtomicInteger oauthRequests = new AtomicInteger();
-        AtomicInteger oidcRequests = new AtomicInteger();
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         int port = server.getAddress().getPort();
         String issuer = "http://localhost:" + port;
@@ -69,10 +68,9 @@ class GatewayOAuthClientResolverBodyDeadlineTest {
             oauthRequests.incrementAndGet();
             slowBody(exchange, 503, "{\"retry\":true}", 1500);
         });
-        server.createContext("/.well-known/openid-configuration", exchange -> {
-            oidcRequests.incrementAndGet();
-            slowBody(exchange, 503, "{\"retry\":true}", 1500);
-        });
+        // The JDK test server uses a serial default executor. A cancelled first handler may still sleep while the
+        // resolver attempts its OIDC fallback, so do not infer client retry behavior from fallback handler scheduling.
+        server.createContext("/.well-known/openid-configuration", exchange -> slowBody(exchange, 503, "{\"retry\":true}", 1500));
         server.start();
 
         long started = System.nanoTime();
@@ -82,7 +80,6 @@ class GatewayOAuthClientResolverBodyDeadlineTest {
                 .hasMessageContaining("Unable to discover OAuth Authorization Server metadata");
         assertThat(elapsedMillis(started)).isLessThan(1200);
         assertThat(oauthRequests.get()).isEqualTo(1);
-        assertThat(oidcRequests.get()).isEqualTo(1);
     }
 
     @Test
