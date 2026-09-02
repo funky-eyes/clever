@@ -46,6 +46,25 @@ class WorkloadConfigurationServiceTest {
     }
 
     @Test
+    void exportedRepresentationCanBeImportedWithoutRewritingScopeFlags() throws Exception {
+        MemoryStore source = new MemoryStore();
+        source.create(new WorkloadRecord(
+                "44444444-4444-4444-4444-444444444444", WorkloadKind.AGENT, "Scoped Agent",
+                Set.of("tools.execute"), Set.of("finance"), Set.of("server-a"), true,
+                "source-admin", 1, 1, 0));
+        ObjectNode exported = new WorkloadConfigurationService(source).export(true);
+        MemoryStore target = new MemoryStore();
+
+        WorkloadConfigurationService.ApplyResult result = new WorkloadConfigurationService(target).apply(
+                admin(), exported, WorkloadConfigurationService.ConflictStrategy.UPDATE);
+
+        assertThat(result.status()).isEqualTo("completed");
+        WorkloadRecord restored = target.findByName("Scoped Agent").orElseThrow();
+        assertThat(restored.teams()).containsExactly("finance");
+        assertThat(restored.serverIds()).containsExactly("server-a");
+    }
+
+    @Test
     void importRejectsCredentialMaterialInsteadOfSilentlyIgnoringIt() throws Exception {
         MemoryStore store = new MemoryStore();
         WorkloadConfigurationService service = new WorkloadConfigurationService(store);
