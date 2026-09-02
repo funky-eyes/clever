@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.audit.AuditAction;
 import icu.funkye.clever.audit.AuditTrailService;
 import icu.funkye.clever.audit.ManagementAuditSupport;
+import icu.funkye.clever.configuration.WorkloadConfigurationService;
 import icu.funkye.clever.routing.GatewayHandler;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
@@ -27,6 +28,7 @@ public final class WorkloadManagementApi {
     private final AuthService auth;
     private final WorkloadStore workloads;
     private final WorkloadCredentialService credentials;
+    private final WorkloadConfigurationService configuration;
     private final AuditTrailService audit;
 
     public WorkloadManagementApi(AuthService auth, WorkloadStore workloads,
@@ -34,12 +36,17 @@ public final class WorkloadManagementApi {
         this.auth = java.util.Objects.requireNonNull(auth, "auth");
         this.workloads = java.util.Objects.requireNonNull(workloads, "workloads");
         this.credentials = java.util.Objects.requireNonNull(credentials, "credentials");
+        this.configuration = new WorkloadConfigurationService(workloads);
         this.audit = audit;
     }
 
     public void register(Router router) {
         router.get("/workloads", secure("workloads.read", null, null, this::list));
         router.post("/workloads", secure("workloads.create", AuditAction.CREATE, "workload", this::create));
+        router.get("/workloads/configuration/export",
+                secure("workloads.read", AuditAction.EXPORT, "workload_configuration", this::exportConfiguration));
+        router.post("/workloads/configuration/import",
+                secure("workloads.create", AuditAction.IMPORT, "workload_configuration", this::importConfiguration));
         router.get("/workloads/{id}", secure("workloads.read", null, null, this::get));
         router.put("/workloads/{id}", secure("workloads.update", AuditAction.UPDATE, "workload", this::update));
         router.delete("/workloads/{id}", secure("workloads.delete", AuditAction.DELETE, "workload", this::delete));
@@ -73,6 +80,8 @@ public final class WorkloadManagementApi {
                 response = error(400, "invalid_request", e.getMessage());
             } catch (IllegalStateException e) {
                 response = error(409, "conflict", e.getMessage());
+            } catch (SecurityException e) {
+                response = error(403, "permission_denied", e.getMessage());
             } catch (Exception e) {
                 response = error(500, "workload_management_failed", "Workload management operation failed");
             }
@@ -170,6 +179,30 @@ public final class WorkloadManagementApi {
         // credential from an unknown credential id.
         credentials.revoke(workload.id(), request.pathParam("credentialId"), Instant.now().getEpochSecond());
         return GatewayResponse.empty(204);
+    }
+
+    private GatewayResponse exportConfiguration(GatewayRequest request) throws Exception {
+        return GatewayResponse.json(200,
+                configuration.export(boolQuery(request.queryParam("include_disabled"), false)).toString());
+    }
+
+    private GatewayResponse importConfiguration(GatewayRequest request) throws Exception {
+        ObjectNode body = body(request);
+        JsonNode rawImport = body.get("import_data");
+        if (!(rawImport instanceof ObjectNode importData)) {
+            return error(400, "invalid_import_data", "import_data must be a JSON object");
+        }
+        boolean dryRun = bool(body.get("dry_run"), false);
+        String rawStrategy = body.hasNonNull("conflict_strategy")
+                ? requiredText(body, "conflict_strategy", 32) : "update";
+        WorkloadConfigurationService.ConflictStrategy strategy =
+                WorkloadConfigurationService.ConflictStrategy.parse(rawStrategy);
+        if (dryRun) {
+            WorkloadConfigurationService.Plan plan = configuration.dryRun(request.principal(), importData, strategy);
+            return GatewayResponse.json(plan.valid() ? 200 : 400, plan.toJson().toString());
+        }
+        WorkloadConfigurationService.ApplyResult result = configuration.apply(request.principal(), importData, strategy);
+        return GatewayResponse.json("failed".equals(result.status()) ? 400 : 200, result.toJson().toString());
     }
 
     private WorkloadRecord find(String idOrName) throws Exception {
