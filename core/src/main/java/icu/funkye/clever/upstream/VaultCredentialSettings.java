@@ -20,8 +20,10 @@ public record VaultCredentialSettings(
         if (enabled) {
             if (address == null || !("https".equalsIgnoreCase(address.getScheme()) || "http".equalsIgnoreCase(address.getScheme())))
                 throw new IllegalArgumentException("CLEVER_VAULT_ADDR must use http or https");
-            if (address.getHost() == null || address.getUserInfo() != null || address.getQuery() != null || address.getFragment() != null)
-                throw new IllegalArgumentException("CLEVER_VAULT_ADDR must be an origin URL without user-info, query, or fragment");
+            String rawPath = address.getRawPath();
+            if (address.getHost() == null || address.getUserInfo() != null || address.getQuery() != null
+                    || address.getFragment() != null || (rawPath != null && !rawPath.isEmpty() && !"/".equals(rawPath)))
+                throw new IllegalArgumentException("CLEVER_VAULT_ADDR must be an origin URL without path, user-info, query, or fragment");
             if (token == null || token.isBlank()) throw new IllegalArgumentException("CLEVER_VAULT_TOKEN is required when Vault credentials are enabled");
         }
     }
