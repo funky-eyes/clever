@@ -11,6 +11,7 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.Types;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
@@ -103,6 +104,24 @@ public final class JdbcWorkloadStore implements WorkloadStore {
              PreparedStatement ps = c.prepareStatement("DELETE FROM clever_workload WHERE id=?")) {
             ps.setString(1, id);
             return ps.executeUpdate() == 1;
+        }
+    }
+
+    @Override
+    public void validateServerScope(Set<String> serverIds) throws Exception {
+        if (serverIds == null || serverIds.isEmpty()) return;
+        List<String> ordered = serverIds.stream().sorted().toList();
+        String placeholders = String.join(",", java.util.Collections.nCopies(ordered.size(), "?"));
+        String sql = "SELECT id FROM clever_server WHERE id IN (" + placeholders + ")";
+        HashSet<String> found = new HashSet<>();
+        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
+            for (int i = 0; i < ordered.size(); i++) ps.setString(i + 1, ordered.get(i));
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) found.add(rs.getString(1));
+            }
+        }
+        for (String serverId : ordered) {
+            if (!found.contains(serverId)) throw new IllegalArgumentException("Unknown Virtual Server: " + serverId);
         }
     }
 
