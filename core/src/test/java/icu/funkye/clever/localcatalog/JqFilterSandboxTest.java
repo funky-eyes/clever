@@ -5,7 +5,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.Duration;
-import java.util.Arrays;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
@@ -65,11 +66,12 @@ class JqFilterSandboxTest {
 
     @Test
     void closeTerminatesAnActivelyLeasedWorkerProcess() throws Exception {
+        Set<Long> baselineChildren = childPids();
         JqFilterSandbox sandbox = new JqFilterSandbox(
                 new JqFilterSettings(Duration.ofSeconds(30), 1, 1024 * 1024), 1024 * 1024);
         try {
             sandbox.apply(JSON.readTree("{\"warm\":1}"), ".warm");
-            ProcessHandle worker = jqWorkerProcess();
+            ProcessHandle worker = newChildProcess(baselineChildren);
             CompletableFuture<Throwable> active = CompletableFuture.supplyAsync(() -> {
                 try {
                     sandbox.apply(JSON.readTree("{}"), "reduce range(0; 1000000000) as $i (0; . + $i)");
@@ -90,14 +92,23 @@ class JqFilterSandboxTest {
         }
     }
 
-    private static ProcessHandle jqWorkerProcess() {
-        return ProcessHandle.current().children()
-                .filter(ProcessHandle::isAlive)
-                .filter(process -> process.info().arguments()
-                        .map(arguments -> Arrays.asList(arguments).contains(JqWorkerMain.INTERNAL_ARGUMENT))
-                        .orElse(false))
-                .findFirst()
-                .orElseThrow(() -> new AssertionError("jq worker process not found"));
+    private static Set<Long> childPids() {
+        Set<Long> pids = new HashSet<>();
+        ProcessHandle.current().children().filter(ProcessHandle::isAlive).forEach(process -> pids.add(process.pid()));
+        return pids;
+    }
+
+    private static ProcessHandle newChildProcess(Set<Long> baseline) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (System.nanoTime() < deadline) {
+            var worker = ProcessHandle.current().children()
+                    .filter(ProcessHandle::isAlive)
+                    .filter(process -> !baseline.contains(process.pid()))
+                    .findFirst();
+            if (worker.isPresent()) return worker.get();
+            Thread.sleep(10);
+        }
+        throw new AssertionError("jq worker child process not found");
     }
 
     private static void awaitBusy(JqFilterSandbox sandbox) throws Exception {
