@@ -4,8 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.registry.GatewayRecord;
-import java.io.ByteArrayOutputStream;
-import java.io.InputStream;
+import java.io.IOException;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.net.http.HttpClient;
@@ -46,9 +45,20 @@ public final class VaultPerUserCredentialProvider implements PerUserCredentialPr
         HttpRequest.Builder request = HttpRequest.newBuilder(uri).timeout(settings.requestTimeout())
                 .header("X-Vault-Token", settings.token()).GET();
         if (!settings.namespace().isBlank()) request.header("X-Vault-Namespace", settings.namespace());
-        HttpResponse<InputStream> response = client.send(request.build(), HttpResponse.BodyHandlers.ofInputStream());
-        String body;
-        try (InputStream in = response.body()) { body = readBounded(in, settings.maxResponseBytes()); }
+        // JDK HttpClient's request timeout does not portably bound manual BodyHandlers.ofInputStream() reads after
+        // headers arrive. Use the shared bounded transport so slow Vault bodies cannot pin a request past the
+        // operator-configured deadline.
+        HttpResponse<byte[]> response;
+        try {
+            response = BoundedHttpClient.send(
+                    client, request.build(), settings.requestTimeout(), settings.maxResponseBytes());
+        } catch (IOException failure) {
+            if (BoundedHttpClient.isResponseLimitFailure(failure)) {
+                throw new IllegalStateException("Vault response exceeds configured maximum");
+            }
+            throw failure;
+        }
+        String body = new String(response.body(), StandardCharsets.UTF_8);
         if (response.statusCode() == 404) return Map.of();
         if (response.statusCode() < 200 || response.statusCode() >= 300)
             throw new IllegalStateException("Vault credential lookup failed with HTTP " + response.statusCode());
@@ -82,14 +92,5 @@ public final class VaultPerUserCredentialProvider implements PerUserCredentialPr
 
     private static String encode(String value) {
         return URLEncoder.encode(value, StandardCharsets.UTF_8).replace("+", "%20");
-    }
-    private static String readBounded(InputStream in, int maxBytes) throws Exception {
-        ByteArrayOutputStream out = new ByteArrayOutputStream(Math.min(maxBytes, 8192));
-        byte[] buffer = new byte[8192]; int total = 0;
-        for (int n; (n = in.read(buffer)) >= 0;) {
-            total += n; if (total > maxBytes) throw new IllegalStateException("Vault response exceeds configured maximum");
-            out.write(buffer, 0, n);
-        }
-        return out.toString(StandardCharsets.UTF_8);
     }
 }
