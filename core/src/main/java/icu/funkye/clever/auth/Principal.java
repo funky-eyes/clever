@@ -13,7 +13,8 @@ public record Principal(
         Map<String, Set<String>> teamPermissions,
         Set<String> teams,
         boolean adminBypass,
-        UserIdentity userIdentity) {
+        UserIdentity userIdentity,
+        WorkloadIdentity workloadIdentity) {
 
     public Principal {
         permissions = Set.copyOf(permissions == null ? Set.of() : permissions);
@@ -28,29 +29,48 @@ public record Principal(
         }
     }
 
+    /** Compatibility constructor for authenticated user identities before workload binding. */
+    public Principal(String subject, CredentialType credentialType, Set<String> permissions,
+                     Map<String, Set<String>> teamPermissions, Set<String> teams, boolean adminBypass,
+                     UserIdentity userIdentity) {
+        this(subject, credentialType, permissions, teamPermissions, teams, adminBypass, userIdentity, null);
+    }
+
     /** Compatibility constructor for callers that do not yet attach authoritative identity metadata. */
     public Principal(String subject, CredentialType credentialType, Set<String> permissions,
                      Map<String, Set<String>> teamPermissions, Set<String> teams, boolean adminBypass) {
-        this(subject, credentialType, permissions, teamPermissions, teams, adminBypass, null);
+        this(subject, credentialType, permissions, teamPermissions, teams, adminBypass, null, null);
     }
 
     /** Compatibility constructor for API/bootstrap identities whose permissions apply to their whole token scope. */
     public Principal(String subject, CredentialType credentialType, Set<String> permissions,
                      Set<String> teams, boolean adminBypass) {
-        this(subject, credentialType, permissions, Map.of(), teams, adminBypass, null);
+        this(subject, credentialType, permissions, Map.of(), teams, adminBypass, null, null);
     }
 
     public static Principal anonymous() {
-        return new Principal(null, CredentialType.ANONYMOUS, Set.of(), Map.of(), Set.of(), false, null);
+        return new Principal(null, CredentialType.ANONYMOUS, Set.of(), Map.of(), Set.of(), false, null, null);
     }
 
     public static Principal bootstrap() {
-        return new Principal("bootstrap", CredentialType.BOOTSTRAP_SESSION, Set.of("*"), Map.of(), null, true, null);
+        return new Principal("bootstrap", CredentialType.BOOTSTRAP_SESSION, Set.of("*"), Map.of(), null, true, null, null);
     }
 
     public Principal withUserIdentity(UserIdentity identity) {
         if (identity == null) return this;
-        return new Principal(subject, credentialType, permissions, teamPermissions, teams, adminBypass, identity);
+        return new Principal(subject, credentialType, permissions, teamPermissions, teams, adminBypass,
+                identity, workloadIdentity);
+    }
+
+    public Principal withWorkloadIdentity(WorkloadIdentity identity) {
+        if (identity == null) return this;
+        return new Principal(subject, credentialType, permissions, teamPermissions, teams, adminBypass,
+                userIdentity, identity);
+    }
+
+    /** True when the authenticated request carries both a human and a workload/agent identity. */
+    public boolean delegatedWorkload() {
+        return userIdentity != null && workloadIdentity != null;
     }
 
     public boolean authenticated() { return credentialType != CredentialType.ANONYMOUS; }
