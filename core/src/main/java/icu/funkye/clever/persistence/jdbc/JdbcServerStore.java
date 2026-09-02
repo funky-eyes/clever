@@ -9,6 +9,7 @@ import icu.funkye.clever.registry.Visibility;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.sql.Types;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
@@ -115,8 +116,23 @@ public final class JdbcServerStore implements ServerStore {
         try (Connection c = dataSource.getConnection();
              PreparedStatement ps = c.prepareStatement("DELETE FROM clever_server WHERE id=?")) {
             ps.setString(1, id);
-            return ps.executeUpdate() == 1;
+            try {
+                return ps.executeUpdate() == 1;
+            } catch (SQLException e) {
+                if (isIntegrityConstraintViolation(e)) {
+                    throw new OptimisticLockException("Server is still referenced and cannot be deleted");
+                }
+                throw e;
+            }
         }
+    }
+
+    private static boolean isIntegrityConstraintViolation(SQLException error) {
+        for (SQLException current = error; current != null; current = current.getNextException()) {
+            String state = current.getSQLState();
+            if (state != null && state.startsWith("23")) return true;
+        }
+        return false;
     }
 
     private static void bindCreate(PreparedStatement ps, ServerRecord s) throws Exception {
