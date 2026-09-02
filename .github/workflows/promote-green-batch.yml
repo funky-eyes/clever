@@ -55,7 +55,7 @@ jobs:
             fi
           }
 
-          verify_ref chatgpt-jq-lifecycle-gate 2d64e6cc581c20fdfb4861fda2abcf6d8b593433
+          verify_ref chatgpt-jq-lifecycle-gate 787b4db5a7d97a9f589d48d1a3d77b477dd303d8
           verify_ref chatgpt-session-logout-all-gate f92f6e2d46f708fb88c42d65a8f8116d981e1dc0
           verify_ref chatgpt-session-list-gate 0c4aecfdb3a77c2915ccb532ba8f0f7fd80feb08
           verify_ref chatgpt-session-revoke-one-gate 0a2e8ffbd9ebfdbd4c30f4af613c1aada69fd4cd
@@ -103,7 +103,7 @@ jobs:
             rm -f "$patch"
           }
 
-          apply_task "$EXPECTED_CANDIDATE" 2d64e6cc581c20fdfb4861fda2abcf6d8b593433 "Own jq workers through sandbox shutdown"
+          apply_task "$EXPECTED_CANDIDATE" 787b4db5a7d97a9f589d48d1a3d77b477dd303d8 "Own jq workers through sandbox shutdown"
           apply_task "$EXPECTED_CANDIDATE" f92f6e2d46f708fb88c42d65a8f8116d981e1dc0 "Revoke all interactive sessions"
           apply_task f92f6e2d46f708fb88c42d65a8f8116d981e1dc0 0c4aecfdb3a77c2915ccb532ba8f0f7fd80feb08 "List active interactive sessions"
           apply_task 0c4aecfdb3a77c2915ccb532ba8f0f7fd80feb08 0a2e8ffbd9ebfdbd4c30f4af613c1aada69fd4cd "Revoke individual interactive sessions"
