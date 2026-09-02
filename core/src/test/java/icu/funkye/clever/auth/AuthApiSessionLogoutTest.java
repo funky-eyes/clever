@@ -46,6 +46,28 @@ class AuthApiSessionLogoutTest {
     }
 
     @Test
+    void logoutAllRevokesEverySessionForCurrentUserOnly() throws Exception {
+        long now = Instant.now().getEpochSecond();
+        MemorySessionStore store = new MemorySessionStore();
+        SessionTokenService sessions = new SessionTokenService(store, () -> now);
+        LocalJwtService jwt = new LocalJwtService(Optional.of(JWT_SECRET));
+        AuthApi api = new AuthApi(identity(user()), jwt, 3600, new AllowLoginStore(),
+                new LoginProtectionSettings(10, Duration.ofSeconds(60), Duration.ZERO), sessions,
+                () -> now * 1000L, System::nanoTime, ignored -> { });
+
+        SessionTokenService.IssuedSession first = sessions.issue(jwt, "user-1", null, 0, now, now + 3600);
+        SessionTokenService.IssuedSession second = sessions.issue(jwt, "user-1", null, 0, now, now + 3600);
+        SessionTokenService.IssuedSession other = sessions.issue(jwt, "user-2", null, 0, now, now + 3600);
+
+        GatewayResponse response = api.logoutAll(bearerRequest(first.token()));
+        assertThat(response.status()).isEqualTo(204);
+        assertThat(response.headers()).containsEntry("cache-control", "no-store").containsEntry("pragma", "no-cache");
+        assertThatThrownByAuth(() -> sessions.requireActive(jwt.verify(first.token())));
+        assertThatThrownByAuth(() -> sessions.requireActive(jwt.verify(second.token())));
+        assertThat(sessions.requireActive(jwt.verify(other.token())).userId()).isEqualTo("user-2");
+    }
+
+    @Test
     void loginDoesNotReturnBearerWhenCatalogPublicationFails() throws Exception {
         long now = Instant.now().getEpochSecond();
         SessionTokenStore failing = new SessionTokenStore() {
@@ -88,6 +110,9 @@ class AuthApiSessionLogoutTest {
         GatewayResponse wrongUse = api.logout(bearerRequest(apiToken));
         assertThat(wrongUse.status()).isEqualTo(401);
         assertThat(wrongUse.body()).isEqualTo(unknown.body());
+        GatewayResponse logoutAllWrongUse = api.logoutAll(bearerRequest(apiToken));
+        assertThat(logoutAllWrongUse.status()).isEqualTo(401);
+        assertThat(logoutAllWrongUse.body()).isEqualTo(unknown.body());
     }
 
     private static void assertThatThrownByAuth(Throwing action) throws Exception {
@@ -135,7 +160,11 @@ class AuthApiSessionLogoutTest {
 
     private static final class MemorySessionStore implements SessionTokenStore {
         private final Map<String, SessionTokenRecord> records = new HashMap<>();
-        @Override public synchronized boolean createForUserVersion(SessionTokenRecord record, long expectedUserVersion) { records.put(record.jti(), record); return expectedUserVersion == 0; }
+        @Override public synchronized boolean createForUserVersion(SessionTokenRecord record, long expectedUserVersion) {
+            if (expectedUserVersion != 0) return false;
+            records.put(record.jti(), record);
+            return true;
+        }
         @Override public synchronized Optional<SessionTokenRecord> find(String jti) { return Optional.ofNullable(records.get(jti)); }
         @Override public synchronized boolean revoke(String jti, String userId, long revokedAt) {
             SessionTokenRecord current = records.get(jti);
@@ -143,7 +172,17 @@ class AuthApiSessionLogoutTest {
             records.put(jti, new SessionTokenRecord(jti, userId, current.issuedAt(), current.expiresAt(), revokedAt));
             return true;
         }
-        @Override public int revokeAllForUser(String userId, long revokedAt) { return 0; }
+        @Override public synchronized int revokeAllForUser(String userId, long revokedAt) {
+            int revoked = 0;
+            for (Map.Entry<String, SessionTokenRecord> entry : records.entrySet()) {
+                SessionTokenRecord current = entry.getValue();
+                if (!current.userId().equals(userId) || current.revoked()) continue;
+                entry.setValue(new SessionTokenRecord(current.jti(), current.userId(), current.issuedAt(),
+                        current.expiresAt(), revokedAt));
+                revoked++;
+            }
+            return revoked;
+        }
         @Override public int deleteExpiredBefore(long nowEpochSeconds, int limit) { return 0; }
     }
 }
