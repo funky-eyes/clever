@@ -2,6 +2,7 @@ package icu.funkye.clever.auth;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
@@ -9,6 +10,7 @@ import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -68,6 +70,39 @@ class AuthApiSessionLogoutTest {
     }
 
     @Test
+    void sessionInventoryListsOnlyOwnActiveSessionsAndMarksCurrentWithoutBearerMaterial() throws Exception {
+        long now = Instant.now().getEpochSecond();
+        MemorySessionStore store = new MemorySessionStore();
+        SessionTokenService sessions = new SessionTokenService(store, () -> now);
+        LocalJwtService jwt = new LocalJwtService(Optional.of(JWT_SECRET));
+        AuthApi api = new AuthApi(identity(user()), jwt, 3600, new AllowLoginStore(),
+                new LoginProtectionSettings(10, Duration.ofSeconds(60), Duration.ZERO), sessions,
+                () -> now * 1000L, System::nanoTime, ignored -> { });
+
+        SessionTokenService.IssuedSession current = sessions.issue(jwt, "user-1", null, 0, now, now + 3600);
+        SessionTokenService.IssuedSession second = sessions.issue(jwt, "user-1", null, 0, now, now + 1800);
+        SessionTokenService.IssuedSession other = sessions.issue(jwt, "user-2", null, 0, now, now + 3600);
+
+        GatewayResponse response = api.listSessions(bearerRequest(current.token()));
+        assertThat(response.status()).isEqualTo(200);
+        assertThat(response.headers()).containsEntry("cache-control", "no-store").containsEntry("pragma", "no-cache");
+        JsonNode body = JSON.readTree(response.body());
+        assertThat(body.path("count").asInt()).isEqualTo(2);
+        assertThat(body.path("sessions")).hasSize(2);
+        assertThat(body.path("sessions").findValuesAsText("session_id"))
+                .containsExactlyInAnyOrder(current.record().jti(), second.record().jti())
+                .doesNotContain(other.record().jti());
+        JsonNode currentItem = null;
+        for (JsonNode item : body.path("sessions")) {
+            if (item.path("session_id").asText().equals(current.record().jti())) currentItem = item;
+        }
+        assertThat(currentItem).isNotNull();
+        assertThat(currentItem.path("current").asBoolean()).isTrue();
+        String serialized = new String(response.body(), StandardCharsets.UTF_8);
+        assertThat(serialized).doesNotContain(current.token()).doesNotContain(second.token()).doesNotContain(other.token());
+    }
+
+    @Test
     void loginDoesNotReturnBearerWhenCatalogPublicationFails() throws Exception {
         long now = Instant.now().getEpochSecond();
         SessionTokenStore failing = new SessionTokenStore() {
@@ -90,7 +125,7 @@ class AuthApiSessionLogoutTest {
     }
 
     @Test
-    void logoutRejectsApiTokenAndUnknownSessionWithoutLeakingCatalogState() throws Exception {
+    void sessionManagementRejectsApiTokenAndUnknownSessionWithoutLeakingCatalogState() throws Exception {
         long now = Instant.now().getEpochSecond();
         LocalJwtService jwt = new LocalJwtService(Optional.of(JWT_SECRET));
         MemorySessionStore store = new MemorySessionStore();
@@ -103,6 +138,7 @@ class AuthApiSessionLogoutTest {
         GatewayResponse unknown = api.logout(bearerRequest(unregisteredSession));
         assertThat(unknown.status()).isEqualTo(401);
         assertThat(new String(unknown.body(), StandardCharsets.UTF_8)).isEqualTo("{\"detail\":\"Invalid session\"}");
+        assertThat(api.listSessions(bearerRequest(unregisteredSession)).body()).isEqualTo(unknown.body());
 
         ApiTokenRecord apiRecord = new ApiTokenRecord("api-jti", "user-1", "logout-negative",
                 java.util.Set.of("tools.read"), null, false, now, now + 3600, null);
@@ -113,6 +149,9 @@ class AuthApiSessionLogoutTest {
         GatewayResponse logoutAllWrongUse = api.logoutAll(bearerRequest(apiToken));
         assertThat(logoutAllWrongUse.status()).isEqualTo(401);
         assertThat(logoutAllWrongUse.body()).isEqualTo(unknown.body());
+        GatewayResponse listWrongUse = api.listSessions(bearerRequest(apiToken));
+        assertThat(listWrongUse.status()).isEqualTo(401);
+        assertThat(listWrongUse.body()).isEqualTo(unknown.body());
     }
 
     private static void assertThatThrownByAuth(Throwing action) throws Exception {
@@ -182,6 +221,14 @@ class AuthApiSessionLogoutTest {
                 revoked++;
             }
             return revoked;
+        }
+        @Override public synchronized List<SessionTokenRecord> listActiveForUser(String userId, long nowEpochSeconds, int limit) {
+            return records.values().stream()
+                    .filter(record -> record.userId().equals(userId) && !record.revoked() && record.expiresAt() > nowEpochSeconds)
+                    .sorted(Comparator.comparingLong(SessionTokenRecord::issuedAt).reversed()
+                            .thenComparing(SessionTokenRecord::jti))
+                    .limit(limit)
+                    .toList();
         }
         @Override public int deleteExpiredBefore(long nowEpochSeconds, int limit) { return 0; }
     }

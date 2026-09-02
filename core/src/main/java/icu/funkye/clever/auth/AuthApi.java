@@ -62,6 +62,7 @@ public final class AuthApi {
         router.post("/auth/login", this::login);
         router.post("/auth/logout", this::logout);
         router.post("/auth/logout-all", this::logoutAll);
+        router.get("/auth/sessions", this::listSessions);
     }
 
     GatewayResponse login(GatewayRequest request) {
@@ -137,6 +138,30 @@ public final class AuthApi {
             SessionTokenRecord active = sessions.requireActive(claims);
             sessions.revokeAllForUser(active.userId());
             return noContent();
+        } catch (AuthenticationException e) {
+            return unauthorized("Invalid session");
+        } catch (Exception e) {
+            return error(500, "Authentication service unavailable");
+        }
+    }
+
+    GatewayResponse listSessions(GatewayRequest request) {
+        try {
+            LocalJwtService.TokenClaims claims = sessionClaims(request);
+            SessionTokenRecord active = sessions.requireActive(claims);
+            List<SessionTokenRecord> records = sessions.listActiveForUser(active.userId(), 100);
+            ObjectNode body = JSON.createObjectNode();
+            var items = body.putArray("sessions");
+            for (SessionTokenRecord record : records) {
+                ObjectNode item = items.addObject();
+                item.put("session_id", record.jti());
+                item.put("issued_at", record.issuedAt());
+                item.put("expires_at", record.expiresAt());
+                item.put("current", record.jti().equals(active.jti()));
+            }
+            body.put("count", records.size());
+            return new GatewayResponse(200, SENSITIVE_JSON_HEADERS,
+                    body.toString().getBytes(StandardCharsets.UTF_8));
         } catch (AuthenticationException e) {
             return unauthorized("Invalid session");
         } catch (Exception e) {

@@ -54,6 +54,25 @@ class JdbcSessionTokenStoreTest {
         assertThat(f.store.deleteExpiredBefore(300, 10)).isEqualTo(1);
     }
 
+    @Test
+    void activeSessionListingIsUserScopedFilteredOrderedAndBounded() throws Exception {
+        Fixture f = fixture();
+        String otherUser = insertUser(f.dataSource, "other-list");
+        assertThat(f.store.createForUserVersion(new SessionTokenRecord("active-old", f.userId, 100, 1_000, 0), 0)).isTrue();
+        assertThat(f.store.createForUserVersion(new SessionTokenRecord("active-new", f.userId, 200, 1_000, 0), 0)).isTrue();
+        assertThat(f.store.createForUserVersion(new SessionTokenRecord("expired", f.userId, 250, 300, 0), 0)).isTrue();
+        assertThat(f.store.createForUserVersion(new SessionTokenRecord("revoked", f.userId, 260, 1_000, 0), 0)).isTrue();
+        assertThat(f.store.revoke("revoked", f.userId, 290)).isTrue();
+        assertThat(f.store.createForUserVersion(new SessionTokenRecord("other", otherUser, 300, 1_000, 0), 0)).isTrue();
+
+        assertThat(f.store.listActiveForUser(f.userId, 300, 10))
+                .extracting(SessionTokenRecord::jti)
+                .containsExactly("active-new", "active-old");
+        assertThat(f.store.listActiveForUser(f.userId, 300, 1))
+                .extracting(SessionTokenRecord::jti)
+                .containsExactly("active-new");
+    }
+
     private static Fixture fixture() throws Exception {
         String suffix = UUID.randomUUID().toString().replace("-", "");
         DataSource ds = new DriverManagerDataSource(
