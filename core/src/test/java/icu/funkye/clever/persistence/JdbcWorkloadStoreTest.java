@@ -5,7 +5,10 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import icu.funkye.clever.auth.WorkloadKind;
 import icu.funkye.clever.auth.WorkloadRecord;
+import icu.funkye.clever.persistence.jdbc.JdbcServerStore;
 import icu.funkye.clever.persistence.jdbc.JdbcWorkloadStore;
+import icu.funkye.clever.registry.Visibility;
+import icu.funkye.clever.servers.ServerRecord;
 import java.io.PrintWriter;
 import java.sql.Connection;
 import java.sql.DriverManager;
@@ -64,6 +67,25 @@ class JdbcWorkloadStoreTest {
     }
 
     @Test
+    void validatesExplicitServerReferencesAgainstAuthoritativeCatalog() throws Exception {
+        DataSource ds = new DriverManagerDataSource(
+                "jdbc:h2:mem:workload_server_refs;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1");
+        new JdbcSchemaMigrator(ds, StandardDatabaseDialect.MYSQL, List.of(new WorkloadJdbcModule())).migrate();
+        new JdbcServerStore(ds).create(new ServerRecord(
+                "server-a", "Finance MCP", null, null, List.of(), true, Visibility.PUBLIC, null, null,
+                Set.of(), Set.of(), Set.of(), Set.of(), Set.of(), 1L, 1L, 0L));
+        JdbcWorkloadStore store = new JdbcWorkloadStore(ds);
+
+        store.validateServerScope(Set.of("server-a"));
+        store.validateServerScope(Set.of());
+        store.validateServerScope(null);
+
+        assertThatThrownBy(() -> store.validateServerScope(Set.of("server-a", "server-missing")))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("server-missing");
+    }
+
+    @Test
     void unrestrictedTeamAndServerScopesRoundTripAsNull() throws Exception {
         DataSource ds = new DriverManagerDataSource(
                 "jdbc:h2:mem:workload_global_scope;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1");
@@ -114,8 +136,7 @@ class JdbcWorkloadStoreTest {
             assertThat(rs.next()).isTrue();
             assertThat(rs.getString(1)).isEqualTo("[]");
         }
-        assertThat(new JdbcWorkloadStore(ds).get("legacy-1")).get()
-                .extracting(WorkloadRecord::serverIds).asList().isEmpty();
+        assertThat(new JdbcWorkloadStore(ds).get("legacy-1").orElseThrow().serverIds()).isEmpty();
     }
 
     private record DriverManagerDataSource(String url) implements DataSource {
