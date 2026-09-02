@@ -14,9 +14,17 @@ import icu.funkye.clever.persistence.jdbc.JdbcIdentityStore;
 import java.io.PrintWriter;
 import java.sql.Connection;
 import java.sql.DriverManager;
+import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.sql.SQLFeatureNotSupportedException;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.logging.Logger;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.Test;
@@ -112,15 +120,69 @@ class JdbcPendingExternalTeamMemberTest {
         assertThat(store.listUsers()).isEmpty();
     }
 
+    @Test
+    void concurrentRevocationWinsBeforeOidcAuthorizationCanConsumePendingRule() throws Exception {
+        Fixture fixture = fixture("pending_revoke_race");
+        JdbcIdentityStore store = fixture.store();
+        TeamRecord team = store.createTeam("Revocation", null, null, List.of());
+        PendingExternalTeamMemberRecord pending = store.addPendingExternalTeamMember(team.id(),
+                new PendingExternalMemberSeed(ISSUER, "revoked-subject", null, "developer"));
+
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        CountDownLatch loginStarted = new CountDownLatch(1);
+        try (Connection admin = fixture.dataSource().getConnection()) {
+            admin.setAutoCommit(false);
+            try (PreparedStatement lock = admin.prepareStatement(
+                    "SELECT id FROM clever_pending_external_team_member WHERE id=? FOR UPDATE")) {
+                lock.setString(1, pending.id());
+                assertThat(lock.executeQuery().next()).isTrue();
+            }
+
+            Future<UserRecord> login = executor.submit(() -> {
+                loginStarted.countDown();
+                return store.findOrCreateOidcUser(
+                        ISSUER, "revoked-subject", "revoked", "revoked@example.com", true, "Revoked", false);
+            });
+            assertThat(loginStarted.await(2, TimeUnit.SECONDS)).isTrue();
+            assertThatThrownBy(() -> login.get(200, TimeUnit.MILLISECONDS))
+                    .isInstanceOf(TimeoutException.class);
+
+            try (PreparedStatement revoke = admin.prepareStatement(
+                    "DELETE FROM clever_pending_external_team_member WHERE id=?")) {
+                revoke.setString(1, pending.id());
+                assertThat(revoke.executeUpdate()).isEqualTo(1);
+            }
+            admin.commit();
+
+            assertThatThrownBy(() -> login.get(5, TimeUnit.SECONDS))
+                    .isInstanceOf(ExecutionException.class)
+                    .hasCauseInstanceOf(AuthenticationException.class)
+                    .hasRootCauseMessage("OIDC identity is not provisioned");
+        } finally {
+            executor.shutdownNow();
+            assertThat(executor.awaitTermination(5, TimeUnit.SECONDS)).isTrue();
+        }
+
+        assertThat(store.listPendingExternalTeamMembers(team.id())).isEmpty();
+        assertThat(store.listTeamMembers(team.id())).isEmpty();
+        assertThat(store.listUsers()).isEmpty();
+    }
+
     private static JdbcIdentityStore store(String name) throws Exception {
+        return fixture(name).store();
+    }
+
+    private static Fixture fixture(String name) throws Exception {
         DataSource ds = new DriverManagerDataSource(
                 "jdbc:h2:mem:" + name + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1");
         new JdbcSchemaMigrator(ds, StandardDatabaseDialect.MYSQL,
                 List.of(new IdentityPendingMemberJdbcModule())).migrate();
         JdbcIdentityStore store = new JdbcIdentityStore(ds);
         store.ensureBuiltInRoles();
-        return store;
+        return new Fixture(ds, store);
     }
+
+    private record Fixture(DataSource dataSource, JdbcIdentityStore store) {}
 
     private record DriverManagerDataSource(String url) implements DataSource {
         @Override public Connection getConnection() throws SQLException { return DriverManager.getConnection(url, "sa", ""); }
