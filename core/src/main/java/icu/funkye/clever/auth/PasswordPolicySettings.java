@@ -12,7 +12,7 @@ public record PasswordPolicySettings(
         boolean requireNumbers,
         boolean requireSpecial) {
     private static final int MIN_ALLOWED = 8;
-    private static final int MAX_ALLOWED = 4096;
+    private static final int MAX_ALLOWED = PasswordHasher.MAX_KDF_PASSWORD_CODE_POINTS;
 
     public PasswordPolicySettings {
         if (minLength < MIN_ALLOWED || minLength > 256) {
