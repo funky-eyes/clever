@@ -196,7 +196,7 @@ public final class CleverApplication {
         if (grpcServices != null) {
             new GrpcManagementApi(grpcServices, auth, identities, grpcTargets, grpcReflection, audit).register(router);
         }
-        new ServerManagementApi(serverStore, serverRegistry, auth, identities, registryChanges, audit).register(router);
+        new ServerManagementApi(serverStore, serverRegistry, auth, identities, registryChanges, audit, workloadStore).register(router);
         new TokenApi(auth, tokenStore, jwt, audit).register(router);
         new AuthApi(identities, jwt, config, loginProtection, loginProtectionSettings, sessions).register(router);
         new PasswordApi(auth, identities, localCredentials, loginProtection, loginProtectionSettings, passwordPolicy).register(router);
