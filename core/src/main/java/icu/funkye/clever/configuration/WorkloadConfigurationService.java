@@ -212,10 +212,11 @@ public final class WorkloadConfigurationService {
     }
 
     private static Set<String> scope(JsonNode item, String allField, String valuesField) {
-        boolean hasAll = item.has(allField);
+        boolean hasAll = item.has(allField) && !item.get(allField).isNull();
+        boolean all = hasAll && booleanValue(item.get(allField), false, allField);
         boolean hasValues = item.has(valuesField) && !item.get(valuesField).isNull();
-        if (hasAll && hasValues) throw new IllegalArgumentException(allField + " and " + valuesField + " are mutually exclusive");
-        if (hasAll) return booleanValue(item.get(allField), false, allField) ? null : Set.of();
+        if (all && hasValues) throw new IllegalArgumentException(allField + "=true conflicts with " + valuesField);
+        if (all) return null;
         if (hasValues) return stringSet(item.get(valuesField), valuesField, 64);
         return Set.of();
     }
