@@ -119,6 +119,10 @@ public final class JqFilterSandbox implements AutoCloseable {
         }
     }
 
+    int leasedWorkersForTesting() {
+        return settings.workers() - permits.availablePermits();
+    }
+
     @Override
     public void close() {
         if (!closed.compareAndSet(false, true)) return;
