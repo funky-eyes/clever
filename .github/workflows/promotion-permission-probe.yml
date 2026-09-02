@@ -1,0 +1,37 @@
+name: Promotion Permission Probe
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/promotion-permission-probe.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  probe:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Verify candidate head and write permission
+        shell: bash
+        env:
+          EXPECTED_CANDIDATE: 86a82f051e9bad2a80b2034fb848121150dcdebb
+        run: |
+          set -euo pipefail
+          git fetch origin refs/heads/chatgpt-sync-candidate-0334
+          actual="$(git rev-parse FETCH_HEAD)"
+          if [ "$actual" != "$EXPECTED_CANDIDATE" ]; then
+            echo "candidate moved: expected=$EXPECTED_CANDIDATE actual=$actual" >&2
+            exit 1
+          fi
+          probe_ref="refs/heads/chatgpt-permission-probe-${GITHUB_RUN_ID}"
+          git push --dry-run origin HEAD:"$probe_ref"
+          echo "PROMOTION_WRITE_PERMISSION=ok"
