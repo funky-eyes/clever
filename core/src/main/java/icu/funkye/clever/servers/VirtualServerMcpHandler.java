@@ -134,7 +134,7 @@ public final class VirtualServerMcpHandler implements GatewayHandler {
                 || !AccessPolicy.canSee(principal, server.visibility(), server.teamId(), server.ownerId())) {
             return error(404, "Server not found");
         }
-        if (principal.workloadIdentity() != null && !principal.workloadIdentity().allowsServer(server.id())) {
+        if (!workloadAllowsServer(principal, server.id())) {
             // Hide association existence so a workload credential cannot probe the platform's Server catalog.
             return error(404, "Server not found");
         }
@@ -151,6 +151,11 @@ public final class VirtualServerMcpHandler implements GatewayHandler {
                         a2aAgents, a2aExecutor, metrics, grpcTools, mcpApps, plugins),
                 null, false, subscriptions, server.id(), metrics);
         return scoped.handle(request.withPrincipal(principal));
+    }
+
+    static boolean workloadAllowsServer(Principal principal, String serverId) {
+        return principal == null || principal.workloadIdentity() == null
+                || principal.workloadIdentity().allowsServer(serverId);
     }
 
     private static GatewayResponse error(int status, String message) {
