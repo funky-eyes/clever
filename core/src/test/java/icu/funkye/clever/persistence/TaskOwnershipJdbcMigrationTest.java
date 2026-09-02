@@ -10,6 +10,7 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.SQLFeatureNotSupportedException;
+import java.sql.Types;
 import java.util.List;
 import java.util.logging.Logger;
 import javax.sql.DataSource;
@@ -22,6 +23,7 @@ class TaskOwnershipJdbcMigrationTest {
                 "jdbc:h2:mem:task_ownership_migration;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1");
         // Simulate a database that reached the current core schema before workload-aware task ownership existed.
         new JdbcSchemaMigrator(ds, StandardDatabaseDialect.MYSQL, List.of()).migrate();
+        insertGateway(ds, "gateway-1");
         insertLegacyProviderTask(ds, "provider-old");
         insertLegacyGatewayTask(ds, "gateway-old");
 
@@ -46,7 +48,7 @@ class TaskOwnershipJdbcMigrationTest {
             ps.setString(3, "gateway-1");
             ps.setString(4, "encrypted");
             ps.setString(5, "user-1");
-            ps.setString(6, null);
+            ps.setNull(6, Types.VARCHAR);
             ps.setString(7, "tools/call");
             ps.setString(8, "tools.execute");
             ps.setString(9, "public");
@@ -55,6 +57,27 @@ class TaskOwnershipJdbcMigrationTest {
             ps.executeUpdate();
         }
         assertThat(workloadOwner(ds, "clever_provider_task_binding", "provider-new-human")).isNull();
+    }
+
+    private static void insertGateway(DataSource ds, String id) throws Exception {
+        try (Connection c = ds.getConnection(); PreparedStatement ps = c.prepareStatement("""
+                INSERT INTO clever_gateway
+                (id,name,url,transport,auth_type,enabled,visibility,remove_headers_json,created_at,updated_at,version)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?)
+                """)) {
+            ps.setString(1, id);
+            ps.setString(2, "Task migration gateway");
+            ps.setString(3, "https://mcp.example.com/mcp");
+            ps.setString(4, "streamable-http");
+            ps.setString(5, "open");
+            ps.setBoolean(6, true);
+            ps.setString(7, "public");
+            ps.setString(8, "[]");
+            ps.setLong(9, 1L);
+            ps.setLong(10, 1L);
+            ps.setLong(11, 0L);
+            ps.executeUpdate();
+        }
     }
 
     private static void insertLegacyProviderTask(DataSource ds, String id) throws Exception {
