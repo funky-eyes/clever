@@ -114,8 +114,7 @@ class JdbcWorkloadStoreTest {
             assertThat(rs.next()).isTrue();
             assertThat(rs.getString(1)).isEqualTo("[]");
         }
-        assertThat(new JdbcWorkloadStore(ds).get("legacy-1")).get()
-                .extracting(WorkloadRecord::serverIds).asList().isEmpty();
+        assertThat(new JdbcWorkloadStore(ds).get("legacy-1").orElseThrow().serverIds()).isEmpty();
     }
 
     private record DriverManagerDataSource(String url) implements DataSource {
