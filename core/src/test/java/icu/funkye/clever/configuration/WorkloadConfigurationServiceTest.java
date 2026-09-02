@@ -65,6 +65,23 @@ class WorkloadConfigurationServiceTest {
     }
 
     @Test
+    void dryRunRejectsUnknownVirtualServerReferences() throws Exception {
+        ValidatingStore store = new ValidatingStore(Set.of("server-a"));
+        WorkloadConfigurationService service = new WorkloadConfigurationService(store);
+        ObjectNode data = importData("Finance Agent");
+        ObjectNode item = (ObjectNode) data.path("workloads").get(0);
+        item.remove("servers");
+        item.putArray("servers").add("server-missing");
+
+        WorkloadConfigurationService.Plan plan = service.dryRun(
+                admin(), data, WorkloadConfigurationService.ConflictStrategy.UPDATE);
+
+        assertThat(plan.valid()).isFalse();
+        assertThat(plan.errors()).anyMatch(value -> value.contains("Unknown Virtual Server: server-missing"));
+        assertThat(store.list(true)).isEmpty();
+    }
+
+    @Test
     void importRejectsCredentialMaterialInsteadOfSilentlyIgnoringIt() throws Exception {
         MemoryStore store = new MemoryStore();
         WorkloadConfigurationService service = new WorkloadConfigurationService(store);
@@ -229,6 +246,18 @@ class WorkloadConfigurationServiceTest {
             String target = name.trim().toLowerCase(Locale.ROOT);
             return values.values().stream()
                     .filter(value -> value.name().toLowerCase(Locale.ROOT).equals(target)).findFirst();
+        }
+    }
+
+    private static final class ValidatingStore extends MemoryStore {
+        private final Set<String> validServerIds;
+        ValidatingStore(Set<String> validServerIds) { this.validServerIds = Set.copyOf(validServerIds); }
+        @Override
+        public void validateServerScope(Set<String> serverIds) {
+            if (serverIds == null) return;
+            for (String serverId : serverIds) {
+                if (!validServerIds.contains(serverId)) throw new IllegalArgumentException("Unknown Virtual Server: " + serverId);
+            }
         }
     }
 
