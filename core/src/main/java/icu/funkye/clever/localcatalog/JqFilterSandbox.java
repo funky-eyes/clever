@@ -12,6 +12,8 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -30,6 +32,7 @@ public final class JqFilterSandbox implements AutoCloseable {
     private final int maxInputBytes;
     private final Semaphore permits;
     private final ConcurrentLinkedQueue<Worker> idle = new ConcurrentLinkedQueue<>();
+    private final Set<Worker> live = ConcurrentHashMap.newKeySet();
     private final ExecutorService io = Executors.newVirtualThreadPerTaskExecutor();
     private final AtomicBoolean closed = new AtomicBoolean();
 
@@ -54,8 +57,17 @@ public final class JqFilterSandbox implements AutoCloseable {
         try {
             worker = idle.poll();
             if (worker == null || !worker.alive()) {
-                if (worker != null) worker.destroy();
-                worker = Worker.start(io, WORKER_STARTUP_TIMEOUT);
+                if (worker != null) {
+                    live.remove(worker);
+                    worker.destroy();
+                }
+                worker = Worker.start(io, WORKER_STARTUP_TIMEOUT, live, closed);
+            }
+            if (closed.get()) {
+                live.remove(worker);
+                worker.destroy();
+                worker = null;
+                throw new JqExecutionException("jq filter sandbox is closed");
             }
             Worker leased = worker;
             Future<JsonNode> future = io.submit(() -> leased.invoke(program, input, maxInputBytes, settings.maxOutputBytes()));
@@ -65,6 +77,7 @@ public final class JqFilterSandbox implements AutoCloseable {
                 return result;
             } catch (java.util.concurrent.TimeoutException timeout) {
                 future.cancel(true);
+                live.remove(worker);
                 worker.destroy();
                 worker = null;
                 throw new TimeoutException("jq filter execution exceeded its deadline");
@@ -75,6 +88,7 @@ public final class JqFilterSandbox implements AutoCloseable {
                 throw new JqExecutionException("jq filter worker failed");
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
+                live.remove(worker);
                 worker.destroy();
                 worker = null;
                 throw new JqExecutionException("jq filter execution was interrupted");
@@ -82,23 +96,39 @@ public final class JqFilterSandbox implements AutoCloseable {
         } catch (TimeoutException | OutputLimitException | JqExecutionException known) {
             throw known;
         } catch (Exception failure) {
-            if (worker != null) worker.destroy();
+            if (worker != null) {
+                live.remove(worker);
+                worker.destroy();
+            }
             worker = null;
             throw new JqExecutionException("jq filter worker failed");
         } finally {
             if (worker != null) {
-                if (reusable && !closed.get() && worker.alive()) idle.offer(worker);
-                else worker.destroy();
+                if (reusable && !closed.get() && worker.alive()) {
+                    idle.offer(worker);
+                    if (closed.get() && idle.remove(worker)) {
+                        live.remove(worker);
+                        worker.destroy();
+                    }
+                } else {
+                    live.remove(worker);
+                    worker.destroy();
+                }
             }
             permits.release();
         }
     }
 
+    int leasedWorkersForTesting() {
+        return settings.workers() - permits.availablePermits();
+    }
+
     @Override
     public void close() {
         if (!closed.compareAndSet(false, true)) return;
-        Worker worker;
-        while ((worker = idle.poll()) != null) worker.destroy();
+        idle.clear();
+        for (Worker worker : live) worker.destroy();
+        live.clear();
         io.shutdownNow();
     }
 
@@ -126,25 +156,35 @@ public final class JqFilterSandbox implements AutoCloseable {
             this.output = new DataOutputStream(new BufferedOutputStream(process.getOutputStream()));
         }
 
-        static Worker start(ExecutorService io, Duration startupTimeout) throws Exception {
+        static Worker start(ExecutorService io, Duration startupTimeout, Set<Worker> live, AtomicBoolean closed)
+                throws Exception {
             ProcessBuilder builder = new ProcessBuilder(command());
             builder.environment().clear();
             builder.redirectError(ProcessBuilder.Redirect.DISCARD);
             Worker worker = new Worker(builder.start());
+            live.add(worker);
+            if (closed.get()) {
+                live.remove(worker);
+                worker.destroy();
+                throw new JqExecutionException("jq filter sandbox is closed");
+            }
             Future<Integer> ready = io.submit(worker.input::readInt);
             try {
                 int magic = ready.get(startupTimeout.toMillis(), TimeUnit.MILLISECONDS);
                 if (magic != JqWorkerMain.READY_MAGIC) {
+                    live.remove(worker);
                     worker.destroy();
                     throw new JqExecutionException("jq filter worker returned an invalid startup frame");
                 }
                 return worker;
             } catch (java.util.concurrent.TimeoutException | java.util.concurrent.ExecutionException failure) {
                 ready.cancel(true);
+                live.remove(worker);
                 worker.destroy();
                 throw new JqExecutionException("jq filter worker failed to start");
             } catch (InterruptedException interrupted) {
                 ready.cancel(true);
+                live.remove(worker);
                 worker.destroy();
                 Thread.currentThread().interrupt();
                 throw new JqExecutionException("jq filter worker startup was interrupted");
