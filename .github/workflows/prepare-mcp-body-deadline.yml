@@ -136,7 +136,7 @@ jobs:
           git diff --cached --check
 
       - name: Run focused MCP upstream tests
-        run: mvn -B -ntp -pl core -am -Dtest=McpUpstreamClientTest,McpUpstreamBodyDeadlineTest test
+        run: mvn -B -ntp -pl core -am -Dsurefire.failIfNoSpecifiedTests=false -Dtest=McpUpstreamClientTest,McpUpstreamBodyDeadlineTest test
 
       - name: Commit and push prepared task branch
         shell: bash
