@@ -57,7 +57,7 @@ jobs:
           grep -F 'WHERE match_hash=? ORDER BY created_at,id FOR UPDATE' "$TARGET_FILE"
 
       - name: Run focused pending-member tests
-        run: mvn -B -ntp -pl core -Dtest=JdbcPendingExternalTeamMemberTest test
+        run: mvn -B -ntp -pl core -am -Dsurefire.failIfNoSpecifiedTests=false -Dtest=JdbcPendingExternalTeamMemberTest test
 
       - name: Commit and guarded push
         shell: bash
