@@ -1,10 +1,14 @@
 package icu.funkye.clever.persistence;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import icu.funkye.clever.auth.WorkloadKind;
 import icu.funkye.clever.auth.WorkloadRecord;
+import icu.funkye.clever.persistence.jdbc.JdbcServerStore;
 import icu.funkye.clever.persistence.jdbc.JdbcWorkloadStore;
+import icu.funkye.clever.registry.Visibility;
+import icu.funkye.clever.servers.ServerRecord;
 import java.io.PrintWriter;
 import java.sql.Connection;
 import java.sql.DriverManager;
@@ -18,10 +22,12 @@ import org.junit.jupiter.api.Test;
 
 class JdbcWorkloadServerReferenceTest {
     @Test
-    void onlyExplicitServerAllowlistsBlockServerDeletion() throws Exception {
+    void onlyExplicitServerAllowlistsCreateDeletionReferences() throws Exception {
         DataSource ds = new DriverManagerDataSource(
                 "jdbc:h2:mem:workload_server_delete_guard;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1");
         new JdbcSchemaMigrator(ds, StandardDatabaseDialect.MYSQL, List.of(new WorkloadJdbcModule())).migrate();
+        JdbcServerStore servers = new JdbcServerStore(ds);
+        servers.create(server("server-a", "Finance MCP"));
         JdbcWorkloadStore store = new JdbcWorkloadStore(ds);
         store.create(new WorkloadRecord(
                 "workload-explicit", WorkloadKind.AGENT, "Scoped Agent",
@@ -34,9 +40,17 @@ class JdbcWorkloadServerReferenceTest {
 
         assertThat(store.referencesServer("server-a")).isTrue();
         assertThat(store.referencesServer("server-b")).isFalse();
+        assertThatThrownBy(() -> servers.delete("server-a"))
+                .isInstanceOf(SQLException.class);
 
         store.delete("workload-explicit");
         assertThat(store.referencesServer("server-a")).isFalse();
+        assertThat(servers.delete("server-a")).isTrue();
+    }
+
+    private static ServerRecord server(String id, String name) {
+        return new ServerRecord(id, name, null, null, List.of(), true, Visibility.PUBLIC, null, null,
+                Set.of(), Set.of(), Set.of(), Set.of(), Set.of(), 1L, 1L, 0L);
     }
 
     private record DriverManagerDataSource(String url) implements DataSource {
