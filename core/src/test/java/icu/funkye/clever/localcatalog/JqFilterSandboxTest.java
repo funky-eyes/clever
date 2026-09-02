@@ -57,7 +57,7 @@ class JqFilterSandboxTest {
                     return null;
                 } catch (Throwable failure) { return failure; }
             });
-            Thread.sleep(100);
+            awaitLeased(sandbox);
             assertThatThrownBy(() -> sandbox.apply(JSON.readTree("{}"), "."))
                     .isInstanceOf(JqFilterSandbox.BusyException.class);
             assertThat(first.get(5, TimeUnit.SECONDS)).isInstanceOf(JqFilterSandbox.TimeoutException.class);
