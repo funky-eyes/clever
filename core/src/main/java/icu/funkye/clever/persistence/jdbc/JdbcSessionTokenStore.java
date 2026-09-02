@@ -6,6 +6,7 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
 import javax.sql.DataSource;
 
@@ -107,6 +108,30 @@ public final class JdbcSessionTokenStore implements SessionTokenStore {
             statement.setLong(1, revokedAt);
             statement.setString(2, userId);
             return statement.executeUpdate();
+        }
+    }
+
+    @Override
+    public List<SessionTokenRecord> listActiveForUser(String userId, long nowEpochSeconds, int limit) throws Exception {
+        if (userId == null || userId.isBlank()) throw new IllegalArgumentException("userId is required");
+        if (nowEpochSeconds < 0) throw new IllegalArgumentException("nowEpochSeconds must be non-negative");
+        if (limit < 1 || limit > 1_000) throw new IllegalArgumentException("limit must be between 1 and 1000");
+        try (Connection connection = dataSource.getConnection();
+             PreparedStatement statement = connection.prepareStatement("""
+                     SELECT jti,user_id,issued_at,expires_at,revoked_at
+                     FROM clever_session_token
+                     WHERE user_id=? AND revoked_at=0 AND expires_at>?
+                     ORDER BY issued_at DESC,jti
+                     LIMIT ?
+                     """)) {
+            statement.setString(1, userId);
+            statement.setLong(2, nowEpochSeconds);
+            statement.setInt(3, limit);
+            ArrayList<SessionTokenRecord> records = new ArrayList<>();
+            try (ResultSet rs = statement.executeQuery()) {
+                while (rs.next()) records.add(read(rs));
+            }
+            return List.copyOf(records);
         }
     }
 
