@@ -134,6 +134,10 @@ public final class VirtualServerMcpHandler implements GatewayHandler {
                 || !AccessPolicy.canSee(principal, server.visibility(), server.teamId(), server.ownerId())) {
             return error(404, "Server not found");
         }
+        if (principal.workloadIdentity() != null && !principal.workloadIdentity().allowsServer(server.id())) {
+            // Hide association existence so a workload credential cannot probe the platform's Server catalog.
+            return error(404, "Server not found");
+        }
         if (!PermissionPolicy.can(principal, "servers.use", server.visibility(), server.teamId(), server.ownerId())) {
             return principal.authenticated()
                     ? error(403, "Missing permission for Server scope")
