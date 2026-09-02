@@ -5,10 +5,13 @@ import icu.funkye.clever.routing.GatewayRequest;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Instant;
+import java.util.Map;
 import java.util.Optional;
 
 /** Authentication entry point. Credential interpretation and authorization remain separate concerns. */
 public final class AuthService {
+    public static final String WORKLOAD_AUTHORIZATION_HEADER = "Clever-Workload-Authorization";
+
     private final Optional<String> bootstrapToken;
     private final LocalJwtService jwt;
     private final ApiTokenStore tokenStore;
@@ -16,9 +19,15 @@ public final class AuthService {
     private final SessionTokenService sessions;
     private final OidcAuthenticator oidc;
     private final boolean oidcJitProvisioning;
+    private final WorkloadCredentialService workloadCredentials;
 
     public AuthService(CleverConfig config, LocalJwtService jwt, ApiTokenStore tokenStore, IdentityStore identities,
                        SessionTokenService sessions) {
+        this(config, jwt, tokenStore, identities, sessions, null);
+    }
+
+    public AuthService(CleverConfig config, LocalJwtService jwt, ApiTokenStore tokenStore, IdentityStore identities,
+                       SessionTokenService sessions, WorkloadCredentialService workloadCredentials) {
         this.bootstrapToken = config.managementBootstrapToken();
         this.jwt = jwt;
         this.tokenStore = tokenStore;
@@ -26,17 +35,38 @@ public final class AuthService {
         this.sessions = java.util.Objects.requireNonNull(sessions, "sessions");
         this.oidc = new OidcAuthenticator(config);
         this.oidcJitProvisioning = config.oidcJitProvisioning();
+        this.workloadCredentials = workloadCredentials;
     }
 
     public Principal authenticate(GatewayRequest request) throws AuthenticationException {
         String authorization = request.header("authorization");
-        if (authorization == null || authorization.isBlank()) return Principal.anonymous();
-        if (!authorization.regionMatches(true, 0, "Bearer ", 0, 7)) {
-            throw new AuthenticationException("Bearer authentication required");
+        String workloadAuthorization = request.header(WORKLOAD_AUTHORIZATION_HEADER);
+        if (authorization == null || authorization.isBlank()) {
+            if (workloadAuthorization != null && !workloadAuthorization.isBlank()) {
+                throw new AuthenticationException("Primary Authorization is required with delegated workload credentials");
+            }
+            return Principal.anonymous();
         }
-        String raw = authorization.substring(7).trim();
-        if (raw.isEmpty()) throw new AuthenticationException("Empty bearer token");
+        String raw = requireBearer(authorization);
+        Principal primary = authenticatePrimary(raw);
+        if (workloadAuthorization == null || workloadAuthorization.isBlank()) return primary;
+        if (primary.workloadIdentity() != null) {
+            throw new AuthenticationException("Multiple workload credentials are not supported");
+        }
+        if (primary.userIdentity() == null) {
+            throw new AuthenticationException("Delegated workload authentication requires an authoritative user identity");
+        }
+        WorkloadRecord workload = authenticateWorkload(requireBearer(workloadAuthorization));
+        return workload.authorization().restrictUser(primary, workload.identity());
+    }
+
+    private Principal authenticatePrimary(String raw) throws AuthenticationException {
         if (bootstrapToken.isPresent() && constantTime(raw, bootstrapToken.orElseThrow())) return Principal.bootstrap();
+        if (raw.startsWith(WorkloadCredentialService.TOKEN_PREFIX)) {
+            WorkloadRecord workload = authenticateWorkload(raw);
+            return new Principal(workload.id(), CredentialType.WORKLOAD_TOKEN, workload.permissions(), Map.of(),
+                    workload.teams(), false, null, workload.identity());
+        }
 
         LocalJwtService.TokenClaims claims = null;
         AuthenticationException localJwtError = null;
@@ -91,10 +121,23 @@ public final class AuthService {
             throw new AuthenticationException("API token claims do not match the authoritative catalog");
         }
         boolean bypass = record.admin() && record.teams() == null;
-        // API tokens intentionally remain token/workload identities here. They are not silently reclassified as a
-        // human user merely because their subject happens to equal a local user id. Explicit delegated-user binding
-        // is modeled separately by the workload/delegation layer.
+        // Existing API tokens are user-delegated capability tokens, not workload identities. A workload is authenticated
+        // only through the explicit workload credential catalog above.
         return new Principal(record.subject(), CredentialType.API_TOKEN, record.permissions(), record.teams(), bypass);
+    }
+
+    private WorkloadRecord authenticateWorkload(String raw) throws AuthenticationException {
+        if (workloadCredentials == null) throw new AuthenticationException("Workload authentication is unavailable");
+        return workloadCredentials.authenticate(raw, Instant.now().getEpochSecond());
+    }
+
+    private static String requireBearer(String authorization) throws AuthenticationException {
+        if (authorization == null || !authorization.regionMatches(true, 0, "Bearer ", 0, 7)) {
+            throw new AuthenticationException("Bearer authentication required");
+        }
+        String raw = authorization.substring(7).trim();
+        if (raw.isEmpty()) throw new AuthenticationException("Empty bearer token");
+        return raw;
     }
 
     private static boolean equalNullable(Object a, Object b) {
