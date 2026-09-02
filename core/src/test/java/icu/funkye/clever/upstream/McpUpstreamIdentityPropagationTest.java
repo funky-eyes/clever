@@ -18,6 +18,7 @@ import icu.funkye.clever.observability.TelemetryTracer;
 import icu.funkye.clever.registry.GatewayRecord;
 import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.routing.GatewayRequest;
+import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
@@ -134,7 +135,7 @@ class McpUpstreamIdentityPropagationTest {
         }
     }
 
-    private static HttpServer server(ExchangeHandler handler) throws Exception {
+    private static HttpServer server(ExchangeHandler handler) throws IOException {
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/mcp", exchange -> {
             try {
@@ -154,7 +155,7 @@ class McpUpstreamIdentityPropagationTest {
                 addHeaders, List.of(), 1, 1, 1, 0, 0, 0);
     }
 
-    private static void respond(com.sun.net.httpserver.HttpExchange exchange, String id) throws Exception {
+    private static void respond(com.sun.net.httpserver.HttpExchange exchange, String id) throws IOException {
         byte[] response = ("{\"jsonrpc\":\"2.0\",\"id\":\"" + id
                 + "\",\"result\":{\"resultType\":\"complete\"}}")
                 .getBytes(StandardCharsets.UTF_8);
@@ -165,6 +166,6 @@ class McpUpstreamIdentityPropagationTest {
 
     @FunctionalInterface
     private interface ExchangeHandler {
-        void handle(com.sun.net.httpserver.HttpExchange exchange) throws Exception;
+        void handle(com.sun.net.httpserver.HttpExchange exchange) throws IOException;
     }
 }
