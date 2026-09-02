@@ -53,6 +53,17 @@ public final class JdbcWorkloadStore implements WorkloadStore {
     }
 
     @Override
+    public Optional<WorkloadRecord> findByName(String name) throws Exception {
+        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(
+                "SELECT * FROM clever_workload WHERE name_hash=?")) {
+            ps.setString(1, nameHash(name));
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? Optional.of(read(rs)) : Optional.empty();
+            }
+        }
+    }
+
+    @Override
     public List<WorkloadRecord> list(boolean includeDisabled) throws Exception {
         String sql = includeDisabled
                 ? "SELECT * FROM clever_workload ORDER BY name,id"
@@ -123,6 +134,7 @@ public final class JdbcWorkloadStore implements WorkloadStore {
     }
 
     private static String nameHash(String name) {
+        if (name == null || name.isBlank()) throw new IllegalArgumentException("workload name is required");
         return StableKeyHash.sha256(name.trim().toLowerCase(Locale.ROOT));
     }
 }
