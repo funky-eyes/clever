@@ -1,0 +1,99 @@
+name: Promote jq lifecycle exact Native
+
+on:
+  push:
+    branches: [chatgpt-promote-jq-lifecycle]
+
+permissions:
+  contents: write
+
+jobs:
+  promote:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      EXPECTED_PRODUCT_SHA: 86a82f051e9bad2a80b2034fb848121150dcdebb
+      VALIDATED_GATE_SHA: 2d64e6cc581c20fdfb4861fda2abcf6d8b593433
+      PRODUCT_BRANCH: chatgpt-sync-candidate-0334
+      GATE_BRANCH: chatgpt-jq-lifecycle-gate
+    steps:
+      - name: Checkout promotion control branch
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Rebuild exact product commit with canonical identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch origin "+refs/heads/${PRODUCT_BRANCH}:refs/remotes/origin/${PRODUCT_BRANCH}" "+refs/heads/${GATE_BRANCH}:refs/remotes/origin/${GATE_BRANCH}"
+          test "$(git rev-parse refs/remotes/origin/${PRODUCT_BRANCH})" = "${EXPECTED_PRODUCT_SHA}"
+          test "$(git rev-parse refs/remotes/origin/${GATE_BRANCH})" = "${VALIDATED_GATE_SHA}"
+
+          git checkout --detach "${EXPECTED_PRODUCT_SHA}"
+          git checkout "${VALIDATED_GATE_SHA}" -- \
+            core/src/main/java/icu/funkye/clever/localcatalog/JqFilterSandbox.java \
+            core/src/test/java/icu/funkye/clever/localcatalog/JqFilterSandboxTest.java
+
+          changed="$(git diff --cached --name-only)"
+          expected=$'core/src/main/java/icu/funkye/clever/localcatalog/JqFilterSandbox.java\ncore/src/test/java/icu/funkye/clever/localcatalog/JqFilterSandboxTest.java'
+          test "${changed}" = "${expected}"
+          git diff --cached --check
+
+          git config user.name "funky-eyes"
+          git config user.email "jianbin@apache.org"
+          git commit -m "Close leased jq workers on shutdown"
+          test "$(git rev-parse HEAD^)" = "${EXPECTED_PRODUCT_SHA}"
+          test "$(git show -s --format='%an <%ae>' HEAD)" = "funky-eyes <jianbin@apache.org>"
+          test "$(git show -s --format='%cn <%ce>' HEAD)" = "funky-eyes <jianbin@apache.org>"
+          echo "PRODUCT_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+
+      - name: Set up GraalVM
+        uses: graalvm/setup-graalvm@v1
+        with:
+          java-version: '25'
+          distribution: 'graalvm'
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          cache: 'maven'
+
+      - name: Verify exact reachability contract
+        run: |
+          test "$(git rev-parse HEAD)" = "${PRODUCT_SHA}"
+          ./scripts/check-native-image-metadata.sh
+          ./scripts/check-native-image-dynamic-features.py
+
+      - name: Run exact JVM tests
+        run: |
+          test "$(git rev-parse HEAD)" = "${PRODUCT_SHA}"
+          mvn -B -ntp test
+
+      - name: Build exact Native Image
+        run: |
+          test "$(git rev-parse HEAD)" = "${PRODUCT_SHA}"
+          ./scripts/build-native.sh
+
+      - name: Smoke exact native executable
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${PRODUCT_SHA}"
+          test -x core/target/clever
+          set +e
+          timeout --kill-after=10s 8s core/target/clever >/tmp/clever-native-startup.txt 2>&1
+          status=$?
+          set -e
+          if [ "$status" -ne 124 ]; then
+            cat /tmp/clever-native-startup.txt
+            exit 1
+          fi
+
+      - name: Promote exact commit only if branch is unchanged
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch origin "+refs/heads/${PRODUCT_BRANCH}:refs/remotes/origin/${PRODUCT_BRANCH}"
+          test "$(git rev-parse refs/remotes/origin/${PRODUCT_BRANCH})" = "${EXPECTED_PRODUCT_SHA}"
+          test "$(git rev-parse HEAD)" = "${PRODUCT_SHA}"
+          test "$(git rev-parse HEAD^)" = "${EXPECTED_PRODUCT_SHA}"
+          git push origin "${PRODUCT_SHA}:refs/heads/${PRODUCT_BRANCH}"
+          echo "PROMOTED_PRODUCT_SHA=${PRODUCT_SHA}"
