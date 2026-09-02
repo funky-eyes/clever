@@ -125,6 +125,22 @@ public final class JdbcWorkloadStore implements WorkloadStore {
         }
     }
 
+    @Override
+    public boolean referencesServer(String serverId) throws Exception {
+        if (serverId == null || serverId.isBlank()) return false;
+        // Keep this portable across H2/MySQL/PostgreSQL/SQL Server rather than relying on vendor JSON operators.
+        // Deletion is a rare control-plane operation, and this reads only the one scope column until a match is found.
+        try (Connection c = dataSource.getConnection();
+             PreparedStatement ps = c.prepareStatement("SELECT servers_json FROM clever_workload WHERE servers_json IS NOT NULL");
+             ResultSet rs = ps.executeQuery()) {
+            while (rs.next()) {
+                Set<String> values = JSON.readValue(rs.getString(1), STRING_SET);
+                if (values.contains(serverId)) return true;
+            }
+        }
+        return false;
+    }
+
     private static int bindMutable(PreparedStatement ps, WorkloadRecord record, int start) throws Exception {
         int i = start;
         ps.setString(i++, record.id());
