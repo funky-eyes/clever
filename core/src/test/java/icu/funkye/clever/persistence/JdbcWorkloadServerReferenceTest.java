@@ -7,6 +7,7 @@ import icu.funkye.clever.auth.WorkloadKind;
 import icu.funkye.clever.auth.WorkloadRecord;
 import icu.funkye.clever.persistence.jdbc.JdbcServerStore;
 import icu.funkye.clever.persistence.jdbc.JdbcWorkloadStore;
+import icu.funkye.clever.registry.OptimisticLockException;
 import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.servers.ServerRecord;
 import java.io.PrintWriter;
@@ -41,7 +42,8 @@ class JdbcWorkloadServerReferenceTest {
         assertThat(store.referencesServer("server-a")).isTrue();
         assertThat(store.referencesServer("server-b")).isFalse();
         assertThatThrownBy(() -> servers.delete("server-a"))
-                .isInstanceOf(SQLException.class);
+                .isInstanceOf(OptimisticLockException.class)
+                .hasMessageContaining("referenced");
 
         store.delete("workload-explicit");
         assertThat(store.referencesServer("server-a")).isFalse();
