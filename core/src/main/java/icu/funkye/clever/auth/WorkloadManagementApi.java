@@ -61,11 +61,8 @@ public final class WorkloadManagementApi {
     private GatewayHandler secure(String permission, AuditAction action, String resourceType, GatewayHandler delegate) {
         return request -> {
             Principal principal;
-            try {
-                principal = auth.authenticate(request);
-            } catch (AuthenticationException e) {
-                return error(401, "authentication_failed", e.getMessage());
-            }
+            try { principal = auth.authenticate(request); }
+            catch (AuthenticationException e) { return error(401, "authentication_failed", e.getMessage()); }
             if (!principal.authenticated()) return error(401, "authentication_required", "Authentication required");
             GatewayRequest authenticated = request.withPrincipal(principal);
             if (!principal.hasGlobalPermission(permission)) {
@@ -74,17 +71,11 @@ public final class WorkloadManagementApi {
                 return denied;
             }
             GatewayResponse response;
-            try {
-                response = delegate.handle(authenticated);
-            } catch (IllegalArgumentException e) {
-                response = error(400, "invalid_request", e.getMessage());
-            } catch (IllegalStateException e) {
-                response = error(409, "conflict", e.getMessage());
-            } catch (SecurityException e) {
-                response = error(403, "permission_denied", e.getMessage());
-            } catch (Exception e) {
-                response = error(500, "workload_management_failed", "Workload management operation failed");
-            }
+            try { response = delegate.handle(authenticated); }
+            catch (IllegalArgumentException e) { response = error(400, "invalid_request", e.getMessage()); }
+            catch (IllegalStateException e) { response = error(409, "conflict", e.getMessage()); }
+            catch (SecurityException e) { response = error(403, "permission_denied", e.getMessage()); }
+            catch (Exception e) { response = error(500, "workload_management_failed", "Workload management operation failed"); }
             ManagementAuditSupport.record(audit, authenticated, action, resourceType, permission, response);
             return response;
         };
@@ -106,15 +97,14 @@ public final class WorkloadManagementApi {
     private GatewayResponse create(GatewayRequest request) throws Exception {
         ObjectNode body = body(request);
         String name = requiredText(body, "name", 512);
-        if (workloads.findByName(name).isPresent()) {
-            return error(409, "workload_name_exists", "Workload name already exists");
-        }
+        if (workloads.findByName(name).isPresent()) return error(409, "workload_name_exists", "Workload name already exists");
         WorkloadKind kind = kind(body.path("kind").asText(null));
         Set<String> permissions = stringSet(body.get("permissions"), "permissions", 256, 256, Set.of());
         Set<String> teams = teamScope(body, null, true);
+        Set<String> serverIds = serverScope(body, null, true);
         long now = Instant.now().getEpochSecond();
         WorkloadRecord created = workloads.create(new WorkloadRecord(
-                UUID.randomUUID().toString(), kind, name, permissions, teams,
+                UUID.randomUUID().toString(), kind, name, permissions, teams, serverIds,
                 bool(body.get("enabled"), true), principalId(request.principal()), now, now, 0L));
         return GatewayResponse.json(201, json(created).toString());
     }
@@ -127,15 +117,14 @@ public final class WorkloadManagementApi {
         if (expectedVersion != existing.version()) return error(409, "workload_version_conflict", "Workload version conflict");
         String name = body.has("name") ? requiredText(body, "name", 512) : existing.name();
         Optional<WorkloadRecord> collision = workloads.findByName(name);
-        if (collision.isPresent() && !collision.get().id().equals(existing.id())) {
-            return error(409, "workload_name_exists", "Workload name already exists");
-        }
+        if (collision.isPresent() && !collision.get().id().equals(existing.id())) return error(409, "workload_name_exists", "Workload name already exists");
         WorkloadKind kind = body.has("kind") ? kind(body.path("kind").asText(null)) : existing.kind();
         Set<String> permissions = body.has("permissions")
                 ? stringSet(body.get("permissions"), "permissions", 256, 256, Set.of()) : existing.permissions();
         Set<String> teams = teamScope(body, existing.teams(), false);
+        Set<String> serverIds = serverScope(body, existing.serverIds(), false);
         WorkloadRecord updated = workloads.update(new WorkloadRecord(
-                existing.id(), kind, name, permissions, teams,
+                existing.id(), kind, name, permissions, teams, serverIds,
                 body.has("enabled") ? bool(body.get("enabled"), existing.enabled()) : existing.enabled(),
                 existing.createdBy(), existing.createdAt(), Instant.now().getEpochSecond(), existing.version()),
                 existing.version());
@@ -145,8 +134,7 @@ public final class WorkloadManagementApi {
     private GatewayResponse delete(GatewayRequest request) throws Exception {
         WorkloadRecord existing = find(request.pathParam("id"));
         if (existing == null) return error(404, "workload_not_found", "Workload not found");
-        workloads.delete(existing.id());
-        return GatewayResponse.empty(204);
+        workloads.delete(existing.id()); return GatewayResponse.empty(204);
     }
 
     private GatewayResponse listCredentials(GatewayRequest request) throws Exception {
@@ -162,41 +150,32 @@ public final class WorkloadManagementApi {
         if (workload == null) return error(404, "workload_not_found", "Workload not found");
         ObjectNode body = body(request);
         String name = requiredText(body, "name", 255);
-        long ttlSeconds = boundedLong(body.get("ttl_seconds"), "ttl_seconds", 1,
-                MAX_CREDENTIAL_TTL_SECONDS, DEFAULT_CREDENTIAL_TTL_SECONDS);
+        long ttlSeconds = boundedLong(body.get("ttl_seconds"), "ttl_seconds", 1, MAX_CREDENTIAL_TTL_SECONDS, DEFAULT_CREDENTIAL_TTL_SECONDS);
         WorkloadCredentialService.IssuedCredential issued = credentials.issue(
                 workload.id(), name, Duration.ofSeconds(ttlSeconds), Instant.now().getEpochSecond());
         ObjectNode response = credentialJson(issued.credential());
-        response.put("token", issued.token());
-        response.put("token_type", "Bearer");
+        response.put("token", issued.token()); response.put("token_type", "Bearer");
         return GatewayResponse.json(201, response.toString());
     }
 
     private GatewayResponse revokeCredential(GatewayRequest request) throws Exception {
         WorkloadRecord workload = find(request.pathParam("id"));
         if (workload == null) return error(404, "workload_not_found", "Workload not found");
-        // Idempotent by design: callers with management permission do not need to distinguish an already-revoked
-        // credential from an unknown credential id.
         credentials.revoke(workload.id(), request.pathParam("credentialId"), Instant.now().getEpochSecond());
         return GatewayResponse.empty(204);
     }
 
     private GatewayResponse exportConfiguration(GatewayRequest request) throws Exception {
-        return GatewayResponse.json(200,
-                configuration.export(boolQuery(request.queryParam("include_disabled"), false)).toString());
+        return GatewayResponse.json(200, configuration.export(boolQuery(request.queryParam("include_disabled"), false)).toString());
     }
 
     private GatewayResponse importConfiguration(GatewayRequest request) throws Exception {
         ObjectNode body = body(request);
         JsonNode rawImport = body.get("import_data");
-        if (!(rawImport instanceof ObjectNode importData)) {
-            return error(400, "invalid_import_data", "import_data must be a JSON object");
-        }
+        if (!(rawImport instanceof ObjectNode importData)) return error(400, "invalid_import_data", "import_data must be a JSON object");
         boolean dryRun = bool(body.get("dry_run"), false);
-        String rawStrategy = body.hasNonNull("conflict_strategy")
-                ? requiredText(body, "conflict_strategy", 32) : "update";
-        WorkloadConfigurationService.ConflictStrategy strategy =
-                WorkloadConfigurationService.ConflictStrategy.parse(rawStrategy);
+        String rawStrategy = body.hasNonNull("conflict_strategy") ? requiredText(body, "conflict_strategy", 32) : "update";
+        WorkloadConfigurationService.ConflictStrategy strategy = WorkloadConfigurationService.ConflictStrategy.parse(rawStrategy);
         if (dryRun) {
             WorkloadConfigurationService.Plan plan = configuration.dryRun(request.principal(), importData, strategy);
             return GatewayResponse.json(plan.valid() ? 200 : 400, plan.toJson().toString());
@@ -213,32 +192,24 @@ public final class WorkloadManagementApi {
 
     private static ObjectNode json(WorkloadRecord workload) {
         ObjectNode node = JSON.createObjectNode();
-        node.put("id", workload.id());
-        node.put("kind", workload.kind().name().toLowerCase(Locale.ROOT));
-        node.put("name", workload.name());
+        node.put("id", workload.id()); node.put("kind", workload.kind().name().toLowerCase(Locale.ROOT)); node.put("name", workload.name());
         node.set("permissions", JSON.valueToTree(workload.permissions()));
-        if (workload.teams() == null) {
-            node.put("all_teams", true);
-            node.putNull("teams");
-        } else {
-            node.put("all_teams", false);
-            node.set("teams", JSON.valueToTree(workload.teams()));
-        }
-        node.put("enabled", workload.enabled());
-        node.put("created_by", workload.createdBy());
-        node.put("created_at", workload.createdAt());
-        node.put("updated_at", workload.updatedAt());
-        node.put("version", workload.version());
+        scopeJson(node, "all_teams", "teams", workload.teams());
+        scopeJson(node, "all_servers", "servers", workload.serverIds());
+        node.put("enabled", workload.enabled()); node.put("created_by", workload.createdBy());
+        node.put("created_at", workload.createdAt()); node.put("updated_at", workload.updatedAt()); node.put("version", workload.version());
         return node;
+    }
+
+    private static void scopeJson(ObjectNode node, String allField, String valuesField, Set<String> values) {
+        if (values == null) { node.put(allField, true); node.putNull(valuesField); }
+        else { node.put(allField, false); node.set(valuesField, JSON.valueToTree(values)); }
     }
 
     private static ObjectNode credentialJson(WorkloadCredentialService.Metadata credential) {
         ObjectNode node = JSON.createObjectNode();
-        node.put("id", credential.id());
-        node.put("workload_id", credential.workloadId());
-        node.put("name", credential.name());
-        node.put("issued_at", credential.issuedAt());
-        node.put("expires_at", credential.expiresAt());
+        node.put("id", credential.id()); node.put("workload_id", credential.workloadId()); node.put("name", credential.name());
+        node.put("issued_at", credential.issuedAt()); node.put("expires_at", credential.expiresAt());
         if (credential.revokedAt() == null) node.putNull("revoked_at"); else node.put("revoked_at", credential.revokedAt());
         return node;
     }
@@ -248,28 +219,30 @@ public final class WorkloadManagementApi {
             JsonNode parsed = JSON.readTree(request.body());
             if (!(parsed instanceof ObjectNode object)) throw new IllegalArgumentException("JSON object body required");
             return object;
-        } catch (IllegalArgumentException e) {
-            throw e;
-        } catch (Exception e) {
-            throw new IllegalArgumentException("Invalid JSON request body");
-        }
+        } catch (IllegalArgumentException e) { throw e; }
+        catch (Exception e) { throw new IllegalArgumentException("Invalid JSON request body"); }
     }
 
     private static WorkloadKind kind(String value) {
         if (value == null || value.isBlank()) throw new IllegalArgumentException("kind is required");
-        try {
-            return WorkloadKind.valueOf(value.trim().toUpperCase(Locale.ROOT).replace('-', '_'));
-        } catch (IllegalArgumentException e) {
-            throw new IllegalArgumentException("kind must be agent, application, or service_account");
-        }
+        try { return WorkloadKind.valueOf(value.trim().toUpperCase(Locale.ROOT).replace('-', '_')); }
+        catch (IllegalArgumentException e) { throw new IllegalArgumentException("kind must be agent, application, or service_account"); }
     }
 
     private static Set<String> teamScope(ObjectNode body, Set<String> current, boolean create) {
-        boolean hasAll = body.has("all_teams");
-        boolean hasTeams = body.has("teams");
-        if (hasAll && hasTeams) throw new IllegalArgumentException("all_teams and teams are mutually exclusive");
-        if (hasAll) return bool(body.get("all_teams"), false) ? null : Set.of();
-        if (hasTeams) return stringSet(body.get("teams"), "teams", 256, 64, Set.of());
+        return scopedIds(body, "all_teams", "teams", current, create);
+    }
+
+    private static Set<String> serverScope(ObjectNode body, Set<String> current, boolean create) {
+        return scopedIds(body, "all_servers", "servers", current, create);
+    }
+
+    private static Set<String> scopedIds(ObjectNode body, String allField, String valuesField,
+                                         Set<String> current, boolean create) {
+        boolean hasAll = body.has(allField); boolean hasValues = body.has(valuesField);
+        if (hasAll && hasValues) throw new IllegalArgumentException(allField + " and " + valuesField + " are mutually exclusive");
+        if (hasAll) return bool(body.get(allField), false) ? null : Set.of();
+        if (hasValues) return stringSet(body.get(valuesField), valuesField, 256, 64, Set.of());
         return create ? Set.of() : current;
     }
 
@@ -317,17 +290,13 @@ public final class WorkloadManagementApi {
     }
 
     private static String principalId(Principal principal) {
-        if (principal.subject() == null || principal.subject().isBlank()) {
-            throw new IllegalArgumentException("authenticated principal subject is required");
-        }
+        if (principal.subject() == null || principal.subject().isBlank()) throw new IllegalArgumentException("authenticated principal subject is required");
         return principal.subject();
     }
 
     private static GatewayResponse error(int status, String code, String message) {
         ObjectNode body = JSON.createObjectNode();
-        body.put("error", code);
-        body.put("status", status);
-        body.put("message", message == null || message.isBlank() ? code : message);
+        body.put("error", code); body.put("status", status); body.put("message", message == null || message.isBlank() ? code : message);
         return GatewayResponse.json(status, body.toString());
     }
 }
