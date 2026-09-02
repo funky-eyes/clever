@@ -112,7 +112,7 @@ final class BoundedHttpClient {
 
     private static final class ResponseLimitException extends IOException {
         private ResponseLimitException() {
-            super("HTTP response exceeded configured maximum", null, false, false);
+            super("HTTP response exceeded configured maximum");
         }
     }
 }
