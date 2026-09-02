@@ -20,6 +20,9 @@ public interface IdentityStore {
     List<TeamMemberRecord> listTeamMembers(String teamId) throws Exception;
     List<TeamMemberRecord> addTeamMembers(String teamId, List<MemberSeed> members) throws Exception;
     boolean removeTeamMember(String teamId, String userId) throws Exception;
+    List<PendingExternalTeamMemberRecord> listPendingExternalTeamMembers(String teamId) throws Exception;
+    PendingExternalTeamMemberRecord addPendingExternalTeamMember(String teamId, PendingExternalMemberSeed member) throws Exception;
+    boolean removePendingExternalTeamMember(String teamId, String pendingMemberId) throws Exception;
     void assignRole(String userId, String role, RoleCatalog.Scope scope, String scopeId) throws Exception;
 
     Principal resolveSessionPrincipal(String userId, Set<String> narrowedTeams, boolean narrowingRequested) throws Exception;
