@@ -28,6 +28,9 @@ class JdbcWorkloadStoreTest {
         DataSource ds = new DriverManagerDataSource(
                 "jdbc:h2:mem:workload_store;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1");
         new JdbcSchemaMigrator(ds, StandardDatabaseDialect.MYSQL, List.of(new WorkloadJdbcModule())).migrate();
+        JdbcServerStore servers = new JdbcServerStore(ds);
+        servers.create(server("server-a", "Finance MCP A"));
+        servers.create(server("server-b", "Finance MCP B"));
         JdbcWorkloadStore store = new JdbcWorkloadStore(ds);
         WorkloadRecord agent = new WorkloadRecord(
                 "workload-1", WorkloadKind.AGENT, "Finance Agent",
@@ -42,6 +45,8 @@ class JdbcWorkloadStoreTest {
         assertThat(created.authorization().teams()).containsExactly("finance");
         assertThat(store.get("workload-1")).contains(created);
         assertThat(store.list(false)).containsExactly(created);
+        assertThat(store.referencesServer("server-a")).isTrue();
+        assertThat(store.referencesServer("server-b")).isTrue();
 
         WorkloadRecord disabled = new WorkloadRecord(
                 created.id(), created.kind(), created.name(), Set.of("tools.read"), Set.of("finance"),
@@ -50,6 +55,8 @@ class JdbcWorkloadStoreTest {
         assertThat(updated.version()).isEqualTo(1L);
         assertThat(updated.enabled()).isFalse();
         assertThat(updated.serverIds()).containsExactly("server-b");
+        assertThat(store.referencesServer("server-a")).isFalse();
+        assertThat(store.referencesServer("server-b")).isTrue();
         assertThat(store.list(false)).isEmpty();
         assertThat(store.list(true)).containsExactly(updated);
         assertThatThrownBy(() -> store.update(disabled, 0L))
@@ -57,13 +64,14 @@ class JdbcWorkloadStoreTest {
                 .hasMessageContaining("version conflict");
 
         try (Connection c = ds.getConnection(); Statement s = c.createStatement();
-             ResultSet rs = s.executeQuery("SELECT COUNT(*) FROM clever_schema_migration WHERE module_id='workload' AND version=3")) {
+             ResultSet rs = s.executeQuery("SELECT COUNT(*) FROM clever_schema_migration WHERE module_id='workload' AND version=4")) {
             assertThat(rs.next()).isTrue();
             assertThat(rs.getInt(1)).isEqualTo(1);
         }
 
         assertThat(store.delete("workload-1")).isTrue();
         assertThat(store.get("workload-1")).isEmpty();
+        assertThat(store.referencesServer("server-b")).isFalse();
     }
 
     @Test
@@ -71,9 +79,7 @@ class JdbcWorkloadStoreTest {
         DataSource ds = new DriverManagerDataSource(
                 "jdbc:h2:mem:workload_server_refs;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1");
         new JdbcSchemaMigrator(ds, StandardDatabaseDialect.MYSQL, List.of(new WorkloadJdbcModule())).migrate();
-        new JdbcServerStore(ds).create(new ServerRecord(
-                "server-a", "Finance MCP", null, null, List.of(), true, Visibility.PUBLIC, null, null,
-                Set.of(), Set.of(), Set.of(), Set.of(), Set.of(), 1L, 1L, 0L));
+        new JdbcServerStore(ds).create(server("server-a", "Finance MCP"));
         JdbcWorkloadStore store = new JdbcWorkloadStore(ds);
 
         store.validateServerScope(Set.of("server-a"));
@@ -137,6 +143,11 @@ class JdbcWorkloadStoreTest {
             assertThat(rs.getString(1)).isEqualTo("[]");
         }
         assertThat(new JdbcWorkloadStore(ds).get("legacy-1").orElseThrow().serverIds()).isEmpty();
+    }
+
+    private static ServerRecord server(String id, String name) {
+        return new ServerRecord(id, name, null, null, List.of(), true, Visibility.PUBLIC, null, null,
+                Set.of(), Set.of(), Set.of(), Set.of(), Set.of(), 1L, 1L, 0L);
     }
 
     private record DriverManagerDataSource(String url) implements DataSource {
