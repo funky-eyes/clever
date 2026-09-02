@@ -239,10 +239,13 @@ public final class WorkloadManagementApi {
 
     private static Set<String> scopedIds(ObjectNode body, String allField, String valuesField,
                                          Set<String> current, boolean create) {
-        boolean hasAll = body.has(allField); boolean hasValues = body.has(valuesField);
-        if (hasAll && hasValues) throw new IllegalArgumentException(allField + " and " + valuesField + " are mutually exclusive");
-        if (hasAll) return bool(body.get(allField), false) ? null : Set.of();
+        boolean hasAll = body.has(allField) && !body.get(allField).isNull();
+        boolean all = hasAll && bool(body.get(allField), false);
+        boolean hasValues = body.has(valuesField) && !body.get(valuesField).isNull();
+        if (all && hasValues) throw new IllegalArgumentException(allField + "=true conflicts with " + valuesField);
+        if (all) return null;
         if (hasValues) return stringSet(body.get(valuesField), valuesField, 256, 64, Set.of());
+        if (hasAll) return Set.of();
         return create ? Set.of() : current;
     }
 
