@@ -14,6 +14,7 @@ public final class PasswordHasher {
     private static final int ITERATIONS = 310_000;
     private static final int SALT_BYTES = 16;
     private static final int KEY_BITS = 256;
+    static final int MAX_KDF_PASSWORD_CODE_POINTS = 4096;
     private static final SecureRandom RANDOM = new SecureRandom();
     private static final Base64.Encoder B64 = Base64.getUrlEncoder().withoutPadding();
     private static final Base64.Decoder B64D = Base64.getUrlDecoder();
@@ -22,12 +23,16 @@ public final class PasswordHasher {
             0x6f, 0x67, 0x69, 0x6e, 0x2d, 0x44, 0x75, 0x6d
     };
     private static final byte[] DUMMY_EXPECTED = new byte[KEY_BITS / 8];
+    private static final char[] DUMMY_PASSWORD = "Clever-Dummy-Password-Verification".toCharArray();
 
     private PasswordHasher() {}
 
     public static String hash(char[] password) {
         if (password == null || password.length == 0) {
             throw new IllegalArgumentException("password must not be empty");
+        }
+        if (!withinKdfInputLimit(password)) {
+            throw new IllegalArgumentException("password exceeds the absolute hashing limit");
         }
         byte[] salt = new byte[SALT_BYTES];
         RANDOM.nextBytes(salt);
@@ -37,6 +42,10 @@ public final class PasswordHasher {
 
     public static boolean verify(char[] password, String encoded) {
         if (password == null || encoded == null) return false;
+        if (!withinKdfInputLimit(password)) {
+            consumeDummyVerificationWork();
+            return false;
+        }
         try {
             String[] parts = encoded.split("\\$", -1);
             if (parts.length != 4 || !PREFIX.equals(parts[0])) return false;
@@ -54,7 +63,21 @@ public final class PasswordHasher {
     /** Spend the same PBKDF2 work for a login that has no usable stored password hash. */
     static void consumeVerificationWork(char[] password) {
         if (password == null) return;
+        if (!withinKdfInputLimit(password)) {
+            consumeDummyVerificationWork();
+            return;
+        }
         byte[] actual = derive(password, DUMMY_SALT, ITERATIONS);
+        MessageDigest.isEqual(actual, DUMMY_EXPECTED);
+    }
+
+    static boolean withinKdfInputLimit(char[] password) {
+        return password != null
+                && Character.codePointCount(password, 0, password.length) <= MAX_KDF_PASSWORD_CODE_POINTS;
+    }
+
+    private static void consumeDummyVerificationWork() {
+        byte[] actual = derive(DUMMY_PASSWORD, DUMMY_SALT, ITERATIONS);
         MessageDigest.isEqual(actual, DUMMY_EXPECTED);
     }
 
