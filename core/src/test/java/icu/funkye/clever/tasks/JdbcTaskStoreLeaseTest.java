@@ -42,7 +42,8 @@ class JdbcTaskStoreLeaseTest {
                     CREATE TABLE clever_task_binding (
                       id VARCHAR(36) PRIMARY KEY, provider_type VARCHAR(32) NOT NULL DEFAULT 'mcp_gateway',
                       gateway_id VARCHAR(36) NOT NULL, upstream_task_id_enc TEXT NOT NULL,
-                      creator_subject VARCHAR(512), source_method VARCHAR(128) NOT NULL, source_name VARCHAR(1024),
+                      creator_subject VARCHAR(512), creator_workload_id VARCHAR(64),
+                      source_method VARCHAR(128) NOT NULL, source_name VARCHAR(1024),
                       source_entity_id VARCHAR(36), required_permission VARCHAR(128) NOT NULL, visibility VARCHAR(16) NOT NULL,
                       team_id VARCHAR(64), owner_id VARCHAR(64), server_id VARCHAR(36), created_at BIGINT NOT NULL,
                       expires_at BIGINT, updated_at BIGINT NOT NULL, poll_interval_ms BIGINT, next_poll_at BIGINT,
@@ -51,11 +52,12 @@ class JdbcTaskStoreLeaseTest {
             s.execute("""
                     CREATE TABLE clever_provider_task_binding (
                       id VARCHAR(36) PRIMARY KEY, provider_type VARCHAR(32) NOT NULL, provider_id VARCHAR(512) NOT NULL,
-                      provider_task_id_enc TEXT NOT NULL, creator_subject VARCHAR(512), source_method VARCHAR(128) NOT NULL,
-                      source_name VARCHAR(1024), source_entity_id VARCHAR(128), required_permission VARCHAR(128) NOT NULL,
-                      visibility VARCHAR(16) NOT NULL, team_id VARCHAR(64), owner_id VARCHAR(64), server_id VARCHAR(36),
-                      created_at BIGINT NOT NULL, expires_at BIGINT, updated_at BIGINT NOT NULL, poll_interval_ms BIGINT,
-                      next_poll_at BIGINT, status_fingerprint VARCHAR(128), poll_lease_owner VARCHAR(128), poll_lease_until BIGINT)
+                      provider_task_id_enc TEXT NOT NULL, creator_subject VARCHAR(512), creator_workload_id VARCHAR(64),
+                      source_method VARCHAR(128) NOT NULL, source_name VARCHAR(1024), source_entity_id VARCHAR(128),
+                      required_permission VARCHAR(128) NOT NULL, visibility VARCHAR(16) NOT NULL, team_id VARCHAR(64),
+                      owner_id VARCHAR(64), server_id VARCHAR(36), created_at BIGINT NOT NULL, expires_at BIGINT,
+                      updated_at BIGINT NOT NULL, poll_interval_ms BIGINT, next_poll_at BIGINT,
+                      status_fingerprint VARCHAR(128), poll_lease_owner VARCHAR(128), poll_lease_until BIGINT)
                     """);
         }
         store.create(new TaskBinding("task-1", "gateway-1", "upstream-1", "user-1", "tools/call", "demo",
@@ -74,14 +76,16 @@ class JdbcTaskStoreLeaseTest {
         assertThat(existing.providerType()).isEqualTo(TaskBinding.PROVIDER_MCP_GATEWAY);
         assertThat(existing.providerId()).isEqualTo("gateway-1");
         assertThat(existing.providerTaskId()).isEqualTo("upstream-1");
+        assertThat(existing.creatorWorkloadId()).isNull();
 
         TaskBinding grpc = new TaskBinding("task-2", TaskBinding.PROVIDER_GRPC, "grpc-service-1", "stream-1",
-                "user-1", "tools/call", "streaming-demo", "grpc-service-1", "grpc.invoke",
+                "user-1", "agent-a", "tools/call", "streaming-demo", "grpc-service-1", "grpc.invoke",
                 Visibility.PRIVATE, null, "user-1", null, 100, null, 100, null, null, null, null, null);
         TaskBinding persistedGrpc = store.create(grpc);
         assertThat(persistedGrpc.providerType()).isEqualTo(TaskBinding.PROVIDER_GRPC);
         assertThat(persistedGrpc.providerId()).isEqualTo("grpc-service-1");
         assertThat(persistedGrpc.providerTaskId()).isEqualTo("stream-1");
+        assertThat(persistedGrpc.creatorWorkloadId()).isEqualTo("agent-a");
 
         insertLegacyTask("legacy-task", "legacy-gateway", "legacy-upstream");
         TaskBinding legacy = store.get("legacy-task").orElseThrow();
