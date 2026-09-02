@@ -28,23 +28,25 @@ class JdbcWorkloadStoreTest {
         JdbcWorkloadStore store = new JdbcWorkloadStore(ds);
         WorkloadRecord agent = new WorkloadRecord(
                 "workload-1", WorkloadKind.AGENT, "Finance Agent",
-                Set.of("tools.read", "tools.call"), Set.of("finance"), true,
+                Set.of("tools.read", "tools.call"), Set.of("finance"), Set.of("server-a", "server-b"), true,
                 "admin-1", 10L, 10L, 0L);
 
         WorkloadRecord created = store.create(agent);
 
         assertThat(created.identity().id()).isEqualTo("workload-1");
+        assertThat(created.identity().serverIds()).containsExactlyInAnyOrder("server-a", "server-b");
         assertThat(created.authorization().permissions()).containsExactlyInAnyOrder("tools.read", "tools.call");
         assertThat(created.authorization().teams()).containsExactly("finance");
         assertThat(store.get("workload-1")).contains(created);
         assertThat(store.list(false)).containsExactly(created);
 
         WorkloadRecord disabled = new WorkloadRecord(
-                created.id(), created.kind(), created.name(), Set.of("tools.read"), Set.of("finance"), false,
-                created.createdBy(), created.createdAt(), 11L, created.version());
+                created.id(), created.kind(), created.name(), Set.of("tools.read"), Set.of("finance"),
+                Set.of("server-b"), false, created.createdBy(), created.createdAt(), 11L, created.version());
         WorkloadRecord updated = store.update(disabled, 0L);
         assertThat(updated.version()).isEqualTo(1L);
         assertThat(updated.enabled()).isFalse();
+        assertThat(updated.serverIds()).containsExactly("server-b");
         assertThat(store.list(false)).isEmpty();
         assertThat(store.list(true)).containsExactly(updated);
         assertThatThrownBy(() -> store.update(disabled, 0L))
@@ -52,7 +54,7 @@ class JdbcWorkloadStoreTest {
                 .hasMessageContaining("version conflict");
 
         try (Connection c = ds.getConnection(); Statement s = c.createStatement();
-             ResultSet rs = s.executeQuery("SELECT COUNT(*) FROM clever_schema_migration WHERE module_id='workload' AND version=1")) {
+             ResultSet rs = s.executeQuery("SELECT COUNT(*) FROM clever_schema_migration WHERE module_id='workload' AND version=3")) {
             assertThat(rs.next()).isTrue();
             assertThat(rs.getInt(1)).isEqualTo(1);
         }
@@ -62,7 +64,7 @@ class JdbcWorkloadStoreTest {
     }
 
     @Test
-    void unrestrictedTeamScopeRoundTripsAsNull() throws Exception {
+    void unrestrictedTeamAndServerScopesRoundTripAsNull() throws Exception {
         DataSource ds = new DriverManagerDataSource(
                 "jdbc:h2:mem:workload_global_scope;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1");
         new JdbcSchemaMigrator(ds, StandardDatabaseDialect.MYSQL, List.of(new WorkloadJdbcModule())).migrate();
@@ -70,10 +72,50 @@ class JdbcWorkloadStoreTest {
 
         WorkloadRecord service = new WorkloadRecord(
                 "workload-2", WorkloadKind.SERVICE_ACCOUNT, "Global Reader",
-                Set.of("tools.read"), null, true, "admin-1", 10L, 10L, 0L);
+                Set.of("tools.read"), null, null, true, "admin-1", 10L, 10L, 0L);
 
         assertThat(store.create(service).teams()).isNull();
-        assertThat(store.get("workload-2")).get().extracting(WorkloadRecord::teams).isNull();
+        WorkloadRecord restored = store.get("workload-2").orElseThrow();
+        assertThat(restored.teams()).isNull();
+        assertThat(restored.serverIds()).isNull();
+        assertThat(restored.identity().unrestrictedServers()).isTrue();
+    }
+
+    @Test
+    void serverScopeMigrationFailsClosedForLegacyRows() throws Exception {
+        DataSource ds = new DriverManagerDataSource(
+                "jdbc:h2:mem:workload_server_migration;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1");
+        try (Connection c = ds.getConnection(); Statement s = c.createStatement()) {
+            s.execute("""
+                    CREATE TABLE clever_workload (
+                      id VARCHAR(36) PRIMARY KEY,
+                      kind VARCHAR(32) NOT NULL,
+                      name VARCHAR(512) NOT NULL,
+                      name_hash CHAR(64) NOT NULL UNIQUE,
+                      permissions_json TEXT NOT NULL,
+                      teams_json TEXT,
+                      enabled BOOLEAN NOT NULL,
+                      created_by VARCHAR(64) NOT NULL,
+                      created_at BIGINT NOT NULL,
+                      updated_at BIGINT NOT NULL,
+                      version BIGINT NOT NULL
+                    )
+                    """);
+            s.execute("INSERT INTO clever_workload VALUES ('legacy-1','AGENT','Legacy Agent','hash','[]','[]',TRUE,'admin',1,1,0)");
+            s.execute("CREATE TABLE clever_schema_migration (module_id VARCHAR(128) NOT NULL, version INTEGER NOT NULL, description VARCHAR(512) NOT NULL, applied_at BIGINT NOT NULL, PRIMARY KEY(module_id,version))");
+            s.execute("INSERT INTO clever_schema_migration VALUES ('workload',1,'legacy',1)");
+            s.execute("INSERT INTO clever_schema_migration VALUES ('workload',2,'legacy',1)");
+        }
+
+        new JdbcSchemaMigrator(ds, StandardDatabaseDialect.MYSQL, List.of(new WorkloadJdbcModule())).migrate();
+
+        try (Connection c = ds.getConnection(); Statement s = c.createStatement();
+             ResultSet rs = s.executeQuery("SELECT servers_json FROM clever_workload WHERE id='legacy-1'")) {
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getString(1)).isEqualTo("[]");
+        }
+        assertThat(new JdbcWorkloadStore(ds).get("legacy-1")).get()
+                .extracting(WorkloadRecord::serverIds).asList().isEmpty();
     }
 
     private record DriverManagerDataSource(String url) implements DataSource {
