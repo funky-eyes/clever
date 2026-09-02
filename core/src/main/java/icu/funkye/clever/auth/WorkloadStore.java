@@ -18,4 +18,16 @@ public interface WorkloadStore {
      * Null means unrestricted and needs no enumeration. Non-JDBC/testing stores may keep the default no-op.
      */
     default void validateServerScope(Set<String> serverIds) throws Exception { }
+
+    /**
+     * Returns whether any workload has an explicit allowlist entry for this Virtual Server.
+     * Unrestricted workloads do not count as explicit references: their policy intentionally follows the live catalog.
+     */
+    default boolean referencesServer(String serverId) throws Exception {
+        if (serverId == null || serverId.isBlank()) return false;
+        for (WorkloadRecord workload : list(true)) {
+            if (workload.serverIds() != null && workload.serverIds().contains(serverId)) return true;
+        }
+        return false;
+    }
 }
