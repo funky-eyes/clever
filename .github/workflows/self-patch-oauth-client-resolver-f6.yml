@@ -1,3 +1,4 @@
+# Retry after correcting the serial test-server scheduling assertion.
 name: Self Patch OAuth Resolver F6
 
 on:
