@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.mcp.McpServiceException;
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -95,15 +96,22 @@ public final class OAuthTokenEndpointClient {
         for (int attempt = 0; attempt <= allowedRetries; attempt++) {
             HttpRequest request = template.POST(HttpRequest.BodyPublishers.ofString(
                     encodeForm(fields), StandardCharsets.UTF_8)).build();
-            HttpResponse<InputStream> response;
+            HttpResponse<byte[]> response;
             String responseBody;
             try {
-                response = client.send(request, HttpResponse.BodyHandlers.ofInputStream());
-                try (InputStream raw = response.body(); InputStream stream = decode(raw,
+                // BodyHandlers.ofInputStream() returns as soon as headers arrive, so HttpRequest.timeout does not
+                // provide a portable full-body deadline. Keep a second explicit deadline around the bounded async
+                // body subscriber and cancel the exchange when the body stalls.
+                response = BoundedHttpClient.send(client, request, requestTimeout, maxResponseBytes);
+                try (InputStream raw = new ByteArrayInputStream(response.body()); InputStream stream = decode(raw,
                         response.headers().firstValue("content-encoding").orElse(null))) {
                     responseBody = readBounded(stream, maxResponseBytes);
                 }
             } catch (IOException transientFailure) {
+                if (BoundedHttpClient.isResponseLimitFailure(transientFailure)) {
+                    throw new McpServiceException(-32001,
+                            "OAuth token endpoint response exceeded CLEVER_OAUTH_MAX_RESPONSE_BYTES");
+                }
                 if (attempt == allowedRetries) throw transientFailure;
                 sleepBeforeRetry(attempt);
                 continue;
