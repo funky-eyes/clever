@@ -1,6 +1,7 @@
 package icu.funkye.clever.auth;
 
 import java.time.Instant;
+import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.LongSupplier;
@@ -81,6 +82,12 @@ public final class SessionTokenService {
     public int revokeAllForUser(String userId) throws Exception {
         if (userId == null || userId.isBlank()) throw new IllegalArgumentException("userId is required");
         return store.revokeAllForUser(userId, epochSeconds.getAsLong());
+    }
+
+    public List<SessionTokenRecord> listActiveForUser(String userId, int limit) throws Exception {
+        if (userId == null || userId.isBlank()) throw new IllegalArgumentException("userId is required");
+        if (limit < 1 || limit > 1_000) throw new IllegalArgumentException("limit must be between 1 and 1000");
+        return List.copyOf(store.listActiveForUser(userId, epochSeconds.getAsLong(), limit));
     }
 
     public record IssuedSession(String token, SessionTokenRecord record) {
