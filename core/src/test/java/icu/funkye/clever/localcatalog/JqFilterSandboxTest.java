@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.Duration;
+import java.util.Arrays;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
@@ -60,5 +61,60 @@ class JqFilterSandboxTest {
                     .isInstanceOf(JqFilterSandbox.BusyException.class);
             assertThat(first.get(5, TimeUnit.SECONDS)).isInstanceOf(JqFilterSandbox.TimeoutException.class);
         }
+    }
+
+    @Test
+    void closeTerminatesAnActivelyLeasedWorkerProcess() throws Exception {
+        JqFilterSandbox sandbox = new JqFilterSandbox(
+                new JqFilterSettings(Duration.ofSeconds(30), 1, 1024 * 1024), 1024 * 1024);
+        try {
+            sandbox.apply(JSON.readTree("{\"warm\":1}"), ".warm");
+            ProcessHandle worker = jqWorkerProcess();
+            CompletableFuture<Throwable> active = CompletableFuture.supplyAsync(() -> {
+                try {
+                    sandbox.apply(JSON.readTree("{}"), "reduce range(0; 1000000000) as $i (0; . + $i)");
+                    return null;
+                } catch (Throwable failure) { return failure; }
+            });
+            awaitBusy(sandbox);
+            sandbox.close();
+
+            assertThat(active.get(5, TimeUnit.SECONDS)).isInstanceOf(JqFilterSandbox.JqExecutionException.class);
+            awaitDead(worker);
+            assertThat(worker.isAlive()).isFalse();
+            assertThatThrownBy(() -> sandbox.apply(JSON.readTree("{}"), "."))
+                    .isInstanceOf(JqFilterSandbox.JqExecutionException.class)
+                    .hasMessageContaining("closed");
+        } finally {
+            sandbox.close();
+        }
+    }
+
+    private static ProcessHandle jqWorkerProcess() {
+        return ProcessHandle.current().children()
+                .filter(ProcessHandle::isAlive)
+                .filter(process -> process.info().arguments()
+                        .map(arguments -> Arrays.asList(arguments).contains(JqWorkerMain.INTERNAL_ARGUMENT))
+                        .orElse(false))
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("jq worker process not found"));
+    }
+
+    private static void awaitBusy(JqFilterSandbox sandbox) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (System.nanoTime() < deadline) {
+            try {
+                sandbox.apply(JSON.readTree("{}"), ".");
+            } catch (JqFilterSandbox.BusyException expected) {
+                return;
+            }
+            Thread.sleep(10);
+        }
+        throw new AssertionError("jq worker was never observed as leased");
+    }
+
+    private static void awaitDead(ProcessHandle worker) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (worker.isAlive() && System.nanoTime() < deadline) Thread.sleep(10);
     }
 }
