@@ -1,0 +1,157 @@
+name: Prepare MCP Body Deadline
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/prepare-mcp-body-deadline.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  prepare:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'chatgpt-promotion-permission-gate'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      TARGET_BRANCH: chatgpt-mcp-body-deadline-gate
+      EXPECTED_HEAD: 44e23bde76597cab4ba1f4adfd94e9e5f976a567
+      AUTHOR_NAME: funky-eyes
+      AUTHOR_EMAIL: jianbin@apache.org
+    steps:
+      - name: Checkout repository history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up GraalVM JDK
+        uses: graalvm/setup-graalvm@v1
+        with:
+          java-version: '25'
+          distribution: 'graalvm'
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          cache: 'maven'
+
+      - name: Patch MCP transport and add regression test
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch origin "refs/heads/${TARGET_BRANCH}:refs/remotes/origin/${TARGET_BRANCH}"
+          actual="$(git rev-parse "refs/remotes/origin/${TARGET_BRANCH}")"
+          if [ "$actual" != "$EXPECTED_HEAD" ]; then
+            echo "target moved: expected=$EXPECTED_HEAD actual=$actual" >&2
+            exit 1
+          fi
+          git checkout -B mcp-body-deadline-work "$EXPECTED_HEAD"
+          git config user.name "$AUTHOR_NAME"
+          git config user.email "$AUTHOR_EMAIL"
+
+          python3 - <<'PY'
+          from pathlib import Path
+          path = Path('core/src/main/java/icu/funkye/clever/upstream/McpUpstreamClient.java')
+          text = path.read_text()
+          old_import = '''import java.io.ByteArrayOutputStream;\nimport java.io.InputStream;\n'''
+          new_import = '''import java.io.ByteArrayOutputStream;\nimport java.io.IOException;\nimport java.io.InputStream;\n'''
+          if text.count(old_import) != 1:
+              raise SystemExit('expected exact MCP import block once')
+          text = text.replace(old_import, new_import, 1)
+          old = '''            HttpResponse<InputStream> response = client.send(\n                    builder.POST(HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8)).build(),\n                    HttpResponse.BodyHandlers.ofInputStream());\n            String responseBody;\n            try (InputStream stream = response.body()) {\n                responseBody = readBounded(stream, maxResponseBytes);\n            }\n'''
+          new = '''            HttpRequest request = builder.POST(HttpRequest.BodyPublishers.ofString(\n                    body, StandardCharsets.UTF_8)).build();\n            HttpResponse<byte[]> response;\n            try {\n                response = BoundedHttpClient.send(client, request, requestTimeout, maxResponseBytes);\n            } catch (IOException failure) {\n                if (BoundedHttpClient.isResponseLimitFailure(failure)) {\n                    throw new McpServiceException(-32001,\n                            "Upstream MCP response exceeds CLEVER_UPSTREAM_MAX_RESPONSE_BYTES");\n                }\n                throw failure;\n            }\n            String responseBody = new String(response.body(), StandardCharsets.UTF_8);\n'''
+          if text.count(old) != 1:
+              raise SystemExit('expected exact MCP streaming send block once')
+          path.write_text(text.replace(old, new, 1))
+          PY
+
+          cat > core/src/test/java/icu/funkye/clever/upstream/McpUpstreamBodyDeadlineTest.java <<'JAVA'
+          package icu.funkye.clever.upstream;
+
+          import static org.assertj.core.api.Assertions.assertThat;
+          import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+          import com.sun.net.httpserver.HttpServer;
+          import icu.funkye.clever.registry.GatewayRecord;
+          import icu.funkye.clever.registry.Visibility;
+          import java.net.InetSocketAddress;
+          import java.net.http.HttpClient;
+          import java.net.http.HttpTimeoutException;
+          import java.nio.charset.StandardCharsets;
+          import java.time.Duration;
+          import java.util.List;
+          import java.util.Map;
+          import java.util.Set;
+          import java.util.concurrent.TimeUnit;
+          import org.junit.jupiter.api.Test;
+
+          class McpUpstreamBodyDeadlineTest {
+              @Test
+              void fullBodyMustCompleteWithinUpstreamDeadlineAfterHeadersArrive() throws Exception {
+                  HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+                  server.createContext("/mcp", exchange -> {
+                      byte[] body = "{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"result\":{\"resultType\":\"complete\",\"tools\":[]}}"
+                              .getBytes(StandardCharsets.UTF_8);
+                      try {
+                          exchange.getResponseHeaders().set("content-type", "application/json");
+                          exchange.sendResponseHeaders(200, body.length);
+                          exchange.getResponseBody().flush();
+                          Thread.sleep(1_500);
+                          exchange.getResponseBody().write(body);
+                      } catch (Exception ignored) {
+                          // Expected when the client cancels the exchange at the configured deadline.
+                      } finally {
+                          exchange.close();
+                      }
+                  });
+                  server.start();
+                  try {
+                      Duration timeout = Duration.ofMillis(250);
+                      HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2))
+                              .followRedirects(HttpClient.Redirect.NEVER).build();
+                      UpstreamTargetPolicy policy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
+                      GatewayOAuthTokenProvider oauth = new GatewayOAuthTokenProvider(
+                              http, Duration.ofSeconds(2), 64 * 1024, 0, policy);
+                      McpUpstreamClient client = new McpUpstreamClient(
+                              http, timeout, 64 * 1024, policy, oauth);
+                      GatewayRecord gateway = new GatewayRecord("g", "gateway",
+                              "http://127.0.0.1:" + server.getAddress().getPort() + "/mcp",
+                              "streamable-http", "open", null, true, Visibility.PUBLIC, null, null,
+                              Map.of(), List.of(), 1, 1, 1, 0, 0, 0);
+                      long started = System.nanoTime();
+
+                      assertThatThrownBy(() -> client.invoke(gateway, "tools/list"))
+                              .isInstanceOf(HttpTimeoutException.class);
+
+                      long elapsedMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+                      assertThat(elapsedMillis).isLessThan(1_000L);
+                  } finally {
+                      server.stop(0);
+                  }
+              }
+          }
+          JAVA
+
+          git diff --check
+          git add core/src/main/java/icu/funkye/clever/upstream/McpUpstreamClient.java \
+                  core/src/test/java/icu/funkye/clever/upstream/McpUpstreamBodyDeadlineTest.java
+          git diff --cached --check
+
+      - name: Run focused MCP upstream tests
+        run: mvn -B -ntp -pl core -am -Dtest=McpUpstreamClientTest,McpUpstreamBodyDeadlineTest test
+
+      - name: Commit and push prepared task branch
+        shell: bash
+        run: |
+          set -euo pipefail
+          git commit -m "Enforce MCP full-body request deadline"
+          identity="$(git log -1 --format='%an <%ae>|%cn <%ce>')"
+          expected="$AUTHOR_NAME <$AUTHOR_EMAIL>|$AUTHOR_NAME <$AUTHOR_EMAIL>"
+          if [ "$identity" != "$expected" ]; then
+            echo "identity mismatch: expected=$expected actual=$identity" >&2
+            exit 1
+          fi
+          sha="$(git rev-parse HEAD)"
+          git push --force-with-lease="refs/heads/${TARGET_BRANCH}:${EXPECTED_HEAD}" \
+            origin HEAD:"refs/heads/${TARGET_BRANCH}"
+          remote="$(git ls-remote origin "refs/heads/${TARGET_BRANCH}" | cut -f1)"
+          test "$remote" = "$sha"
+          echo "PREPARED_MCP_BODY_DEADLINE_SHA=$sha"
