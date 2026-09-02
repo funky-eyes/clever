@@ -12,7 +12,8 @@ public record Principal(
         Set<String> permissions,
         Map<String, Set<String>> teamPermissions,
         Set<String> teams,
-        boolean adminBypass) {
+        boolean adminBypass,
+        UserIdentity userIdentity) {
 
     public Principal {
         permissions = Set.copyOf(permissions == null ? Set.of() : permissions);
@@ -22,20 +23,34 @@ public record Principal(
         }
         teamPermissions = Map.copyOf(scoped);
         teams = teams == null ? null : Set.copyOf(teams);
+        if (userIdentity != null && subject != null && !subject.equals(userIdentity.id())) {
+            throw new IllegalArgumentException("principal subject must match user identity id");
+        }
+    }
+
+    /** Compatibility constructor for callers that do not yet attach authoritative identity metadata. */
+    public Principal(String subject, CredentialType credentialType, Set<String> permissions,
+                     Map<String, Set<String>> teamPermissions, Set<String> teams, boolean adminBypass) {
+        this(subject, credentialType, permissions, teamPermissions, teams, adminBypass, null);
     }
 
     /** Compatibility constructor for API/bootstrap identities whose permissions apply to their whole token scope. */
     public Principal(String subject, CredentialType credentialType, Set<String> permissions,
                      Set<String> teams, boolean adminBypass) {
-        this(subject, credentialType, permissions, Map.of(), teams, adminBypass);
+        this(subject, credentialType, permissions, Map.of(), teams, adminBypass, null);
     }
 
     public static Principal anonymous() {
-        return new Principal(null, CredentialType.ANONYMOUS, Set.of(), Map.of(), Set.of(), false);
+        return new Principal(null, CredentialType.ANONYMOUS, Set.of(), Map.of(), Set.of(), false, null);
     }
 
     public static Principal bootstrap() {
-        return new Principal("bootstrap", CredentialType.BOOTSTRAP_SESSION, Set.of("*"), Map.of(), null, true);
+        return new Principal("bootstrap", CredentialType.BOOTSTRAP_SESSION, Set.of("*"), Map.of(), null, true, null);
+    }
+
+    public Principal withUserIdentity(UserIdentity identity) {
+        if (identity == null) return this;
+        return new Principal(subject, credentialType, permissions, teamPermissions, teams, adminBypass, identity);
     }
 
     public boolean authenticated() { return credentialType != CredentialType.ANONYMOUS; }
