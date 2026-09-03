@@ -82,6 +82,10 @@ import icu.funkye.clever.plugins.PluginPipeline;
 import icu.funkye.clever.plugins.PluginRegistry;
 import icu.funkye.clever.plugins.ToolPluginBindingApi;
 import icu.funkye.clever.plugins.ToolPluginBindingStore;
+import icu.funkye.clever.plugins.builtin.OutputLengthGuardPlugin;
+import icu.funkye.clever.plugins.builtin.RateLimiterPlugin;
+import icu.funkye.clever.plugins.builtin.SQLSanitizer;
+import icu.funkye.clever.plugins.builtin.SecretsDetection;
 import icu.funkye.clever.ratelimit.DistributedRateLimitPlugin;
 import icu.funkye.clever.ratelimit.RateLimitSettings;
 import icu.funkye.clever.ratelimit.RateLimitStore;
@@ -180,8 +184,14 @@ public final class CleverApplication {
                 ExternalMcpPluginSettings.fromSystem(upstream));
         RateLimitSettings rateLimitSettings = RateLimitSettings.fromSystem();
         RateLimitStore rateLimitStore = stores.find(RateLimitStore.class).orElse(null);
+        // ContextForge-compatible tool policies are installed but disabled globally; a durable team/tool binding
+        // supplies their mode, priority, and config on each invocation.
+        configuredPlugins.add(new OutputLengthGuardPlugin());
+        configuredPlugins.add(new SecretsDetection());
+        configuredPlugins.add(new SQLSanitizer());
         if (rateLimitStore != null) {
-            // Keep the built-in installed even when its global mode is disabled so a team/tool binding can enable it.
+            configuredPlugins.add(new RateLimiterPlugin(rateLimitStore));
+            // Existing environment-backed whole-MCP limiter remains independent from per-tool bindings.
             configuredPlugins.add(new DistributedRateLimitPlugin(rateLimitSettings, rateLimitStore));
         }
         PluginRegistry plugins = PluginRegistry.discoverFromSystem(configuredPlugins);
