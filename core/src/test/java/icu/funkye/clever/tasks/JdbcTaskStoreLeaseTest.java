@@ -39,7 +39,8 @@ class JdbcTaskStoreLeaseTest {
                       source_entity_id VARCHAR(36), required_permission VARCHAR(128) NOT NULL, visibility VARCHAR(16) NOT NULL,
                       team_id VARCHAR(64), owner_id VARCHAR(64), server_id VARCHAR(36), created_at BIGINT NOT NULL,
                       expires_at BIGINT, updated_at BIGINT NOT NULL, poll_interval_ms BIGINT, next_poll_at BIGINT,
-                      status_fingerprint VARCHAR(1024), poll_lease_owner VARCHAR(128), poll_lease_until BIGINT)
+                      status_fingerprint VARCHAR(1024), poll_lease_owner VARCHAR(128), poll_lease_until BIGINT,
+                      agent_id VARCHAR(64))
                     """);
         }
         store.create(new TaskBinding("task-1", "gateway-1", "upstream-1", "user-1", "tools/call", "demo",
@@ -66,5 +67,14 @@ class JdbcTaskStoreLeaseTest {
         assertThat(released.pollLeaseUntil()).isNull();
         assertThat(released.nextPollAt()).isEqualTo(700L);
         assertThat(released.updatedAt()).isEqualTo(250L);
+    }
+
+    @Test
+    void roundTripsAgentCredentialBinding() throws Exception {
+        store.create(new TaskBinding("task-2", "gateway-1", "upstream-2", "user-1", "tools/call", "demo",
+                "tool-1", "tools.execute", Visibility.PUBLIC, null, null, null,
+                100, null, 100, 500L, 100L, null, null, null, "agent-jti-1"));
+
+        assertThat(store.get("task-2").orElseThrow().agentId()).isEqualTo("agent-jti-1");
     }
 }
