@@ -82,6 +82,11 @@ public final class ToolPluginBindingApi {
                 String reference = nullableText(policy, "binding_reference_id");
                 JsonNode config = policy.get("config");
                 if (config == null || !config.isObject()) throw new IllegalArgumentException("config must be a JSON object");
+                List<String> validationErrors = plugins.validateToolBindingConfig(pluginId, config);
+                if (!validationErrors.isEmpty()) {
+                    throw new IllegalArgumentException("Invalid " + pluginId + " config: "
+                            + String.join("; ", validationErrors));
+                }
                 String configJson = JSON.writeValueAsString(config);
                 Set<String> toolNames = toolNames(policy.get("tool_names"));
                 for (String toolName : toolNames) {
@@ -182,16 +187,9 @@ public final class ToolPluginBindingApi {
     }
 
     private void requireInstalledPlugin(String pluginId) {
-        boolean installed = plugins.plugins().stream().anyMatch(descriptor ->
-                descriptor.name().equalsIgnoreCase(pluginId)
-                        || descriptor.kind().equals(pluginId)
-                        || simpleName(descriptor.kind()).equals(pluginId));
-        if (!installed) throw new IllegalArgumentException("Unknown installed plugin: " + pluginId);
-    }
-
-    private static String simpleName(String className) {
-        int dot = className == null ? -1 : className.lastIndexOf('.');
-        return dot < 0 ? className : className.substring(dot + 1);
+        if (!plugins.supportsToolBinding(pluginId)) {
+            throw new IllegalArgumentException("Unknown or non-tool plugin: " + pluginId);
+        }
     }
 
     private static PluginMode bindingMode(String raw) {

@@ -282,8 +282,10 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         JsonNode arguments = params.path("arguments");
         if (!arguments.isObject()) arguments = JSON.createObjectNode();
         String audienceName = audience.name().toLowerCase(java.util.Locale.ROOT);
+        String activeTeamId = toolBindingTeamId(federated, local, a2a, grpc);
         try {
-            arguments = plugins.beforeTool(name, arguments, request.principal(), serverScopeId(), audienceName);
+            arguments = plugins.beforeTool(
+                    name, arguments, request.principal(), serverScopeId(), audienceName, activeTeamId);
         } catch (PluginExecutionException e) {
             throw pluginFailure(e);
         }
@@ -344,7 +346,8 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
             result = tasks.bindToolResultIfTask(tool, result, request, serverScopeId());
         }
         try {
-            return plugins.afterTool(name, arguments, result, request.principal(), serverScopeId(), audienceName);
+            return plugins.afterTool(
+                    name, arguments, result, request.principal(), serverScopeId(), audienceName, activeTeamId);
         } catch (PluginExecutionException e) {
             try {
                 tasks.discardBoundTaskIfPresent(result);
@@ -477,6 +480,19 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         content.put("type", "text");
         content.put("text", rendered);
         return result;
+    }
+
+    private String toolBindingTeamId(List<ToolRecord> federated, Optional<LocalToolRecord> local,
+                                           Optional<A2AAgentRecord> a2a,
+                                           Optional<GrpcMcpToolProvider.Binding> grpc) {
+        if (serverScope != null && serverScope.teamId() != null && !serverScope.teamId().isBlank()) {
+            return serverScope.teamId();
+        }
+        if (!federated.isEmpty()) return federated.getFirst().teamId();
+        if (local.isPresent()) return local.get().teamId();
+        if (a2a.isPresent()) return a2a.get().teamId();
+        if (grpc.isPresent()) return grpc.get().service().teamId();
+        return null;
     }
 
     private boolean inServer(String id, EntityKind kind) {

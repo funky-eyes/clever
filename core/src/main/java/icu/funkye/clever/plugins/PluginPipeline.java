@@ -1,6 +1,7 @@
 package icu.funkye.clever.plugins;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -23,18 +24,27 @@ import org.slf4j.LoggerFactory;
 /** Deterministic, bounded build-time plugin execution pipeline shared by all MCP-backed tool protocols. */
 public final class PluginPipeline implements AutoCloseable {
     private static final Logger LOG = LoggerFactory.getLogger(PluginPipeline.class);
+    private static final ObjectMapper JSON = new ObjectMapper();
     private final PluginRegistry registry;
     private final Duration timeout;
     private final Duration stageTimeout;
     private final ExecutorService executor;
     private final Semaphore permits;
+    private final ToolPluginBindingStore toolBindings;
 
     public PluginPipeline(PluginRegistry registry, PluginExecutionSettings settings) {
+        this(registry, settings, null);
+    }
+
+    public PluginPipeline(PluginRegistry registry, PluginExecutionSettings settings,
+                          ToolPluginBindingStore toolBindings) {
         this.registry = Objects.requireNonNull(registry, "registry");
         PluginExecutionSettings resolved = Objects.requireNonNull(settings, "settings");
         this.timeout = resolved.timeout();
         this.stageTimeout = resolved.stageTimeout();
-        this.executor = registry.globallyEnabled() && registry.hasExecutablePlugins()
+        this.toolBindings = toolBindings;
+        this.executor = registry.globallyEnabled()
+                && (registry.hasExecutablePlugins() || (toolBindings != null && registry.hasInstalledPlugins()))
                 ? Executors.newVirtualThreadPerTaskExecutor() : null;
         this.permits = executor == null ? null : new Semaphore(resolved.maxConcurrent(), true);
     }
@@ -69,12 +79,20 @@ public final class PluginPipeline implements AutoCloseable {
 
     public JsonNode beforeTool(String name, JsonNode arguments, Principal principal, String serverId, String audience)
             throws PluginExecutionException {
+        return beforeTool(name, arguments, principal, serverId, audience, null);
+    }
+
+    public JsonNode beforeTool(String name, JsonNode arguments, Principal principal, String serverId, String audience,
+                               String activeTeamId) throws PluginExecutionException {
         JsonNode current = requireObject(arguments == null ? null : arguments.deepCopy(), "tool arguments");
         if (executor == null) return current;
         long stageDeadline = deadlineAfter(stageTimeout);
-        for (PluginRegistry.RuntimePlugin runtime : registry.runtimePlugins(PluginHook.TOOL_PRE_INVOKE)) {
-            ToolPreInvokeContext context = ToolPreInvokeContext.of(name, current, principal, serverId, audience);
-            PluginDecision decision = invoke(runtime, stageDeadline, () -> runtime.plugin().onToolPreInvoke(context));
+        for (ToolExecution execution : toolExecutions(PluginHook.TOOL_PRE_INVOKE, activeTeamId, name)) {
+            PluginRegistry.RuntimePlugin runtime = execution.runtime();
+            ToolPreInvokeContext context = ToolPreInvokeContext.of(name, current, principal, serverId, audience, activeTeamId);
+            PluginDecision decision = invoke(runtime, stageDeadline, () -> execution.bound()
+                    ? runtime.plugin().onToolPreInvoke(context, execution.config())
+                    : runtime.plugin().onToolPreInvoke(context));
             if (decision == null) continue;
             if (!decision.allowed()) {
                 if (runtime.mode() == PluginMode.PERMISSIVE) {
@@ -95,13 +113,22 @@ public final class PluginPipeline implements AutoCloseable {
 
     public JsonNode afterTool(String name, JsonNode arguments, JsonNode result, Principal principal,
                               String serverId, String audience) throws PluginExecutionException {
+        return afterTool(name, arguments, result, principal, serverId, audience, null);
+    }
+
+    public JsonNode afterTool(String name, JsonNode arguments, JsonNode result, Principal principal,
+                              String serverId, String audience, String activeTeamId) throws PluginExecutionException {
         JsonNode current = result == null ? null : result.deepCopy();
         TaskEnvelope taskEnvelope = TaskEnvelope.capture(current);
         if (executor == null) return current;
         long stageDeadline = deadlineAfter(stageTimeout);
-        for (PluginRegistry.RuntimePlugin runtime : registry.runtimePlugins(PluginHook.TOOL_POST_INVOKE)) {
-            ToolPostInvokeContext context = ToolPostInvokeContext.of(name, arguments, current, principal, serverId, audience);
-            PluginDecision decision = invoke(runtime, stageDeadline, () -> runtime.plugin().onToolPostInvoke(context));
+        for (ToolExecution execution : toolExecutions(PluginHook.TOOL_POST_INVOKE, activeTeamId, name)) {
+            PluginRegistry.RuntimePlugin runtime = execution.runtime();
+            ToolPostInvokeContext context = ToolPostInvokeContext.of(
+                    name, arguments, current, principal, serverId, audience, activeTeamId);
+            PluginDecision decision = invoke(runtime, stageDeadline, () -> execution.bound()
+                    ? runtime.plugin().onToolPostInvoke(context, execution.config())
+                    : runtime.plugin().onToolPostInvoke(context));
             if (decision == null) continue;
             if (!decision.allowed()) {
                 if (runtime.mode() == PluginMode.PERMISSIVE) {
@@ -124,6 +151,78 @@ public final class PluginPipeline implements AutoCloseable {
         }
         return current;
     }
+
+    private List<ToolExecution> toolExecutions(PluginHook hook, String activeTeamId, String toolName)
+            throws PluginExecutionException {
+        List<PluginRegistry.RuntimePlugin> globals = registry.runtimePlugins(hook);
+        if (toolBindings == null || activeTeamId == null || activeTeamId.isBlank()) {
+            return globals.stream().map(runtime -> new ToolExecution(runtime, null, false)).toList();
+        }
+
+        List<ToolPluginBindingStore.Binding> bindings;
+        try {
+            bindings = toolBindings.resolve(Set.of(activeTeamId), toolName);
+        } catch (Exception failure) {
+            LOG.warn("Tool plugin binding resolution failed; causeType={}", failure.getClass().getName());
+            throw new PluginExecutionException(PluginExecutionException.Kind.FAILURE,
+                    "Tool plugin binding policy unavailable");
+        }
+
+        Map<String, SelectedBinding> selected = new LinkedHashMap<>();
+        for (ToolPluginBindingStore.Binding binding : bindings) {
+            PluginRegistry.RuntimePlugin installed = registry.installedRuntime(binding.pluginId()).orElse(null);
+            if (installed == null) {
+                if (binding.mode() == PluginMode.ENFORCE) {
+                    throw new PluginExecutionException(PluginExecutionException.Kind.FAILURE,
+                            "Bound tool plugin is unavailable");
+                }
+                LOG.warn("Bound tool plugin {} is unavailable; skipping non-enforcing binding", binding.pluginId());
+                continue;
+            }
+            String key = installed.name().toLowerCase(Locale.ROOT);
+            boolean exact = toolName.equals(binding.toolName());
+            SelectedBinding previous = selected.get(key);
+            if (previous == null || (exact && !previous.exact())) {
+                selected.put(key, new SelectedBinding(installed, binding, exact));
+            }
+        }
+
+        Set<String> overridden = Set.copyOf(selected.keySet());
+        List<ToolExecution> result = new ArrayList<>();
+        for (PluginRegistry.RuntimePlugin runtime : globals) {
+            if (!overridden.contains(runtime.name().toLowerCase(Locale.ROOT))) {
+                result.add(new ToolExecution(runtime, null, false));
+            }
+        }
+        for (SelectedBinding selectedBinding : selected.values()) {
+            ToolPluginBindingStore.Binding binding = selectedBinding.binding();
+            if (binding.mode() == PluginMode.DISABLED) continue;
+            PluginRegistry.RuntimePlugin installed = selectedBinding.installed();
+            if (!installed.hooks().contains(hook)) continue;
+            JsonNode config;
+            try {
+                config = JSON.readTree(binding.configJson());
+                if (config == null || !config.isObject()) throw new IllegalArgumentException("binding config must be object");
+            } catch (Exception invalid) {
+                LOG.warn("Bound tool plugin {} has invalid persisted config", installed.name());
+                if (binding.mode() == PluginMode.ENFORCE) {
+                    throw new PluginExecutionException(PluginExecutionException.Kind.FAILURE,
+                            "Bound tool plugin configuration is invalid");
+                }
+                continue;
+            }
+            PluginRegistry.RuntimePlugin runtime = registry.boundRuntime(installed, binding.mode(), binding.priority());
+            result.add(new ToolExecution(runtime, config.deepCopy(), true));
+        }
+        result.sort(java.util.Comparator.<ToolExecution>comparingInt(
+                        execution -> execution.runtime().priority())
+                .thenComparing(execution -> execution.runtime().name()));
+        return List.copyOf(result);
+    }
+
+    private record SelectedBinding(PluginRegistry.RuntimePlugin installed,
+                                   ToolPluginBindingStore.Binding binding, boolean exact) {}
+    private record ToolExecution(PluginRegistry.RuntimePlugin runtime, JsonNode config, boolean bound) {}
 
     public JsonNode beforePrompt(String name, JsonNode arguments, Principal principal, String serverId, String audience)
             throws PluginExecutionException {

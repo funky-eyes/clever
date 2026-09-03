@@ -80,6 +80,8 @@ import icu.funkye.clever.plugins.ExternalMcpPluginSettings;
 import icu.funkye.clever.plugins.PluginExecutionSettings;
 import icu.funkye.clever.plugins.PluginPipeline;
 import icu.funkye.clever.plugins.PluginRegistry;
+import icu.funkye.clever.plugins.ToolPluginBindingApi;
+import icu.funkye.clever.plugins.ToolPluginBindingStore;
 import icu.funkye.clever.ratelimit.DistributedRateLimitPlugin;
 import icu.funkye.clever.ratelimit.RateLimitSettings;
 import icu.funkye.clever.ratelimit.RateLimitStore;
@@ -177,12 +179,15 @@ public final class CleverApplication {
         java.util.ArrayList<CleverPlugin> configuredPlugins = new java.util.ArrayList<>(
                 ExternalMcpPluginSettings.fromSystem(upstream));
         RateLimitSettings rateLimitSettings = RateLimitSettings.fromSystem();
-        if (rateLimitSettings.enabled()) {
-            configuredPlugins.add(new DistributedRateLimitPlugin(
-                    rateLimitSettings, stores.require(RateLimitStore.class)));
+        RateLimitStore rateLimitStore = stores.find(RateLimitStore.class).orElse(null);
+        if (rateLimitStore != null) {
+            // Keep the built-in installed even when its global mode is disabled so a team/tool binding can enable it.
+            configuredPlugins.add(new DistributedRateLimitPlugin(rateLimitSettings, rateLimitStore));
         }
         PluginRegistry plugins = PluginRegistry.discoverFromSystem(configuredPlugins);
-        PluginPipeline pluginPipeline = new PluginPipeline(plugins, PluginExecutionSettings.fromSystem());
+        ToolPluginBindingStore toolPluginBindings = stores.find(ToolPluginBindingStore.class).orElse(null);
+        PluginPipeline pluginPipeline = new PluginPipeline(
+                plugins, PluginExecutionSettings.fromSystem(), toolPluginBindings);
         McpAppsSettings mcpAppsSettings = McpAppsSettings.fromSystem();
         McpAppsPolicy mcpAppsPolicy = new McpAppsPolicy(mcpAppsSettings.enabled());
         AppBridgeSessionStore appBridgeSessions = stores.require(AppBridgeSessionStore.class);
@@ -231,6 +236,9 @@ public final class CleverApplication {
         new SearchApi(auth, store, identities, serverStore, roots, localCatalog, a2aAgents).register(router);
         new CatalogApi(auth, store, gatewayRegistry, identities, config).register(router);
         new PluginApi(auth, plugins).register(router);
+        if (toolPluginBindings != null) {
+            new ToolPluginBindingApi(auth, identities, plugins, toolPluginBindings, audit).register(router);
+        }
         if (gatewayGovernanceStore != null) {
             new GatewayGovernanceApi(auth, store, gatewayGovernanceStore, audit).register(router);
         }
