@@ -1,0 +1,59 @@
+name: Validate A2A Agent Plugin Bindings 0.3.40
+
+on:
+  push:
+    branches: [dev/backend-policy-resilience-0.3.40]
+    paths: [.github/workflows/validate-a2a-agent-plugin-bindings-040.yml]
+
+permissions:
+  contents: write
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: dev/backend-policy-resilience-0.3.40
+          fetch-depth: 0
+      - uses: graalvm/setup-graalvm@v1
+        with:
+          java-version: '25'
+          distribution: 'graalvm'
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          cache: 'maven'
+      - name: Wire A2A agent plugin bindings
+        run: python3 .github/scripts/wire_a2a_agent_plugin_bindings_040.py
+      - name: Run A2A binding regressions
+        run: >-
+          mvn -B -ntp -pl core -am
+          -Dtest=JdbcA2AAgentPluginBindingStoreTest,PluginPipelineAgentBindingTest,PluginPipelineAgentTest
+          -Dsurefire.failIfNoSpecifiedTests=false test
+      - name: Run full JVM suite
+        run: mvn -B -ntp test
+      - name: Commit validated A2A binding runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          git diff --check
+          git config user.name funky-eyes
+          git config user.email jianbin@apache.org
+          git add \
+            core/src/main/java/icu/funkye/clever/plugins/A2AAgentPluginBindingStore.java \
+            core/src/main/java/icu/funkye/clever/plugins/A2AAgentPluginBindingApi.java \
+            core/src/main/java/icu/funkye/clever/plugins/CleverPlugin.java \
+            core/src/main/java/icu/funkye/clever/plugins/PluginRegistry.java \
+            core/src/main/java/icu/funkye/clever/plugins/PluginPipeline.java \
+            core/src/main/java/icu/funkye/clever/persistence/A2AAgentPluginBindingJdbcModule.java \
+            core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcA2AAgentPluginBindingStore.java \
+            core/src/main/java/icu/funkye/clever/mcp/RegistryMcpGatewayService.java \
+            core/src/main/java/icu/funkye/clever/CleverApplication.java \
+            core/src/main/resources/META-INF/services/icu.funkye.clever.persistence.JdbcStoreModule \
+            core/src/main/resources/META-INF/services/icu.funkye.clever.persistence.JdbcMigrationModule \
+            core/src/test/java/icu/funkye/clever/persistence/JdbcA2AAgentPluginBindingStoreTest.java \
+            core/src/test/java/icu/funkye/clever/plugins/PluginPipelineAgentBindingTest.java
+          git commit -m 'Bind A2A agents to team-scoped plugin policy'
+          git fetch origin dev/backend-policy-resilience-0.3.40
+          test "$(git rev-parse origin/dev/backend-policy-resilience-0.3.40)" = "$GITHUB_SHA"
+          git push origin HEAD:dev/backend-policy-resilience-0.3.40
