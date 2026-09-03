@@ -52,6 +52,12 @@ class AgentAuthJdbcModuleTest {
         new JdbcSchemaMigrator(ds, StandardDatabaseDialect.POSTGRESQL, List.of()).migrate();
         try (Connection connection = ds.getConnection(); Statement statement = connection.createStatement()) {
             statement.executeUpdate("""
+                    INSERT INTO clever_gateway
+                    (id,name,url,transport,auth_type,enabled,visibility,remove_headers_json,created_at,updated_at,version)
+                    VALUES ('gateway-1','legacy-gateway','https://legacy.example/mcp','streamable_http','open',TRUE,
+                            'public','[]',1,1,0)
+                    """);
+            statement.executeUpdate("""
                     INSERT INTO clever_api_token
                     (jti,subject,name,subject_name_hash,permissions_json,teams_json,is_admin,issued_at,expires_at)
                     VALUES ('legacy-token','user-1','legacy','hash','[]','[]',FALSE,1,9999999999)
