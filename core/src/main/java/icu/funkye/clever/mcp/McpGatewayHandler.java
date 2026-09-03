@@ -135,7 +135,7 @@ public final class McpGatewayHandler implements GatewayHandler {
             }
             return observed(method, "success", started, GatewayResponse.json(200, response.toString()));
         } catch (McpServiceException e) {
-            ObjectNode error = rpcError(e.id(), e.code(), e.getMessage());
+            ObjectNode error = rpcError(envelope.id(), e.code(), e.getMessage());
             if (e.data() != null) ((ObjectNode) error.get("error")).set("data", e.data());
             int httpStatus = (e.code() == McpRequestValidator.HEADER_MISMATCH
                     || isMissingRequiredCapability(e))
