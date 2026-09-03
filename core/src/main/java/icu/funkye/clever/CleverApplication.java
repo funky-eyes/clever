@@ -48,6 +48,10 @@ import icu.funkye.clever.grpc.GrpcMcpToolProvider;
 import icu.funkye.clever.grpc.GrpcReflectionClient;
 import icu.funkye.clever.grpc.GrpcReflectionService;
 import icu.funkye.clever.grpc.GrpcServiceStore;
+import icu.funkye.clever.governance.GatewayGovernanceApi;
+import icu.funkye.clever.governance.GatewayGovernanceService;
+import icu.funkye.clever.governance.GatewayGovernanceStore;
+import icu.funkye.clever.governance.ToolCircuitBreakerStore;
 import icu.funkye.clever.localcatalog.LocalCatalogStore;
 import icu.funkye.clever.localcatalog.LocalCatalogManagementApi;
 import icu.funkye.clever.localcatalog.OpenApiSchemaCompatibilityService;
@@ -77,6 +81,17 @@ import icu.funkye.clever.plugins.ExternalMcpPluginSettings;
 import icu.funkye.clever.plugins.PluginExecutionSettings;
 import icu.funkye.clever.plugins.PluginPipeline;
 import icu.funkye.clever.plugins.PluginRegistry;
+import icu.funkye.clever.plugins.PluginRuntimeStore;
+import icu.funkye.clever.plugins.A2AAgentPluginBindingApi;
+import icu.funkye.clever.plugins.A2AAgentPluginBindingStore;
+import icu.funkye.clever.plugins.ToolPluginBindingApi;
+import icu.funkye.clever.plugins.ToolPluginBindingStore;
+import icu.funkye.clever.plugins.builtin.CircuitBreakerPlugin;
+import icu.funkye.clever.plugins.builtin.OutputLengthGuardPlugin;
+import icu.funkye.clever.plugins.builtin.RetryWithBackoffPlugin;
+import icu.funkye.clever.plugins.builtin.RateLimiterPlugin;
+import icu.funkye.clever.plugins.builtin.SQLSanitizer;
+import icu.funkye.clever.plugins.builtin.SecretsDetection;
 import icu.funkye.clever.ratelimit.DistributedRateLimitPlugin;
 import icu.funkye.clever.ratelimit.RateLimitSettings;
 import icu.funkye.clever.ratelimit.RateLimitStore;
@@ -155,7 +170,11 @@ public final class CleverApplication {
         GatewayOAuthStore gatewayOAuthStore = stores.find(GatewayOAuthStore.class).orElse(null);
         OAuthRuntimeMetrics oauthMetrics = new OAuthRuntimeMetrics();
         GatewayOAuthTokenProvider gatewayOAuth = new GatewayOAuthTokenProvider(config, gatewayOAuthStore, oauthMetrics);
-        McpUpstreamClient upstream = new McpUpstreamClient(config, gatewayOAuth, platformMetrics, telemetry);
+        GatewayGovernanceStore gatewayGovernanceStore = stores.find(GatewayGovernanceStore.class).orElse(null);
+        GatewayGovernanceService gatewayGovernance = gatewayGovernanceStore == null
+                ? null : new GatewayGovernanceService(gatewayGovernanceStore);
+        McpUpstreamClient upstream = new McpUpstreamClient(
+                config, gatewayOAuth, platformMetrics, telemetry, gatewayGovernance);
         GatewayRegistryService gatewayRegistry = new GatewayRegistryService(store, upstream, registryChanges);
         SubscriptionService subscriptions = new SubscriptionService(auth, config.authRequired(), store, serverStore,
                 taskStore, upstream, notificationJournal, config, platformMetrics);
@@ -170,12 +189,26 @@ public final class CleverApplication {
         java.util.ArrayList<CleverPlugin> configuredPlugins = new java.util.ArrayList<>(
                 ExternalMcpPluginSettings.fromSystem(upstream));
         RateLimitSettings rateLimitSettings = RateLimitSettings.fromSystem();
-        if (rateLimitSettings.enabled()) {
-            configuredPlugins.add(new DistributedRateLimitPlugin(
-                    rateLimitSettings, stores.require(RateLimitStore.class)));
+        RateLimitStore rateLimitStore = stores.find(RateLimitStore.class).orElse(null);
+        // ContextForge-compatible tool policies are installed but disabled globally; a durable team/tool binding
+        // supplies their mode, priority, and config on each invocation.
+        configuredPlugins.add(new OutputLengthGuardPlugin());
+        configuredPlugins.add(new SecretsDetection());
+        configuredPlugins.add(new SQLSanitizer());
+        configuredPlugins.add(new RetryWithBackoffPlugin());
+        ToolCircuitBreakerStore toolCircuitBreakerStore = stores.find(ToolCircuitBreakerStore.class).orElse(null);
+        if (toolCircuitBreakerStore != null) configuredPlugins.add(new CircuitBreakerPlugin(toolCircuitBreakerStore));
+        if (rateLimitStore != null) {
+            configuredPlugins.add(new RateLimiterPlugin(rateLimitStore));
+            // Existing environment-backed whole-MCP limiter remains independent from per-tool bindings.
+            configuredPlugins.add(new DistributedRateLimitPlugin(rateLimitSettings, rateLimitStore));
         }
-        PluginRegistry plugins = PluginRegistry.discoverFromSystem(configuredPlugins);
-        PluginPipeline pluginPipeline = new PluginPipeline(plugins, PluginExecutionSettings.fromSystem());
+        PluginRuntimeStore pluginRuntimeStore = stores.find(PluginRuntimeStore.class).orElse(null);
+        PluginRegistry plugins = PluginRegistry.discoverFromSystem(configuredPlugins, pluginRuntimeStore);
+        ToolPluginBindingStore toolPluginBindings = stores.find(ToolPluginBindingStore.class).orElse(null);
+        A2AAgentPluginBindingStore a2aPluginBindings = stores.find(A2AAgentPluginBindingStore.class).orElse(null);
+        PluginPipeline pluginPipeline = new PluginPipeline(
+                plugins, PluginExecutionSettings.fromSystem(), toolPluginBindings, a2aPluginBindings);
         McpAppsSettings mcpAppsSettings = McpAppsSettings.fromSystem();
         McpAppsPolicy mcpAppsPolicy = new McpAppsPolicy(mcpAppsSettings.enabled());
         AppBridgeSessionStore appBridgeSessions = stores.require(AppBridgeSessionStore.class);
@@ -223,7 +256,16 @@ public final class CleverApplication {
         new WorkloadManagementApi(auth, workloadStore, workloadCredentials, audit).register(router);
         new SearchApi(auth, store, identities, serverStore, roots, localCatalog, a2aAgents).register(router);
         new CatalogApi(auth, store, gatewayRegistry, identities, config).register(router);
-        new PluginApi(auth, plugins).register(router);
+        new PluginApi(auth, plugins, pluginRuntimeStore, audit).register(router);
+        if (toolPluginBindings != null) {
+            new ToolPluginBindingApi(auth, identities, plugins, toolPluginBindings, audit).register(router);
+        }
+        if (a2aPluginBindings != null) {
+            new A2AAgentPluginBindingApi(auth, identities, plugins, a2aPluginBindings, audit).register(router);
+        }
+        if (gatewayGovernanceStore != null) {
+            new GatewayGovernanceApi(auth, store, gatewayGovernanceStore, audit).register(router);
+        }
         new AppBridgeApi(auth, serverStore, mcpAppsPolicy, appBridgeSessionService,
                 scopedServer -> new RegistryMcpGatewayService(store, upstream, taskStore, serverStore, scopedServer,
                         localCatalog, localToolExecutor, a2aAgents, a2aExecutor, platformMetrics, grpcTools, mcpAppsPolicy, pluginPipeline))

@@ -19,6 +19,7 @@ import icu.funkye.clever.localcatalog.LocalToolRecord;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.plugins.PluginExecutionException;
 import icu.funkye.clever.plugins.PluginPipeline;
+import icu.funkye.clever.plugins.ToolRetryDirective;
 import icu.funkye.clever.plugins.ResourceFetchInput;
 import icu.funkye.clever.plugins.AgentInvocationInput;
 import icu.funkye.clever.mcpapps.AppBridgeScopedMcpService;
@@ -282,26 +283,60 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         JsonNode arguments = params.path("arguments");
         if (!arguments.isObject()) arguments = JSON.createObjectNode();
         String audienceName = audience.name().toLowerCase(java.util.Locale.ROOT);
+        String activeTeamId = toolBindingTeamId(federated, local, a2a, grpc);
         try {
-            arguments = plugins.beforeTool(name, arguments, request.principal(), serverScopeId(), audienceName);
+            arguments = plugins.beforeTool(
+                    name, arguments, request.principal(), serverScopeId(), audienceName, activeTeamId);
         } catch (PluginExecutionException e) {
             throw pluginFailure(e);
         }
 
-        JsonNode result;
+        final JsonNode effectiveArguments = arguments;
+        final Optional<A2AAgentRecord> resolvedA2a = a2a;
+        JsonNode result = ToolRetryExecutor.execute(
+                () -> invokeToolAttempt(name, params, effectiveArguments, request, audienceName, grpc, resolvedA2a, local, federated),
+                (attemptResult, retriesPerformed) -> {
+                    try {
+                        return plugins.retryAfterTool(name, effectiveArguments, attemptResult, request.principal(),
+                                serverScopeId(), audienceName, activeTeamId, retriesPerformed);
+                    } catch (PluginExecutionException failure) {
+                        throw pluginFailure(failure);
+                    }
+                });
+        if (!federated.isEmpty()) {
+            result = tasks.bindToolResultIfTask(federated.getFirst(), result, request, serverScopeId());
+        }
+        try {
+            return plugins.afterTool(
+                    name, arguments, result, request.principal(), serverScopeId(), audienceName, activeTeamId);
+        } catch (PluginExecutionException e) {
+            try {
+                tasks.discardBoundTaskIfPresent(result);
+            } catch (Exception cleanupFailure) {
+                throw new McpServiceException(-32603, "Plugin policy cleanup failed");
+            }
+            throw pluginFailure(e);
+        }
+    }
+
+    private JsonNode invokeToolAttempt(String name, JsonNode params, JsonNode arguments, GatewayRequest request,
+                                       String audienceName, Optional<GrpcMcpToolProvider.Binding> grpc,
+                                       Optional<A2AAgentRecord> a2a, Optional<LocalToolRecord> local,
+                                       List<ToolRecord> federated) throws Exception {
         if (grpc.isPresent()) {
             ObjectNode definition = grpcTools.toolJson(grpc.get());
             McpHeaderCodec.validateToolCall(definition, arguments, request);
             try {
-                result = grpcToolResult(grpcTools.invoke(grpc.get(), arguments));
+                return grpcToolResult(grpcTools.invoke(grpc.get(), arguments));
             } catch (GrpcInvocationException failure) {
-                result = grpcToolFailure(failure.statusCode());
+                return grpcToolFailure(failure.statusCode());
             } catch (IllegalArgumentException failure) {
                 throw new McpServiceException(-32602, "Invalid gRPC tool arguments");
             } catch (IllegalStateException failure) {
                 throw new McpServiceException(-32603, "gRPC tool metadata is unavailable");
             }
-        } else if (a2a.isPresent()) {
+        }
+        if (a2a.isPresent()) {
             if (a2aExecutor == null) throw new McpServiceException(-32603, "A2A runtime is unavailable");
             A2AAgentRecord agent = a2a.get();
             ObjectNode definition = a2aToolJson(agent);
@@ -312,7 +347,8 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
             ObjectNode pluginHeaders = pluginHeaderJson(icu.funkye.clever.a2a.A2AExecutor.safePluginHeaders(agent, request));
             AgentInvocationInput agentInput;
             try {
-                agentInput = plugins.beforeAgent(agent.id(), agentParams, pluginHeaders, request.principal(), serverScopeId(), audienceName);
+                agentInput = plugins.beforeAgent(agent.id(), agent.name(), agent.teamId(), agentParams, pluginHeaders,
+                        request.principal(), serverScopeId(), audienceName);
             } catch (PluginExecutionException e) {
                 throw pluginFailure(e);
             }
@@ -324,35 +360,25 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
             try {
                 agentResult = invokeA2ATool(agent, effectiveArguments, request, effectiveHeaders);
                 agentSuccess = !agentResult.path("isError").asBoolean(false);
-                result = agentResult;
+                return agentResult;
             } finally {
                 JsonNode observed = agentResult == null ? null : agentResult.get("structuredContent");
-                plugins.observeAgentPost(agent.id(), observed, agentSuccess, request.principal(), serverScopeId(), audienceName);
+                plugins.observeAgentPost(agent.id(), agent.name(), agent.teamId(), observed, agentSuccess,
+                        request.principal(), serverScopeId(), audienceName);
             }
-        } else if (local.isPresent()) {
+        }
+        if (local.isPresent()) {
             if (localToolExecutor == null) throw new McpServiceException(-32603, "Local Tool runtime is unavailable");
             ObjectNode definition = toolJson(local.get());
             McpHeaderCodec.validateToolCall(definition, arguments, request);
-            result = localToolExecutor.execute(local.get(), arguments);
-        } else {
-            ToolRecord tool = federated.getFirst();
-            ObjectNode definition = toolJson(tool);
-            McpHeaderCodec.validateToolCall(definition, arguments, request);
-            ObjectNode forwarded = params.deepCopy();
-            forwarded.set("arguments", arguments.deepCopy());
-            result = upstream.invoke(gateway(tool.gatewayId()), "tools/call", name, forwarded, request);
-            result = tasks.bindToolResultIfTask(tool, result, request, serverScopeId());
+            return localToolExecutor.execute(local.get(), arguments);
         }
-        try {
-            return plugins.afterTool(name, arguments, result, request.principal(), serverScopeId(), audienceName);
-        } catch (PluginExecutionException e) {
-            try {
-                tasks.discardBoundTaskIfPresent(result);
-            } catch (Exception cleanupFailure) {
-                throw new McpServiceException(-32603, "Plugin policy cleanup failed");
-            }
-            throw pluginFailure(e);
-        }
+        ToolRecord tool = federated.getFirst();
+        ObjectNode definition = toolJson(tool);
+        McpHeaderCodec.validateToolCall(definition, arguments, request);
+        ObjectNode forwarded = params.deepCopy();
+        forwarded.set("arguments", arguments.deepCopy());
+        return upstream.invoke(gateway(tool.gatewayId()), "tools/call", name, forwarded, request);
     }
 
     @Override
@@ -477,6 +503,19 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         content.put("type", "text");
         content.put("text", rendered);
         return result;
+    }
+
+    private String toolBindingTeamId(List<ToolRecord> federated, Optional<LocalToolRecord> local,
+                                           Optional<A2AAgentRecord> a2a,
+                                           Optional<GrpcMcpToolProvider.Binding> grpc) {
+        if (serverScope != null && serverScope.teamId() != null && !serverScope.teamId().isBlank()) {
+            return serverScope.teamId();
+        }
+        if (!federated.isEmpty()) return federated.getFirst().teamId();
+        if (local.isPresent()) return local.get().teamId();
+        if (a2a.isPresent()) return a2a.get().teamId();
+        if (grpc.isPresent()) return grpc.get().service().teamId();
+        return null;
     }
 
     private boolean inServer(String id, EntityKind kind) {

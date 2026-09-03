@@ -7,3 +7,8 @@ icu.funkye.clever.persistence.WorkloadJdbcModule
 icu.funkye.clever.persistence.TaskOwnershipJdbcModule
 icu.funkye.clever.persistence.IdentityPendingMemberJdbcModule
 icu.funkye.clever.persistence.RateLimitJdbcModule
+icu.funkye.clever.persistence.GatewayGovernanceJdbcModule
+icu.funkye.clever.persistence.ToolPluginBindingJdbcModule
+icu.funkye.clever.persistence.PluginRuntimeJdbcModule
+icu.funkye.clever.persistence.A2AAgentPluginBindingJdbcModule
+icu.funkye.clever.persistence.ToolCircuitBreakerJdbcModule

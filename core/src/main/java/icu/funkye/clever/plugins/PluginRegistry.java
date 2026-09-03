@@ -1,21 +1,33 @@
 package icu.funkye.clever.plugins;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.ServiceLoader;
 import java.util.Set;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
-/** Immutable installed-plugin snapshot. Configuration/secrets are intentionally not exposed. */
+/** Installed-plugin catalog with optional JDBC-authoritative runtime mode overrides. */
 public final class PluginRegistry {
-    private final boolean globallyEnabled;
-    private final List<PluginDescriptor> plugins;
+    private static final Logger LOG = LoggerFactory.getLogger(PluginRegistry.class);
+    private final boolean configuredGloballyEnabled;
+    private final List<PluginDescriptor> configuredPlugins;
     private final List<RuntimePlugin> runtimePlugins;
+    private final PluginRuntimeStore runtimeStore;
 
     public PluginRegistry(boolean globallyEnabled, Iterable<? extends CleverPlugin> installed) {
-        this.globallyEnabled = globallyEnabled;
+        this(globallyEnabled, installed, null);
+    }
+
+    public PluginRegistry(boolean globallyEnabled, Iterable<? extends CleverPlugin> installed,
+                          PluginRuntimeStore runtimeStore) {
+        this.configuredGloballyEnabled = globallyEnabled;
+        this.runtimeStore = runtimeStore;
         List<RuntimePlugin> runtime = new ArrayList<>();
         java.util.HashSet<String> names = new java.util.HashSet<>();
         for (CleverPlugin plugin : installed) {
@@ -31,37 +43,134 @@ public final class PluginRegistry {
         }
         runtime.sort(Comparator.comparingInt(RuntimePlugin::priority).thenComparing(v -> v.descriptor().name()));
         this.runtimePlugins = List.copyOf(runtime);
-        this.plugins = runtime.stream().map(RuntimePlugin::descriptor).toList();
+        this.configuredPlugins = runtime.stream().map(RuntimePlugin::descriptor).toList();
     }
 
-    public static PluginRegistry discoverFromSystem() { return discoverFromSystem(List.of()); }
-
+    public static PluginRegistry discoverFromSystem() { return discoverFromSystem(List.of(), null); }
     public static PluginRegistry discoverFromSystem(Iterable<? extends CleverPlugin> additional) {
+        return discoverFromSystem(additional, null);
+    }
+
+    public static PluginRegistry discoverFromSystem(Iterable<? extends CleverPlugin> additional,
+                                                     PluginRuntimeStore runtimeStore) {
         String raw = System.getenv("CLEVER_PLUGINS_ENABLED");
         boolean enabled = raw == null || raw.isBlank() || Boolean.parseBoolean(raw);
         List<CleverPlugin> installed = new ArrayList<>(ServiceLoader.load(CleverPlugin.class).stream()
                 .map(ServiceLoader.Provider::get).toList());
         for (CleverPlugin plugin : additional) installed.add(Objects.requireNonNull(plugin, "additional plugin"));
-        return new PluginRegistry(enabled, installed);
+        return new PluginRegistry(enabled, installed, runtimeStore);
     }
 
-    public boolean globallyEnabled() { return globallyEnabled; }
-    public List<PluginDescriptor> plugins() { return plugins; }
-    boolean hasExecutablePlugins() { return globallyEnabled && runtimePlugins.stream().anyMatch(v -> v.mode() != PluginMode.DISABLED); }
+    public boolean globallyEnabled() {
+        PluginRuntimeStore.Snapshot snapshot = snapshotOrNull();
+        return effectiveGlobal(snapshot);
+    }
+
+    public List<PluginDescriptor> plugins() { return effectiveDescriptors(snapshotOrNull()); }
+    boolean hasInstalledPlugins() { return !runtimePlugins.isEmpty(); }
+    boolean hasExecutablePlugins() {
+        PluginRuntimeStore.Snapshot snapshot = snapshotOrNull();
+        return effectiveGlobal(snapshot) && runtimePlugins.stream()
+                .map(runtime -> effective(runtime, snapshot))
+                .anyMatch(v -> v.mode() != PluginMode.DISABLED);
+    }
+
     List<RuntimePlugin> runtimePlugins(PluginHook hook) {
-        if (!globallyEnabled) return List.of();
-        return runtimePlugins.stream().filter(v -> v.mode() != PluginMode.DISABLED && v.hooks().contains(hook)).toList();
+        PluginRuntimeStore.Snapshot snapshot = snapshotOrNull();
+        if (!effectiveGlobal(snapshot)) return List.of();
+        return runtimePlugins.stream().map(runtime -> effective(runtime, snapshot))
+                .filter(v -> v.mode() != PluginMode.DISABLED && v.hooks().contains(hook)).toList();
+    }
+
+    /** Resolve installed code independent of runtime enablement; bindings may enable a disabled plugin. */
+    Optional<RuntimePlugin> installedRuntime(String pluginId) {
+        String requested = normalize(pluginId);
+        if (requested == null) return Optional.empty();
+        return runtimePlugins.stream().filter(runtime ->
+                        normalize(runtime.descriptor().name()).equals(requested)
+                                || normalize(runtime.descriptor().kind()).equals(requested)
+                                || normalize(simpleName(runtime.descriptor().kind())).equals(requested))
+                .findFirst();
+    }
+
+    RuntimePlugin boundRuntime(RuntimePlugin installed, PluginMode mode, int priority) {
+        Objects.requireNonNull(installed, "installed plugin");
+        Objects.requireNonNull(mode, "binding mode");
+        return new RuntimePlugin(installed.descriptor(), installed.plugin(), mode, priority, installed.hooks());
+    }
+
+    public boolean supportsToolBinding(String pluginId) {
+        return installedRuntime(pluginId).map(runtime -> runtime.hooks().contains(PluginHook.TOOL_PRE_INVOKE)
+                || runtime.hooks().contains(PluginHook.TOOL_POST_INVOKE)).orElse(false);
+    }
+
+    public boolean installed(String pluginId) { return installedRuntime(pluginId).isPresent(); }
+
+    public List<String> installedNames() {
+        return runtimePlugins.stream().map(RuntimePlugin::name).sorted().toList();
+    }
+
+    public List<String> validateToolBindingConfig(String pluginId, JsonNode config) {
+        RuntimePlugin runtime = installedRuntime(pluginId)
+                .orElseThrow(() -> new IllegalArgumentException("Unknown installed plugin: " + pluginId));
+        List<String> errors = runtime.plugin().validateToolBindingConfig(config);
+        return errors == null ? List.of("plugin returned null validation result") : List.copyOf(errors);
+    }
+
+    public boolean supportsAgentBinding(String pluginId) {
+        return installedRuntime(pluginId).map(runtime -> runtime.hooks().contains(PluginHook.AGENT_PRE_INVOKE)
+                || runtime.hooks().contains(PluginHook.AGENT_POST_INVOKE)).orElse(false);
+    }
+
+    public List<String> validateAgentBindingConfig(String pluginId, JsonNode config) {
+        RuntimePlugin runtime = installedRuntime(pluginId)
+                .orElseThrow(() -> new IllegalArgumentException("Unknown installed plugin: " + pluginId));
+        List<String> errors = runtime.plugin().validateAgentBindingConfig(config);
+        return errors == null ? List.of("plugin returned null validation result") : List.copyOf(errors);
     }
 
     public List<PluginDescriptor> search(String query, PluginMode mode, PluginHook hook, String tag) {
         String q = normalize(query);
         String normalizedTag = normalize(tag);
-        return plugins.stream()
+        return plugins().stream()
                 .filter(p -> q == null || contains(p.name(), q) || contains(p.description(), q) || contains(p.author(), q))
                 .filter(p -> mode == null || p.mode().equals(mode.wireName()))
                 .filter(p -> hook == null || p.hooks().contains(hook.wireName()))
                 .filter(p -> normalizedTag == null || p.tags().stream().anyMatch(v -> v.equalsIgnoreCase(normalizedTag)))
                 .toList();
+    }
+
+    private List<PluginDescriptor> effectiveDescriptors(PluginRuntimeStore.Snapshot snapshot) {
+        if (snapshot == null || snapshot.modes().isEmpty()) return configuredPlugins;
+        return runtimePlugins.stream().map(runtime -> {
+            RuntimePlugin effective = effective(runtime, snapshot);
+            PluginDescriptor base = runtime.descriptor();
+            return new PluginDescriptor(base.name(), base.kind(), base.description(), base.author(), base.version(),
+                    base.hooks(), base.tags(), effective.mode().wireName(), effective.priority(),
+                    effective.mode() == PluginMode.DISABLED ? "disabled" : "enabled");
+        }).toList();
+    }
+
+    private RuntimePlugin effective(RuntimePlugin runtime, PluginRuntimeStore.Snapshot snapshot) {
+        if (snapshot == null) return runtime;
+        PluginMode override = snapshot.modes().get(runtime.name().toLowerCase(Locale.ROOT));
+        return override == null ? runtime
+                : new RuntimePlugin(runtime.descriptor(), runtime.plugin(), override, runtime.priority(), runtime.hooks());
+    }
+
+    private boolean effectiveGlobal(PluginRuntimeStore.Snapshot snapshot) {
+        return snapshot == null || snapshot.globallyEnabled() == null
+                ? configuredGloballyEnabled : snapshot.globallyEnabled();
+    }
+
+    private PluginRuntimeStore.Snapshot snapshotOrNull() {
+        if (runtimeStore == null) return null;
+        try { return runtimeStore.snapshot(); }
+        catch (Exception failure) {
+            LOG.warn("Plugin runtime override store unavailable; using configured plugin state; causeType={}",
+                    failure.getClass().getName());
+            return null;
+        }
     }
 
     private static PluginDescriptor describe(CleverPlugin plugin, String name, PluginMode mode,
@@ -73,6 +182,12 @@ public final class PluginRegistry {
         return new PluginDescriptor(name, required(plugin.kind(), "plugin kind"), safe(plugin.description()),
                 safe(plugin.author()), safe(plugin.version()), hooks, tags, mode.wireName(), priority,
                 mode == PluginMode.DISABLED ? "disabled" : "enabled");
+    }
+
+    private static String simpleName(String className) {
+        if (className == null) return "";
+        int dot = className.lastIndexOf('.');
+        return dot < 0 ? className : className.substring(dot + 1);
     }
 
     private static String required(String value, String field) {
