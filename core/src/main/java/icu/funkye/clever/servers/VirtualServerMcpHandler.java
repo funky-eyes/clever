@@ -5,6 +5,7 @@ import icu.funkye.clever.a2a.A2AExecutor;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.auth.AccessPolicy;
+import icu.funkye.clever.auth.AgentPrincipal;
 import icu.funkye.clever.auth.AuthService;
 import icu.funkye.clever.auth.AuthenticationException;
 import icu.funkye.clever.auth.PermissionPolicy;
@@ -24,6 +25,7 @@ import icu.funkye.clever.subscriptions.SubscriptionService;
 import icu.funkye.clever.upstream.McpUpstreamClient;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
+import java.util.Optional;
 
 /** Stateless MCP endpoint exposing only the entities associated with one Virtual Server. */
 public final class VirtualServerMcpHandler implements GatewayHandler {
@@ -95,22 +97,29 @@ public final class VirtualServerMcpHandler implements GatewayHandler {
 
     @Override
     public GatewayResponse handle(GatewayRequest request) throws Exception {
-        Principal principal;
+        Principal human;
+        Optional<AgentPrincipal> agent;
         try {
-            principal = auth.authenticate(request);
+            human = auth.authenticate(request);
+            agent = auth.authenticateAgent(request);
         } catch (AuthenticationException e) {
             return unauthorized(e.getMessage());
         }
-        if (authRequired && !principal.authenticated()) return unauthorized("Authentication required");
+        if (authRequired && !human.authenticated()) return unauthorized("Authentication required");
+        if (agent.isPresent() && !human.authenticated()) {
+            return unauthorized("End-user authentication is required with an agent credential");
+        }
+        Principal effective = agent.map(value -> value.constrain(human)).orElse(human);
+        GatewayRequest authenticated = request.withPrincipal(effective).withAgentPrincipal(agent.orElse(null));
 
         String serverId = request.pathParam("id");
         ServerRecord server = serverId == null ? null : servers.get(serverId).orElse(null);
         if (server == null || !server.enabled()
-                || !AccessPolicy.canSee(principal, server.visibility(), server.teamId(), server.ownerId())) {
+                || !AccessPolicy.canSee(effective, server.visibility(), server.teamId(), server.ownerId())) {
             return error(404, "Server not found");
         }
-        if (!PermissionPolicy.can(principal, "servers.use", server.visibility(), server.teamId(), server.ownerId())) {
-            return principal.authenticated()
+        if (!PermissionPolicy.can(authenticated, "servers.use", server.visibility(), server.teamId(), server.ownerId())) {
+            return effective.authenticated()
                     ? error(403, "Missing permission for Server scope")
                     : error(404, "Server not found");
         }
@@ -121,7 +130,7 @@ public final class VirtualServerMcpHandler implements GatewayHandler {
                 new RegistryMcpGatewayService(registry, upstream, tasks, servers, server, localCatalog, localToolExecutor,
                         a2aAgents, a2aExecutor, metrics, grpcTools),
                 null, false, subscriptions, server.id(), metrics);
-        return scoped.handle(request.withPrincipal(principal));
+        return scoped.handle(authenticated);
     }
 
     private static GatewayResponse error(int status, String message) {
