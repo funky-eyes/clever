@@ -24,7 +24,7 @@ import javax.sql.DataSource;
 public final class JdbcAuditTrailStore implements AuditTrailStore {
     private static final String SELECT_COLUMNS = """
             id,timestamp,correlation_id,action,resource_type,resource_id,resource_name,
-            user_id,user_email,team_id,client_ip,user_agent,request_path,request_method,
+            user_id,user_email,agent_id,agent_name,team_id,client_ip,user_agent,request_path,request_method,
             auth_method,data_classification,requires_review,success,error_message,context_json
             """;
 
@@ -40,9 +40,9 @@ public final class JdbcAuditTrailStore implements AuditTrailStore {
              PreparedStatement statement = connection.prepareStatement("""
                      INSERT INTO clever_audit_trail(
                        id,timestamp,correlation_id,action,resource_type,resource_id,resource_name,
-                       user_id,user_email,team_id,client_ip,user_agent,request_path,request_method,
+                       user_id,user_email,agent_id,agent_name,team_id,client_ip,user_agent,request_path,request_method,
                        auth_method,data_classification,requires_review,success,error_message,context_json
-                     ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                     ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                      """)) {
             int i = 1;
             statement.setString(i++, record.id());
@@ -54,6 +54,8 @@ public final class JdbcAuditTrailStore implements AuditTrailStore {
             statement.setString(i++, record.resourceName());
             statement.setString(i++, record.userId());
             statement.setString(i++, record.userEmail());
+            statement.setString(i++, record.agentId());
+            statement.setString(i++, record.agentName());
             statement.setString(i++, record.teamId());
             statement.setString(i++, record.clientIp());
             statement.setString(i++, record.userAgent());
@@ -116,6 +118,7 @@ public final class JdbcAuditTrailStore implements AuditTrailStore {
                 .append(" FROM clever_audit_trail WHERE 1=1");
         List<Object> params = new ArrayList<>();
         if (query.userId() != null) { sql.append(" AND user_id=?"); params.add(query.userId()); }
+        if (query.agentId() != null) { sql.append(" AND agent_id=?"); params.add(query.agentId()); }
         if (query.action() != null) { sql.append(" AND action=?"); params.add(query.action().name()); }
         if (query.resourceType() != null) { sql.append(" AND resource_type=?"); params.add(query.resourceType()); }
         if (query.resourceId() != null) { sql.append(" AND resource_id=?"); params.add(query.resourceId()); }
@@ -375,6 +378,8 @@ public final class JdbcAuditTrailStore implements AuditTrailStore {
                 result.getString("resource_name"),
                 result.getString("user_id"),
                 result.getString("user_email"),
+                result.getString("agent_id"),
+                result.getString("agent_name"),
                 result.getString("team_id"),
                 result.getString("client_ip"),
                 result.getString("user_agent"),
