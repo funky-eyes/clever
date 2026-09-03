@@ -1,5 +1,6 @@
 package icu.funkye.clever.routing;
 
+import icu.funkye.clever.auth.AgentPrincipal;
 import icu.funkye.clever.auth.Principal;
 import java.net.SocketAddress;
 import java.net.URLDecoder;
@@ -19,16 +20,23 @@ public record GatewayRequest(
         byte[] body,
         SocketAddress remoteAddress,
         Map<String, String> pathParams,
-        Principal principal) {
+        Principal principal,
+        AgentPrincipal agentPrincipal) {
 
     public GatewayRequest(String method, String path, String query, Map<String, List<String>> headers,
                           byte[] body, SocketAddress remoteAddress) {
-        this(method, path, query, headers, body, remoteAddress, Map.of(), Principal.anonymous());
+        this(method, path, query, headers, body, remoteAddress, Map.of(), Principal.anonymous(), null);
     }
 
     public GatewayRequest(String method, String path, String query, Map<String, List<String>> headers,
                           byte[] body, SocketAddress remoteAddress, Map<String, String> pathParams) {
-        this(method, path, query, headers, body, remoteAddress, pathParams, Principal.anonymous());
+        this(method, path, query, headers, body, remoteAddress, pathParams, Principal.anonymous(), null);
+    }
+
+    /** Compatibility constructor retained for existing authenticated call sites. */
+    public GatewayRequest(String method, String path, String query, Map<String, List<String>> headers,
+                          byte[] body, SocketAddress remoteAddress, Map<String, String> pathParams, Principal principal) {
+        this(method, path, query, headers, body, remoteAddress, pathParams, principal, null);
     }
 
     public GatewayRequest {
@@ -41,11 +49,28 @@ public record GatewayRequest(
     }
 
     public GatewayRequest withPathParams(Map<String, String> params) {
-        return new GatewayRequest(method, path, query, headers, body, remoteAddress, params, principal);
+        return new GatewayRequest(method, path, query, headers, body, remoteAddress, params, principal, agentPrincipal);
     }
 
     public GatewayRequest withPrincipal(Principal value) {
-        return new GatewayRequest(method, path, query, headers, body, remoteAddress, pathParams, value);
+        return new GatewayRequest(method, path, query, headers, body, remoteAddress, pathParams, value, agentPrincipal);
+    }
+
+    public GatewayRequest withAgentPrincipal(AgentPrincipal value) {
+        return new GatewayRequest(method, path, query, headers, body, remoteAddress, pathParams, principal, value);
+    }
+
+    /** Action permission is the intersection of human and optional agent credentials. */
+    public boolean hasPermission(String permission) {
+        return principal.hasPermission(permission)
+                && (agentPrincipal == null || agentPrincipal.hasPermission(permission));
+    }
+
+    /** Team-scoped action permission is also constrained by the agent credential's team scope. */
+    public boolean hasPermission(String permission, String teamId) {
+        return principal.hasPermission(permission, teamId)
+                && (agentPrincipal == null
+                    || (agentPrincipal.hasPermission(permission) && agentPrincipal.allowsTeam(teamId)));
     }
 
     public String header(String name) {
