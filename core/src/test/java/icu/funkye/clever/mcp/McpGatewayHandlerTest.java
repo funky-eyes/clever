@@ -9,13 +9,22 @@ import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.auth.WorkloadIdentity;
 import icu.funkye.clever.auth.WorkloadKind;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
+import icu.funkye.clever.plugins.CleverPlugin;
+import icu.funkye.clever.plugins.McpPreRequestContext;
+import icu.funkye.clever.plugins.PluginDecision;
+import icu.funkye.clever.plugins.PluginExecutionSettings;
+import icu.funkye.clever.plugins.PluginHook;
+import icu.funkye.clever.plugins.PluginPipeline;
+import icu.funkye.clever.plugins.PluginRegistry;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 
 class McpGatewayHandlerTest {
@@ -65,6 +74,43 @@ class McpGatewayHandlerTest {
         GatewayResponse response = handler.handle(unrestricted);
 
         assertThat(response.status()).isEqualTo(200);
+    }
+
+    @Test
+    void enforcingMcpPolicySeesWorkloadContextAndBlocksBeforeDispatch() throws Exception {
+        AtomicReference<McpPreRequestContext> seen = new AtomicReference<>();
+        CleverPlugin policy = new CleverPlugin() {
+            @Override public String name() { return "test-mcp-policy"; }
+            @Override public Set<PluginHook> hooks() { return Set.of(PluginHook.MCP_PRE_REQUEST); }
+            @Override public PluginDecision onMcpPreRequest(McpPreRequestContext context) {
+                seen.set(context);
+                return PluginDecision.deny("blocked by test policy");
+            }
+        };
+        PluginRegistry registry = new PluginRegistry(true, List.of(policy));
+        try (PluginPipeline pipeline = new PluginPipeline(registry, new PluginExecutionSettings(Duration.ofSeconds(1)))) {
+            Principal delegated = new Principal(
+                    "user-1", CredentialType.SESSION, Set.of("tools.read"), Map.of(), Set.of("finance"), false,
+                    null, new WorkloadIdentity("agent-1", WorkloadKind.AGENT, "Finance Agent", Set.of("server-a")));
+            McpGatewayHandler handler = new McpGatewayHandler(
+                    McpGatewayService.empty(JSON), null, false, null, "server-a",
+                    PlatformRuntimeMetrics.disabled(), pipeline);
+
+            GatewayResponse response = handler.handle(request(
+                    "server/discover", Map.of(), Map.of(), "2026-07-28").withPrincipal(delegated));
+
+            assertThat(response.status()).isEqualTo(200);
+            assertThat(JSON.readTree(response.body()).path("error").path("code").asInt()).isEqualTo(-32004);
+            assertThat(JSON.readTree(response.body()).path("error").path("message").asText())
+                    .isEqualTo("blocked by test policy");
+            assertThat(seen.get()).isNotNull();
+            assertThat(seen.get().method()).isEqualTo("server/discover");
+            assertThat(seen.get().subject()).isEqualTo("user-1");
+            assertThat(seen.get().workloadId()).isEqualTo("agent-1");
+            assertThat(seen.get().workloadKind()).isEqualTo("agent");
+            assertThat(seen.get().serverId()).isEqualTo("server-a");
+            assertThat(seen.get().teams()).containsExactly("finance");
+        }
     }
 
     @Test

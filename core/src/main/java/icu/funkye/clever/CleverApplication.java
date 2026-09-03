@@ -182,7 +182,7 @@ public final class CleverApplication {
                         new RegistryMcpGatewayService(store, upstream, taskStore, serverStore, null, localCatalog,
                                 localToolExecutor, a2aAgents, a2aExecutor, platformMetrics, grpcTools, mcpAppsPolicy, pluginPipeline),
                         dataPlaneAudit, null),
-                auth, config.authRequired(), subscriptions, null, platformMetrics));
+                auth, config.authRequired(), subscriptions, null, platformMetrics, pluginPipeline));
         router.post("/servers/{id}/mcp", new VirtualServerMcpHandler(
                 serverStore, store, upstream, taskStore, auth, config.authRequired(), subscriptions, localCatalog,
                 localToolExecutor, a2aAgents, a2aExecutor, platformMetrics, grpcTools, mcpAppsPolicy, pluginPipeline,

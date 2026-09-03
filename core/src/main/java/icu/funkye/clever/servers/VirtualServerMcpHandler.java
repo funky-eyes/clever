@@ -165,7 +165,8 @@ public final class VirtualServerMcpHandler implements GatewayHandler {
                 registry, upstream, tasks, servers, server, localCatalog, localToolExecutor,
                 a2aAgents, a2aExecutor, metrics, grpcTools, mcpApps, plugins);
         if (dataPlaneAudit != null) service = new AuditedMcpGatewayService(service, dataPlaneAudit, server.id());
-        McpGatewayHandler scoped = new McpGatewayHandler(service, null, false, subscriptions, server.id(), metrics);
+        McpGatewayHandler scoped = new McpGatewayHandler(
+                service, null, false, subscriptions, server.id(), metrics, plugins);
         return scoped.handle(request.withPrincipal(principal));
     }
 
