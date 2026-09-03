@@ -3,6 +3,7 @@ package icu.funkye.clever.persistence;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import icu.funkye.clever.persistence.jdbc.JdbcRateLimitStore;
+import icu.funkye.clever.ratelimit.RateLimitAlgorithm;
 import icu.funkye.clever.ratelimit.RateLimitResult;
 import java.io.PrintWriter;
 import java.sql.Connection;
@@ -22,6 +23,7 @@ import javax.sql.DataSource;
 import org.junit.jupiter.api.Test;
 
 class JdbcRateLimitStoreTest {
+    private static final long T0 = 1_700_000_000_000L;
 
     @Test
     void fixedWindowAllowsExactlyLimitAndResetsByWindow() throws Exception {
@@ -53,6 +55,44 @@ class JdbcRateLimitStoreTest {
 
         assertThat(store.deleteExpired(180)).isEqualTo(2);
         assertThat(store.deleteExpired(180)).isZero();
+    }
+
+    @Test
+    void slidingWindowAllowsAgainOnlyAfterEarliestRequestLeavesWindow() throws Exception {
+        DataSource ds = dataSource("rate_limit_sliding");
+        migrate(ds);
+        JdbcRateLimitStore store = new JdbcRateLimitStore(ds);
+        String hash = StableKeyHash.sha256("sliding-user");
+
+        assertThat(store.acquire("policy-sliding", hash, T0, 2, 1_000,
+                RateLimitAlgorithm.SLIDING_WINDOW).allowed()).isTrue();
+        assertThat(store.acquire("policy-sliding", hash, T0 + 100, 2, 1_000,
+                RateLimitAlgorithm.SLIDING_WINDOW).allowed()).isTrue();
+        assertThat(store.acquire("policy-sliding", hash, T0 + 999, 2, 1_000,
+                RateLimitAlgorithm.SLIDING_WINDOW).allowed()).isFalse();
+        assertThat(store.acquire("policy-sliding", hash, T0 + 1_001, 2, 1_000,
+                RateLimitAlgorithm.SLIDING_WINDOW).allowed()).isTrue();
+    }
+
+    @Test
+    void tokenBucketSeparatesRefillRateFromBurstCapacity() throws Exception {
+        DataSource ds = dataSource("rate_limit_token_bucket");
+        migrate(ds);
+        JdbcRateLimitStore store = new JdbcRateLimitStore(ds);
+        String hash = StableKeyHash.sha256("token-user");
+
+        for (int i = 0; i < 4; i++) {
+            assertThat(store.acquire("policy-token", hash, T0, 2, 1_000, 4,
+                    RateLimitAlgorithm.TOKEN_BUCKET).allowed()).isTrue();
+        }
+        assertThat(store.acquire("policy-token", hash, T0, 2, 1_000, 4,
+                RateLimitAlgorithm.TOKEN_BUCKET).allowed()).isFalse();
+
+        // Rate is 2/s, so 500ms restores one token. Burst=4 only controls capacity, never refill speed.
+        assertThat(store.acquire("policy-token", hash, T0 + 500, 2, 1_000, 4,
+                RateLimitAlgorithm.TOKEN_BUCKET).allowed()).isTrue();
+        assertThat(store.acquire("policy-token", hash, T0 + 500, 2, 1_000, 4,
+                RateLimitAlgorithm.TOKEN_BUCKET).allowed()).isFalse();
     }
 
     @Test
@@ -94,7 +134,7 @@ class JdbcRateLimitStoreTest {
     }
 
     @Test
-    void migrationIsIdempotentAndStoresNoRawScopeIdentity() throws Exception {
+    void migrationIsIdempotentStoresNoRawScopeAndCleanupCoversAllAlgorithms() throws Exception {
         DataSource ds = dataSource("rate_limit_migration");
         migrate(ds);
         migrate(ds);
@@ -102,19 +142,32 @@ class JdbcRateLimitStoreTest {
         String raw = "user-secret-id|finance-agent|server-finance";
         String hash = StableKeyHash.sha256(raw);
         store.acquire("mcp-policy", hash, 1_000, 1_060, 10);
+        store.acquire("sliding-policy", hash, T0, 1, 1_000, RateLimitAlgorithm.SLIDING_WINDOW);
+        store.acquire("token-policy", hash, T0, 1, 1_000, 2, RateLimitAlgorithm.TOKEN_BUCKET);
 
         try (Connection connection = ds.getConnection(); Statement statement = connection.createStatement();
              ResultSet rows = statement.executeQuery(
                      "SELECT policy_id,scope_hash FROM clever_rate_limit_window")) {
             assertThat(rows.next()).isTrue();
-            assertThat(rows.getString("policy_id")).isEqualTo("mcp-policy");
             assertThat(rows.getString("scope_hash")).isEqualTo(hash).doesNotContain("finance", "user-secret", "server");
         }
         try (Connection connection = ds.getConnection(); Statement statement = connection.createStatement();
              ResultSet rows = statement.executeQuery(
-                     "SELECT COUNT(*) FROM clever_schema_migration WHERE module_id='rate-limit' AND version=1")) {
+                     "SELECT COUNT(*) FROM clever_schema_migration WHERE module_id='rate-limit'")) {
             assertThat(rows.next()).isTrue();
-            assertThat(rows.getInt(1)).isEqualTo(1);
+            assertThat(rows.getInt(1)).isEqualTo(2);
+        }
+
+        assertThat(store.deleteExpired(Math.floorDiv(T0, 1000L) + 4L)).isGreaterThanOrEqualTo(4);
+        assertThat(tableCount(ds, "clever_rate_limit_state")).isZero();
+        assertThat(tableCount(ds, "clever_rate_limit_event")).isZero();
+    }
+
+    private static long tableCount(DataSource ds, String table) throws Exception {
+        try (Connection connection = ds.getConnection(); Statement statement = connection.createStatement();
+             ResultSet rows = statement.executeQuery("SELECT COUNT(*) FROM " + table)) {
+            assertThat(rows.next()).isTrue();
+            return rows.getLong(1);
         }
     }
 
