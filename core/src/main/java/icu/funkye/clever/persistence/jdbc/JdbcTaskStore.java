@@ -32,8 +32,8 @@ public final class JdbcTaskStore implements TaskStore {
                 INSERT INTO clever_task_binding
                 (id,gateway_id,upstream_task_id_enc,creator_subject,source_method,source_name,source_entity_id,
                  required_permission,visibility,team_id,owner_id,server_id,created_at,expires_at,updated_at,
-                 poll_interval_ms,next_poll_at,status_fingerprint,poll_lease_owner,poll_lease_until)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                 poll_interval_ms,next_poll_at,status_fingerprint,poll_lease_owner,poll_lease_until,agent_id)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 """;
         try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
             int i = 1;
@@ -56,7 +56,8 @@ public final class JdbcTaskStore implements TaskStore {
             nullableLong(ps, i++, value.nextPollAt());
             nullable(ps, i++, value.statusFingerprint());
             nullable(ps, i++, value.pollLeaseOwner());
-            nullableLong(ps, i, value.pollLeaseUntil());
+            nullableLong(ps, i++, value.pollLeaseUntil());
+            nullable(ps, i, value.agentId());
             ps.executeUpdate();
         }
         return get(value.id()).orElseThrow();
@@ -100,7 +101,6 @@ public final class JdbcTaskStore implements TaskStore {
             return ps.executeUpdate() == 1;
         }
     }
-
 
     @Override
     public void updateRuntimeHints(String id, Long expiresAt, Long pollIntervalMs, long now) throws Exception {
@@ -168,7 +168,7 @@ public final class JdbcTaskStore implements TaskStore {
                 rs.getString("server_id"), rs.getLong("created_at"), nullableLong(rs, "expires_at"),
                 rs.getLong("updated_at"), nullableLong(rs, "poll_interval_ms"), nullableLong(rs, "next_poll_at"),
                 rs.getString("status_fingerprint"), rs.getString("poll_lease_owner"),
-                nullableLong(rs, "poll_lease_until"));
+                nullableLong(rs, "poll_lease_until"), rs.getString("agent_id"));
     }
 
     private static void nullable(PreparedStatement ps, int index, String value) throws Exception {
