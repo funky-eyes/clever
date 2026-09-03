@@ -28,7 +28,8 @@ public final class A2AExecutor {
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final Set<String> BLOCKED_PASSTHROUGH = Set.of(
             "authorization", "proxy-authorization", "cookie", "set-cookie", "host", "connection",
-            "content-length", "transfer-encoding", "te", "trailer", "upgrade", "keep-alive");
+            "content-length", "transfer-encoding", "te", "trailer", "upgrade", "keep-alive",
+            "x-clever-agent-authorization");
 
     private final HttpClient client;
     private final Duration requestTimeout;
@@ -146,7 +147,7 @@ public final class A2AExecutor {
         for (String configured : agent.passthroughHeaders()) {
             if (configured == null || configured.isBlank()) continue;
             String lower = configured.trim().toLowerCase(Locale.ROOT);
-            if (BLOCKED_PASSTHROUGH.contains(lower)) continue;
+            if (blockedPassthrough(lower)) continue;
             if (tracingEnabled && ("traceparent".equals(lower) || "tracestate".equals(lower))) continue;
             for (String value : incoming.headerValues(configured)) {
                 if (value != null && !value.isBlank()) builder.header(configured, value);
@@ -177,13 +178,19 @@ public final class A2AExecutor {
                 String value = firstText(config, "value", "api_key", "key");
                 if (name == null || value == null) throw new IllegalStateException("A2A api_key auth requires header/name and value");
                 String lower = name.toLowerCase(Locale.ROOT);
-                if (BLOCKED_PASSTHROUGH.contains(lower) && !"authorization".equals(lower)) {
+                if (!"authorization".equals(lower) && blockedPassthrough(lower)) {
                     throw new IllegalArgumentException("A2A api_key header is not allowed: " + name);
                 }
                 builder.header(name, value);
             }
             default -> throw new IllegalArgumentException("Unsupported A2A auth_type: " + agent.authType());
         }
+    }
+
+    private static boolean blockedPassthrough(String lower) {
+        return BLOCKED_PASSTHROUGH.contains(lower)
+                || lower.startsWith("x-forwarded-user-")
+                || lower.startsWith("x-forwarded-agent-");
     }
 
     private static String normalizeMethod(String method, String protocolVersion) {
