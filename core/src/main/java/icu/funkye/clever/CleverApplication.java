@@ -48,6 +48,9 @@ import icu.funkye.clever.grpc.GrpcMcpToolProvider;
 import icu.funkye.clever.grpc.GrpcReflectionClient;
 import icu.funkye.clever.grpc.GrpcReflectionService;
 import icu.funkye.clever.grpc.GrpcServiceStore;
+import icu.funkye.clever.governance.GatewayGovernanceApi;
+import icu.funkye.clever.governance.GatewayGovernanceService;
+import icu.funkye.clever.governance.GatewayGovernanceStore;
 import icu.funkye.clever.localcatalog.LocalCatalogStore;
 import icu.funkye.clever.localcatalog.LocalCatalogManagementApi;
 import icu.funkye.clever.localcatalog.OpenApiSchemaCompatibilityService;
@@ -155,7 +158,11 @@ public final class CleverApplication {
         GatewayOAuthStore gatewayOAuthStore = stores.find(GatewayOAuthStore.class).orElse(null);
         OAuthRuntimeMetrics oauthMetrics = new OAuthRuntimeMetrics();
         GatewayOAuthTokenProvider gatewayOAuth = new GatewayOAuthTokenProvider(config, gatewayOAuthStore, oauthMetrics);
-        McpUpstreamClient upstream = new McpUpstreamClient(config, gatewayOAuth, platformMetrics, telemetry);
+        GatewayGovernanceStore gatewayGovernanceStore = stores.find(GatewayGovernanceStore.class).orElse(null);
+        GatewayGovernanceService gatewayGovernance = gatewayGovernanceStore == null
+                ? null : new GatewayGovernanceService(gatewayGovernanceStore);
+        McpUpstreamClient upstream = new McpUpstreamClient(
+                config, gatewayOAuth, platformMetrics, telemetry, gatewayGovernance);
         GatewayRegistryService gatewayRegistry = new GatewayRegistryService(store, upstream, registryChanges);
         SubscriptionService subscriptions = new SubscriptionService(auth, config.authRequired(), store, serverStore,
                 taskStore, upstream, notificationJournal, config, platformMetrics);
@@ -224,6 +231,9 @@ public final class CleverApplication {
         new SearchApi(auth, store, identities, serverStore, roots, localCatalog, a2aAgents).register(router);
         new CatalogApi(auth, store, gatewayRegistry, identities, config).register(router);
         new PluginApi(auth, plugins).register(router);
+        if (gatewayGovernanceStore != null) {
+            new GatewayGovernanceApi(auth, store, gatewayGovernanceStore, audit).register(router);
+        }
         new AppBridgeApi(auth, serverStore, mcpAppsPolicy, appBridgeSessionService,
                 scopedServer -> new RegistryMcpGatewayService(store, upstream, taskStore, serverStore, scopedServer,
                         localCatalog, localToolExecutor, a2aAgents, a2aExecutor, platformMetrics, grpcTools, mcpAppsPolicy, pluginPipeline))

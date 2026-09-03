@@ -8,6 +8,8 @@ import icu.funkye.clever.auth.IdentityPropagationSettings;
 import icu.funkye.clever.auth.IdentityPropagationSigner;
 import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.config.CleverConfig;
+import icu.funkye.clever.governance.GatewayGovernanceService;
+import icu.funkye.clever.governance.GatewayGovernanceStore;
 import icu.funkye.clever.mcp.McpGatewayHandler;
 import icu.funkye.clever.mcp.McpHeaderCodec;
 import icu.funkye.clever.mcp.McpServiceException;
@@ -48,6 +50,7 @@ public final class McpUpstreamClient {
     private final PerUserCredentialProvider perUserCredentialProvider;
     private final IdentityPropagationSettings identityPropagation;
     private final IdentityPropagationSigner identitySigner;
+    private final GatewayGovernanceService governance;
     private final PlatformRuntimeMetrics metrics;
     private final TelemetryTracer tracer;
     private final AtomicLong ids = new AtomicLong();
@@ -71,6 +74,12 @@ public final class McpUpstreamClient {
 
     public McpUpstreamClient(CleverConfig config, GatewayOAuthTokenProvider oauthTokenProvider,
                              PlatformRuntimeMetrics metrics, TelemetryTracer tracer) {
+        this(config, oauthTokenProvider, metrics, tracer, null);
+    }
+
+    public McpUpstreamClient(CleverConfig config, GatewayOAuthTokenProvider oauthTokenProvider,
+                             PlatformRuntimeMetrics metrics, TelemetryTracer tracer,
+                             GatewayGovernanceService governance) {
         this.client = HttpClient.newBuilder()
                 .connectTimeout(config.upstreamConnectTimeout())
                 .followRedirects(HttpClient.Redirect.NEVER)
@@ -84,6 +93,7 @@ public final class McpUpstreamClient {
         this.perUserCredentialProvider = VaultPerUserCredentialProvider.fromSystem();
         this.identityPropagation = IdentityPropagationSettings.fromSystem();
         this.identitySigner = IdentityPropagationSigner.fromSystem();
+        this.governance = governance;
         this.metrics = java.util.Objects.requireNonNull(metrics, "metrics");
         this.tracer = java.util.Objects.requireNonNull(tracer, "tracer");
     }
@@ -138,6 +148,7 @@ public final class McpUpstreamClient {
         this.perUserCredentialProvider = java.util.Objects.requireNonNull(perUserCredentialProvider, "perUserCredentialProvider");
         this.identityPropagation = java.util.Objects.requireNonNull(identityPropagation, "identityPropagation");
         this.identitySigner = java.util.Objects.requireNonNull(identitySigner, "identitySigner");
+        this.governance = null;
         this.metrics = java.util.Objects.requireNonNull(metrics, "metrics");
         this.tracer = java.util.Objects.requireNonNull(tracer, "tracer");
     }
@@ -201,14 +212,21 @@ public final class McpUpstreamClient {
             builder.header("Mcp-Name", McpHeaderCodec.encodeHeaderValue(name));
         }
 
-        Set<String> removed = lowerSet(gateway.removeHeaders());
+        GatewayGovernanceService.HeaderRules governanceHeaders = governance == null ? null
+                : governance.headerRules(gateway.id(), gateway.removeHeaders());
+        Set<String> removed = governanceHeaders == null
+                ? lowerSet(gateway.removeHeaders()) : governanceHeaders.removedHeaders();
         if (inbound != null) {
             inbound.headers().forEach((header, values) -> {
                 String lower = header.toLowerCase(Locale.ROOT);
-                if (removed.contains(lower) || PROTECTED_HEADERS.contains(lower)
-                        || IdentityPropagationCodec.reservedHeader(lower)) return;
-                if (!(lower.startsWith("mcp-param-") || PASSTHROUGH_HEADERS.contains(lower))) return;
-                if (tracer.enabled() && ("traceparent".equals(lower) || "tracestate".equals(lower))) return;
+                if (removed.contains(lower)) return;
+                if (governanceHeaders != null) {
+                    if (!governance.allowCallerHeader(governanceHeaders, lower, tracer.enabled())) return;
+                } else {
+                    if (PROTECTED_HEADERS.contains(lower) || IdentityPropagationCodec.reservedHeader(lower)) return;
+                    if (!(lower.startsWith("mcp-param-") || PASSTHROUGH_HEADERS.contains(lower))) return;
+                    if (tracer.enabled() && ("traceparent".equals(lower) || "tracestate".equals(lower))) return;
+                }
                 for (String value : values) builder.header(header, value);
             });
         }
@@ -255,7 +273,12 @@ public final class McpUpstreamClient {
         }
 
         String outboundBody = JSON.writeValueAsString(body);
-        UpstreamResponse response = send(builder, outboundBody, method);
+        GatewayGovernanceStore.CircuitPermit circuitPermit = governance == null
+                ? GatewayGovernanceStore.CircuitPermit.closed() : governance.beforeCall(gateway.id());
+        if (!circuitPermit.allowed()) {
+            throw new McpServiceException(-32001, "Upstream Gateway circuit breaker is open");
+        }
+        UpstreamResponse response = sendGoverned(gateway.id(), builder, outboundBody, method);
         boolean tokenExchangeRetried = false;
         if (oauth && response.statusCode() == 401
                 && oauthTokenProvider.invalidateTokenExchange(oauthCredential)) {
@@ -265,7 +288,7 @@ public final class McpUpstreamClient {
             oauthTokenProvider.metrics().upstream401Retry();
             oauthCredential = oauthTokenProvider.resolveAccessToken(gateway, upstreamPrincipal, inboundAuthorization);
             builder.setHeader("authorization", "Bearer " + oauthCredential.accessToken());
-            response = send(builder, outboundBody, method, Map.of(
+            response = sendGoverned(gateway.id(), builder, outboundBody, method, Map.of(
                     "retry.reason", "oauth_token_exchange_401",
                     "retry.attempt", 2));
         }
@@ -281,6 +304,10 @@ public final class McpUpstreamClient {
             oauthTokenProvider.handleUnauthorizedChallenge(
                     gateway, upstreamPrincipal, response.headers(),
                     oauthCredential == null ? null : oauthCredential.accessToken());
+        }
+
+        if (governance != null) {
+            governance.recordCall(gateway.id(), !GatewayGovernanceService.circuitFailureStatus(response.statusCode()));
         }
 
         JsonNode envelope = parseResponseEnvelope(response, response.body(), requestId);
@@ -315,6 +342,28 @@ public final class McpUpstreamClient {
     /** Invokes a discovery/list method while preserving the authenticated Clever caller for user-scoped OAuth. */
     public JsonNode invoke(GatewayRecord gateway, String method, GatewayRequest inbound) throws Exception {
         return invoke(gateway, method, null, JSON.createObjectNode(), inbound, gateway == null ? null : gateway.teamId());
+    }
+
+    private UpstreamResponse sendGoverned(String gatewayId, HttpRequest.Builder builder,
+                                                  String body, String method) throws Exception {
+        return sendGoverned(gatewayId, builder, body, method, null);
+    }
+
+    private UpstreamResponse sendGoverned(String gatewayId, HttpRequest.Builder builder,
+                                          String body, String method,
+                                          java.util.Map<String, ?> retryEventAttributes) throws Exception {
+        try {
+            return send(builder, body, method, retryEventAttributes);
+        } catch (Exception | Error failure) {
+            if (governance != null) {
+                try {
+                    governance.recordCall(gatewayId, false);
+                } catch (Exception governanceFailure) {
+                    failure.addSuppressed(governanceFailure);
+                }
+            }
+            throw failure;
+        }
     }
 
     private UpstreamResponse send(HttpRequest.Builder builder, String body, String method) throws Exception {
