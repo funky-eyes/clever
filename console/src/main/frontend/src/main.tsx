@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import {
   ApiOutlined,
   AppstoreOutlined,
+  AuditOutlined,
   DashboardOutlined,
   DeleteOutlined,
   ReloadOutlined,
@@ -22,6 +23,7 @@ import {
   StatisticCard,
   type ActionType,
 } from '@ant-design/pro-components';
+import { AuditPage } from './pages/AuditPage';
 import './style.css';
 
 type Gateway = {
@@ -58,6 +60,7 @@ const menuRoutes = [
   { path: '/virtual-servers', name: 'Virtual Servers', icon: <AppstoreOutlined />, disabled: true },
   { path: '/identity', name: 'Identity & Access', icon: <TeamOutlined />, disabled: true },
   { path: '/policy', name: 'Policy & Rate Limit', icon: <SafetyCertificateOutlined />, disabled: true },
+  { path: '/audit', name: 'Audit Trail', icon: <AuditOutlined /> },
   { path: '/settings', name: 'Settings', icon: <SettingOutlined />, disabled: true },
 ];
 
@@ -239,17 +242,7 @@ function ConsoleApp() {
     </div>
   ) : null;
 
-  const page = pathname === '/dashboard' ? (
-    <PageContainer title="Overview" subTitle="Clever enterprise MCP gateway control plane">
-      {loginPanel}
-      <StatisticCard.Group direction="row" className="stats-grid">
-        <StatisticCard statistic={{ title: 'MCP Gateways', value: gateways.length }} />
-        <StatisticCard statistic={{ title: 'Tools', value: totals.tools }} />
-        <StatisticCard statistic={{ title: 'Prompts', value: totals.prompts }} />
-        <StatisticCard statistic={{ title: 'Resources', value: totals.resources }} />
-      </StatisticCard.Group>
-    </PageContainer>
-  ) : (
+  const gatewayPage = (
     <PageContainer
       title="MCP Gateways"
       subTitle="Register, discover and operate upstream MCP servers"
@@ -289,6 +282,24 @@ function ConsoleApp() {
       />
     </PageContainer>
   );
+
+  const dashboardPage = (
+    <PageContainer title="Overview" subTitle="Clever enterprise MCP gateway control plane">
+      {loginPanel}
+      <StatisticCard.Group direction="row" className="stats-grid">
+        <StatisticCard statistic={{ title: 'MCP Gateways', value: gateways.length }} />
+        <StatisticCard statistic={{ title: 'Tools', value: totals.tools }} />
+        <StatisticCard statistic={{ title: 'Prompts', value: totals.prompts }} />
+        <StatisticCard statistic={{ title: 'Resources', value: totals.resources }} />
+      </StatisticCard.Group>
+    </PageContainer>
+  );
+
+  const page = pathname === '/dashboard'
+    ? dashboardPage
+    : pathname === '/audit'
+      ? <AuditPage api={api} authenticated={Boolean(token)} />
+      : gatewayPage;
 
   return (
     <ProLayout
