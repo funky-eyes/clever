@@ -69,7 +69,7 @@ function ConsoleApp() {
   const [gateways, setGateways] = useState<Gateway[]>([]);
   const [loading, setLoading] = useState(false);
   const [pathname, setPathname] = useState('/gateways');
-  const actionRef = useRef<ActionType>();
+  const actionRef = useRef<ActionType | undefined>(undefined);
 
   const api = useCallback(async (path: string, init: RequestInit = {}) => {
     if (!token) throw new Error('Authenticate or enter a bearer credential first.');
@@ -316,7 +316,7 @@ function Root() {
   return (
     <ConfigProvider
       theme={{
-        cssVar: true,
+        cssVar: { key: 'clever' },
         algorithm: theme.defaultAlgorithm,
         token: { borderRadius: 8, controlHeight: 36 },
       }}
