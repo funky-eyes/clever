@@ -3,6 +3,7 @@ package icu.funkye.clever.plugins;
 import java.util.Locale;
 
 public enum PluginHook {
+    MCP_PRE_REQUEST("mcp_pre_request"),
     PROMPT_PRE_FETCH("prompt_pre_fetch"),
     PROMPT_POST_FETCH("prompt_post_fetch"),
     TOOL_PRE_INVOKE("tool_pre_invoke"),

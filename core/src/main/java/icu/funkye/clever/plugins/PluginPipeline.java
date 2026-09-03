@@ -43,6 +43,30 @@ public final class PluginPipeline implements AutoCloseable {
         return new PluginPipeline(new PluginRegistry(false, List.of()), new PluginExecutionSettings(Duration.ofSeconds(1)));
     }
 
+    /** Execute policy-only MCP request hooks after protocol validation and before business dispatch. */
+    public void beforeMcp(String method, boolean notification, Principal principal, String serverId, String audience)
+            throws PluginExecutionException {
+        if (executor == null) return;
+        long stageDeadline = deadlineAfter(stageTimeout);
+        for (PluginRegistry.RuntimePlugin runtime : registry.runtimePlugins(PluginHook.MCP_PRE_REQUEST)) {
+            McpPreRequestContext context = McpPreRequestContext.of(
+                    method, notification, principal, serverId, audience);
+            PluginDecision decision = invoke(runtime, stageDeadline, () -> runtime.plugin().onMcpPreRequest(context));
+            if (decision == null) continue;
+            if (!decision.allowed()) {
+                if (runtime.mode() == PluginMode.PERMISSIVE) {
+                    LOG.warn("Permissive plugin {} denied MCP request {}; continuing", runtime.name(), method);
+                    continue;
+                }
+                throw new PluginExecutionException(PluginExecutionException.Kind.DENIED,
+                        safeReason(decision.reason(), "MCP request blocked by plugin policy"));
+            }
+            if (decision.value() != null) {
+                handleInvalid(runtime, "mcp pre-request policy hook must not transform request payloads");
+            }
+        }
+    }
+
     public JsonNode beforeTool(String name, JsonNode arguments, Principal principal, String serverId, String audience)
             throws PluginExecutionException {
         JsonNode current = requireObject(arguments == null ? null : arguments.deepCopy(), "tool arguments");

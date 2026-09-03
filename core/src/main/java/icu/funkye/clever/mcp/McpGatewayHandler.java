@@ -8,6 +8,8 @@ import icu.funkye.clever.auth.AuthService;
 import icu.funkye.clever.auth.AuthenticationException;
 import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
+import icu.funkye.clever.plugins.PluginExecutionException;
+import icu.funkye.clever.plugins.PluginPipeline;
 import icu.funkye.clever.routing.GatewayHandler;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
@@ -16,6 +18,7 @@ import icu.funkye.clever.subscriptions.SubscriptionService;
 public final class McpGatewayHandler implements GatewayHandler {
     public static final String PROTOCOL_VERSION = "2026-07-28";
     private static final int CACHE_TTL_MS = 0;
+    private static final int PLUGIN_POLICY_DENIED = -32004;
     private static final ObjectMapper JSON = new ObjectMapper();
 
     private final McpRequestValidator validator = new McpRequestValidator(JSON, PROTOCOL_VERSION);
@@ -25,6 +28,7 @@ public final class McpGatewayHandler implements GatewayHandler {
     private final SubscriptionService subscriptions;
     private final String serverId;
     private final PlatformRuntimeMetrics metrics;
+    private final PluginPipeline plugins;
 
     public McpGatewayHandler() {
         this(McpGatewayService.empty(JSON), null, false);
@@ -45,12 +49,19 @@ public final class McpGatewayHandler implements GatewayHandler {
 
     public McpGatewayHandler(McpGatewayService service, AuthService authService, boolean authRequired,
                              SubscriptionService subscriptions, String serverId, PlatformRuntimeMetrics metrics) {
+        this(service, authService, authRequired, subscriptions, serverId, metrics, PluginPipeline.disabled());
+    }
+
+    public McpGatewayHandler(McpGatewayService service, AuthService authService, boolean authRequired,
+                             SubscriptionService subscriptions, String serverId, PlatformRuntimeMetrics metrics,
+                             PluginPipeline plugins) {
         this.service = service;
         this.authService = authService;
         this.authRequired = authRequired;
         this.subscriptions = subscriptions;
         this.serverId = serverId;
         this.metrics = java.util.Objects.requireNonNull(metrics, "metrics");
+        this.plugins = java.util.Objects.requireNonNull(plugins, "plugins");
     }
 
     @Override
@@ -86,6 +97,21 @@ public final class McpGatewayHandler implements GatewayHandler {
         }
 
         String method = envelope.method();
+        try {
+            plugins.beforeMcp(method, envelope.notification(), request.principal(), serverId, "model");
+        } catch (PluginExecutionException e) {
+            String outcome = e.kind() == PluginExecutionException.Kind.DENIED ? "client_error" : "internal_error";
+            if (envelope.notification()) {
+                // JSON-RPC notifications never receive an error body; policy still prevents dispatch.
+                return observed(method, outcome, started, GatewayResponse.empty(202));
+            }
+            if (e.kind() == PluginExecutionException.Kind.DENIED) {
+                return observed(method, outcome, started, GatewayResponse.json(200,
+                        rpcError(envelope.id(), PLUGIN_POLICY_DENIED, e.getMessage()).toString()));
+            }
+            return observed(method, outcome, started, GatewayResponse.json(200,
+                    rpcError(envelope.id(), -32603, "MCP policy evaluation failed").toString()));
+        }
         if (envelope.notification()) {
             return observed(method, "success", started, GatewayResponse.empty(202));
         }

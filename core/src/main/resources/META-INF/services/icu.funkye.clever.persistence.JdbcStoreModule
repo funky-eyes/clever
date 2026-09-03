@@ -5,3 +5,4 @@ icu.funkye.clever.persistence.McpAppsJdbcModule
 icu.funkye.clever.persistence.OAuthJdbcModule
 icu.funkye.clever.persistence.AuthJdbcModule
 icu.funkye.clever.persistence.WorkloadJdbcModule
+icu.funkye.clever.persistence.RateLimitJdbcModule
