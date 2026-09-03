@@ -54,7 +54,7 @@ public final class LocalJwtService {
         claims.put("jti", record.jti());
         claims.put("iat", record.issuedAt());
         claims.put("exp", record.expiresAt());
-        claims.put("token_use", "api");
+        claims.put("token_use", record.agentCredential() ? "agent" : "api");
         claims.put("is_admin", record.admin());
         claims.set("permissions", JSON.valueToTree(record.permissions()));
         if (record.teams() == null) {
@@ -122,7 +122,8 @@ public final class LocalJwtService {
             if ("session".equals(tokenUse) && (claims.has("permissions") || claims.has("is_admin"))) {
                 throw new AuthenticationException("Session JWT must not embed authorization claims");
             }
-            Set<String> permissions = stringSet(claims.get("permissions"), "permissions", "api".equals(tokenUse));
+            boolean scopedToken = "api".equals(tokenUse) || "agent".equals(tokenUse);
+            Set<String> permissions = stringSet(claims.get("permissions"), "permissions", scopedToken);
             Set<String> teams = null;
             boolean teamsClaimPresent = claims.has("teams");
             if (teamsClaimPresent && !claims.get("teams").isNull()) {
