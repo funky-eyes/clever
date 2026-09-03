@@ -10,3 +10,4 @@ icu.funkye.clever.persistence.RateLimitJdbcModule
 icu.funkye.clever.persistence.GatewayGovernanceJdbcModule
 icu.funkye.clever.persistence.ToolPluginBindingJdbcModule
 icu.funkye.clever.persistence.PluginRuntimeJdbcModule
+icu.funkye.clever.persistence.A2AAgentPluginBindingJdbcModule

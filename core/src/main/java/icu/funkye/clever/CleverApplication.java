@@ -81,6 +81,8 @@ import icu.funkye.clever.plugins.PluginExecutionSettings;
 import icu.funkye.clever.plugins.PluginPipeline;
 import icu.funkye.clever.plugins.PluginRegistry;
 import icu.funkye.clever.plugins.PluginRuntimeStore;
+import icu.funkye.clever.plugins.A2AAgentPluginBindingApi;
+import icu.funkye.clever.plugins.A2AAgentPluginBindingStore;
 import icu.funkye.clever.plugins.ToolPluginBindingApi;
 import icu.funkye.clever.plugins.ToolPluginBindingStore;
 import icu.funkye.clever.plugins.builtin.OutputLengthGuardPlugin;
@@ -200,8 +202,9 @@ public final class CleverApplication {
         PluginRuntimeStore pluginRuntimeStore = stores.find(PluginRuntimeStore.class).orElse(null);
         PluginRegistry plugins = PluginRegistry.discoverFromSystem(configuredPlugins, pluginRuntimeStore);
         ToolPluginBindingStore toolPluginBindings = stores.find(ToolPluginBindingStore.class).orElse(null);
+        A2AAgentPluginBindingStore a2aPluginBindings = stores.find(A2AAgentPluginBindingStore.class).orElse(null);
         PluginPipeline pluginPipeline = new PluginPipeline(
-                plugins, PluginExecutionSettings.fromSystem(), toolPluginBindings);
+                plugins, PluginExecutionSettings.fromSystem(), toolPluginBindings, a2aPluginBindings);
         McpAppsSettings mcpAppsSettings = McpAppsSettings.fromSystem();
         McpAppsPolicy mcpAppsPolicy = new McpAppsPolicy(mcpAppsSettings.enabled());
         AppBridgeSessionStore appBridgeSessions = stores.require(AppBridgeSessionStore.class);
@@ -252,6 +255,9 @@ public final class CleverApplication {
         new PluginApi(auth, plugins, pluginRuntimeStore, audit).register(router);
         if (toolPluginBindings != null) {
             new ToolPluginBindingApi(auth, identities, plugins, toolPluginBindings, audit).register(router);
+        }
+        if (a2aPluginBindings != null) {
+            new A2AAgentPluginBindingApi(auth, identities, plugins, a2aPluginBindings, audit).register(router);
         }
         if (gatewayGovernanceStore != null) {
             new GatewayGovernanceApi(auth, store, gatewayGovernanceStore, audit).register(router);

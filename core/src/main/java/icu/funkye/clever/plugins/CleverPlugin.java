@@ -44,6 +44,11 @@ public interface CleverPlugin {
         return onToolPostInvoke(context);
     }
 
+    /** Per-team/per-agent binding validation. Default keeps existing plugin validators source-compatible. */
+    default List<String> validateAgentBindingConfig(JsonNode config) {
+        return validateToolBindingConfig(config);
+    }
+
     /**
      * Optional post-invoke gateway action. attempt is the number of retries already performed (0 after the
      * initial attempt). The default never retries, keeping existing plugins source-compatible.
@@ -72,8 +77,16 @@ public interface CleverPlugin {
         return PluginDecision.allow(context.mutablePayload());
     }
 
+    default PluginDecision onAgentPreInvoke(AgentPreInvokeContext context, JsonNode config) {
+        return onAgentPreInvoke(context);
+    }
+
     default PluginDecision onAgentPostInvoke(AgentPostInvokeContext context) {
         return PluginDecision.allow(context.response());
+    }
+
+    default PluginDecision onAgentPostInvoke(AgentPostInvokeContext context, JsonNode config) {
+        return onAgentPostInvoke(context);
     }
 
     default PluginDecision onHttpPreRequest(HttpPreRequestContext context) {

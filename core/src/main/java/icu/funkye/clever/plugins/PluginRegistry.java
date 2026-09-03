@@ -117,6 +117,18 @@ public final class PluginRegistry {
         return errors == null ? List.of("plugin returned null validation result") : List.copyOf(errors);
     }
 
+    public boolean supportsAgentBinding(String pluginId) {
+        return installedRuntime(pluginId).map(runtime -> runtime.hooks().contains(PluginHook.AGENT_PRE_INVOKE)
+                || runtime.hooks().contains(PluginHook.AGENT_POST_INVOKE)).orElse(false);
+    }
+
+    public List<String> validateAgentBindingConfig(String pluginId, JsonNode config) {
+        RuntimePlugin runtime = installedRuntime(pluginId)
+                .orElseThrow(() -> new IllegalArgumentException("Unknown installed plugin: " + pluginId));
+        List<String> errors = runtime.plugin().validateAgentBindingConfig(config);
+        return errors == null ? List.of("plugin returned null validation result") : List.copyOf(errors);
+    }
+
     public List<PluginDescriptor> search(String query, PluginMode mode, PluginHook hook, String tag) {
         String q = normalize(query);
         String normalizedTag = normalize(tag);

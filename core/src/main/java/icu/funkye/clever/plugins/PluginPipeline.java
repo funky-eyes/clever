@@ -31,18 +31,25 @@ public final class PluginPipeline implements AutoCloseable {
     private final ExecutorService executor;
     private final Semaphore permits;
     private final ToolPluginBindingStore toolBindings;
+    private final A2AAgentPluginBindingStore agentBindings;
 
     public PluginPipeline(PluginRegistry registry, PluginExecutionSettings settings) {
-        this(registry, settings, null);
+        this(registry, settings, null, null);
     }
 
     public PluginPipeline(PluginRegistry registry, PluginExecutionSettings settings,
                           ToolPluginBindingStore toolBindings) {
+        this(registry, settings, toolBindings, null);
+    }
+
+    public PluginPipeline(PluginRegistry registry, PluginExecutionSettings settings,
+                          ToolPluginBindingStore toolBindings, A2AAgentPluginBindingStore agentBindings) {
         this.registry = Objects.requireNonNull(registry, "registry");
         PluginExecutionSettings resolved = Objects.requireNonNull(settings, "settings");
         this.timeout = resolved.timeout();
         this.stageTimeout = resolved.stageTimeout();
         this.toolBindings = toolBindings;
+        this.agentBindings = agentBindings;
         // Keep the bounded executor alive even when runtime state starts disabled: an admin can enable
         // plugins without restarting the process. Hook resolution still returns an empty stage while disabled.
         this.executor = registry.hasInstalledPlugins()
@@ -559,55 +566,160 @@ public final class PluginPipeline implements AutoCloseable {
     public AgentInvocationInput beforeAgent(String agentId, JsonNode parameters, JsonNode headers,
                                             Principal principal, String serverId, String audience)
             throws PluginExecutionException {
+        return beforeAgent(agentId, null, null, parameters, headers, principal, serverId, audience);
+    }
+
+    public AgentInvocationInput beforeAgent(String agentId, String agentName, String activeTeamId,
+                                            JsonNode parameters, JsonNode headers, Principal principal,
+                                            String serverId, String audience) throws PluginExecutionException {
         JsonNode currentParameters = requireObject(parameters == null ? null : parameters.deepCopy(), "agent parameters");
         JsonNode currentHeaders = requireObject(headers == null ? null : headers.deepCopy(), "agent headers");
         if (executor == null) return new AgentInvocationInput(currentParameters, currentHeaders);
         long stageDeadline = deadlineAfter(stageTimeout);
-        for (PluginRegistry.RuntimePlugin runtime : registry.runtimePlugins(PluginHook.AGENT_PRE_INVOKE)) {
-            AgentPreInvokeContext context = AgentPreInvokeContext.of(agentId, currentParameters, currentHeaders, principal, serverId, audience);
-            PluginDecision decision = invoke(runtime, stageDeadline, () -> runtime.plugin().onAgentPreInvoke(context));
-            if (decision == null) continue;
-            if (!decision.allowed()) {
-                if (runtime.mode() == PluginMode.PERMISSIVE) {
-                    LOG.warn("Permissive plugin {} denied agent invocation; continuing", runtime.name());
+        for (AgentExecution execution : agentExecutions(PluginHook.AGENT_PRE_INVOKE, activeTeamId, agentName)) {
+            PluginRegistry.RuntimePlugin runtime = execution.runtime();
+            try {
+                AgentPreInvokeContext context = AgentPreInvokeContext.of(agentId, currentParameters, currentHeaders, principal, serverId, audience);
+                PluginDecision decision = invoke(runtime, stageDeadline, () -> execution.bound()
+                        ? runtime.plugin().onAgentPreInvoke(context, execution.config())
+                        : runtime.plugin().onAgentPreInvoke(context));
+                if (decision == null) continue;
+                if (!decision.allowed()) {
+                    if (runtime.mode() == PluginMode.PERMISSIVE) {
+                        LOG.warn("Permissive plugin {} denied agent invocation; continuing", runtime.name());
+                        continue;
+                    }
+                    throw new PluginExecutionException(PluginExecutionException.Kind.DENIED,
+                            safeReason(decision.reason(), "Agent invocation blocked by plugin policy"));
+                }
+                if (decision.value() == null || !decision.value().isObject()) {
+                    handleInvalid(runtime, "agent pre-invoke plugin returned non-object payload");
                     continue;
                 }
-                throw new PluginExecutionException(PluginExecutionException.Kind.DENIED,
-                        safeReason(decision.reason(), "Agent invocation blocked by plugin policy"));
+                JsonNode nextParameters = decision.value().get("parameters");
+                JsonNode nextHeaders = decision.value().get("headers");
+                if (nextParameters == null || !nextParameters.isObject() || nextHeaders == null || !nextHeaders.isObject()) {
+                    handleInvalid(runtime, "agent pre-invoke plugin returned invalid parameters/headers");
+                    continue;
+                }
+                currentParameters = nextParameters.deepCopy();
+                currentHeaders = nextHeaders.deepCopy();
+            } catch (PluginExecutionException failure) {
+                if (!handleAgentBindingFailure(execution, failure, principal)) throw failure;
             }
-            if (decision.value() == null || !decision.value().isObject()) {
-                handleInvalid(runtime, "agent pre-invoke plugin returned non-object payload");
-                continue;
-            }
-            JsonNode nextParameters = decision.value().get("parameters");
-            JsonNode nextHeaders = decision.value().get("headers");
-            if (nextParameters == null || !nextParameters.isObject() || nextHeaders == null || !nextHeaders.isObject()) {
-                handleInvalid(runtime, "agent pre-invoke plugin returned invalid parameters/headers");
-                continue;
-            }
-            currentParameters = nextParameters.deepCopy();
-            currentHeaders = nextHeaders.deepCopy();
         }
         return new AgentInvocationInput(currentParameters, currentHeaders);
     }
 
-    /**
-     * ContextForge A2A post hooks are observational: they run in finally, their output is not applied, and failures
-     * do not fail the completed request. Preserve that contract while retaining the same bounded stage deadline.
-     */
+    /** A2A post hooks remain observational and can never overturn a completed agent response. */
     public void observeAgentPost(String agentId, JsonNode response, boolean success, Principal principal,
                                  String serverId, String audience) {
+        observeAgentPost(agentId, null, null, response, success, principal, serverId, audience);
+    }
+
+    public void observeAgentPost(String agentId, String agentName, String activeTeamId, JsonNode response,
+                                 boolean success, Principal principal, String serverId, String audience) {
         if (executor == null) return;
         long stageDeadline = deadlineAfter(stageTimeout);
-        for (PluginRegistry.RuntimePlugin runtime : registry.runtimePlugins(PluginHook.AGENT_POST_INVOKE)) {
+        List<AgentExecution> executions;
+        try {
+            executions = agentExecutions(PluginHook.AGENT_POST_INVOKE, activeTeamId, agentName);
+        } catch (PluginExecutionException failure) {
+            LOG.warn("A2A post-invoke binding resolution failed; preserving agent result");
+            return;
+        }
+        for (AgentExecution execution : executions) {
+            PluginRegistry.RuntimePlugin runtime = execution.runtime();
             AgentPostInvokeContext context = AgentPostInvokeContext.of(agentId, response, success, principal, serverId, audience);
             try {
-                invoke(runtime, stageDeadline, () -> runtime.plugin().onAgentPostInvoke(context));
-            } catch (Exception failure) {
+                invoke(runtime, stageDeadline, () -> execution.bound()
+                        ? runtime.plugin().onAgentPostInvoke(context, execution.config())
+                        : runtime.plugin().onAgentPostInvoke(context));
+            } catch (PluginExecutionException failure) {
+                if (execution.bound() && "disable".equals(execution.onError()) && failure.kind() != PluginExecutionException.Kind.DENIED) {
+                    try { disableAgentBinding(execution, principal); }
+                    catch (PluginExecutionException ignored) { LOG.warn("Unable to disable failed A2A post binding; preserving agent result"); }
+                }
                 LOG.warn("Agent post-invoke plugin {} failed; preserving A2A result", runtime.name());
             }
         }
     }
+
+    private List<AgentExecution> agentExecutions(PluginHook hook, String activeTeamId, String agentName)
+            throws PluginExecutionException {
+        if (!registry.globallyEnabled()) return List.of();
+        List<PluginRegistry.RuntimePlugin> globals = registry.runtimePlugins(hook);
+        if (agentBindings == null || activeTeamId == null || activeTeamId.isBlank()
+                || agentName == null || agentName.isBlank()) {
+            return globals.stream().map(runtime -> new AgentExecution(runtime, null, false, null, "fail")).toList();
+        }
+        List<A2AAgentPluginBindingStore.Binding> bindings;
+        try { bindings = agentBindings.resolve(activeTeamId, agentName); }
+        catch (Exception failure) {
+            LOG.warn("A2A plugin binding resolution failed; causeType={}", failure.getClass().getName());
+            throw new PluginExecutionException(PluginExecutionException.Kind.FAILURE, "A2A plugin binding policy unavailable");
+        }
+        Map<String, A2AAgentPluginBindingStore.Binding> selected = new LinkedHashMap<>();
+        for (A2AAgentPluginBindingStore.Binding binding : bindings) {
+            PluginRegistry.RuntimePlugin installed = registry.installedRuntime(binding.pluginId()).orElse(null);
+            if (installed == null) {
+                if (binding.mode() == PluginMode.ENFORCE) throw new PluginExecutionException(
+                        PluginExecutionException.Kind.FAILURE, "Bound A2A plugin is unavailable");
+                LOG.warn("Bound A2A plugin {} is unavailable; skipping", binding.pluginId());
+                continue;
+            }
+            selected.put(installed.name().toLowerCase(Locale.ROOT), binding);
+        }
+        List<AgentExecution> result = new ArrayList<>();
+        for (PluginRegistry.RuntimePlugin runtime : globals) {
+            if (!selected.containsKey(runtime.name().toLowerCase(Locale.ROOT))) {
+                result.add(new AgentExecution(runtime, null, false, null, "fail"));
+            }
+        }
+        for (A2AAgentPluginBindingStore.Binding binding : selected.values()) {
+            PluginRegistry.RuntimePlugin installed = registry.installedRuntime(binding.pluginId()).orElse(null);
+            if (installed == null || binding.mode() == PluginMode.DISABLED || !installed.hooks().contains(hook)) continue;
+            JsonNode config;
+            try {
+                config = JSON.readTree(binding.configJson());
+                if (config == null || !config.isObject()) throw new IllegalArgumentException("binding config must be object");
+            } catch (Exception invalid) {
+                if (binding.mode() == PluginMode.ENFORCE) throw new PluginExecutionException(
+                        PluginExecutionException.Kind.FAILURE, "Bound A2A plugin configuration is invalid");
+                continue;
+            }
+            result.add(new AgentExecution(registry.boundRuntime(installed, binding.mode(), binding.priority()),
+                    config.deepCopy(), true, binding.id(), binding.onError()));
+        }
+        result.sort(java.util.Comparator.<AgentExecution>comparingInt(value -> value.runtime().priority())
+                .thenComparing(value -> value.runtime().name()));
+        return List.copyOf(result);
+    }
+
+    private boolean handleAgentBindingFailure(AgentExecution execution, PluginExecutionException failure, Principal principal)
+            throws PluginExecutionException {
+        if (!execution.bound() || failure.kind() == PluginExecutionException.Kind.DENIED || "fail".equals(execution.onError())) return false;
+        if ("disable".equals(execution.onError())) disableAgentBinding(execution, principal);
+        LOG.warn("A2A plugin binding {} failed with {}; on_error={} continues", execution.bindingId(),
+                failure.kind().name().toLowerCase(Locale.ROOT), execution.onError());
+        return true;
+    }
+
+    private void disableAgentBinding(AgentExecution execution, Principal principal) throws PluginExecutionException {
+        try {
+            String actor = principal == null || principal.subject() == null || principal.subject().isBlank()
+                    ? "system" : principal.subject();
+            if (agentBindings.disableById(execution.bindingId(), actor).isEmpty()) {
+                throw new IllegalStateException("binding disappeared");
+            }
+        } catch (Exception failure) {
+            LOG.warn("Failed to disable A2A plugin binding; causeType={}", failure.getClass().getName());
+            throw new PluginExecutionException(PluginExecutionException.Kind.FAILURE, "A2A plugin binding policy unavailable");
+        }
+    }
+
+    private record AgentExecution(PluginRegistry.RuntimePlugin runtime, JsonNode config, boolean bound,
+                                  String bindingId, String onError) {}
 
     private PluginDecision invoke(PluginRegistry.RuntimePlugin runtime, long stageDeadline, Callable<PluginDecision> call)
             throws PluginExecutionException {

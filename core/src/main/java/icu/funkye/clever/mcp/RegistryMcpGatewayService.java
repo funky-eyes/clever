@@ -347,7 +347,8 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
             ObjectNode pluginHeaders = pluginHeaderJson(icu.funkye.clever.a2a.A2AExecutor.safePluginHeaders(agent, request));
             AgentInvocationInput agentInput;
             try {
-                agentInput = plugins.beforeAgent(agent.id(), agentParams, pluginHeaders, request.principal(), serverScopeId(), audienceName);
+                agentInput = plugins.beforeAgent(agent.id(), agent.name(), agent.teamId(), agentParams, pluginHeaders,
+                        request.principal(), serverScopeId(), audienceName);
             } catch (PluginExecutionException e) {
                 throw pluginFailure(e);
             }
@@ -362,7 +363,8 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
                 return agentResult;
             } finally {
                 JsonNode observed = agentResult == null ? null : agentResult.get("structuredContent");
-                plugins.observeAgentPost(agent.id(), observed, agentSuccess, request.principal(), serverScopeId(), audienceName);
+                plugins.observeAgentPost(agent.id(), agent.name(), agent.teamId(), observed, agentSuccess,
+                        request.principal(), serverScopeId(), audienceName);
             }
         }
         if (local.isPresent()) {
