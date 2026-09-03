@@ -67,7 +67,20 @@ jobs:
           patch="$(mktemp)"
           git diff --binary --full-index "$SOURCE_BASE" "$SOURCE_HEAD" -- > "$patch"
           test -s "$patch"
+          set +e
           git apply --index --3way "$patch"
+          apply_status=$?
+          set -e
+          if [ "$apply_status" -ne 0 ]; then
+            echo '=== UNMERGED FILES ==='
+            git diff --name-only --diff-filter=U
+            while IFS= read -r file; do
+              [ -n "$file" ] || continue
+              echo "=== CONFLICT: $file ==="
+              grep -n -B 20 -A 40 -E '^(<<<<<<<|=======|>>>>>>>)' "$file" || true
+            done < <(git diff --name-only --diff-filter=U)
+            exit "$apply_status"
+          fi
           git diff --cached --check
           test -n "$(git diff --cached --name-only)"
           git commit -m "Integrate dual identity propagation and data-plane audit"
