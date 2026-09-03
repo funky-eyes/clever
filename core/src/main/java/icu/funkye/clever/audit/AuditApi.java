@@ -196,6 +196,7 @@ public final class AuditApi {
     private GatewayResponse search(GatewayRequest request) throws Exception {
         AuditQuery query = new AuditQuery(
                 trim(request.queryParam("user_id")),
+                trim(request.queryParam("agent_id")),
                 action(request.queryParam("action")),
                 trim(request.queryParam("resource_type")),
                 trim(request.queryParam("resource_id")),
@@ -225,6 +226,8 @@ public final class AuditApi {
         put(node, "resource_name", record.resourceName());
         put(node, "user_id", record.userId());
         put(node, "user_email", record.userEmail());
+        put(node, "agent_id", record.agentId());
+        put(node, "agent_name", record.agentName());
         put(node, "team_id", record.teamId());
         put(node, "client_ip", record.clientIp());
         put(node, "user_agent", record.userAgent());
