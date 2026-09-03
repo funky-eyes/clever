@@ -48,25 +48,34 @@ public final class IdentityPropagationSigner {
         return fromEnvironment(System.getenv(), () -> Instant.now().getEpochSecond());
     }
 
+    /** Programmatic equivalent of the environment configuration, useful for explicit runtime wiring. */
+    public static IdentityPropagationSigner configured(String secret, Set<String> allowedHosts) {
+        return configured(secret, allowedHosts, () -> Instant.now().getEpochSecond());
+    }
+
     static IdentityPropagationSigner fromEnvironment(Map<String, String> environment, LongSupplier epochSeconds) {
         String rawSecret = environment.get(SECRET_ENV);
         if (rawSecret == null || rawSecret.isBlank()) return disabled();
-        byte[] secret = rawSecret.getBytes(StandardCharsets.UTF_8);
-        if (secret.length < 32) {
-            throw new IllegalArgumentException(SECRET_ENV + " must contain at least 32 UTF-8 bytes");
-        }
         Set<String> hosts = parseHosts(environment.get(ALLOWED_HOSTS_ENV));
         if (hosts.isEmpty()) {
             throw new IllegalArgumentException(ALLOWED_HOSTS_ENV + " is required when identity signing is enabled");
         }
-        return new IdentityPropagationSigner(secret, hosts, epochSeconds);
+        return configured(rawSecret, hosts, epochSeconds);
     }
 
     static IdentityPropagationSigner forTest(String secret, Set<String> hosts, LongSupplier epochSeconds) {
+        return configured(secret, hosts, epochSeconds);
+    }
+
+    private static IdentityPropagationSigner configured(String secret, Set<String> hosts, LongSupplier epochSeconds) {
         if (secret == null || secret.getBytes(StandardCharsets.UTF_8).length < 32) {
-            throw new IllegalArgumentException("test signing secret must contain at least 32 UTF-8 bytes");
+            throw new IllegalArgumentException(SECRET_ENV + " must contain at least 32 UTF-8 bytes");
         }
-        return new IdentityPropagationSigner(secret.getBytes(StandardCharsets.UTF_8), normalizeHosts(hosts), epochSeconds);
+        Set<String> normalized = normalizeHosts(hosts);
+        if (normalized.isEmpty()) {
+            throw new IllegalArgumentException(ALLOWED_HOSTS_ENV + " must contain at least one host");
+        }
+        return new IdentityPropagationSigner(secret.getBytes(StandardCharsets.UTF_8), normalized, epochSeconds);
     }
 
     public boolean enabled() { return secret != null; }
