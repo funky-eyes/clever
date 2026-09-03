@@ -3,7 +3,6 @@ package icu.funkye.clever.governance;
 import icu.funkye.clever.auth.IdentityPropagationCodec;
 import java.util.HashSet;
 import java.util.Locale;
-import java.util.Optional;
 import java.util.Set;
 
 /** Runtime boundary for circuit breaking and caller-header disclosure policy. */
@@ -19,28 +18,27 @@ public final class GatewayGovernanceService {
         this.store = java.util.Objects.requireNonNull(store, "store");
     }
 
-    public Optional<GatewayGovernanceStore.HeaderPolicy> headerPolicy(String gatewayId) throws Exception {
-        return store.headerPolicy(gatewayId);
-    }
-
-    public Set<String> effectiveRemovedHeaders(String gatewayId, Iterable<String> gatewayRemovals) throws Exception {
+    public HeaderRules headerRules(String gatewayId, Iterable<String> gatewayRemovals) throws Exception {
         HashSet<String> removed = new HashSet<>();
         if (gatewayRemovals != null) {
             for (String value : gatewayRemovals) {
                 if (value != null) removed.add(value.toLowerCase(Locale.ROOT));
             }
         }
-        store.headerPolicy(gatewayId).ifPresent(policy -> removed.addAll(policy.removeHeaders()));
-        return Set.copyOf(removed);
+        GatewayGovernanceStore.HeaderPolicy policy = store.headerPolicy(gatewayId).orElse(null);
+        if (policy == null) return new HeaderRules(DEFAULT_PASSTHROUGH, Set.copyOf(removed));
+        removed.addAll(policy.removeHeaders());
+        HashSet<String> passthrough = new HashSet<>(DEFAULT_PASSTHROUGH);
+        passthrough.addAll(policy.passthroughHeaders());
+        return new HeaderRules(Set.copyOf(passthrough), Set.copyOf(removed));
     }
 
-    public boolean allowCallerHeader(String gatewayId, String rawHeader, boolean tracingOwnsHeader) throws Exception {
+    public boolean allowCallerHeader(HeaderRules rules, String rawHeader, boolean tracingOwnsHeader) {
         if (rawHeader == null || rawHeader.isBlank()) return false;
         String header = rawHeader.toLowerCase(Locale.ROOT);
         if (PROTECTED_HEADERS.contains(header) || IdentityPropagationCodec.reservedHeader(header)) return false;
         if (tracingOwnsHeader && ("traceparent".equals(header) || "tracestate".equals(header))) return false;
-        if (header.startsWith("mcp-param-") || DEFAULT_PASSTHROUGH.contains(header)) return true;
-        return store.headerPolicy(gatewayId).map(policy -> policy.passthroughHeaders().contains(header)).orElse(false);
+        return header.startsWith("mcp-param-") || rules.passthroughHeaders().contains(header);
     }
 
     public GatewayGovernanceStore.CircuitPermit beforeCall(String gatewayId) throws Exception {
@@ -59,5 +57,12 @@ public final class GatewayGovernanceService {
         if (rawHeader == null) return false;
         String header = rawHeader.toLowerCase(Locale.ROOT);
         return PROTECTED_HEADERS.contains(header) || IdentityPropagationCodec.reservedHeader(header);
+    }
+
+    public record HeaderRules(Set<String> passthroughHeaders, Set<String> removedHeaders) {
+        public HeaderRules {
+            passthroughHeaders = Set.copyOf(passthroughHeaders == null ? Set.of() : passthroughHeaders);
+            removedHeaders = Set.copyOf(removedHeaders == null ? Set.of() : removedHeaders);
+        }
     }
 }
