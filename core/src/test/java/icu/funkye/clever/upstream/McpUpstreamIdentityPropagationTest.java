@@ -9,6 +9,7 @@ import com.sun.net.httpserver.HttpServer;
 import icu.funkye.clever.auth.CredentialType;
 import icu.funkye.clever.auth.IdentityPropagationCodec;
 import icu.funkye.clever.auth.IdentityPropagationSettings;
+import icu.funkye.clever.auth.IdentityPropagationSigner;
 import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.auth.UserIdentity;
 import icu.funkye.clever.auth.WorkloadIdentity;
@@ -98,6 +99,53 @@ class McpUpstreamIdentityPropagationTest {
     }
 
     @Test
+    void gatewayRemovalCannotDetachSignatureFromEmittedIdentityEnvelope() throws Exception {
+        AtomicReference<String> userId = new AtomicReference<>();
+        AtomicReference<String> email = new AtomicReference<>();
+        AtomicReference<String> timestamp = new AtomicReference<>();
+        AtomicReference<String> signature = new AtomicReference<>();
+        HttpServer server = server(exchange -> {
+            userId.set(exchange.getRequestHeaders().getFirst("X-Clever-User-Id"));
+            email.set(exchange.getRequestHeaders().getFirst("X-Clever-User-Email"));
+            timestamp.set(exchange.getRequestHeaders().getFirst(IdentityPropagationSigner.TIMESTAMP_HEADER));
+            signature.set(exchange.getRequestHeaders().getFirst(IdentityPropagationSigner.SIGNATURE_HEADER));
+            JsonNode inbound = JSON.readTree(exchange.getRequestBody());
+            respond(exchange, inbound.path("id").asText());
+        });
+        try {
+            HttpClient http = HttpClient.newHttpClient();
+            UpstreamTargetPolicy policy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
+            GatewayOAuthTokenProvider oauth = new GatewayOAuthTokenProvider(
+                    http, Duration.ofSeconds(5), 64 * 1024, 0, policy);
+            McpUpstreamClient client = new McpUpstreamClient(
+                    http, Duration.ofSeconds(5), 64 * 1024, policy, oauth,
+                    PlatformRuntimeMetrics.disabled(), TelemetryTracer.disabled(),
+                    PerUserCredentialProvider.disabled(),
+                    new IdentityPropagationSettings(true, IdentityPropagationCodec.HeaderMode.CLEVER),
+                    IdentityPropagationSigner.configured(
+                            "0123456789abcdef0123456789abcdef", Set.of("127.0.0.1")));
+            Principal principal = new Principal(
+                    "user-1", CredentialType.SESSION, Set.of("tools.execute"), Map.of(), Set.of("finance"), false,
+                    new UserIdentity("user-1", "alice", "alice@example.com", "Alice"),
+                    new WorkloadIdentity("agent-1", WorkloadKind.AGENT, "Finance Agent"));
+            GatewayRequest request = new GatewayRequest(
+                    "POST", "/mcp", null, Map.of(), new byte[0], null).withPrincipal(principal);
+            GatewayRecord gateway = gateway(server, Map.of(), List.of(
+                    IdentityPropagationSigner.SIGNATURE_HEADER, "X-Clever-User-Email"));
+
+            assertThat(client.invoke(gateway, "tools/list", null, JSON.createObjectNode(), request, "finance"))
+                    .isNotNull();
+
+            assertThat(userId.get()).isEqualTo("user-1");
+            assertThat(email.get()).isNull();
+            assertThat(timestamp.get()).isNotBlank();
+            assertThat(signature.get()).startsWith("v1=");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
     void secureDefaultStripsReservedMetaAndEmitsNoIdentityHeaders() throws Exception {
         AtomicReference<String> userId = new AtomicReference<>();
         AtomicReference<JsonNode> requestBody = new AtomicReference<>();
@@ -149,10 +197,14 @@ class McpUpstreamIdentityPropagationTest {
     }
 
     private static GatewayRecord gateway(HttpServer server, Map<String, String> addHeaders) {
+        return gateway(server, addHeaders, List.of());
+    }
+
+    private static GatewayRecord gateway(HttpServer server, Map<String, String> addHeaders, List<String> removeHeaders) {
         return new GatewayRecord(
                 "g1", "gateway", "http://127.0.0.1:" + server.getAddress().getPort() + "/mcp",
                 "streamable-http", "open", null, true, Visibility.TEAM, "finance", null,
-                addHeaders, List.of(), 1, 1, 1, 0, 0, 0);
+                addHeaders, removeHeaders, 1, 1, 1, 0, 0, 0);
     }
 
     private static void respond(com.sun.net.httpserver.HttpExchange exchange, String id) throws IOException {

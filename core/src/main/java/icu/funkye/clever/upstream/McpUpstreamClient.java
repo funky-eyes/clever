@@ -121,6 +121,15 @@ public final class McpUpstreamClient {
                       PlatformRuntimeMetrics metrics, TelemetryTracer tracer,
                       PerUserCredentialProvider perUserCredentialProvider,
                       IdentityPropagationSettings identityPropagation) {
+        this(client, requestTimeout, maxResponseBytes, targetPolicy, oauthTokenProvider, metrics, tracer,
+                perUserCredentialProvider, identityPropagation, IdentityPropagationSigner.disabled());
+    }
+
+    McpUpstreamClient(HttpClient client, Duration requestTimeout, int maxResponseBytes,
+                      UpstreamTargetPolicy targetPolicy, GatewayOAuthTokenProvider oauthTokenProvider,
+                      PlatformRuntimeMetrics metrics, TelemetryTracer tracer,
+                      PerUserCredentialProvider perUserCredentialProvider,
+                      IdentityPropagationSettings identityPropagation, IdentityPropagationSigner identitySigner) {
         this.client = java.util.Objects.requireNonNull(client, "client");
         this.requestTimeout = java.util.Objects.requireNonNull(requestTimeout, "requestTimeout");
         this.maxResponseBytes = maxResponseBytes;
@@ -128,7 +137,7 @@ public final class McpUpstreamClient {
         this.oauthTokenProvider = java.util.Objects.requireNonNull(oauthTokenProvider, "oauthTokenProvider");
         this.perUserCredentialProvider = java.util.Objects.requireNonNull(perUserCredentialProvider, "perUserCredentialProvider");
         this.identityPropagation = java.util.Objects.requireNonNull(identityPropagation, "identityPropagation");
-        this.identitySigner = IdentityPropagationSigner.disabled();
+        this.identitySigner = java.util.Objects.requireNonNull(identitySigner, "identitySigner");
         this.metrics = java.util.Objects.requireNonNull(metrics, "metrics");
         this.tracer = java.util.Objects.requireNonNull(tracer, "tracer");
     }
@@ -228,11 +237,14 @@ public final class McpUpstreamClient {
         }
         if (identityPropagation.headerMode() != IdentityPropagationCodec.HeaderMode.NONE
                 && identityDisclosureAllowed) {
-            Map<String, String> identityHeaders = IdentityPropagationCodec.headers(
-                    upstreamPrincipal, identityPropagation.headerMode(), identityTeamId);
-            identitySigner.authenticate(uri, identityHeaders).forEach((header, value) -> {
-                if (!removed.contains(header.toLowerCase(Locale.ROOT))) builder.setHeader(header, value);
-            });
+            java.util.LinkedHashMap<String, String> identityHeaders = new java.util.LinkedHashMap<>();
+            IdentityPropagationCodec.headers(upstreamPrincipal, identityPropagation.headerMode(), identityTeamId)
+                    .forEach((header, value) -> {
+                        if (!removed.contains(header.toLowerCase(Locale.ROOT))) identityHeaders.put(header, value);
+                    });
+            // Apply Gateway removals before signing so the HMAC always authenticates the exact identity
+            // header set that will be emitted. Signature metadata itself cannot be selectively stripped.
+            identitySigner.authenticate(uri, identityHeaders).forEach(builder::setHeader);
         }
 
         String inboundAuthorization = inbound == null ? null : inbound.header("authorization");
