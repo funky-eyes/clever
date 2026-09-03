@@ -12,7 +12,6 @@ import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.routing.GatewayRequest;
 import java.net.InetSocketAddress;
 import java.util.Locale;
-import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import org.slf4j.Logger;
@@ -139,12 +138,21 @@ public final class AuditTrailService {
 
     private static String serializedContext(JsonNode context) throws Exception {
         if (context == null || context.isNull()) return null;
-        String encoded = JSON.writeValueAsString(sanitizeContext(context));
+        JsonNode sanitized = sanitizeContext(context);
+        String encoded = JSON.writeValueAsString(sanitized);
         if (encoded.length() <= MAX_CONTEXT_JSON) return encoded;
         ObjectNode summary = JSON.createObjectNode();
         summary.put("truncated", true);
         summary.put("reason", "audit context exceeded maximum serialized size");
         summary.put("original_characters", encoded.length());
+        if (sanitized.isObject()) {
+            JsonNode agentId = sanitized.get("agent_id");
+            JsonNode agentName = sanitized.get("agent_name");
+            JsonNode identityMode = sanitized.get("identity_mode");
+            if (agentId != null && agentId.isTextual()) summary.set("agent_id", agentId.deepCopy());
+            if (agentName != null && agentName.isTextual()) summary.set("agent_name", agentName.deepCopy());
+            if (identityMode != null && identityMode.isTextual()) summary.set("identity_mode", identityMode.deepCopy());
+        }
         return JSON.writeValueAsString(summary);
     }
 
