@@ -51,11 +51,12 @@ class SecretsDetectionTest {
         PluginDecision defaultDecision = plugin.onToolPostInvoke(context(JSON.getNodeFactory().textNode(broad)),
                 JSON.readTree("{}"));
         PluginDecision enabledDecision = plugin.onToolPostInvoke(context(JSON.getNodeFactory().textNode(broad)),
-                JSON.readTree("""{"enabled":{"base64_24":true},"redact":true}"""));
+                JSON.readTree("{\"enabled\":{\"base64_24\":true},\"redact\":true}"));
 
         assertThat(defaultDecision.value().asText()).isEqualTo(broad);
         assertThat(enabledDecision.value().asText()).isEqualTo("[REDACTED]");
-        assertThat(plugin.validateToolBindingConfig(JSON.readTree("""{"redaction_text":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"}""")))
+        assertThat(plugin.validateToolBindingConfig(JSON.readTree(
+                "{\"redaction_text\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}")))
                 .isNotEmpty();
     }
 
