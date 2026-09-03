@@ -44,6 +44,14 @@ public interface CleverPlugin {
         return onToolPostInvoke(context);
     }
 
+    /**
+     * Optional post-invoke gateway action. attempt is the number of retries already performed (0 after the
+     * initial attempt). The default never retries, keeping existing plugins source-compatible.
+     */
+    default ToolRetryDirective onToolRetry(ToolPostInvokeContext context, int attempt, JsonNode config) {
+        return ToolRetryDirective.none();
+    }
+
     default PluginDecision onPromptPreFetch(PromptPreFetchContext context) {
         return PluginDecision.allow(context.arguments());
     }
