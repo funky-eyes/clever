@@ -91,6 +91,7 @@ import icu.funkye.clever.plugins.builtin.OutputLengthGuardPlugin;
 import icu.funkye.clever.plugins.builtin.RetryWithBackoffPlugin;
 import icu.funkye.clever.plugins.builtin.RateLimiterPlugin;
 import icu.funkye.clever.plugins.builtin.SQLSanitizer;
+import icu.funkye.clever.plugins.builtin.SchemaGuardPlugin;
 import icu.funkye.clever.plugins.builtin.SecretsDetection;
 import icu.funkye.clever.ratelimit.DistributedRateLimitPlugin;
 import icu.funkye.clever.ratelimit.RateLimitSettings;
@@ -195,6 +196,7 @@ public final class CleverApplication {
         configuredPlugins.add(new OutputLengthGuardPlugin());
         configuredPlugins.add(new SecretsDetection());
         configuredPlugins.add(new SQLSanitizer());
+        configuredPlugins.add(new SchemaGuardPlugin());
         configuredPlugins.add(new RetryWithBackoffPlugin());
         ToolCircuitBreakerStore toolCircuitBreakerStore = stores.find(ToolCircuitBreakerStore.class).orElse(null);
         if (toolCircuitBreakerStore != null) configuredPlugins.add(new CircuitBreakerPlugin(toolCircuitBreakerStore));

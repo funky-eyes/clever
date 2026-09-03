@@ -47,6 +47,17 @@ final class JsonSchemaOutputValidator {
         this.maxViolations = maxViolations;
     }
 
+    Result validateSchema(JsonNode schema) {
+        if (schema == null || schema.isNull()) return new Result(false,
+                List.of(new Violation("$schema", "schema", "schema must be an object or boolean")));
+        State state = new State(schema, maxEvaluations, maxDepth, maxViolations);
+        boolean valid = preflightSchema(schema, "$schema", state, 0,
+                java.util.Collections.newSetFromMap(new IdentityHashMap<>()));
+        return valid && state.violations.isEmpty()
+                ? Result.success()
+                : new Result(false, List.copyOf(state.violations));
+    }
+
     Result validate(JsonNode schema, JsonNode value) {
         if (schema == null || schema.isNull()) return Result.success();
         JsonNode instance = value == null ? com.fasterxml.jackson.databind.node.NullNode.getInstance() : value;

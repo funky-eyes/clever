@@ -1,0 +1,22 @@
+package icu.funkye.clever.localcatalog;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.Test;
+
+class BoundedJsonSchemaValidatorTest {
+    private static final ObjectMapper JSON = new ObjectMapper();
+    private final BoundedJsonSchemaValidator validator = new BoundedJsonSchemaValidator();
+
+    @Test void preflightRejectsExternalReferences() throws Exception {
+        var result = validator.validateSchema(JSON.readTree("{\"$ref\":\"https://example.com/schema.json\"}"));
+        assertThat(result.valid()).isFalse();
+        assertThat(result.summary()).contains("$ref").contains("external or unresolved");
+    }
+
+    @Test void validatesRequiredNestedProperties() throws Exception {
+        var schema = JSON.readTree("{\"type\":\"object\",\"required\":[\"user\"],\"properties\":{\"user\":{\"type\":\"object\",\"required\":[\"id\"],\"properties\":{\"id\":{\"type\":\"integer\"}}}}}");
+        assertThat(validator.validate(schema, JSON.readTree("{\"user\":{\"id\":7}}")).valid()).isTrue();
+        assertThat(validator.validate(schema, JSON.readTree("{\"user\":{}}")).valid()).isFalse();
+    }
+}
