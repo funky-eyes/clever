@@ -1,5 +1,8 @@
 package icu.funkye.clever.auth;
 
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -33,5 +36,44 @@ public record AgentPrincipal(
     /** null team scope means global; an empty set means public-only. */
     public boolean allowsTeam(String teamId) {
         return teams == null || (teamId != null && teams.contains(teamId));
+    }
+
+    /**
+     * Builds the effective data-plane principal as human AND agent. The human subject is retained,
+     * while permissions and team scope are intersected. Admin bypass is intentionally removed once
+     * a second credential is present so an unrestricted human cannot escape the agent's scope.
+     */
+    public Principal constrain(Principal human) {
+        if (human == null || !human.authenticated()) {
+            throw new IllegalArgumentException("Authenticated human principal is required");
+        }
+        Set<String> effectiveTeams = intersectTeams(human.teams(), teams);
+        Set<String> effectiveGlobal = intersectPermissions(human.permissions(), permissions);
+        LinkedHashMap<String, Set<String>> scoped = new LinkedHashMap<>();
+        for (Map.Entry<String, Set<String>> entry : human.teamPermissions().entrySet()) {
+            if (effectiveTeams != null && !effectiveTeams.contains(entry.getKey())) continue;
+            LinkedHashSet<String> applicable = new LinkedHashSet<>(human.permissions());
+            applicable.addAll(entry.getValue());
+            Set<String> constrained = intersectPermissions(applicable, permissions);
+            if (!constrained.isEmpty()) scoped.put(entry.getKey(), constrained);
+        }
+        return new Principal(human.subject(), human.credentialType(), effectiveGlobal,
+                Map.copyOf(scoped), effectiveTeams, false);
+    }
+
+    private static Set<String> intersectTeams(Set<String> human, Set<String> agent) {
+        if (human == null) return agent == null ? null : Set.copyOf(agent);
+        if (agent == null) return Set.copyOf(human);
+        LinkedHashSet<String> result = new LinkedHashSet<>(human);
+        result.retainAll(agent);
+        return Set.copyOf(result);
+    }
+
+    private static Set<String> intersectPermissions(Set<String> left, Set<String> right) {
+        if (left.contains("*")) return Set.copyOf(right);
+        if (right.contains("*")) return Set.copyOf(left);
+        LinkedHashSet<String> result = new LinkedHashSet<>(left);
+        result.retainAll(right);
+        return Set.copyOf(result);
     }
 }
