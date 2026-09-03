@@ -1,0 +1,83 @@
+name: Promote Policy Rate Limit 0.3.38
+
+on:
+  push:
+    branches: [gate/promote-policy-rate-limit-0.3.38]
+    paths: [.github/workflows/promote-policy-rate-limit-038.yml]
+
+permissions:
+  contents: write
+
+jobs:
+  promote:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - name: Checkout promotion gate
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up GraalVM
+        uses: graalvm/setup-graalvm@v1
+        with:
+          java-version: '25'
+          distribution: 'graalvm'
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          cache: 'maven'
+
+      - name: Rebuild normalized product commit
+        id: normalize
+        shell: bash
+        run: |
+          set -euo pipefail
+          expected_main=1a6d3f7e5b6da6ec2111f7b7b4efebc020b0a6ce
+          expected_dev=b9c9908dc828cddf3facc70b5bcef6ae354d32f0
+          expected_tree=fa8f5767aa3b0f4ff219c27a7893170e3f3025df
+          git fetch origin main dev/mcp-policy-rate-limit-0.3.38
+          test "$(git rev-parse origin/main)" = "$expected_main"
+          test "$(git rev-parse origin/dev/mcp-policy-rate-limit-0.3.38)" = "$expected_dev"
+          test "$(git show -s --format=%T "$expected_dev")" = "$expected_tree"
+          export GIT_AUTHOR_NAME=funky-eyes
+          export GIT_AUTHOR_EMAIL=jianbin@apache.org
+          export GIT_COMMITTER_NAME=funky-eyes
+          export GIT_COMMITTER_EMAIL=jianbin@apache.org
+          normalized=$(printf '%s\n' 'Integrate workload-aware MCP policy and distributed rate limiting' | git commit-tree "$expected_tree" -p "$expected_main")
+          echo "sha=$normalized" >> "$GITHUB_OUTPUT"
+          git show -s --format='%H %T %P %an <%ae> %cn <%ce> %s' "$normalized"
+          git reset --hard "$normalized"
+
+      - name: Verify Native Image reachability contract
+        run: |
+          ./scripts/check-native-image-metadata.sh
+          ./scripts/check-native-image-dynamic-features.py
+
+      - name: Run JVM tests
+        run: mvn -B -ntp test
+
+      - name: Build Native Image
+        run: ./scripts/build-native.sh
+
+      - name: Smoke native executable
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -x core/target/clever
+          set +e
+          timeout --kill-after=10s 8s core/target/clever >/tmp/clever-native-startup.txt 2>&1
+          status=$?
+          set -e
+          if [ "$status" -ne 124 ]; then
+            cat /tmp/clever-native-startup.txt
+            exit 1
+          fi
+
+      - name: Guarded promote main
+        shell: bash
+        run: |
+          set -euo pipefail
+          expected_main=1a6d3f7e5b6da6ec2111f7b7b4efebc020b0a6ce
+          normalized='${{ steps.normalize.outputs.sha }}'
+          git fetch origin main
+          test "$(git rev-parse origin/main)" = "$expected_main"
+          git push origin "$normalized:refs/heads/main"
