@@ -35,6 +35,9 @@ class A2AExecutorTest {
         AtomicReference<String> authorization = new AtomicReference<>();
         AtomicReference<String> tenant = new AtomicReference<>();
         AtomicReference<String> cookie = new AtomicReference<>();
+        AtomicReference<String> agentAuthorization = new AtomicReference<>();
+        AtomicReference<String> forwardedUser = new AtomicReference<>();
+        AtomicReference<String> forwardedAgent = new AtomicReference<>();
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/a2a", exchange -> {
             try {
@@ -43,6 +46,9 @@ class A2AExecutorTest {
                 authorization.set(exchange.getRequestHeaders().getFirst("Authorization"));
                 tenant.set(exchange.getRequestHeaders().getFirst("X-Tenant"));
                 cookie.set(exchange.getRequestHeaders().getFirst("Cookie"));
+                agentAuthorization.set(exchange.getRequestHeaders().getFirst("X-Clever-Agent-Authorization"));
+                forwardedUser.set(exchange.getRequestHeaders().getFirst("X-Forwarded-User-Id"));
+                forwardedAgent.set(exchange.getRequestHeaders().getFirst("X-Forwarded-Agent-Id"));
                 byte[] response = "{\"jsonrpc\":\"2.0\",\"result\":{\"ok\":true},\"id\":\"upstream\"}".getBytes(StandardCharsets.UTF_8);
                 exchange.getResponseHeaders().set("content-type", "application/json");
                 exchange.sendResponseHeaders(200, response.length);
@@ -57,12 +63,16 @@ class A2AExecutorTest {
                     Duration.ofSeconds(5), 64 * 1024, new UpstreamTargetPolicy(Set.of("127.0.0.1"), false));
             A2AAgentRecord agent = new A2AAgentRecord("a1", "planner",
                     "http://127.0.0.1:" + server.getAddress().getPort() + "/a2a", "jsonrpc", "1.0", null,
-                    List.of("X-Tenant", "Authorization", "Cookie"), "bearer",
+                    List.of("X-Tenant", "Authorization", "Cookie", "X-Clever-Agent-Authorization",
+                            "X-Forwarded-User-Id", "X-Forwarded-Agent-Id"), "bearer",
                     JSON.createObjectNode().put("token", "upstream-token"), List.of(), 2_000L, true,
                     Visibility.PUBLIC, null, null, 1, 1, 0);
             GatewayRequest incoming = new GatewayRequest("POST", "/a2a/planner/invoke", null,
                     Map.of("x-tenant", List.of("tenant-42"), "authorization", List.of("Bearer caller-token"),
-                            "cookie", List.of("caller-cookie=secret")), new byte[0], null);
+                            "cookie", List.of("caller-cookie=secret"),
+                            "x-clever-agent-authorization", List.of("Bearer agent-secret"),
+                            "x-forwarded-user-id", List.of("caller-user-spoof"),
+                            "x-forwarded-agent-id", List.of("caller-agent-spoof")), new byte[0], null);
             ObjectNode envelope = JSON.createObjectNode();
             envelope.put("method", "message/send");
             envelope.putObject("parameters").put("query", "hello");
@@ -76,9 +86,31 @@ class A2AExecutorTest {
             assertThat(authorization.get()).isEqualTo("Bearer upstream-token");
             assertThat(tenant.get()).isEqualTo("tenant-42");
             assertThat(cookie.get()).isNull();
+            assertThat(agentAuthorization.get()).isNull();
+            assertThat(forwardedUser.get()).isNull();
+            assertThat(forwardedAgent.get()).isNull();
         } finally {
             server.stop(0);
         }
+    }
+
+    @Test
+    void configuredApiKeyCannotClaimReservedIdentityHeaders() {
+        A2AExecutor executor = new A2AExecutor(HttpClient.newHttpClient(), Duration.ofSeconds(5), 64 * 1024,
+                new UpstreamTargetPolicy(Set.of("127.0.0.1"), false));
+        A2AAgentRecord agent = new A2AAgentRecord("a1", "planner",
+                "http://127.0.0.1:6553/a2a", "jsonrpc", "1.0", null,
+                List.of(), "api_key",
+                JSON.createObjectNode().put("header", "X-Forwarded-Agent-Id").put("value", "spoof"),
+                List.of(), 2_000L, true, Visibility.PUBLIC, null, null, 1, 1, 0);
+        GatewayRequest incoming = new GatewayRequest("POST", "/a2a/planner/jsonrpc", null,
+                Map.of(), new byte[0], null);
+        ObjectNode request = JSON.createObjectNode();
+        request.put("jsonrpc", "2.0"); request.put("method", "GetTask"); request.put("id", 1);
+
+        assertThatThrownBy(() -> executor.invokeJsonRpc(agent, request, incoming))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("api_key header is not allowed");
     }
 
     @Test
