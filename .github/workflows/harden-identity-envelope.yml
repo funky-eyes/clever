@@ -68,7 +68,7 @@ jobs:
           PY
           git diff --check
       - name: Run focused identity tests
-        run: mvn -B -ntp -pl core -Dtest=IdentityPropagationSignerTest,McpUpstreamIdentityPropagationTest test
+        run: mvn -B -ntp -pl core -am -Dtest=IdentityPropagationSignerTest,McpUpstreamIdentityPropagationTest -Dsurefire.failIfNoSpecifiedTests=false test
       - name: Run full JVM suite
         run: mvn -B -ntp test
       - name: Commit validated hardening
