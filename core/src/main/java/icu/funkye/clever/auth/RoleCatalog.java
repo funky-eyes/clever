@@ -18,7 +18,7 @@ public final class RoleCatalog {
             "gateways.read", "gateways.create", "gateways.update", "gateways.delete",
             "servers.read", "servers.use", "servers.create", "servers.update", "servers.delete",
             "teams.read", "teams.update", "teams.join", "teams.delete", "teams.manage_members",
-            "tools.read", "tools.create", "tools.update", "tools.delete", "tools.execute",
+            "tools.read", "tools.create", "tools.update", "tools.delete", "tools.execute", "tools.manage_plugins",
             "resources.read", "resources.create", "resources.update", "resources.delete",
             "prompts.read", "prompts.create", "prompts.update", "prompts.delete",
             "a2a.read", "a2a.create", "a2a.update", "a2a.delete", "a2a.invoke",
