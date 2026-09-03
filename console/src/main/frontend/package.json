@@ -1,14 +1,17 @@
 {
   "name": "clever-console",
   "private": true,
-  "version": "0.2.0",
+  "version": "0.3.39",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build"
   },
   "dependencies": {
+    "@ant-design/icons": "^6.1.0",
+    "@ant-design/pro-components": "3.1.14-7",
     "@vitejs/plugin-react": "latest",
+    "antd": "^6.6.2",
     "vite": "8.2.2",
     "typescript": "7.0.2",
     "react": "19.2.8",
