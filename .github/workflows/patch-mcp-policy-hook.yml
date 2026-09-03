@@ -1,0 +1,114 @@
+name: Patch MCP Policy Hook
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/patch-mcp-policy-hook.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  patch-and-test:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'chatgpt-mcp-policy-hook-gate'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      TARGET_BRANCH: dev/mcp-policy-rate-limit-0.3.38
+      EXPECTED_HEAD: abfe6ef7080301d220769a6ac1cc48a86ad43f16
+      AUTHOR_NAME: funky-eyes
+      AUTHOR_EMAIL: jianbin@apache.org
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: graalvm/setup-graalvm@v1
+        with:
+          java-version: '25'
+          distribution: 'graalvm'
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          cache: 'maven'
+      - name: Patch MCP policy execution path
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch origin "refs/heads/${TARGET_BRANCH}:refs/remotes/origin/${TARGET_BRANCH}"
+          test "$(git rev-parse "refs/remotes/origin/${TARGET_BRANCH}")" = "$EXPECTED_HEAD"
+          git checkout -B mcp-policy-work "$EXPECTED_HEAD"
+          python3 - <<'PY'
+          from pathlib import Path
+
+          def replace_once(path, old, new):
+              p = Path(path)
+              text = p.read_text()
+              count = text.count(old)
+              if count != 1:
+                  raise SystemExit(f"{path}: expected one replacement, found {count}: {old[:140]!r}")
+              p.write_text(text.replace(old, new, 1))
+
+          pipeline = 'core/src/main/java/icu/funkye/clever/plugins/PluginPipeline.java'
+          replace_once(pipeline,
+          '''    public static PluginPipeline disabled() {\n        return new PluginPipeline(new PluginRegistry(false, List.of()), new PluginExecutionSettings(Duration.ofSeconds(1)));\n    }\n\n    public JsonNode beforeTool(String name, JsonNode arguments, Principal principal, String serverId, String audience)\n''',
+          '''    public static PluginPipeline disabled() {\n        return new PluginPipeline(new PluginRegistry(false, List.of()), new PluginExecutionSettings(Duration.ofSeconds(1)));\n    }\n\n    /** Execute policy-only MCP request hooks after protocol validation and before business dispatch. */\n    public void beforeMcp(String method, boolean notification, Principal principal, String serverId, String audience)\n            throws PluginExecutionException {\n        if (executor == null) return;\n        long stageDeadline = deadlineAfter(stageTimeout);\n        for (PluginRegistry.RuntimePlugin runtime : registry.runtimePlugins(PluginHook.MCP_PRE_REQUEST)) {\n            McpPreRequestContext context = McpPreRequestContext.of(\n                    method, notification, principal, serverId, audience);\n            PluginDecision decision = invoke(runtime, stageDeadline, () -> runtime.plugin().onMcpPreRequest(context));\n            if (decision == null) continue;\n            if (!decision.allowed()) {\n                if (runtime.mode() == PluginMode.PERMISSIVE) {\n                    LOG.warn("Permissive plugin {} denied MCP request {}; continuing", runtime.name(), method);\n                    continue;\n                }\n                throw new PluginExecutionException(PluginExecutionException.Kind.DENIED,\n                        safeReason(decision.reason(), "MCP request blocked by plugin policy"));\n            }\n            if (decision.value() != null) {\n                handleInvalid(runtime, "mcp pre-request policy hook must not transform request payloads");\n            }\n        }\n    }\n\n    public JsonNode beforeTool(String name, JsonNode arguments, Principal principal, String serverId, String audience)\n''')
+
+          handler = 'core/src/main/java/icu/funkye/clever/mcp/McpGatewayHandler.java'
+          replace_once(handler,
+              'import icu.funkye.clever.observability.PlatformRuntimeMetrics;\n',
+              'import icu.funkye.clever.observability.PlatformRuntimeMetrics;\nimport icu.funkye.clever.plugins.PluginExecutionException;\nimport icu.funkye.clever.plugins.PluginPipeline;\n')
+          replace_once(handler,
+              '    private static final int CACHE_TTL_MS = 0;\n',
+              '    private static final int CACHE_TTL_MS = 0;\n    private static final int PLUGIN_POLICY_DENIED = -32004;\n')
+          replace_once(handler,
+              '    private final PlatformRuntimeMetrics metrics;\n',
+              '    private final PlatformRuntimeMetrics metrics;\n    private final PluginPipeline plugins;\n')
+          replace_once(handler,
+          '''    public McpGatewayHandler(McpGatewayService service, AuthService authService, boolean authRequired,\n                             SubscriptionService subscriptions, String serverId, PlatformRuntimeMetrics metrics) {\n        this.service = service;\n        this.authService = authService;\n        this.authRequired = authRequired;\n        this.subscriptions = subscriptions;\n        this.serverId = serverId;\n        this.metrics = java.util.Objects.requireNonNull(metrics, "metrics");\n    }\n''',
+          '''    public McpGatewayHandler(McpGatewayService service, AuthService authService, boolean authRequired,\n                             SubscriptionService subscriptions, String serverId, PlatformRuntimeMetrics metrics) {\n        this(service, authService, authRequired, subscriptions, serverId, metrics, PluginPipeline.disabled());\n    }\n\n    public McpGatewayHandler(McpGatewayService service, AuthService authService, boolean authRequired,\n                             SubscriptionService subscriptions, String serverId, PlatformRuntimeMetrics metrics,\n                             PluginPipeline plugins) {\n        this.service = service;\n        this.authService = authService;\n        this.authRequired = authRequired;\n        this.subscriptions = subscriptions;\n        this.serverId = serverId;\n        this.metrics = java.util.Objects.requireNonNull(metrics, "metrics");\n        this.plugins = java.util.Objects.requireNonNull(plugins, "plugins");\n    }\n''')
+          replace_once(handler,
+          '''        String method = envelope.method();\n        if (envelope.notification()) {\n''',
+          '''        String method = envelope.method();\n        try {\n            plugins.beforeMcp(method, envelope.notification(), request.principal(), serverId, "model");\n        } catch (PluginExecutionException e) {\n            String outcome = e.kind() == PluginExecutionException.Kind.DENIED ? "client_error" : "internal_error";\n            if (envelope.notification()) {\n                // JSON-RPC notifications never receive an error body; policy still prevents dispatch.\n                return observed(method, outcome, started, GatewayResponse.empty(202));\n            }\n            if (e.kind() == PluginExecutionException.Kind.DENIED) {\n                return observed(method, outcome, started, GatewayResponse.json(200,\n                        rpcError(envelope.id(), PLUGIN_POLICY_DENIED, e.getMessage()).toString()));\n            }\n            return observed(method, outcome, started, GatewayResponse.json(200,\n                    rpcError(envelope.id(), -32603, "MCP policy evaluation failed").toString()));\n        }\n        if (envelope.notification()) {\n''')
+
+          app = 'core/src/main/java/icu/funkye/clever/CleverApplication.java'
+          replace_once(app,
+          '''                        dataPlaneAudit, null),\n                auth, config.authRequired(), subscriptions, null, platformMetrics));\n''',
+          '''                        dataPlaneAudit, null),\n                auth, config.authRequired(), subscriptions, null, platformMetrics, pluginPipeline));\n''')
+
+          virtual = 'core/src/main/java/icu/funkye/clever/servers/VirtualServerMcpHandler.java'
+          replace_once(virtual,
+              '        McpGatewayHandler scoped = new McpGatewayHandler(service, null, false, subscriptions, server.id(), metrics);\n',
+              '        McpGatewayHandler scoped = new McpGatewayHandler(\n                service, null, false, subscriptions, server.id(), metrics, plugins);\n')
+
+          test = 'core/src/test/java/icu/funkye/clever/mcp/McpGatewayHandlerTest.java'
+          replace_once(test,
+              'import icu.funkye.clever.observability.PlatformRuntimeMetrics;\n',
+              'import icu.funkye.clever.observability.PlatformRuntimeMetrics;\nimport icu.funkye.clever.plugins.CleverPlugin;\nimport icu.funkye.clever.plugins.McpPreRequestContext;\nimport icu.funkye.clever.plugins.PluginDecision;\nimport icu.funkye.clever.plugins.PluginExecutionSettings;\nimport icu.funkye.clever.plugins.PluginHook;\nimport icu.funkye.clever.plugins.PluginPipeline;\nimport icu.funkye.clever.plugins.PluginRegistry;\n')
+          replace_once(test,
+              'import java.nio.charset.StandardCharsets;\n',
+              'import java.nio.charset.StandardCharsets;\nimport java.time.Duration;\n')
+          replace_once(test,
+              'import java.util.Set;\n',
+              'import java.util.Set;\nimport java.util.concurrent.atomic.AtomicReference;\n')
+          marker = '''    @Test\n    void missingProtocolHeaderUsesHeaderMismatchError() throws Exception {\n'''
+          inserted = '''    @Test\n    void enforcingMcpPolicySeesWorkloadContextAndBlocksBeforeDispatch() throws Exception {\n        AtomicReference<McpPreRequestContext> seen = new AtomicReference<>();\n        CleverPlugin policy = new CleverPlugin() {\n            @Override public String name() { return "test-mcp-policy"; }\n            @Override public Set<PluginHook> hooks() { return Set.of(PluginHook.MCP_PRE_REQUEST); }\n            @Override public PluginDecision onMcpPreRequest(McpPreRequestContext context) {\n                seen.set(context);\n                return PluginDecision.deny("blocked by test policy");\n            }\n        };\n        PluginRegistry registry = new PluginRegistry(true, List.of(policy));\n        try (PluginPipeline pipeline = new PluginPipeline(registry, new PluginExecutionSettings(Duration.ofSeconds(1)))) {\n            Principal delegated = new Principal(\n                    "user-1", CredentialType.SESSION, Set.of("tools.read"), Map.of(), Set.of("finance"), false,\n                    null, new WorkloadIdentity("agent-1", WorkloadKind.AGENT, "Finance Agent", Set.of("server-a")));\n            McpGatewayHandler handler = new McpGatewayHandler(\n                    McpGatewayService.empty(JSON), null, false, null, "server-a",\n                    PlatformRuntimeMetrics.disabled(), pipeline);\n\n            GatewayResponse response = handler.handle(request(\n                    "server/discover", Map.of(), Map.of(), "2026-07-28").withPrincipal(delegated));\n\n            assertThat(response.status()).isEqualTo(200);\n            assertThat(JSON.readTree(response.body()).path("error").path("code").asInt()).isEqualTo(-32004);\n            assertThat(JSON.readTree(response.body()).path("error").path("message").asText())\n                    .isEqualTo("blocked by test policy");\n            assertThat(seen.get()).isNotNull();\n            assertThat(seen.get().method()).isEqualTo("server/discover");\n            assertThat(seen.get().subject()).isEqualTo("user-1");\n            assertThat(seen.get().workloadId()).isEqualTo("agent-1");\n            assertThat(seen.get().workloadKind()).isEqualTo("agent");\n            assertThat(seen.get().serverId()).isEqualTo("server-a");\n            assertThat(seen.get().teams()).containsExactly("finance");\n        }\n    }\n\n''' + marker
+          replace_once(test, marker, inserted)
+          PY
+          git diff --check
+      - name: Run focused MCP policy tests
+        run: mvn -B -ntp -pl core -am -Dtest=McpGatewayHandlerTest -Dsurefire.failIfNoSpecifiedTests=false test
+      - name: Run full JVM suite
+        run: mvn -B -ntp test
+      - name: Commit validated MCP policy path
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "$AUTHOR_NAME"
+          git config user.email "$AUTHOR_EMAIL"
+          git add core/src/main/java/icu/funkye/clever/plugins/PluginPipeline.java \
+                  core/src/main/java/icu/funkye/clever/mcp/McpGatewayHandler.java \
+                  core/src/main/java/icu/funkye/clever/CleverApplication.java \
+                  core/src/main/java/icu/funkye/clever/servers/VirtualServerMcpHandler.java \
+                  core/src/test/java/icu/funkye/clever/mcp/McpGatewayHandlerTest.java
+          git commit -m 'Enforce workload-aware MCP pre-request policies'
+          test "$(git log -1 --format='%an <%ae>|%cn <%ce>')" = "$AUTHOR_NAME <$AUTHOR_EMAIL>|$AUTHOR_NAME <$AUTHOR_EMAIL>"
+          git push --force-with-lease="refs/heads/${TARGET_BRANCH}:${EXPECTED_HEAD}" origin HEAD:"refs/heads/${TARGET_BRANCH}"
