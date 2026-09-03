@@ -1,6 +1,7 @@
 package icu.funkye.clever.auth;
 
 import icu.funkye.clever.registry.Visibility;
+import icu.funkye.clever.routing.GatewayRequest;
 
 /** Combines ContextForge's two layers: Can See? AND Can Do? */
 public final class PermissionPolicy {
@@ -13,6 +14,19 @@ public final class PermissionPolicy {
         if (!principal.authenticated()) return visibility == Visibility.PUBLIC;
         if (visibility == Visibility.TEAM) return principal.hasPermission(permission, teamId);
         return principal.hasPermission(permission);
+    }
+
+    /**
+     * MCP data-plane authorization preserves human visibility/PRIVATE ownership and then intersects
+     * action permission plus TEAM scope with the optional authenticated agent credential.
+     */
+    public static boolean can(GatewayRequest request, String permission, Visibility visibility,
+                              String teamId, String ownerId) {
+        Principal human = request.principal();
+        if (!AccessPolicy.canSee(human, visibility, teamId, ownerId)) return false;
+        if (!human.authenticated()) return request.agentPrincipal() == null && visibility == Visibility.PUBLIC;
+        if (visibility == Visibility.TEAM) return request.hasPermission(permission, teamId);
+        return request.hasPermission(permission);
     }
 
     public static void requireForTarget(Principal principal, String permission, Visibility visibility,
