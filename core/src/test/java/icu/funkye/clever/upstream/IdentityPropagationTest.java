@@ -3,6 +3,7 @@ package icu.funkye.clever.upstream;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import icu.funkye.clever.auth.AgentPrincipal;
 import icu.funkye.clever.auth.CredentialType;
 import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.auth.UserRecord;
@@ -50,6 +51,46 @@ class IdentityPropagationTest {
                 "scoped");
         assertThat(headers.get("X-Forwarded-User-Signature"))
                 .isEqualTo("v1=" + IdentityPropagation.hmac(SECRET.getBytes(StandardCharsets.UTF_8), canonical));
+    }
+
+    @Test
+    void signsAgentAndEffectiveHumanIdentityTogetherInV2() throws Exception {
+        IdentityPropagation propagation = IdentityPropagation.forTest(
+                Set.of("mcp.example.com"), SECRET, id -> Optional.of(USER), () -> 1_800_000_000L);
+        Principal effectiveHuman = new Principal(USER.id(), CredentialType.OIDC, Set.of("tools.execute"),
+                Set.of("team-a"), false);
+        AgentPrincipal agent = new AgentPrincipal(
+                "agent-jti-1", "finance-agent", "issuer-1",
+                Set.of("tools.execute"), Set.of("team-b", "team-a"), 100, 200);
+
+        Map<String, String> headers = propagation.headers(
+                URI.create("https://mcp.example.com/servers/finance/mcp"), effectiveHuman, agent);
+
+        assertThat(headers)
+                .containsEntry("X-Forwarded-User-Teams", "team-a")
+                .containsEntry("X-Forwarded-Agent-Id", "agent-jti-1")
+                .containsEntry("X-Forwarded-Agent-Name", "finance-agent")
+                .containsEntry("X-Forwarded-Agent-Teams", "team-a,team-b")
+                .containsEntry("X-Forwarded-Agent-Scope", "scoped")
+                .containsEntry("X-Forwarded-User-Timestamp", "1800000000");
+
+        String canonical = String.join("\n",
+                "clever-identity-v2",
+                "POST",
+                "https://mcp.example.com:443/servers/finance/mcp",
+                "1800000000",
+                "user-123",
+                "zhangsan",
+                "zhangsan@example.com",
+                "team-a",
+                "oidc",
+                "scoped",
+                "agent-jti-1",
+                "finance-agent",
+                "team-a,team-b",
+                "scoped");
+        assertThat(headers.get("X-Forwarded-User-Signature"))
+                .isEqualTo("v2=" + IdentityPropagation.hmac(SECRET.getBytes(StandardCharsets.UTF_8), canonical));
     }
 
     @Test
