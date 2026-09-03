@@ -1,5 +1,6 @@
 package icu.funkye.clever.plugins;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
@@ -75,6 +76,13 @@ public final class PluginRegistry {
     public boolean supportsToolBinding(String pluginId) {
         return installedRuntime(pluginId).map(runtime -> runtime.hooks().contains(PluginHook.TOOL_PRE_INVOKE)
                 || runtime.hooks().contains(PluginHook.TOOL_POST_INVOKE)).orElse(false);
+    }
+
+    public List<String> validateToolBindingConfig(String pluginId, JsonNode config) {
+        RuntimePlugin runtime = installedRuntime(pluginId)
+                .orElseThrow(() -> new IllegalArgumentException("Unknown installed plugin: " + pluginId));
+        List<String> errors = runtime.plugin().validateToolBindingConfig(config);
+        return errors == null ? List.of("plugin returned null validation result") : List.copyOf(errors);
     }
 
     public List<PluginDescriptor> search(String query, PluginMode mode, PluginHook hook, String tag) {
