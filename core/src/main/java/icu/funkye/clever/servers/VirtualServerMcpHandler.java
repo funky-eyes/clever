@@ -8,6 +8,7 @@ import icu.funkye.clever.auth.AccessPolicy;
 import icu.funkye.clever.auth.AgentPrincipal;
 import icu.funkye.clever.auth.AuthService;
 import icu.funkye.clever.auth.AuthenticationException;
+import icu.funkye.clever.auth.CredentialType;
 import icu.funkye.clever.auth.PermissionPolicy;
 import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.grpc.GrpcMcpToolProvider;
@@ -106,7 +107,8 @@ public final class VirtualServerMcpHandler implements GatewayHandler {
             return unauthorized(e.getMessage());
         }
         if (authRequired && !human.authenticated()) return unauthorized("Authentication required");
-        if (agent.isPresent() && !human.authenticated()) {
+        if (agent.isPresent() && (!human.authenticated()
+                || human.credentialType() == CredentialType.BOOTSTRAP_SESSION)) {
             return unauthorized("End-user authentication is required with an agent credential");
         }
         Principal effective = agent.map(value -> value.constrain(human)).orElse(human);
