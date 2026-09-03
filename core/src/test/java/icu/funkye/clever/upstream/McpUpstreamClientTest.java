@@ -4,6 +4,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.sun.net.httpserver.HttpServer;
+import icu.funkye.clever.auth.CredentialType;
+import icu.funkye.clever.auth.Principal;
+import icu.funkye.clever.auth.UserRecord;
 import icu.funkye.clever.mcp.McpServiceException;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.observability.SpanData;
@@ -19,6 +22,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
@@ -33,6 +37,65 @@ class McpUpstreamClientTest {
         assertThatThrownBy(() -> McpUpstreamClient.readBounded(new ByteArrayInputStream(exact), exact.length - 1))
                 .isInstanceOf(McpServiceException.class)
                 .hasMessageContaining("CLEVER_UPSTREAM_MAX_RESPONSE_BYTES");
+    }
+
+    @Test
+    void signedIdentityOverridesCallerAndGatewaySpoofing() throws Exception {
+        AtomicReference<String> userId = new AtomicReference<>();
+        AtomicReference<String> email = new AtomicReference<>();
+        AtomicReference<String> teams = new AtomicReference<>();
+        AtomicReference<String> signature = new AtomicReference<>();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/mcp", exchange -> {
+            try {
+                userId.set(exchange.getRequestHeaders().getFirst("X-Forwarded-User-Id"));
+                email.set(exchange.getRequestHeaders().getFirst("X-Forwarded-User-Email"));
+                teams.set(exchange.getRequestHeaders().getFirst("X-Forwarded-User-Teams"));
+                signature.set(exchange.getRequestHeaders().getFirst("X-Forwarded-User-Signature"));
+                byte[] response = "{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"result\":{\"resultType\":\"complete\",\"tools\":[]}}"
+                        .getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("content-type", "application/json");
+                exchange.sendResponseHeaders(200, response.length);
+                exchange.getResponseBody().write(response);
+            } finally {
+                exchange.close();
+            }
+        });
+        server.start();
+        try {
+            HttpClient http = HttpClient.newHttpClient();
+            UpstreamTargetPolicy policy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
+            GatewayOAuthTokenProvider oauth = new GatewayOAuthTokenProvider(
+                    http, Duration.ofSeconds(5), 64 * 1024, 0, policy);
+            UserRecord user = new UserRecord("real-user", "real.name", "real@example.com", "Real User", null,
+                    true, false, 1, 1, 0);
+            IdentityPropagation propagation = IdentityPropagation.forTest(
+                    Set.of("127.0.0.1"), "0123456789abcdef0123456789abcdef",
+                    id -> Optional.of(user), () -> 1_800_000_000L);
+            McpUpstreamClient client = new McpUpstreamClient(http, Duration.ofSeconds(5), 64 * 1024,
+                    policy, oauth, PlatformRuntimeMetrics.disabled(), TelemetryTracer.disabled(), propagation);
+            GatewayRecord gateway = new GatewayRecord("g1", "gateway",
+                    "http://127.0.0.1:" + server.getAddress().getPort() + "/mcp", "streamable-http", "open", null,
+                    true, Visibility.PUBLIC, null, null,
+                    Map.of("X-Forwarded-User-Id", "gateway-spoof",
+                            "X-Forwarded-User-Signature", "v1=gateway-spoof"),
+                    List.of(), 1, 1, 1, 0, 0, 0);
+            Principal principal = new Principal(user.id(), CredentialType.SESSION, Set.of(),
+                    Set.of("team-2", "team-1"), false);
+            GatewayRequest incoming = new GatewayRequest("POST", "/mcp", null,
+                    Map.of("X-Forwarded-User-Id", List.of("caller-spoof"),
+                            "X-Forwarded-User-Email", List.of("caller@example.net")),
+                    new byte[0], null).withPrincipal(principal);
+
+            assertThat(client.invoke(gateway, "tools/list", null, null, incoming)).isNotNull();
+
+            assertThat(userId.get()).isEqualTo("real-user");
+            assertThat(email.get()).isEqualTo("real@example.com");
+            assertThat(teams.get()).isEqualTo("team-1,team-2");
+            assertThat(signature.get()).startsWith("v1=").doesNotContain("spoof");
+        } finally {
+            server.stop(0);
+        }
     }
 
     @Test
