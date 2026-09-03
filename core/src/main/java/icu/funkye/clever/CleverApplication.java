@@ -62,6 +62,7 @@ import icu.funkye.clever.subscriptions.NotificationJournal;
 import icu.funkye.clever.subscriptions.RegistryChangePublisher;
 import icu.funkye.clever.subscriptions.SubscriptionService;
 import icu.funkye.clever.upstream.GatewayOAuthTokenProvider;
+import icu.funkye.clever.upstream.IdentityPropagation;
 import icu.funkye.clever.upstream.McpUpstreamClient;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import org.slf4j.Logger;
@@ -100,7 +101,9 @@ public final class CleverApplication {
         GatewayOAuthStore gatewayOAuthStore = stores.find(GatewayOAuthStore.class).orElse(null);
         OAuthRuntimeMetrics oauthMetrics = new OAuthRuntimeMetrics();
         GatewayOAuthTokenProvider gatewayOAuth = new GatewayOAuthTokenProvider(config, gatewayOAuthStore, oauthMetrics);
-        McpUpstreamClient upstream = new McpUpstreamClient(config, gatewayOAuth, platformMetrics, telemetry);
+        IdentityPropagation identityPropagation = IdentityPropagation.fromSystem(identities);
+        McpUpstreamClient upstream = new McpUpstreamClient(
+                config, gatewayOAuth, platformMetrics, telemetry, identityPropagation);
         GatewayRegistryService gatewayRegistry = new GatewayRegistryService(store, upstream, registryChanges);
         SubscriptionService subscriptions = new SubscriptionService(auth, config.authRequired(), store, serverStore,
                 taskStore, upstream, notificationJournal, config, platformMetrics);
