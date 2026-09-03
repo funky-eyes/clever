@@ -51,6 +51,7 @@ import icu.funkye.clever.grpc.GrpcServiceStore;
 import icu.funkye.clever.governance.GatewayGovernanceApi;
 import icu.funkye.clever.governance.GatewayGovernanceService;
 import icu.funkye.clever.governance.GatewayGovernanceStore;
+import icu.funkye.clever.governance.ToolCircuitBreakerStore;
 import icu.funkye.clever.localcatalog.LocalCatalogStore;
 import icu.funkye.clever.localcatalog.LocalCatalogManagementApi;
 import icu.funkye.clever.localcatalog.OpenApiSchemaCompatibilityService;
@@ -85,6 +86,7 @@ import icu.funkye.clever.plugins.A2AAgentPluginBindingApi;
 import icu.funkye.clever.plugins.A2AAgentPluginBindingStore;
 import icu.funkye.clever.plugins.ToolPluginBindingApi;
 import icu.funkye.clever.plugins.ToolPluginBindingStore;
+import icu.funkye.clever.plugins.builtin.CircuitBreakerPlugin;
 import icu.funkye.clever.plugins.builtin.OutputLengthGuardPlugin;
 import icu.funkye.clever.plugins.builtin.RetryWithBackoffPlugin;
 import icu.funkye.clever.plugins.builtin.RateLimiterPlugin;
@@ -194,6 +196,8 @@ public final class CleverApplication {
         configuredPlugins.add(new SecretsDetection());
         configuredPlugins.add(new SQLSanitizer());
         configuredPlugins.add(new RetryWithBackoffPlugin());
+        ToolCircuitBreakerStore toolCircuitBreakerStore = stores.find(ToolCircuitBreakerStore.class).orElse(null);
+        if (toolCircuitBreakerStore != null) configuredPlugins.add(new CircuitBreakerPlugin(toolCircuitBreakerStore));
         if (rateLimitStore != null) {
             configuredPlugins.add(new RateLimiterPlugin(rateLimitStore));
             // Existing environment-backed whole-MCP limiter remains independent from per-tool bindings.
