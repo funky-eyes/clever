@@ -16,24 +16,45 @@ public final class AgentAuthJdbcModule implements JdbcMigrationModule {
 
     @Override
     public List<JdbcMigration> migrations(DatabaseDialect dialect) {
-        return List.of(new JdbcMigration(1, "API token purpose for agent credentials",
-                AgentAuthJdbcModule::addPurposeColumn));
+        return List.of(
+                new JdbcMigration(1, "API token purpose for agent credentials",
+                        AgentAuthJdbcModule::addPurposeColumn),
+                new JdbcMigration(2, "Bind durable tasks to their agent credential",
+                        AgentAuthJdbcModule::addTaskAgentColumn));
     }
 
     private static void addPurposeColumn(Connection connection) throws SQLException {
-        if (columnExists(connection, "clever_api_token", "purpose")) return;
+        addColumnIfMissing(connection, "clever_api_token", "purpose",
+                "ALTER TABLE clever_api_token ADD COLUMN purpose VARCHAR(16) NOT NULL DEFAULT 'USER'");
+    }
+
+    private static void addTaskAgentColumn(Connection connection) throws SQLException {
+        addColumnIfMissing(connection, "clever_task_binding", "agent_id",
+                "ALTER TABLE clever_task_binding ADD COLUMN agent_id VARCHAR(64)");
+    }
+
+    private static void addColumnIfMissing(Connection connection, String table, String column, String ddl)
+            throws SQLException {
+        if (columnExists(connection, table, column)) return;
         try (Statement statement = connection.createStatement()) {
-            statement.execute("ALTER TABLE clever_api_token ADD COLUMN purpose VARCHAR(16) NOT NULL DEFAULT 'USER'");
+            statement.execute(ddl);
         }
     }
 
     private static boolean columnExists(Connection connection, String table, String column) throws SQLException {
         DatabaseMetaData metadata = connection.getMetaData();
         String catalog = connection.getCatalog();
-        String schema = connection.getSchema();
+        String schema;
+        try {
+            schema = connection.getSchema();
+        } catch (SQLException | AbstractMethodError unsupported) {
+            schema = null;
+        }
         if (columnExists(metadata, catalog, schema, table, column)) return true;
-        if (columnExists(metadata, catalog, schema, table.toUpperCase(java.util.Locale.ROOT), column.toUpperCase(java.util.Locale.ROOT))) return true;
-        return columnExists(metadata, catalog, schema, table.toLowerCase(java.util.Locale.ROOT), column.toLowerCase(java.util.Locale.ROOT));
+        if (columnExists(metadata, catalog, schema, table.toUpperCase(java.util.Locale.ROOT),
+                column.toUpperCase(java.util.Locale.ROOT))) return true;
+        return columnExists(metadata, catalog, schema, table.toLowerCase(java.util.Locale.ROOT),
+                column.toLowerCase(java.util.Locale.ROOT));
     }
 
     private static boolean columnExists(DatabaseMetaData metadata, String catalog, String schema,
