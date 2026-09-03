@@ -1,6 +1,7 @@
 package icu.funkye.clever.plugins;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import java.util.List;
 import java.util.Set;
 
 /** Build-time Java plugin SPI. Runtime/external plugins use the same bounded pipeline through adapters. */
@@ -15,6 +16,11 @@ public interface CleverPlugin {
     default Set<String> tags() { return Set.of(); }
     default PluginMode mode() { return PluginMode.ENFORCE; }
     default int priority() { return 100; }
+
+    /** Return safe validation messages for a complete per-team/per-tool config object. */
+    default List<String> validateToolBindingConfig(JsonNode config) {
+        return config != null && config.isObject() ? List.of() : List.of("config must be a JSON object");
+    }
 
     default PluginDecision onMcpPreRequest(McpPreRequestContext context) {
         return PluginDecision.allow(null);
