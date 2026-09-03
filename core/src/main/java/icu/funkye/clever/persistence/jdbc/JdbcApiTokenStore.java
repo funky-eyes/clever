@@ -1,5 +1,6 @@
 package icu.funkye.clever.persistence.jdbc;
 
+import icu.funkye.clever.auth.ApiTokenPurpose;
 import icu.funkye.clever.auth.ApiTokenRecord;
 import icu.funkye.clever.auth.ApiTokenStore;
 import com.fasterxml.jackson.core.type.TypeReference;
@@ -24,10 +25,11 @@ public final class JdbcApiTokenStore implements ApiTokenStore {
 
     @Override
     public ApiTokenRecord create(ApiTokenRecord record) throws Exception {
-        String sql = "INSERT INTO clever_api_token (jti,subject,name,subject_name_hash,permissions_json,teams_json,is_admin,issued_at,expires_at,revoked_at) VALUES (?,?,?,?,?,?,?,?,?,?)";
+        String sql = "INSERT INTO clever_api_token (jti,subject,name,purpose,subject_name_hash,permissions_json,teams_json,is_admin,issued_at,expires_at,revoked_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)";
         try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
             int i = 1;
             ps.setString(i++, record.jti()); ps.setString(i++, record.subject()); ps.setString(i++, record.name());
+            ps.setString(i++, record.purpose().name());
             ps.setString(i++, StableKeyHash.composite(record.subject(), record.name()));
             ps.setString(i++, JSON.writeValueAsString(record.permissions()));
             if (record.teams() == null) ps.setNull(i++, Types.VARCHAR); else ps.setString(i++, JSON.writeValueAsString(record.teams()));
@@ -74,6 +76,7 @@ public final class JdbcApiTokenStore implements ApiTokenStore {
         long revoked = rs.getLong("revoked_at");
         Long revokedAt = rs.wasNull() ? null : revoked;
         return new ApiTokenRecord(rs.getString("jti"), rs.getString("subject"), rs.getString("name"),
+                ApiTokenPurpose.valueOf(rs.getString("purpose")),
                 JSON.readValue(rs.getString("permissions_json"), STRING_SET), teams, rs.getBoolean("is_admin"),
                 rs.getLong("issued_at"), rs.getLong("expires_at"), revokedAt);
     }
