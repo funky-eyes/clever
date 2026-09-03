@@ -3,6 +3,7 @@ package icu.funkye.clever.persistence.jdbc;
 import icu.funkye.clever.ratelimit.RateLimitAlgorithm;
 import icu.funkye.clever.ratelimit.RateLimitResult;
 import icu.funkye.clever.ratelimit.RateLimitStore;
+import java.math.BigInteger;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -47,7 +48,14 @@ public final class JdbcRateLimitStore implements RateLimitStore {
     @Override
     public RateLimitResult acquire(String policyId, String scopeHash, long nowEpochMilli,
                                    int limit, long periodMillis, RateLimitAlgorithm algorithm) throws Exception {
-        validateAlgorithm(policyId, scopeHash, nowEpochMilli, limit, periodMillis, algorithm);
+        return acquire(policyId, scopeHash, nowEpochMilli, limit, periodMillis, limit, algorithm);
+    }
+
+    @Override
+    public RateLimitResult acquire(String policyId, String scopeHash, long nowEpochMilli,
+                                   int limit, long periodMillis, int burst,
+                                   RateLimitAlgorithm algorithm) throws Exception {
+        validateAlgorithm(policyId, scopeHash, nowEpochMilli, limit, periodMillis, burst, algorithm);
         if (algorithm == RateLimitAlgorithm.FIXED_WINDOW) {
             long nowSeconds = Math.floorDiv(nowEpochMilli, 1000L);
             long periodSeconds = periodMillis / 1000L;
@@ -63,7 +71,7 @@ public final class JdbcRateLimitStore implements RateLimitStore {
                     case SLIDING_WINDOW -> acquireSlidingInTransaction(
                             connection, policyId, scopeHash, nowEpochMilli, limit, periodMillis);
                     case TOKEN_BUCKET -> acquireTokenBucketInTransaction(
-                            connection, policyId, scopeHash, nowEpochMilli, limit, periodMillis);
+                            connection, policyId, scopeHash, nowEpochMilli, limit, periodMillis, burst);
                     case FIXED_WINDOW -> throw new IllegalStateException("fixed window dispatched unexpectedly");
                 };
                 connection.commit();
@@ -97,8 +105,6 @@ public final class JdbcRateLimitStore implements RateLimitStore {
             insertFirst(connection, policyId, scopeHash, windowStart, resetAt);
             return new RateLimitResult(true, Math.max(0, limit - 1L), resetAt);
         } catch (SQLException insertFailure) {
-            // PostgreSQL marks a transaction failed after a uniqueness error. Roll back to a savepoint before
-            // inspecting the row that a concurrent replica inserted, then retry the same atomic increment.
             connection.rollback(savepoint);
             if (incrementIfAllowed(connection, policyId, scopeHash, windowStart, resetAt, limit) == 1) {
                 return allowed(readCount(connection, policyId, scopeHash, windowStart), resetAt, limit);
@@ -157,21 +163,21 @@ public final class JdbcRateLimitStore implements RateLimitStore {
 
     private static RateLimitResult acquireTokenBucketInTransaction(Connection connection, String policyId,
                                                                    String scopeHash, long nowMillis,
-                                                                   int limit, long periodMillis) throws SQLException {
-        long capacityMicros = Math.multiplyExact((long) limit, TOKEN_MICROS);
+                                                                   int rate, long periodMillis, int burst)
+            throws SQLException {
+        long capacityMicros = Math.multiplyExact((long) burst, TOKEN_MICROS);
+        long rateMicros = Math.multiplyExact((long) rate, TOKEN_MICROS);
         long expiresAt = toEpochSecondCeil(Math.addExact(nowMillis, Math.multiplyExact(periodMillis, 2L)));
         State state = lockState(connection, policyId, scopeHash, RateLimitAlgorithm.TOKEN_BUCKET,
                 capacityMicros, nowMillis, expiresAt);
 
         long elapsed = Math.max(0L, nowMillis - state.lastRefillAt());
-        // Once one full period elapsed the bucket is full, so bounding elapsed also bounds multiplication.
-        long boundedElapsed = Math.min(elapsed, periodMillis);
-        long refill = Math.floorDiv(Math.multiplyExact(boundedElapsed, capacityMicros), periodMillis);
-        long available = Math.min(capacityMicros, Math.addExact(state.balanceMicros(), refill));
+        long refill = scaledFloor(elapsed, rateMicros, periodMillis);
+        long available = Math.min(capacityMicros, saturatedAdd(state.balanceMicros(), refill));
 
         if (available < TOKEN_MICROS) {
             long needed = TOKEN_MICROS - available;
-            long waitMillis = ceilDivPositive(Math.multiplyExact(needed, periodMillis), capacityMicros);
+            long waitMillis = scaledCeil(needed, periodMillis, rateMicros);
             touchState(connection, policyId, scopeHash, available, nowMillis, expiresAt);
             return new RateLimitResult(false, 0, toEpochSecondCeil(Math.addExact(nowMillis, waitMillis)));
         }
@@ -179,7 +185,7 @@ public final class JdbcRateLimitStore implements RateLimitStore {
         long remainingMicros = available - TOKEN_MICROS;
         touchState(connection, policyId, scopeHash, remainingMicros, nowMillis, expiresAt);
         long missingToFull = capacityMicros - remainingMicros;
-        long refillToFullMillis = ceilDivPositive(Math.multiplyExact(missingToFull, periodMillis), capacityMicros);
+        long refillToFullMillis = scaledCeil(missingToFull, periodMillis, rateMicros);
         return new RateLimitResult(true, Math.floorDiv(remainingMicros, TOKEN_MICROS),
                 toEpochSecondCeil(Math.addExact(nowMillis, refillToFullMillis)));
     }
@@ -355,10 +361,12 @@ public final class JdbcRateLimitStore implements RateLimitStore {
     }
 
     private static void validateAlgorithm(String policyId, String scopeHash, long nowMillis,
-                                          int limit, long periodMillis, RateLimitAlgorithm algorithm) {
+                                          int limit, long periodMillis, int burst,
+                                          RateLimitAlgorithm algorithm) {
         validateIdentity(policyId, scopeHash);
         if (nowMillis <= 0) throw new IllegalArgumentException("rate-limit time must be positive");
         if (limit < 1 || limit > MAX_LIMIT) throw new IllegalArgumentException("rate-limit limit is out of range");
+        if (burst < 1 || burst > MAX_LIMIT) throw new IllegalArgumentException("rate-limit burst is out of range");
         if (periodMillis < 1000 || periodMillis > MAX_PERIOD_MILLIS || periodMillis % 1000 != 0) {
             throw new IllegalArgumentException("rate-limit period must be whole seconds between 1 second and 1 day");
         }
@@ -379,9 +387,23 @@ public final class JdbcRateLimitStore implements RateLimitStore {
         return Math.floorDiv(Math.addExact(epochMillis, 999L), 1000L);
     }
 
-    private static long ceilDivPositive(long numerator, long denominator) {
-        if (numerator < 0 || denominator <= 0) throw new IllegalArgumentException("positive division required");
-        return numerator == 0 ? 0 : 1L + Math.floorDiv(numerator - 1L, denominator);
+    private static long scaledFloor(long left, long right, long divisor) {
+        if (left < 0 || right < 0 || divisor <= 0) throw new IllegalArgumentException("positive scaling required");
+        return BigInteger.valueOf(left).multiply(BigInteger.valueOf(right))
+                .divide(BigInteger.valueOf(divisor)).longValueExact();
+    }
+
+    private static long scaledCeil(long left, long right, long divisor) {
+        if (left < 0 || right < 0 || divisor <= 0) throw new IllegalArgumentException("positive scaling required");
+        if (left == 0 || right == 0) return 0L;
+        BigInteger numerator = BigInteger.valueOf(left).multiply(BigInteger.valueOf(right));
+        BigInteger denominator = BigInteger.valueOf(divisor);
+        return numerator.add(denominator).subtract(BigInteger.ONE).divide(denominator).longValueExact();
+    }
+
+    private static long saturatedAdd(long left, long right) {
+        if (right > 0 && left > Long.MAX_VALUE - right) return Long.MAX_VALUE;
+        return left + right;
     }
 
     private record State(String algorithm, long balanceMicros, long lastRefillAt) {}
