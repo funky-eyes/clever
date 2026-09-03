@@ -26,7 +26,9 @@ jobs:
           cache: 'maven'
 
       - name: Wire tool plugin bindings into runtime
-        run: python3 .github/scripts/wire_tool_plugin_bindings_040.py
+        run: |
+          python3 .github/scripts/wire_tool_plugin_bindings_040.py
+          python3 .github/scripts/fix_tool_plugin_bindings_040.py
 
       - name: Run binding store regression
         run: mvn -B -ntp -pl core -am -Dtest=JdbcToolPluginBindingStoreTest -Dsurefire.failIfNoSpecifiedTests=false test
