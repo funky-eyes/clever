@@ -1,5 +1,6 @@
 package icu.funkye.clever.upstream;
 
+import icu.funkye.clever.auth.AgentPrincipal;
 import icu.funkye.clever.auth.CredentialType;
 import icu.funkye.clever.auth.IdentityStore;
 import icu.funkye.clever.auth.Principal;
@@ -20,11 +21,12 @@ import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 
 /**
- * Emits a bounded, HMAC-authenticated end-user identity envelope to explicitly trusted upstream hosts.
- * Caller supplied X-Forwarded-User-* values are never accepted by {@link McpUpstreamClient}.
+ * Emits a bounded, HMAC-authenticated end-user/agent identity envelope to explicitly trusted upstream hosts.
+ * Caller supplied X-Forwarded-User-* / X-Forwarded-Agent-* values are never accepted by {@link McpUpstreamClient}.
  */
 public final class IdentityPropagation {
     static final String HEADER_PREFIX = "x-forwarded-user-";
+    static final String AGENT_HEADER_PREFIX = "x-forwarded-agent-";
     private static final int MAX_TEAMS = 128;
     private static final int MAX_TEAMS_BYTES = 4096;
     private static final int MAX_VALUE_BYTES = 1024;
@@ -77,7 +79,16 @@ public final class IdentityPropagation {
                 users, epochSeconds);
     }
 
+    /** Preserves the v1 user-only contract for callers that do not have a second agent identity. */
     public Map<String, String> headers(URI target, Principal principal) throws Exception {
+        return headers(target, principal, null);
+    }
+
+    /**
+     * Emits v1 for a user-only request and v2 when an agent credential is present. The v2 canonical payload
+     * signs the user and agent fields together, preventing either identity from being substituted independently.
+     */
+    public Map<String, String> headers(URI target, Principal principal, AgentPrincipal agent) throws Exception {
         if (!enabled || target == null || principal == null || !propagatable(principal.credentialType())) {
             return Map.of();
         }
@@ -91,34 +102,70 @@ public final class IdentityPropagation {
         String userId = safe(user.id(), "user id");
         String username = safe(user.username(), "username");
         String email = user.email() == null ? "" : safe(user.email(), "email");
-        String teams = teams(principal.teams());
-        String scope = principal.teams() == null ? "global" : "scoped";
+        String userTeams = teams(principal.teams());
+        String userScope = principal.teams() == null ? "global" : "scoped";
         String credential = principal.credentialType().name().toLowerCase(Locale.ROOT);
         long issuedAt = epochSeconds.getAsLong();
         if (issuedAt <= 0) throw new IllegalStateException("Identity propagation clock returned an invalid timestamp");
         String targetBinding = targetBinding(target);
 
-        String canonical = String.join("\n",
-                "clever-identity-v1",
-                "POST",
-                targetBinding,
-                Long.toString(issuedAt),
-                userId,
-                username,
-                email,
-                teams,
-                credential,
-                scope);
-        String signature = "v1=" + hmac(secret, canonical);
+        String version;
+        String canonical;
+        String agentId = "";
+        String agentName = "";
+        String agentTeams = "";
+        String agentScope = "";
+        if (agent == null) {
+            version = "v1";
+            canonical = String.join("\n",
+                    "clever-identity-v1",
+                    "POST",
+                    targetBinding,
+                    Long.toString(issuedAt),
+                    userId,
+                    username,
+                    email,
+                    userTeams,
+                    credential,
+                    userScope);
+        } else {
+            version = "v2";
+            agentId = safe(agent.id(), "agent id");
+            agentName = safe(agent.name(), "agent name");
+            agentTeams = teams(agent.teams());
+            agentScope = agent.teams() == null ? "global" : "scoped";
+            canonical = String.join("\n",
+                    "clever-identity-v2",
+                    "POST",
+                    targetBinding,
+                    Long.toString(issuedAt),
+                    userId,
+                    username,
+                    email,
+                    userTeams,
+                    credential,
+                    userScope,
+                    agentId,
+                    agentName,
+                    agentTeams,
+                    agentScope);
+        }
+        String signature = version + "=" + hmac(secret, canonical);
 
         LinkedHashMap<String, String> headers = new LinkedHashMap<>();
         headers.put("X-Forwarded-User-Id", userId);
         headers.put("X-Forwarded-User-Name", username);
         if (!email.isEmpty()) headers.put("X-Forwarded-User-Email", email);
-        if (!teams.isEmpty()) headers.put("X-Forwarded-User-Teams", teams);
-        headers.put("X-Forwarded-User-Scope", scope);
+        if (!userTeams.isEmpty()) headers.put("X-Forwarded-User-Teams", userTeams);
+        headers.put("X-Forwarded-User-Scope", userScope);
         headers.put("X-Forwarded-User-Credential-Type", credential);
         headers.put("X-Forwarded-User-Timestamp", Long.toString(issuedAt));
+        if (agent != null) {
+            headers.put("X-Forwarded-Agent-Id", agentId);
+            headers.put("X-Forwarded-Agent-Name", agentName);
+            if (!agentTeams.isEmpty()) headers.put("X-Forwarded-Agent-Teams", agentTeams);
+            headers.put("X-Forwarded-Agent-Scope", agentScope);
+        }
         headers.put("X-Forwarded-User-Signature", signature);
         return Map.copyOf(headers);
     }
