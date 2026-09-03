@@ -1,8 +1,9 @@
 package icu.funkye.clever.plugins;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import java.util.Set;
 
-/** Build-time Java plugin SPI. Runtime/external plugins use a separate MCP adapter in later milestones. */
+/** Build-time Java plugin SPI. Runtime/external plugins use the same bounded pipeline through adapters. */
 public interface CleverPlugin {
     String name();
 
@@ -23,8 +24,18 @@ public interface CleverPlugin {
         return PluginDecision.allow(context.arguments());
     }
 
+    /** Per-team/per-tool binding entry point. Existing plugins remain source-compatible. */
+    default PluginDecision onToolPreInvoke(ToolPreInvokeContext context, JsonNode config) {
+        return onToolPreInvoke(context);
+    }
+
     default PluginDecision onToolPostInvoke(ToolPostInvokeContext context) {
         return PluginDecision.allow(context.result());
+    }
+
+    /** Per-team/per-tool binding entry point. Existing plugins remain source-compatible. */
+    default PluginDecision onToolPostInvoke(ToolPostInvokeContext context, JsonNode config) {
+        return onToolPostInvoke(context);
     }
 
     default PluginDecision onPromptPreFetch(PromptPreFetchContext context) {
