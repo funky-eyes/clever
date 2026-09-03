@@ -43,8 +43,9 @@ public final class PluginPipeline implements AutoCloseable {
         this.timeout = resolved.timeout();
         this.stageTimeout = resolved.stageTimeout();
         this.toolBindings = toolBindings;
-        this.executor = registry.globallyEnabled()
-                && (registry.hasExecutablePlugins() || (toolBindings != null && registry.hasInstalledPlugins()))
+        // Keep the bounded executor alive even when runtime state starts disabled: an admin can enable
+        // plugins without restarting the process. Hook resolution still returns an empty stage while disabled.
+        this.executor = registry.hasInstalledPlugins()
                 ? Executors.newVirtualThreadPerTaskExecutor() : null;
         this.permits = executor == null ? null : new Semaphore(resolved.maxConcurrent(), true);
     }
@@ -154,6 +155,7 @@ public final class PluginPipeline implements AutoCloseable {
 
     private List<ToolExecution> toolExecutions(PluginHook hook, String activeTeamId, String toolName)
             throws PluginExecutionException {
+        if (!registry.globallyEnabled()) return List.of();
         List<PluginRegistry.RuntimePlugin> globals = registry.runtimePlugins(hook);
         if (toolBindings == null || activeTeamId == null || activeTeamId.isBlank()) {
             return globals.stream().map(runtime -> new ToolExecution(runtime, null, false)).toList();

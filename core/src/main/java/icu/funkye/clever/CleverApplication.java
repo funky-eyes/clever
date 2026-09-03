@@ -80,6 +80,7 @@ import icu.funkye.clever.plugins.ExternalMcpPluginSettings;
 import icu.funkye.clever.plugins.PluginExecutionSettings;
 import icu.funkye.clever.plugins.PluginPipeline;
 import icu.funkye.clever.plugins.PluginRegistry;
+import icu.funkye.clever.plugins.PluginRuntimeStore;
 import icu.funkye.clever.plugins.ToolPluginBindingApi;
 import icu.funkye.clever.plugins.ToolPluginBindingStore;
 import icu.funkye.clever.plugins.builtin.OutputLengthGuardPlugin;
@@ -194,7 +195,8 @@ public final class CleverApplication {
             // Existing environment-backed whole-MCP limiter remains independent from per-tool bindings.
             configuredPlugins.add(new DistributedRateLimitPlugin(rateLimitSettings, rateLimitStore));
         }
-        PluginRegistry plugins = PluginRegistry.discoverFromSystem(configuredPlugins);
+        PluginRuntimeStore pluginRuntimeStore = stores.find(PluginRuntimeStore.class).orElse(null);
+        PluginRegistry plugins = PluginRegistry.discoverFromSystem(configuredPlugins, pluginRuntimeStore);
         ToolPluginBindingStore toolPluginBindings = stores.find(ToolPluginBindingStore.class).orElse(null);
         PluginPipeline pluginPipeline = new PluginPipeline(
                 plugins, PluginExecutionSettings.fromSystem(), toolPluginBindings);
@@ -245,7 +247,7 @@ public final class CleverApplication {
         new WorkloadManagementApi(auth, workloadStore, workloadCredentials, audit).register(router);
         new SearchApi(auth, store, identities, serverStore, roots, localCatalog, a2aAgents).register(router);
         new CatalogApi(auth, store, gatewayRegistry, identities, config).register(router);
-        new PluginApi(auth, plugins).register(router);
+        new PluginApi(auth, plugins, pluginRuntimeStore, audit).register(router);
         if (toolPluginBindings != null) {
             new ToolPluginBindingApi(auth, identities, plugins, toolPluginBindings, audit).register(router);
         }
