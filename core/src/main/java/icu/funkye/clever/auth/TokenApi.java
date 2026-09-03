@@ -82,6 +82,7 @@ public final class TokenApi {
             throw new IllegalArgumentException("name is required and must be a non-empty string");
         }
         String name = nameNode.asText();
+        ApiTokenPurpose purpose = purpose(body);
 
         Set<String> permissions = permissions(body);
         Principal caller = request.principal();
@@ -110,8 +111,10 @@ public final class TokenApi {
         if (days < 1 || days > 3650) throw new IllegalArgumentException("expires_in_days must be between 1 and 3650");
         long expires = Math.addExact(now, Math.multiplyExact(days, 86_400L));
         String jti = UUID.randomUUID().toString();
-        boolean admin = caller.adminBypass();
-        ApiTokenRecord record = new ApiTokenRecord(jti, caller.subject(), name, permissions, teams, admin, now, expires, null);
+        // Agent credentials are constraints, never management/admin-bypass identities by themselves.
+        boolean admin = purpose == ApiTokenPurpose.USER && caller.adminBypass();
+        ApiTokenRecord record = new ApiTokenRecord(jti, caller.subject(), name, purpose,
+                permissions, teams, admin, now, expires, null);
         try { store.create(record); }
         catch (Exception e) {
             if (e.getMessage() != null && e.getMessage().toLowerCase().contains("unique")) return error(409, "A token with this name already exists");
@@ -145,6 +148,13 @@ public final class TokenApi {
         return changed ? GatewayResponse.empty(204) : error(404, "Token not found or already revoked");
     }
 
+    private static ApiTokenPurpose purpose(JsonNode body) {
+        JsonNode value = body.get("purpose");
+        if (value == null || value.isNull()) return ApiTokenPurpose.USER;
+        if (!value.isTextual()) throw new IllegalArgumentException("purpose must be user or agent");
+        return ApiTokenPurpose.parse(value.asText());
+    }
+
     private static Set<String> permissions(JsonNode body) {
         JsonNode node = body.path("permissions");
         if (!node.isArray()) node = body.path("scope").path("permissions");
@@ -157,7 +167,7 @@ public final class TokenApi {
         return Set.copyOf(result);
     }
 
-    /** Missing team scope means public-only; explicit teams:null requests admin bypass. */
+    /** Missing team scope means public-only; explicit teams:null requests admin bypass/global scope. */
     private static Set<String> teams(JsonNode body) {
         if (body.has("teams")) {
             if (body.get("teams").isNull()) return null;
@@ -182,6 +192,7 @@ public final class TokenApi {
     private static ObjectNode tokenJson(ApiTokenRecord record) {
         ObjectNode node = JSON.createObjectNode();
         node.put("id", record.jti()); node.put("name", record.name()); node.put("subject", record.subject());
+        node.put("purpose", record.purpose().wireValue());
         node.set("permissions", JSON.valueToTree(record.permissions()));
         if (record.teams() == null) node.putNull("teams"); else node.set("teams", JSON.valueToTree(record.teams()));
         node.put("is_admin", record.admin()); node.put("created_at", record.issuedAt()); node.put("expires_at", record.expiresAt());
