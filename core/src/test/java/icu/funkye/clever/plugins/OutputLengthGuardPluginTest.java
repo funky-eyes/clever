@@ -51,7 +51,7 @@ class OutputLengthGuardPluginTest {
 
     @Test
     void blockStrategyRejectsOversizedOutputButPreservesNumericStrings() throws Exception {
-        JsonNode config = JSON.readTree("""{"max_chars":5,"strategy":"block"}""");
+        JsonNode config = JSON.readTree("{\"max_chars\":5,\"strategy\":\"block\"}");
         PluginDecision blocked = plugin.onToolPostInvoke(context(JSON.getNodeFactory().textNode("abcdef")), config);
         PluginDecision numeric = plugin.onToolPostInvoke(context(JSON.getNodeFactory().textNode("123456789")), config);
 
@@ -63,11 +63,11 @@ class OutputLengthGuardPluginTest {
 
     @Test
     void validatesContextForgeBindingConfigBounds() throws Exception {
-        assertThat(plugin.validateToolBindingConfig(JSON.readTree("""{"chars_per_token":11}""")))
+        assertThat(plugin.validateToolBindingConfig(JSON.readTree("{\"chars_per_token\":11}")))
                 .singleElement().asString().contains("chars_per_token");
-        assertThat(plugin.validateToolBindingConfig(JSON.readTree("""{"min_chars":10,"max_chars":5}""")))
+        assertThat(plugin.validateToolBindingConfig(JSON.readTree("{\"min_chars\":10,\"max_chars\":5}")))
                 .singleElement().asString().contains("min_chars");
-        assertThat(plugin.validateToolBindingConfig(JSON.readTree("""{"max_chars":1000,"strategy":"truncate"}""")))
+        assertThat(plugin.validateToolBindingConfig(JSON.readTree("{\"max_chars\":1000,\"strategy\":\"truncate\"}")))
                 .isEmpty();
     }
 
