@@ -27,7 +27,7 @@ jobs:
 
       - name: Wire tool plugin bindings into runtime
         run: |
-          # v3: run against the current backend head after built-in policy plugins landed.
+          # v4: includes built-in plugin regression fixes and runs without concurrent branch writes.
           python3 .github/scripts/wire_tool_plugin_bindings_040.py
           python3 .github/scripts/fix_tool_plugin_bindings_040.py
 
