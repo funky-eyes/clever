@@ -3,6 +3,7 @@ package icu.funkye.clever.audit;
 /** Bounded filter set for compliance audit retrieval. */
 public record AuditQuery(
         String userId,
+        String agentId,
         AuditAction action,
         String resourceType,
         String resourceId,
@@ -20,12 +21,20 @@ public record AuditQuery(
             throw new IllegalArgumentException("from must not be greater than to");
         }
         userId = blankToNull(userId);
+        agentId = blankToNull(agentId);
         resourceType = blankToNull(resourceType);
         resourceId = blankToNull(resourceId);
     }
 
+    /** Compatibility constructor for pre-Agent audit queries. */
+    public AuditQuery(String userId, AuditAction action, String resourceType, String resourceId,
+                      Boolean success, Long fromTimestamp, Long toTimestamp, int limit, int offset) {
+        this(userId, null, action, resourceType, resourceId, success,
+                fromTimestamp, toTimestamp, limit, offset);
+    }
+
     public static AuditQuery latest(int limit) {
-        return new AuditQuery(null, null, null, null, null, null, null, limit, 0);
+        return new AuditQuery(null, null, null, null, null, null, null, null, limit, 0);
     }
 
     private static String blankToNull(String value) {
