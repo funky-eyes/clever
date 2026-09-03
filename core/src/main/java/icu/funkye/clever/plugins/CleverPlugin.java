@@ -15,6 +15,10 @@ public interface CleverPlugin {
     default PluginMode mode() { return PluginMode.ENFORCE; }
     default int priority() { return 100; }
 
+    default PluginDecision onMcpPreRequest(McpPreRequestContext context) {
+        return PluginDecision.allow(null);
+    }
+
     default PluginDecision onToolPreInvoke(ToolPreInvokeContext context) {
         return PluginDecision.allow(context.arguments());
     }
