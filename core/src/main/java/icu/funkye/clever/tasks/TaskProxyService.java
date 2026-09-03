@@ -96,7 +96,8 @@ public final class TaskProxyService {
                     nextPollAt,
                     TaskStatusFingerprint.of(rewritten),
                     null,
-                    null);
+                    null,
+                    request.agentPrincipal() == null ? null : request.agentPrincipal().id());
             tasks.create(binding);
             metrics.observeTask("bind", "success", started);
             return rewritten;
@@ -201,7 +202,11 @@ public final class TaskProxyService {
         if (binding.creatorSubject() != null && !binding.creatorSubject().equals(principal.subject())) {
             throw new McpServiceException(-32602, "Task not found");
         }
-        if (!PermissionPolicy.can(principal, binding.requiredPermission(), binding.visibility(),
+        if (binding.agentId() != null
+                && (request.agentPrincipal() == null || !binding.agentId().equals(request.agentPrincipal().id()))) {
+            throw new McpServiceException(-32602, "Task not found");
+        }
+        if (!PermissionPolicy.can(request, binding.requiredPermission(), binding.visibility(),
                 binding.teamId(), binding.ownerId())) {
             throw new McpServiceException(-32602, "Task not found");
         }
@@ -210,7 +215,7 @@ public final class TaskProxyService {
         if (binding.sourceEntityId() != null) {
             current = registry.getTool(binding.sourceEntityId())
                     .orElseThrow(() -> new McpServiceException(-32602, "Task not found"));
-            if (!current.enabled() || !PermissionPolicy.can(principal, binding.requiredPermission(), current.visibility(),
+            if (!current.enabled() || !PermissionPolicy.can(request, binding.requiredPermission(), current.visibility(),
                     current.teamId(), current.ownerId())) {
                 throw new McpServiceException(-32602, "Task not found");
             }
@@ -220,7 +225,7 @@ public final class TaskProxyService {
             if (servers == null) throw new McpServiceException(-32602, "Task not found");
             ServerRecord server = servers.get(binding.serverId())
                     .orElseThrow(() -> new McpServiceException(-32602, "Task not found"));
-            if (!server.enabled() || !PermissionPolicy.can(principal, "servers.use", server.visibility(),
+            if (!server.enabled() || !PermissionPolicy.can(request, "servers.use", server.visibility(),
                     server.teamId(), server.ownerId())) {
                 throw new McpServiceException(-32602, "Task not found");
             }
