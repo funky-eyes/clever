@@ -43,6 +43,7 @@ public final class McpUpstreamClient {
     private final GatewayOAuthTokenProvider oauthTokenProvider;
     private final PlatformRuntimeMetrics metrics;
     private final TelemetryTracer tracer;
+    private final IdentityPropagation identityPropagation;
     private final AtomicLong ids = new AtomicLong();
 
     public McpUpstreamClient(CleverConfig config) {
@@ -64,6 +65,12 @@ public final class McpUpstreamClient {
 
     public McpUpstreamClient(CleverConfig config, GatewayOAuthTokenProvider oauthTokenProvider,
                              PlatformRuntimeMetrics metrics, TelemetryTracer tracer) {
+        this(config, oauthTokenProvider, metrics, tracer, IdentityPropagation.disabled());
+    }
+
+    public McpUpstreamClient(CleverConfig config, GatewayOAuthTokenProvider oauthTokenProvider,
+                             PlatformRuntimeMetrics metrics, TelemetryTracer tracer,
+                             IdentityPropagation identityPropagation) {
         this.client = HttpClient.newBuilder()
                 .connectTimeout(config.upstreamConnectTimeout())
                 .followRedirects(HttpClient.Redirect.NEVER)
@@ -76,6 +83,7 @@ public final class McpUpstreamClient {
         this.oauthTokenProvider = java.util.Objects.requireNonNull(oauthTokenProvider, "oauthTokenProvider");
         this.metrics = java.util.Objects.requireNonNull(metrics, "metrics");
         this.tracer = java.util.Objects.requireNonNull(tracer, "tracer");
+        this.identityPropagation = java.util.Objects.requireNonNull(identityPropagation, "identityPropagation");
     }
 
     McpUpstreamClient(HttpClient client, Duration requestTimeout, int maxResponseBytes,
@@ -94,6 +102,14 @@ public final class McpUpstreamClient {
     McpUpstreamClient(HttpClient client, Duration requestTimeout, int maxResponseBytes,
                       UpstreamTargetPolicy targetPolicy, GatewayOAuthTokenProvider oauthTokenProvider,
                       PlatformRuntimeMetrics metrics, TelemetryTracer tracer) {
+        this(client, requestTimeout, maxResponseBytes, targetPolicy, oauthTokenProvider, metrics, tracer,
+                IdentityPropagation.disabled());
+    }
+
+    McpUpstreamClient(HttpClient client, Duration requestTimeout, int maxResponseBytes,
+                      UpstreamTargetPolicy targetPolicy, GatewayOAuthTokenProvider oauthTokenProvider,
+                      PlatformRuntimeMetrics metrics, TelemetryTracer tracer,
+                      IdentityPropagation identityPropagation) {
         this.client = client;
         this.requestTimeout = requestTimeout;
         this.maxResponseBytes = maxResponseBytes;
@@ -101,6 +117,7 @@ public final class McpUpstreamClient {
         this.oauthTokenProvider = oauthTokenProvider;
         this.metrics = java.util.Objects.requireNonNull(metrics, "metrics");
         this.tracer = java.util.Objects.requireNonNull(tracer, "tracer");
+        this.identityPropagation = java.util.Objects.requireNonNull(identityPropagation, "identityPropagation");
     }
 
     /** Validates static Gateway/IdP egress boundaries without performing caller-scoped authentication. */
@@ -149,7 +166,7 @@ public final class McpUpstreamClient {
         if (inbound != null) {
             inbound.headers().forEach((header, values) -> {
                 String lower = header.toLowerCase(Locale.ROOT);
-                if (removed.contains(lower) || PROTECTED_HEADERS.contains(lower)) return;
+                if (removed.contains(lower) || isProtectedHeader(lower)) return;
                 if (!(lower.startsWith("mcp-param-") || PASSTHROUGH_HEADERS.contains(lower))) return;
                 if (tracer.enabled() && ("traceparent".equals(lower) || "tracestate".equals(lower))) return;
                 for (String value : values) builder.header(header, value);
@@ -158,13 +175,16 @@ public final class McpUpstreamClient {
         boolean oauth = "oauth".equals(gateway.authType());
         for (Map.Entry<String, String> entry : gateway.addHeaders().entrySet()) {
             String lower = entry.getKey().toLowerCase(Locale.ROOT);
-            if (removed.contains(lower) || PROTECTED_HEADERS.contains(lower)) continue;
+            if (removed.contains(lower) || isProtectedHeader(lower)) continue;
             // OAuth owns the upstream Authorization header. Never let a stale static credential
             // override the freshly acquired token.
             if (oauth && "authorization".equals(lower)) continue;
             builder.header(entry.getKey(), entry.getValue());
         }
         Principal upstreamPrincipal = inbound == null ? Principal.anonymous() : inbound.principal();
+        for (Map.Entry<String, String> entry : identityPropagation.headers(uri, upstreamPrincipal).entrySet()) {
+            builder.setHeader(entry.getKey(), entry.getValue());
+        }
         String inboundAuthorization = inbound == null ? null : inbound.header("authorization");
         if (oauth) {
             builder.setHeader("authorization", "Bearer "
@@ -351,6 +371,10 @@ public final class McpUpstreamClient {
     private static String mediaType(String value) {
         int semicolon = value.indexOf(';');
         return (semicolon < 0 ? value : value.substring(0, semicolon)).trim().toLowerCase(Locale.ROOT);
+    }
+
+    private static boolean isProtectedHeader(String lower) {
+        return PROTECTED_HEADERS.contains(lower) || lower.startsWith(IdentityPropagation.HEADER_PREFIX);
     }
 
     private static Set<String> lowerSet(Iterable<String> values) {
