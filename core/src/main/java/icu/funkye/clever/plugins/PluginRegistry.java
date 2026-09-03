@@ -5,6 +5,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.ServiceLoader;
 import java.util.Set;
 
@@ -47,10 +48,33 @@ public final class PluginRegistry {
 
     public boolean globallyEnabled() { return globallyEnabled; }
     public List<PluginDescriptor> plugins() { return plugins; }
+    boolean hasInstalledPlugins() { return globallyEnabled && !runtimePlugins.isEmpty(); }
     boolean hasExecutablePlugins() { return globallyEnabled && runtimePlugins.stream().anyMatch(v -> v.mode() != PluginMode.DISABLED); }
     List<RuntimePlugin> runtimePlugins(PluginHook hook) {
         if (!globallyEnabled) return List.of();
         return runtimePlugins.stream().filter(v -> v.mode() != PluginMode.DISABLED && v.hooks().contains(hook)).toList();
+    }
+
+    /** Resolve by public name, kind/class name, or simple class name. Bindings may enable a globally disabled plugin. */
+    Optional<RuntimePlugin> installedRuntime(String pluginId) {
+        String requested = normalize(pluginId);
+        if (!globallyEnabled || requested == null) return Optional.empty();
+        return runtimePlugins.stream().filter(runtime ->
+                        normalize(runtime.descriptor().name()).equals(requested)
+                                || normalize(runtime.descriptor().kind()).equals(requested)
+                                || normalize(simpleName(runtime.descriptor().kind())).equals(requested))
+                .findFirst();
+    }
+
+    RuntimePlugin boundRuntime(RuntimePlugin installed, PluginMode mode, int priority) {
+        Objects.requireNonNull(installed, "installed plugin");
+        Objects.requireNonNull(mode, "binding mode");
+        return new RuntimePlugin(installed.descriptor(), installed.plugin(), mode, priority, installed.hooks());
+    }
+
+    public boolean supportsToolBinding(String pluginId) {
+        return installedRuntime(pluginId).map(runtime -> runtime.hooks().contains(PluginHook.TOOL_PRE_INVOKE)
+                || runtime.hooks().contains(PluginHook.TOOL_POST_INVOKE)).orElse(false);
     }
 
     public List<PluginDescriptor> search(String query, PluginMode mode, PluginHook hook, String tag) {
@@ -73,6 +97,12 @@ public final class PluginRegistry {
         return new PluginDescriptor(name, required(plugin.kind(), "plugin kind"), safe(plugin.description()),
                 safe(plugin.author()), safe(plugin.version()), hooks, tags, mode.wireName(), priority,
                 mode == PluginMode.DISABLED ? "disabled" : "enabled");
+    }
+
+    private static String simpleName(String className) {
+        if (className == null) return "";
+        int dot = className.lastIndexOf('.');
+        return dot < 0 ? className : className.substring(dot + 1);
     }
 
     private static String required(String value, String field) {
