@@ -33,6 +33,7 @@ public final class McpUpstreamClient {
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final Set<String> PROTECTED_HEADERS = Set.of(
             "host", "content-length", "content-type", "accept", "authorization",
+            "x-clever-agent-authorization",
             "mcp-protocol-version", "mcp-method", "mcp-name", "mcp-session-id", "last-event-id");
     private static final Set<String> PASSTHROUGH_HEADERS = Set.of("traceparent", "tracestate", "baggage");
 
@@ -182,7 +183,8 @@ public final class McpUpstreamClient {
             builder.header(entry.getKey(), entry.getValue());
         }
         Principal upstreamPrincipal = inbound == null ? Principal.anonymous() : inbound.principal();
-        for (Map.Entry<String, String> entry : identityPropagation.headers(uri, upstreamPrincipal).entrySet()) {
+        for (Map.Entry<String, String> entry : identityPropagation.headers(
+                uri, upstreamPrincipal, inbound == null ? null : inbound.agentPrincipal()).entrySet()) {
             builder.setHeader(entry.getKey(), entry.getValue());
         }
         String inboundAuthorization = inbound == null ? null : inbound.header("authorization");
@@ -374,7 +376,9 @@ public final class McpUpstreamClient {
     }
 
     private static boolean isProtectedHeader(String lower) {
-        return PROTECTED_HEADERS.contains(lower) || lower.startsWith(IdentityPropagation.HEADER_PREFIX);
+        return PROTECTED_HEADERS.contains(lower)
+                || lower.startsWith(IdentityPropagation.HEADER_PREFIX)
+                || lower.startsWith(IdentityPropagation.AGENT_HEADER_PREFIX);
     }
 
     private static Set<String> lowerSet(Iterable<String> values) {
