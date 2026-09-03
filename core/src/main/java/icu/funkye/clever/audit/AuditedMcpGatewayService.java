@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.mcp.McpGatewayService;
 import icu.funkye.clever.routing.GatewayRequest;
 import java.util.Objects;
+import java.util.function.Supplier;
 
 /** Audits executable MCP service operations after authentication/authorization has constrained the request. */
 public final class AuditedMcpGatewayService implements McpGatewayService {
@@ -26,59 +27,62 @@ public final class AuditedMcpGatewayService implements McpGatewayService {
 
     @Override
     public ArrayNode listTools(GatewayRequest request) throws Exception {
-        return execute(request, "tools/list", DataPlaneAuditService.toolsList(), () -> delegate.listTools(request));
+        return execute(request, "tools/list", DataPlaneAuditService::toolsList, () -> delegate.listTools(request));
     }
 
     @Override
     public ArrayNode listResources(GatewayRequest request) throws Exception {
-        return execute(request, "resources/list", DataPlaneAuditService.resourcesList(),
+        return execute(request, "resources/list", DataPlaneAuditService::resourcesList,
                 () -> delegate.listResources(request));
     }
 
     @Override
     public ArrayNode listPrompts(GatewayRequest request) throws Exception {
-        return execute(request, "prompts/list", DataPlaneAuditService.promptsList(),
+        return execute(request, "prompts/list", DataPlaneAuditService::promptsList,
                 () -> delegate.listPrompts(request));
     }
 
     @Override
     public JsonNode callTool(String name, JsonNode params, GatewayRequest request) throws Exception {
-        return execute(request, "tools/call", DataPlaneAuditService.tool(name),
+        return execute(request, "tools/call", () -> DataPlaneAuditService.tool(name),
                 () -> delegate.callTool(name, params, request));
     }
 
     @Override
     public JsonNode readResource(String uri, JsonNode params, GatewayRequest request) throws Exception {
-        return execute(request, "resources/read", DataPlaneAuditService.resource(uri),
+        return execute(request, "resources/read", () -> DataPlaneAuditService.resource(uri),
                 () -> delegate.readResource(uri, params, request));
     }
 
     @Override
     public JsonNode getPrompt(String name, JsonNode params, GatewayRequest request) throws Exception {
-        return execute(request, "prompts/get", DataPlaneAuditService.prompt(name),
+        return execute(request, "prompts/get", () -> DataPlaneAuditService.prompt(name),
                 () -> delegate.getPrompt(name, params, request));
     }
 
     @Override
     public JsonNode getTask(JsonNode params, GatewayRequest request) throws Exception {
-        return execute(request, "tasks/get", DataPlaneAuditService.task("tasks/get", params),
+        return execute(request, "tasks/get", () -> DataPlaneAuditService.task("tasks/get", params),
                 () -> delegate.getTask(params, request));
     }
 
     @Override
     public JsonNode updateTask(JsonNode params, GatewayRequest request) throws Exception {
-        return execute(request, "tasks/update", DataPlaneAuditService.task("tasks/update", params),
+        return execute(request, "tasks/update", () -> DataPlaneAuditService.task("tasks/update", params),
                 () -> delegate.updateTask(params, request));
     }
 
     @Override
     public JsonNode cancelTask(JsonNode params, GatewayRequest request) throws Exception {
-        return execute(request, "tasks/cancel", DataPlaneAuditService.task("tasks/cancel", params),
+        return execute(request, "tasks/cancel", () -> DataPlaneAuditService.task("tasks/cancel", params),
                 () -> delegate.cancelTask(params, request));
     }
 
-    private <T> T execute(GatewayRequest request, String method, DataPlaneAuditService.AuditTarget target,
+    private <T> T execute(GatewayRequest request, String method,
+                          Supplier<DataPlaneAuditService.AuditTarget> targetSupplier,
                           ThrowingSupplier<T> operation) throws Exception {
+        if (!audit.enabled()) return operation.get();
+        DataPlaneAuditService.AuditTarget target = targetSupplier.get();
         try {
             T result = operation.get();
             audit.success(request, serverId, method, target);
