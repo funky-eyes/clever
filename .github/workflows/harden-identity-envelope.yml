@@ -1,0 +1,84 @@
+name: Harden Identity Envelope
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/harden-identity-envelope.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  patch-and-test:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'chatgpt-identity-envelope-hardening-gate'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      TARGET_BRANCH: dev/workload-identity-audit-0.3.37
+      EXPECTED_HEAD: 6de26be1e8ee46c35fa1358969e942f25ba004cd
+      AUTHOR_NAME: funky-eyes
+      AUTHOR_EMAIL: jianbin@apache.org
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: graalvm/setup-graalvm@v1
+        with:
+          java-version: '25'
+          distribution: 'graalvm'
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          cache: 'maven'
+      - name: Patch coherent signed identity envelope
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch origin "refs/heads/${TARGET_BRANCH}:refs/remotes/origin/${TARGET_BRANCH}"
+          test "$(git rev-parse "refs/remotes/origin/${TARGET_BRANCH}")" = "$EXPECTED_HEAD"
+          git checkout -B identity-envelope-work "$EXPECTED_HEAD"
+          python3 - <<'PY'
+          from pathlib import Path
+
+          def replace_once(path, old, new):
+              p = Path(path)
+              text = p.read_text()
+              count = text.count(old)
+              if count != 1:
+                  raise SystemExit(f"{path}: expected one replacement, found {count}: {old[:120]!r}")
+              p.write_text(text.replace(old, new, 1))
+
+          client = 'core/src/main/java/icu/funkye/clever/upstream/McpUpstreamClient.java'
+          replace_once(client,
+          '''    McpUpstreamClient(HttpClient client, Duration requestTimeout, int maxResponseBytes,\n                      UpstreamTargetPolicy targetPolicy, GatewayOAuthTokenProvider oauthTokenProvider,\n                      PlatformRuntimeMetrics metrics, TelemetryTracer tracer,\n                      PerUserCredentialProvider perUserCredentialProvider,\n                      IdentityPropagationSettings identityPropagation) {\n        this.client = java.util.Objects.requireNonNull(client, "client");\n        this.requestTimeout = java.util.Objects.requireNonNull(requestTimeout, "requestTimeout");\n        this.maxResponseBytes = maxResponseBytes;\n        this.targetPolicy = java.util.Objects.requireNonNull(targetPolicy, "targetPolicy");\n        this.oauthTokenProvider = java.util.Objects.requireNonNull(oauthTokenProvider, "oauthTokenProvider");\n        this.perUserCredentialProvider = java.util.Objects.requireNonNull(perUserCredentialProvider, "perUserCredentialProvider");\n        this.identityPropagation = java.util.Objects.requireNonNull(identityPropagation, "identityPropagation");\n        this.identitySigner = IdentityPropagationSigner.disabled();\n        this.metrics = java.util.Objects.requireNonNull(metrics, "metrics");\n        this.tracer = java.util.Objects.requireNonNull(tracer, "tracer");\n    }\n''',
+          '''    McpUpstreamClient(HttpClient client, Duration requestTimeout, int maxResponseBytes,\n                      UpstreamTargetPolicy targetPolicy, GatewayOAuthTokenProvider oauthTokenProvider,\n                      PlatformRuntimeMetrics metrics, TelemetryTracer tracer,\n                      PerUserCredentialProvider perUserCredentialProvider,\n                      IdentityPropagationSettings identityPropagation) {\n        this(client, requestTimeout, maxResponseBytes, targetPolicy, oauthTokenProvider, metrics, tracer,\n                perUserCredentialProvider, identityPropagation, IdentityPropagationSigner.disabled());\n    }\n\n    McpUpstreamClient(HttpClient client, Duration requestTimeout, int maxResponseBytes,\n                      UpstreamTargetPolicy targetPolicy, GatewayOAuthTokenProvider oauthTokenProvider,\n                      PlatformRuntimeMetrics metrics, TelemetryTracer tracer,\n                      PerUserCredentialProvider perUserCredentialProvider,\n                      IdentityPropagationSettings identityPropagation, IdentityPropagationSigner identitySigner) {\n        this.client = java.util.Objects.requireNonNull(client, "client");\n        this.requestTimeout = java.util.Objects.requireNonNull(requestTimeout, "requestTimeout");\n        this.maxResponseBytes = maxResponseBytes;\n        this.targetPolicy = java.util.Objects.requireNonNull(targetPolicy, "targetPolicy");\n        this.oauthTokenProvider = java.util.Objects.requireNonNull(oauthTokenProvider, "oauthTokenProvider");\n        this.perUserCredentialProvider = java.util.Objects.requireNonNull(perUserCredentialProvider, "perUserCredentialProvider");\n        this.identityPropagation = java.util.Objects.requireNonNull(identityPropagation, "identityPropagation");\n        this.identitySigner = java.util.Objects.requireNonNull(identitySigner, "identitySigner");\n        this.metrics = java.util.Objects.requireNonNull(metrics, "metrics");\n        this.tracer = java.util.Objects.requireNonNull(tracer, "tracer");\n    }\n''')
+          replace_once(client,
+          '''        if (identityPropagation.headerMode() != IdentityPropagationCodec.HeaderMode.NONE\n                && identityDisclosureAllowed) {\n            Map<String, String> identityHeaders = IdentityPropagationCodec.headers(\n                    upstreamPrincipal, identityPropagation.headerMode(), identityTeamId);\n            identitySigner.authenticate(uri, identityHeaders).forEach((header, value) -> {\n                if (!removed.contains(header.toLowerCase(Locale.ROOT))) builder.setHeader(header, value);\n            });\n        }\n''',
+          '''        if (identityPropagation.headerMode() != IdentityPropagationCodec.HeaderMode.NONE\n                && identityDisclosureAllowed) {\n            java.util.LinkedHashMap<String, String> identityHeaders = new java.util.LinkedHashMap<>();\n            IdentityPropagationCodec.headers(upstreamPrincipal, identityPropagation.headerMode(), identityTeamId)\n                    .forEach((header, value) -> {\n                        if (!removed.contains(header.toLowerCase(Locale.ROOT))) identityHeaders.put(header, value);\n                    });\n            // Apply Gateway removals before signing so the HMAC always authenticates the exact identity\n            // header set that will be emitted. Signature metadata itself cannot be selectively stripped.\n            identitySigner.authenticate(uri, identityHeaders).forEach(builder::setHeader);\n        }\n''')
+
+          test = 'core/src/test/java/icu/funkye/clever/upstream/McpUpstreamIdentityPropagationTest.java'
+          replace_once(test,
+              'import icu.funkye.clever.auth.IdentityPropagationSettings;\n',
+              'import icu.funkye.clever.auth.IdentityPropagationSettings;\nimport icu.funkye.clever.auth.IdentityPropagationSigner;\n')
+          marker = '''    @Test\n    void secureDefaultStripsReservedMetaAndEmitsNoIdentityHeaders() throws Exception {\n'''
+          inserted = '''    @Test\n    void gatewayRemovalCannotDetachSignatureFromEmittedIdentityEnvelope() throws Exception {\n        AtomicReference<String> userId = new AtomicReference<>();\n        AtomicReference<String> email = new AtomicReference<>();\n        AtomicReference<String> timestamp = new AtomicReference<>();\n        AtomicReference<String> signature = new AtomicReference<>();\n        HttpServer server = server(exchange -> {\n            userId.set(exchange.getRequestHeaders().getFirst("X-Clever-User-Id"));\n            email.set(exchange.getRequestHeaders().getFirst("X-Clever-User-Email"));\n            timestamp.set(exchange.getRequestHeaders().getFirst(IdentityPropagationSigner.TIMESTAMP_HEADER));\n            signature.set(exchange.getRequestHeaders().getFirst(IdentityPropagationSigner.SIGNATURE_HEADER));\n            JsonNode inbound = JSON.readTree(exchange.getRequestBody());\n            respond(exchange, inbound.path("id").asText());\n        });\n        try {\n            HttpClient http = HttpClient.newHttpClient();\n            UpstreamTargetPolicy policy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);\n            GatewayOAuthTokenProvider oauth = new GatewayOAuthTokenProvider(\n                    http, Duration.ofSeconds(5), 64 * 1024, 0, policy);\n            McpUpstreamClient client = new McpUpstreamClient(\n                    http, Duration.ofSeconds(5), 64 * 1024, policy, oauth,\n                    PlatformRuntimeMetrics.disabled(), TelemetryTracer.disabled(),\n                    PerUserCredentialProvider.disabled(),\n                    new IdentityPropagationSettings(true, IdentityPropagationCodec.HeaderMode.CLEVER),\n                    IdentityPropagationSigner.configured(\n                            "0123456789abcdef0123456789abcdef", Set.of("127.0.0.1")));\n            Principal principal = new Principal(\n                    "user-1", CredentialType.SESSION, Set.of("tools.execute"), Map.of(), Set.of("finance"), false,\n                    new UserIdentity("user-1", "alice", "alice@example.com", "Alice"),\n                    new WorkloadIdentity("agent-1", WorkloadKind.AGENT, "Finance Agent"));\n            GatewayRequest request = new GatewayRequest(\n                    "POST", "/mcp", null, Map.of(), new byte[0], null).withPrincipal(principal);\n            GatewayRecord gateway = gateway(server, Map.of(), List.of(\n                    IdentityPropagationSigner.SIGNATURE_HEADER, "X-Clever-User-Email"));\n\n            assertThat(client.invoke(gateway, "tools/list", null, JSON.createObjectNode(), request, "finance"))\n                    .isNotNull();\n\n            assertThat(userId.get()).isEqualTo("user-1");\n            assertThat(email.get()).isNull();\n            assertThat(timestamp.get()).isNotBlank();\n            assertThat(signature.get()).startsWith("v1=");\n        } finally {\n            server.stop(0);\n        }\n    }\n\n''' + marker
+          replace_once(test, marker, inserted)
+          replace_once(test,
+          '''    private static GatewayRecord gateway(HttpServer server, Map<String, String> addHeaders) {\n        return new GatewayRecord(\n                "g1", "gateway", "http://127.0.0.1:" + server.getAddress().getPort() + "/mcp",\n                "streamable-http", "open", null, true, Visibility.TEAM, "finance", null,\n                addHeaders, List.of(), 1, 1, 1, 0, 0, 0);\n    }\n''',
+          '''    private static GatewayRecord gateway(HttpServer server, Map<String, String> addHeaders) {\n        return gateway(server, addHeaders, List.of());\n    }\n\n    private static GatewayRecord gateway(HttpServer server, Map<String, String> addHeaders, List<String> removeHeaders) {\n        return new GatewayRecord(\n                "g1", "gateway", "http://127.0.0.1:" + server.getAddress().getPort() + "/mcp",\n                "streamable-http", "open", null, true, Visibility.TEAM, "finance", null,\n                addHeaders, removeHeaders, 1, 1, 1, 0, 0, 0);\n    }\n''')
+          PY
+          git diff --check
+      - name: Run focused identity tests
+        run: mvn -B -ntp -pl core -Dtest=IdentityPropagationSignerTest,McpUpstreamIdentityPropagationTest test
+      - name: Run full JVM suite
+        run: mvn -B -ntp test
+      - name: Commit validated hardening
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "$AUTHOR_NAME"
+          git config user.email "$AUTHOR_EMAIL"
+          git add core/src/main/java/icu/funkye/clever/upstream/McpUpstreamClient.java \
+                  core/src/test/java/icu/funkye/clever/upstream/McpUpstreamIdentityPropagationTest.java
+          git commit -m 'Keep signed identity envelopes coherent after header removal'
+          test "$(git log -1 --format='%an <%ae>|%cn <%ce>')" = "$AUTHOR_NAME <$AUTHOR_EMAIL>|$AUTHOR_NAME <$AUTHOR_EMAIL>"
+          git push --force-with-lease="refs/heads/${TARGET_BRANCH}:${EXPECTED_HEAD}" origin HEAD:"refs/heads/${TARGET_BRANCH}"
