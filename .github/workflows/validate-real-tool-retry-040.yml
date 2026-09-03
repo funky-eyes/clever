@@ -24,7 +24,9 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           cache: 'maven'
       - name: Wire real retry into Tool dispatch
-        run: python3 .github/scripts/wire_real_tool_retry_040.py
+        run: |
+          python3 .github/scripts/wire_real_tool_retry_040.py
+          python3 .github/scripts/fix_real_tool_retry_040.py
       - name: Run retry regressions
         run: >-
           mvn -B -ntp -pl core -am
