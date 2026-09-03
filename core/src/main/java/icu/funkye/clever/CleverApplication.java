@@ -72,10 +72,14 @@ import icu.funkye.clever.persistence.StorageBackend;
 import icu.funkye.clever.persistence.StorageBackendFactory;
 import icu.funkye.clever.persistence.StoreRegistry;
 import icu.funkye.clever.plugins.PluginApi;
+import icu.funkye.clever.plugins.CleverPlugin;
 import icu.funkye.clever.plugins.ExternalMcpPluginSettings;
 import icu.funkye.clever.plugins.PluginExecutionSettings;
 import icu.funkye.clever.plugins.PluginPipeline;
 import icu.funkye.clever.plugins.PluginRegistry;
+import icu.funkye.clever.ratelimit.DistributedRateLimitPlugin;
+import icu.funkye.clever.ratelimit.RateLimitSettings;
+import icu.funkye.clever.ratelimit.RateLimitStore;
 import icu.funkye.clever.registry.GatewayRegistryService;
 import icu.funkye.clever.registry.RegistryStore;
 import icu.funkye.clever.routing.GatewayResponse;
@@ -163,7 +167,14 @@ public final class CleverApplication {
         GrpcMcpToolProvider grpcTools = grpcServices == null ? null
                 : new GrpcMcpToolProvider(grpcServices, new GrpcDynamicInvoker(grpcTargets));
 
-        PluginRegistry plugins = PluginRegistry.discoverFromSystem(ExternalMcpPluginSettings.fromSystem(upstream));
+        java.util.ArrayList<CleverPlugin> configuredPlugins = new java.util.ArrayList<>(
+                ExternalMcpPluginSettings.fromSystem(upstream));
+        RateLimitSettings rateLimitSettings = RateLimitSettings.fromSystem();
+        if (rateLimitSettings.enabled()) {
+            configuredPlugins.add(new DistributedRateLimitPlugin(
+                    rateLimitSettings, stores.require(RateLimitStore.class)));
+        }
+        PluginRegistry plugins = PluginRegistry.discoverFromSystem(configuredPlugins);
         PluginPipeline pluginPipeline = new PluginPipeline(plugins, PluginExecutionSettings.fromSystem());
         McpAppsSettings mcpAppsSettings = McpAppsSettings.fromSystem();
         McpAppsPolicy mcpAppsPolicy = new McpAppsPolicy(mcpAppsSettings.enabled());

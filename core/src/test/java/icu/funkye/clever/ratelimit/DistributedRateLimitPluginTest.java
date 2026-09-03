@@ -74,7 +74,8 @@ class DistributedRateLimitPluginTest {
         assertThatThrownBy(() -> plugin.onMcpPreRequest(context("u", null, null)))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessage("MCP rate-limit store unavailable")
-                .hasMessageNotContaining("password", "jdbc");
+                .hasMessageNotContaining("password")
+                .hasMessageNotContaining("jdbc");
     }
 
     @Test
