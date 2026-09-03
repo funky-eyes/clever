@@ -40,8 +40,9 @@ public record AgentPrincipal(
 
     /**
      * Builds the effective data-plane principal as human AND agent. The human subject is retained,
-     * while permissions and team scope are intersected. Admin bypass is intentionally removed once
-     * a second credential is present so an unrestricted human cannot escape the agent's scope.
+     * while permissions and team scope are intersected. A human administrator keeps visibility bypass
+     * only when the agent itself is globally scoped; action permissions are still replaced by the
+     * human/agent intersection, so this does not restore the human administrator's wildcard actions.
      */
     public Principal constrain(Principal human) {
         if (human == null || !human.authenticated()) {
@@ -57,8 +58,9 @@ public record AgentPrincipal(
             Set<String> constrained = intersectPermissions(applicable, permissions);
             if (!constrained.isEmpty()) scoped.put(entry.getKey(), constrained);
         }
+        boolean visibilityBypass = human.adminBypass() && teams == null;
         return new Principal(human.subject(), human.credentialType(), effectiveGlobal,
-                Map.copyOf(scoped), effectiveTeams, false);
+                Map.copyOf(scoped), effectiveTeams, visibilityBypass);
     }
 
     private static Set<String> intersectTeams(Set<String> human, Set<String> agent) {
