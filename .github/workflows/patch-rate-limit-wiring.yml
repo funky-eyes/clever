@@ -57,6 +57,11 @@ jobs:
           replace_once(app,
           '''        PluginRegistry plugins = PluginRegistry.discoverFromSystem(ExternalMcpPluginSettings.fromSystem(upstream));\n        PluginPipeline pluginPipeline = new PluginPipeline(plugins, PluginExecutionSettings.fromSystem());\n''',
           '''        java.util.ArrayList<CleverPlugin> configuredPlugins = new java.util.ArrayList<>(\n                ExternalMcpPluginSettings.fromSystem(upstream));\n        RateLimitSettings rateLimitSettings = RateLimitSettings.fromSystem();\n        if (rateLimitSettings.enabled()) {\n            configuredPlugins.add(new DistributedRateLimitPlugin(\n                    rateLimitSettings, stores.require(RateLimitStore.class)));\n        }\n        PluginRegistry plugins = PluginRegistry.discoverFromSystem(configuredPlugins);\n        PluginPipeline pluginPipeline = new PluginPipeline(plugins, PluginExecutionSettings.fromSystem());\n''')
+
+          test = 'core/src/test/java/icu/funkye/clever/ratelimit/DistributedRateLimitPluginTest.java'
+          replace_once(test,
+              '.hasMessageNotContaining("password", "jdbc");',
+              '.hasMessageNotContaining("password")\n                .hasMessageNotContaining("jdbc");')
           PY
           git diff --check
       - name: Run focused rate-limit tests
@@ -69,7 +74,8 @@ jobs:
           set -euo pipefail
           git config user.name "$AUTHOR_NAME"
           git config user.email "$AUTHOR_EMAIL"
-          git add core/src/main/java/icu/funkye/clever/CleverApplication.java
+          git add core/src/main/java/icu/funkye/clever/CleverApplication.java \
+                  core/src/test/java/icu/funkye/clever/ratelimit/DistributedRateLimitPluginTest.java
           git commit -m 'Wire built-in distributed MCP rate limiting'
           test "$(git log -1 --format='%an <%ae>|%cn <%ce>')" = "$AUTHOR_NAME <$AUTHOR_EMAIL>|$AUTHOR_NAME <$AUTHOR_EMAIL>"
           git push --force-with-lease="refs/heads/${TARGET_BRANCH}:${EXPECTED_HEAD}" origin HEAD:"refs/heads/${TARGET_BRANCH}"
