@@ -27,6 +27,7 @@ jobs:
 
       - name: Wire tool plugin bindings into runtime
         run: |
+          # v3: run against the current backend head after built-in policy plugins landed.
           python3 .github/scripts/wire_tool_plugin_bindings_040.py
           python3 .github/scripts/fix_tool_plugin_bindings_040.py
 
@@ -51,4 +52,6 @@ jobs:
                   core/src/main/java/icu/funkye/clever/mcp/RegistryMcpGatewayService.java \
                   core/src/main/java/icu/funkye/clever/CleverApplication.java
           git commit -m 'Apply team tool plugin bindings on every invocation'
+          git fetch origin dev/backend-policy-resilience-0.3.40
+          test "$(git rev-parse origin/dev/backend-policy-resilience-0.3.40)" = "$GITHUB_SHA"
           git push origin HEAD:dev/backend-policy-resilience-0.3.40
