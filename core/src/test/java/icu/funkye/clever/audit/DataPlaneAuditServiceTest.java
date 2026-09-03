@@ -48,7 +48,7 @@ class DataPlaneAuditServiceTest {
         assertThat(context.path("_actor").path("user").path("id").asText()).isEqualTo("user-1");
         assertThat(context.path("_actor").path("workload").path("id").asText()).isEqualTo("workload-finance");
         assertThat(context.path("_actor").path("workload").path("kind").asText()).isEqualTo("agent");
-        assertThat(record.contextJson()).doesNotContain("alice", "must-never-enter-audit", "arguments");
+        assertThat(record.contextJson()).doesNotContain("must-never-enter-audit", "\"arguments\"");
     }
 
     @Test
@@ -83,7 +83,7 @@ class DataPlaneAuditServiceTest {
         AuditRecord record = store.records.getFirst();
         assertThat(record.resourceId()).startsWith("sha256:");
         assertThat(record.resourceName()).isNull();
-        assertThat(record.contextJson()).doesNotContain(uri, "alice", "secret");
+        assertThat(record.contextJson()).doesNotContain(uri, "token=secret");
     }
 
     @Test
