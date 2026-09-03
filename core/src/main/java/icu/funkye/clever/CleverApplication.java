@@ -34,6 +34,8 @@ import icu.funkye.clever.audit.AuditRetentionService;
 import icu.funkye.clever.audit.AuditRetentionSettings;
 import icu.funkye.clever.audit.AuditTrailService;
 import icu.funkye.clever.audit.AuditTrailStore;
+import icu.funkye.clever.audit.AuditedMcpGatewayService;
+import icu.funkye.clever.audit.DataPlaneAuditService;
 import icu.funkye.clever.catalog.CatalogApi;
 import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.configuration.ConfigurationApi;
@@ -143,6 +145,7 @@ public final class CleverApplication {
         TelemetryTracer telemetry = TelemetryTracer.fromSystem(platformMetrics);
         AuditTrailStore auditStore = stores.require(AuditTrailStore.class);
         AuditTrailService audit = new AuditTrailService(auditStore, identities, platformMetrics);
+        DataPlaneAuditService dataPlaneAudit = DataPlaneAuditService.fromSystem(audit);
         AuditRetentionService auditRetention = new AuditRetentionService(auditStore, AuditRetentionSettings.fromSystem());
         SecretMaintenance secretMaintenance = stores.find(SecretMaintenance.class).orElse(null);
         GatewayOAuthStore gatewayOAuthStore = stores.find(GatewayOAuthStore.class).orElse(null);
@@ -175,12 +178,15 @@ public final class CleverApplication {
         router.get("/", request -> GatewayResponse.redirect("/console/"));
         router.getPrefix("/console/", request -> GatewayResponse.classpathAsset(request.path(), "/static/"));
         router.post("/mcp", new McpGatewayHandler(
-                new RegistryMcpGatewayService(store, upstream, taskStore, serverStore, null, localCatalog,
-                        localToolExecutor, a2aAgents, a2aExecutor, platformMetrics, grpcTools, mcpAppsPolicy, pluginPipeline), auth,
-                config.authRequired(), subscriptions, null, platformMetrics));
+                new AuditedMcpGatewayService(
+                        new RegistryMcpGatewayService(store, upstream, taskStore, serverStore, null, localCatalog,
+                                localToolExecutor, a2aAgents, a2aExecutor, platformMetrics, grpcTools, mcpAppsPolicy, pluginPipeline),
+                        dataPlaneAudit, null),
+                auth, config.authRequired(), subscriptions, null, platformMetrics));
         router.post("/servers/{id}/mcp", new VirtualServerMcpHandler(
                 serverStore, store, upstream, taskStore, auth, config.authRequired(), subscriptions, localCatalog,
-                localToolExecutor, a2aAgents, a2aExecutor, platformMetrics, grpcTools, mcpAppsPolicy, pluginPipeline));
+                localToolExecutor, a2aAgents, a2aExecutor, platformMetrics, grpcTools, mcpAppsPolicy, pluginPipeline,
+                dataPlaneAudit));
         new ManagementApi(store, gatewayRegistry, auth, identities, registryChanges, localCatalog, audit).register(router);
         if (localCatalog != null) {
             new LocalCatalogManagementApi(localCatalog, serverStore, auth, identities, registryChanges, audit,
