@@ -4,8 +4,10 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import icu.funkye.clever.auth.AgentPrincipal;
 import icu.funkye.clever.auth.AuthService;
 import icu.funkye.clever.auth.AuthenticationException;
+import icu.funkye.clever.auth.CredentialType;
 import icu.funkye.clever.auth.PermissionPolicy;
 import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.config.CleverConfig;
@@ -30,6 +32,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -80,7 +83,7 @@ public final class SubscriptionService implements AutoCloseable {
         }
         if (closing.get()) throw new McpServiceException(-32603, "Subscription service is shutting down");
 
-        ServerRecord server = requireServerScope(request.principal(), serverId);
+        ServerRecord server = requireServerScope(request, serverId);
         SubscriptionFilter filter = validateAndAuthorizeFilter(params, request, server);
         long cursor = journal.latestSequence();
 
@@ -141,13 +144,13 @@ public final class SubscriptionService implements AutoCloseable {
             }
 
             GatewayRequest currentRequest = reauthenticate(originalRequest, initialPrincipal);
-            requireServerScope(currentRequest.principal(), serverId);
+            requireServerScope(currentRequest, serverId);
             pollTasks(filter.taskIds(), requestMeta, currentRequest, serverId, leaseOwner, now);
 
             List<NotificationEvent> events = journal.readAfter(cursor, JOURNAL_BATCH);
             for (NotificationEvent event : events) {
                 cursor = Math.max(cursor, event.sequence());
-                if (matches(event, filter, currentRequest.principal(), serverId)) {
+                if (matches(event, filter, currentRequest, serverId)) {
                     sink.write(sse(notification(event, requestId)));
                     metrics.subscriptionEventDelivered();
                 }
@@ -260,32 +263,45 @@ public final class SubscriptionService implements AutoCloseable {
 
     private GatewayRequest reauthenticate(GatewayRequest request, Principal expected) throws IOException {
         Principal current;
+        Optional<AgentPrincipal> currentAgent;
         try {
             current = auth.authenticate(request);
+            currentAgent = auth.authenticateAgent(request);
         } catch (AuthenticationException e) {
             throw new IOException("subscription authentication expired", e);
         }
         if (authRequired && !current.authenticated()) throw new IOException("subscription authentication expired");
+        if (currentAgent.isPresent() && (!current.authenticated()
+                || current.credentialType() == CredentialType.BOOTSTRAP_SESSION)) {
+            throw new IOException("subscription end-user authentication expired");
+        }
         if (!Objects.equals(expected.subject(), current.subject())
                 || expected.credentialType() != current.credentialType()) {
             throw new IOException("subscription identity changed");
         }
-        return request.withPrincipal(current);
+        AgentPrincipal expectedAgent = request.agentPrincipal();
+        if (expectedAgent == null ? currentAgent.isPresent()
+                : currentAgent.isEmpty() || !expectedAgent.id().equals(currentAgent.orElseThrow().id())) {
+            throw new IOException("subscription agent identity changed");
+        }
+        Principal effective = currentAgent.map(value -> value.constrain(current)).orElse(current);
+        return request.withPrincipal(effective).withAgentPrincipal(currentAgent.orElse(null));
     }
 
-    private ServerRecord requireServerScope(Principal principal, String serverId) throws Exception {
+    private ServerRecord requireServerScope(GatewayRequest request, String serverId) throws Exception {
         if (serverId == null) return null;
         ServerRecord server = servers.get(serverId).orElseThrow(() -> new IOException("Virtual Server no longer exists"));
-        if (!server.enabled() || !PermissionPolicy.can(principal, "servers.use", server.visibility(),
+        if (!server.enabled() || !PermissionPolicy.can(request, "servers.use", server.visibility(),
                 server.teamId(), server.ownerId())) {
             throw new IOException("Virtual Server authorization no longer valid");
         }
         return server;
     }
 
-    private boolean matches(NotificationEvent event, SubscriptionFilter filter, Principal principal, String serverId) {
+    private boolean matches(NotificationEvent event, SubscriptionFilter filter, GatewayRequest request, String serverId) {
+        Principal principal = request.principal();
         if (event.subjectId() != null && !Objects.equals(event.subjectId(), principal.subject())) return false;
-        if (!PermissionPolicy.can(principal, event.requiredPermission(), event.visibility(), event.teamId(), event.ownerId())) {
+        if (!PermissionPolicy.can(request, event.requiredPermission(), event.visibility(), event.teamId(), event.ownerId())) {
             return false;
         }
         if (serverId != null) {
