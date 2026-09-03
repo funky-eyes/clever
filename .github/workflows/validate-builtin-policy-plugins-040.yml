@@ -1,0 +1,54 @@
+name: Validate Built-in Policy Plugins 0.3.40
+
+on:
+  push:
+    branches: [dev/backend-policy-resilience-0.3.40]
+    paths: [.github/workflows/validate-builtin-policy-plugins-040.yml]
+
+permissions:
+  contents: write
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: dev/backend-policy-resilience-0.3.40
+          fetch-depth: 0
+
+      - uses: graalvm/setup-graalvm@v1
+        with:
+          java-version: '25'
+          distribution: 'graalvm'
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          cache: 'maven'
+
+      - name: Wire built-in policy plugins
+        run: python3 .github/scripts/wire_builtin_policy_plugins_040.py
+
+      - name: Run distributed rate-limit store tests
+        run: mvn -B -ntp -pl core -am -Dtest=JdbcRateLimitStoreTest -Dsurefire.failIfNoSpecifiedTests=false test
+
+      - name: Run bound policy plugin tests
+        run: >-
+          mvn -B -ntp -pl core -am
+          -Dtest=RateLimiterPluginTest,OutputLengthGuardPluginTest,SecretsDetectionTest,SQLSanitizerTest,PluginPipelineTest,JdbcToolPluginBindingStoreTest
+          -Dsurefire.failIfNoSpecifiedTests=false test
+
+      - name: Run full JVM suite
+        run: mvn -B -ntp test
+
+      - name: Commit validated application wiring
+        shell: bash
+        run: |
+          set -euo pipefail
+          git diff --check
+          git config user.name funky-eyes
+          git config user.email jianbin@apache.org
+          git add core/src/main/java/icu/funkye/clever/CleverApplication.java
+          git commit -m 'Install ContextForge-compatible bound policy plugins'
+          git fetch origin dev/backend-policy-resilience-0.3.40
+          test "$(git rev-parse origin/dev/backend-policy-resilience-0.3.40)" = "$GITHUB_SHA"
+          git push origin HEAD:dev/backend-policy-resilience-0.3.40
