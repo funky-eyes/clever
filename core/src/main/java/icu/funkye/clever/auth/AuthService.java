@@ -9,6 +9,8 @@ import java.util.Optional;
 
 /** Authentication entry point. Credential interpretation and authorization remain separate concerns. */
 public final class AuthService {
+    public static final String AGENT_AUTHORIZATION_HEADER = "x-clever-agent-authorization";
+
     private final Optional<String> bootstrapToken;
     private final LocalJwtService jwt;
     private final ApiTokenStore tokenStore;
@@ -28,11 +30,7 @@ public final class AuthService {
     public Principal authenticate(GatewayRequest request) throws AuthenticationException {
         String authorization = request.header("authorization");
         if (authorization == null || authorization.isBlank()) return Principal.anonymous();
-        if (!authorization.regionMatches(true, 0, "Bearer ", 0, 7)) {
-            throw new AuthenticationException("Bearer authentication required");
-        }
-        String raw = authorization.substring(7).trim();
-        if (raw.isEmpty()) throw new AuthenticationException("Empty bearer token");
+        String raw = bearer(authorization);
         if (bootstrapToken.isPresent() && constantTime(raw, bootstrapToken.orElseThrow())) return Principal.bootstrap();
 
         LocalJwtService.TokenClaims claims = null;
@@ -64,12 +62,39 @@ public final class AuthService {
                 throw new AuthenticationException("Session identity store unavailable");
             }
         }
+        if ("agent".equals(claims.tokenUse())) {
+            throw new AuthenticationException("Agent credentials must use X-Clever-Agent-Authorization");
+        }
         if (!"api".equals(claims.tokenUse())) throw new AuthenticationException("Unsupported token_use");
-        if (!claims.teamsClaimPresent()) throw new AuthenticationException("API token teams claim is required");
+        ApiTokenRecord record = authoritativeToken(claims, ApiTokenPurpose.USER);
+        boolean bypass = record.admin() && record.teams() == null;
+        return new Principal(record.subject(), CredentialType.API_TOKEN, record.permissions(), record.teams(), bypass);
+    }
 
+    /**
+     * Authenticates the optional second credential used to constrain an end-user MCP request.
+     * Ordinary API tokens are deliberately rejected here; the token must have been issued with purpose=agent.
+     */
+    public Optional<AgentPrincipal> authenticateAgent(GatewayRequest request) throws AuthenticationException {
+        String authorization = request.header(AGENT_AUTHORIZATION_HEADER);
+        if (authorization == null || authorization.isBlank()) return Optional.empty();
+        LocalJwtService.TokenClaims claims = jwt.verify(bearer(authorization));
+        if (!"agent".equals(claims.tokenUse())) {
+            throw new AuthenticationException("X-Clever-Agent-Authorization requires an agent credential");
+        }
+        ApiTokenRecord record = authoritativeToken(claims, ApiTokenPurpose.AGENT);
+        if (record.admin()) throw new AuthenticationException("Agent credentials cannot carry admin bypass");
+        return Optional.of(new AgentPrincipal(record.jti(), record.name(), record.subject(), record.permissions(),
+                record.teams(), record.issuedAt(), record.expiresAt()));
+    }
+
+    private ApiTokenRecord authoritativeToken(LocalJwtService.TokenClaims claims, ApiTokenPurpose expectedPurpose)
+            throws AuthenticationException {
+        if (!claims.teamsClaimPresent()) throw new AuthenticationException("API token teams claim is required");
         ApiTokenRecord record;
         try {
-            record = tokenStore.find(claims.jti()).orElseThrow(() -> new AuthenticationException("Unknown API token"));
+            record = tokenStore.find(claims.jti())
+                    .orElseThrow(() -> new AuthenticationException("Unknown API token"));
         } catch (AuthenticationException e) {
             throw e;
         } catch (Exception e) {
@@ -77,13 +102,22 @@ public final class AuthService {
         }
         long now = Instant.now().getEpochSecond();
         if (record.revoked() || record.expiresAt() <= now) throw new AuthenticationException("API token revoked or expired");
+        if (record.purpose() != expectedPurpose) throw new AuthenticationException("API token purpose mismatch");
         if (!record.subject().equals(claims.subject()) || record.expiresAt() != claims.expiresAt()
                 || record.issuedAt() != claims.issuedAt() || record.admin() != claims.admin()
                 || !record.permissions().equals(claims.permissions()) || !equalNullable(record.teams(), claims.teams())) {
             throw new AuthenticationException("API token claims do not match the authoritative catalog");
         }
-        boolean bypass = record.admin() && record.teams() == null;
-        return new Principal(record.subject(), CredentialType.API_TOKEN, record.permissions(), record.teams(), bypass);
+        return record;
+    }
+
+    private static String bearer(String authorization) throws AuthenticationException {
+        if (!authorization.regionMatches(true, 0, "Bearer ", 0, 7)) {
+            throw new AuthenticationException("Bearer authentication required");
+        }
+        String raw = authorization.substring(7).trim();
+        if (raw.isEmpty()) throw new AuthenticationException("Empty bearer token");
+        return raw;
     }
 
     private static boolean equalNullable(Object a, Object b) {
