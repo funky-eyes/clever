@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.fasterxml.jackson.databind.node.TextNode;
+import icu.funkye.clever.auth.AgentPrincipal;
 import icu.funkye.clever.auth.IdentityStore;
 import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
@@ -28,7 +29,8 @@ public final class AuditTrailService {
     private static final Set<String> SECRET_KEYS = Set.of(
             "authorization", "proxy_authorization", "cookie", "set_cookie", "password", "passphrase",
             "client_secret", "secret", "access_token", "refresh_token", "id_token", "subject_token",
-            "actor_token", "code_verifier", "api_key", "apikey", "credential", "credentials");
+            "actor_token", "code_verifier", "api_key", "apikey", "credential", "credentials",
+            "x_clever_agent_authorization", "agent_authorization");
 
     private final AuditTrailStore store;
     private final IdentityStore identities;
@@ -48,14 +50,18 @@ public final class AuditTrailService {
                     String resourceName, boolean success, String errorMessage, JsonNode context) {
         try {
             Principal principal = request.principal();
+            AgentPrincipal agent = request.agentPrincipal();
             String subject = principal == null ? null : principal.subject();
             String email = resolveEmail(subject);
             String correlationId = correlationId(request);
-            String contextJson = serializedContext(context);
+            String agentId = agent == null ? null : truncate(agent.id(), 64);
+            String agentName = agent == null ? null : truncate(agent.name(), 512);
+            String contextJson = serializedContext(authoritativeContext(context, agentId, agentName));
             store.append(new AuditRecord(
                     UUID.randomUUID().toString(), System.currentTimeMillis(), correlationId, action,
-                    resourceType, resourceId, resourceName, subject, email, singleTeam(principal),
-                    clientIp(request), truncate(request.header("user-agent"), 2048), request.path(), request.method(),
+                    resourceType, resourceId, resourceName, subject, email, agentId, agentName,
+                    singleTeam(principal), clientIp(request), truncate(request.header("user-agent"), 2048),
+                    request.path(), request.method(),
                     principal == null || principal.credentialType() == null
                             ? null : principal.credentialType().name().toLowerCase(Locale.ROOT),
                     "restricted", false, success, truncate(errorMessage, 4096), contextJson));
@@ -73,6 +79,34 @@ public final class AuditTrailService {
 
     static JsonNode sanitizeContext(JsonNode context) {
         return sanitize(context, 0);
+    }
+
+    private static JsonNode authoritativeContext(JsonNode context, String agentId, String agentName) {
+        if (agentId == null && agentName == null) {
+            if (context == null || context.isNull() || !context.isObject()) return context;
+            ObjectNode clean = ((ObjectNode) context).deepCopy();
+            clean.remove("agent_id");
+            clean.remove("agent_name");
+            clean.remove("identity_mode");
+            return clean;
+        }
+        ObjectNode result;
+        if (context == null || context.isNull()) {
+            result = JSON.createObjectNode();
+        } else if (context.isObject()) {
+            result = ((ObjectNode) context).deepCopy();
+        } else {
+            result = JSON.createObjectNode();
+            result.set("detail", context.deepCopy());
+        }
+        // Agent identity is an authenticated projection and must never be accepted from arbitrary audit context.
+        result.remove("agent_id");
+        result.remove("agent_name");
+        result.remove("identity_mode");
+        result.put("agent_id", agentId);
+        result.put("agent_name", agentName);
+        result.put("identity_mode", "dual");
+        return result;
     }
 
     private static JsonNode sanitize(JsonNode value, int depth) {
