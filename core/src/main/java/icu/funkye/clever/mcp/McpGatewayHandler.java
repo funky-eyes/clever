@@ -4,14 +4,17 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import icu.funkye.clever.auth.AgentPrincipal;
 import icu.funkye.clever.auth.AuthService;
 import icu.funkye.clever.auth.AuthenticationException;
+import icu.funkye.clever.auth.CredentialType;
 import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.routing.GatewayHandler;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.subscriptions.SubscriptionService;
+import java.util.Optional;
 
 public final class McpGatewayHandler implements GatewayHandler {
     public static final String PROTOCOL_VERSION = "2026-07-28";
@@ -57,16 +60,24 @@ public final class McpGatewayHandler implements GatewayHandler {
     public GatewayResponse handle(GatewayRequest request) {
         long started = metrics.startTimer();
         if (authService != null) {
-            Principal principal;
+            Principal human;
+            Optional<AgentPrincipal> agent;
             try {
-                principal = authService.authenticate(request);
+                human = authService.authenticate(request);
+                agent = authService.authenticateAgent(request);
             } catch (AuthenticationException e) {
                 return observed("other", "client_error", started, unauthorized(e.getMessage()));
             }
-            if (authRequired && !principal.authenticated()) {
+            if (authRequired && !human.authenticated()) {
                 return observed("other", "client_error", started, unauthorized("Authentication required"));
             }
-            request = request.withPrincipal(principal);
+            if (agent.isPresent() && (!human.authenticated()
+                    || human.credentialType() == CredentialType.BOOTSTRAP_SESSION)) {
+                return observed("other", "client_error", started,
+                        unauthorized("End-user authentication is required with an agent credential"));
+            }
+            Principal effective = agent.map(value -> value.constrain(human)).orElse(human);
+            request = request.withPrincipal(effective).withAgentPrincipal(agent.orElse(null));
         }
         McpEnvelope envelope;
         try {
@@ -124,7 +135,7 @@ public final class McpGatewayHandler implements GatewayHandler {
             }
             return observed(method, "success", started, GatewayResponse.json(200, response.toString()));
         } catch (McpServiceException e) {
-            ObjectNode error = rpcError(envelope.id(), e.code(), e.getMessage());
+            ObjectNode error = rpcError(e.id(), e.code(), e.getMessage());
             if (e.data() != null) ((ObjectNode) error.get("error")).set("data", e.data());
             int httpStatus = (e.code() == McpRequestValidator.HEADER_MISMATCH
                     || isMissingRequiredCapability(e))
