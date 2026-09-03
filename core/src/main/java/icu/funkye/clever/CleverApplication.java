@@ -84,6 +84,7 @@ import icu.funkye.clever.plugins.PluginRuntimeStore;
 import icu.funkye.clever.plugins.ToolPluginBindingApi;
 import icu.funkye.clever.plugins.ToolPluginBindingStore;
 import icu.funkye.clever.plugins.builtin.OutputLengthGuardPlugin;
+import icu.funkye.clever.plugins.builtin.RetryWithBackoffPlugin;
 import icu.funkye.clever.plugins.builtin.RateLimiterPlugin;
 import icu.funkye.clever.plugins.builtin.SQLSanitizer;
 import icu.funkye.clever.plugins.builtin.SecretsDetection;
@@ -190,6 +191,7 @@ public final class CleverApplication {
         configuredPlugins.add(new OutputLengthGuardPlugin());
         configuredPlugins.add(new SecretsDetection());
         configuredPlugins.add(new SQLSanitizer());
+        configuredPlugins.add(new RetryWithBackoffPlugin());
         if (rateLimitStore != null) {
             configuredPlugins.add(new RateLimiterPlugin(rateLimitStore));
             // Existing environment-backed whole-MCP limiter remains independent from per-tool bindings.

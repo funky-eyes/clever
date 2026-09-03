@@ -153,6 +153,24 @@ public final class PluginPipeline implements AutoCloseable {
         return current;
     }
 
+    /** Resolve post-invoke retry actions through the same effective global/binding policy snapshot. */
+    public ToolRetryDirective retryAfterTool(String name, JsonNode arguments, JsonNode result, Principal principal,
+                                             String serverId, String audience, String activeTeamId, int attempt)
+            throws PluginExecutionException {
+        if (executor == null) return ToolRetryDirective.none();
+        long stageDeadline = deadlineAfter(stageTimeout);
+        for (ToolExecution execution : toolExecutions(PluginHook.TOOL_POST_INVOKE, activeTeamId, name)) {
+            PluginRegistry.RuntimePlugin runtime = execution.runtime();
+            ToolPostInvokeContext context = ToolPostInvokeContext.of(
+                    name, arguments, result, principal, serverId, audience, activeTeamId);
+            ToolRetryDirective directive = invokeRetry(runtime, stageDeadline,
+                    () -> runtime.plugin().onToolRetry(context, attempt,
+                            execution.bound() ? execution.config() : JSON.createObjectNode()));
+            if (directive != null && directive.retry()) return directive;
+        }
+        return ToolRetryDirective.none();
+    }
+
     private List<ToolExecution> toolExecutions(PluginHook hook, String activeTeamId, String toolName)
             throws PluginExecutionException {
         if (!registry.globallyEnabled()) return List.of();
@@ -641,6 +659,61 @@ public final class PluginPipeline implements AutoCloseable {
             Thread.currentThread().interrupt();
             throw new PluginExecutionException(PluginExecutionException.Kind.FAILURE, "Plugin policy interrupted");
         }
+    }
+
+    private ToolRetryDirective invokeRetry(PluginRegistry.RuntimePlugin runtime, long stageDeadline,
+                                                   Callable<ToolRetryDirective> call)
+            throws PluginExecutionException {
+        long now = System.nanoTime();
+        long deadline = Math.min(saturatedAdd(now, timeout.toNanos()), stageDeadline);
+        long permitBudget = remainingNanos(deadline, System.nanoTime());
+        if (permitBudget <= 0) return retryFailure(runtime, PluginExecutionException.Kind.TIMEOUT, null);
+        boolean acquired;
+        try {
+            acquired = permits.tryAcquire(permitBudget, TimeUnit.NANOSECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new PluginExecutionException(PluginExecutionException.Kind.FAILURE, "Plugin policy interrupted");
+        }
+        if (!acquired) return retryFailure(runtime, PluginExecutionException.Kind.TIMEOUT, null);
+        Future<ToolRetryDirective> future;
+        try {
+            future = executor.submit(() -> {
+                try { return call.call(); }
+                finally { permits.release(); }
+            });
+        } catch (RejectedExecutionException e) {
+            permits.release();
+            return retryFailure(runtime, PluginExecutionException.Kind.FAILURE, e);
+        }
+        long remaining = remainingNanos(deadline, System.nanoTime());
+        if (remaining <= 0) {
+            future.cancel(true);
+            return retryFailure(runtime, PluginExecutionException.Kind.TIMEOUT, null);
+        }
+        try {
+            ToolRetryDirective directive = future.get(remaining, TimeUnit.NANOSECONDS);
+            return directive == null ? ToolRetryDirective.none() : directive;
+        } catch (TimeoutException e) {
+            future.cancel(true);
+            return retryFailure(runtime, PluginExecutionException.Kind.TIMEOUT, e);
+        } catch (ExecutionException e) {
+            return retryFailure(runtime, PluginExecutionException.Kind.FAILURE, e.getCause());
+        } catch (InterruptedException e) {
+            future.cancel(true);
+            Thread.currentThread().interrupt();
+            throw new PluginExecutionException(PluginExecutionException.Kind.FAILURE, "Plugin policy interrupted");
+        }
+    }
+
+    private ToolRetryDirective retryFailure(PluginRegistry.RuntimePlugin runtime, PluginExecutionException.Kind kind,
+                                            Throwable failure) throws PluginExecutionException {
+        LOG.warn("Plugin {} retry action {} at hook execution{}", runtime.name(),
+                kind.name().toLowerCase(Locale.ROOT), failure == null ? "" : "; causeType=" + failure.getClass().getName());
+        if (runtime.mode() == PluginMode.ENFORCE) {
+            throw new PluginExecutionException(kind, "Plugin retry policy unavailable");
+        }
+        return ToolRetryDirective.none();
     }
 
     private PluginDecision handleFailure(PluginRegistry.RuntimePlugin runtime, PluginExecutionException.Kind kind,
