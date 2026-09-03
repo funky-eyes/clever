@@ -24,6 +24,7 @@ import {
   type ActionType,
 } from '@ant-design/pro-components';
 import { AuditPage } from './pages/AuditPage';
+import { IdentityPage } from './pages/IdentityPage';
 import './style.css';
 
 type Gateway = {
@@ -58,7 +59,7 @@ const menuRoutes = [
   { path: '/dashboard', name: 'Overview', icon: <DashboardOutlined /> },
   { path: '/gateways', name: 'MCP Gateways', icon: <ApiOutlined /> },
   { path: '/virtual-servers', name: 'Virtual Servers', icon: <AppstoreOutlined />, disabled: true },
-  { path: '/identity', name: 'Identity & Access', icon: <TeamOutlined />, disabled: true },
+  { path: '/identity', name: 'Identity & Access', icon: <TeamOutlined /> },
   { path: '/policy', name: 'Policy & Rate Limit', icon: <SafetyCertificateOutlined />, disabled: true },
   { path: '/audit', name: 'Audit Trail', icon: <AuditOutlined /> },
   { path: '/settings', name: 'Settings', icon: <SettingOutlined />, disabled: true },
@@ -299,7 +300,9 @@ function ConsoleApp() {
     ? dashboardPage
     : pathname === '/audit'
       ? <AuditPage api={api} authenticated={Boolean(token)} />
-      : gatewayPage;
+      : pathname === '/identity'
+        ? <IdentityPage api={api} authenticated={Boolean(token)} />
+        : gatewayPage;
 
   return (
     <ProLayout
