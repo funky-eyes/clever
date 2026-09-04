@@ -3,6 +3,7 @@ package icu.funkye.clever.registry;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.mcp.McpServiceException;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.upstream.McpUpstreamClient;
@@ -36,14 +37,18 @@ public final class GatewayDiagnosticService {
         if (upstream == null) {
             throw new IllegalStateException("MCP diagnostics require an upstream client");
         }
+        // Diagnostics require the caller subject/team scope for per-user OAuth/Vault credential lookup, but a
+        // gateways.read operation must not disclose the caller's authoritative user/workload identity to the
+        // server being tested. Strip propagatable identity objects while preserving credential-resolution scope.
+        GatewayRequest credentialRequest = credentialOnlyRequest(inbound);
         long started = System.nanoTime();
         String credentialSource = credentialSource(gateway, diagnosticHeaders);
         try {
             McpUpstreamClient.ProbeResult discovery = upstream.probe(gateway, "server/discover",
-                    JSON.createObjectNode(), inbound, MODERN_PROTOCOL_VERSION, true, null, diagnosticHeaders);
+                    JSON.createObjectNode(), credentialRequest, MODERN_PROTOCOL_VERSION, true, null, diagnosticHeaders);
             JsonNode result = discovery.result();
             if (validDiscovery(result)) {
-                return modernSuccess(gateway, inbound, diagnosticHeaders, result, started, credentialSource);
+                return modernSuccess(gateway, credentialRequest, diagnosticHeaders, result, started, credentialSource);
             }
         } catch (McpServiceException e) {
             if (e.code() == -32004) {
@@ -63,7 +68,7 @@ public final class GatewayDiagnosticService {
             ObjectNode clientInfo = params.putObject("clientInfo");
             clientInfo.put("name", "clever");
             clientInfo.put("version", "0.3.0-SNAPSHOT");
-            McpUpstreamClient.ProbeResult initialized = upstream.probe(gateway, "initialize", params, inbound,
+            McpUpstreamClient.ProbeResult initialized = upstream.probe(gateway, "initialize", params, credentialRequest,
                     LEGACY_PROTOCOL_VERSION, false, null, diagnosticHeaders);
             JsonNode result = initialized.result();
             if (!validInitialize(result)) {
@@ -121,6 +126,15 @@ public final class GatewayDiagnosticService {
             // Component listing is best-effort, matching ContextForge's diagnostic semantics.
             return false;
         }
+    }
+
+    private static GatewayRequest credentialOnlyRequest(GatewayRequest inbound) {
+        if (inbound == null || inbound.principal() == null || !inbound.principal().authenticated()) return inbound;
+        Principal principal = inbound.principal();
+        Principal credentialOnly = new Principal(
+                principal.subject(), principal.credentialType(), principal.permissions(), principal.teamPermissions(),
+                principal.teams(), principal.adminBypass(), null, null);
+        return inbound.withPrincipal(credentialOnly);
     }
 
     private static boolean validDiscovery(JsonNode value) {
