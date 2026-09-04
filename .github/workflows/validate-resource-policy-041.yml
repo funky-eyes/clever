@@ -5,17 +5,12 @@ on:
     branches: [dev/schema-guard-0.3.41]
     paths: [.github/workflows/validate-resource-policy-041.yml]
 
-permissions:
-  contents: write
-
 jobs:
   validate:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
       - uses: graalvm/setup-graalvm@v1
         with:
@@ -24,8 +19,10 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           cache: 'maven'
 
-      - name: Wire resource policy plugins
-        run: python3 .github/scripts/wire_resource_policy_041.py
+      - name: Verify Native Image reachability contract
+        run: |
+          ./scripts/check-native-image-metadata.sh
+          ./scripts/check-native-image-dynamic-features.py
 
       - name: Run resource policy regressions
         run: >-
@@ -35,21 +32,3 @@ jobs:
 
       - name: Run full JVM suite
         run: mvn -B -ntp test
-
-      - name: Commit validated resource policy runtime
-        shell: bash
-        run: |
-          set -euo pipefail
-          git add core/src/main/java/icu/funkye/clever/CleverApplication.java \
-            core/src/main/java/icu/funkye/clever/plugins/builtin/FileTypeAllowlistPlugin.java \
-            core/src/main/java/icu/funkye/clever/plugins/builtin/ResourceFilterPlugin.java \
-            core/src/test/java/icu/funkye/clever/plugins/FileTypeAllowlistPluginTest.java \
-            core/src/test/java/icu/funkye/clever/plugins/ResourceFilterPluginTest.java \
-            core/src/test/java/icu/funkye/clever/plugins/PluginPipelineResourcePolicyTest.java
-          test -n "$(git diff --cached --name-only)"
-          export GIT_AUTHOR_NAME=funky-eyes
-          export GIT_AUTHOR_EMAIL=jianbin@apache.org
-          export GIT_COMMITTER_NAME=funky-eyes
-          export GIT_COMMITTER_EMAIL=jianbin@apache.org
-          git commit -m 'Enforce resource URI, file type and content policies'
-          git push origin HEAD:dev/schema-guard-0.3.41
