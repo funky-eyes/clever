@@ -193,6 +193,80 @@ public final class McpUpstreamClient {
         return new ProbeResult(response.result(), response.sessionId());
     }
 
+    /**
+     * ContextForge-compatible raw connectivity probe. Unlike {@link #probe}, this method does not require an MCP
+     * envelope and passes the upstream HTTP status/body through to the diagnostic layer. It still uses Clever's
+     * SSRF policy, typed credentials, OAuth token store, per-user Vault, request deadline and response-size bound.
+     */
+    public ConnectivityResult connectivityProbe(GatewayRecord gateway, String method, JsonNode requestBody,
+                                                GatewayRequest inbound, Map<String, String> diagnosticHeaders)
+            throws Exception {
+        URI uri = targetPolicy.validate(gateway.url());
+        String httpMethod = normalizeConnectivityMethod(method);
+        Principal upstreamPrincipal = inbound == null || inbound.principal() == null
+                ? Principal.anonymous() : inbound.principal();
+        Map<String, String> explicitHeaders = diagnosticHeaders == null ? Map.of() : diagnosticHeaders;
+        Set<String> removed = governance == null
+                ? lowerSet(gateway.removeHeaders()) : governance.headerRules(gateway.id(), gateway.removeHeaders()).removedHeaders();
+        HttpRequest.Builder builder = HttpRequest.newBuilder(uri)
+                .timeout(requestTimeout)
+                .version(HttpClient.Version.HTTP_2)
+                .header("accept", "GET".equals(httpMethod) ? "text/event-stream" : "application/json, text/event-stream");
+        if ("POST".equals(httpMethod)) builder.header("content-type", "application/json");
+
+        boolean oauth = "oauth".equalsIgnoreCase(gateway.authType());
+        String explicitAuthorization = headerIgnoreCase(explicitHeaders, "authorization");
+        Map<String, String> perUserCredentials = Map.of();
+        if (!oauth && inbound != null && upstreamPrincipal.authenticated()) {
+            try {
+                perUserCredentials = perUserCredentialProvider.resolve(gateway, upstreamPrincipal);
+            } catch (Exception ignored) {
+                perUserCredentials = Map.of();
+            }
+        }
+        GatewayCredentialResolver.apply(builder, gateway, perUserCredentials);
+        for (Map.Entry<String, String> entry : gateway.addHeaders().entrySet()) {
+            String lower = entry.getKey().toLowerCase(Locale.ROOT);
+            if (removed.contains(lower) || PROTECTED_HEADERS.contains(lower)
+                    || IdentityPropagationCodec.reservedHeader(lower)) continue;
+            if ("x-api-key".equals(lower)
+                    && GatewayCredentialResolver.STATIC_API_KEY.equalsIgnoreCase(gateway.authType())) continue;
+            builder.header(entry.getKey(), entry.getValue());
+        }
+        if (oauth && explicitAuthorization == null) {
+            String inboundAuthorization = inbound == null ? null : inbound.header("authorization");
+            GatewayOAuthTokenProvider.ResolvedAccessToken credential =
+                    oauthTokenProvider.resolveAccessToken(gateway, upstreamPrincipal, inboundAuthorization);
+            builder.setHeader("authorization", "Bearer " + credential.accessToken());
+        }
+        applyConnectivityHeaders(builder, explicitHeaders, removed);
+
+        long started = System.nanoTime();
+        HttpRequest request;
+        if ("GET".equals(httpMethod)) {
+            request = builder.GET().build();
+        } else if (requestBody == null || requestBody.isNull()) {
+            request = builder.POST(HttpRequest.BodyPublishers.noBody()).build();
+        } else {
+            request = builder.POST(HttpRequest.BodyPublishers.ofString(
+                    JSON.writeValueAsString(requestBody), StandardCharsets.UTF_8)).build();
+        }
+        HttpResponse<byte[]> response;
+        try {
+            response = BoundedHttpClient.send(client, request, requestTimeout, maxResponseBytes);
+        } catch (IOException failure) {
+            if (BoundedHttpClient.isResponseLimitFailure(failure)) {
+                throw new McpServiceException(-32001,
+                        "Gateway test response exceeds CLEVER_UPSTREAM_MAX_RESPONSE_BYTES");
+            }
+            throw failure;
+        }
+        String body = new String(response.body(), StandardCharsets.UTF_8);
+        int latencyMs = (int) Math.min(Integer.MAX_VALUE,
+                Math.max(0L, (System.nanoTime() - started) / 1_000_000L));
+        return new ConnectivityResult(response.statusCode(), body, latencyMs);
+    }
+
     private InvocationResult invokeProtocol(GatewayRecord gateway, String method, String name, JsonNode params,
                                             GatewayRequest inbound, String identityTeamId, String protocolVersion,
                                             boolean includeRequestMeta, boolean requireModernResultType,
@@ -563,7 +637,29 @@ public final class McpUpstreamClient {
         }
     }
 
+    private static void applyConnectivityHeaders(HttpRequest.Builder builder, Map<String, String> headers,
+                                                 Set<String> removed) {
+        for (Map.Entry<String, String> entry : headers.entrySet()) {
+            String key = entry.getKey();
+            if (key == null || key.isBlank()) throw new IllegalArgumentException("Diagnostic header name is required");
+            String lower = key.toLowerCase(Locale.ROOT);
+            if (removed.contains(lower) || "host".equals(lower) || "content-length".equals(lower)
+                    || "clever-workload-authorization".equals(lower)
+                    || lower.startsWith("mcp-") || IdentityPropagationCodec.reservedHeader(lower)) continue;
+            builder.setHeader(key, McpHeaderCodec.encodeHeaderValue(entry.getValue()));
+        }
+    }
+
+    private static String normalizeConnectivityMethod(String method) {
+        String normalized = method == null ? "GET" : method.trim().toUpperCase(Locale.ROOT);
+        if (!"GET".equals(normalized) && !"POST".equals(normalized)) {
+            throw new IllegalArgumentException("Gateway connectivity test method must be GET or POST");
+        }
+        return normalized;
+    }
+
     public record ProbeResult(JsonNode result, String sessionId) { }
+    public record ConnectivityResult(int statusCode, String body, int latencyMs) { }
     private record InvocationResult(JsonNode result, String sessionId) { }
     private record UpstreamResponse(int statusCode, HttpHeaders headers, String body) { }
 }
