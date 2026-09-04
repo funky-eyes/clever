@@ -10,6 +10,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
@@ -22,6 +23,7 @@ public final class GatewayRegistryService {
     private final RegistryStore store;
     private final McpUpstreamClient upstream;
     private final RegistryChangePublisher changes;
+    private final GatewayDiagnosticService diagnostics;
 
     public GatewayRegistryService(RegistryStore store, McpUpstreamClient upstream) {
         this(store, upstream, null);
@@ -32,6 +34,7 @@ public final class GatewayRegistryService {
         this.store = store;
         this.upstream = upstream;
         this.changes = changes;
+        this.diagnostics = new GatewayDiagnosticService(upstream);
     }
 
     public GatewayRecord createAndRefresh(GatewayRecord gateway) throws Exception {
@@ -121,6 +124,13 @@ public final class GatewayRegistryService {
     /** Validates static egress/configuration boundaries without requiring an end-user credential. */
     public void validateConfiguration(GatewayRecord gateway) throws Exception {
         if (upstream != null) upstream.validateConfiguration(gateway);
+    }
+
+    /** Runs a read-only MCP handshake probe without mutating the registry or gateway health state. */
+    public GatewayDiagnosticService.HandshakeResult testHandshake(
+            GatewayRecord gateway, icu.funkye.clever.routing.GatewayRequest inbound,
+            Map<String, String> diagnosticHeaders) {
+        return diagnostics.testHandshake(gateway, inbound, diagnosticHeaders);
     }
 
     private static boolean requiresCallerScopedAuthentication(GatewayRecord gateway) {
@@ -329,6 +339,7 @@ public final class GatewayRegistryService {
     private static String stableId(String gatewayId, String type, String key) {
         return UUID.nameUUIDFromBytes((gatewayId + '\n' + type + '\n' + key).getBytes(StandardCharsets.UTF_8)).toString();
     }
+
     private static Set<String> unionIds(List<String> left, List<String> right) {
         LinkedHashSet<String> result = new LinkedHashSet<>(left);
         result.addAll(right);
@@ -346,5 +357,4 @@ public final class GatewayRegistryService {
     private static boolean samePrompts(List<PromptRecord> left, List<PromptRecord> right) {
         return !delta(left, right, PromptRecord::id, GatewayRegistryService::samePromptRecord).changed();
     }
-
 }
