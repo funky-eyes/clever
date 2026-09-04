@@ -32,6 +32,28 @@ public final class GatewayDiagnosticService {
         this.upstream = upstream;
     }
 
+    /** ContextForge-compatible raw HTTP connectivity diagnostic. */
+    public ConnectivityResult testConnectivity(GatewayRecord gateway, GatewayRequest inbound, String method,
+                                               JsonNode body, Map<String, String> diagnosticHeaders) {
+        if (upstream == null) {
+            throw new IllegalStateException("Gateway diagnostics require an upstream client");
+        }
+        GatewayRequest credentialRequest = credentialOnlyRequest(inbound);
+        long started = System.nanoTime();
+        try {
+            McpUpstreamClient.ConnectivityResult response = upstream.connectivityProbe(
+                    gateway, method, body, credentialRequest,
+                    diagnosticHeaders == null ? Map.of() : diagnosticHeaders);
+            return new ConnectivityResult(response.statusCode(), responseBody(response.body()), response.latencyMs());
+        } catch (IllegalArgumentException e) {
+            return new ConnectivityResult(400, errorBody("Gateway test target or request is not allowed"),
+                    elapsedMillis(started));
+        } catch (Exception e) {
+            return new ConnectivityResult(502, errorBody("Could not reach the gateway test target"),
+                    elapsedMillis(started));
+        }
+    }
+
     public HandshakeResult testHandshake(GatewayRecord gateway, GatewayRequest inbound,
                                          Map<String, String> diagnosticHeaders) {
         if (upstream == null) {
@@ -137,6 +159,22 @@ public final class GatewayDiagnosticService {
         return inbound.withPrincipal(credentialOnly);
     }
 
+    private static JsonNode responseBody(String raw) {
+        try {
+            JsonNode parsed = JSON.readTree(raw == null ? "" : raw);
+            if (parsed != null) return parsed;
+        } catch (Exception ignored) { }
+        ObjectNode wrapped = JSON.createObjectNode();
+        wrapped.put("details", raw == null ? "" : raw);
+        return wrapped;
+    }
+
+    private static ObjectNode errorBody(String error) {
+        ObjectNode body = JSON.createObjectNode();
+        body.put("error", error);
+        return body;
+    }
+
     private static boolean validDiscovery(JsonNode value) {
         return value != null && value.isObject()
                 && ((value.path("capabilities").isObject()) || value.path("supportedVersions").isArray());
@@ -209,6 +247,8 @@ public final class GatewayDiagnosticService {
     private static String invalidCopy() {
         return "The server's response is not valid MCP. The URL may point at a service that does not speak MCP.";
     }
+
+    public record ConnectivityResult(int statusCode, JsonNode body, int latencyMs) { }
 
     public record HandshakeResult(
             boolean success,
