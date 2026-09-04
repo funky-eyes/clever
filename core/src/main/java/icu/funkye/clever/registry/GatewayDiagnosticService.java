@@ -23,12 +23,19 @@ public final class GatewayDiagnosticService {
 
     private final McpUpstreamClient upstream;
 
+    /**
+     * upstream may be null only for the historical registry-only test/import construction path.
+     * Any actual diagnostic invocation still requires a live upstream client.
+     */
     public GatewayDiagnosticService(McpUpstreamClient upstream) {
-        this.upstream = java.util.Objects.requireNonNull(upstream, "upstream");
+        this.upstream = upstream;
     }
 
     public HandshakeResult testHandshake(GatewayRecord gateway, GatewayRequest inbound,
                                          Map<String, String> diagnosticHeaders) {
+        if (upstream == null) {
+            throw new IllegalStateException("MCP diagnostics require an upstream client");
+        }
         long started = System.nanoTime();
         String credentialSource = credentialSource(gateway, diagnosticHeaders);
         try {
