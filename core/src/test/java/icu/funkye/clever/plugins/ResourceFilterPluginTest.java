@@ -1,6 +1,7 @@
 package icu.funkye.clever.plugins;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -32,12 +33,19 @@ class ResourceFilterPluginTest {
     }
 
     @Test
-    void canonicalizesIntegerIpv4BlocklistEntries() {
+    void canonicalizesLegacyIpv4Spellings() {
         ResourceFilterPlugin ipPlugin = new ResourceFilterPlugin(new ResourceFilterPlugin.Config(
                 true, 128, Set.of("https"), Set.of("127.0.0.1"), List.of()));
-        var context = new ResourcePreFetchContext("https://2130706433/a", JsonNodeFactory.instance.objectNode(),
-                null, "anonymous", Set.of(), Set.of(), "", "model");
-        assertThat(ipPlugin.onResourcePreFetch(context).allowed()).isFalse();
+        for (String uri : List.of(
+                "https://2130706433/a",
+                "https://0177.0.0.1/a",
+                "https://0x7f000001/a",
+                "https://127.1/a",
+                "https://[::ffff:127.0.0.1]/a")) {
+            var context = new ResourcePreFetchContext(uri, JsonNodeFactory.instance.objectNode(),
+                    null, "anonymous", Set.of(), Set.of(), "", "model");
+            assertThat(ipPlugin.onResourcePreFetch(context).allowed()).as(uri).isFalse();
+        }
     }
 
     @Test
@@ -64,5 +72,25 @@ class ResourceFilterPluginTest {
         var context = new ResourcePostFetchContext("https://docs.example/a.txt", content,
                 null, "anonymous", Set.of(), Set.of(), "", "model");
         assertThat(tiny.onResourcePostFetch(context).allowed()).isFalse();
+    }
+
+    @Test
+    void rejectsNestedQuantifierRegexAtConfigurationBoundary() {
+        assertThatThrownBy(() -> new ResourceFilterPlugin.ContentFilter("(a+)+$", "***"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("unsafe");
+    }
+
+    @Test
+    void boundsRegexInputEvenWhenContentSizeLimitIsHigher() {
+        ResourceFilterPlugin bounded = new ResourceFilterPlugin(new ResourceFilterPlugin.Config(
+                true, 1_000_000, Set.of("https"), Set.of(),
+                List.of(new ResourceFilterPlugin.ContentFilter("secret", "***"))));
+        ObjectNode content = JsonNodeFactory.instance.objectNode();
+        content.put("uri", "https://docs.example/a.txt");
+        content.put("text", "a".repeat(20_000));
+        var context = new ResourcePostFetchContext("https://docs.example/a.txt", content,
+                null, "anonymous", Set.of(), Set.of(), "", "model");
+        assertThat(bounded.onResourcePostFetch(context).allowed()).isFalse();
     }
 }
