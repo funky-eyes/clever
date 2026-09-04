@@ -10,8 +10,10 @@ import icu.funkye.clever.plugins.PluginMode;
 import icu.funkye.clever.plugins.ResourcePostFetchContext;
 import icu.funkye.clever.plugins.ResourcePreFetchContext;
 import java.net.IDN;
+import java.net.InetAddress;
 import java.net.URI;
 import java.net.URLDecoder;
+import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
@@ -28,6 +30,7 @@ import java.util.regex.PatternSyntaxException;
  */
 public final class ResourceFilterPlugin implements CleverPlugin {
     private static final ObjectMapper JSON = new ObjectMapper();
+    private static final int MAX_REGEX_INPUT_CODEPOINTS = 16_384;
     private final Config config;
     private final List<CompiledFilter> filters;
 
@@ -85,9 +88,13 @@ public final class ResourceFilterPlugin implements CleverPlugin {
             if (text.getBytes(StandardCharsets.UTF_8).length > config.maxContentBytes()) {
                 return PluginDecision.deny("Resource content exceeds maximum size");
             }
+            if (!filters.isEmpty() && text.codePointCount(0, text.length()) > MAX_REGEX_INPUT_CODEPOINTS) {
+                return PluginDecision.deny("Resource content exceeds regex processing limit");
+            }
             String filtered = text;
             for (CompiledFilter filter : filters) {
-                filtered = filter.pattern().matcher(filtered).replaceAll(Matcher.quoteReplacement(filter.replacement()));
+                filtered = filter.pattern().matcher(filtered)
+                        .replaceAll(Matcher.quoteReplacement(filter.replacement()));
             }
             if (!filtered.equals(text)) out.put("text", filtered);
         }
@@ -127,18 +134,86 @@ public final class ResourceFilterPlugin implements CleverPlugin {
         else if (host.indexOf(':') >= 0 && host.indexOf(':') == host.lastIndexOf(':')) host = host.substring(0, host.indexOf(':'));
         while (host.endsWith(".")) host = host.substring(0, host.length() - 1);
         if (host.isEmpty()) return "";
-        if (host.matches("[0-9]+")) {
+
+        String legacyIpv4 = parseLegacyIpv4(host);
+        if (legacyIpv4 != null) return legacyIpv4;
+
+        if (host.indexOf(':') >= 0) {
             try {
-                long value = Long.parseLong(host);
-                if (value >= 0 && value <= 0xffff_ffffL) {
-                    return ((value >>> 24) & 255) + "." + ((value >>> 16) & 255) + "."
-                            + ((value >>> 8) & 255) + "." + (value & 255);
+                InetAddress literal = InetAddress.getByName(host);
+                byte[] bytes = literal.getAddress();
+                if (bytes.length == 4) return ipv4(bytes);
+                if (bytes.length == 16 && ipv4Mapped(bytes)) {
+                    return (bytes[12] & 255) + "." + (bytes[13] & 255) + "."
+                            + (bytes[14] & 255) + "." + (bytes[15] & 255);
                 }
-            } catch (NumberFormatException ignored) { }
+                return literal.getHostAddress().toLowerCase(Locale.ROOT);
+            } catch (UnknownHostException ignored) {
+                return host;
+            }
         }
-        if (host.indexOf(':') >= 0) return host;
         try { return IDN.toASCII(host, IDN.USE_STD3_ASCII_RULES).toLowerCase(Locale.ROOT); }
         catch (IllegalArgumentException ignored) { return host; }
+    }
+
+    private static String parseLegacyIpv4(String host) {
+        if (!host.matches("[0-9a-fx.]+")) return null;
+        String[] parts = host.split("\\.", -1);
+        if (parts.length < 1 || parts.length > 4) return null;
+        long[] values = new long[parts.length];
+        for (int i = 0; i < parts.length; i++) {
+            Long value = parseIpv4Number(parts[i]);
+            if (value == null) return null;
+            values[i] = value;
+        }
+        long address;
+        switch (parts.length) {
+            case 1 -> {
+                if (values[0] > 0xffff_ffffL) return null;
+                address = values[0];
+            }
+            case 2 -> {
+                if (values[0] > 255 || values[1] > 0x00ff_ffffL) return null;
+                address = (values[0] << 24) | values[1];
+            }
+            case 3 -> {
+                if (values[0] > 255 || values[1] > 255 || values[2] > 0xffffL) return null;
+                address = (values[0] << 24) | (values[1] << 16) | values[2];
+            }
+            case 4 -> {
+                if (values[0] > 255 || values[1] > 255 || values[2] > 255 || values[3] > 255) return null;
+                address = (values[0] << 24) | (values[1] << 16) | (values[2] << 8) | values[3];
+            }
+            default -> { return null; }
+        }
+        return ((address >>> 24) & 255) + "." + ((address >>> 16) & 255) + "."
+                + ((address >>> 8) & 255) + "." + (address & 255);
+    }
+
+    private static Long parseIpv4Number(String token) {
+        if (token == null || token.isEmpty()) return null;
+        int radix = 10;
+        String digits = token;
+        if (token.startsWith("0x")) {
+            radix = 16;
+            digits = token.substring(2);
+        } else if (token.length() > 1 && token.startsWith("0")) {
+            radix = 8;
+            digits = token.substring(1);
+        }
+        if (digits.isEmpty()) return 0L;
+        try { return Long.parseLong(digits, radix); }
+        catch (NumberFormatException invalid) { return null; }
+    }
+
+    private static boolean ipv4Mapped(byte[] bytes) {
+        for (int i = 0; i < 10; i++) if (bytes[i] != 0) return false;
+        return (bytes[10] & 255) == 255 && (bytes[11] & 255) == 255;
+    }
+
+    private static String ipv4(byte[] bytes) {
+        return (bytes[0] & 255) + "." + (bytes[1] & 255) + "."
+                + (bytes[2] & 255) + "." + (bytes[3] & 255);
     }
 
     private static boolean blockedHost(String host, Set<String> blocked) {
@@ -153,11 +228,75 @@ public final class ResourceFilterPlugin implements CleverPlugin {
             if (pattern == null || pattern.isBlank() || pattern.length() > 512) {
                 throw new IllegalArgumentException("resource content filter pattern must be 1..512 characters");
             }
+            if (!safeRegexSubset(pattern)) {
+                throw new IllegalArgumentException("resource content filter regex uses an unsafe construct");
+            }
             replacement = replacement == null ? "***" : replacement;
             if (replacement.length() > 4096) throw new IllegalArgumentException("resource filter replacement is too long");
             try { Pattern.compile(pattern, Pattern.CASE_INSENSITIVE); }
             catch (PatternSyntaxException invalid) { throw new IllegalArgumentException("invalid resource content filter regex"); }
         }
+    }
+
+    /** Conservative subset for Java's backtracking regex engine; mirrors Clever's bounded schema policy. */
+    private static boolean safeRegexSubset(String expression) {
+        record Group(boolean hasAlternation, boolean hasQuantifier) {
+            Group withAlternation() { return new Group(true, hasQuantifier); }
+            Group withQuantifier() { return new Group(hasAlternation, true); }
+        }
+        List<Group> groups = new ArrayList<>();
+        boolean escaped = false;
+        boolean characterClass = false;
+        for (int i = 0; i < expression.length(); i++) {
+            char ch = expression.charAt(i);
+            if (escaped) {
+                if ((ch >= '1' && ch <= '9') || ch == 'k') return false;
+                escaped = false;
+                continue;
+            }
+            if (ch == '\\') {
+                escaped = true;
+                continue;
+            }
+            if (characterClass) {
+                if (ch == ']') characterClass = false;
+                continue;
+            }
+            if (ch == '[') {
+                characterClass = true;
+                continue;
+            }
+            if (ch == '(') {
+                if (i + 1 < expression.length() && expression.charAt(i + 1) == '?') {
+                    if (i + 2 >= expression.length() || expression.charAt(i + 2) != ':') return false;
+                    i += 2;
+                }
+                groups.add(new Group(false, false));
+                continue;
+            }
+            if (ch == '|') {
+                if (!groups.isEmpty()) groups.set(groups.size() - 1, groups.get(groups.size() - 1).withAlternation());
+                continue;
+            }
+            if (isRegexQuantifierStart(ch)) {
+                if (!groups.isEmpty()) groups.set(groups.size() - 1, groups.get(groups.size() - 1).withQuantifier());
+                continue;
+            }
+            if (ch == ')' && !groups.isEmpty()) {
+                Group closed = groups.remove(groups.size() - 1);
+                int next = i + 1;
+                boolean quantified = next < expression.length() && isRegexQuantifierStart(expression.charAt(next));
+                if (quantified && (closed.hasAlternation() || closed.hasQuantifier())) return false;
+                if (!groups.isEmpty() && closed.hasQuantifier()) {
+                    groups.set(groups.size() - 1, groups.get(groups.size() - 1).withQuantifier());
+                }
+            }
+        }
+        return !escaped && !characterClass;
+    }
+
+    private static boolean isRegexQuantifierStart(char ch) {
+        return ch == '*' || ch == '+' || ch == '?' || ch == '{';
     }
 
     private record CompiledFilter(Pattern pattern, String replacement) { }
