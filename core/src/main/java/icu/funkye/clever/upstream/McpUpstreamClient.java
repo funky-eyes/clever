@@ -167,11 +167,36 @@ public final class McpUpstreamClient {
     }
 
     /**
-     * Invokes one MCP operation and optionally identifies the already-authorized team-scoped entity being invoked.
-     * The team id is used only as identity context; it never performs or replaces the local authorization decision.
+     * Invokes one MCP 2026-07-28 operation and optionally identifies the already-authorized team-scoped entity.
+     * Production data-plane calls always retain the strict 2026-07-28 resultType contract.
      */
     public JsonNode invoke(GatewayRecord gateway, String method, String name, JsonNode params,
                            GatewayRequest inbound, String identityTeamId) throws Exception {
+        return invokeProtocol(gateway, method, name, params, inbound, identityTeamId,
+                McpGatewayHandler.PROTOCOL_VERSION, true, true, null, Map.of()).result();
+    }
+
+    /**
+     * Diagnostic-only raw MCP probe used by management Test Connection. It shares the exact egress,
+     * credential, OAuth, governance, tracing and response-size boundaries of normal upstream calls, while
+     * allowing the probe to negotiate an older protocol without weakening the production data plane.
+     */
+    public ProbeResult probe(GatewayRecord gateway, String method, JsonNode params, GatewayRequest inbound,
+                             String protocolVersion, boolean includeRequestMeta, String sessionId,
+                             Map<String, String> diagnosticHeaders) throws Exception {
+        if (protocolVersion == null || protocolVersion.isBlank()) {
+            throw new IllegalArgumentException("MCP probe protocolVersion is required");
+        }
+        InvocationResult response = invokeProtocol(gateway, method, null, params, inbound,
+                gateway == null ? null : gateway.teamId(), protocolVersion, includeRequestMeta,
+                false, sessionId, diagnosticHeaders == null ? Map.of() : diagnosticHeaders);
+        return new ProbeResult(response.result(), response.sessionId());
+    }
+
+    private InvocationResult invokeProtocol(GatewayRecord gateway, String method, String name, JsonNode params,
+                                            GatewayRequest inbound, String identityTeamId, String protocolVersion,
+                                            boolean includeRequestMeta, boolean requireModernResultType,
+                                            String sessionId, Map<String, String> diagnosticHeaders) throws Exception {
         URI uri = targetPolicy.validate(gateway.url());
         Principal upstreamPrincipal = inbound == null || inbound.principal() == null
                 ? Principal.anonymous() : inbound.principal();
@@ -183,22 +208,25 @@ public final class McpUpstreamClient {
         body.put("method", method);
         ObjectNode requestParams = params != null && params.isObject()
                 ? ((ObjectNode) params).deepCopy() : JSON.createObjectNode();
-        ObjectNode meta = requestParams.withObject("_meta");
-        meta.put("io.modelcontextprotocol/protocolVersion", McpGatewayHandler.PROTOCOL_VERSION);
-        if (!meta.path("io.modelcontextprotocol/clientInfo").isObject()) {
-            ObjectNode clientInfo = meta.putObject("io.modelcontextprotocol/clientInfo");
-            clientInfo.put("name", "clever");
-            clientInfo.put("version", "0.3.0-SNAPSHOT");
+        if (includeRequestMeta) {
+            ObjectNode meta = requestParams.withObject("_meta");
+            meta.put("io.modelcontextprotocol/protocolVersion", protocolVersion);
+            if (!meta.path("io.modelcontextprotocol/clientInfo").isObject()) {
+                ObjectNode clientInfo = meta.putObject("io.modelcontextprotocol/clientInfo");
+                clientInfo.put("name", "clever");
+                clientInfo.put("version", "0.3.0-SNAPSHOT");
+            }
+            // Per-request capabilities are security-sensitive extension opt-ins. Preserve the caller's
+            // declaration; only synthesize an empty object when absent.
+            if (!meta.path("io.modelcontextprotocol/clientCapabilities").isObject()) {
+                meta.putObject("io.modelcontextprotocol/clientCapabilities");
+            }
+            // io.clever/identity is a reserved trust-boundary field. Caller-provided values are removed even when
+            // propagation is disabled, and enabled values are rebuilt solely from the authenticated Principal.
+            IdentityPropagationCodec.applyMcpMeta(meta,
+                    identityPropagation.mcpMetaEnabled() && identityDisclosureAllowed ? upstreamPrincipal : null,
+                    identityTeamId);
         }
-        // Per-request capabilities are security-sensitive extension opt-ins. Preserve the caller's
-        // declaration; only synthesize an empty object when absent.
-        if (!meta.path("io.modelcontextprotocol/clientCapabilities").isObject()) {
-            meta.putObject("io.modelcontextprotocol/clientCapabilities");
-        }
-        // io.clever/identity is a reserved trust-boundary field. Caller-provided values are removed even when
-        // propagation is disabled, and enabled values are rebuilt solely from the authenticated Principal.
-        IdentityPropagationCodec.applyMcpMeta(meta,
-                identityPropagation.mcpMetaEnabled() && identityDisclosureAllowed ? upstreamPrincipal : null, identityTeamId);
         body.set("params", requestParams);
 
         HttpRequest.Builder builder = HttpRequest.newBuilder(uri)
@@ -206,10 +234,13 @@ public final class McpUpstreamClient {
                 .version(HttpClient.Version.HTTP_2)
                 .header("content-type", "application/json")
                 .header("accept", "application/json, text/event-stream")
-                .header("MCP-Protocol-Version", McpGatewayHandler.PROTOCOL_VERSION)
+                .header("MCP-Protocol-Version", McpHeaderCodec.encodeHeaderValue(protocolVersion))
                 .header("Mcp-Method", method);
         if (name != null && !name.isBlank()) {
             builder.header("Mcp-Name", McpHeaderCodec.encodeHeaderValue(name));
+        }
+        if (sessionId != null && !sessionId.isBlank()) {
+            builder.header("Mcp-Session-Id", McpHeaderCodec.encodeHeaderValue(sessionId));
         }
 
         GatewayGovernanceService.HeaderRules governanceHeaders = governance == null ? null
@@ -231,6 +262,7 @@ public final class McpUpstreamClient {
             });
         }
         boolean oauth = "oauth".equals(gateway.authType());
+        String diagnosticAuthorization = headerIgnoreCase(diagnosticHeaders, "authorization");
         // Authentication credentials are injected only through the typed credential resolver. Generic
         // addHeaders remains subject to PROTECTED_HEADERS and therefore cannot spoof Authorization.
         Map<String,String> perUserCredentials = Map.of();
@@ -248,8 +280,6 @@ public final class McpUpstreamClient {
             String lower = entry.getKey().toLowerCase(Locale.ROOT);
             if (removed.contains(lower) || PROTECTED_HEADERS.contains(lower)
                     || IdentityPropagationCodec.reservedHeader(lower)) continue;
-            // OAuth owns the upstream Authorization header. Never let a stale static credential
-            // override the freshly acquired token.
             if (oauth && "authorization".equals(lower)) continue;
             builder.header(entry.getKey(), entry.getValue());
         }
@@ -260,17 +290,16 @@ public final class McpUpstreamClient {
                     .forEach((header, value) -> {
                         if (!removed.contains(header.toLowerCase(Locale.ROOT))) identityHeaders.put(header, value);
                     });
-            // Apply Gateway removals before signing so the HMAC always authenticates the exact identity
-            // header set that will be emitted. Signature metadata itself cannot be selectively stripped.
             identitySigner.authenticate(uri, identityHeaders).forEach(builder::setHeader);
         }
 
         String inboundAuthorization = inbound == null ? null : inbound.header("authorization");
         GatewayOAuthTokenProvider.ResolvedAccessToken oauthCredential = null;
-        if (oauth) {
+        if (oauth && diagnosticAuthorization == null) {
             oauthCredential = oauthTokenProvider.resolveAccessToken(gateway, upstreamPrincipal, inboundAuthorization);
             builder.setHeader("authorization", "Bearer " + oauthCredential.accessToken());
         }
+        applyDiagnosticHeaders(builder, diagnosticHeaders, removed);
 
         String outboundBody = JSON.writeValueAsString(body);
         GatewayGovernanceStore.CircuitPermit circuitPermit = governance == null
@@ -280,10 +309,8 @@ public final class McpUpstreamClient {
         }
         UpstreamResponse response = sendGoverned(gateway.id(), builder, outboundBody, method);
         boolean tokenExchangeRetried = false;
-        if (oauth && response.statusCode() == 401
+        if (oauth && diagnosticAuthorization == null && response.statusCode() == 401
                 && oauthTokenProvider.invalidateTokenExchange(oauthCredential)) {
-            // A 401 means the exchanged credential was rejected before the MCP request could be authorized.
-            // Evict the cache and perform exactly one fresh exchange/retry; never forward the original user JWT.
             tokenExchangeRetried = true;
             oauthTokenProvider.metrics().upstream401Retry();
             oauthCredential = oauthTokenProvider.resolveAccessToken(gateway, upstreamPrincipal, inboundAuthorization);
@@ -298,9 +325,7 @@ public final class McpUpstreamClient {
             throw new McpServiceException(-32001,
                     "Upstream Gateway rejected a freshly exchanged OAuth token with HTTP 401");
         }
-        if (oauth && response.statusCode() == 401) {
-            // RFC 9728 challenges must be processed before JSON-RPC parsing because an OAuth 401 body need not be
-            // a JSON-RPC envelope. A resource_metadata challenge also invalidates the rejected local credential.
+        if (oauth && diagnosticAuthorization == null && response.statusCode() == 401) {
             oauthTokenProvider.handleUnauthorizedChallenge(
                     gateway, upstreamPrincipal, response.headers(),
                     oauthCredential == null ? null : oauthCredential.accessToken());
@@ -308,6 +333,13 @@ public final class McpUpstreamClient {
 
         if (governance != null) {
             governance.recordCall(gateway.id(), !GatewayGovernanceService.circuitFailureStatus(response.statusCode()));
+        }
+
+        // Diagnostics classify credential rejection before JSON-RPC parsing because a 401/403 body need not
+        // be a JSON-RPC envelope. Production invocation keeps its existing strict behavior.
+        if (!requireModernResultType && (response.statusCode() == 401 || response.statusCode() == 403)) {
+            throw new McpServiceException(-32004,
+                    "Upstream Gateway rejected credentials with HTTP " + response.statusCode());
         }
 
         JsonNode envelope = parseResponseEnvelope(response, response.body(), requestId);
@@ -325,14 +357,20 @@ public final class McpUpstreamClient {
             throw new McpServiceException(-32603, "Upstream JSON-RPC response has no result");
         }
         JsonNode result = envelope.get("result");
-        if (!result.isObject() || !result.path("resultType").isTextual()) {
-            throw new McpServiceException(-32603, "Upstream MCP 2026-07-28 result has no resultType");
+        if (!result.isObject()) {
+            throw new McpServiceException(-32603, "Upstream MCP result is not an object");
         }
-        String resultType = result.path("resultType").asText();
-        if (!("complete".equals(resultType) || ("task".equals(resultType) && "tools/call".equals(method)))) {
-            throw new McpServiceException(-32603, "Upstream returned invalid resultType for " + method);
+        if (requireModernResultType) {
+            if (!result.path("resultType").isTextual()) {
+                throw new McpServiceException(-32603, "Upstream MCP 2026-07-28 result has no resultType");
+            }
+            String resultType = result.path("resultType").asText();
+            if (!("complete".equals(resultType) || ("task".equals(resultType) && "tools/call".equals(method)))) {
+                throw new McpServiceException(-32603, "Upstream returned invalid resultType for " + method);
+            }
         }
-        return result;
+        return new InvocationResult(result,
+                response.headers().firstValue("mcp-session-id").orElse(null));
     }
 
     public JsonNode invoke(GatewayRecord gateway, String method) throws Exception {
@@ -345,7 +383,7 @@ public final class McpUpstreamClient {
     }
 
     private UpstreamResponse sendGoverned(String gatewayId, HttpRequest.Builder builder,
-                                                  String body, String method) throws Exception {
+                                          String body, String method) throws Exception {
         return sendGoverned(gatewayId, builder, body, method, null);
     }
 
@@ -499,5 +537,33 @@ public final class McpUpstreamClient {
         return result;
     }
 
+    private static String headerIgnoreCase(Map<String, String> headers, String name) {
+        String found = null;
+        for (Map.Entry<String, String> entry : headers.entrySet()) {
+            if (!entry.getKey().equalsIgnoreCase(name)) continue;
+            if (found != null) throw new IllegalArgumentException("Duplicate diagnostic header: " + name);
+            found = entry.getValue();
+        }
+        return found;
+    }
+
+    private static void applyDiagnosticHeaders(HttpRequest.Builder builder, Map<String, String> headers,
+                                               Set<String> removed) {
+        for (Map.Entry<String, String> entry : headers.entrySet()) {
+            String key = entry.getKey();
+            if (key == null || key.isBlank()) throw new IllegalArgumentException("Diagnostic header name is required");
+            String lower = key.toLowerCase(Locale.ROOT);
+            if (removed.contains(lower)) continue;
+            if ("authorization".equals(lower)) {
+                builder.setHeader("authorization", McpHeaderCodec.encodeHeaderValue(entry.getValue()));
+                continue;
+            }
+            if (PROTECTED_HEADERS.contains(lower) || IdentityPropagationCodec.reservedHeader(lower)) continue;
+            builder.setHeader(key, McpHeaderCodec.encodeHeaderValue(entry.getValue()));
+        }
+    }
+
+    public record ProbeResult(JsonNode result, String sessionId) { }
+    private record InvocationResult(JsonNode result, String sessionId) { }
     private record UpstreamResponse(int statusCode, HttpHeaders headers, String body) { }
 }
