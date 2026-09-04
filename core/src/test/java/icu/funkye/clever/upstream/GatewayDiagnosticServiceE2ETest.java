@@ -7,9 +7,19 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import icu.funkye.clever.auth.CredentialType;
+import icu.funkye.clever.auth.IdentityPropagationCodec;
+import icu.funkye.clever.auth.IdentityPropagationSettings;
+import icu.funkye.clever.auth.Principal;
+import icu.funkye.clever.auth.UserIdentity;
+import icu.funkye.clever.auth.WorkloadIdentity;
+import icu.funkye.clever.auth.WorkloadKind;
+import icu.funkye.clever.observability.PlatformRuntimeMetrics;
+import icu.funkye.clever.observability.TelemetryTracer;
 import icu.funkye.clever.registry.GatewayDiagnosticService;
 import icu.funkye.clever.registry.GatewayRecord;
 import icu.funkye.clever.registry.Visibility;
+import icu.funkye.clever.routing.GatewayRequest;
 import java.net.InetSocketAddress;
 import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
@@ -75,6 +85,78 @@ class GatewayDiagnosticServiceE2ETest {
             assertThat(result.error()).contains("rejected the credentials");
             assertThat(server.methods()).containsExactly("server/discover");
             assertThat(server.authorization()).isEqualTo("Bearer rejected");
+        }
+    }
+
+    @Test
+    void diagnosticUsesCallerSubjectForPerUserCredentialWithoutPropagatingCallerIdentity() throws Exception {
+        AtomicReference<String> authorization = new AtomicReference<>();
+        AtomicReference<String> userHeader = new AtomicReference<>();
+        AtomicReference<JsonNode> requestBody = new AtomicReference<>();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/mcp", exchange -> {
+            try {
+                authorization.set(exchange.getRequestHeaders().getFirst("Authorization"));
+                userHeader.set(exchange.getRequestHeaders().getFirst("X-Clever-User-Id"));
+                JsonNode request = JSON.readTree(exchange.getRequestBody());
+                requestBody.set(request);
+                ObjectNode result = JSON.createObjectNode();
+                result.put("resultType", "complete");
+                result.putArray("supportedVersions").add("2026-07-28");
+                result.putObject("capabilities");
+                ObjectNode envelope = JSON.createObjectNode();
+                envelope.put("jsonrpc", "2.0");
+                envelope.set("id", request.get("id"));
+                envelope.set("result", result);
+                byte[] payload = JSON.writeValueAsBytes(envelope);
+                exchange.getResponseHeaders().set("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, payload.length);
+                exchange.getResponseBody().write(payload);
+            } finally {
+                exchange.close();
+            }
+        });
+        server.start();
+        try {
+            HttpClient http = HttpClient.newHttpClient();
+            UpstreamTargetPolicy policy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
+            GatewayOAuthTokenProvider oauth = new GatewayOAuthTokenProvider(
+                    http, Duration.ofSeconds(2), 1024 * 1024, 0, policy);
+            AtomicReference<Principal> credentialPrincipal = new AtomicReference<>();
+            PerUserCredentialProvider perUser = (gateway, principal) -> {
+                credentialPrincipal.set(principal);
+                return Map.of("Authorization", "Bearer per-user-secret");
+            };
+            McpUpstreamClient upstream = new McpUpstreamClient(
+                    http, Duration.ofSeconds(2), 1024 * 1024, policy, oauth,
+                    PlatformRuntimeMetrics.disabled(), TelemetryTracer.disabled(), perUser,
+                    new IdentityPropagationSettings(true, IdentityPropagationCodec.HeaderMode.BOTH));
+            GatewayDiagnosticService diagnostics = new GatewayDiagnosticService(upstream);
+            GatewayRecord gateway = new GatewayRecord(
+                    "g1", "probe", "http://127.0.0.1:" + server.getAddress().getPort() + "/mcp",
+                    "STREAMABLEHTTP", GatewayCredentialResolver.STATIC_BEARER, null,
+                    true, Visibility.TEAM, "finance", null, Map.of(), List.of(), 1, 1, 0, 0, 0, 0);
+            Principal principal = new Principal(
+                    "user-1", CredentialType.SESSION, Set.of("gateways.read"), Map.of(), Set.of("finance"), false,
+                    new UserIdentity("user-1", "alice", "alice@example.com", "Alice"),
+                    new WorkloadIdentity("agent-1", WorkloadKind.AGENT, "Finance Agent"));
+            GatewayRequest inbound = new GatewayRequest("POST", "/v1/mcp-servers/test-handshake", null,
+                    Map.of(), new byte[0], null).withPrincipal(principal);
+
+            GatewayDiagnosticService.HandshakeResult result = diagnostics.testHandshake(gateway, inbound, Map.of());
+
+            assertThat(result.success()).isTrue();
+            assertThat(result.credentialSource()).isEqualTo("stored");
+            assertThat(credentialPrincipal.get()).isNotNull();
+            assertThat(credentialPrincipal.get().subject()).isEqualTo("user-1");
+            assertThat(credentialPrincipal.get().teams()).containsExactly("finance");
+            assertThat(credentialPrincipal.get().userIdentity()).isNull();
+            assertThat(credentialPrincipal.get().workloadIdentity()).isNull();
+            assertThat(authorization.get()).isEqualTo("Bearer per-user-secret");
+            assertThat(userHeader.get()).isNull();
+            assertThat(requestBody.get().path("params").path("_meta").has(IdentityPropagationCodec.META_KEY)).isFalse();
+        } finally {
+            server.stop(0);
         }
     }
 
