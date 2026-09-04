@@ -1,0 +1,55 @@
+package icu.funkye.clever.security;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import java.util.List;
+import java.util.Set;
+import org.junit.jupiter.api.Test;
+
+class StaticUrlReputationPolicyTest {
+    private final StaticUrlReputationPolicy policy = new StaticUrlReputationPolicy(
+            new StaticUrlReputationPolicy.Config(
+                    Set.of("trusted.internal"), List.of("^http://legacy\\.internal/allowed"),
+                    Set.of("bad.example", "127.0.0.1"), List.of("crypto"),
+                    true, 3.65d, true));
+
+    @Test
+    void allowRulesRunBeforeHttpsGate() {
+        assertThat(policy.evaluate("http://trusted.internal/a").allowed()).isTrue();
+        assertThat(policy.evaluate("http://legacy.internal/allowed/x").allowed()).isTrue();
+    }
+
+    @Test
+    void secureGateRunsBeforeDenyListsLikeContextForge() {
+        assertThat(policy.evaluate("http://bad.example/a").category())
+                .isEqualTo(StaticUrlReputationPolicy.Category.INSECURE_SCHEME);
+    }
+
+    @Test
+    void blocksDomainSubdomainLegacyIpAndPatterns() {
+        assertThat(policy.evaluate("https://api.bad.example/a").category())
+                .isEqualTo(StaticUrlReputationPolicy.Category.BLOCKED_DOMAIN);
+        assertThat(policy.evaluate("https://127.1/a").category())
+                .isEqualTo(StaticUrlReputationPolicy.Category.BLOCKED_DOMAIN);
+        assertThat(policy.evaluate("https://safe.example/crypto-invest").category())
+                .isEqualTo(StaticUrlReputationPolicy.Category.BLOCKED_PATTERN);
+    }
+
+    @Test
+    void rejectsMissingHostAndHighEntropyDomain() {
+        assertThat(policy.evaluate("mailto:user@example.com").category())
+                .isEqualTo(StaticUrlReputationPolicy.Category.MALFORMED_DOMAIN);
+        assertThat(policy.evaluate("https://axb12c34d56ef.com/a").category())
+                .isEqualTo(StaticUrlReputationPolicy.Category.HIGH_ENTROPY_DOMAIN);
+    }
+
+    @Test
+    void rejectsUnsafeBacktrackingRegexAtConfigurationBoundary() {
+        assertThatThrownBy(() -> new StaticUrlReputationPolicy(
+                new StaticUrlReputationPolicy.Config(Set.of(), List.of("(a+)+$"), Set.of(), List.of(),
+                        false, 3.65d, true)))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("unsafe");
+    }
+}
