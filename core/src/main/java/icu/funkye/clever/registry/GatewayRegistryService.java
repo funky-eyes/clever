@@ -126,6 +126,13 @@ public final class GatewayRegistryService {
         if (upstream != null) upstream.validateConfiguration(gateway);
     }
 
+    /** Runs a read-only raw HTTP connectivity probe. */
+    public GatewayDiagnosticService.ConnectivityResult testConnectivity(
+            GatewayRecord gateway, icu.funkye.clever.routing.GatewayRequest inbound, String method,
+            JsonNode body, Map<String, String> diagnosticHeaders) {
+        return diagnostics.testConnectivity(gateway, inbound, method, body, diagnosticHeaders);
+    }
+
     /** Runs a read-only MCP handshake probe without mutating the registry or gateway health state. */
     public GatewayDiagnosticService.HandshakeResult testHandshake(
             GatewayRecord gateway, icu.funkye.clever.routing.GatewayRequest inbound,
