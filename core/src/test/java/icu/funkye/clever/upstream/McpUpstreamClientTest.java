@@ -36,6 +36,40 @@ class McpUpstreamClientTest {
     }
 
     @Test
+    void productionInvokeStillRequiresModernResultType() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/mcp", exchange -> {
+            try {
+                byte[] response = "{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"result\":{\"tools\":[]}}"
+                        .getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("content-type", "application/json");
+                exchange.sendResponseHeaders(200, response.length);
+                exchange.getResponseBody().write(response);
+            } finally {
+                exchange.close();
+            }
+        });
+        server.start();
+        try {
+            HttpClient http = HttpClient.newHttpClient();
+            UpstreamTargetPolicy policy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
+            GatewayOAuthTokenProvider oauth = new GatewayOAuthTokenProvider(
+                    http, Duration.ofSeconds(5), 64 * 1024, 0, policy);
+            McpUpstreamClient client = new McpUpstreamClient(
+                    http, Duration.ofSeconds(5), 64 * 1024, policy, oauth);
+            GatewayRecord gateway = new GatewayRecord("g1", "gateway",
+                    "http://127.0.0.1:" + server.getAddress().getPort() + "/mcp", "streamable-http", "open", null,
+                    true, Visibility.PUBLIC, null, null, Map.of(), List.of(), 1, 1, 1, 0, 0, 0);
+
+            assertThatThrownBy(() -> client.invoke(gateway, "tools/list"))
+                    .isInstanceOf(McpServiceException.class)
+                    .hasMessageContaining("resultType");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
     void tracingOverridesInboundTraceHeadersForEachMcpHttpAttempt() throws Exception {
         AtomicReference<String> traceparent = new AtomicReference<>();
         AtomicReference<String> tracestate = new AtomicReference<>();
