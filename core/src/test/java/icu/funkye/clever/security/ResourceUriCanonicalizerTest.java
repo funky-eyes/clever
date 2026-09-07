@@ -134,7 +134,10 @@ class ResourceUriCanonicalizerTest {
                 "trusted.example:443",
                 "trusted.example:evil",
                 "[::1]:443",
-                "user@trusted.example"}) {
+                "user@trusted.example",
+                "[trusted.example]",
+                "[127.0.0.1]",
+                "[v1.fe80]"}) {
             assertThatThrownBy(() -> ResourceUriCanonicalizer.canonicalDomain(value))
                     .as(value)
                     .isInstanceOf(IllegalArgumentException.class);
