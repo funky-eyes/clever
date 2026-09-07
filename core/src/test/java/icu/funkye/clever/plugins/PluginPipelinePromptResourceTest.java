@@ -57,6 +57,62 @@ class PluginPipelinePromptResourceTest {
         }
     }
 
+    @Test void disabledPipelineStillRejectsMalformedResourceContents() {
+        try (PluginPipeline p = PluginPipeline.disabled()) {
+            ObjectNode nonObject = JSON.createObjectNode();
+            nonObject.putArray("contents").add("not-an-object");
+
+            ObjectNode missingUri = resourceResult(JSON.createObjectNode().put("text", "hello"));
+            ObjectNode blankUri = resourceResult(JSON.createObjectNode().put("uri", " ").put("text", "hello"));
+            ObjectNode missingPayload = resourceResult(JSON.createObjectNode().put("uri", "demo://r"));
+            ObjectNode duplicatePayload = resourceResult(JSON.createObjectNode()
+                    .put("uri", "demo://r").put("text", "hello").put("blob", "aGVsbG8="));
+            ObjectNode wrongText = resourceResult(JSON.createObjectNode()
+                    .put("uri", "demo://r").set("text", JSON.createObjectNode()));
+            ObjectNode wrongBlob = resourceResult(JSON.createObjectNode()
+                    .put("uri", "demo://r").set("blob", JSON.createArrayNode()));
+            ObjectNode wrongMime = resourceResult(JSON.createObjectNode()
+                    .put("uri", "demo://r").put("text", "hello").put("mimeType", 1));
+
+            for (ObjectNode malformed : List.of(nonObject, missingUri, blankUri, missingPayload,
+                    duplicatePayload, wrongText, wrongBlob, wrongMime)) {
+                assertThatThrownBy(() -> p.afterResource("demo://r", malformed, null, "s", "model"))
+                        .as(malformed.toString())
+                        .isInstanceOf(IllegalArgumentException.class);
+            }
+        }
+    }
+
+    @Test void disabledPipelineAcceptsWellFormedTextAndBlobContents() throws Exception {
+        try (PluginPipeline p = PluginPipeline.disabled()) {
+            ObjectNode text = resourceResult(JSON.createObjectNode()
+                    .put("uri", "demo://text").put("mimeType", "text/plain").put("text", "hello"));
+            ObjectNode blob = resourceResult(JSON.createObjectNode()
+                    .put("uri", "demo://blob").put("mimeType", "application/octet-stream").put("blob", "AQID"));
+
+            assertThat(p.afterResource("demo://text", text, null, "s", "model")).isEqualTo(text);
+            assertThat(p.afterResource("demo://blob", blob, null, "s", "model")).isEqualTo(blob);
+        }
+    }
+
+    @Test void finalResourceShapeIsValidatedAfterPluginTransforms() {
+        CleverPlugin invalidTransform = new CleverPlugin() {
+            public String name(){return "invalid-resource-content-transform";}
+            public Set<PluginHook> hooks(){return Set.of(PluginHook.RESOURCE_POST_FETCH);}
+            public PluginDecision onResourcePostFetch(ResourcePostFetchContext c){
+                ObjectNode v=(ObjectNode)c.content().deepCopy();
+                v.put("blob","aGVsbG8=");
+                return PluginDecision.allow(v);
+            }
+        };
+        try (PluginPipeline p = pipeline(invalidTransform, Duration.ofMillis(500))) {
+            ObjectNode result=resourceResult(JSON.createObjectNode().put("uri","demo://r").put("text","hello"));
+            assertThatThrownBy(() -> p.afterResource("demo://r", result, null, "s", "model"))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("exactly one");
+        }
+    }
+
     @Test void enforceDenyStopsPromptAndResourceStages() throws Exception {
         CleverPlugin deny = new CleverPlugin() {
             public String name(){return "deny";}
@@ -92,6 +148,12 @@ class PluginPipelinePromptResourceTest {
                     .isInstanceOfSatisfying(PluginExecutionException.class, x -> assertThat(x.kind()).isEqualTo(PluginExecutionException.Kind.TIMEOUT));
             assertThat(Duration.ofNanos(System.nanoTime()-started)).isLessThan(Duration.ofMillis(150));
         }
+    }
+
+    private static ObjectNode resourceResult(ObjectNode content) {
+        ObjectNode result = JSON.createObjectNode();
+        result.putArray("contents").add(content);
+        return result;
     }
 
     private static PluginPipeline pipeline(CleverPlugin plugin, Duration stage) {
