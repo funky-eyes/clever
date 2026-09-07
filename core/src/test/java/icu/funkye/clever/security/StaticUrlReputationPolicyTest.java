@@ -38,6 +38,18 @@ class StaticUrlReputationPolicyTest {
     }
 
     @Test
+    void mapsAmbiguousAuthoritiesToMalformedUrl() {
+        for (String uri : List.of(
+                "https://exa%6Dple.com/a",
+                "https://foo+bar.example/a",
+                "https://foo%40bar.example/a",
+                "https://foo%3A443.example/a")) {
+            assertThat(policy.evaluate(uri).category()).as(uri)
+                    .isEqualTo(StaticUrlReputationPolicy.Category.MALFORMED_URL);
+        }
+    }
+
+    @Test
     void rejectsMissingHostAndHighEntropyDomain() {
         assertThat(policy.evaluate("mailto:user@example.com").category())
                 .isEqualTo(StaticUrlReputationPolicy.Category.MALFORMED_DOMAIN);
