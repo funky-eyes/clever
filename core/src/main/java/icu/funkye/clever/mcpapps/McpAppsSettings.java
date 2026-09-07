@@ -38,7 +38,10 @@ public record McpAppsSettings(
     }
 
     private static boolean bool(String name, boolean fallback) {
-        String value = System.getenv(name);
+        return parseBooleanSetting(name, System.getenv(name), fallback);
+    }
+
+    static boolean parseBooleanSetting(String name, String value, boolean fallback) {
         if (value == null || value.isBlank()) return fallback;
         String normalized = value.trim();
         if ("true".equalsIgnoreCase(normalized)) return true;
