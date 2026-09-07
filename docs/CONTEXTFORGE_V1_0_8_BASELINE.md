@@ -53,6 +53,18 @@ Clever exposes low-cardinality Prometheus metrics for registered HTTP routes, lo
 
 The JDBC audit trail supports RBAC-protected queries, bounded export, archive acknowledgement, recursive secret redaction and management-plane mutation coverage. W3C Trace Context and an asynchronous OTLP/HTTP JSON exporter provide request and outbound-attempt traces without embedding credentials, bodies or target URLs in default attributes.
 
+## Resource file-type compatibility mode
+
+`FileTypeAllowlistPlugin` keeps ContextForge's optional-evidence behavior by default: a configured extension or MIME allowlist rejects an explicitly present disallowed value, while a missing extension or MIME value is not rejected solely because the evidence is absent. Clever still rejects malformed or conflicting `mimeType` / `mime_type` aliases because accepting contradictory representations would make authorization parser-dependent.
+
+Enterprise deployments that require positive evidence for every configured file-type dimension can opt into fail-closed enforcement:
+
+```text
+CLEVER_RESOURCE_FILETYPE_STRICT=true
+```
+
+The default is `false` for ContextForge compatibility. In strict mode, every configured extension and MIME dimension must be present and allowed on the final `ResourceContent` returned to the client. Compound extensions such as `.tar.gz` are matched as complete configured suffixes rather than being reduced to the final `.gz` component.
+
 ## Promotion rule
 
 A parity item is not considered complete merely because its JVM tests pass. Changes that affect transport, serialization, service loading, reflection, resources or other reachability-sensitive behavior must pass the static native metadata checks, the dynamic-feature inventory, a full JVM suite, an exact GraalVM Native Image build and the startup smoke test on the exact product SHA.
