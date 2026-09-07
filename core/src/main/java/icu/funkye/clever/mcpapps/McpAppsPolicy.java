@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import icu.funkye.clever.security.ResourceUriCanonicalizer;
 import java.net.URI;
 import java.util.Locale;
 import java.util.Set;
@@ -25,6 +26,8 @@ public final class McpAppsPolicy {
             "tools/call", "resources/read", "notifications/message", "ping");
     private static final Set<String> CSP_KEYS = Set.of(
             "baseUriDomains", "connectDomains", "frameDomains", "resourceDomains");
+    private static final Set<String> HTTP_CSP_SCHEMES = Set.of("http", "https");
+    private static final Set<String> CONNECT_CSP_SCHEMES = Set.of("http", "https", "ws", "wss");
     private static final Set<String> FORBIDDEN_CSP = Set.of(
             "*", "javascript:", "file:", "data:", "'unsafe-inline'", "'unsafe-eval'");
     private static final Pattern PERMISSION = Pattern.compile("[a-z][a-z0-9-]*");
@@ -147,12 +150,12 @@ public final class McpAppsPolicy {
             if (!values.isArray()) throw new IllegalArgumentException("MCP Apps CSP domain lists must be arrays");
             for (JsonNode value : values) {
                 if (!value.isTextual()) throw new IllegalArgumentException("MCP Apps CSP sources must be strings");
-                validateCspSource(value.asText());
+                validateCspSource(key, value.asText());
             }
         });
     }
 
-    private static void validateCspSource(String raw) {
+    private static void validateCspSource(String key, String raw) {
         String value = raw == null ? "" : raw.trim();
         String lower = value.toLowerCase(Locale.ROOT);
         if (value.isEmpty() || FORBIDDEN_CSP.contains(lower)) {
@@ -166,15 +169,50 @@ public final class McpAppsPolicy {
                 throw new IllegalArgumentException("forbidden MCP Apps CSP source: " + value);
             }
         }
-        URI uri;
-        try { uri = URI.create(value); }
+
+        int schemeSeparator = value.indexOf("://");
+        int authorityStart = schemeSeparator < 0 ? -1 : schemeSeparator + 3;
+        boolean wildcard = authorityStart >= 0 && value.startsWith("*.", authorityStart);
+        int firstStar = value.indexOf('*');
+        if (firstStar >= 0 && (!wildcard || value.indexOf('*', firstStar + 1) >= 0)) {
+            throw new IllegalArgumentException("invalid MCP Apps CSP wildcard source");
+        }
+        if (wildcard && !"resourceDomains".equals(key)) {
+            throw new IllegalArgumentException("MCP Apps CSP wildcard is only supported for resourceDomains");
+        }
+
+        String parsedValue = wildcard
+                ? value.substring(0, authorityStart) + "wildcard." + value.substring(authorityStart + 2)
+                : value;
+        final URI uri;
+        try { uri = URI.create(parsedValue); }
         catch (IllegalArgumentException e) { throw new IllegalArgumentException("invalid MCP Apps CSP source", e); }
-        String scheme = uri.getScheme();
-        if (scheme == null || !("https".equalsIgnoreCase(scheme) || "http".equalsIgnoreCase(scheme))) {
-            throw new IllegalArgumentException("MCP Apps CSP sources must use http or https");
+
+        String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
+        Set<String> allowedSchemes = "connectDomains".equals(key) ? CONNECT_CSP_SCHEMES : HTTP_CSP_SCHEMES;
+        if (!allowedSchemes.contains(scheme)) {
+            throw new IllegalArgumentException("unsupported MCP Apps CSP source scheme for " + key);
         }
         if (uri.getHost() == null || uri.getHost().isBlank() || uri.getUserInfo() != null) {
             throw new IllegalArgumentException("invalid MCP Apps CSP source authority");
+        }
+        if (uri.getQuery() != null || uri.getFragment() != null) {
+            throw new IllegalArgumentException("MCP Apps CSP sources must be origins without query or fragment");
+        }
+        String path = uri.getRawPath();
+        if (path != null && !path.isEmpty() && !"/".equals(path)) {
+            throw new IllegalArgumentException("MCP Apps CSP sources must be origins without a path");
+        }
+
+        if (wildcard) {
+            String host = uri.getHost().toLowerCase(Locale.ROOT);
+            if (!host.startsWith("wildcard.") || host.length() == "wildcard.".length()) {
+                throw new IllegalArgumentException("invalid MCP Apps CSP wildcard source");
+            }
+            String baseHost = ResourceUriCanonicalizer.canonicalDomain(host.substring("wildcard.".length()));
+            if (ResourceUriCanonicalizer.isIpLiteral(baseHost)) {
+                throw new IllegalArgumentException("MCP Apps CSP wildcard source must target a DNS domain");
+            }
         }
     }
 
