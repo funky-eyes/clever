@@ -103,9 +103,12 @@ class ResourceUriCanonicalizerTest {
     }
 
     @Test
-    void domainMatchingHonorsLabelBoundary() {
+    void domainMatchingHonorsDnsAndIpBoundaries() {
         assertThat(ResourceUriCanonicalizer.domainMatches("api.blocked.example", "blocked.example")).isTrue();
         assertThat(ResourceUriCanonicalizer.domainMatches("evilblocked.example", "blocked.example")).isFalse();
+        assertThat(ResourceUriCanonicalizer.domainMatches("127.0.0.1", "127.0.0.1")).isTrue();
+        assertThat(ResourceUriCanonicalizer.domainMatches("evil.127.0.0.1", "127.0.0.1")).isFalse();
+        assertThat(ResourceUriCanonicalizer.domainMatches("::1", "[::1]")).isTrue();
     }
 
     @Test
