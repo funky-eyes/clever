@@ -21,6 +21,14 @@ class URLReputationPluginTest {
     }
 
     @Test
+    void validatesBothRequestedAndReturnedResourceUris() {
+        URLReputationPlugin plugin = new URLReputationPlugin(new URLReputationPlugin.Config(
+                true, Set.of(), List.of(), Set.of(), List.of(), false, 3.65d, true));
+        assertThat(plugin.hooks()).containsExactlyInAnyOrder(
+                PluginHook.RESOURCE_PRE_FETCH, PluginHook.RESOURCE_POST_FETCH);
+    }
+
+    @Test
     void remainsDisabledUnlessExplicitlyEnabled() {
         URLReputationPlugin plugin = new URLReputationPlugin(new URLReputationPlugin.Config(
                 false, Set.of(), List.of(), Set.of(), List.of(), false, 3.65d, true));
