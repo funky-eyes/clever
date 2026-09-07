@@ -22,6 +22,17 @@ class StaticUrlReputationPolicyTest {
     }
 
     @Test
+    void ipAllowlistRequiresExactHostMatch() {
+        StaticUrlReputationPolicy ipAllowlist = new StaticUrlReputationPolicy(
+                new StaticUrlReputationPolicy.Config(Set.of("127.0.0.1"), List.of(), Set.of(), List.of(),
+                        false, 3.65d, true));
+        assertThat(ipAllowlist.evaluate("http://127.1/a").category())
+                .isEqualTo(StaticUrlReputationPolicy.Category.ALLOWLIST_DOMAIN);
+        assertThat(ipAllowlist.evaluate("http://evil.127.0.0.1/a").category())
+                .isEqualTo(StaticUrlReputationPolicy.Category.INSECURE_SCHEME);
+    }
+
+    @Test
     void secureGateRunsBeforeDenyListsLikeContextForge() {
         assertThat(policy.evaluate("http://bad.example/a").category())
                 .isEqualTo(StaticUrlReputationPolicy.Category.INSECURE_SCHEME);
