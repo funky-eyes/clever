@@ -2,7 +2,6 @@ package icu.funkye.clever.mcpapps;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.security.ResourceUriCanonicalizer;
 import java.net.URI;
@@ -17,13 +16,12 @@ import java.util.Set;
 public final class McpAppsPolicy {
     public static final String EXTENSION_ID = "io.modelcontextprotocol/ui";
     public static final String EXTENSION_VERSION = "2026-01-26";
+    public static final String RESOURCE_MIME_TYPE = "text/html;profile=mcp-app";
 
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final Set<String> VISIBILITIES = Set.of("model", "app");
     private static final Set<String> RESOURCE_PERMISSION_KEYS = Set.of(
             "camera", "microphone", "geolocation", "clipboardWrite");
-    private static final Set<String> BRIDGE_METHODS = Set.of(
-            "tools/call", "resources/read", "notifications/message", "ping");
     private static final Set<String> CSP_KEYS = Set.of(
             "baseUriDomains", "connectDomains", "frameDomains", "resourceDomains");
     private static final Set<String> HTTP_CSP_SCHEMES = Set.of("http", "https");
@@ -41,13 +39,11 @@ public final class McpAppsPolicy {
         return enabled;
     }
 
+    /** Stable MCP Apps server capability advertised under ServerCapabilities.extensions. */
     public ObjectNode capability() {
         if (!enabled) return JSON.createObjectNode();
         ObjectNode ui = JSON.createObjectNode();
-        ui.put("version", EXTENSION_VERSION);
-        ui.putObject("resources").putArray("schemes").add("ui://");
-        ArrayNode methods = ui.putObject("bridge").putArray("methods");
-        BRIDGE_METHODS.stream().sorted().forEach(methods::add);
+        ui.putArray("mimeTypes").add(RESOURCE_MIME_TYPE);
         return ui;
     }
 
@@ -56,6 +52,9 @@ public final class McpAppsPolicy {
         if (ui == null) return;
         requireEnabled();
         toolVisibility(ui);
+        if (ui.has("csp") || ui.has("permissions")) {
+            throw new IllegalArgumentException("MCP Apps csp and permissions belong on UI resource metadata, not tool metadata");
+        }
         JsonNode resourceUri = ui.get("resourceUri");
         if (resourceUri != null && (!resourceUri.isTextual() || !validUiUri(resourceUri.asText()))) {
             throw new IllegalArgumentException("MCP Apps resourceUri must be a valid ui:// URI");
@@ -67,7 +66,7 @@ public final class McpAppsPolicy {
         requireEnabled();
         if (!validUiUri(uri)) throw new IllegalArgumentException("MCP Apps resource URI must be a valid ui:// URI");
         if (!isMcpAppHtml(mimeType)) {
-            throw new IllegalArgumentException("ui:// resources require text/html;profile=mcp-app");
+            throw new IllegalArgumentException("ui:// resources require " + RESOURCE_MIME_TYPE);
         }
 
         // Stable MCP Apps makes resource _meta.ui optional. Missing CSP means restrictive host defaults, not an
