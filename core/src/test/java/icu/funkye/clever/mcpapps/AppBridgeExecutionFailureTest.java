@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.auth.Principal;
+import icu.funkye.clever.mcp.McpServiceException;
 import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
@@ -35,6 +36,21 @@ class AppBridgeExecutionFailureTest {
         GatewayResponse response = api.createAuthorized(createRequest());
 
         assertThat(response.status()).isEqualTo(500);
+        assertThat(JSON.readTree(response.body()).path("detail").asText())
+                .isEqualTo("AppBridge resource execution failed");
+        assertThat(sessions.values).isEmpty();
+    }
+
+    @Test
+    void sessionCreationMapsPluginTimeoutToGatewayTimeout() throws Exception {
+        InMemorySessionStore sessions = new InMemorySessionStore();
+        FailingScopedService scoped = new FailingScopedService();
+        scoped.mcpFailure = new McpServiceException(-32004, "Plugin policy timed out");
+        AppBridgeApi api = api(sessions, scoped);
+
+        GatewayResponse response = api.createAuthorized(createRequest());
+
+        assertThat(response.status()).isEqualTo(504);
         assertThat(JSON.readTree(response.body()).path("detail").asText())
                 .isEqualTo("AppBridge resource execution failed");
         assertThat(sessions.values).isEmpty();
@@ -100,6 +116,7 @@ class AppBridgeExecutionFailureTest {
 
     private static final class FailingScopedService implements AppBridgeScopedMcpService {
         boolean failRead;
+        McpServiceException mcpFailure;
 
         @Override
         public ArrayNode listResources(GatewayRequest request) {
@@ -115,7 +132,8 @@ class AppBridgeExecutionFailureTest {
         }
 
         @Override
-        public JsonNode readResource(String uri, JsonNode params, GatewayRequest request) {
+        public JsonNode readResource(String uri, JsonNode params, GatewayRequest request) throws Exception {
+            if (mcpFailure != null) throw mcpFailure;
             if (failRead) throw new IllegalArgumentException("malformed scoped resource");
             ObjectNode result = JSON.createObjectNode();
             result.putArray("contents").addObject().put("uri", uri).put("text", "<html>ok</html>");
