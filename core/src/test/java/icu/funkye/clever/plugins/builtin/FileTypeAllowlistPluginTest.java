@@ -41,6 +41,17 @@ class FileTypeAllowlistPluginTest {
     }
 
     @Test
+    void percentEncodedDotDoesNotBecomeFileTypeEvidence() {
+        FileTypeAllowlistPlugin compatible = plugin(Set.of(), Set.of(".txt"));
+        FileTypeAllowlistPlugin strict = strictPlugin(Set.of(), Set.of(".txt"));
+        String encoded = "https://docs.example/file%2Etxt";
+
+        assertThat(compatible.onResourcePreFetch(pre(encoded)).allowed()).isTrue();
+        assertThat(compatible.onResourcePostFetch(post(content(encoded, null))).allowed()).isTrue();
+        assertThat(strict.onResourcePostFetch(post(content(encoded, null))).allowed()).isFalse();
+    }
+
+    @Test
     void compoundExtensionsMatchTheConfiguredSuffix() {
         FileTypeAllowlistPlugin plugin = plugin(Set.of(), Set.of(".tar.gz"));
 
