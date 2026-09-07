@@ -1,0 +1,81 @@
+package icu.funkye.clever.plugins.builtin;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import icu.funkye.clever.plugins.PluginDecision;
+import icu.funkye.clever.plugins.ResourcePostFetchContext;
+import icu.funkye.clever.plugins.ResourcePreFetchContext;
+import java.util.Set;
+import org.junit.jupiter.api.Test;
+
+class FileTypeAllowlistPluginTest {
+    @Test
+    void preFetchDefersMissingExtensionButRejectsExplicitDisallowedExtension() {
+        FileTypeAllowlistPlugin plugin = plugin(Set.of(), Set.of(".txt"));
+
+        assertThat(plugin.onResourcePreFetch(pre("https://docs.example/download")).allowed()).isTrue();
+        assertThat(plugin.onResourcePreFetch(pre("https://docs.example/file.exe")).allowed()).isFalse();
+    }
+
+    @Test
+    void postFetchRequiresExtensionWhenExtensionAllowlistIsConfigured() {
+        FileTypeAllowlistPlugin plugin = plugin(Set.of(), Set.of(".txt"));
+
+        assertThat(plugin.onResourcePostFetch(post(content("https://docs.example/download", null))).allowed())
+                .isFalse();
+        assertThat(plugin.onResourcePostFetch(post(content("https://docs.example/file.txt", null))).allowed())
+                .isTrue();
+    }
+
+    @Test
+    void postFetchRequiresValidMimeWhenMimeAllowlistIsConfigured() {
+        FileTypeAllowlistPlugin plugin = plugin(Set.of("text/plain"), Set.of());
+
+        ObjectNode missing = content("https://docs.example/download", null);
+        ObjectNode wrongType = content("https://docs.example/download", null);
+        wrongType.set("mimeType", JsonNodeFactory.instance.objectNode());
+        ObjectNode allowed = content("https://docs.example/download", "text/plain");
+
+        assertThat(plugin.onResourcePostFetch(post(missing)).allowed()).isFalse();
+        assertThat(plugin.onResourcePostFetch(post(wrongType)).allowed()).isFalse();
+        assertThat(plugin.onResourcePostFetch(post(allowed)).allowed()).isTrue();
+    }
+
+    @Test
+    void postFetchRequiresEveryConfiguredDimension() {
+        FileTypeAllowlistPlugin plugin = plugin(Set.of("text/plain"), Set.of(".txt"));
+
+        assertThat(plugin.onResourcePostFetch(post(content("https://docs.example/file.txt", null))).allowed())
+                .isFalse();
+        assertThat(plugin.onResourcePostFetch(post(content("https://docs.example/download", "text/plain"))).allowed())
+                .isFalse();
+        assertThat(plugin.onResourcePostFetch(post(content("https://docs.example/file.txt", "application/json"))).allowed())
+                .isFalse();
+        assertThat(plugin.onResourcePostFetch(post(content("https://docs.example/file.txt", "text/plain"))).allowed())
+                .isTrue();
+    }
+
+    private static FileTypeAllowlistPlugin plugin(Set<String> mimeTypes, Set<String> extensions) {
+        return new FileTypeAllowlistPlugin(new FileTypeAllowlistPlugin.Config(true, mimeTypes, extensions));
+    }
+
+    private static ResourcePreFetchContext pre(String uri) {
+        return new ResourcePreFetchContext(uri, JsonNodeFactory.instance.objectNode(),
+                null, "anonymous", Set.of(), Set.of(), "", "model");
+    }
+
+    private static ResourcePostFetchContext post(ObjectNode content) {
+        return new ResourcePostFetchContext(content.path("uri").asText(), content,
+                null, "anonymous", Set.of(), Set.of(), "", "model");
+    }
+
+    private static ObjectNode content(String uri, String mimeType) {
+        ObjectNode content = JsonNodeFactory.instance.objectNode();
+        content.put("uri", uri);
+        if (mimeType != null) content.put("mimeType", mimeType);
+        content.put("text", "hello");
+        return content;
+    }
+}
