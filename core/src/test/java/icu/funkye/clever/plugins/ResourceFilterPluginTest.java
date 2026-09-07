@@ -134,6 +134,67 @@ class ResourceFilterPluginTest {
     }
 
     @Test
+    void rejectsTextAndBlobTogetherInsteadOfLeavingAnUnfilteredBlobBypass() {
+        ObjectNode content = JsonNodeFactory.instance.objectNode();
+        content.put("uri", "https://docs.example/a.txt");
+        content.put("text", "secret=hunter2");
+        content.put("blob", "c2VjcmV0PWh1bnRlcjI=");
+        var context = new ResourcePostFetchContext("https://docs.example/a.txt", content,
+                null, "anonymous", Set.of(), Set.of(), "", "model");
+
+        PluginDecision decision = plugin.onResourcePostFetch(context);
+        assertThat(decision.allowed()).isFalse();
+        assertThat(decision.reason()).contains("exactly one");
+    }
+
+    @Test
+    void validatesBlobBase64SyntaxAndDecodedSize() {
+        ResourceFilterPlugin tiny = new ResourceFilterPlugin(new ResourceFilterPlugin.Config(
+                true, 3, Set.of("https"), Set.of(), List.of()));
+
+        for (String blob : List.of("AQID", "AQI", "")) {
+            ObjectNode content = JsonNodeFactory.instance.objectNode();
+            content.put("uri", "https://docs.example/a.bin");
+            content.put("blob", blob);
+            var context = new ResourcePostFetchContext("https://docs.example/a.bin", content,
+                    null, "anonymous", Set.of(), Set.of(), "", "model");
+            assertThat(tiny.onResourcePostFetch(context).allowed()).as(blob).isTrue();
+        }
+
+        for (String blob : List.of("A", "AA=A", "AA==\n", "-_")) {
+            ObjectNode content = JsonNodeFactory.instance.objectNode();
+            content.put("uri", "https://docs.example/a.bin");
+            content.put("blob", blob);
+            var context = new ResourcePostFetchContext("https://docs.example/a.bin", content,
+                    null, "anonymous", Set.of(), Set.of(), "", "model");
+            assertThat(tiny.onResourcePostFetch(context).allowed()).as(blob).isFalse();
+        }
+
+        ObjectNode oversized = JsonNodeFactory.instance.objectNode();
+        oversized.put("uri", "https://docs.example/a.bin");
+        oversized.put("blob", "AQIDBA==");
+        var oversizedContext = new ResourcePostFetchContext("https://docs.example/a.bin", oversized,
+                null, "anonymous", Set.of(), Set.of(), "", "model");
+        assertThat(tiny.onResourcePostFetch(oversizedContext).allowed()).isFalse();
+    }
+
+    @Test
+    void rejectsMissingOrWrongTypedResourcePayload() {
+        ObjectNode missing = JsonNodeFactory.instance.objectNode();
+        missing.put("uri", "https://docs.example/a");
+        ObjectNode wrongText = missing.deepCopy();
+        wrongText.set("text", JsonNodeFactory.instance.objectNode());
+        ObjectNode wrongBlob = missing.deepCopy();
+        wrongBlob.set("blob", JsonNodeFactory.instance.arrayNode());
+
+        for (ObjectNode content : List.of(missing, wrongText, wrongBlob)) {
+            var context = new ResourcePostFetchContext("https://docs.example/a", content,
+                    null, "anonymous", Set.of(), Set.of(), "", "model");
+            assertThat(plugin.onResourcePostFetch(context).allowed()).isFalse();
+        }
+    }
+
+    @Test
     void usesUtf8ByteLimitRatherThanJavaCharacterCount() {
         ResourceFilterPlugin tiny = new ResourceFilterPlugin(new ResourceFilterPlugin.Config(
                 true, 3, Set.of("https"), Set.of(), List.of()));
