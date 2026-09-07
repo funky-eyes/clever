@@ -27,7 +27,7 @@ jobs:
       - name: Run hardened resource policy regressions
         run: >-
           mvn -B -ntp -pl core
-          -Dtest=FileTypeAllowlistPluginTest,ResourceFilterPluginTest,PluginPipelineResourcePolicyTest,ResourceUriCanonicalizerTest,UnicodeDomainSecurityTest,StaticUrlReputationPolicyTest,URLReputationPluginTest
+          -Dtest=FileTypeAllowlistPluginTest,ResourceFilterPluginTest,PluginPipelineResourcePolicyTest,ResourceUriCanonicalizerTest,IanaTldRegistryTest,UnicodeDomainSecurityTest,StaticUrlReputationPolicyTest,URLReputationPluginTest
           test
 
       - name: Run full JVM suite
