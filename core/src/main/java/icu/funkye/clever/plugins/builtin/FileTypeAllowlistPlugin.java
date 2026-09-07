@@ -38,7 +38,7 @@ public final class FileTypeAllowlistPlugin implements ResourcePolicyBoundary {
     public PluginDecision onResourcePreFetch(ResourcePreFetchContext context) {
         String extension = extension(context.uri());
         if (!config.allowedExtensions().isEmpty() && !extension.isEmpty()
-                && !config.allowedExtensions().contains(extension)) {
+                && !matchesAllowedExtension(context.uri(), config.allowedExtensions())) {
             return PluginDecision.deny("Resource file extension is not allowed");
         }
         return PluginDecision.allow(context.payload());
@@ -52,7 +52,7 @@ public final class FileTypeAllowlistPlugin implements ResourcePolicyBoundary {
         String extension = extension(context.contentUri());
         if (!config.allowedExtensions().isEmpty()) {
             if (extension.isEmpty()) return PluginDecision.deny("Resource file extension is required");
-            if (!config.allowedExtensions().contains(extension)) {
+            if (!matchesAllowedExtension(context.contentUri(), config.allowedExtensions())) {
                 return PluginDecision.deny("Resource file extension is not allowed");
             }
         }
@@ -67,15 +67,31 @@ public final class FileTypeAllowlistPlugin implements ResourcePolicyBoundary {
     }
 
     static String extension(String rawUri) {
+        String name = resourceFileName(rawUri);
+        if (name.isEmpty()) return "";
+        int dot = name.lastIndexOf('.');
+        if (dot < 0 || dot == name.length() - 1) return "";
+        return name.substring(dot).toLowerCase(Locale.ROOT);
+    }
+
+    private static boolean matchesAllowedExtension(String rawUri, Set<String> allowedExtensions) {
+        String name = resourceFileName(rawUri).toLowerCase(Locale.ROOT);
+        if (name.isEmpty()) return false;
+        for (String extension : allowedExtensions) {
+            if (name.endsWith(extension)) return true;
+        }
+        return false;
+    }
+
+    private static String resourceFileName(String rawUri) {
         if (rawUri == null || rawUri.isBlank()) return "";
         try {
             URI parsed = URI.create(rawUri);
             String path = parsed.getPath();
             if (path == null || path.isBlank()) return "";
             int slash = path.lastIndexOf('/');
-            int dot = path.lastIndexOf('.');
-            if (dot < 0 || dot <= slash || dot == path.length() - 1) return "";
-            return path.substring(dot).toLowerCase(Locale.ROOT);
+            String name = path.substring(slash + 1);
+            return name.isBlank() ? "" : name;
         } catch (IllegalArgumentException ignored) {
             return "";
         }
