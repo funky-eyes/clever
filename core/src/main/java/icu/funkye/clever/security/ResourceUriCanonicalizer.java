@@ -23,6 +23,7 @@ public final class ResourceUriCanonicalizer {
         boolean http = isHttpScheme(normalizedScheme);
         String host = canonicalHost(http ? httpHostOf(parsed) : hostOf(parsed));
         if (http && host.isEmpty()) throw new IllegalArgumentException("HTTP resource URI must include a host");
+        if (http && host.length() > 253) throw new IllegalArgumentException("HTTP resource URI host is too long");
         return new ParsedUri(value, normalizedScheme, host);
     }
 
@@ -67,11 +68,26 @@ public final class ResourceUriCanonicalizer {
         catch (UnknownHostException ignored) { return false; }
     }
 
+    /** Canonicalizes host-only input. Endpoint syntax such as ports or user-info must be removed by the caller first. */
     public static String canonicalHost(String rawHost) {
         if (rawHost == null || rawHost.isBlank()) return "";
         String host = rawHost.trim().toLowerCase(Locale.ROOT);
-        if (host.startsWith("[") && host.contains("]")) host = host.substring(1, host.indexOf(']'));
-        else if (host.indexOf(':') >= 0 && host.indexOf(':') == host.lastIndexOf(':')) host = host.substring(0, host.indexOf(':'));
+        rejectAmbiguousHostEncoding(host);
+        if (host.startsWith("[")) {
+            int closing = host.indexOf(']');
+            if (closing <= 0 || closing != host.length() - 1) {
+                throw new IllegalArgumentException("resource URI host must not include endpoint syntax");
+            }
+            host = host.substring(1, closing);
+        } else {
+            if (host.indexOf('[') >= 0 || host.indexOf(']') >= 0) {
+                throw new IllegalArgumentException("resource URI host is invalid");
+            }
+            int firstColon = host.indexOf(':');
+            if (firstColon >= 0 && firstColon == host.lastIndexOf(':')) {
+                throw new IllegalArgumentException("resource URI host must not include a port");
+            }
+        }
         if (host.endsWith("..")) throw new IllegalArgumentException("resource URI host is invalid");
         if (host.endsWith(".")) host = host.substring(0, host.length() - 1);
         if (host.isEmpty()) return "";
