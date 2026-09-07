@@ -99,7 +99,9 @@ public final class AppBridgeApi {
             ObjectNode params = JSON.createObjectNode().put("uri", resourceUri);
             scoped.readResource(resourceUri, params, request);
         } catch (McpServiceException e) {
-            return ApiSecurity.error(e.code() == -32601 ? 404 : 400, e.getMessage());
+            int status = creationStatus(e.code());
+            String message = status >= 500 ? "AppBridge resource execution failed" : safeMessage(e);
+            return ApiSecurity.error(status, message);
         } catch (Exception e) {
             // The request has already passed AppBridge validation. Structural/plugin/runtime failures from the
             // scoped data plane are server failures and must not be misclassified as caller input errors.
@@ -173,6 +175,17 @@ public final class AppBridgeApi {
         } catch (Exception e) {
             return rpcError(id, -32603, "AppBridge execution failed");
         }
+    }
+
+    private static int creationStatus(int code) {
+        return switch (code) {
+            case -32601, -32602 -> 404;
+            case -32003 -> 403;
+            case -32002 -> 409;
+            case -32004 -> 504;
+            case -32603 -> 500;
+            default -> 400;
+        };
     }
 
     private ServerAccess currentServer(Principal principal, String serverId) throws Exception {
