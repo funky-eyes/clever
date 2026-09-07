@@ -7,14 +7,16 @@ import java.util.Set;
 
 /**
  * Pure-JDK conservative Unicode domain security check inspired by UTS #39 highly-restrictive profiles.
- * It rejects invisible/control characters and dangerous mixed-script labels while allowing the common
- * Han/Japanese/Korean combinations accepted by highly-restrictive identifier profiles.
+ * It rejects malformed ACE labels, invisible/control characters and dangerous mixed-script labels while
+ * allowing the common Han/Japanese/Korean combinations accepted by highly-restrictive identifier profiles.
  */
 public final class UnicodeDomainSecurity {
     private UnicodeDomainSecurity() { }
 
     public static boolean isSecure(String asciiHost) {
         if (asciiHost == null || asciiHost.isBlank() || asciiHost.length() > 253) return false;
+        if (!strictIdnRoundTrip(asciiHost)) return false;
+
         final String unicode;
         try {
             unicode = Normalizer.normalize(IDN.toUnicode(asciiHost), Normalizer.Form.NFC);
@@ -24,6 +26,24 @@ public final class UnicodeDomainSecurity {
         if (unicode.isBlank() || unicode.length() > 253) return false;
         String[] labels = unicode.split("\\.", -1);
         for (String label : labels) if (!secureLabel(label)) return false;
+        return true;
+    }
+
+    private static boolean strictIdnRoundTrip(String asciiHost) {
+        String[] labels = asciiHost.split("\\.", -1);
+        for (String label : labels) {
+            if (label.isBlank()) return false;
+            final String decoded;
+            final String roundTrip;
+            try {
+                decoded = IDN.toUnicode(label);
+                if (label.regionMatches(true, 0, "xn--", 0, 4) && decoded.equalsIgnoreCase(label)) return false;
+                roundTrip = IDN.toASCII(decoded, IDN.USE_STD3_ASCII_RULES);
+            } catch (IllegalArgumentException invalid) {
+                return false;
+            }
+            if (!roundTrip.equalsIgnoreCase(label)) return false;
+        }
         return true;
     }
 
