@@ -54,23 +54,17 @@ public final class ResourceFilterPlugin implements CleverPlugin {
 
     @Override
     public PluginDecision onResourcePreFetch(ResourcePreFetchContext context) {
-        final ResourceUriCanonicalizer.ParsedUri parsed;
-        try {
-            parsed = ResourceUriCanonicalizer.parse(context.uri());
-        } catch (IllegalArgumentException invalid) {
-            return PluginDecision.deny("Resource URI is invalid");
-        }
-        if (!config.allowedProtocols().isEmpty() && !config.allowedProtocols().contains(parsed.scheme())) {
-            return PluginDecision.deny("Resource protocol is not allowed");
-        }
-        if (!parsed.host().isEmpty() && blockedHost(parsed.host(), config.blockedDomains())) {
-            return PluginDecision.deny("Resource domain is blocked");
-        }
-        return PluginDecision.allow(context.payload());
+        String violation = uriViolation(context.uri());
+        return violation == null ? PluginDecision.allow(context.payload()) : PluginDecision.deny(violation);
     }
 
     @Override
     public PluginDecision onResourcePostFetch(ResourcePostFetchContext context) {
+        // resources/read may return several ResourceContent items with URIs different from the parent URI.
+        // Validate each returned URI before allowing its content to reach the client.
+        String violation = uriViolation(context.contentUri());
+        if (violation != null) return PluginDecision.deny(violation);
+
         JsonNode source = context.content();
         if (source == null || !source.isObject()) return PluginDecision.allow(source);
         ObjectNode out = (ObjectNode) source.deepCopy();
@@ -98,6 +92,22 @@ public final class ResourceFilterPlugin implements CleverPlugin {
             }
         }
         return PluginDecision.allow(out);
+    }
+
+    private String uriViolation(String rawUri) {
+        final ResourceUriCanonicalizer.ParsedUri parsed;
+        try {
+            parsed = ResourceUriCanonicalizer.parse(rawUri);
+        } catch (IllegalArgumentException invalid) {
+            return "Resource URI is invalid";
+        }
+        if (!config.allowedProtocols().isEmpty() && !config.allowedProtocols().contains(parsed.scheme())) {
+            return "Resource protocol is not allowed";
+        }
+        if (!parsed.host().isEmpty() && blockedHost(parsed.host(), config.blockedDomains())) {
+            return "Resource domain is blocked";
+        }
+        return null;
     }
 
     private static boolean blockedHost(String host, Set<String> blocked) {
