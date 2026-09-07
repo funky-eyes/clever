@@ -11,6 +11,7 @@ import icu.funkye.clever.localcatalog.LocalCatalogStore;
 import icu.funkye.clever.localcatalog.LocalPromptRecord;
 import icu.funkye.clever.localcatalog.LocalResourceRecord;
 import icu.funkye.clever.localcatalog.LocalToolRecord;
+import icu.funkye.clever.mcpapps.McpAppsPolicy;
 import icu.funkye.clever.registry.GatewayRecord;
 import icu.funkye.clever.registry.PromptRecord;
 import icu.funkye.clever.registry.RegistryStore;
@@ -121,6 +122,31 @@ class DisabledGatewayExactResolutionTest {
         assertThat(service.listResources(request)).hasSize(1);
         assertThat(service.readResource(uri, JSON.createObjectNode(), request)
                 .path("contents").path(0).path("text").asText()).isEqualTo("local-content");
+    }
+
+    @Test
+    void localMcpAppResourceReadPublishesStableUiMetadata() throws Exception {
+        String uri = "ui://widgets/local";
+        ObjectNode extensionMetadata = JSON.createObjectNode();
+        ObjectNode ui = extensionMetadata.putObject(McpAppsPolicy.EXTENSION_ID);
+        ui.putObject("csp").putArray("connectDomains").add("https://api.example.test");
+        ui.putObject("permissions").putObject("camera");
+        ui.put("prefersBorder", true);
+        LocalResourceRecord local = new LocalResourceRecord(
+                "resource-ui", uri, "local-ui", null, McpAppsPolicy.RESOURCE_MIME_TYPE, "<html>app</html>",
+                extensionMetadata, JSON.createObjectNode(), true, Visibility.PUBLIC, null, "system", 1, 1, 0);
+        RegistryMcpGatewayService service = new RegistryMcpGatewayService(
+                new FixedRegistry(List.of(), List.of(), List.of(), List.of()),
+                null, disabledTasks(), null, null, new FixedLocalCatalog(local), null);
+
+        var content = service.readResource(uri, JSON.createObjectNode(), request(admin()))
+                .path("contents").path(0);
+        assertThat(content.path("mimeType").asText()).isEqualTo(McpAppsPolicy.RESOURCE_MIME_TYPE);
+        assertThat(content.path("_meta").path("ui").path("csp").path("connectDomains").path(0).asText())
+                .isEqualTo("https://api.example.test");
+        assertThat(content.path("_meta").path("ui").path("permissions").has("camera")).isTrue();
+        assertThat(content.path("_meta").path("ui").path("prefersBorder").asBoolean()).isTrue();
+        assertThat(content.has("extensionMetadata")).isFalse();
     }
 
     private static GatewayRecord gateway(String id, boolean enabled) {
