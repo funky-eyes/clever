@@ -70,7 +70,8 @@ public final class ResourceUriCanonicalizer {
         String host = rawHost.trim().toLowerCase(Locale.ROOT);
         if (host.startsWith("[") && host.contains("]")) host = host.substring(1, host.indexOf(']'));
         else if (host.indexOf(':') >= 0 && host.indexOf(':') == host.lastIndexOf(':')) host = host.substring(0, host.indexOf(':'));
-        while (host.endsWith(".")) host = host.substring(0, host.length() - 1);
+        if (host.endsWith("..")) throw new IllegalArgumentException("resource URI host is invalid");
+        if (host.endsWith(".")) host = host.substring(0, host.length() - 1);
         if (host.isEmpty()) return "";
 
         String ipv4 = parseStrictIpv4(host);
