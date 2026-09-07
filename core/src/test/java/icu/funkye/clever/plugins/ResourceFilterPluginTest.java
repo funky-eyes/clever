@@ -115,6 +115,16 @@ class ResourceFilterPluginTest {
     }
 
     @Test
+    void rejectsEndpointSyntaxInBlockedDomainConfiguration() {
+        for (String domain : List.of("blocked.example:443", "blocked.example:evil", "[::1]:443", "user@blocked.example")) {
+            assertThatThrownBy(() -> new ResourceFilterPlugin.Config(
+                    true, 128, Set.of("https"), Set.of(domain), List.of()))
+                    .as(domain)
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+    }
+
+    @Test
     void rejectsNestedQuantifierRegexAtConfigurationBoundary() {
         assertThatThrownBy(() -> new ResourceFilterPlugin.ContentFilter("(a+)+$", "***"))
                 .isInstanceOf(IllegalArgumentException.class)
