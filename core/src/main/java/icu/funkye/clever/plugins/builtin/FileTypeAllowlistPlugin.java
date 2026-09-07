@@ -127,8 +127,14 @@ public final class FileTypeAllowlistPlugin implements CleverPlugin {
     }
 
     private static boolean booleanEnv(String name, boolean fallback) {
-        String raw = System.getenv(name);
-        return raw == null || raw.isBlank() ? fallback : Boolean.parseBoolean(raw.trim());
+        return parseBooleanSetting(name, System.getenv(name), fallback);
+    }
+
+    static boolean parseBooleanSetting(String name, String raw, boolean fallback) {
+        if (raw == null || raw.isBlank()) return fallback;
+        if ("true".equalsIgnoreCase(raw.trim())) return true;
+        if ("false".equalsIgnoreCase(raw.trim())) return false;
+        throw new IllegalArgumentException(name + " must be true or false");
     }
 
     private static Set<String> csvEnv(String name) {
