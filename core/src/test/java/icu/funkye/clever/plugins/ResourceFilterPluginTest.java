@@ -130,7 +130,14 @@ class ResourceFilterPluginTest {
 
     @Test
     void rejectsEndpointSyntaxInBlockedDomainConfiguration() {
-        for (String domain : List.of("blocked.example:443", "blocked.example:evil", "[::1]:443", "user@blocked.example")) {
+        for (String domain : List.of(
+                "blocked.example:443",
+                "blocked.example:evil",
+                "[::1]:443",
+                "user@blocked.example",
+                "[blocked.example]",
+                "[127.0.0.1]",
+                "[v1.fe80]")) {
             assertThatThrownBy(() -> new ResourceFilterPlugin.Config(
                     true, 128, Set.of("https"), Set.of(domain), List.of()))
                     .as(domain)
