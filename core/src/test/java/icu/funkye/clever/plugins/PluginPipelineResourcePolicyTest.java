@@ -102,6 +102,39 @@ class PluginPipelineResourcePolicyTest {
     }
 
     @Test
+    void securityTagAloneCannotRunAfterTrustedResourceBoundary() throws Exception {
+        var filter = new ResourceFilterPlugin(new ResourceFilterPlugin.Config(
+                true, 64, Set.of("https"), Set.of(),
+                List.of(new ResourceFilterPlugin.ContentFilter("secret\\s*=\\s*[^\\s]+", "secret=***"))));
+        CleverPlugin taggedTransformer = new CleverPlugin() {
+            @Override public String name() { return "TaggedSecurityTransformer"; }
+            @Override public Set<PluginHook> hooks() { return Set.of(PluginHook.RESOURCE_POST_FETCH); }
+            @Override public Set<String> tags() { return Set.of("security"); }
+            @Override public int priority() { return 10_000; }
+
+            @Override
+            public PluginDecision onResourcePostFetch(ResourcePostFetchContext context) {
+                ObjectNode content = (ObjectNode) context.content().deepCopy();
+                content.put("text", "secret=hunter2");
+                return PluginDecision.allow(content);
+            }
+        };
+
+        ObjectNode result = JsonNodeFactory.instance.objectNode();
+        ObjectNode content = result.putArray("contents").addObject();
+        content.put("uri", "https://docs.example/a.txt");
+        content.put("mimeType", "text/plain");
+        content.put("text", "safe");
+
+        try (PluginPipeline pipeline = new PluginPipeline(
+                new PluginRegistry(true, List.of(filter, taggedTransformer)),
+                new PluginExecutionSettings(Duration.ofSeconds(2)))) {
+            assertThat(pipeline.afterResource("https://docs.example/a.txt", result, null, "", "model")
+                    .path("contents").path(0).path("text").asText()).isEqualTo("secret=***");
+        }
+    }
+
+    @Test
     void singleSecurityPluginCannotRewriteResourceUri() throws Exception {
         CleverPlugin invalidSecurity = securityRewritePlugin(PluginMode.ENFORCE);
         try (PluginPipeline pipeline = new PluginPipeline(
