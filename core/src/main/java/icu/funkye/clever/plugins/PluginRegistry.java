@@ -54,8 +54,7 @@ public final class PluginRegistry {
     }
     public static PluginRegistry discoverFromSystem(Iterable<? extends CleverPlugin> additional,
                                                      PluginRuntimeStore runtimeStore) {
-        String raw = System.getenv("CLEVER_PLUGINS_ENABLED");
-        boolean enabled = raw == null || raw.isBlank() || Boolean.parseBoolean(raw);
+        boolean enabled = parseBooleanSetting("CLEVER_PLUGINS_ENABLED", System.getenv("CLEVER_PLUGINS_ENABLED"), true);
         List<CleverPlugin> installed = new ArrayList<>(ServiceLoader.load(CleverPlugin.class).stream()
                 .map(ServiceLoader.Provider::get).toList());
         for (CleverPlugin plugin : additional) installed.add(Objects.requireNonNull(plugin, "additional plugin"));
@@ -254,6 +253,13 @@ public final class PluginRegistry {
         return new PluginDescriptor(name, required(plugin.kind(), "plugin kind"), safe(plugin.description()),
                 safe(plugin.author()), safe(plugin.version()), hooks, tags, mode.wireName(), priority,
                 mode == PluginMode.DISABLED ? "disabled" : "enabled");
+    }
+
+    static boolean parseBooleanSetting(String name, String raw, boolean fallback) {
+        if (raw == null || raw.isBlank()) return fallback;
+        if ("true".equalsIgnoreCase(raw.trim())) return true;
+        if ("false".equalsIgnoreCase(raw.trim())) return false;
+        throw new IllegalArgumentException(name + " must be true or false");
     }
 
     private static String simpleName(String className) {
