@@ -9,7 +9,6 @@ import java.net.URI;
 import java.util.LinkedHashSet;
 import java.util.Locale;
 import java.util.Set;
-import java.util.regex.Pattern;
 
 /**
  * Security policy for the MCP Apps UI extension. This class is intentionally storage-neutral so the same
@@ -21,8 +20,8 @@ public final class McpAppsPolicy {
 
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final Set<String> VISIBILITIES = Set.of("model", "app");
-    private static final Set<String> SANDBOX = Set.of(
-            "allow-downloads", "allow-forms", "allow-modals", "allow-popups", "allow-scripts");
+    private static final Set<String> RESOURCE_PERMISSION_KEYS = Set.of(
+            "camera", "microphone", "geolocation", "clipboardWrite");
     private static final Set<String> BRIDGE_METHODS = Set.of(
             "tools/call", "resources/read", "notifications/message", "ping");
     private static final Set<String> CSP_KEYS = Set.of(
@@ -31,7 +30,6 @@ public final class McpAppsPolicy {
     private static final Set<String> CONNECT_CSP_SCHEMES = Set.of("http", "https", "ws", "wss");
     private static final Set<String> FORBIDDEN_CSP = Set.of(
             "*", "javascript:", "file:", "data:", "'unsafe-inline'", "'unsafe-eval'");
-    private static final Pattern PERMISSION = Pattern.compile("[a-z][a-z0-9-]*");
 
     private final boolean enabled;
 
@@ -71,29 +69,28 @@ public final class McpAppsPolicy {
         if (!isMcpAppHtml(mimeType)) {
             throw new IllegalArgumentException("ui:// resources require text/html;profile=mcp-app");
         }
-        JsonNode ui = uiMetadata(extensionMetadata, true);
+
+        // Stable MCP Apps makes resource _meta.ui optional. Missing CSP means restrictive host defaults, not an
+        // invalid resource, and iframe sandboxing is a host obligation rather than server-declared metadata.
+        JsonNode ui = uiMetadata(extensionMetadata, false);
+        if (ui == null) return;
+
         JsonNode csp = ui.get("csp");
-        if (csp == null || !csp.isObject() || csp.isEmpty()) {
-            throw new IllegalArgumentException("MCP Apps UI metadata requires a non-empty csp object");
+        if (csp != null) {
+            if (!csp.isObject()) throw new IllegalArgumentException("MCP Apps csp must be an object");
+            validateCsp(csp);
         }
-        validateCsp(csp);
-        JsonNode sandbox = ui.get("sandbox");
-        if (sandbox == null || !sandbox.isArray() || sandbox.isEmpty()) {
-            throw new IllegalArgumentException("MCP Apps UI metadata requires a non-empty sandbox array");
-        }
-        for (JsonNode token : sandbox) {
-            if (!token.isTextual() || !SANDBOX.contains(token.asText())) {
-                throw new IllegalArgumentException("unsupported MCP Apps sandbox token: " + token.asText(""));
-            }
-        }
+
         JsonNode permissions = ui.get("permissions");
-        if (permissions != null) {
-            if (!permissions.isArray()) throw new IllegalArgumentException("MCP Apps permissions must be an array");
-            for (JsonNode token : permissions) {
-                if (!token.isTextual() || !PERMISSION.matcher(token.asText()).matches()) {
-                    throw new IllegalArgumentException("invalid MCP Apps permission token");
-                }
-            }
+        if (permissions != null) validatePermissions(permissions);
+
+        JsonNode domain = ui.get("domain");
+        if (domain != null && (!domain.isTextual() || domain.asText().isBlank() || domain.asText().length() > 2048)) {
+            throw new IllegalArgumentException("MCP Apps domain must be a non-empty string");
+        }
+        JsonNode prefersBorder = ui.get("prefersBorder");
+        if (prefersBorder != null && !prefersBorder.isBoolean()) {
+            throw new IllegalArgumentException("MCP Apps prefersBorder must be boolean");
         }
     }
 
@@ -142,6 +139,20 @@ public final class McpAppsPolicy {
             result.add(entry.asText());
         }
         return Set.copyOf(result);
+    }
+
+    private static void validatePermissions(JsonNode permissions) {
+        if (!permissions.isObject()) throw new IllegalArgumentException("MCP Apps permissions must be an object");
+        var fields = permissions.fields();
+        while (fields.hasNext()) {
+            var entry = fields.next();
+            if (!RESOURCE_PERMISSION_KEYS.contains(entry.getKey())) {
+                throw new IllegalArgumentException("unsupported MCP Apps permission: " + entry.getKey());
+            }
+            if (entry.getValue() == null || !entry.getValue().isObject()) {
+                throw new IllegalArgumentException("MCP Apps permission values must be objects");
+            }
+        }
     }
 
     private void requireEnabled() {
