@@ -31,6 +31,22 @@ class ResourceUriCanonicalizerTest {
     }
 
     @Test
+    void rejectsAmbiguousIpv4EmbeddedInIpv6() {
+        assertThat(ResourceUriCanonicalizer.canonicalHost("[::ffff:127.0.0.1]"))
+                .isEqualTo("127.0.0.1");
+        for (String value : new String[] {
+                "[::ffff:010.0.0.1]",
+                "[::ffff:00127.0.0.1]",
+                "[::ffff:127.0.0.01]",
+                "[::ffff:09.0.0.1]"}) {
+            assertThatThrownBy(() -> ResourceUriCanonicalizer.canonicalHost(value))
+                    .as(value)
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("ambiguous embedded IPv4 syntax");
+        }
+    }
+
+    @Test
     void parsesUserInfoPortTrailingDotAndIdnWithoutChangingPathSemantics() {
         var parsed = ResourceUriCanonicalizer.parse("https://good.example@BLOCKED.example.:8443/a");
         assertThat(parsed.scheme()).isEqualTo("https");
@@ -115,6 +131,20 @@ class ResourceUriCanonicalizerTest {
                     .as(value)
                     .isInstanceOf(IllegalArgumentException.class)
                     .hasMessageContaining("ambiguous IPv4 syntax");
+        }
+    }
+
+    @Test
+    void rejectsAmbiguousEmbeddedIpv4InHttpIpv6Literal() {
+        for (String value : new String[] {
+                "https://[::ffff:010.0.0.1]/a",
+                "https://[::ffff:00127.0.0.1]/a",
+                "https://[::ffff:127.0.0.01]/a",
+                "https://[::ffff:09.0.0.1]/a"}) {
+            assertThatThrownBy(() -> ResourceUriCanonicalizer.parse(value))
+                    .as(value)
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("ambiguous embedded IPv4 syntax");
         }
     }
 
