@@ -18,7 +18,11 @@ public final class ResourceUriCanonicalizer {
         catch (IllegalArgumentException invalid) { throw new IllegalArgumentException("resource URI is invalid"); }
         String scheme = parsed.getScheme();
         if (scheme == null || scheme.isBlank()) throw new IllegalArgumentException("resource URI must include a protocol");
-        return new ParsedUri(value, scheme.toLowerCase(Locale.ROOT), canonicalHost(hostOf(parsed)));
+        String normalizedScheme = scheme.toLowerCase(Locale.ROOT);
+        boolean http = isHttpScheme(normalizedScheme);
+        String host = canonicalHost(http ? httpHostOf(parsed) : hostOf(parsed));
+        if (http && host.isEmpty()) throw new IllegalArgumentException("HTTP resource URI must include a host");
+        return new ParsedUri(value, normalizedScheme, host);
     }
 
     public static boolean domainMatches(String rawHost, String rawCandidate) {
@@ -60,6 +64,61 @@ public final class ResourceUriCanonicalizer {
         }
         try { return IDN.toASCII(host, IDN.USE_STD3_ASCII_RULES).toLowerCase(Locale.ROOT); }
         catch (IllegalArgumentException invalid) { throw new IllegalArgumentException("resource URI host is invalid"); }
+    }
+
+    private static boolean isHttpScheme(String scheme) {
+        return "http".equals(scheme) || "https".equals(scheme);
+    }
+
+    private static String httpHostOf(URI parsed) {
+        String authority = parsed.getRawAuthority();
+        if (authority == null || authority.isBlank()) return "";
+
+        int firstAt = authority.indexOf('@');
+        int lastAt = authority.lastIndexOf('@');
+        if (firstAt != lastAt) throw new IllegalArgumentException("HTTP resource URI authority is invalid");
+        if (lastAt >= 0) authority = authority.substring(lastAt + 1);
+        if (authority.isBlank()) return "";
+
+        if (authority.startsWith("[")) {
+            int closing = authority.indexOf(']');
+            if (closing <= 0) throw new IllegalArgumentException("HTTP resource URI authority is invalid");
+            String bracketedHost = authority.substring(1, closing);
+            validateHttpPortSuffix(authority.substring(closing + 1));
+            rejectAmbiguousHostEncoding(bracketedHost);
+            return bracketedHost;
+        }
+
+        int firstColon = authority.indexOf(':');
+        int lastColon = authority.lastIndexOf(':');
+        if (firstColon != lastColon) throw new IllegalArgumentException("HTTP resource URI authority is invalid");
+        String authorityHost = authority;
+        if (firstColon >= 0) {
+            authorityHost = authority.substring(0, firstColon);
+            validateHttpPort(authority.substring(firstColon + 1));
+        }
+        rejectAmbiguousHostEncoding(authorityHost);
+        return authorityHost;
+    }
+
+    private static void validateHttpPortSuffix(String suffix) {
+        if (suffix.isEmpty()) return;
+        if (suffix.charAt(0) != ':') throw new IllegalArgumentException("HTTP resource URI authority is invalid");
+        validateHttpPort(suffix.substring(1));
+    }
+
+    private static void validateHttpPort(String port) {
+        // RFC 3986 permits an empty port production and Java's HTTP URI handling treats it as unspecified.
+        if (port.isEmpty()) return;
+        for (int i = 0; i < port.length(); i++) {
+            char ch = port.charAt(i);
+            if (ch < '0' || ch > '9') throw new IllegalArgumentException("HTTP resource URI port is invalid");
+        }
+        try {
+            if (Integer.parseInt(port) > 65_535) throw new IllegalArgumentException("HTTP resource URI port is invalid");
+        } catch (NumberFormatException invalid) {
+            throw new IllegalArgumentException("HTTP resource URI port is invalid");
+        }
     }
 
     private static String hostOf(URI parsed) {
