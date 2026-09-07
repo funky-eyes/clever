@@ -38,4 +38,18 @@ class SchemaGuardPluginTest {
         var config = JSON.readTree("{\"arg_schemas\":{\"search\":{\"$ref\":\"https://example.com/schema.json\"}}}");
         assertThat(plugin.validateToolBindingConfig(config)).anyMatch(v -> v.contains("external or unresolved"));
     }
+
+    @Test void configValidationRejectsUnusableRegexAndMultipleOf() throws Exception {
+        var unsafePattern = JSON.createObjectNode();
+        unsafePattern.putObject("arg_schemas").putObject("search")
+                .put("type", "string").put("pattern", "(a+)+$");
+        assertThat(plugin.validateToolBindingConfig(unsafePattern))
+                .anyMatch(v -> v.contains("arg_schemas.search") && v.contains("pattern"));
+
+        var invalidMultipleOf = JSON.createObjectNode();
+        invalidMultipleOf.putObject("result_schemas").putObject("search")
+                .put("type", "number").put("multipleOf", 0);
+        assertThat(plugin.validateToolBindingConfig(invalidMultipleOf))
+                .anyMatch(v -> v.contains("result_schemas.search") && v.contains("multipleOf"));
+    }
 }
