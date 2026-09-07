@@ -6,6 +6,13 @@ on:
     paths:
       - .github/workflows/validate-resource-policy-041.yml
       - core/src/main/java/icu/funkye/clever/security/**
+      - core/src/main/java/icu/funkye/clever/plugins/CleverPlugin.java
+      - core/src/main/java/icu/funkye/clever/plugins/PluginDecision.java
+      - core/src/main/java/icu/funkye/clever/plugins/PluginPipeline.java
+      - core/src/main/java/icu/funkye/clever/plugins/PluginRegistry.java
+      - core/src/main/java/icu/funkye/clever/plugins/ResourceFetchInput.java
+      - core/src/main/java/icu/funkye/clever/plugins/ResourcePreFetchContext.java
+      - core/src/main/java/icu/funkye/clever/plugins/ResourcePostFetchContext.java
       - core/src/main/java/icu/funkye/clever/plugins/builtin/FileTypeAllowlistPlugin.java
       - core/src/main/java/icu/funkye/clever/plugins/builtin/ResourceFilterPlugin.java
       - core/src/main/java/icu/funkye/clever/plugins/builtin/URLReputationPlugin.java
