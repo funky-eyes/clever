@@ -59,7 +59,7 @@ public final class ResourceUriCanonicalizer {
     public static boolean isIpLiteral(String canonicalHost) {
         if (canonicalHost == null || canonicalHost.isBlank()) return false;
         String host = canonicalHost.trim();
-        if (parseLegacyIpv4(host) != null) return true;
+        if (parseStrictIpv4(host) != null) return true;
         if (host.indexOf(':') < 0) return false;
         try { return InetAddress.getByName(host).getAddress().length == 16; }
         catch (UnknownHostException ignored) { return false; }
@@ -73,8 +73,11 @@ public final class ResourceUriCanonicalizer {
         while (host.endsWith(".")) host = host.substring(0, host.length() - 1);
         if (host.isEmpty()) return "";
 
-        String legacyIpv4 = parseLegacyIpv4(host);
-        if (legacyIpv4 != null) return legacyIpv4;
+        String ipv4 = parseStrictIpv4(host);
+        if (ipv4 != null) return ipv4;
+        if (looksAmbiguousIpv4(host)) {
+            throw new IllegalArgumentException("resource URI host contains ambiguous IPv4 syntax");
+        }
         if (host.indexOf(':') >= 0) {
             try {
                 InetAddress literal = InetAddress.getByName(host);
@@ -174,6 +177,26 @@ public final class ResourceUriCanonicalizer {
         if (host.indexOf('%') >= 0 || host.indexOf('+') >= 0) {
             throw new IllegalArgumentException("resource URI authority contains ambiguous host encoding");
         }
+    }
+
+    private static String parseStrictIpv4(String host) {
+        if (!host.matches("[0-9.]+")) return null;
+        String[] parts = host.split("\\.", -1);
+        if (parts.length != 4) return null;
+        int[] values = new int[4];
+        for (int i = 0; i < parts.length; i++) {
+            String token = parts[i];
+            if (token.isEmpty() || (token.length() > 1 && token.charAt(0) == '0')) return null;
+            try { values[i] = Integer.parseInt(token); }
+            catch (NumberFormatException invalid) { return null; }
+            if (values[i] > 255) return null;
+        }
+        return values[0] + "." + values[1] + "." + values[2] + "." + values[3];
+    }
+
+    private static boolean looksAmbiguousIpv4(String host) {
+        if (host.matches("[0-9.]+")) return true;
+        return parseLegacyIpv4(host) != null;
     }
 
     private static String parseLegacyIpv4(String host) {
