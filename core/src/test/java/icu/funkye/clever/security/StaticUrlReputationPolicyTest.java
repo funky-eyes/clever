@@ -93,6 +93,24 @@ class StaticUrlReputationPolicyTest {
     }
 
     @Test
+    void lossyIdnMappingCannotCollapseIntoAllowlistedDomain() {
+        StaticUrlReputationPolicy allowlisted = new StaticUrlReputationPolicy(
+                new StaticUrlReputationPolicy.Config(
+                        Set.of("fass.de", "softhyphen.de", "joiner.de", "xn--paypal-d1e.com"),
+                        List.of(), Set.of(), List.of(), false, 3.65d, true));
+        for (String uri : List.of(
+                "https://fa\u00df.de/a",
+                "https://soft\u00adhyphen.de/a",
+                "https://join\u200der.de/a",
+                "https://pay\u03c2pal.com/a")) {
+            assertThat(allowlisted.evaluate(uri).category()).as(uri)
+                    .isEqualTo(StaticUrlReputationPolicy.Category.MALFORMED_URL);
+        }
+        assertThat(allowlisted.evaluate("https://pay\u03c3pal.com/a").category())
+                .isEqualTo(StaticUrlReputationPolicy.Category.ALLOWLIST_DOMAIN);
+    }
+
+    @Test
     void repeatedTrailingDotCannotCollapseIntoAllowlistedDomain() {
         StaticUrlReputationPolicy allowlisted = new StaticUrlReputationPolicy(
                 new StaticUrlReputationPolicy.Config(Set.of("trusted.example"), List.of(), Set.of(), List.of(),
