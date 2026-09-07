@@ -137,6 +137,16 @@ class StaticUrlReputationPolicyTest {
                 .hasMessageContaining("host is invalid");
     }
 
+    @Test
+    void rejectsEndpointSyntaxInDomainConfiguration() {
+        for (String domain : List.of("trusted.example:443", "trusted.example:evil", "[::1]:443", "user@trusted.example")) {
+            assertThatThrownBy(() -> new StaticUrlReputationPolicy.Config(
+                    Set.of(domain), List.of(), Set.of(), List.of(), false, 3.65d, true))
+                    .as(domain)
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+    }
+
     private static StaticUrlReputationPolicy heuristicPolicy() {
         return new StaticUrlReputationPolicy(
                 new StaticUrlReputationPolicy.Config(Set.of(), List.of(), Set.of(), List.of(),
