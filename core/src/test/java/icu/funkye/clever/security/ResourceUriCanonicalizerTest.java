@@ -21,6 +21,7 @@ class ResourceUriCanonicalizerTest {
         assertThat(parsed.host()).isEqualTo("blocked.example");
         assertThat(ResourceUriCanonicalizer.canonicalHost("münchen.de")).isEqualTo("xn--mnchen-3ya.de");
         assertThat(ResourceUriCanonicalizer.parse("https://münchen.de/a").host()).isEqualTo("xn--mnchen-3ya.de");
+        assertThat(ResourceUriCanonicalizer.parse("https://münchen.de:8443/a").host()).isEqualTo("xn--mnchen-3ya.de");
     }
 
     @Test
@@ -56,6 +57,27 @@ class ResourceUriCanonicalizerTest {
                     .isInstanceOf(IllegalArgumentException.class)
                     .hasMessageContaining("host is invalid");
         }
+    }
+
+    @Test
+    void rejectsMalformedHttpAuthoritiesBeforeHostCanonicalization() {
+        for (String value : new String[] {
+                "https://trusted.example:evil/a",
+                "https://trusted.example:443.evil/a",
+                "https://trusted.example:65536/a",
+                "https://user@evil@trusted.example/a",
+                "https:///missing-host"}) {
+            assertThatThrownBy(() -> ResourceUriCanonicalizer.parse(value))
+                    .as(value)
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+    }
+
+    @Test
+    void keepsCustomSchemeAuthorityCompatibility() {
+        var parsed = ResourceUriCanonicalizer.parse("demo://safe:opaque/path");
+        assertThat(parsed.scheme()).isEqualTo("demo");
+        assertThat(parsed.host()).isEqualTo("safe");
     }
 
     @Test
