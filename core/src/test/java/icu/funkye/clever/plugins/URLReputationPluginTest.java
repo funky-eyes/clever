@@ -57,6 +57,19 @@ class URLReputationPluginTest {
     }
 
     @Test
+    void blocksReturnedContentUriIndependentlyOfParentReadUri() {
+        URLReputationPlugin plugin = new URLReputationPlugin(new URLReputationPlugin.Config(
+                true, Set.of(), List.of(), Set.of("bad.example"), List.of(), false, 3.65d, false));
+        var content = JsonNodeFactory.instance.objectNode();
+        content.put("uri", "https://api.bad.example/child.txt");
+        content.put("mimeType", "text/plain");
+        content.put("text", "hello");
+        var context = new ResourcePostFetchContext("https://docs.example/directory", content,
+                null, "anonymous", Set.of(), Set.of(), "", "model");
+        assertThat(plugin.onResourcePostFetch(context).reason()).contains("blocked_domain");
+    }
+
+    @Test
     void blocksConfiguredDomainsIllegalTldsAndUnicodeHomographs() {
         URLReputationPlugin blockedDomain = new URLReputationPlugin(new URLReputationPlugin.Config(
                 true, Set.of(), List.of(), Set.of("bad.example"), List.of(), false, 3.65d, false));
