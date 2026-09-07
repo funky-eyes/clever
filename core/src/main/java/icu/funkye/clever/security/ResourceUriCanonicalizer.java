@@ -28,8 +28,9 @@ public final class ResourceUriCanonicalizer {
     public static boolean domainMatches(String rawHost, String rawCandidate) {
         String host = canonicalHost(rawHost);
         String candidate = canonicalDomain(rawCandidate);
-        return !host.isEmpty() && !candidate.isEmpty()
-                && (host.equals(candidate) || host.endsWith("." + candidate));
+        if (host.isEmpty() || candidate.isEmpty()) return false;
+        if (host.equals(candidate)) return true;
+        return !isIpLiteral(candidate) && host.endsWith("." + candidate);
     }
 
     /** Canonicalizes a policy domain/IP literal, rejecting endpoint syntax such as user-info or ports. */
