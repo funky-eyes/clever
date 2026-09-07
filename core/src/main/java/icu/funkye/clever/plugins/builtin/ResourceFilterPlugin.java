@@ -10,6 +10,7 @@ import icu.funkye.clever.plugins.PluginMode;
 import icu.funkye.clever.plugins.ResourcePostFetchContext;
 import icu.funkye.clever.plugins.ResourcePreFetchContext;
 import icu.funkye.clever.security.ResourceUriCanonicalizer;
+import icu.funkye.clever.security.SafeRegexPolicy;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
@@ -122,7 +123,7 @@ public final class ResourceFilterPlugin implements CleverPlugin {
             if (pattern == null || pattern.isBlank() || pattern.length() > 512) {
                 throw new IllegalArgumentException("resource content filter pattern must be 1..512 characters");
             }
-            if (!safeRegexSubset(pattern)) {
+            if (!SafeRegexPolicy.isSafe(pattern)) {
                 throw new IllegalArgumentException("resource content filter regex uses an unsafe construct");
             }
             replacement = replacement == null ? "***" : replacement;
@@ -130,67 +131,6 @@ public final class ResourceFilterPlugin implements CleverPlugin {
             try { Pattern.compile(pattern, Pattern.CASE_INSENSITIVE); }
             catch (PatternSyntaxException invalid) { throw new IllegalArgumentException("invalid resource content filter regex"); }
         }
-    }
-
-    /** Conservative subset for Java's backtracking regex engine; mirrors Clever's bounded schema policy. */
-    private static boolean safeRegexSubset(String expression) {
-        record Group(boolean hasAlternation, boolean hasQuantifier) {
-            Group withAlternation() { return new Group(true, hasQuantifier); }
-            Group withQuantifier() { return new Group(hasAlternation, true); }
-        }
-        List<Group> groups = new ArrayList<>();
-        boolean escaped = false;
-        boolean characterClass = false;
-        for (int i = 0; i < expression.length(); i++) {
-            char ch = expression.charAt(i);
-            if (escaped) {
-                if ((ch >= '1' && ch <= '9') || ch == 'k') return false;
-                escaped = false;
-                continue;
-            }
-            if (ch == '\\') {
-                escaped = true;
-                continue;
-            }
-            if (characterClass) {
-                if (ch == ']') characterClass = false;
-                continue;
-            }
-            if (ch == '[') {
-                characterClass = true;
-                continue;
-            }
-            if (ch == '(') {
-                if (i + 1 < expression.length() && expression.charAt(i + 1) == '?') {
-                    if (i + 2 >= expression.length() || expression.charAt(i + 2) != ':') return false;
-                    i += 2;
-                }
-                groups.add(new Group(false, false));
-                continue;
-            }
-            if (ch == '|') {
-                if (!groups.isEmpty()) groups.set(groups.size() - 1, groups.get(groups.size() - 1).withAlternation());
-                continue;
-            }
-            if (isRegexQuantifierStart(ch)) {
-                if (!groups.isEmpty()) groups.set(groups.size() - 1, groups.get(groups.size() - 1).withQuantifier());
-                continue;
-            }
-            if (ch == ')' && !groups.isEmpty()) {
-                Group closed = groups.remove(groups.size() - 1);
-                int next = i + 1;
-                boolean quantified = next < expression.length() && isRegexQuantifierStart(expression.charAt(next));
-                if (quantified && (closed.hasAlternation() || closed.hasQuantifier())) return false;
-                if (!groups.isEmpty() && closed.hasQuantifier()) {
-                    groups.set(groups.size() - 1, groups.get(groups.size() - 1).withQuantifier());
-                }
-            }
-        }
-        return !escaped && !characterClass;
-    }
-
-    private static boolean isRegexQuantifierStart(char ch) {
-        return ch == '*' || ch == '+' || ch == '?' || ch == '{';
     }
 
     private record CompiledFilter(Pattern pattern, String replacement) { }
