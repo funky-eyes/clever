@@ -12,7 +12,7 @@ import java.util.LinkedHashSet;
 import java.util.Locale;
 import java.util.Set;
 
-/** ContextForge-compatible resource file type allowlist for URI extensions and returned MIME types. */
+/** ContextForge-compatible resource file type allowlist with optional fail-closed evidence requirements. */
 public final class FileTypeAllowlistPlugin implements ResourcePolicyBoundary {
     private final Config config;
 
@@ -46,21 +46,23 @@ public final class FileTypeAllowlistPlugin implements ResourcePolicyBoundary {
 
     @Override
     public PluginDecision onResourcePostFetch(ResourcePostFetchContext context) {
-        // A single resources/read may legally return multiple ResourceContent items with their own URIs.
-        // The final response is the enforcement boundary: when a dimension is configured, omitting that
-        // evidence must not turn an allowlist into a fail-open policy.
+        // ContextForge-compatible default: missing extension/MIME evidence remains optional. Strict mode makes
+        // every configured dimension mandatory at the final response boundary. Explicit conflicting or malformed
+        // MIME aliases are rejected in either mode to avoid parser-dependent policy outcomes.
         String extension = extension(context.contentUri());
         if (!config.allowedExtensions().isEmpty()) {
-            if (extension.isEmpty()) return PluginDecision.deny("Resource file extension is required");
-            if (!matchesAllowedExtension(context.contentUri(), config.allowedExtensions())) {
+            if (extension.isEmpty()) {
+                if (config.strict()) return PluginDecision.deny("Resource file extension is required");
+            } else if (!matchesAllowedExtension(context.contentUri(), config.allowedExtensions())) {
                 return PluginDecision.deny("Resource file extension is not allowed");
             }
         }
         MimeValue mime = mimeType(context.content());
         if (!mime.valid()) return PluginDecision.deny("Resource MIME type is invalid");
         if (!config.allowedMimeTypes().isEmpty()) {
-            if (mime.value() == null) return PluginDecision.deny("Resource MIME type is required");
-            if (!config.allowedMimeTypes().contains(mime.value())) {
+            if (mime.value() == null) {
+                if (config.strict()) return PluginDecision.deny("Resource MIME type is required");
+            } else if (!config.allowedMimeTypes().contains(mime.value())) {
                 return PluginDecision.deny("Resource MIME type is not allowed");
             }
         }
@@ -122,16 +124,22 @@ public final class FileTypeAllowlistPlugin implements ResourcePolicyBoundary {
 
     private record MimeValue(String value, boolean valid) { }
 
-    public record Config(boolean enabled, Set<String> allowedMimeTypes, Set<String> allowedExtensions) {
+    public record Config(boolean enabled, Set<String> allowedMimeTypes, Set<String> allowedExtensions, boolean strict) {
         public Config {
             allowedMimeTypes = normalizeMimeTypes(allowedMimeTypes);
             allowedExtensions = normalizeExtensions(allowedExtensions);
         }
 
+        /** Compatibility constructor preserving ContextForge's optional-evidence behavior. */
+        public Config(boolean enabled, Set<String> allowedMimeTypes, Set<String> allowedExtensions) {
+            this(enabled, allowedMimeTypes, allowedExtensions, false);
+        }
+
         public static Config fromSystem() {
             return new Config(booleanEnv("CLEVER_RESOURCE_FILETYPE_ENABLED", false),
                     csvEnv("CLEVER_RESOURCE_ALLOWED_MIME_TYPES"),
-                    csvEnv("CLEVER_RESOURCE_ALLOWED_EXTENSIONS"));
+                    csvEnv("CLEVER_RESOURCE_ALLOWED_EXTENSIONS"),
+                    booleanEnv("CLEVER_RESOURCE_FILETYPE_STRICT", false));
         }
 
         private static Set<String> normalizeMimeTypes(Set<String> values) {
