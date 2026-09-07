@@ -3,6 +3,7 @@ package icu.funkye.clever.security;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.net.IDN;
 import java.util.List;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
@@ -42,6 +43,16 @@ class StaticUrlReputationPolicyTest {
                 .isEqualTo(StaticUrlReputationPolicy.Category.MALFORMED_DOMAIN);
         assertThat(policy.evaluate("https://axb12c34d56ef.com/a").category())
                 .isEqualTo(StaticUrlReputationPolicy.Category.HIGH_ENTROPY_DOMAIN);
+    }
+
+    @Test
+    void rejectsMixedScriptUnicodeDomainWhenHeuristicsAreEnabled() {
+        StaticUrlReputationPolicy unicodePolicy = new StaticUrlReputationPolicy(
+                new StaticUrlReputationPolicy.Config(Set.of(), List.of(), Set.of(), List.of(),
+                        true, 8.0d, true));
+        String mixed = IDN.toASCII("p\u0430ypal.com");
+        assertThat(unicodePolicy.evaluate("https://" + mixed + "/a").category())
+                .isEqualTo(StaticUrlReputationPolicy.Category.UNICODE_SPOOFING);
     }
 
     @Test
