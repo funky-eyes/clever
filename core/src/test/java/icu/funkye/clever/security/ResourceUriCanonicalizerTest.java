@@ -20,6 +20,33 @@ class ResourceUriCanonicalizerTest {
         assertThat(parsed.scheme()).isEqualTo("https");
         assertThat(parsed.host()).isEqualTo("blocked.example");
         assertThat(ResourceUriCanonicalizer.canonicalHost("münchen.de")).isEqualTo("xn--mnchen-3ya.de");
+        assertThat(ResourceUriCanonicalizer.parse("https://münchen.de/a").host()).isEqualTo("xn--mnchen-3ya.de");
+    }
+
+    @Test
+    void preservesEncodedUserInfoWithoutReinterpretingHost() {
+        var parsed = ResourceUriCanonicalizer.parse("https://user%40tenant@example.com/a");
+        assertThat(parsed.host()).isEqualTo("example.com");
+    }
+
+    @Test
+    void rejectsAmbiguousHostEncodings() {
+        for (String value : new String[] {
+                "https://exa%6Dple.com/a",
+                "https://foo+bar.example/a",
+                "https://foo%40bar.example/a",
+                "https://foo%3A443.example/a"}) {
+            assertThatThrownBy(() -> ResourceUriCanonicalizer.parse(value))
+                    .as(value)
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("ambiguous host encoding");
+        }
+    }
+
+    @Test
+    void preservesIpv6LiteralSemantics() {
+        var parsed = ResourceUriCanonicalizer.parse("https://[2001:db8::1]:8443/a");
+        assertThat(ResourceUriCanonicalizer.isIpLiteral(parsed.host())).isTrue();
     }
 
     @Test
