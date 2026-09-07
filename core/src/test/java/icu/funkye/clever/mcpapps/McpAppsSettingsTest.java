@@ -1,5 +1,6 @@
 package icu.funkye.clever.mcpapps;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.time.Duration;
@@ -16,5 +17,20 @@ class McpAppsSettingsTest {
                 .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("batch size");
         assertThatThrownBy(() -> new McpAppsSettings(true, Duration.ofMinutes(15), Duration.ofMinutes(5), 1000, 101))
                 .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("max batches");
+    }
+
+    @Test
+    void parsesOnlyExplicitBooleanValues() {
+        assertThat(McpAppsSettings.parseBooleanSetting("TEST", null, true)).isTrue();
+        assertThat(McpAppsSettings.parseBooleanSetting("TEST", " ", false)).isFalse();
+        assertThat(McpAppsSettings.parseBooleanSetting("TEST", " true ", false)).isTrue();
+        assertThat(McpAppsSettings.parseBooleanSetting("TEST", "FALSE", true)).isFalse();
+    }
+
+    @Test
+    void rejectsInvalidBooleanInsteadOfSilentlyDisablingMcpApps() {
+        assertThatThrownBy(() -> McpAppsSettings.parseBooleanSetting("CLEVER_MCP_APPS_ENABLED", "treu", false))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("must be true or false");
     }
 }
