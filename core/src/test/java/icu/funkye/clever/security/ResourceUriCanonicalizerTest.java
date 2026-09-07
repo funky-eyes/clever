@@ -7,10 +7,26 @@ import org.junit.jupiter.api.Test;
 
 class ResourceUriCanonicalizerTest {
     @Test
-    void canonicalizesLegacyAndMappedLoopbackSpellings() {
+    void canonicalizesStandardAndMappedIpLiterals() {
+        assertThat(ResourceUriCanonicalizer.canonicalHost("127.0.0.1")).isEqualTo("127.0.0.1");
+        assertThat(ResourceUriCanonicalizer.canonicalHost("[::ffff:127.0.0.1]")).isEqualTo("127.0.0.1");
+    }
+
+    @Test
+    void rejectsAmbiguousNumericIpv4Spellings() {
         for (String value : new String[] {
-                "2130706433", "0177.0.0.1", "0x7f000001", "127.1", "[::ffff:127.0.0.1]"}) {
-            assertThat(ResourceUriCanonicalizer.canonicalHost(value)).as(value).isEqualTo("127.0.0.1");
+                "2130706433",
+                "0177.0.0.1",
+                "0x7f000001",
+                "127.1",
+                "010.0.0.1",
+                "09.0.0.1",
+                "00127.0.0.1",
+                "127.0.0.01"}) {
+            assertThatThrownBy(() -> ResourceUriCanonicalizer.canonicalHost(value))
+                    .as(value)
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("ambiguous IPv4 syntax");
         }
     }
 
@@ -70,6 +86,21 @@ class ResourceUriCanonicalizerTest {
             assertThatThrownBy(() -> ResourceUriCanonicalizer.parse(value))
                     .as(value)
                     .isInstanceOf(IllegalArgumentException.class);
+        }
+    }
+
+    @Test
+    void rejectsAmbiguousNumericHttpHostsBeforePolicyEvaluation() {
+        for (String value : new String[] {
+                "https://010.0.0.1/a",
+                "https://0177.0.0.1/a",
+                "https://127.1/a",
+                "https://2130706433/a",
+                "https://0x7f000001/a"}) {
+            assertThatThrownBy(() -> ResourceUriCanonicalizer.parse(value))
+                    .as(value)
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("ambiguous IPv4 syntax");
         }
     }
 
