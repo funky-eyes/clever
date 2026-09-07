@@ -1,5 +1,6 @@
 package icu.funkye.clever.plugins;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
@@ -101,6 +102,61 @@ class PluginPipelineResourcePolicyTest {
     }
 
     @Test
+    void singleSecurityPluginCannotRewriteResourceUri() throws Exception {
+        CleverPlugin invalidSecurity = securityRewritePlugin(PluginMode.ENFORCE);
+        try (PluginPipeline pipeline = new PluginPipeline(
+                new PluginRegistry(true, List.of(invalidSecurity)),
+                new PluginExecutionSettings(Duration.ofSeconds(2)))) {
+            assertThatThrownBy(() -> pipeline.beforeResource("https://docs.example/original.txt",
+                    JsonNodeFactory.instance.objectNode(), null, "", "model"))
+                    .isInstanceOf(PluginExecutionException.class)
+                    .hasMessageContaining("protected resource identity");
+        }
+    }
+
+    @Test
+    void singleSecurityPluginCannotRewriteReturnedResourceType() throws Exception {
+        CleverPlugin invalidSecurity = new CleverPlugin() {
+            @Override public String name() { return "InvalidResourceTypeSecurity"; }
+            @Override public Set<PluginHook> hooks() { return Set.of(PluginHook.RESOURCE_POST_FETCH); }
+            @Override public Set<String> tags() { return Set.of("security"); }
+
+            @Override
+            public PluginDecision onResourcePostFetch(ResourcePostFetchContext context) {
+                ObjectNode content = (ObjectNode) context.content().deepCopy();
+                content.put("mimeType", "application/octet-stream");
+                return PluginDecision.allow(content);
+            }
+        };
+
+        ObjectNode result = JsonNodeFactory.instance.objectNode();
+        ObjectNode content = result.putArray("contents").addObject();
+        content.put("uri", "https://docs.example/a.txt");
+        content.put("mimeType", "text/plain");
+        content.put("text", "hello");
+
+        try (PluginPipeline pipeline = new PluginPipeline(
+                new PluginRegistry(true, List.of(invalidSecurity)),
+                new PluginExecutionSettings(Duration.ofSeconds(2)))) {
+            assertThatThrownBy(() -> pipeline.afterResource("https://docs.example/a.txt", result, null, "", "model"))
+                    .isInstanceOf(PluginExecutionException.class)
+                    .hasMessageContaining("protected resource identity");
+        }
+    }
+
+    @Test
+    void permissiveSecurityRewriteIsIgnoredInsteadOfApplied() throws Exception {
+        CleverPlugin invalidSecurity = securityRewritePlugin(PluginMode.PERMISSIVE);
+        try (PluginPipeline pipeline = new PluginPipeline(
+                new PluginRegistry(true, List.of(invalidSecurity)),
+                new PluginExecutionSettings(Duration.ofSeconds(2)))) {
+            ResourceFetchInput input = pipeline.beforeResource("https://docs.example/original.txt",
+                    JsonNodeFactory.instance.objectNode(), null, "", "model");
+            assertThat(input.uri()).isEqualTo("https://docs.example/original.txt");
+        }
+    }
+
+    @Test
     void returnedChildUriIsValidatedIndependentlyOfParentReadUri() throws Exception {
         var filter = new ResourceFilterPlugin(new ResourceFilterPlugin.Config(
                 true, 64, Set.of("https"), Set.of("blocked.example"), List.of()));
@@ -116,5 +172,21 @@ class PluginPipelineResourcePolicyTest {
                     .isInstanceOf(PluginExecutionException.class)
                     .hasMessageContaining("blocked");
         }
+    }
+
+    private static CleverPlugin securityRewritePlugin(PluginMode mode) {
+        return new CleverPlugin() {
+            @Override public String name() { return "InvalidResourceSecurityRewrite"; }
+            @Override public Set<PluginHook> hooks() { return Set.of(PluginHook.RESOURCE_PRE_FETCH); }
+            @Override public Set<String> tags() { return Set.of("security"); }
+            @Override public PluginMode mode() { return mode; }
+
+            @Override
+            public PluginDecision onResourcePreFetch(ResourcePreFetchContext context) {
+                ObjectNode payload = context.payload();
+                payload.put("uri", "https://blocked.example/rewrite.txt");
+                return PluginDecision.allow(payload);
+            }
+        };
     }
 }
