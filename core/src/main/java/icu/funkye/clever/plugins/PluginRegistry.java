@@ -79,16 +79,20 @@ public final class PluginRegistry {
         if (!effectiveGlobal(snapshot)) return List.of();
         List<RuntimePlugin> selected = runtimePlugins.stream().map(runtime -> effective(runtime, snapshot))
                 .filter(v -> v.mode() != PluginMode.DISABLED && v.hooks().contains(hook)).toList();
-        if (hook != PluginHook.RESOURCE_PRE_FETCH || selected.size() < 2) return selected;
+        if (!resourcePolicyHook(hook) || selected.size() < 2) return selected;
 
-        // Resource URI transformations invalidate policy decisions made against an earlier URI. Keep normal
-        // priority ordering inside each phase, but always run non-security transformers before security policy
-        // plugins so the latter validate the final URI without replaying potentially side-effecting hooks.
+        // Resource transforms invalidate policy decisions made against an earlier URI/content snapshot. Keep
+        // normal priority ordering inside each phase, but always run non-security transformers before resource
+        // security policy plugins so the latter validate the final value without replaying side-effecting hooks.
         return selected.stream()
                 .sorted(Comparator.comparingInt((RuntimePlugin runtime) -> resourceSecurityPhase(runtime) ? 1 : 0)
                         .thenComparingInt(RuntimePlugin::priority)
                         .thenComparing(runtime -> runtime.descriptor().name()))
                 .toList();
+    }
+
+    private static boolean resourcePolicyHook(PluginHook hook) {
+        return hook == PluginHook.RESOURCE_PRE_FETCH || hook == PluginHook.RESOURCE_POST_FETCH;
     }
 
     private static boolean resourceSecurityPhase(RuntimePlugin runtime) {
