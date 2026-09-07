@@ -12,14 +12,14 @@ class McpAppsPolicyTest {
     private static final ObjectMapper JSON = new ObjectMapper();
 
     @Test
-    void capabilityIsDenyByDefaultAndUsesAnExplicitBridgeAllowlist() {
+    void capabilityUsesStableMimeTypeShapeAndIsDenyByDefault() {
         assertThat(new McpAppsPolicy(false).capability()).isEmpty();
         ObjectNode capability = new McpAppsPolicy(true).capability();
-        assertThat(capability.path("version").asText()).isEqualTo("2026-01-26");
-        assertThat(capability.at("/resources/schemes").toString()).contains("ui://");
-        assertThat(capability.at("/bridge/methods").toString())
-                .contains("tools/call", "resources/read", "notifications/message", "ping")
-                .doesNotContain("tools/list", "prompts/list");
+        assertThat(capability.path("mimeTypes").isArray()).isTrue();
+        assertThat(capability.path("mimeTypes").toString()).contains(McpAppsPolicy.RESOURCE_MIME_TYPE);
+        assertThat(capability.has("version")).isFalse();
+        assertThat(capability.has("resources")).isFalse();
+        assertThat(capability.has("bridge")).isFalse();
     }
 
     @Test
@@ -37,6 +37,19 @@ class McpAppsPolicyTest {
                 """);
         assertThat(policy.modelVisible(both)).isTrue();
         assertThat(policy.appVisible(both)).isTrue();
+    }
+
+    @Test
+    void toolMetadataRejectsResourceSecurityFields() throws Exception {
+        McpAppsPolicy policy = new McpAppsPolicy(true);
+        for (String misplaced : List.of(
+                "{\"io.modelcontextprotocol/ui\":{\"resourceUri\":\"ui://widgets/search\",\"csp\":{}}}",
+                "{\"io.modelcontextprotocol/ui\":{\"resourceUri\":\"ui://widgets/search\",\"permissions\":{\"camera\":{}}}}")) {
+            ObjectNode metadata = (ObjectNode) JSON.readTree(misplaced);
+            assertThatThrownBy(() -> policy.validateToolExtensionMetadata(metadata))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("resource metadata");
+        }
     }
 
     @Test
