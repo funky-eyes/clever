@@ -81,6 +81,7 @@ final class JsonSchemaOutputValidator {
         if (!schema.isObject()) return state.fail(schemaPath, "schema", "schema must be an object or boolean", true);
         if (!visited.add(schema)) return true;
         if (!validateSchemaShape(schema, schemaPath, state, true)) return false;
+        if (!preflightCollectionWork(schema, schemaPath, state)) return false;
 
         JsonNode ref = schema.get("$ref");
         if (ref != null) {
@@ -104,6 +105,22 @@ final class JsonSchemaOutputValidator {
         for (String keyword : List.of("additionalProperties", "items", "contains", "not", "if", "then", "else")) {
             JsonNode child = schema.get(keyword);
             if (child != null && !preflightSchema(child, schemaPath + "." + keyword, state, depth + 1, visited)) return false;
+        }
+        return true;
+    }
+
+    private boolean preflightCollectionWork(JsonNode schema, String path, State state) {
+        JsonNode enumValues = schema.get("enum");
+        if (enumValues != null && enumValues.isArray()) {
+            for (int i = 0; i < enumValues.size(); i++) {
+                if (!state.enterSchemaEvaluation(path + ".enum[" + i + "]")) return false;
+            }
+        }
+        JsonNode required = schema.get("required");
+        if (required != null && required.isArray()) {
+            for (int i = 0; i < required.size(); i++) {
+                if (!state.enterSchemaEvaluation(path + ".required[" + i + "]")) return false;
+            }
         }
         return true;
     }
@@ -182,6 +199,7 @@ final class JsonSchemaOutputValidator {
             if (enumValues != null && enumValues.isArray()) {
                 boolean found = false;
                 for (JsonNode allowed : enumValues) {
+                    if (!state.consumeWork(instancePath)) return false;
                     if (allowed.equals(value)) { found = true; break; }
                 }
                 if (!found) return state.fail(instancePath, "enum", "value is not in enum", recordErrors);
@@ -339,6 +357,7 @@ final class JsonSchemaOutputValidator {
         JsonNode required = schema.get("required");
         if (required != null && required.isArray()) {
             for (JsonNode name : required) {
+                if (!state.consumeWork(path)) return false;
                 if (name.isTextual() && !value.has(name.asText())) {
                     return state.fail(path, "required", "missing required property '" + name.asText() + "'", recordErrors);
                 }
@@ -350,6 +369,7 @@ final class JsonSchemaOutputValidator {
         if (properties != null && properties.isObject()) {
             Iterator<Map.Entry<String, JsonNode>> fields = properties.fields();
             while (fields.hasNext()) {
+                if (!state.consumeWork(path)) return false;
                 Map.Entry<String, JsonNode> field = fields.next();
                 declared.add(field.getKey());
                 JsonNode child = value.get(field.getKey());
@@ -362,6 +382,7 @@ final class JsonSchemaOutputValidator {
         if (additional != null) {
             Iterator<String> names = value.fieldNames();
             while (names.hasNext()) {
+                if (!state.consumeWork(path)) return false;
                 String name = names.next();
                 if (declared.contains(name)) continue;
                 if (additional.isBoolean() && !additional.asBoolean()) {
@@ -382,6 +403,7 @@ final class JsonSchemaOutputValidator {
         if (schema.path("uniqueItems").asBoolean(false)) {
             Set<JsonNode> seen = new HashSet<>();
             for (JsonNode item : value) {
+                if (!state.consumeWork(path)) return false;
                 if (!seen.add(item)) return state.fail(path, "uniqueItems", "array items must be unique", recordErrors);
             }
         }
@@ -659,6 +681,10 @@ final class JsonSchemaOutputValidator {
         }
 
         private boolean enterEvaluation(String path, boolean recordErrors) {
+            return consumeWork(path);
+        }
+
+        private boolean consumeWork(String path) {
             if (++evaluations <= maxEvaluations) return true;
             if (!budgetReported) {
                 budgetReported = true;
