@@ -57,6 +57,28 @@ class ResourceUriCanonicalizerTest {
     }
 
     @Test
+    void preservesCanonicalEquivalentUnicodeIdn() {
+        assertThat(ResourceUriCanonicalizer.canonicalHost("mu\u0308nchen.de"))
+                .isEqualTo("xn--mnchen-3ya.de");
+        assertThat(ResourceUriCanonicalizer.canonicalHost("pay\u03c3pal.com"))
+                .isEqualTo("xn--paypal-d1e.com");
+    }
+
+    @Test
+    void rejectsLossyIdnMappings() {
+        for (String value : new String[] {
+                "fa\u00df.de",
+                "soft\u00adhyphen.de",
+                "join\u200der.de",
+                "pay\u03c2pal.com"}) {
+            assertThatThrownBy(() -> ResourceUriCanonicalizer.canonicalHost(value))
+                    .as(value)
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("ambiguous IDN mapping");
+        }
+    }
+
+    @Test
     void permitsSingleDnsRootDotButRejectsRepeatedTrailingDots() {
         assertThat(ResourceUriCanonicalizer.parse("https://trusted.example./a").host())
                 .isEqualTo("trusted.example");
