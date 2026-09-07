@@ -151,6 +151,9 @@ public final class McpAppsPolicy {
             if (entry.getValue() == null || !entry.getValue().isObject()) {
                 throw new IllegalArgumentException("MCP Apps permission values must be objects");
             }
+            if (!entry.getValue().isEmpty()) {
+                throw new IllegalArgumentException("MCP Apps permission values must be empty objects");
+            }
         }
     }
 
