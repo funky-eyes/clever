@@ -62,15 +62,29 @@ class ResourceFilterPluginTest {
     }
 
     @Test
-    void canonicalizesLegacyIpv4Spellings() {
+    void blocksStandardAndMappedLoopbackHosts() {
         ResourceFilterPlugin ipPlugin = new ResourceFilterPlugin(new ResourceFilterPlugin.Config(
                 true, 128, Set.of("https"), Set.of("127.0.0.1"), List.of()));
         for (String uri : List.of(
-                "https://2130706433/a",
-                "https://0177.0.0.1/a",
-                "https://0x7f000001/a",
-                "https://127.1/a",
+                "https://127.0.0.1/a",
                 "https://[::ffff:127.0.0.1]/a")) {
+            var context = new ResourcePreFetchContext(uri, JsonNodeFactory.instance.objectNode(),
+                    null, "anonymous", Set.of(), Set.of(), "", "model");
+            assertThat(ipPlugin.onResourcePreFetch(context).allowed()).as(uri).isFalse();
+        }
+    }
+
+    @Test
+    void deniesAmbiguousNumericIpv4Hosts() {
+        ResourceFilterPlugin ipPlugin = new ResourceFilterPlugin(new ResourceFilterPlugin.Config(
+                true, 128, Set.of("https"), Set.of(), List.of()));
+        for (String uri : List.of(
+                "https://010.0.0.1/a",
+                "https://0177.0.0.1/a",
+                "https://09.0.0.1/a",
+                "https://127.1/a",
+                "https://2130706433/a",
+                "https://0x7f000001/a")) {
             var context = new ResourcePreFetchContext(uri, JsonNodeFactory.instance.objectNode(),
                     null, "anonymous", Set.of(), Set.of(), "", "model");
             assertThat(ipPlugin.onResourcePreFetch(context).allowed()).as(uri).isFalse();
