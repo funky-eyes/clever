@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.security.ResourceUriCanonicalizer;
 import java.net.URI;
+import java.util.LinkedHashSet;
 import java.util.Locale;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -19,7 +20,7 @@ public final class McpAppsPolicy {
     public static final String EXTENSION_VERSION = "2026-01-26";
 
     private static final ObjectMapper JSON = new ObjectMapper();
-    private static final Set<String> AUDIENCES = Set.of("model", "app");
+    private static final Set<String> VISIBILITIES = Set.of("model", "app");
     private static final Set<String> SANDBOX = Set.of(
             "allow-downloads", "allow-forms", "allow-modals", "allow-popups", "allow-scripts");
     private static final Set<String> BRIDGE_METHODS = Set.of(
@@ -56,17 +57,7 @@ public final class McpAppsPolicy {
         JsonNode ui = uiMetadata(extensionMetadata, false);
         if (ui == null) return;
         requireEnabled();
-        JsonNode audience = ui.get("audience");
-        if (audience != null) {
-            if (!audience.isArray() || audience.isEmpty()) {
-                throw new IllegalArgumentException("MCP Apps audience must be a non-empty array");
-            }
-            for (JsonNode value : audience) {
-                if (!value.isTextual() || !AUDIENCES.contains(value.asText())) {
-                    throw new IllegalArgumentException("MCP Apps audience entries must be model or app");
-                }
-            }
-        }
+        toolVisibility(ui);
         JsonNode resourceUri = ui.get("resourceUri");
         if (resourceUri != null && (!resourceUri.isTextual() || !validUiUri(resourceUri.asText()))) {
             throw new IllegalArgumentException("MCP Apps resourceUri must be a valid ui:// URI");
@@ -107,21 +98,50 @@ public final class McpAppsPolicy {
     }
 
     public boolean modelVisible(JsonNode extensionMetadata) {
-        JsonNode ui = uiMetadata(extensionMetadata, false);
-        if (ui == null || !ui.has("audience")) return true;
-        JsonNode audience = ui.get("audience");
-        if (!audience.isArray()) return false;
-        for (JsonNode value : audience) if (value.isTextual() && "model".equals(value.asText())) return true;
-        return false;
+        return visibleTo(extensionMetadata, "model");
     }
 
     public boolean appVisible(JsonNode extensionMetadata) {
-        JsonNode ui = uiMetadata(extensionMetadata, false);
-        if (ui == null || !ui.has("audience")) return false;
-        JsonNode audience = ui.get("audience");
-        if (!audience.isArray()) return false;
-        for (JsonNode value : audience) if (value.isTextual() && "app".equals(value.asText())) return true;
-        return false;
+        return visibleTo(extensionMetadata, "app");
+    }
+
+    private static boolean visibleTo(JsonNode extensionMetadata, String audience) {
+        try {
+            JsonNode ui = uiMetadata(extensionMetadata, false);
+            if (ui == null) return true;
+            return toolVisibility(ui).contains(audience);
+        } catch (IllegalArgumentException invalid) {
+            // Persisted/federated metadata may predate current validation. Data-plane visibility must fail closed
+            // rather than surfacing malformed extension metadata as a list/call 500.
+            return false;
+        }
+    }
+
+    private static Set<String> toolVisibility(JsonNode ui) {
+        Set<String> standard = visibilityField(ui.get("visibility"), "visibility");
+        Set<String> legacy = visibilityField(ui.get("audience"), "audience");
+        if (standard != null && legacy != null && !standard.equals(legacy)) {
+            throw new IllegalArgumentException("MCP Apps visibility conflicts with legacy audience");
+        }
+        if (standard != null) return standard;
+        if (legacy != null) return legacy;
+        // MCP Apps defaults tools to both audiences when visibility is omitted.
+        return VISIBILITIES;
+    }
+
+    private static Set<String> visibilityField(JsonNode value, String field) {
+        if (value == null) return null;
+        if (!value.isArray() || value.isEmpty()) {
+            throw new IllegalArgumentException("MCP Apps " + field + " must be a non-empty array");
+        }
+        LinkedHashSet<String> result = new LinkedHashSet<>();
+        for (JsonNode entry : value) {
+            if (!entry.isTextual() || !VISIBILITIES.contains(entry.asText())) {
+                throw new IllegalArgumentException("MCP Apps " + field + " entries must be model or app");
+            }
+            result.add(entry.asText());
+        }
+        return Set.copyOf(result);
     }
 
     private void requireEnabled() {
