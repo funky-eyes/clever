@@ -47,16 +47,21 @@ public final class FileTypeAllowlistPlugin implements ResourcePolicyBoundary {
     @Override
     public PluginDecision onResourcePostFetch(ResourcePostFetchContext context) {
         // A single resources/read may legally return multiple ResourceContent items with their own URIs.
-        // Re-apply the extension allowlist to each returned item instead of trusting only the parent read URI.
+        // The final response is the enforcement boundary: when a dimension is configured, omitting that
+        // evidence must not turn an allowlist into a fail-open policy.
         String extension = extension(context.contentUri());
-        if (!config.allowedExtensions().isEmpty() && !extension.isEmpty()
-                && !config.allowedExtensions().contains(extension)) {
-            return PluginDecision.deny("Resource file extension is not allowed");
+        if (!config.allowedExtensions().isEmpty()) {
+            if (extension.isEmpty()) return PluginDecision.deny("Resource file extension is required");
+            if (!config.allowedExtensions().contains(extension)) {
+                return PluginDecision.deny("Resource file extension is not allowed");
+            }
         }
         String mime = mimeType(context.content());
-        if (!config.allowedMimeTypes().isEmpty() && mime != null
-                && !config.allowedMimeTypes().contains(mime.toLowerCase(Locale.ROOT))) {
-            return PluginDecision.deny("Resource MIME type is not allowed");
+        if (!config.allowedMimeTypes().isEmpty()) {
+            if (mime == null) return PluginDecision.deny("Resource MIME type is required");
+            if (!config.allowedMimeTypes().contains(mime.toLowerCase(Locale.ROOT))) {
+                return PluginDecision.deny("Resource MIME type is not allowed");
+            }
         }
         return PluginDecision.allow(context.content());
     }
