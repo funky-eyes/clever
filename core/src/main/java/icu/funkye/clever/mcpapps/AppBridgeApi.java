@@ -93,18 +93,25 @@ public final class AppBridgeApi {
             return ApiSecurity.error(400, e.getMessage());
         }
 
-        // Resolve once before persistence. This proves that the current principal can actually read the resource
-        // through this exact server scope rather than merely seeing a stale descriptor in a catalog.
+        // Resolve once before persistence. The list descriptor is only a preflight hint; stable MCP Apps places
+        // authoritative CSP/permission metadata on resources/read ResourceContent._meta.ui, so validate the exact
+        // content that the current principal can actually read through this server scope before minting a session.
         try {
             ObjectNode params = JSON.createObjectNode().put("uri", resourceUri);
-            scoped.readResource(resourceUri, params, request);
+            JsonNode readResult = scoped.readResource(resourceUri, params, request);
+            JsonNode content = uniqueResourceContent(readResult, resourceUri);
+            if (content == null) throw new IllegalArgumentException("resources/read returned invalid UI resource content");
+            validateResourceContentShape(content);
+            ObjectNode extensionMetadata = McpAppsMetadataNormalizer.normalize(null, content.get("_meta"));
+            policy.validateUiResource(resourceUri, textOrNull(content, "mimeType"),
+                    extensionMetadata.isEmpty() ? null : extensionMetadata);
         } catch (McpServiceException e) {
             int status = creationStatus(e.code());
             String message = status >= 500 ? "AppBridge resource execution failed" : safeMessage(e);
             return ApiSecurity.error(status, message);
         } catch (Exception e) {
-            // The request has already passed AppBridge validation. Structural/plugin/runtime failures from the
-            // scoped data plane are server failures and must not be misclassified as caller input errors.
+            // Caller input and list metadata already passed validation. Invalid/malicious read content is a
+            // provider/runtime contract failure and must not be misclassified as a caller 400.
             return ApiSecurity.error(500, "AppBridge resource execution failed");
         }
 
@@ -209,6 +216,37 @@ public final class AppBridgeApi {
             count++;
         }
         return count == 1 ? match : null;
+    }
+
+    private static JsonNode uniqueResourceContent(JsonNode result, String uri) {
+        if (result == null || !result.isObject()) return null;
+        JsonNode contents = result.get("contents");
+        if (contents == null || !contents.isArray()) return null;
+        JsonNode match = null;
+        int count = 0;
+        for (JsonNode content : contents) {
+            if (content == null || !content.isObject()) continue;
+            if (!uri.equals(content.path("uri").asText())) continue;
+            match = content;
+            count++;
+        }
+        return count == 1 ? match : null;
+    }
+
+    private static void validateResourceContentShape(JsonNode content) {
+        JsonNode text = content.get("text");
+        JsonNode blob = content.get("blob");
+        boolean hasText = text != null && !text.isNull();
+        boolean hasBlob = blob != null && !blob.isNull();
+        if (hasText == hasBlob) {
+            throw new IllegalArgumentException("MCP Apps resource content must contain exactly one of text or blob");
+        }
+        if (hasText && !text.isTextual()) {
+            throw new IllegalArgumentException("MCP Apps resource text must be a string");
+        }
+        if (hasBlob && !blob.isTextual()) {
+            throw new IllegalArgumentException("MCP Apps resource blob must be a base64 string");
+        }
     }
 
     private static boolean allowedMethod(String method) {
