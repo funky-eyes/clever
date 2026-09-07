@@ -54,10 +54,12 @@ public final class ResourceUriCanonicalizer {
                 if (bytes.length == 4) return ipv4(bytes);
                 if (bytes.length == 16 && ipv4Mapped(bytes)) return ipv4(new byte[] {bytes[12], bytes[13], bytes[14], bytes[15]});
                 return literal.getHostAddress().toLowerCase(Locale.ROOT);
-            } catch (UnknownHostException ignored) { return host; }
+            } catch (UnknownHostException invalid) {
+                throw new IllegalArgumentException("resource URI host is invalid");
+            }
         }
         try { return IDN.toASCII(host, IDN.USE_STD3_ASCII_RULES).toLowerCase(Locale.ROOT); }
-        catch (IllegalArgumentException ignored) { return host; }
+        catch (IllegalArgumentException invalid) { throw new IllegalArgumentException("resource URI host is invalid"); }
     }
 
     private static String hostOf(URI parsed) {
