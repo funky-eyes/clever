@@ -70,7 +70,15 @@ public final class ResourceFilterPlugin implements CleverPlugin {
         if (source == null || !source.isObject()) return PluginDecision.allow(source);
         ObjectNode out = (ObjectNode) source.deepCopy();
         JsonNode textNode = out.get("text");
-        if (textNode != null && textNode.isTextual()) {
+        JsonNode blobNode = out.get("blob");
+        boolean hasText = textNode != null && !textNode.isNull();
+        boolean hasBlob = blobNode != null && !blobNode.isNull();
+        if (hasText == hasBlob) {
+            return PluginDecision.deny("Resource content must contain exactly one of text or blob");
+        }
+
+        if (hasText) {
+            if (!textNode.isTextual()) return PluginDecision.deny("Resource text content must be a string");
             String text = textNode.asText();
             if (text.getBytes(StandardCharsets.UTF_8).length > config.maxContentBytes()) {
                 return PluginDecision.deny("Resource content exceeds maximum size");
@@ -84,15 +92,51 @@ public final class ResourceFilterPlugin implements CleverPlugin {
                         .replaceAll(Matcher.quoteReplacement(filter.replacement()));
             }
             if (!filtered.equals(text)) out.put("text", filtered);
+            return PluginDecision.allow(out);
         }
-        JsonNode blobNode = out.get("blob");
-        if (blobNode != null && blobNode.isTextual()) {
-            long estimatedDecodedBytes = ((long) blobNode.asText().length() * 3L + 3L) / 4L;
-            if (estimatedDecodedBytes > config.maxContentBytes()) {
-                return PluginDecision.deny("Resource blob exceeds maximum size");
-            }
+
+        if (!blobNode.isTextual()) return PluginDecision.deny("Resource blob content must be a base64 string");
+        String blob = blobNode.asText();
+        long maxEncodedLength = ((long) config.maxContentBytes() + 2L) / 3L * 4L;
+        if (blob.length() > maxEncodedLength) {
+            return PluginDecision.deny("Resource blob exceeds maximum size");
+        }
+        long decodedBytes = decodedBase64Bytes(blob);
+        if (decodedBytes < 0L) return PluginDecision.deny("Resource blob is not valid base64");
+        if (decodedBytes > config.maxContentBytes()) {
+            return PluginDecision.deny("Resource blob exceeds maximum size");
         }
         return PluginDecision.allow(out);
+    }
+
+    private static long decodedBase64Bytes(String value) {
+        int length = value.length();
+        if (length == 0) return 0L;
+        int padding = 0;
+        if (value.charAt(length - 1) == '=') {
+            padding = 1;
+            if (length > 1 && value.charAt(length - 2) == '=') padding = 2;
+        }
+        int dataLength = length - padding;
+        for (int i = 0; i < dataLength; i++) {
+            if (!isBase64Character(value.charAt(i))) return -1L;
+        }
+        for (int i = dataLength; i < length; i++) {
+            if (value.charAt(i) != '=') return -1L;
+        }
+        if (padding > 0) {
+            if ((length & 3) != 0) return -1L;
+            int remainder = dataLength & 3;
+            if ((padding == 1 && remainder != 3) || (padding == 2 && remainder != 2)) return -1L;
+        } else if ((length & 3) == 1) {
+            return -1L;
+        }
+        return ((long) dataLength * 6L) / 8L;
+    }
+
+    private static boolean isBase64Character(char ch) {
+        return (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z')
+                || (ch >= '0' && ch <= '9') || ch == '+' || ch == '/';
     }
 
     private String uriViolation(String rawUri) {
