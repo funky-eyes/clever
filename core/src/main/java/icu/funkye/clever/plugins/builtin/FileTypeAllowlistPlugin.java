@@ -90,7 +90,9 @@ public final class FileTypeAllowlistPlugin implements ResourcePolicyBoundary {
         if (rawUri == null || rawUri.isBlank()) return "";
         try {
             URI parsed = URI.create(rawUri);
-            String path = parsed.getPath();
+            // ContextForge's urlparse(...).path preserves percent-encoding. Use rawPath for the same policy
+            // evidence so encoded dots/slashes cannot acquire a different file type solely through JDK decoding.
+            String path = parsed.getRawPath();
             if (path == null || path.isBlank()) return "";
             int slash = path.lastIndexOf('/');
             String name = path.substring(slash + 1);
