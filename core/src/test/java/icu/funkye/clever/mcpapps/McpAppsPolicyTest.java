@@ -93,7 +93,7 @@ class McpAppsPolicyTest {
     }
 
     @Test
-    void uiResourcesRequireFeatureFlagHtmlProfileCspAndSandbox() throws Exception {
+    void uiResourcesRequireFeatureFlagAndHtmlProfileButAllowMissingMetadata() throws Exception {
         ObjectNode metadata = validResourceMetadata();
         assertThatThrownBy(() -> new McpAppsPolicy(false).validateUiResource(
                 "ui://widgets/search", "text/html;profile=mcp-app", metadata))
@@ -101,12 +101,15 @@ class McpAppsPolicyTest {
 
         McpAppsPolicy policy = new McpAppsPolicy(true);
         policy.validateUiResource("ui://widgets/search", "text/html;charset=utf-8;profile=mcp-app", metadata);
+        policy.validateUiResource("ui://widgets/minimal", "text/html;profile=mcp-app", null);
+        policy.validateUiResource("ui://widgets/empty-csp", "text/html;profile=mcp-app",
+                (ObjectNode) JSON.readTree("{\"io.modelcontextprotocol/ui\":{\"csp\":{}}}"));
         assertThatThrownBy(() -> policy.validateUiResource("ui://widgets/search", "text/html", metadata))
                 .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("profile=mcp-app");
     }
 
     @Test
-    void rejectsDangerousCspAndSandboxCapabilities() throws Exception {
+    void rejectsDangerousCspAndMalformedPermissions() throws Exception {
         McpAppsPolicy policy = new McpAppsPolicy(true);
         ObjectNode unsafeCsp = validResourceMetadata();
         unsafeCsp.withObject(McpAppsPolicy.EXTENSION_ID).withObject("csp")
@@ -115,11 +118,55 @@ class McpAppsPolicyTest {
                 "ui://widgets/search", "text/html;profile=mcp-app", unsafeCsp))
                 .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("forbidden");
 
-        ObjectNode unsafeSandbox = validResourceMetadata();
-        unsafeSandbox.withObject(McpAppsPolicy.EXTENSION_ID).putArray("sandbox").add("allow-same-origin");
+        ObjectNode legacyArray = validResourceMetadata();
+        legacyArray.withObject(McpAppsPolicy.EXTENSION_ID).putArray("permissions").add("camera");
         assertThatThrownBy(() -> policy.validateUiResource(
-                "ui://widgets/search", "text/html;profile=mcp-app", unsafeSandbox))
-                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("sandbox token");
+                "ui://widgets/search", "text/html;profile=mcp-app", legacyArray))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("permissions must be an object");
+
+        ObjectNode unknownPermission = validResourceMetadata();
+        unknownPermission.withObject(McpAppsPolicy.EXTENSION_ID).putObject("permissions").putObject("screenCapture");
+        assertThatThrownBy(() -> policy.validateUiResource(
+                "ui://widgets/search", "text/html;profile=mcp-app", unknownPermission))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("unsupported MCP Apps permission");
+
+        ObjectNode scalarPermission = validResourceMetadata();
+        scalarPermission.withObject(McpAppsPolicy.EXTENSION_ID).putObject("permissions").put("camera", true);
+        assertThatThrownBy(() -> policy.validateUiResource(
+                "ui://widgets/search", "text/html;profile=mcp-app", scalarPermission))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("permission values must be objects");
+    }
+
+    @Test
+    void acceptsStablePermissionObjectsAndRenderingHints() throws Exception {
+        McpAppsPolicy policy = new McpAppsPolicy(true);
+        ObjectNode metadata = (ObjectNode) JSON.readTree("""
+                {
+                  "io.modelcontextprotocol/ui": {
+                    "permissions": {
+                      "camera": {},
+                      "microphone": {},
+                      "geolocation": {},
+                      "clipboardWrite": {}
+                    },
+                    "domain": "app-content.example.test",
+                    "prefersBorder": true
+                  }
+                }
+                """);
+        policy.validateUiResource("ui://widgets/search", "text/html;profile=mcp-app", metadata);
+
+        ObjectNode badDomain = (ObjectNode) metadata.deepCopy();
+        badDomain.withObject(McpAppsPolicy.EXTENSION_ID).put("domain", 42);
+        assertThatThrownBy(() -> policy.validateUiResource(
+                "ui://widgets/search", "text/html;profile=mcp-app", badDomain))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("domain");
+
+        ObjectNode badBorder = (ObjectNode) metadata.deepCopy();
+        badBorder.withObject(McpAppsPolicy.EXTENSION_ID).put("prefersBorder", "yes");
+        assertThatThrownBy(() -> policy.validateUiResource(
+                "ui://widgets/search", "text/html;profile=mcp-app", badBorder))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("prefersBorder");
     }
 
     @Test
@@ -175,17 +222,12 @@ class McpAppsPolicyTest {
     }
 
     @Test
-    void validatesPermissionTokensAndResourceUri() throws Exception {
+    void validatesPermissionObjectsAndResourceUri() throws Exception {
         McpAppsPolicy policy = new McpAppsPolicy(true);
         ObjectNode metadata = validResourceMetadata();
-        metadata.withObject(McpAppsPolicy.EXTENSION_ID).putArray("permissions")
-                .add("clipboard-read").add("camera2");
+        metadata.withObject(McpAppsPolicy.EXTENSION_ID).putObject("permissions")
+                .putObject("clipboardWrite");
         policy.validateUiResource("ui://widgets/search", "text/html;profile=mcp-app", metadata);
-
-        metadata.withObject(McpAppsPolicy.EXTENSION_ID).putArray("permissions").add("Clipboard_Read");
-        assertThatThrownBy(() -> policy.validateUiResource(
-                "ui://widgets/search", "text/html;profile=mcp-app", metadata))
-                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("permission");
 
         ObjectNode tool = (ObjectNode) JSON.readTree("""
                 {"io.modelcontextprotocol/ui":{"visibility":["app"],"resourceUri":"https://example.test/widget"}}
@@ -213,9 +255,7 @@ class McpAppsPolicyTest {
                       "resourceDomains": ["https://cdn.example.test"],
                       "frameDomains": [],
                       "baseUriDomains": []
-                    },
-                    "sandbox": ["allow-scripts", "allow-forms"],
-                    "permissions": []
+                    }
                   }
                 }
                 """);
