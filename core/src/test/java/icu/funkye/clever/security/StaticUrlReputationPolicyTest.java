@@ -47,19 +47,30 @@ class StaticUrlReputationPolicyTest {
 
     @Test
     void rejectsIllegalTldBeforeUnicodeCheckLikeContextForge() {
-        StaticUrlReputationPolicy tldPolicy = new StaticUrlReputationPolicy(
-                new StaticUrlReputationPolicy.Config(Set.of(), List.of(), Set.of(), List.of(),
-                        true, 8.0d, true));
+        StaticUrlReputationPolicy tldPolicy = heuristicPolicy();
         assertThat(tldPolicy.evaluate("https://test.daks/a").category())
                 .isEqualTo(StaticUrlReputationPolicy.Category.ILLEGAL_TLD);
         assertThat(tldPolicy.evaluate("https://example.com/a").allowed()).isTrue();
     }
 
     @Test
+    void rejectsMalformedHostsLikeContextForge() {
+        StaticUrlReputationPolicy heuristic = heuristicPolicy();
+        assertThat(heuristic.evaluate("https://my..com/a").allowed()).isFalse();
+        assertThat(heuristic.evaluate("https://exa!mple.com/a").allowed()).isFalse();
+        assertThat(heuristic.evaluate("https://332.168.0.1:442/a").allowed()).isFalse();
+    }
+
+    @Test
+    void validIpLiteralsSkipDomainHeuristics() {
+        StaticUrlReputationPolicy heuristic = heuristicPolicy();
+        assertThat(heuristic.evaluate("https://192.168.0.1:442/a").allowed()).isTrue();
+        assertThat(heuristic.evaluate("https://[2001:db8:20c:1::bbb]:442/a").allowed()).isTrue();
+    }
+
+    @Test
     void rejectsMixedScriptUnicodeDomainWhenHeuristicsAreEnabled() {
-        StaticUrlReputationPolicy unicodePolicy = new StaticUrlReputationPolicy(
-                new StaticUrlReputationPolicy.Config(Set.of(), List.of(), Set.of(), List.of(),
-                        true, 8.0d, true));
+        StaticUrlReputationPolicy unicodePolicy = heuristicPolicy();
         String mixed = IDN.toASCII("p\u0430ypal.com");
         assertThat(unicodePolicy.evaluate("https://" + mixed + "/a").category())
                 .isEqualTo(StaticUrlReputationPolicy.Category.UNICODE_SPOOFING);
@@ -72,5 +83,11 @@ class StaticUrlReputationPolicyTest {
                         false, 3.65d, true)))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("unsafe");
+    }
+
+    private static StaticUrlReputationPolicy heuristicPolicy() {
+        return new StaticUrlReputationPolicy(
+                new StaticUrlReputationPolicy.Config(Set.of(), List.of(), Set.of(), List.of(),
+                        true, 8.0d, true));
     }
 }
