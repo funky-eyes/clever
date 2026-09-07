@@ -21,7 +21,9 @@ class UnicodeDomainSecurityTest {
     }
 
     @Test
-    void rejectsEmptyLabelsAndIdentifierIgnorableCharacters() {
+    void rejectsMalformedAceLabelsEmptyLabelsAndIdentifierIgnorables() {
+        assertThat(UnicodeDomainSecurity.isSecure("xn--a.com")).isFalse();
+        assertThat(UnicodeDomainSecurity.isSecure("xn--not-valid-.com")).isFalse();
         assertThat(UnicodeDomainSecurity.isSecure("example..com")).isFalse();
         assertThat(UnicodeDomainSecurity.isSecure("ab\u200dcd.com")).isFalse();
     }
