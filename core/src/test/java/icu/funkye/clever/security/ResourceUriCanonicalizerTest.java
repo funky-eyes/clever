@@ -41,6 +41,20 @@ class ResourceUriCanonicalizerTest {
     }
 
     @Test
+    void permitsSingleDnsRootDotButRejectsRepeatedTrailingDots() {
+        assertThat(ResourceUriCanonicalizer.parse("https://trusted.example./a").host())
+                .isEqualTo("trusted.example");
+        for (String value : new String[] {
+                "https://trusted.example../a",
+                "https://127.0.0.1../a"}) {
+            assertThatThrownBy(() -> ResourceUriCanonicalizer.parse(value))
+                    .as(value)
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("host is invalid");
+        }
+    }
+
+    @Test
     void preservesEncodedUserInfoWithoutReinterpretingHost() {
         var parsed = ResourceUriCanonicalizer.parse("https://user%40tenant@example.com/a");
         assertThat(parsed.host()).isEqualTo("example.com");
