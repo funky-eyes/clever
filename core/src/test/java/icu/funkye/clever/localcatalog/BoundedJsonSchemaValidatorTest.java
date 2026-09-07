@@ -1,7 +1,9 @@
 package icu.funkye.clever.localcatalog;
 
 import static org.assertj.core.api.Assertions.assertThat;
+
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
 import org.junit.jupiter.api.Test;
 
 class BoundedJsonSchemaValidatorTest {
@@ -18,5 +20,16 @@ class BoundedJsonSchemaValidatorTest {
         var schema = JSON.readTree("{\"type\":\"object\",\"required\":[\"user\"],\"properties\":{\"user\":{\"type\":\"object\",\"required\":[\"id\"],\"properties\":{\"id\":{\"type\":\"integer\"}}}}}");
         assertThat(validator.validate(schema, JSON.readTree("{\"user\":{\"id\":7}}")).valid()).isTrue();
         assertThat(validator.validate(schema, JSON.readTree("{\"user\":{}}")).valid()).isFalse();
+    }
+
+    @Test void budgetExhaustionInsideNotFailsClosed() throws Exception {
+        var schema = JSON.readTree("{\"not\":{\"contains\":{\"const\":\"needle\"}}}");
+        ArrayNode value = JSON.createArrayNode();
+        for (int i = 0; i < JsonSchemaOutputValidator.DEFAULT_MAX_EVALUATIONS + 16; i++) value.add("hay");
+
+        var result = validator.validate(schema, value);
+
+        assertThat(result.valid()).isFalse();
+        assertThat(result.summary()).contains("[budget]").contains("evaluation limit exceeded");
     }
 }
