@@ -63,6 +63,17 @@ class ResourceFilterPluginTest {
     }
 
     @Test
+    void blocksReturnedContentUriIndependentlyOfParentReadUri() {
+        ObjectNode content = JsonNodeFactory.instance.objectNode();
+        content.put("uri", "https://api.blocked.example/child.txt");
+        content.put("mimeType", "text/plain");
+        content.put("text", "hello");
+        var context = new ResourcePostFetchContext("https://docs.example/directory", content,
+                null, "anonymous", Set.of(), Set.of(), "", "model");
+        assertThat(plugin.onResourcePostFetch(context).allowed()).isFalse();
+    }
+
+    @Test
     void redactsTextWithoutChangingOtherResourceContentFields() {
         ObjectNode content = JsonNodeFactory.instance.objectNode();
         content.put("uri", "https://docs.example/a.txt");
