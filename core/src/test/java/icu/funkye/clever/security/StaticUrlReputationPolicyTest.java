@@ -78,6 +78,17 @@ class StaticUrlReputationPolicyTest {
     }
 
     @Test
+    void repeatedTrailingDotCannotCollapseIntoAllowlistedDomain() {
+        StaticUrlReputationPolicy allowlisted = new StaticUrlReputationPolicy(
+                new StaticUrlReputationPolicy.Config(Set.of("trusted.example"), List.of(), Set.of(), List.of(),
+                        false, 3.65d, true));
+        assertThat(allowlisted.evaluate("https://trusted.example./a").category())
+                .isEqualTo(StaticUrlReputationPolicy.Category.ALLOWLIST_DOMAIN);
+        assertThat(allowlisted.evaluate("https://trusted.example../a").category())
+                .isEqualTo(StaticUrlReputationPolicy.Category.MALFORMED_URL);
+    }
+
+    @Test
     void malformedHttpAuthorityCannotUseDomainAllowlist() {
         StaticUrlReputationPolicy allowlisted = new StaticUrlReputationPolicy(
                 new StaticUrlReputationPolicy.Config(Set.of("trusted.example"), List.of(), Set.of(), List.of(),
