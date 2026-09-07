@@ -56,10 +56,11 @@ public final class FileTypeAllowlistPlugin implements ResourcePolicyBoundary {
                 return PluginDecision.deny("Resource file extension is not allowed");
             }
         }
-        String mime = mimeType(context.content());
+        MimeValue mime = mimeType(context.content());
+        if (!mime.valid()) return PluginDecision.deny("Resource MIME type is invalid");
         if (!config.allowedMimeTypes().isEmpty()) {
-            if (mime == null) return PluginDecision.deny("Resource MIME type is required");
-            if (!config.allowedMimeTypes().contains(mime.toLowerCase(Locale.ROOT))) {
+            if (mime.value() == null) return PluginDecision.deny("Resource MIME type is required");
+            if (!config.allowedMimeTypes().contains(mime.value())) {
                 return PluginDecision.deny("Resource MIME type is not allowed");
             }
         }
@@ -97,13 +98,29 @@ public final class FileTypeAllowlistPlugin implements ResourcePolicyBoundary {
         }
     }
 
-    private static String mimeType(JsonNode content) {
-        if (content == null || !content.isObject()) return null;
-        JsonNode value = content.get("mimeType");
-        if (value == null || value.isNull()) value = content.get("mime_type");
-        if (value == null || !value.isTextual() || value.asText().isBlank()) return null;
-        return value.asText().trim();
+    private static MimeValue mimeType(JsonNode content) {
+        if (content == null || !content.isObject()) return new MimeValue(null, true);
+        JsonNode camel = content.get("mimeType");
+        JsonNode snake = content.get("mime_type");
+        String camelValue = mimeField(camel);
+        String snakeValue = mimeField(snake);
+        if (mimeFieldInvalid(camel) || mimeFieldInvalid(snake)) return new MimeValue(null, false);
+        if (camelValue != null && snakeValue != null && !camelValue.equals(snakeValue)) {
+            return new MimeValue(null, false);
+        }
+        return new MimeValue(camelValue != null ? camelValue : snakeValue, true);
     }
+
+    private static String mimeField(JsonNode value) {
+        if (value == null || value.isNull() || !value.isTextual() || value.asText().isBlank()) return null;
+        return value.asText().trim().toLowerCase(Locale.ROOT);
+    }
+
+    private static boolean mimeFieldInvalid(JsonNode value) {
+        return value != null && !value.isNull() && (!value.isTextual() || value.asText().isBlank());
+    }
+
+    private record MimeValue(String value, boolean valid) { }
 
     public record Config(boolean enabled, Set<String> allowedMimeTypes, Set<String> allowedExtensions) {
         public Config {
