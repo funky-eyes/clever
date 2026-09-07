@@ -56,6 +56,25 @@ class FileTypeAllowlistPluginTest {
     }
 
     @Test
+    void mimeAliasesMustBeWellTypedAndAgree() {
+        FileTypeAllowlistPlugin plugin = plugin(Set.of("text/plain"), Set.of());
+
+        ObjectNode snakeOnly = content("https://docs.example/download", null);
+        snakeOnly.put("mime_type", "text/plain");
+        ObjectNode same = content("https://docs.example/download", "Text/Plain");
+        same.put("mime_type", "text/plain");
+        ObjectNode conflict = content("https://docs.example/download", "text/plain");
+        conflict.put("mime_type", "application/octet-stream");
+        ObjectNode malformedAlias = content("https://docs.example/download", "text/plain");
+        malformedAlias.set("mime_type", JsonNodeFactory.instance.objectNode());
+
+        assertThat(plugin.onResourcePostFetch(post(snakeOnly)).allowed()).isTrue();
+        assertThat(plugin.onResourcePostFetch(post(same)).allowed()).isTrue();
+        assertThat(plugin.onResourcePostFetch(post(conflict)).allowed()).isFalse();
+        assertThat(plugin.onResourcePostFetch(post(malformedAlias)).allowed()).isFalse();
+    }
+
+    @Test
     void postFetchRequiresEveryConfiguredDimension() {
         FileTypeAllowlistPlugin plugin = plugin(Set.of("text/plain"), Set.of(".txt"));
 
