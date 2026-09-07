@@ -3,10 +3,10 @@ package icu.funkye.clever.plugins.builtin;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
-import icu.funkye.clever.plugins.CleverPlugin;
 import icu.funkye.clever.plugins.PluginDecision;
 import icu.funkye.clever.plugins.PluginHook;
 import icu.funkye.clever.plugins.PluginMode;
+import icu.funkye.clever.plugins.ResourcePolicyBoundary;
 import icu.funkye.clever.plugins.ResourcePostFetchContext;
 import icu.funkye.clever.plugins.ResourcePreFetchContext;
 import icu.funkye.clever.security.ResourceUriCanonicalizer;
@@ -25,7 +25,7 @@ import java.util.regex.PatternSyntaxException;
  * ContextForge-compatible resource policy: protocol/domain gates, bounded payload size and text redaction.
  * URI authorization remains owned by RegistryMcpGatewayService before and after any plugin rewrite.
  */
-public final class ResourceFilterPlugin implements CleverPlugin {
+public final class ResourceFilterPlugin implements ResourcePolicyBoundary {
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final int MAX_REGEX_INPUT_CODEPOINTS = 16_384;
     private final Config config;
@@ -61,8 +61,6 @@ public final class ResourceFilterPlugin implements CleverPlugin {
 
     @Override
     public PluginDecision onResourcePostFetch(ResourcePostFetchContext context) {
-        // resources/read may return several ResourceContent items with URIs different from the parent URI.
-        // Validate each returned URI before allowing its content to reach the client.
         String violation = uriViolation(context.contentUri());
         if (violation != null) return PluginDecision.deny(violation);
 
