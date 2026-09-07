@@ -636,7 +636,7 @@ final class JsonSchemaOutputValidator {
 
         private boolean enterEvaluation(String path, boolean recordErrors) {
             if (++evaluations <= maxEvaluations) return true;
-            if (!budgetReported && recordErrors) {
+            if (!budgetReported) {
                 budgetReported = true;
                 fail(path, "budget", "validation evaluation limit exceeded", true);
             }
