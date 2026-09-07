@@ -38,6 +38,17 @@ class FileTypeAllowlistPluginTest {
     }
 
     @Test
+    void blocksDisallowedReturnedContentExtensionEvenWhenParentUriIsAllowed() {
+        ObjectNode content = JsonNodeFactory.instance.objectNode();
+        content.put("uri", "https://docs.example/child.exe");
+        content.put("mimeType", "text/plain");
+        content.put("text", "hello");
+        var context = new ResourcePostFetchContext("https://docs.example/directory.md", content,
+                null, "anonymous", Set.of(), Set.of(), "", "model");
+        assertThat(plugin.onResourcePostFetch(context).allowed()).isFalse();
+    }
+
+    @Test
     void acceptsConfiguredMimeCaseInsensitively() {
         ObjectNode content = JsonNodeFactory.instance.objectNode();
         content.put("uri", "https://docs.example/readme.md");
