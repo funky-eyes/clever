@@ -25,8 +25,11 @@ public final class StaticUrlReputationPolicy {
 
     public Decision evaluate(String rawUrl) {
         final ResourceUriCanonicalizer.ParsedUri parsed;
-        try { parsed = ResourceUriCanonicalizer.parse(rawUrl); }
-        catch (IllegalArgumentException invalid) { return Decision.blocked(Category.MALFORMED_URL); }
+        try {
+            parsed = ResourceUriCanonicalizer.parse(rawUrl);
+        } catch (IllegalArgumentException invalid) {
+            return Decision.blocked(Category.MALFORMED_URL);
+        }
         if (parsed.host().isEmpty()) return Decision.blocked(Category.MALFORMED_DOMAIN);
 
         if (matchesDomain(parsed.host(), config.whitelistDomains())) return Decision.allowed(Category.ALLOWLIST_DOMAIN);
@@ -34,9 +37,14 @@ public final class StaticUrlReputationPolicy {
         if (config.blockNonSecureHttp() && !"https".equals(parsed.scheme())) return Decision.blocked(Category.INSECURE_SCHEME);
         if (matchesDomain(parsed.host(), config.blockedDomains())) return Decision.blocked(Category.BLOCKED_DOMAIN);
         if (matchesPattern(parsed.raw(), blockedPatterns)) return Decision.blocked(Category.BLOCKED_PATTERN);
-        if (config.useEntropyHeuristic() && !ResourceUriCanonicalizer.isIpLiteral(parsed.host())
-                && shannonEntropy(parsed.host()) > config.entropyThreshold()) {
-            return Decision.blocked(Category.HIGH_ENTROPY_DOMAIN);
+
+        if (config.useHeuristicCheck() && !ResourceUriCanonicalizer.isIpLiteral(parsed.host())) {
+            if (shannonEntropy(parsed.host()) > config.entropyThreshold()) {
+                return Decision.blocked(Category.HIGH_ENTROPY_DOMAIN);
+            }
+            if (!UnicodeDomainSecurity.isSecure(parsed.host())) {
+                return Decision.blocked(Category.UNICODE_SPOOFING);
+            }
         }
         return Decision.allowed(Category.ALLOWED);
     }
@@ -69,15 +77,22 @@ public final class StaticUrlReputationPolicy {
 
     private static List<Pattern> compile(List<String> expressions) {
         if (expressions == null || expressions.isEmpty()) return List.of();
-        if (expressions.size() > MAX_PATTERNS) throw new IllegalArgumentException("at most 256 URL reputation patterns may be configured");
+        if (expressions.size() > MAX_PATTERNS) {
+            throw new IllegalArgumentException("at most 256 URL reputation patterns may be configured");
+        }
         List<Pattern> result = new ArrayList<>(expressions.size());
         for (String expression : expressions) {
             if (expression == null || expression.isBlank() || expression.length() > MAX_PATTERN_LENGTH) {
                 throw new IllegalArgumentException("URL reputation patterns must be 1..512 characters");
             }
-            if (!safeRegexSubset(expression)) throw new IllegalArgumentException("URL reputation pattern uses an unsafe regex construct");
-            try { result.add(Pattern.compile(expression)); }
-            catch (PatternSyntaxException invalid) { throw new IllegalArgumentException("invalid URL reputation regex"); }
+            if (!safeRegexSubset(expression)) {
+                throw new IllegalArgumentException("URL reputation pattern uses an unsafe regex construct");
+            }
+            try {
+                result.add(Pattern.compile(expression));
+            } catch (PatternSyntaxException invalid) {
+                throw new IllegalArgumentException("invalid URL reputation regex");
+            }
         }
         return List.copyOf(result);
     }
@@ -121,17 +136,29 @@ public final class StaticUrlReputationPolicy {
                 int next = i + 1;
                 boolean quantified = next < expression.length() && isRegexQuantifierStart(expression.charAt(next));
                 if (quantified && (closed.hasAlternation() || closed.hasQuantifier())) return false;
-                if (!groups.isEmpty() && closed.hasQuantifier()) groups.set(groups.size() - 1, groups.get(groups.size() - 1).withQuantifier());
+                if (!groups.isEmpty() && closed.hasQuantifier()) {
+                    groups.set(groups.size() - 1, groups.get(groups.size() - 1).withQuantifier());
+                }
             }
         }
         return !escaped && !characterClass;
     }
 
-    private static boolean isRegexQuantifierStart(char ch) { return ch == '*' || ch == '+' || ch == '?' || ch == '{'; }
+    private static boolean isRegexQuantifierStart(char ch) {
+        return ch == '*' || ch == '+' || ch == '?' || ch == '{';
+    }
 
     public enum Category {
-        ALLOWED, ALLOWLIST_DOMAIN, ALLOWLIST_PATTERN, MALFORMED_URL, MALFORMED_DOMAIN,
-        INSECURE_SCHEME, BLOCKED_DOMAIN, BLOCKED_PATTERN, HIGH_ENTROPY_DOMAIN
+        ALLOWED,
+        ALLOWLIST_DOMAIN,
+        ALLOWLIST_PATTERN,
+        MALFORMED_URL,
+        MALFORMED_DOMAIN,
+        INSECURE_SCHEME,
+        BLOCKED_DOMAIN,
+        BLOCKED_PATTERN,
+        HIGH_ENTROPY_DOMAIN,
+        UNICODE_SPOOFING
     }
 
     public record Decision(boolean allowed, Category category) {
@@ -141,7 +168,7 @@ public final class StaticUrlReputationPolicy {
 
     public record Config(Set<String> whitelistDomains, List<String> allowedPatterns,
                          Set<String> blockedDomains, List<String> blockedPatterns,
-                         boolean useEntropyHeuristic, double entropyThreshold, boolean blockNonSecureHttp) {
+                         boolean useHeuristicCheck, double entropyThreshold, boolean blockNonSecureHttp) {
         public Config {
             whitelistDomains = normalizeDomains(whitelistDomains);
             allowedPatterns = List.copyOf(allowedPatterns == null ? List.of() : allowedPatterns);
@@ -151,16 +178,24 @@ public final class StaticUrlReputationPolicy {
                 throw new IllegalArgumentException("entropy_threshold must be between 0 and 8");
             }
         }
-        public static Config defaults() { return new Config(Set.of(), List.of(), Set.of(), List.of(), false, 3.65d, true); }
+
+        public static Config defaults() {
+            return new Config(Set.of(), List.of(), Set.of(), List.of(), false, 3.65d, true);
+        }
+
         private static Set<String> normalizeDomains(Set<String> values) {
             if (values == null || values.isEmpty()) return Set.of();
             LinkedHashSet<String> result = new LinkedHashSet<>();
             for (String value : values) {
                 String normalized = ResourceUriCanonicalizer.canonicalHost(value);
-                if (normalized.isEmpty() || normalized.length() > 253) throw new IllegalArgumentException("invalid URL reputation domain");
+                if (normalized.isEmpty() || normalized.length() > 253) {
+                    throw new IllegalArgumentException("invalid URL reputation domain");
+                }
                 result.add(normalized.toLowerCase(Locale.ROOT));
             }
-            if (result.size() > 4096) throw new IllegalArgumentException("at most 4096 URL reputation domains may be configured");
+            if (result.size() > 4096) {
+                throw new IllegalArgumentException("at most 4096 URL reputation domains may be configured");
+            }
             return Set.copyOf(result);
         }
     }
