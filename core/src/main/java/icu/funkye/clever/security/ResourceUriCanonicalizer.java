@@ -81,6 +81,7 @@ public final class ResourceUriCanonicalizer {
             throw new IllegalArgumentException("resource URI host contains ambiguous IPv4 syntax");
         }
         if (host.indexOf(':') >= 0) {
+            rejectAmbiguousEmbeddedIpv4(host);
             try {
                 InetAddress literal = InetAddress.getByName(host);
                 byte[] bytes = literal.getAddress();
@@ -183,6 +184,16 @@ public final class ResourceUriCanonicalizer {
     private static void rejectAmbiguousHostEncoding(String host) {
         if (host.indexOf('%') >= 0 || host.indexOf('+') >= 0) {
             throw new IllegalArgumentException("resource URI authority contains ambiguous host encoding");
+        }
+    }
+
+    private static void rejectAmbiguousEmbeddedIpv4(String host) {
+        int dot = host.indexOf('.');
+        if (dot < 0) return;
+        int colon = host.lastIndexOf(':');
+        String embedded = colon >= 0 ? host.substring(colon + 1) : host;
+        if (parseStrictIpv4(embedded) == null) {
+            throw new IllegalArgumentException("resource URI host contains ambiguous embedded IPv4 syntax");
         }
     }
 
