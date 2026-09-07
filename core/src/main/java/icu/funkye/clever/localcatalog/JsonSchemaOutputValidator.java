@@ -111,18 +111,11 @@ final class JsonSchemaOutputValidator {
 
     private boolean preflightCollectionWork(JsonNode schema, String path, State state) {
         JsonNode enumValues = schema.get("enum");
-        if (enumValues != null && enumValues.isArray()) {
-            for (int i = 0; i < enumValues.size(); i++) {
-                if (!state.enterSchemaEvaluation(path + ".enum[" + i + "]")) return false;
-            }
-        }
+        if (enumValues != null && enumValues.isArray()
+                && !state.reserveSchemaWork(path + ".enum", enumValues.size())) return false;
         JsonNode required = schema.get("required");
-        if (required != null && required.isArray()) {
-            for (int i = 0; i < required.size(); i++) {
-                if (!state.enterSchemaEvaluation(path + ".required[" + i + "]")) return false;
-            }
-        }
-        return true;
+        return required == null || !required.isArray()
+                || state.reserveSchemaWork(path + ".required", required.size());
     }
 
     private boolean preflightSchemaMap(JsonNode map, String path, State state, int depth, Set<JsonNode> visited) {
@@ -256,6 +249,9 @@ final class JsonSchemaOutputValidator {
         if (schema.has("required")) {
             JsonNode required = schema.get("required");
             if (!required.isArray()) return state.fail(path, "required", "required must be an array", recordErrors);
+            if (required.size() > state.maxEvaluations) {
+                return state.fail(path, "schemaBudget", "outputSchema evaluation limit exceeded", recordErrors);
+            }
             Set<String> names = new HashSet<>();
             for (JsonNode name : required) {
                 if (!name.isTextual() || !names.add(name.asText())) {
@@ -672,7 +668,14 @@ final class JsonSchemaOutputValidator {
         }
 
         private boolean enterSchemaEvaluation(String path) {
-            if (++schemaEvaluations <= maxEvaluations) return true;
+            return reserveSchemaWork(path, 1);
+        }
+
+        private boolean reserveSchemaWork(String path, int units) {
+            if (units <= maxEvaluations - schemaEvaluations) {
+                schemaEvaluations += units;
+                return true;
+            }
             if (!schemaBudgetReported) {
                 schemaBudgetReported = true;
                 fail(path, "schemaBudget", "outputSchema evaluation limit exceeded", true);
