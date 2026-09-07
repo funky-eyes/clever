@@ -38,4 +38,32 @@ class PluginPipelineResourcePolicyTest {
                     .isInstanceOf(PluginExecutionException.class);
         }
     }
+
+    @Test
+    void securityPoliciesValidateFinalUriAfterLaterPriorityRewrite() throws Exception {
+        var filter = new ResourceFilterPlugin(new ResourceFilterPlugin.Config(
+                true, 64, Set.of("https"), Set.of("blocked.example"), List.of()));
+        CleverPlugin rewrite = new CleverPlugin() {
+            @Override public String name() { return "LateResourceRewrite"; }
+            @Override public Set<PluginHook> hooks() { return Set.of(PluginHook.RESOURCE_PRE_FETCH); }
+            @Override public Set<String> tags() { return Set.of("transform"); }
+            @Override public int priority() { return 10_000; }
+
+            @Override
+            public PluginDecision onResourcePreFetch(ResourcePreFetchContext context) {
+                ObjectNode payload = context.payload();
+                payload.put("uri", "https://blocked.example/rewrite.txt");
+                return PluginDecision.allow(payload);
+            }
+        };
+
+        try (PluginPipeline pipeline = new PluginPipeline(
+                new PluginRegistry(true, List.of(filter, rewrite)),
+                new PluginExecutionSettings(Duration.ofSeconds(2)))) {
+            assertThatThrownBy(() -> pipeline.beforeResource("https://docs.example/original.txt",
+                    JsonNodeFactory.instance.objectNode(), null, "", "model"))
+                    .isInstanceOf(PluginExecutionException.class)
+                    .hasMessageContaining("blocked");
+        }
+    }
 }
