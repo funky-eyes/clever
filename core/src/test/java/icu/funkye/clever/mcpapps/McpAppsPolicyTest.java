@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 
 class McpAppsPolicyTest {
@@ -66,6 +67,30 @@ class McpAppsPolicyTest {
         assertThatThrownBy(() -> policy.validateUiResource(
                 "ui://widgets/search", "text/html;profile=mcp-app", unsafeSandbox))
                 .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("sandbox token");
+    }
+
+    @Test
+    void rejectsCspSourceInjectionDelimitersBeforeHostRendering() throws Exception {
+        McpAppsPolicy policy = new McpAppsPolicy(true);
+        for (String source : List.of(
+                "https://api.example.test/;script-src",
+                "https://api.example.test/'unsafe-eval'",
+                "https://api.example.test/\"unsafe-inline\"",
+                "https://api.example.test/a b")) {
+            ObjectNode metadata = validResourceMetadata();
+            metadata.withObject(McpAppsPolicy.EXTENSION_ID).withObject("csp")
+                    .putArray("connectDomains").add(source);
+            assertThatThrownBy(() -> policy.validateUiResource(
+                    "ui://widgets/search", "text/html;profile=mcp-app", metadata))
+                    .as(source)
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("forbidden MCP Apps CSP source");
+        }
+
+        ObjectNode safe = validResourceMetadata();
+        safe.withObject(McpAppsPolicy.EXTENSION_ID).withObject("csp")
+                .putArray("connectDomains").add("https://api.example.test:8443");
+        policy.validateUiResource("ui://widgets/search", "text/html;profile=mcp-app", safe);
     }
 
     @Test
