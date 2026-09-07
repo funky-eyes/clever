@@ -19,6 +19,12 @@ public record ResourcePostFetchContext(
         audience = audience == null ? "model" : audience;
     }
 
+    /** URI declared by this ResourceContent item; may differ from the parent read URI for multi-part resources. */
+    public String contentUri() {
+        JsonNode value = content.get("uri");
+        return value != null && value.isTextual() && !value.asText().isBlank() ? value.asText().trim() : "";
+    }
+
     static ResourcePostFetchContext of(String uri, JsonNode content, Principal principal, String serverId, String audience) {
         return new ResourcePostFetchContext(uri, content, principal == null ? null : principal.subject(),
                 principal == null ? "anonymous" : principal.credentialType().name().toLowerCase(java.util.Locale.ROOT),
