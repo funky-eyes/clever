@@ -47,6 +47,21 @@ class ResourceFilterPluginTest {
     }
 
     @Test
+    void deniesMalformedHttpAuthorityAndMissingHost() {
+        for (String uri : List.of(
+                "https://trusted.example:evil/a",
+                "https://trusted.example:443.evil/a",
+                "https://trusted.example:65536/a",
+                "https://user@evil@trusted.example/a",
+                "https:///missing-host")) {
+            var context = new ResourcePreFetchContext(uri, JsonNodeFactory.instance.objectNode(),
+                    null, "anonymous", Set.of(), Set.of(), "", "model");
+            PluginDecision decision = plugin.onResourcePreFetch(context);
+            assertThat(decision.allowed()).as(uri).isFalse();
+        }
+    }
+
+    @Test
     void canonicalizesLegacyIpv4Spellings() {
         ResourceFilterPlugin ipPlugin = new ResourceFilterPlugin(new ResourceFilterPlugin.Config(
                 true, 128, Set.of("https"), Set.of("127.0.0.1"), List.of()));
