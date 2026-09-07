@@ -4,6 +4,7 @@ import java.net.IDN;
 import java.net.InetAddress;
 import java.net.URI;
 import java.net.UnknownHostException;
+import java.text.Normalizer;
 import java.util.Locale;
 
 /** Pure-JDK canonicalization for resource URL policy and SSRF-adjacent hostname comparisons. */
@@ -92,8 +93,30 @@ public final class ResourceUriCanonicalizer {
                 throw new IllegalArgumentException("resource URI host is invalid");
             }
         }
-        try { return IDN.toASCII(host, IDN.USE_STD3_ASCII_RULES).toLowerCase(Locale.ROOT); }
-        catch (IllegalArgumentException invalid) { throw new IllegalArgumentException("resource URI host is invalid"); }
+        return canonicalDnsHost(host);
+    }
+
+    private static String canonicalDnsHost(String host) {
+        String normalized = Normalizer.normalize(host, Normalizer.Form.NFC);
+        final String ascii;
+        try {
+            ascii = IDN.toASCII(normalized, IDN.USE_STD3_ASCII_RULES).toLowerCase(Locale.ROOT);
+        } catch (IllegalArgumentException invalid) {
+            throw new IllegalArgumentException("resource URI host is invalid");
+        }
+        if (containsNonAscii(normalized)) {
+            String roundTrip = Normalizer.normalize(IDN.toUnicode(ascii), Normalizer.Form.NFC)
+                    .toLowerCase(Locale.ROOT);
+            if (!roundTrip.equals(normalized)) {
+                throw new IllegalArgumentException("resource URI host contains ambiguous IDN mapping");
+            }
+        }
+        return ascii;
+    }
+
+    private static boolean containsNonAscii(String value) {
+        for (int i = 0; i < value.length(); i++) if (value.charAt(i) > 0x7f) return true;
+        return false;
     }
 
     private static boolean isHttpScheme(String scheme) {
