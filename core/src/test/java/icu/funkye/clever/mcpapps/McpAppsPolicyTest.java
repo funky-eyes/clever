@@ -23,9 +23,9 @@ class McpAppsPolicyTest {
     }
 
     @Test
-    void validatesToolAudienceAndSplitsModelFromAppVisibility() throws Exception {
+    void standardVisibilitySplitsModelFromAppAccess() throws Exception {
         ObjectNode metadata = (ObjectNode) JSON.readTree("""
-                {"io.modelcontextprotocol/ui":{"audience":["app"],"resourceUri":"ui://widgets/search"}}
+                {"io.modelcontextprotocol/ui":{"visibility":["app"],"resourceUri":"ui://widgets/search"}}
                 """);
         McpAppsPolicy policy = new McpAppsPolicy(true);
         policy.validateToolExtensionMetadata(metadata);
@@ -33,10 +33,63 @@ class McpAppsPolicyTest {
         assertThat(policy.appVisible(metadata)).isTrue();
 
         ObjectNode both = (ObjectNode) JSON.readTree("""
-                {"io.modelcontextprotocol/ui":{"audience":["model","app"]}}
+                {"io.modelcontextprotocol/ui":{"visibility":["model","app"]}}
                 """);
         assertThat(policy.modelVisible(both)).isTrue();
         assertThat(policy.appVisible(both)).isTrue();
+    }
+
+    @Test
+    void visibilityDefaultsToModelAndAppWhenOmitted() throws Exception {
+        McpAppsPolicy policy = new McpAppsPolicy(true);
+        ObjectNode metadata = (ObjectNode) JSON.readTree("""
+                {"io.modelcontextprotocol/ui":{"resourceUri":"ui://widgets/search"}}
+                """);
+        policy.validateToolExtensionMetadata(metadata);
+        assertThat(policy.modelVisible(metadata)).isTrue();
+        assertThat(policy.appVisible(metadata)).isTrue();
+    }
+
+    @Test
+    void legacyAudienceRemainsCompatibleAndMatchingDualFieldsAreAccepted() throws Exception {
+        McpAppsPolicy policy = new McpAppsPolicy(true);
+        ObjectNode legacy = (ObjectNode) JSON.readTree("""
+                {"io.modelcontextprotocol/ui":{"audience":["app"],"resourceUri":"ui://widgets/search"}}
+                """);
+        policy.validateToolExtensionMetadata(legacy);
+        assertThat(policy.modelVisible(legacy)).isFalse();
+        assertThat(policy.appVisible(legacy)).isTrue();
+
+        ObjectNode matching = (ObjectNode) JSON.readTree("""
+                {"io.modelcontextprotocol/ui":{"visibility":["app","model"],"audience":["model","app"]}}
+                """);
+        policy.validateToolExtensionMetadata(matching);
+        assertThat(policy.modelVisible(matching)).isTrue();
+        assertThat(policy.appVisible(matching)).isTrue();
+    }
+
+    @Test
+    void conflictingOrMalformedVisibilityFailsClosed() throws Exception {
+        McpAppsPolicy policy = new McpAppsPolicy(true);
+        ObjectNode conflict = (ObjectNode) JSON.readTree("""
+                {"io.modelcontextprotocol/ui":{"visibility":["model"],"audience":["app"]}}
+                """);
+        assertThatThrownBy(() -> policy.validateToolExtensionMetadata(conflict))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("conflicts");
+        assertThat(policy.modelVisible(conflict)).isFalse();
+        assertThat(policy.appVisible(conflict)).isFalse();
+
+        for (String metadataJson : List.of(
+                "{\"io.modelcontextprotocol/ui\":{\"visibility\":[]}}",
+                "{\"io.modelcontextprotocol/ui\":{\"visibility\":[\"worker\"]}}",
+                "{\"io.modelcontextprotocol/ui\":{\"visibility\":null}}")) {
+            ObjectNode malformed = (ObjectNode) JSON.readTree(metadataJson);
+            assertThatThrownBy(() -> policy.validateToolExtensionMetadata(malformed))
+                    .isInstanceOf(IllegalArgumentException.class);
+            assertThat(policy.modelVisible(malformed)).isFalse();
+            assertThat(policy.appVisible(malformed)).isFalse();
+        }
     }
 
     @Test
@@ -135,7 +188,7 @@ class McpAppsPolicyTest {
                 .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("permission");
 
         ObjectNode tool = (ObjectNode) JSON.readTree("""
-                {"io.modelcontextprotocol/ui":{"audience":["app"],"resourceUri":"https://example.test/widget"}}
+                {"io.modelcontextprotocol/ui":{"visibility":["app"],"resourceUri":"https://example.test/widget"}}
                 """);
         assertThatThrownBy(() -> policy.validateToolExtensionMetadata(tool))
                 .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("ui://");
