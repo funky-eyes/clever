@@ -178,7 +178,14 @@ class StaticUrlReputationPolicyTest {
 
     @Test
     void rejectsEndpointSyntaxInDomainConfiguration() {
-        for (String domain : List.of("trusted.example:443", "trusted.example:evil", "[::1]:443", "user@trusted.example")) {
+        for (String domain : List.of(
+                "trusted.example:443",
+                "trusted.example:evil",
+                "[::1]:443",
+                "user@trusted.example",
+                "[trusted.example]",
+                "[127.0.0.1]",
+                "[v1.fe80]")) {
             assertThatThrownBy(() -> new StaticUrlReputationPolicy.Config(
                     Set.of(domain), List.of(), Set.of(), List.of(), false, 3.65d, true))
                     .as(domain)
