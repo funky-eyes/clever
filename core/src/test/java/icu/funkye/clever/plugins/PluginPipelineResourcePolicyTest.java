@@ -66,4 +66,37 @@ class PluginPipelineResourcePolicyTest {
                     .hasMessageContaining("blocked");
         }
     }
+
+    @Test
+    void securityPoliciesValidateFinalContentAfterLaterPriorityRewrite() throws Exception {
+        var fileTypes = new FileTypeAllowlistPlugin(
+                new FileTypeAllowlistPlugin.Config(true, Set.of("text/plain"), Set.of(".txt")));
+        CleverPlugin rewrite = new CleverPlugin() {
+            @Override public String name() { return "LateResourceContentRewrite"; }
+            @Override public Set<PluginHook> hooks() { return Set.of(PluginHook.RESOURCE_POST_FETCH); }
+            @Override public Set<String> tags() { return Set.of("transform"); }
+            @Override public int priority() { return 10_000; }
+
+            @Override
+            public PluginDecision onResourcePostFetch(ResourcePostFetchContext context) {
+                ObjectNode content = (ObjectNode) context.content().deepCopy();
+                content.put("mimeType", "application/octet-stream");
+                return PluginDecision.allow(content);
+            }
+        };
+
+        ObjectNode result = JsonNodeFactory.instance.objectNode();
+        ObjectNode content = result.putArray("contents").addObject();
+        content.put("uri", "https://docs.example/a.txt");
+        content.put("mimeType", "text/plain");
+        content.put("text", "hello");
+
+        try (PluginPipeline pipeline = new PluginPipeline(
+                new PluginRegistry(true, List.of(fileTypes, rewrite)),
+                new PluginExecutionSettings(Duration.ofSeconds(2)))) {
+            assertThatThrownBy(() -> pipeline.afterResource("https://docs.example/a.txt", result, null, "", "model"))
+                    .isInstanceOf(PluginExecutionException.class)
+                    .hasMessageContaining("MIME");
+        }
+    }
 }
