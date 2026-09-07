@@ -50,7 +50,6 @@ public final class PluginRegistry {
     public static PluginRegistry discoverFromSystem(Iterable<? extends CleverPlugin> additional) {
         return discoverFromSystem(additional, null);
     }
-
     public static PluginRegistry discoverFromSystem(Iterable<? extends CleverPlugin> additional,
                                                      PluginRuntimeStore runtimeStore) {
         String raw = System.getenv("CLEVER_PLUGINS_ENABLED");
@@ -78,8 +77,22 @@ public final class PluginRegistry {
     List<RuntimePlugin> runtimePlugins(PluginHook hook) {
         PluginRuntimeStore.Snapshot snapshot = snapshotOrNull();
         if (!effectiveGlobal(snapshot)) return List.of();
-        return runtimePlugins.stream().map(runtime -> effective(runtime, snapshot))
+        List<RuntimePlugin> selected = runtimePlugins.stream().map(runtime -> effective(runtime, snapshot))
                 .filter(v -> v.mode() != PluginMode.DISABLED && v.hooks().contains(hook)).toList();
+        if (hook != PluginHook.RESOURCE_PRE_FETCH || selected.size() < 2) return selected;
+
+        // Resource URI transformations invalidate policy decisions made against an earlier URI. Keep normal
+        // priority ordering inside each phase, but always run non-security transformers before security policy
+        // plugins so the latter validate the final URI without replaying potentially side-effecting hooks.
+        return selected.stream()
+                .sorted(Comparator.comparingInt((RuntimePlugin runtime) -> resourceSecurityPhase(runtime) ? 1 : 0)
+                        .thenComparingInt(RuntimePlugin::priority)
+                        .thenComparing(runtime -> runtime.descriptor().name()))
+                .toList();
+    }
+
+    private static boolean resourceSecurityPhase(RuntimePlugin runtime) {
+        return runtime.descriptor().tags().stream().anyMatch(tag -> "security".equalsIgnoreCase(tag));
     }
 
     /** Resolve installed code independent of runtime enablement; bindings may enable a disabled plugin. */
