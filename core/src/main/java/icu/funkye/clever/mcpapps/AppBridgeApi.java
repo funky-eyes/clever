@@ -100,6 +100,10 @@ public final class AppBridgeApi {
             scoped.readResource(resourceUri, params, request);
         } catch (McpServiceException e) {
             return ApiSecurity.error(e.code() == -32601 ? 404 : 400, e.getMessage());
+        } catch (Exception e) {
+            // The request has already passed AppBridge validation. Structural/plugin/runtime failures from the
+            // scoped data plane are server failures and must not be misclassified as caller input errors.
+            return ApiSecurity.error(500, "AppBridge resource execution failed");
         }
 
         AppBridgeSession session = sessions.create(
@@ -166,8 +170,8 @@ public final class AppBridgeApi {
             };
         } catch (McpServiceException e) {
             return rpcError(id, e.code(), safeMessage(e));
-        } catch (IllegalArgumentException e) {
-            return rpcError(id, -32602, e.getMessage());
+        } catch (Exception e) {
+            return rpcError(id, -32603, "AppBridge execution failed");
         }
     }
 
