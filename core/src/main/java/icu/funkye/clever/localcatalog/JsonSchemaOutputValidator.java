@@ -268,12 +268,36 @@ final class JsonSchemaOutputValidator {
                 return state.fail(path, keyword, keyword + " must be a non-negative integer", recordErrors);
             }
         }
-        if (schema.has("pattern") && !schema.get("pattern").isTextual()) {
-            return state.fail(path, "pattern", "pattern must be a string", recordErrors);
+        if (schema.has("pattern")) {
+            JsonNode pattern = schema.get("pattern");
+            if (!pattern.isTextual()) {
+                return state.fail(path, "pattern", "pattern must be a string", recordErrors);
+            }
+            String expression = pattern.asText();
+            if (expression.length() > MAX_REGEX_LENGTH) {
+                return state.fail(path, "pattern", "pattern exceeds validation limit", recordErrors);
+            }
+            if (!safeRegexSubset(expression)) {
+                return state.fail(path, "pattern", "pattern uses a regex construct that is not allowed by the bounded validator", recordErrors);
+            }
+            try {
+                Pattern.compile(expression);
+            } catch (PatternSyntaxException invalid) {
+                return state.fail(path, "pattern", "schema contains an invalid regular expression", recordErrors);
+            }
         }
-        for (String keyword : List.of("minimum", "maximum", "multipleOf")) {
+        for (String keyword : List.of("minimum", "maximum")) {
             if (schema.has(keyword) && !schema.get(keyword).isNumber()) {
                 return state.fail(path, keyword, keyword + " must be numeric", recordErrors);
+            }
+        }
+        if (schema.has("multipleOf")) {
+            JsonNode multipleOf = schema.get("multipleOf");
+            if (!multipleOf.isNumber()) {
+                return state.fail(path, "multipleOf", "multipleOf must be numeric", recordErrors);
+            }
+            if (multipleOf.decimalValue().signum() <= 0) {
+                return state.fail(path, "multipleOf", "multipleOf must be positive", recordErrors);
             }
         }
         for (String keyword : List.of("exclusiveMinimum", "exclusiveMaximum")) {
