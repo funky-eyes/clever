@@ -15,10 +15,10 @@ public interface CleverPlugin {
     default Set<PluginHook> hooks() { return Set.of(); }
 
     /**
-     * Descriptive plugin tags. The {@code security} tag has one reserved execution semantic for
-     * {@link PluginHook#RESOURCE_PRE_FETCH}: security-tagged plugins run after non-security plugins so URI
-     * transforms are complete before policy validation. Such resource security plugins are validators and
-     * must not rewrite the resource URI themselves.
+     * Descriptive plugin tags. The {@code security} tag has one reserved execution semantic for resource hooks:
+     * security-tagged plugins run after non-security plugins so URI/content transforms are complete before final
+     * policy validation. A security-tagged {@link PluginHook#RESOURCE_PRE_FETCH} plugin must not rewrite the URI;
+     * resource security plugins must not weaken identity/type fields already validated by an earlier security hook.
      */
     default Set<String> tags() { return Set.of(); }
 
