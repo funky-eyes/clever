@@ -3,9 +3,7 @@ package icu.funkye.clever.security;
 import java.net.IDN;
 import java.net.InetAddress;
 import java.net.URI;
-import java.net.URLDecoder;
 import java.net.UnknownHostException;
-import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 
 /** Pure-JDK canonicalization for resource URL policy and SSRF-adjacent hostname comparisons. */
@@ -64,21 +62,33 @@ public final class ResourceUriCanonicalizer {
 
     private static String hostOf(URI parsed) {
         String host = parsed.getHost();
-        if (host != null && !host.isBlank()) return host;
+        if (host != null && !host.isBlank()) {
+            rejectAmbiguousHostEncoding(host);
+            return host;
+        }
         String authority = parsed.getRawAuthority();
         if (authority == null || authority.isBlank()) return "";
         int at = authority.lastIndexOf('@');
         if (at >= 0) authority = authority.substring(at + 1);
-        try { authority = URLDecoder.decode(authority, StandardCharsets.UTF_8); }
-        catch (IllegalArgumentException ignored) { return authority; }
         if (authority.startsWith("[")) {
             int closing = authority.indexOf(']');
-            return closing > 0 ? authority.substring(1, closing) : authority;
+            String bracketedHost = closing > 0 ? authority.substring(1, closing) : authority;
+            rejectAmbiguousHostEncoding(bracketedHost);
+            return bracketedHost;
         }
         int firstColon = authority.indexOf(':');
         int lastColon = authority.lastIndexOf(':');
-        if (firstColon >= 0 && firstColon == lastColon) return authority.substring(0, firstColon);
-        return authority;
+        String authorityHost = firstColon >= 0 && firstColon == lastColon
+                ? authority.substring(0, firstColon)
+                : authority;
+        rejectAmbiguousHostEncoding(authorityHost);
+        return authorityHost;
+    }
+
+    private static void rejectAmbiguousHostEncoding(String host) {
+        if (host.indexOf('%') >= 0 || host.indexOf('+') >= 0) {
+            throw new IllegalArgumentException("resource URI authority contains ambiguous host encoding");
+        }
     }
 
     private static String parseLegacyIpv4(String host) {
