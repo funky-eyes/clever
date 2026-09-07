@@ -94,6 +94,34 @@ class McpAppsPolicyTest {
     }
 
     @Test
+    void acceptsSpecWebSocketAndResourceWildcardOrigins() throws Exception {
+        McpAppsPolicy policy = new McpAppsPolicy(true);
+        ObjectNode metadata = validResourceMetadata();
+        ObjectNode csp = metadata.withObject(McpAppsPolicy.EXTENSION_ID).withObject("csp");
+        csp.putArray("connectDomains")
+                .add("https://api.example.test")
+                .add("wss://realtime.example.test")
+                .add("ws://localhost:3000");
+        csp.putArray("resourceDomains")
+                .add("https://cdn.example.test/")
+                .add("https://*.assets.example.test");
+        policy.validateUiResource("ui://widgets/search", "text/html;profile=mcp-app", metadata);
+    }
+
+    @Test
+    void rejectsCspSourcesThatAreNotFieldAppropriateOrigins() throws Exception {
+        McpAppsPolicy policy = new McpAppsPolicy(true);
+        assertInvalidCspSource(policy, "connectDomains", "https://api.example.test/v1");
+        assertInvalidCspSource(policy, "connectDomains", "https://api.example.test?tenant=a");
+        assertInvalidCspSource(policy, "connectDomains", "https://api.example.test#fragment");
+        assertInvalidCspSource(policy, "connectDomains", "https://*.example.test");
+        assertInvalidCspSource(policy, "frameDomains", "wss://frames.example.test");
+        assertInvalidCspSource(policy, "resourceDomains", "ws://assets.example.test");
+        assertInvalidCspSource(policy, "resourceDomains", "https://*.127.0.0.1");
+        assertInvalidCspSource(policy, "resourceDomains", "https://*.*.example.test");
+    }
+
+    @Test
     void validatesPermissionTokensAndResourceUri() throws Exception {
         McpAppsPolicy policy = new McpAppsPolicy(true);
         ObjectNode metadata = validResourceMetadata();
@@ -111,6 +139,16 @@ class McpAppsPolicyTest {
                 """);
         assertThatThrownBy(() -> policy.validateToolExtensionMetadata(tool))
                 .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("ui://");
+    }
+
+    private static void assertInvalidCspSource(McpAppsPolicy policy, String key, String source) throws Exception {
+        ObjectNode metadata = validResourceMetadata();
+        metadata.withObject(McpAppsPolicy.EXTENSION_ID).withObject("csp")
+                .putArray(key).add(source);
+        assertThatThrownBy(() -> policy.validateUiResource(
+                "ui://widgets/search", "text/html;profile=mcp-app", metadata))
+                .as(key + "=" + source)
+                .isInstanceOf(IllegalArgumentException.class);
     }
 
     private static ObjectNode validResourceMetadata() throws Exception {
