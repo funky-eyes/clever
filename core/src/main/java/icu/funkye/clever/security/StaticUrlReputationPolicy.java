@@ -90,7 +90,7 @@ public final class StaticUrlReputationPolicy {
             if (expression == null || expression.isBlank() || expression.length() > MAX_PATTERN_LENGTH) {
                 throw new IllegalArgumentException("URL reputation patterns must be 1..512 characters");
             }
-            if (!safeRegexSubset(expression)) {
+            if (!SafeRegexPolicy.isSafe(expression)) {
                 throw new IllegalArgumentException("URL reputation pattern uses an unsafe regex construct");
             }
             try {
@@ -100,57 +100,6 @@ public final class StaticUrlReputationPolicy {
             }
         }
         return List.copyOf(result);
-    }
-
-    private static boolean safeRegexSubset(String expression) {
-        record Group(boolean hasAlternation, boolean hasQuantifier) {
-            Group withAlternation() { return new Group(true, hasQuantifier); }
-            Group withQuantifier() { return new Group(hasAlternation, true); }
-        }
-        List<Group> groups = new ArrayList<>();
-        boolean escaped = false;
-        boolean characterClass = false;
-        for (int i = 0; i < expression.length(); i++) {
-            char ch = expression.charAt(i);
-            if (escaped) {
-                if ((ch >= '1' && ch <= '9') || ch == 'k') return false;
-                escaped = false;
-                continue;
-            }
-            if (ch == '\\') { escaped = true; continue; }
-            if (characterClass) { if (ch == ']') characterClass = false; continue; }
-            if (ch == '[') { characterClass = true; continue; }
-            if (ch == '(') {
-                if (i + 1 < expression.length() && expression.charAt(i + 1) == '?') {
-                    if (i + 2 >= expression.length() || expression.charAt(i + 2) != ':') return false;
-                    i += 2;
-                }
-                groups.add(new Group(false, false));
-                continue;
-            }
-            if (ch == '|') {
-                if (!groups.isEmpty()) groups.set(groups.size() - 1, groups.get(groups.size() - 1).withAlternation());
-                continue;
-            }
-            if (isRegexQuantifierStart(ch)) {
-                if (!groups.isEmpty()) groups.set(groups.size() - 1, groups.get(groups.size() - 1).withQuantifier());
-                continue;
-            }
-            if (ch == ')' && !groups.isEmpty()) {
-                Group closed = groups.remove(groups.size() - 1);
-                int next = i + 1;
-                boolean quantified = next < expression.length() && isRegexQuantifierStart(expression.charAt(next));
-                if (quantified && (closed.hasAlternation() || closed.hasQuantifier())) return false;
-                if (!groups.isEmpty() && closed.hasQuantifier()) {
-                    groups.set(groups.size() - 1, groups.get(groups.size() - 1).withQuantifier());
-                }
-            }
-        }
-        return !escaped && !characterClass;
-    }
-
-    private static boolean isRegexQuantifierStart(char ch) {
-        return ch == '*' || ch == '+' || ch == '?' || ch == '{';
     }
 
     public enum Category {
