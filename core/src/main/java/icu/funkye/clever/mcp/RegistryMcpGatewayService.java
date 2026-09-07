@@ -162,6 +162,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         requirePermission(request.principal(), "tools.read");
         Set<String> enabledGateways = enabledGatewayIds();
         for (ToolRecord tool : store.listTools()) {
+            if (!tool.enabled()) continue;
             if (!enabledGateways.contains(tool.gatewayId())) continue;
             if (!inServer(tool.id(), EntityKind.TOOL)) continue;
             if (!PermissionPolicy.can(request.principal(), "tools.read", tool.visibility(), tool.teamId(), tool.ownerId())) continue;
@@ -202,6 +203,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         requirePermission(request.principal(), "resources.read");
         Set<String> enabledGateways = enabledGatewayIds();
         for (ResourceRecord resource : store.listResources()) {
+            if (!resource.enabled()) continue;
             if (!enabledGateways.contains(resource.gatewayId())) continue;
             if (!inServer(resource.id(), EntityKind.RESOURCE)) continue;
             if (PermissionPolicy.can(request.principal(), "resources.read", resource.visibility(), resource.teamId(), resource.ownerId())) {
@@ -225,6 +227,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         requirePermission(request.principal(), "prompts.read");
         Set<String> enabledGateways = enabledGatewayIds();
         for (PromptRecord prompt : store.listPrompts()) {
+            if (!prompt.enabled()) continue;
             if (!enabledGateways.contains(prompt.gatewayId())) continue;
             if (!inServer(prompt.id(), EntityKind.PROMPT)) continue;
             if (PermissionPolicy.can(request.principal(), "prompts.read", prompt.visibility(), prompt.teamId(), prompt.ownerId())) {
@@ -258,6 +261,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         requirePermission(request.principal(), "tools.execute");
         Set<String> enabledGateways = enabledGatewayIds();
         List<ToolRecord> federated = store.findToolsByName(name).stream()
+                .filter(ToolRecord::enabled)
                 .filter(value -> enabledGateways.contains(value.gatewayId()))
                 .filter(value -> inServer(value.id(), EntityKind.TOOL))
                 .filter(value -> PermissionPolicy.can(request.principal(), "tools.execute", value.visibility(), value.teamId(), value.ownerId()))
@@ -421,6 +425,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         requirePermission(request.principal(), "prompts.read");
         Set<String> enabledGateways = enabledGatewayIds();
         List<PromptRecord> federated = store.findPromptsByName(name).stream()
+                .filter(PromptRecord::enabled)
                 .filter(value -> enabledGateways.contains(value.gatewayId()))
                 .filter(value -> inServer(value.id(), EntityKind.PROMPT))
                 .filter(value -> PermissionPolicy.can(request.principal(), "prompts.read", value.visibility(), value.teamId(), value.ownerId()))
@@ -456,6 +461,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
     private ResolvedResource resolveResource(String uri, GatewayRequest request) throws Exception {
         Set<String> enabledGateways = enabledGatewayIds();
         List<ResourceRecord> federated = store.findResourcesByUri(uri).stream()
+                .filter(ResourceRecord::enabled)
                 .filter(value -> enabledGateways.contains(value.gatewayId()))
                 .filter(value -> inServer(value.id(), EntityKind.RESOURCE))
                 .filter(value -> PermissionPolicy.can(request.principal(), "resources.read", value.visibility(), value.teamId(), value.ownerId()))
