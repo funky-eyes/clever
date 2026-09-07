@@ -346,6 +346,7 @@ public final class PluginPipeline implements AutoCloseable {
         if (rawContents == null || !rawContents.isArray()) {
             throw new IllegalArgumentException("resource result.contents must be a JSON array");
         }
+        validateResourceContents((ArrayNode) rawContents);
         if (executor == null) return current;
         long stageDeadline = deadlineAfter(stageTimeout);
         for (PluginRegistry.RuntimePlugin runtime : registry.runtimePlugins(PluginHook.RESOURCE_POST_FETCH)) {
@@ -380,7 +381,37 @@ public final class PluginPipeline implements AutoCloseable {
             }
             current.set("contents", nextContents);
         }
+        validateResourceContents(current.withArray("contents"));
         return current;
+    }
+
+    private static void validateResourceContents(ArrayNode contents) {
+        for (JsonNode content : contents) {
+            if (content == null || !content.isObject()) {
+                throw new IllegalArgumentException("resource result.contents entries must be JSON objects");
+            }
+            JsonNode contentUri = content.get("uri");
+            if (contentUri == null || !contentUri.isTextual() || contentUri.asText().isBlank()) {
+                throw new IllegalArgumentException("resource content.uri must be a non-blank string");
+            }
+            JsonNode text = content.get("text");
+            JsonNode blob = content.get("blob");
+            boolean hasText = text != null && !text.isNull();
+            boolean hasBlob = blob != null && !blob.isNull();
+            if (hasText == hasBlob) {
+                throw new IllegalArgumentException("resource content must contain exactly one of text or blob");
+            }
+            if (hasText && !text.isTextual()) {
+                throw new IllegalArgumentException("resource content.text must be a string");
+            }
+            if (hasBlob && !blob.isTextual()) {
+                throw new IllegalArgumentException("resource content.blob must be a string");
+            }
+            JsonNode mimeType = content.get("mimeType");
+            if (mimeType != null && !mimeType.isTextual()) {
+                throw new IllegalArgumentException("resource content.mimeType must be a string when present");
+            }
+        }
     }
 
     private static final Set<String> HTTP_REQUEST_PROTECTED = Set.of(
