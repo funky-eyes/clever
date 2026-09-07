@@ -46,6 +46,16 @@ class StaticUrlReputationPolicyTest {
     }
 
     @Test
+    void rejectsIllegalTldBeforeUnicodeCheckLikeContextForge() {
+        StaticUrlReputationPolicy tldPolicy = new StaticUrlReputationPolicy(
+                new StaticUrlReputationPolicy.Config(Set.of(), List.of(), Set.of(), List.of(),
+                        true, 8.0d, true));
+        assertThat(tldPolicy.evaluate("https://test.daks/a").category())
+                .isEqualTo(StaticUrlReputationPolicy.Category.ILLEGAL_TLD);
+        assertThat(tldPolicy.evaluate("https://example.com/a").allowed()).isTrue();
+    }
+
+    @Test
     void rejectsMixedScriptUnicodeDomainWhenHeuristicsAreEnabled() {
         StaticUrlReputationPolicy unicodePolicy = new StaticUrlReputationPolicy(
                 new StaticUrlReputationPolicy.Config(Set.of(), List.of(), Set.of(), List.of(),
