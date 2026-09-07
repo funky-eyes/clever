@@ -484,6 +484,9 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         content.put("uri", resource.uri());
         if (resource.mimeType() != null) content.put("mimeType", resource.mimeType());
         content.put("text", resource.content() == null ? "" : resource.content());
+        ObjectNode extensionMetadata = McpAppsMetadataNormalizer.normalize(resource.extensionMetadata(), null);
+        JsonNode ui = extensionMetadata.get(McpAppsPolicy.EXTENSION_ID);
+        if (ui != null && ui.isObject()) content.putObject("_meta").set("ui", ui.deepCopy());
         return result;
     }
 
