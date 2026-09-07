@@ -27,9 +27,32 @@ public final class ResourceUriCanonicalizer {
 
     public static boolean domainMatches(String rawHost, String rawCandidate) {
         String host = canonicalHost(rawHost);
-        String candidate = canonicalHost(rawCandidate);
+        String candidate = canonicalDomain(rawCandidate);
         return !host.isEmpty() && !candidate.isEmpty()
                 && (host.equals(candidate) || host.endsWith("." + candidate));
+    }
+
+    /** Canonicalizes a policy domain/IP literal, rejecting endpoint syntax such as user-info or ports. */
+    public static String canonicalDomain(String rawDomain) {
+        if (rawDomain == null || rawDomain.isBlank()) return "";
+        String domain = rawDomain.trim();
+        if (domain.indexOf('@') >= 0 || domain.indexOf('/') >= 0 || domain.indexOf('?') >= 0
+                || domain.indexOf('#') >= 0) {
+            throw new IllegalArgumentException("resource policy domain must not include endpoint syntax");
+        }
+        rejectAmbiguousHostEncoding(domain);
+        if (domain.startsWith("[")) {
+            int closing = domain.indexOf(']');
+            if (closing <= 0 || closing != domain.length() - 1) {
+                throw new IllegalArgumentException("resource policy domain must not include a port");
+            }
+        } else {
+            int firstColon = domain.indexOf(':');
+            if (firstColon >= 0 && firstColon == domain.lastIndexOf(':')) {
+                throw new IllegalArgumentException("resource policy domain must not include a port");
+            }
+        }
+        return canonicalHost(domain);
     }
 
     public static boolean isIpLiteral(String canonicalHost) {
