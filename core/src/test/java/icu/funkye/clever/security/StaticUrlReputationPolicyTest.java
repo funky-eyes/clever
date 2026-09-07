@@ -50,6 +50,22 @@ class StaticUrlReputationPolicyTest {
     }
 
     @Test
+    void malformedHttpAuthorityCannotUseDomainAllowlist() {
+        StaticUrlReputationPolicy allowlisted = new StaticUrlReputationPolicy(
+                new StaticUrlReputationPolicy.Config(Set.of("trusted.example"), List.of(), Set.of(), List.of(),
+                        false, 3.65d, true));
+        for (String uri : List.of(
+                "https://trusted.example:evil/a",
+                "https://trusted.example:443.evil/a",
+                "https://trusted.example:65536/a",
+                "https://user@evil@trusted.example/a",
+                "https:///missing-host")) {
+            assertThat(allowlisted.evaluate(uri).category()).as(uri)
+                    .isEqualTo(StaticUrlReputationPolicy.Category.MALFORMED_URL);
+        }
+    }
+
+    @Test
     void malformedHostSyntaxIsBlockedWithoutHeuristics() {
         StaticUrlReputationPolicy strictSyntax = new StaticUrlReputationPolicy(
                 new StaticUrlReputationPolicy.Config(Set.of(), List.of(), Set.of(), List.of(),
