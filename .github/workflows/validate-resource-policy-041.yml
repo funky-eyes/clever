@@ -3,7 +3,18 @@ name: Validate Resource Policy 0.3.41
 on:
   push:
     branches: [dev/schema-guard-0.3.41]
-    paths: [.github/workflows/validate-resource-policy-041.yml]
+    paths:
+      - .github/workflows/validate-resource-policy-041.yml
+      - core/src/main/java/icu/funkye/clever/security/**
+      - core/src/main/java/icu/funkye/clever/plugins/builtin/FileTypeAllowlistPlugin.java
+      - core/src/main/java/icu/funkye/clever/plugins/builtin/ResourceFilterPlugin.java
+      - core/src/main/java/icu/funkye/clever/plugins/builtin/URLReputationPlugin.java
+      - core/src/main/resources/META-INF/services/icu.funkye.clever.plugins.CleverPlugin
+      - core/src/test/java/icu/funkye/clever/security/**
+      - core/src/test/java/icu/funkye/clever/plugins/FileTypeAllowlistPluginTest.java
+      - core/src/test/java/icu/funkye/clever/plugins/ResourceFilterPluginTest.java
+      - core/src/test/java/icu/funkye/clever/plugins/PluginPipelineResourcePolicyTest.java
+      - core/src/test/java/icu/funkye/clever/plugins/URLReputationPluginTest.java
 
 jobs:
   validate:
