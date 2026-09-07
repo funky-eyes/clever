@@ -256,7 +256,9 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
     private JsonNode callToolForAudience(String name, JsonNode params, GatewayRequest request, ToolAudience audience)
             throws Exception {
         requirePermission(request.principal(), "tools.execute");
+        Set<String> enabledGateways = enabledGatewayIds();
         List<ToolRecord> federated = store.findToolsByName(name).stream()
+                .filter(value -> enabledGateways.contains(value.gatewayId()))
                 .filter(value -> inServer(value.id(), EntityKind.TOOL))
                 .filter(value -> PermissionPolicy.can(request.principal(), "tools.execute", value.visibility(), value.teamId(), value.ownerId()))
                 .filter(value -> audienceVisible(audience, McpAppsMetadataNormalizer.normalize(null, value.meta())))
@@ -417,7 +419,9 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
     @Override
     public JsonNode getPrompt(String name, JsonNode params, GatewayRequest request) throws Exception {
         requirePermission(request.principal(), "prompts.read");
+        Set<String> enabledGateways = enabledGatewayIds();
         List<PromptRecord> federated = store.findPromptsByName(name).stream()
+                .filter(value -> enabledGateways.contains(value.gatewayId()))
                 .filter(value -> inServer(value.id(), EntityKind.PROMPT))
                 .filter(value -> PermissionPolicy.can(request.principal(), "prompts.read", value.visibility(), value.teamId(), value.ownerId()))
                 .toList();
@@ -450,7 +454,9 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
     }
 
     private ResolvedResource resolveResource(String uri, GatewayRequest request) throws Exception {
+        Set<String> enabledGateways = enabledGatewayIds();
         List<ResourceRecord> federated = store.findResourcesByUri(uri).stream()
+                .filter(value -> enabledGateways.contains(value.gatewayId()))
                 .filter(value -> inServer(value.id(), EntityKind.RESOURCE))
                 .filter(value -> PermissionPolicy.can(request.principal(), "resources.read", value.visibility(), value.teamId(), value.ownerId()))
                 .toList();
