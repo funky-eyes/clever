@@ -50,6 +50,22 @@ class StaticUrlReputationPolicyTest {
     }
 
     @Test
+    void malformedHostSyntaxIsBlockedWithoutHeuristics() {
+        StaticUrlReputationPolicy strictSyntax = new StaticUrlReputationPolicy(
+                new StaticUrlReputationPolicy.Config(Set.of(), List.of(), Set.of(), List.of(),
+                        false, 3.65d, true));
+        for (String uri : List.of(
+                "https://exa!mple.com/a",
+                "https://my..com/a",
+                "https://foo_bar.com/a",
+                "https://-bad.example/a",
+                "https://bad-.example/a")) {
+            assertThat(strictSyntax.evaluate(uri).category()).as(uri)
+                    .isEqualTo(StaticUrlReputationPolicy.Category.MALFORMED_URL);
+        }
+    }
+
+    @Test
     void rejectsMissingHostAndHighEntropyDomain() {
         assertThat(policy.evaluate("mailto:user@example.com").category())
                 .isEqualTo(StaticUrlReputationPolicy.Category.MALFORMED_DOMAIN);
@@ -95,6 +111,14 @@ class StaticUrlReputationPolicyTest {
                         false, 3.65d, true)))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("unsafe");
+    }
+
+    @Test
+    void rejectsMalformedDomainConfiguration() {
+        assertThatThrownBy(() -> new StaticUrlReputationPolicy.Config(
+                Set.of("foo_bar.example"), List.of(), Set.of(), List.of(), false, 3.65d, true))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("host is invalid");
     }
 
     private static StaticUrlReputationPolicy heuristicPolicy() {
