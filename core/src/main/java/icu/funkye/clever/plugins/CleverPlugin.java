@@ -15,10 +15,10 @@ public interface CleverPlugin {
     default Set<PluginHook> hooks() { return Set.of(); }
 
     /**
-     * Descriptive plugin tags. The {@code security} tag has one reserved execution semantic for resource hooks:
-     * security-tagged plugins run after non-security plugins so URI/content transforms are complete before final
-     * policy validation. A security-tagged {@link PluginHook#RESOURCE_PRE_FETCH} plugin must not rewrite the URI;
-     * resource security plugins must not weaken identity/type fields already validated by an earlier security hook.
+     * Descriptive plugin tags. The {@code security} tag activates resource identity/type immutability guards but
+     * does not grant terminal execution ordering. Final resource policy ordering is reserved for trusted in-process
+     * plugins implementing {@link ResourcePolicyBoundary}; external/runtime plugins cannot obtain that position by
+     * choosing a tag. Security-tagged resource plugins still must not weaken protected URI or MIME identity fields.
      */
     default Set<String> tags() { return Set.of(); }
 
