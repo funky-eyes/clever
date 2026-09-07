@@ -16,6 +16,24 @@ class BoundedJsonSchemaValidatorTest {
         assertThat(result.summary()).contains("$ref").contains("external or unresolved");
     }
 
+    @Test void preflightRejectsUnsafeInvalidAndOversizedPatterns() {
+        for (String pattern : new String[] {"(a+)+$", "[", "a".repeat(2_049)}) {
+            var schema = JSON.createObjectNode().put("type", "string").put("pattern", pattern);
+            var result = validator.validateSchema(schema);
+            assertThat(result.valid()).as(pattern.length() > 64 ? "oversized pattern" : pattern).isFalse();
+            assertThat(result.summary()).contains("[pattern]");
+        }
+    }
+
+    @Test void preflightRejectsNonPositiveMultipleOf() {
+        for (int multipleOf : new int[] {0, -1}) {
+            var schema = JSON.createObjectNode().put("type", "number").put("multipleOf", multipleOf);
+            var result = validator.validateSchema(schema);
+            assertThat(result.valid()).as("multipleOf=" + multipleOf).isFalse();
+            assertThat(result.summary()).contains("[multipleOf]").contains("positive");
+        }
+    }
+
     @Test void validatesRequiredNestedProperties() throws Exception {
         var schema = JSON.readTree("{\"type\":\"object\",\"required\":[\"user\"],\"properties\":{\"user\":{\"type\":\"object\",\"required\":[\"id\"],\"properties\":{\"id\":{\"type\":\"integer\"}}}}}");
         assertThat(validator.validate(schema, JSON.readTree("{\"user\":{\"id\":7}}")).valid()).isTrue();
