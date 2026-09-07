@@ -47,6 +47,7 @@ public final class ResourceUriCanonicalizer {
             if (closing <= 0 || closing != domain.length() - 1) {
                 throw new IllegalArgumentException("resource policy domain must not include a port");
             }
+            requireBracketedIpv6(domain.substring(1, closing), "resource policy bracketed domain must be IPv6");
         } else {
             int firstColon = domain.indexOf(':');
             if (firstColon >= 0 && firstColon == domain.lastIndexOf(':')) {
@@ -112,6 +113,7 @@ public final class ResourceUriCanonicalizer {
             int closing = authority.indexOf(']');
             if (closing <= 0) throw new IllegalArgumentException("HTTP resource URI authority is invalid");
             String bracketedHost = authority.substring(1, closing);
+            requireBracketedIpv6(bracketedHost, "HTTP resource URI bracketed host must be IPv6");
             validateHttpPortSuffix(authority.substring(closing + 1));
             rejectAmbiguousHostEncoding(bracketedHost);
             return bracketedHost;
@@ -127,6 +129,10 @@ public final class ResourceUriCanonicalizer {
         }
         rejectAmbiguousHostEncoding(authorityHost);
         return authorityHost;
+    }
+
+    private static void requireBracketedIpv6(String host, String message) {
+        if (host == null || host.indexOf(':') < 0) throw new IllegalArgumentException(message);
     }
 
     private static void validateHttpPortSuffix(String suffix) {
