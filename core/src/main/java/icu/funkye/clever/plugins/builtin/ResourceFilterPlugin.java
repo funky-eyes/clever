@@ -230,7 +230,7 @@ public final class ResourceFilterPlugin implements CleverPlugin {
         private static Set<String> normalizeDomains(Set<String> values) {
             LinkedHashSet<String> out = new LinkedHashSet<>();
             if (values != null) for (String value : values) {
-                String normalized = ResourceUriCanonicalizer.canonicalHost(value);
+                String normalized = ResourceUriCanonicalizer.canonicalDomain(value);
                 if (normalized.isEmpty() || normalized.length() > 253) throw new IllegalArgumentException("invalid blocked resource domain");
                 out.add(normalized);
             }
