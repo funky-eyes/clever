@@ -7,10 +7,19 @@ import icu.funkye.clever.plugins.builtin.URLReputationPlugin;
 import java.net.IDN;
 import java.time.Duration;
 import java.util.List;
+import java.util.ServiceLoader;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
 
 class URLReputationPluginTest {
+    @Test
+    void serviceLoaderCatalogContainsUrlReputationProvider() {
+        assertThat(ServiceLoader.load(CleverPlugin.class).stream()
+                .map(ServiceLoader.Provider::type)
+                .map(Class::getName))
+                .contains("icu.funkye.clever.plugins.builtin.URLReputationPlugin");
+    }
+
     @Test
     void remainsDisabledUnlessExplicitlyEnabled() {
         URLReputationPlugin plugin = new URLReputationPlugin(new URLReputationPlugin.Config(
