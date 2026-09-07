@@ -42,6 +42,9 @@ public final class StaticUrlReputationPolicy {
             if (shannonEntropy(parsed.host()) > config.entropyThreshold()) {
                 return Decision.blocked(Category.HIGH_ENTROPY_DOMAIN);
             }
+            if (!IanaTldRegistry.isValidTld(parsed.host())) {
+                return Decision.blocked(Category.ILLEGAL_TLD);
+            }
             if (!UnicodeDomainSecurity.isSecure(parsed.host())) {
                 return Decision.blocked(Category.UNICODE_SPOOFING);
             }
@@ -158,6 +161,7 @@ public final class StaticUrlReputationPolicy {
         BLOCKED_DOMAIN,
         BLOCKED_PATTERN,
         HIGH_ENTROPY_DOMAIN,
+        ILLEGAL_TLD,
         UNICODE_SPOOFING
     }
 
