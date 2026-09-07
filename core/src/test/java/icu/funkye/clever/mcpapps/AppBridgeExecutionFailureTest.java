@@ -56,7 +56,7 @@ class AppBridgeExecutionFailureTest {
         assertThat(response.status()).isEqualTo(200);
         assertThat(body.path("error").path("code").asInt()).isEqualTo(-32603);
         assertThat(body.path("error").path("message").asText()).isEqualTo("AppBridge execution failed");
-        assertThat(response.bodyUtf8()).doesNotContain("malformed scoped resource");
+        assertThat(new String(response.body(), StandardCharsets.UTF_8)).doesNotContain("malformed scoped resource");
     }
 
     private static AppBridgeApi api(InMemorySessionStore store, FailingScopedService scoped) {
