@@ -81,6 +81,22 @@ class ResourceUriCanonicalizerTest {
     }
 
     @Test
+    void policyDomainsRejectEndpointSyntaxButKeepIpLiterals() {
+        assertThat(ResourceUriCanonicalizer.canonicalDomain("münchen.de."))
+                .isEqualTo("xn--mnchen-3ya.de");
+        assertThat(ResourceUriCanonicalizer.isIpLiteral(ResourceUriCanonicalizer.canonicalDomain("[::1]"))).isTrue();
+        for (String value : new String[] {
+                "trusted.example:443",
+                "trusted.example:evil",
+                "[::1]:443",
+                "user@trusted.example"}) {
+            assertThatThrownBy(() -> ResourceUriCanonicalizer.canonicalDomain(value))
+                    .as(value)
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+    }
+
+    @Test
     void preservesIpv6LiteralSemantics() {
         var parsed = ResourceUriCanonicalizer.parse("https://[2001:db8::1]:8443/a");
         assertThat(ResourceUriCanonicalizer.isIpLiteral(parsed.host())).isTrue();
