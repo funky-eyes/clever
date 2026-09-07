@@ -99,4 +99,22 @@ class PluginPipelineResourcePolicyTest {
                     .hasMessageContaining("MIME");
         }
     }
+
+    @Test
+    void returnedChildUriIsValidatedIndependentlyOfParentReadUri() throws Exception {
+        var filter = new ResourceFilterPlugin(new ResourceFilterPlugin.Config(
+                true, 64, Set.of("https"), Set.of("blocked.example"), List.of()));
+        ObjectNode result = JsonNodeFactory.instance.objectNode();
+        ObjectNode content = result.putArray("contents").addObject();
+        content.put("uri", "https://api.blocked.example/child.txt");
+        content.put("mimeType", "text/plain");
+        content.put("text", "hello");
+
+        try (PluginPipeline pipeline = new PluginPipeline(
+                new PluginRegistry(true, List.of(filter)), new PluginExecutionSettings(Duration.ofSeconds(2)))) {
+            assertThatThrownBy(() -> pipeline.afterResource("https://docs.example/directory", result, null, "", "model"))
+                    .isInstanceOf(PluginExecutionException.class)
+                    .hasMessageContaining("blocked");
+        }
+    }
 }
