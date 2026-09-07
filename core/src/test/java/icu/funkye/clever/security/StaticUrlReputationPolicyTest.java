@@ -111,6 +111,16 @@ class StaticUrlReputationPolicyTest {
     }
 
     @Test
+    void overlongHttpHostIsMalformedBeforePolicyRules() {
+        String tooLong = String.join(".", "a".repeat(63), "b".repeat(63), "c".repeat(63), "d".repeat(63));
+        StaticUrlReputationPolicy permissive = new StaticUrlReputationPolicy(
+                new StaticUrlReputationPolicy.Config(Set.of(), List.of(".*"), Set.of(), List.of(),
+                        false, 3.65d, false));
+        assertThat(permissive.evaluate("https://" + tooLong + "/a").category())
+                .isEqualTo(StaticUrlReputationPolicy.Category.MALFORMED_URL);
+    }
+
+    @Test
     void repeatedTrailingDotCannotCollapseIntoAllowlistedDomain() {
         StaticUrlReputationPolicy allowlisted = new StaticUrlReputationPolicy(
                 new StaticUrlReputationPolicy.Config(Set.of("trusted.example"), List.of(), Set.of(), List.of(),
@@ -207,6 +217,17 @@ class StaticUrlReputationPolicyTest {
                 Set.of("foo_bar.example"), List.of(), Set.of(), List.of(), false, 3.65d, true))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("host is invalid");
+    }
+
+    @Test
+    void rejectsLossyIdnDomainConfiguration() {
+        for (String domain : List.of("fa\u00df.de", "soft\u00adhyphen.de", "join\u200der.de", "pay\u03c2pal.com")) {
+            assertThatThrownBy(() -> new StaticUrlReputationPolicy.Config(
+                    Set.of(domain), List.of(), Set.of(), List.of(), false, 3.65d, true))
+                    .as(domain)
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("ambiguous IDN mapping");
+        }
     }
 
     @Test
