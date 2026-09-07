@@ -6,6 +6,7 @@ import icu.funkye.clever.plugins.CleverPlugin;
 import icu.funkye.clever.plugins.PluginDecision;
 import icu.funkye.clever.plugins.PluginHook;
 import icu.funkye.clever.plugins.PluginMode;
+import icu.funkye.clever.plugins.ResourcePostFetchContext;
 import icu.funkye.clever.plugins.ResourcePreFetchContext;
 import icu.funkye.clever.security.StaticUrlReputationPolicy;
 import java.util.ArrayList;
@@ -36,15 +37,24 @@ public final class URLReputationPlugin implements CleverPlugin {
     @Override public String description() { return "Applies static allow/deny, HTTPS, entropy and Unicode reputation rules to resource URLs"; }
     @Override public String author() { return "Clever"; }
     @Override public String version() { return "1.0.0"; }
-    @Override public Set<PluginHook> hooks() { return Set.of(PluginHook.RESOURCE_PRE_FETCH); }
+    @Override public Set<PluginHook> hooks() { return Set.of(PluginHook.RESOURCE_PRE_FETCH, PluginHook.RESOURCE_POST_FETCH); }
     @Override public Set<String> tags() { return Set.of("security", "resource", "url-reputation", "contextforge-compatible"); }
     @Override public PluginMode mode() { return config.enabled() ? PluginMode.ENFORCE : PluginMode.DISABLED; }
     @Override public int priority() { return 20; }
 
     @Override
     public PluginDecision onResourcePreFetch(ResourcePreFetchContext context) {
-        StaticUrlReputationPolicy.Decision decision = policy.evaluate(context.uri());
-        if (decision.allowed()) return PluginDecision.allow(context.payload());
+        return evaluate(context.uri(), context.payload());
+    }
+
+    @Override
+    public PluginDecision onResourcePostFetch(ResourcePostFetchContext context) {
+        return evaluate(context.contentUri(), context.content());
+    }
+
+    private PluginDecision evaluate(String uri, JsonNode allowedValue) {
+        StaticUrlReputationPolicy.Decision decision = policy.evaluate(uri);
+        if (decision.allowed()) return PluginDecision.allow(allowedValue);
         return PluginDecision.deny("URL reputation policy blocked resource: "
                 + decision.category().name().toLowerCase(Locale.ROOT));
     }
