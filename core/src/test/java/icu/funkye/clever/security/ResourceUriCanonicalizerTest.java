@@ -44,6 +44,21 @@ class ResourceUriCanonicalizerTest {
     }
 
     @Test
+    void rejectsInvalidHostSyntaxInsteadOfReturningRawAuthority() {
+        for (String value : new String[] {
+                "https://exa!mple.com/a",
+                "https://my..com/a",
+                "https://foo_bar.com/a",
+                "https://-bad.example/a",
+                "https://bad-.example/a"}) {
+            assertThatThrownBy(() -> ResourceUriCanonicalizer.parse(value))
+                    .as(value)
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("host is invalid");
+        }
+    }
+
+    @Test
     void preservesIpv6LiteralSemantics() {
         var parsed = ResourceUriCanonicalizer.parse("https://[2001:db8::1]:8443/a");
         assertThat(ResourceUriCanonicalizer.isIpLiteral(parsed.host())).isTrue();
