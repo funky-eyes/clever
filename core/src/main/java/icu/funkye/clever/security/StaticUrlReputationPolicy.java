@@ -191,7 +191,7 @@ public final class StaticUrlReputationPolicy {
             if (values == null || values.isEmpty()) return Set.of();
             LinkedHashSet<String> result = new LinkedHashSet<>();
             for (String value : values) {
-                String normalized = ResourceUriCanonicalizer.canonicalHost(value);
+                String normalized = ResourceUriCanonicalizer.canonicalDomain(value);
                 if (normalized.isEmpty() || normalized.length() > 253) {
                     throw new IllegalArgumentException("invalid URL reputation domain");
                 }
