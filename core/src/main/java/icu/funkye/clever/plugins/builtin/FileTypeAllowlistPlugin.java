@@ -46,6 +46,13 @@ public final class FileTypeAllowlistPlugin implements CleverPlugin {
 
     @Override
     public PluginDecision onResourcePostFetch(ResourcePostFetchContext context) {
+        // A single resources/read may legally return multiple ResourceContent items with their own URIs.
+        // Re-apply the extension allowlist to each returned item instead of trusting only the parent read URI.
+        String extension = extension(context.contentUri());
+        if (!config.allowedExtensions().isEmpty() && !extension.isEmpty()
+                && !config.allowedExtensions().contains(extension)) {
+            return PluginDecision.deny("Resource file extension is not allowed");
+        }
         String mime = mimeType(context.content());
         if (!config.allowedMimeTypes().isEmpty() && mime != null
                 && !config.allowedMimeTypes().contains(mime.toLowerCase(Locale.ROOT))) {
