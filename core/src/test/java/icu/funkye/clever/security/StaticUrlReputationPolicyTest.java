@@ -78,6 +78,21 @@ class StaticUrlReputationPolicyTest {
     }
 
     @Test
+    void ambiguousEmbeddedIpv4IsMalformedBeforeAllowlistOrDenylist() {
+        StaticUrlReputationPolicy numericPolicy = new StaticUrlReputationPolicy(
+                new StaticUrlReputationPolicy.Config(Set.of("10.0.0.1", "127.0.0.1"), List.of(),
+                        Set.of("9.0.0.1"), List.of(), false, 3.65d, true));
+        for (String uri : List.of(
+                "https://[::ffff:010.0.0.1]/a",
+                "https://[::ffff:00127.0.0.1]/a",
+                "https://[::ffff:127.0.0.01]/a",
+                "https://[::ffff:09.0.0.1]/a")) {
+            assertThat(numericPolicy.evaluate(uri).category()).as(uri)
+                    .isEqualTo(StaticUrlReputationPolicy.Category.MALFORMED_URL);
+        }
+    }
+
+    @Test
     void repeatedTrailingDotCannotCollapseIntoAllowlistedDomain() {
         StaticUrlReputationPolicy allowlisted = new StaticUrlReputationPolicy(
                 new StaticUrlReputationPolicy.Config(Set.of("trusted.example"), List.of(), Set.of(), List.of(),
