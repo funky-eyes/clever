@@ -4,7 +4,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
-import icu.funkye.clever.plugins.PluginDecision;
 import icu.funkye.clever.plugins.ResourcePostFetchContext;
 import icu.funkye.clever.plugins.ResourcePreFetchContext;
 import java.util.Set;
@@ -27,6 +26,19 @@ class FileTypeAllowlistPluginTest {
                 .isFalse();
         assertThat(plugin.onResourcePostFetch(post(content("https://docs.example/file.txt", null))).allowed())
                 .isTrue();
+    }
+
+    @Test
+    void compoundExtensionsMatchTheConfiguredSuffix() {
+        FileTypeAllowlistPlugin plugin = plugin(Set.of(), Set.of(".tar.gz"));
+
+        assertThat(plugin.onResourcePreFetch(pre("https://docs.example/archive.tar.gz")).allowed()).isTrue();
+        assertThat(plugin.onResourcePostFetch(post(content("https://docs.example/archive.tar.gz", null))).allowed())
+                .isTrue();
+        assertThat(plugin.onResourcePostFetch(post(content("https://docs.example/archive.gz", null))).allowed())
+                .isFalse();
+        assertThat(plugin.onResourcePostFetch(post(content("https://docs.example/archive.tar.gz.exe", null))).allowed())
+                .isFalse();
     }
 
     @Test
