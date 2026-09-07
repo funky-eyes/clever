@@ -26,7 +26,7 @@ class StaticUrlReputationPolicyTest {
         StaticUrlReputationPolicy ipAllowlist = new StaticUrlReputationPolicy(
                 new StaticUrlReputationPolicy.Config(Set.of("127.0.0.1"), List.of(), Set.of(), List.of(),
                         false, 3.65d, true));
-        assertThat(ipAllowlist.evaluate("http://127.1/a").category())
+        assertThat(ipAllowlist.evaluate("http://127.0.0.1/a").category())
                 .isEqualTo(StaticUrlReputationPolicy.Category.ALLOWLIST_DOMAIN);
         assertThat(ipAllowlist.evaluate("http://evil.127.0.0.1/a").category())
                 .isEqualTo(StaticUrlReputationPolicy.Category.INSECURE_SCHEME);
@@ -39,10 +39,10 @@ class StaticUrlReputationPolicyTest {
     }
 
     @Test
-    void blocksDomainSubdomainLegacyIpAndPatterns() {
+    void blocksDomainStandardIpAndPatterns() {
         assertThat(policy.evaluate("https://api.bad.example/a").category())
                 .isEqualTo(StaticUrlReputationPolicy.Category.BLOCKED_DOMAIN);
-        assertThat(policy.evaluate("https://127.1/a").category())
+        assertThat(policy.evaluate("https://127.0.0.1/a").category())
                 .isEqualTo(StaticUrlReputationPolicy.Category.BLOCKED_DOMAIN);
         assertThat(policy.evaluate("https://safe.example/crypto-invest").category())
                 .isEqualTo(StaticUrlReputationPolicy.Category.BLOCKED_PATTERN);
@@ -56,6 +56,23 @@ class StaticUrlReputationPolicyTest {
                 "https://foo%40bar.example/a",
                 "https://foo%3A443.example/a")) {
             assertThat(policy.evaluate(uri).category()).as(uri)
+                    .isEqualTo(StaticUrlReputationPolicy.Category.MALFORMED_URL);
+        }
+    }
+
+    @Test
+    void ambiguousNumericIpv4IsMalformedBeforeAllowlistOrDenylist() {
+        StaticUrlReputationPolicy numericPolicy = new StaticUrlReputationPolicy(
+                new StaticUrlReputationPolicy.Config(Set.of("8.0.0.1", "127.0.0.1"), List.of(),
+                        Set.of("10.0.0.1"), List.of(), false, 3.65d, true));
+        for (String uri : List.of(
+                "https://010.0.0.1/a",
+                "https://0177.0.0.1/a",
+                "https://09.0.0.1/a",
+                "https://127.1/a",
+                "https://2130706433/a",
+                "https://0x7f000001/a")) {
+            assertThat(numericPolicy.evaluate(uri).category()).as(uri)
                     .isEqualTo(StaticUrlReputationPolicy.Category.MALFORMED_URL);
         }
     }
