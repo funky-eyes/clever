@@ -258,6 +258,27 @@ class AppBridgeApiE2ETest {
         assertThat(scoped.readCalls).isZero();
     }
 
+    @Test
+    void malformedReadEnvelopeCannotCreateBridgeSession() throws Exception {
+        scoped.malformedReadResult = true;
+        GatewayResponse response = api.createAuthorized(request(Principal.bootstrap(), "/appbridge/sessions", "host-1",
+                "{\"resourceUri\":\"ui://widgets/main\",\"serverId\":\"server-1\"}", Map.of()));
+        assertThat(response.status()).isEqualTo(500);
+        assertThat(sessionCount()).isZero();
+        assertThat(scoped.readCalls).isEqualTo(1);
+    }
+
+    @Test
+    void authoritativeReadMetadataCannotBypassSafeListDescriptor() throws Exception {
+        scoped.unsafeReadMetadata = true;
+        GatewayResponse response = api.createAuthorized(request(Principal.bootstrap(), "/appbridge/sessions", "host-1",
+                "{\"resourceUri\":\"ui://widgets/main\",\"serverId\":\"server-1\"}", Map.of()));
+        assertThat(response.status()).isEqualTo(500);
+        assertThat(sessionCount()).isZero();
+        assertThat(scoped.listCalls).isEqualTo(1);
+        assertThat(scoped.readCalls).isEqualTo(1);
+    }
+
     private long sessionCount() throws Exception {
         try (Connection connection = dataSource.getConnection();
              Statement statement = connection.createStatement();
@@ -302,13 +323,14 @@ class AppBridgeApiE2ETest {
         String boundServerId = "server-1";
         ServerRecord boundServer;
         boolean duplicateResource;
+        boolean malformedReadResult;
+        boolean unsafeReadMetadata;
         void bind(ServerRecord server) { this.boundServer = server; this.boundServerId = server.id(); }
         @Override public ArrayNode listResources(GatewayRequest request) {
             listCalls++;
             ObjectNode ui = JSON.createObjectNode();
             ui.putObject(McpAppsPolicy.EXTENSION_ID)
                     .putObject("csp").putArray("resourceDomains").add("https://static.example.com");
-            ((ObjectNode) ui.path(McpAppsPolicy.EXTENSION_ID)).putArray("sandbox").add("allow-scripts");
             ObjectNode descriptor = JSON.createObjectNode().put("uri", "ui://widgets/main")
                     .put("mimeType", "text/html;profile=mcp-app");
             descriptor.set("extensionMetadata", ui);
@@ -321,7 +343,17 @@ class AppBridgeApiE2ETest {
             if (boundServer == null || !boundServer.resourceIds().contains("resource-1")) {
                 throw new McpServiceException(-32601, "Unknown resource for bound server");
             }
-            return JSON.createObjectNode().put("uri", uri).put("text", "<html>ok</html>");
+            if (malformedReadResult) return JSON.createObjectNode().put("uri", uri).put("text", "<html>bad</html>");
+            ObjectNode result = JSON.createObjectNode();
+            ObjectNode content = result.putArray("contents").addObject();
+            content.put("uri", uri);
+            content.put("mimeType", "text/html;profile=mcp-app");
+            content.put("text", "<html>ok</html>");
+            if (unsafeReadMetadata) {
+                content.putObject("_meta").putObject("ui")
+                        .putObject("csp").putArray("connectDomains").add("*");
+            }
+            return result;
         }
         @Override public JsonNode callAppTool(String name, JsonNode params, GatewayRequest request) {
             appToolCalls++;
