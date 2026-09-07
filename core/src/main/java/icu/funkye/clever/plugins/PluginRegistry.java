@@ -83,23 +83,28 @@ public final class PluginRegistry {
         if (!resourcePolicyHook(hook)) return selected;
 
         // Resource transforms invalidate policy decisions made against an earlier URI/content snapshot. Keep
-        // normal priority ordering inside each phase, but always run non-security transformers before resource
-        // security policy plugins so the latter validate the final value without replaying side-effecting hooks.
+        // normal priority ordering inside each phase, but reserve the terminal phase for trusted in-process
+        // ResourcePolicyBoundary implementations. A declarative "security" tag is intentionally insufficient:
+        // external MCP plugins can choose arbitrary tags and must not be able to move behind the final boundary.
         List<RuntimePlugin> ordered = selected.size() < 2 ? selected : selected.stream()
-                .sorted(Comparator.comparingInt((RuntimePlugin runtime) -> resourceSecurityPhase(runtime) ? 1 : 0)
+                .sorted(Comparator.comparingInt((RuntimePlugin runtime) -> resourcePolicyBoundary(runtime) ? 1 : 0)
                         .thenComparingInt(RuntimePlugin::priority)
                         .thenComparing(runtime -> runtime.descriptor().name()))
                 .toList();
 
-        // The phase ordering is not enough by itself: a misconfigured/custom security plugin running late could
-        // otherwise rewrite identity/type fields after an earlier policy validated them. Wrap every security
-        // resource hook, including the single-plugin case, so protected fields are immutable at runtime.
+        // Security-tagged resource plugins still cannot rewrite protected identity/type fields, even when they
+        // are ordinary transformers in the pre-boundary phase. This preserves the existing security-tag contract
+        // without granting a user-controlled tag terminal execution privileges.
         return ordered.stream().map(runtime -> resourceSecurityPhase(runtime)
                 ? guardResourceSecurity(runtime) : runtime).toList();
     }
 
     private static boolean resourcePolicyHook(PluginHook hook) {
         return hook == PluginHook.RESOURCE_PRE_FETCH || hook == PluginHook.RESOURCE_POST_FETCH;
+    }
+
+    private static boolean resourcePolicyBoundary(RuntimePlugin runtime) {
+        return runtime.plugin() instanceof ResourcePolicyBoundary;
     }
 
     private static boolean resourceSecurityPhase(RuntimePlugin runtime) {
