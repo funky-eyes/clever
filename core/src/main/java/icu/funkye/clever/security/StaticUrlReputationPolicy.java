@@ -12,7 +12,7 @@ import java.util.regex.PatternSyntaxException;
 public final class StaticUrlReputationPolicy {
     private static final int MAX_PATTERNS = 256;
     private static final int MAX_PATTERN_LENGTH = 512;
-    private static final int MAX_URL_CODEPOINTS_FOR_REGEX = 16_384;
+    private static final int MAX_URL_CODEPOINTS = 16_384;
     private final Config config;
     private final List<Pattern> allowedPatterns;
     private final List<Pattern> blockedPatterns;
@@ -24,6 +24,9 @@ public final class StaticUrlReputationPolicy {
     }
 
     public Decision evaluate(String rawUrl) {
+        if (rawUrl != null && rawUrl.codePointCount(0, rawUrl.length()) > MAX_URL_CODEPOINTS) {
+            return Decision.blocked(Category.MALFORMED_URL);
+        }
         final ResourceUriCanonicalizer.ParsedUri parsed;
         try {
             parsed = ResourceUriCanonicalizer.parse(rawUrl);
@@ -59,7 +62,6 @@ public final class StaticUrlReputationPolicy {
 
     private static boolean matchesPattern(String url, List<Pattern> patterns) {
         if (patterns.isEmpty()) return false;
-        if (url.codePointCount(0, url.length()) > MAX_URL_CODEPOINTS_FOR_REGEX) return false;
         for (Pattern pattern : patterns) if (pattern.matcher(url).find()) return true;
         return false;
     }
