@@ -19,8 +19,20 @@ class FileTypeAllowlistPluginTest {
     }
 
     @Test
-    void postFetchRequiresExtensionWhenExtensionAllowlistIsConfigured() {
+    void defaultModePreservesOptionalExtensionEvidence() {
         FileTypeAllowlistPlugin plugin = plugin(Set.of(), Set.of(".txt"));
+
+        assertThat(plugin.onResourcePostFetch(post(content("https://docs.example/download", null))).allowed())
+                .isTrue();
+        assertThat(plugin.onResourcePostFetch(post(content("https://docs.example/file.txt", null))).allowed())
+                .isTrue();
+        assertThat(plugin.onResourcePostFetch(post(content("https://docs.example/file.exe", null))).allowed())
+                .isFalse();
+    }
+
+    @Test
+    void strictModeRequiresConfiguredExtensionEvidence() {
+        FileTypeAllowlistPlugin plugin = strictPlugin(Set.of(), Set.of(".txt"));
 
         assertThat(plugin.onResourcePostFetch(post(content("https://docs.example/download", null))).allowed())
                 .isFalse();
@@ -42,7 +54,7 @@ class FileTypeAllowlistPluginTest {
     }
 
     @Test
-    void postFetchRequiresValidMimeWhenMimeAllowlistIsConfigured() {
+    void defaultModePreservesOptionalMimeEvidenceButRejectsMalformedValues() {
         FileTypeAllowlistPlugin plugin = plugin(Set.of("text/plain"), Set.of());
 
         ObjectNode missing = content("https://docs.example/download", null);
@@ -50,9 +62,19 @@ class FileTypeAllowlistPluginTest {
         wrongType.set("mimeType", JsonNodeFactory.instance.objectNode());
         ObjectNode allowed = content("https://docs.example/download", "text/plain");
 
-        assertThat(plugin.onResourcePostFetch(post(missing)).allowed()).isFalse();
+        assertThat(plugin.onResourcePostFetch(post(missing)).allowed()).isTrue();
         assertThat(plugin.onResourcePostFetch(post(wrongType)).allowed()).isFalse();
         assertThat(plugin.onResourcePostFetch(post(allowed)).allowed()).isTrue();
+    }
+
+    @Test
+    void strictModeRequiresConfiguredMimeEvidence() {
+        FileTypeAllowlistPlugin plugin = strictPlugin(Set.of("text/plain"), Set.of());
+
+        assertThat(plugin.onResourcePostFetch(post(content("https://docs.example/download", null))).allowed())
+                .isFalse();
+        assertThat(plugin.onResourcePostFetch(post(content("https://docs.example/download", "text/plain"))).allowed())
+                .isTrue();
     }
 
     @Test
@@ -75,8 +97,8 @@ class FileTypeAllowlistPluginTest {
     }
 
     @Test
-    void postFetchRequiresEveryConfiguredDimension() {
-        FileTypeAllowlistPlugin plugin = plugin(Set.of("text/plain"), Set.of(".txt"));
+    void strictModeRequiresEveryConfiguredDimension() {
+        FileTypeAllowlistPlugin plugin = strictPlugin(Set.of("text/plain"), Set.of(".txt"));
 
         assertThat(plugin.onResourcePostFetch(post(content("https://docs.example/file.txt", null))).allowed())
                 .isFalse();
@@ -90,6 +112,10 @@ class FileTypeAllowlistPluginTest {
 
     private static FileTypeAllowlistPlugin plugin(Set<String> mimeTypes, Set<String> extensions) {
         return new FileTypeAllowlistPlugin(new FileTypeAllowlistPlugin.Config(true, mimeTypes, extensions));
+    }
+
+    private static FileTypeAllowlistPlugin strictPlugin(Set<String> mimeTypes, Set<String> extensions) {
+        return new FileTypeAllowlistPlugin(new FileTypeAllowlistPlugin.Config(true, mimeTypes, extensions, true));
     }
 
     private static ResourcePreFetchContext pre(String uri) {
