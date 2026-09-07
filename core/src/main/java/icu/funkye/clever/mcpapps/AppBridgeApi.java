@@ -244,9 +244,35 @@ public final class AppBridgeApi {
         if (hasText && !text.isTextual()) {
             throw new IllegalArgumentException("MCP Apps resource text must be a string");
         }
-        if (hasBlob && !blob.isTextual()) {
-            throw new IllegalArgumentException("MCP Apps resource blob must be a base64 string");
+        if (hasBlob) {
+            if (!blob.isTextual() || !validBase64(blob.asText())) {
+                throw new IllegalArgumentException("MCP Apps resource blob must be a valid base64 string");
+            }
         }
+    }
+
+    private static boolean validBase64(String value) {
+        int length = value.length();
+        if (length == 0) return true;
+        int padding = 0;
+        if (value.charAt(length - 1) == '=') {
+            padding = 1;
+            if (length > 1 && value.charAt(length - 2) == '=') padding = 2;
+        }
+        int dataLength = length - padding;
+        for (int i = 0; i < dataLength; i++) {
+            char ch = value.charAt(i);
+            boolean valid = (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z')
+                    || (ch >= '0' && ch <= '9') || ch == '+' || ch == '/';
+            if (!valid) return false;
+        }
+        for (int i = dataLength; i < length; i++) if (value.charAt(i) != '=') return false;
+        if (padding > 0) {
+            if ((length & 3) != 0) return false;
+            int remainder = dataLength & 3;
+            return (padding == 1 && remainder == 3) || (padding == 2 && remainder == 2);
+        }
+        return (length & 3) != 1;
     }
 
     private static boolean allowedMethod(String method) {
