@@ -13,6 +13,22 @@ class ResourceUriCanonicalizerTest {
     }
 
     @Test
+    void canonicalHostAcceptsOnlyHostSyntax() {
+        assertThat(ResourceUriCanonicalizer.canonicalHost("[::1]")).isEqualTo("0:0:0:0:0:0:0:1");
+        assertThat(ResourceUriCanonicalizer.canonicalHost("2001:db8::1")).isEqualTo("2001:db8:0:0:0:0:0:1");
+        for (String value : new String[] {
+                "trusted.example:443",
+                "trusted.example:evil",
+                "[::1]:443",
+                "[::1].evil",
+                "[trusted.example]"}) {
+            assertThatThrownBy(() -> ResourceUriCanonicalizer.canonicalHost(value))
+                    .as(value)
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+    }
+
+    @Test
     void rejectsAmbiguousNumericIpv4Spellings() {
         for (String value : new String[] {
                 "2130706433",
@@ -168,6 +184,19 @@ class ResourceUriCanonicalizerTest {
                     .isInstanceOf(IllegalArgumentException.class)
                     .hasMessageContaining("ambiguous embedded IPv4 syntax");
         }
+    }
+
+    @Test
+    void boundsHttpDnsHostLengthWithoutConstrainingCustomSchemes() {
+        String valid = String.join(".", "a".repeat(63), "b".repeat(63), "c".repeat(63), "d".repeat(61));
+        String tooLong = String.join(".", "a".repeat(63), "b".repeat(63), "c".repeat(63), "d".repeat(63));
+        assertThat(valid).hasSize(253);
+        assertThat(tooLong).hasSize(255);
+        assertThat(ResourceUriCanonicalizer.parse("https://" + valid + "/a").host()).isEqualTo(valid);
+        assertThatThrownBy(() -> ResourceUriCanonicalizer.parse("https://" + tooLong + "/a"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("host is too long");
+        assertThat(ResourceUriCanonicalizer.parse("demo://" + tooLong + "/a").host()).isEqualTo(tooLong);
     }
 
     @Test
