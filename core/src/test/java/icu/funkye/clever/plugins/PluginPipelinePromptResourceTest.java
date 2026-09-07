@@ -67,10 +67,12 @@ class PluginPipelinePromptResourceTest {
             ObjectNode missingPayload = resourceResult(JSON.createObjectNode().put("uri", "demo://r"));
             ObjectNode duplicatePayload = resourceResult(JSON.createObjectNode()
                     .put("uri", "demo://r").put("text", "hello").put("blob", "aGVsbG8="));
-            ObjectNode wrongText = resourceResult(JSON.createObjectNode()
-                    .put("uri", "demo://r").set("text", JSON.createObjectNode()));
-            ObjectNode wrongBlob = resourceResult(JSON.createObjectNode()
-                    .put("uri", "demo://r").set("blob", JSON.createArrayNode()));
+            ObjectNode wrongTextContent = JSON.createObjectNode().put("uri", "demo://r");
+            wrongTextContent.set("text", JSON.createObjectNode());
+            ObjectNode wrongText = resourceResult(wrongTextContent);
+            ObjectNode wrongBlobContent = JSON.createObjectNode().put("uri", "demo://r");
+            wrongBlobContent.set("blob", JSON.createArrayNode());
+            ObjectNode wrongBlob = resourceResult(wrongBlobContent);
             ObjectNode wrongMime = resourceResult(JSON.createObjectNode()
                     .put("uri", "demo://r").put("text", "hello").put("mimeType", 1));
 
