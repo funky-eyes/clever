@@ -58,6 +58,36 @@ class DisabledGatewayExactResolutionTest {
     }
 
     @Test
+    void inactiveFederatedEntitiesAreHiddenAndUnknown() throws Exception {
+        ToolRecord tool = new ToolRecord("tool-off", "g-on", "inactive-tool", null,
+                JSON.createObjectNode().put("type", "object"), null, null, JSON.createObjectNode(), false,
+                Visibility.PUBLIC, null, "system", 1, 1, 0);
+        ResourceRecord resource = new ResourceRecord("resource-off", "g-on", "demo://inactive", "inactive-resource",
+                null, "text/plain", JSON.createObjectNode(), false, Visibility.PUBLIC, null, "system", 1, 1, 0);
+        PromptRecord prompt = new PromptRecord("prompt-off", "g-on", "inactive-prompt", null,
+                JSON.createArrayNode(), JSON.createObjectNode(), false, Visibility.PUBLIC, null, "system", 1, 1, 0);
+        RegistryMcpGatewayService service = new RegistryMcpGatewayService(
+                new FixedRegistry(List.of(gateway("g-on", true)), List.of(tool), List.of(resource), List.of(prompt)),
+                null, disabledTasks());
+        GatewayRequest request = request(admin());
+        ObjectNode toolParams = JSON.createObjectNode();
+        toolParams.set("arguments", JSON.createObjectNode());
+
+        assertThat(service.listTools(request)).isEmpty();
+        assertThat(service.listResources(request)).isEmpty();
+        assertThat(service.listPrompts(request)).isEmpty();
+        assertThatThrownBy(() -> service.callTool("inactive-tool", toolParams, request))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("Unknown tool");
+        assertThatThrownBy(() -> service.readResource("demo://inactive", JSON.createObjectNode(), request))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("Unknown resource");
+        assertThatThrownBy(() -> service.getPrompt("inactive-prompt", JSON.createObjectNode(), request))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("Unknown prompt");
+    }
+
+    @Test
     void disabledFederatedResourceDoesNotCollideWithLocalResource() throws Exception {
         String uri = "demo://safe";
         ResourceRecord ghost = new ResourceRecord("resource-ghost", "g-off", uri, "ghost-resource",
@@ -67,6 +97,24 @@ class DisabledGatewayExactResolutionTest {
                 Visibility.PUBLIC, null, "system", 1, 1, 0);
         RegistryMcpGatewayService service = new RegistryMcpGatewayService(
                 new FixedRegistry(List.of(gateway("g-off", false)), List.of(), List.of(ghost), List.of()),
+                null, disabledTasks(), null, null, new FixedLocalCatalog(local), null);
+        GatewayRequest request = request(admin());
+
+        assertThat(service.listResources(request)).hasSize(1);
+        assertThat(service.readResource(uri, JSON.createObjectNode(), request)
+                .path("contents").path(0).path("text").asText()).isEqualTo("local-content");
+    }
+
+    @Test
+    void inactiveFederatedResourceDoesNotCollideWithLocalResource() throws Exception {
+        String uri = "demo://local-wins";
+        ResourceRecord ghost = new ResourceRecord("resource-off", "g-on", uri, "inactive-resource",
+                null, "text/plain", JSON.createObjectNode(), false, Visibility.PUBLIC, null, "system", 1, 1, 0);
+        LocalResourceRecord local = new LocalResourceRecord("resource-local", uri, "local-resource", null,
+                "text/plain", "local-content", JSON.createObjectNode(), true,
+                Visibility.PUBLIC, null, "system", 1, 1, 0);
+        RegistryMcpGatewayService service = new RegistryMcpGatewayService(
+                new FixedRegistry(List.of(gateway("g-on", true)), List.of(), List.of(ghost), List.of()),
                 null, disabledTasks(), null, null, new FixedLocalCatalog(local), null);
         GatewayRequest request = request(admin());
 
