@@ -158,6 +158,14 @@ public final class McpAppsPolicy {
         if (value.isEmpty() || FORBIDDEN_CSP.contains(lower)) {
             throw new IllegalArgumentException("forbidden MCP Apps CSP source: " + value);
         }
+        // Hosts concatenate these values into CSP directives. Reject delimiter/source-injection characters before
+        // URI parsing, matching the official MCP Apps host hardening rather than assuming URI syntax is sufficient.
+        for (int i = 0; i < value.length(); i++) {
+            char ch = value.charAt(i);
+            if (ch == ';' || ch == '\'' || ch == '"' || Character.isWhitespace(ch)) {
+                throw new IllegalArgumentException("forbidden MCP Apps CSP source: " + value);
+            }
+        }
         URI uri;
         try { uri = URI.create(value); }
         catch (IllegalArgumentException e) { throw new IllegalArgumentException("invalid MCP Apps CSP source", e); }
