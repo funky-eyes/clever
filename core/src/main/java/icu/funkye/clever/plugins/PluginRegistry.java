@@ -15,6 +15,8 @@ import org.slf4j.LoggerFactory;
 /** Installed-plugin catalog with optional JDBC-authoritative runtime mode overrides. */
 public final class PluginRegistry {
     private static final Logger LOG = LoggerFactory.getLogger(PluginRegistry.class);
+    private static final String RESOURCE_SECURITY_TRANSFORM_DENIAL =
+            "Resource security plugin attempted to rewrite protected resource identity";
     private final boolean configuredGloballyEnabled;
     private final List<PluginDescriptor> configuredPlugins;
     private final List<RuntimePlugin> runtimePlugins;
@@ -79,16 +81,22 @@ public final class PluginRegistry {
         if (!effectiveGlobal(snapshot)) return List.of();
         List<RuntimePlugin> selected = runtimePlugins.stream().map(runtime -> effective(runtime, snapshot))
                 .filter(v -> v.mode() != PluginMode.DISABLED && v.hooks().contains(hook)).toList();
-        if (!resourcePolicyHook(hook) || selected.size() < 2) return selected;
+        if (!resourcePolicyHook(hook)) return selected;
 
         // Resource transforms invalidate policy decisions made against an earlier URI/content snapshot. Keep
         // normal priority ordering inside each phase, but always run non-security transformers before resource
         // security policy plugins so the latter validate the final value without replaying side-effecting hooks.
-        return selected.stream()
+        List<RuntimePlugin> ordered = selected.size() < 2 ? selected : selected.stream()
                 .sorted(Comparator.comparingInt((RuntimePlugin runtime) -> resourceSecurityPhase(runtime) ? 1 : 0)
                         .thenComparingInt(RuntimePlugin::priority)
                         .thenComparing(runtime -> runtime.descriptor().name()))
                 .toList();
+
+        // The phase ordering is not enough by itself: a misconfigured/custom security plugin running late could
+        // otherwise rewrite identity/type fields after an earlier policy validated them. Wrap every security
+        // resource hook, including the single-plugin case, so protected fields are immutable at runtime.
+        return ordered.stream().map(runtime -> resourceSecurityPhase(runtime)
+                ? guardResourceSecurity(runtime) : runtime).toList();
     }
 
     private static boolean resourcePolicyHook(PluginHook hook) {
@@ -97,6 +105,53 @@ public final class PluginRegistry {
 
     private static boolean resourceSecurityPhase(RuntimePlugin runtime) {
         return runtime.descriptor().tags().stream().anyMatch(tag -> "security".equalsIgnoreCase(tag));
+    }
+
+    private static RuntimePlugin guardResourceSecurity(RuntimePlugin runtime) {
+        return new RuntimePlugin(runtime.descriptor(), new ResourceSecurityGuard(runtime.plugin()), runtime.mode(),
+                runtime.priority(), runtime.hooks());
+    }
+
+    private static final class ResourceSecurityGuard implements CleverPlugin {
+        private final CleverPlugin delegate;
+
+        private ResourceSecurityGuard(CleverPlugin delegate) {
+            this.delegate = Objects.requireNonNull(delegate, "delegate");
+        }
+
+        @Override public String name() { return delegate.name(); }
+
+        @Override
+        public PluginDecision onResourcePreFetch(ResourcePreFetchContext context) {
+            PluginDecision decision = delegate.onResourcePreFetch(context);
+            if (decision == null || !decision.allowed() || decision.value() == null || !decision.value().isObject()) {
+                return decision;
+            }
+            JsonNode candidate = decision.value().get("uri");
+            if (candidate != null && candidate.isTextual()
+                    && !context.uri().equals(candidate.asText().trim())) {
+                return PluginDecision.deny(RESOURCE_SECURITY_TRANSFORM_DENIAL);
+            }
+            return decision;
+        }
+
+        @Override
+        public PluginDecision onResourcePostFetch(ResourcePostFetchContext context) {
+            PluginDecision decision = delegate.onResourcePostFetch(context);
+            if (decision == null || !decision.allowed() || decision.value() == null || !decision.value().isObject()) {
+                return decision;
+            }
+            if (protectedFieldChanged(context.content(), decision.value(), "uri")
+                    || protectedFieldChanged(context.content(), decision.value(), "mimeType")
+                    || protectedFieldChanged(context.content(), decision.value(), "mime_type")) {
+                return PluginDecision.deny(RESOURCE_SECURITY_TRANSFORM_DENIAL);
+            }
+            return decision;
+        }
+
+        private static boolean protectedFieldChanged(JsonNode before, JsonNode after, String field) {
+            return !Objects.equals(before.get(field), after.get(field));
+        }
     }
 
     /** Resolve installed code independent of runtime enablement; bindings may enable a disabled plugin. */
