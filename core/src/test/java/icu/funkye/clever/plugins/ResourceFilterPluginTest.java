@@ -62,6 +62,23 @@ class ResourceFilterPluginTest {
     }
 
     @Test
+    void deniesLossyIdnAndOverlongHttpHosts() {
+        ResourceFilterPlugin strict = new ResourceFilterPlugin(new ResourceFilterPlugin.Config(
+                true, 128, Set.of("https"), Set.of(), List.of()));
+        String tooLong = String.join(".", "a".repeat(63), "b".repeat(63), "c".repeat(63), "d".repeat(63));
+        for (String uri : List.of(
+                "https://fa\u00df.de/a",
+                "https://soft\u00adhyphen.de/a",
+                "https://join\u200der.de/a",
+                "https://pay\u03c2pal.com/a",
+                "https://" + tooLong + "/a")) {
+            var context = new ResourcePreFetchContext(uri, JsonNodeFactory.instance.objectNode(),
+                    null, "anonymous", Set.of(), Set.of(), "", "model");
+            assertThat(strict.onResourcePreFetch(context).allowed()).as(uri).isFalse();
+        }
+    }
+
+    @Test
     void blocksStandardAndMappedLoopbackHosts() {
         ResourceFilterPlugin ipPlugin = new ResourceFilterPlugin(new ResourceFilterPlugin.Config(
                 true, 128, Set.of("https"), Set.of("127.0.0.1"), List.of()));
@@ -126,6 +143,17 @@ class ResourceFilterPluginTest {
         var context = new ResourcePostFetchContext("https://docs.example/a.txt", content,
                 null, "anonymous", Set.of(), Set.of(), "", "model");
         assertThat(tiny.onResourcePostFetch(context).allowed()).isFalse();
+    }
+
+    @Test
+    void rejectsLossyIdnBlockedDomainConfiguration() {
+        for (String domain : List.of("fa\u00df.de", "soft\u00adhyphen.de", "join\u200der.de", "pay\u03c2pal.com")) {
+            assertThatThrownBy(() -> new ResourceFilterPlugin.Config(
+                    true, 128, Set.of("https"), Set.of(domain), List.of()))
+                    .as(domain)
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("ambiguous IDN mapping");
+        }
     }
 
     @Test
