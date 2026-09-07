@@ -33,6 +33,20 @@ class ResourceFilterPluginTest {
     }
 
     @Test
+    void deniesAmbiguousAuthorityInsteadOfPropagatingParserFailure() {
+        for (String uri : List.of(
+                "https://exa%6Dple.com/a",
+                "https://foo+bar.example/a",
+                "https://foo%40bar.example/a",
+                "https://foo%3A443.example/a")) {
+            var context = new ResourcePreFetchContext(uri, JsonNodeFactory.instance.objectNode(),
+                    null, "anonymous", Set.of(), Set.of(), "", "model");
+            PluginDecision decision = plugin.onResourcePreFetch(context);
+            assertThat(decision.allowed()).as(uri).isFalse();
+        }
+    }
+
+    @Test
     void canonicalizesLegacyIpv4Spellings() {
         ResourceFilterPlugin ipPlugin = new ResourceFilterPlugin(new ResourceFilterPlugin.Config(
                 true, 128, Set.of("https"), Set.of("127.0.0.1"), List.of()));
