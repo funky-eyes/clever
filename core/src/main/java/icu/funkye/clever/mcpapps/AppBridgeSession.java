@@ -8,5 +8,15 @@ public record AppBridgeSession(
         String serverId,
         String resourceUri,
         long createdAt,
-        long expiresAt) {
+        long expiresAt,
+        AppBridgeLifecycleState lifecycleState) {
+
+    public AppBridgeSession {
+        if (lifecycleState == null) throw new IllegalArgumentException("AppBridge lifecycle state is required");
+    }
+
+    AppBridgeSession withLifecycleState(AppBridgeLifecycleState state) {
+        return new AppBridgeSession(id, principalSubject, mcpSessionId, serverId, resourceUri,
+                createdAt, expiresAt, state);
+    }
 }
