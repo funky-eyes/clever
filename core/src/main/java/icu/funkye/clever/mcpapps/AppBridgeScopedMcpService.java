@@ -6,6 +6,12 @@ import icu.funkye.clever.routing.GatewayRequest;
 
 /** Narrow adapter used by AppBridge so it reuses the normal server-scoped MCP execution path. */
 public interface AppBridgeScopedMcpService {
+    /**
+     * Apply the same policy-only pre-request gate used by the normal MCP transport, but with AppBridge audience.
+     * Lightweight adapters default to no-op; production scoped services must override this when policy is enabled.
+     */
+    default void beforeAppRequest(String method, boolean notification, GatewayRequest request) throws Exception {}
+
     ArrayNode listResources(GatewayRequest request) throws Exception;
 
     /**
