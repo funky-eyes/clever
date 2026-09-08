@@ -200,7 +200,8 @@ class AppBridgePreRequestPolicyTest {
 
         @Override
         public void beforeAppRequest(String method, boolean notification, GatewayRequest request) throws Exception {
-            if ("ui/initialize".equals(method) || "ui/notifications/initialized".equals(method)) return;
+            if ("resources/list".equals(method) || "resources/read".equals(method)
+                    || "ui/initialize".equals(method) || "ui/notifications/initialized".equals(method)) return;
             deniedPreRequestCalls++;
             throw new McpServiceException(-32003, "blocked by app pre-request");
         }
