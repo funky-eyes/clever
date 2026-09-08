@@ -19,6 +19,7 @@ import icu.funkye.clever.servers.ServerStore;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.LongSupplier;
 
 /**
@@ -30,6 +31,7 @@ public final class AppBridgeApi {
     private static final String HOST_SESSION_HEADER = "Mcp-Session-Id";
     private static final String HOST_NAME = "clever";
     private static final String HOST_VERSION = "0.3.0-SNAPSHOT";
+    private static final Set<String> DISPLAY_MODES = Set.of("inline", "fullscreen", "pip");
 
     @FunctionalInterface
     public interface ScopedServiceFactory {
@@ -162,11 +164,11 @@ public final class AppBridgeApi {
         boolean hasId = body.has("id");
         boolean supportedMethod = allowedMethod(method);
         boolean declaredNotification = notificationMethod(method);
-        if (!supportedMethod && hasId) {
-            return rpcError(id, -32601, "Unsupported AppBridge method");
-        }
         if (declaredNotification && hasId) {
             return rpcError(id, -32600, method + " must not contain id");
+        }
+        if (!supportedMethod && hasId) {
+            return rpcError(id, -32601, "Unsupported AppBridge method");
         }
         // Per JSON-RPC, every no-id method envelope is a notification. Request-only methods such as tools/call are
         // therefore never dispatched without an id, but they still cross authentication/session and MCP_PRE_REQUEST
@@ -179,6 +181,13 @@ public final class AppBridgeApi {
             return rpcError(id, -32602, "AppBridge params must be an object");
         }
         JsonNode params = rawParams != null && rawParams.isObject() ? rawParams : JSON.createObjectNode();
+        if ("ui/initialize".equals(method)) {
+            try {
+                validateInitializeParams(params);
+            } catch (McpServiceException e) {
+                return rpcError(id, e.code(), safeMessage(e));
+            }
+        }
 
         Principal principal = request.principal();
         // resources.read is the session-level capability: without current access to the UI resource that minted
@@ -279,8 +288,9 @@ public final class AppBridgeApi {
         try {
             return switch (method) {
                 case "ui/initialize" -> {
-                    // Validate parameters before changing lifecycle state, then win/confirm the lifecycle CAS before
-                    // consulting discovery. A stale cross-replica initialize therefore cannot read the APP tool catalog.
+                    // The envelope and stable handshake capability shapes were validated before any authorization/store
+                    // work. Win/confirm the lifecycle CAS before consulting discovery so a stale cross-replica initialize
+                    // cannot read the APP tool catalog.
                     ObjectNode result = initializeResult(params);
                     Optional<AppBridgeSession> started = sessions.beginInitialization(session, clock.getAsLong());
                     if (started.isEmpty()) {
@@ -361,7 +371,7 @@ public final class AppBridgeApi {
         return result;
     }
 
-    private static ObjectNode initializeResult(JsonNode params) throws McpServiceException {
+    private static void validateInitializeParams(JsonNode params) throws McpServiceException {
         JsonNode protocolVersion = params.get("protocolVersion");
         if (protocolVersion == null || !protocolVersion.isTextual() || protocolVersion.asText().isBlank()) {
             throw new McpServiceException(-32602, "MCP Apps protocolVersion is required");
@@ -376,9 +386,55 @@ public final class AppBridgeApi {
         if (appCapabilities == null || !appCapabilities.isObject()) {
             throw new McpServiceException(-32602, "MCP Apps appCapabilities must be an object");
         }
+        validateAppCapabilities(appCapabilities);
+    }
 
+    private static void validateAppCapabilities(JsonNode appCapabilities) throws McpServiceException {
+        JsonNode experimental = appCapabilities.get("experimental");
+        if (experimental != null) {
+            if (!experimental.isObject()) {
+                throw new McpServiceException(-32602, "MCP Apps appCapabilities.experimental must be an object");
+            }
+            var fields = experimental.fields();
+            while (fields.hasNext()) {
+                var entry = fields.next();
+                if (!entry.getValue().isObject()) {
+                    throw new McpServiceException(-32602,
+                            "MCP Apps appCapabilities.experimental values must be objects");
+                }
+            }
+        }
+
+        JsonNode tools = appCapabilities.get("tools");
+        if (tools != null) {
+            if (!tools.isObject()) {
+                throw new McpServiceException(-32602, "MCP Apps appCapabilities.tools must be an object");
+            }
+            JsonNode listChanged = tools.get("listChanged");
+            if (listChanged != null && !listChanged.isBoolean()) {
+                throw new McpServiceException(-32602,
+                        "MCP Apps appCapabilities.tools.listChanged must be boolean");
+            }
+        }
+
+        JsonNode modes = appCapabilities.get("availableDisplayModes");
+        if (modes != null) {
+            if (!modes.isArray()) {
+                throw new McpServiceException(-32602,
+                        "MCP Apps appCapabilities.availableDisplayModes must be an array");
+            }
+            for (JsonNode mode : modes) {
+                if (!mode.isTextual() || !DISPLAY_MODES.contains(mode.asText())) {
+                    throw new McpServiceException(-32602,
+                            "MCP Apps availableDisplayModes entries must be inline, fullscreen or pip");
+                }
+            }
+        }
+    }
+
+    private static ObjectNode initializeResult(JsonNode params) {
         ObjectNode result = JSON.createObjectNode();
-        String requestedVersion = protocolVersion.asText();
+        String requestedVersion = params.path("protocolVersion").asText();
         result.put("protocolVersion", McpAppsPolicy.EXTENSION_VERSION.equals(requestedVersion)
                 ? requestedVersion : McpAppsPolicy.EXTENSION_VERSION);
         ObjectNode hostInfo = result.putObject("hostInfo");
@@ -526,7 +582,11 @@ public final class AppBridgeApi {
     }
 
     private static boolean notificationMethod(String method) {
-        return "notifications/message".equals(method) || "ui/notifications/initialized".equals(method);
+        return switch (method) {
+            case "notifications/message", "ui/notifications/initialized", "ui/notifications/size-changed",
+                    "ui/notifications/sandbox-proxy-ready", "ui/notifications/request-teardown" -> true;
+            default -> false;
+        };
     }
 
     private static boolean allowedMethod(String method) {
