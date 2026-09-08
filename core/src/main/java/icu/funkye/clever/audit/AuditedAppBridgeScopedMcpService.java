@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import icu.funkye.clever.mcpapps.AppBridgeScopedMcpService;
 import icu.funkye.clever.routing.GatewayRequest;
 import java.util.Objects;
+import java.util.function.Supplier;
 
 /**
  * Data-plane audit decorator for MCP Apps/AppBridge.
@@ -54,19 +55,40 @@ public final class AuditedAppBridgeScopedMcpService implements AppBridgeScopedMc
 
     @Override
     public JsonNode readResource(String uri, JsonNode params, GatewayRequest request) throws Exception {
-        return audit.execute(request, serverId, "resources/read", DataPlaneAuditService.resource(uri),
+        return execute(request, "resources/read", () -> DataPlaneAuditService.resource(uri),
                 () -> delegate.readResource(uri, params, request));
     }
 
     @Override
     public JsonNode readAppResource(String uri, JsonNode params, GatewayRequest request) throws Exception {
-        return audit.execute(request, serverId, "resources/read", DataPlaneAuditService.resource(uri),
+        return execute(request, "resources/read", () -> DataPlaneAuditService.resource(uri),
                 () -> delegate.readAppResource(uri, params, request));
     }
 
     @Override
     public JsonNode callAppTool(String name, JsonNode params, GatewayRequest request) throws Exception {
-        return audit.execute(request, serverId, "tools/call", DataPlaneAuditService.tool(name),
+        return execute(request, "tools/call", () -> DataPlaneAuditService.tool(name),
                 () -> delegate.callAppTool(name, params, request));
     }
+
+    private <T> T execute(GatewayRequest request, String method,
+                          Supplier<DataPlaneAuditService.AuditTarget> targetSupplier,
+                          ThrowingSupplier<T> operation) throws Exception {
+        if (!audit.enabled()) return operation.get();
+        DataPlaneAuditService.AuditTarget target = targetSupplier.get();
+        try {
+            T result = operation.get();
+            audit.success(request, serverId, method, target);
+            return result;
+        } catch (Exception failure) {
+            audit.failure(request, serverId, method, target, failure);
+            throw failure;
+        } catch (Error failure) {
+            audit.failure(request, serverId, method, target, failure);
+            throw failure;
+        }
+    }
+
+    @FunctionalInterface
+    private interface ThrowingSupplier<T> { T get() throws Exception; }
 }
