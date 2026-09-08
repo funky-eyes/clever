@@ -60,7 +60,9 @@ class AppBridgeDiscoveryTest {
         assertThat(resourcesBody.path("result").path("resources")).hasSize(1);
         assertThat(resourcesBody.path("result").path("resources").get(0).path("uri").asText())
                 .isEqualTo("ui://widgets/main");
-        assertThat(scoped.resourceListCalls).isEqualTo(2);
+        // Session creation resolves once, then every RPC revalidates the bound UI resource. resources/list itself
+        // performs one additional catalog read after that binding check.
+        assertThat(scoped.resourceListCalls).isEqualTo(4);
 
         GatewayResponse read = api.rpcAuthorized(resourceReadRequest(appId, principal));
         JsonNode readBody = JSON.readTree(read.body());
