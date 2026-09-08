@@ -101,8 +101,13 @@ public final class McpAppsPolicy {
         return visibleTo(extensionMetadata, "app");
     }
 
-    private static boolean visibleTo(JsonNode extensionMetadata, String audience) {
+    private boolean visibleTo(JsonNode extensionMetadata, String audience) {
         try {
+            // Data-plane audience filtering is also the last line of defense for persisted/federated metadata that
+            // may predate current write-time validation. When MCP Apps is enabled, validate the complete Tool UI
+            // contract (resourceUri plus resource-only fields), not just the visibility array, before surfacing or
+            // resolving a Tool by name. Missing UI metadata remains the stable model+app default.
+            if (enabled) validateToolExtensionMetadata(extensionMetadata);
             JsonNode ui = uiMetadata(extensionMetadata, false);
             if (ui == null) return true;
             return toolVisibility(ui).contains(audience);
