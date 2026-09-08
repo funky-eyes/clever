@@ -3,6 +3,8 @@ package icu.funkye.clever.upstream;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sun.net.httpserver.HttpServer;
 import icu.funkye.clever.mcp.McpServiceException;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
@@ -24,6 +26,8 @@ import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 
 class McpUpstreamClientTest {
+    private static final ObjectMapper JSON = new ObjectMapper();
+
     @Test
     void boundedReaderAcceptsExactLimitAndRejectsOverflow() throws Exception {
         byte[] exact = "12345678".getBytes(StandardCharsets.UTF_8);
@@ -33,6 +37,81 @@ class McpUpstreamClientTest {
         assertThatThrownBy(() -> McpUpstreamClient.readBounded(new ByteArrayInputStream(exact), exact.length - 1))
                 .isInstanceOf(McpServiceException.class)
                 .hasMessageContaining("CLEVER_UPSTREAM_MAX_RESPONSE_BYTES");
+    }
+
+    @Test
+    void appBridgeNonToolCallsDropMcpParameterHeadersBeforeUpstream() throws Exception {
+        AtomicReference<String> mirroredTenant = new AtomicReference<>();
+        AtomicReference<String> traceparent = new AtomicReference<>();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/mcp", exchange -> {
+            try {
+                mirroredTenant.set(exchange.getRequestHeaders().getFirst("Mcp-Param-Tenant"));
+                traceparent.set(exchange.getRequestHeaders().getFirst("traceparent"));
+                byte[] response = completeResponse("1");
+                exchange.getResponseHeaders().set("content-type", "application/json");
+                exchange.sendResponseHeaders(200, response.length);
+                exchange.getResponseBody().write(response);
+            } finally {
+                exchange.close();
+            }
+        });
+        server.start();
+        try {
+            McpUpstreamClient client = clientForLoopback();
+            GatewayRecord gateway = gateway(server);
+            GatewayRequest appBridge = new GatewayRequest("POST", "/appbridge/sessions/bridge-1/rpc", null,
+                    Map.of(
+                            "mcp-param-tenant", List.of("caller-controlled"),
+                            "traceparent", List.of("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")),
+                    new byte[0], null);
+            ObjectNode params = JSON.createObjectNode().put("uri", "ui://widgets/main");
+
+            assertThat(client.invoke(gateway, "resources/read", "ui://widgets/main", params, appBridge)).isNotNull();
+
+            assertThat(mirroredTenant.get()).isNull();
+            assertThat(traceparent.get()).isEqualTo("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void appBridgeToolCallsPreserveHostDerivedMcpParameterHeaders() throws Exception {
+        AtomicReference<String> mirroredTenant = new AtomicReference<>();
+        AtomicReference<String> traceparent = new AtomicReference<>();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/mcp", exchange -> {
+            try {
+                mirroredTenant.set(exchange.getRequestHeaders().getFirst("Mcp-Param-Tenant"));
+                traceparent.set(exchange.getRequestHeaders().getFirst("traceparent"));
+                byte[] response = completeResponse("1");
+                exchange.getResponseHeaders().set("content-type", "application/json");
+                exchange.sendResponseHeaders(200, response.length);
+                exchange.getResponseBody().write(response);
+            } finally {
+                exchange.close();
+            }
+        });
+        server.start();
+        try {
+            McpUpstreamClient client = clientForLoopback();
+            GatewayRecord gateway = gateway(server);
+            GatewayRequest appBridge = new GatewayRequest("POST", "/appbridge/sessions/bridge-1/rpc", null,
+                    Map.of(
+                            "mcp-param-tenant", List.of("policy-derived"),
+                            "traceparent", List.of("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")),
+                    new byte[0], null);
+            ObjectNode params = JSON.createObjectNode().put("name", "helper");
+            params.set("arguments", JSON.createObjectNode().put("tenant", "policy-derived"));
+
+            assertThat(client.invoke(gateway, "tools/call", "helper", params, appBridge)).isNotNull();
+
+            assertThat(mirroredTenant.get()).isEqualTo("policy-derived");
+            assertThat(traceparent.get()).isEqualTo("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01");
+        } finally {
+            server.stop(0);
+        }
     }
 
     @Test
@@ -126,5 +205,26 @@ class McpUpstreamClientTest {
         } finally {
             server.stop(0);
         }
+    }
+
+    private static McpUpstreamClient clientForLoopback() {
+        HttpClient http = HttpClient.newHttpClient();
+        UpstreamTargetPolicy policy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
+        GatewayOAuthTokenProvider oauth = new GatewayOAuthTokenProvider(
+                http, Duration.ofSeconds(5), 64 * 1024, 0, policy);
+        return new McpUpstreamClient(http, Duration.ofSeconds(5), 64 * 1024,
+                policy, oauth, PlatformRuntimeMetrics.disabled(), TelemetryTracer.disabled());
+    }
+
+    private static GatewayRecord gateway(HttpServer server) {
+        return new GatewayRecord("g1", "gateway",
+                "http://127.0.0.1:" + server.getAddress().getPort() + "/mcp", "streamable-http", "open", null,
+                true, Visibility.PUBLIC, null, null, Map.of(), List.of(), 1, 1, 1, 0, 0, 0);
+    }
+
+    private static byte[] completeResponse(String id) {
+        return ("{\"jsonrpc\":\"2.0\",\"id\":\"" + id
+                + "\",\"result\":{\"resultType\":\"complete\"}}")
+                .getBytes(StandardCharsets.UTF_8);
     }
 }
