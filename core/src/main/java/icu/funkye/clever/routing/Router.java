@@ -11,6 +11,9 @@ import java.util.Objects;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 public final class Router {
+    private static final List<String> TRANSPORT_SECURITY_HEADERS = List.of(
+            "host", "origin", "authorization", "clever-workload-authorization", "mcp-session-id");
+
     private final List<Route> routes = new CopyOnWriteArrayList<>();
     private final PlatformRuntimeMetrics metrics;
     private final TelemetryTracer tracer;
@@ -34,7 +37,11 @@ public final class Router {
         this.httpPlugins = Objects.requireNonNull(httpPlugins, "httpPlugins");
     }
 
-    public GatewayRequest beforeHttp(GatewayRequest request) { return httpPlugins.beforeHttp(request); }
+    public GatewayRequest beforeHttp(GatewayRequest request) {
+        GatewayRequest transformed = httpPlugins.beforeHttp(request);
+        return restoreTransportSecurityHeaders(request, transformed);
+    }
+
     public GatewayResponse afterHttp(GatewayRequest request, GatewayResponse response) {
         return httpPlugins.afterHttp(request, response);
     }
@@ -85,6 +92,20 @@ public final class Router {
                 span.close();
             }
         };
+    }
+
+    private static GatewayRequest restoreTransportSecurityHeaders(GatewayRequest original, GatewayRequest transformed) {
+        Map<String, List<String>> headers = new LinkedHashMap<>(transformed.headers());
+        boolean changed = false;
+        for (String header : TRANSPORT_SECURITY_HEADERS) {
+            List<String> originalValues = original.headerValues(header);
+            List<String> transformedValues = transformed.headerValues(header);
+            if (originalValues.equals(transformedValues)) continue;
+            changed = true;
+            if (originalValues.isEmpty()) headers.remove(header);
+            else headers.put(header, originalValues);
+        }
+        return changed ? transformed.withHeaders(headers) : transformed;
     }
 
     private record Route(String method, PathPattern pattern, GatewayHandler handler) {
