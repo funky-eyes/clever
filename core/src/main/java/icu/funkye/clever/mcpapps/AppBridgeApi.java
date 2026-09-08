@@ -357,6 +357,10 @@ public final class AppBridgeApi {
                 || !AccessPolicy.canSee(principal, server.visibility(), server.teamId(), server.ownerId())) {
             return new ServerAccess(null, ApiSecurity.error(404, "Server not found"));
         }
+        if (principal.workloadIdentity() != null && !principal.workloadIdentity().allowsServer(server.id())) {
+            // Match /servers/{id}/mcp: a workload restriction is an existence-hiding Server fence, not merely RBAC.
+            return new ServerAccess(null, ApiSecurity.error(404, "Server not found"));
+        }
         if (!PermissionPolicy.can(principal, "servers.use", server.visibility(), server.teamId(), server.ownerId())) {
             return new ServerAccess(null, ApiSecurity.error(403, "Missing permission for Server scope"));
         }
