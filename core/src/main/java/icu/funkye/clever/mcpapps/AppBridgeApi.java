@@ -140,6 +140,12 @@ public final class AppBridgeApi {
         }
 
         Principal principal = request.principal();
+        // resources.read is the session-level capability: without current access to the UI resource that minted
+        // the session, no AppBridge RPC is allowed to keep using that session, including ping or tools/call.
+        // Check before lookup so permission revocation cannot become a session-existence oracle.
+        if (!principal.hasPermission("resources.read")) {
+            return ApiSecurity.error(403, "Missing permission: resources.read");
+        }
         String requiredPermission = permissionFor(method);
         if (requiredPermission != null && !principal.hasPermission(requiredPermission)) {
             // Deliberately precedes session lookup: revoked callers cannot use the endpoint as a session-existence oracle.
@@ -158,6 +164,8 @@ public final class AppBridgeApi {
         ServerAccess access = currentServer(principal, session.serverId());
         if (access.error() != null) return access.error();
         AppBridgeScopedMcpService scoped = scopedServices.forServer(access.server());
+        GatewayResponse bindingError = currentSessionResource(scoped, session, request);
+        if (bindingError != null) return bindingError;
         JsonNode params = body.path("params");
         if (!params.isObject()) params = JSON.createObjectNode();
 
@@ -227,6 +235,29 @@ public final class AppBridgeApi {
             return new ServerAccess(null, ApiSecurity.error(403, "Missing permission for Server scope"));
         }
         return new ServerAccess(server, null);
+    }
+
+    private GatewayResponse currentSessionResource(AppBridgeScopedMcpService scoped, AppBridgeSession session,
+                                                   GatewayRequest request) {
+        try {
+            JsonNode descriptor = uniqueResourceDescriptor(scoped.listResources(request), session.resourceUri());
+            if (descriptor == null) return ApiSecurity.error(404, "AppBridge session not found");
+            policy.validateUiResource(session.resourceUri(), textOrNull(descriptor, "mimeType"),
+                    descriptor.get("extensionMetadata"));
+            return null;
+        } catch (McpServiceException e) {
+            // Loss of entity visibility/association is indistinguishable from an invalid session. Do not expose
+            // whether the resource still exists outside the caller's current principal/server scope.
+            if (e.code() == -32003 || e.code() == -32601 || e.code() == -32602) {
+                return ApiSecurity.error(404, "AppBridge session not found");
+            }
+            return ApiSecurity.error(500, "AppBridge session validation failed");
+        } catch (IllegalArgumentException e) {
+            // A descriptor that is no longer a valid MCP Apps UI resource invalidates the session fail-closed.
+            return ApiSecurity.error(404, "AppBridge session not found");
+        } catch (Exception e) {
+            return ApiSecurity.error(500, "AppBridge session validation failed");
+        }
     }
 
     private static JsonNode uniqueResourceDescriptor(ArrayNode resources, String uri) {
