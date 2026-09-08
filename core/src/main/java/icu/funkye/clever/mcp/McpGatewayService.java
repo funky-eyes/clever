@@ -2,6 +2,7 @@ package icu.funkye.clever.mcp;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.routing.GatewayRequest;
 
@@ -11,7 +12,7 @@ public interface McpGatewayService {
     ArrayNode listTools(GatewayRequest request) throws Exception;
     ArrayNode listResources(GatewayRequest request) throws Exception;
     default ArrayNode listResourceTemplates(GatewayRequest request) throws Exception {
-        return new com.fasterxml.jackson.databind.ObjectMapper().createArrayNode();
+        return JsonNodeFactory.instance.arrayNode();
     }
     ArrayNode listPrompts(GatewayRequest request) throws Exception;
     JsonNode callTool(String name, JsonNode params, GatewayRequest request) throws Exception;
