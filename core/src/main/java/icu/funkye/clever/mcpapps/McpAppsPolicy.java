@@ -168,11 +168,15 @@ public final class McpAppsPolicy {
         }
         if (!extensionMetadata.isObject()) throw new IllegalArgumentException("extensionMetadata must be an object");
         JsonNode ui = extensionMetadata.get(EXTENSION_ID);
-        if (ui == null || ui.isNull()) {
+        if (ui == null) {
             if (required) throw new IllegalArgumentException("MCP Apps UI extension metadata is required");
             return null;
         }
-        if (!ui.isObject()) throw new IllegalArgumentException("MCP Apps UI extension metadata must be an object");
+        // Optional means the field may be absent. An explicitly present null is malformed metadata and must not be
+        // degraded into the permissive "metadata omitted" default, especially for Tool audience visibility.
+        if (ui.isNull() || !ui.isObject()) {
+            throw new IllegalArgumentException("MCP Apps UI extension metadata must be an object");
+        }
         return ui;
     }
 
