@@ -16,8 +16,11 @@ public final class McpAppsJdbcModule implements JdbcStoreModule, JdbcMigrationMo
 
     @Override
     public List<JdbcMigration> migrations(DatabaseDialect dialect) {
-        return List.of(new JdbcMigration(1, "persist MCP Apps AppBridge lifecycle state",
-                McpAppsJdbcModule::addLifecycleState));
+        return List.of(
+                new JdbcMigration(1, "persist MCP Apps AppBridge lifecycle state",
+                        McpAppsJdbcModule::addLifecycleState),
+                new JdbcMigration(2, "bind MCP Apps AppBridge sessions to workload identity",
+                        McpAppsJdbcModule::addWorkloadBinding));
     }
 
     @Override
@@ -28,6 +31,16 @@ public final class McpAppsJdbcModule implements JdbcStoreModule, JdbcMigrationMo
     private static void addLifecycleState(Connection connection) throws SQLException {
         ensureColumn(connection, "clever_appbridge_session", "lifecycle_state",
                 "VARCHAR(32) NOT NULL DEFAULT 'created'");
+    }
+
+    private static void addWorkloadBinding(Connection connection) throws SQLException {
+        ensureColumn(connection, "clever_appbridge_session", "workload_id", "VARCHAR(36)");
+        // Pre-v2 rows do not record whether they were created by a human-only principal or by a delegated workload.
+        // AppBridge sessions are short-lived, so invalidate the ambiguous rows instead of silently treating them as
+        // human sessions and allowing a workload identity switch to reuse an old security binding.
+        try (Statement statement = connection.createStatement()) {
+            statement.executeUpdate("DELETE FROM clever_appbridge_session");
+        }
     }
 
     private static void ensureColumn(Connection connection, String table, String column, String definition)
