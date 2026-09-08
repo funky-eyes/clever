@@ -391,7 +391,7 @@ public final class AppBridgeApi {
             case -32002 -> 409;
             case -32004 -> 504;
             case -32603 -> 500;
-            default -> 400;
+            default -> code >= -32099 && code <= -32000 ? 502 : 400;
         };
     }
 
