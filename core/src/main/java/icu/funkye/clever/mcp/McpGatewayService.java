@@ -10,6 +10,9 @@ public interface McpGatewayService {
     default ObjectNode capabilities(GatewayRequest request) { return capabilities(); }
     ArrayNode listTools(GatewayRequest request) throws Exception;
     ArrayNode listResources(GatewayRequest request) throws Exception;
+    default ArrayNode listResourceTemplates(GatewayRequest request) throws Exception {
+        return new com.fasterxml.jackson.databind.ObjectMapper().createArrayNode();
+    }
     ArrayNode listPrompts(GatewayRequest request) throws Exception;
     JsonNode callTool(String name, JsonNode params, GatewayRequest request) throws Exception;
     JsonNode readResource(String uri, JsonNode params, GatewayRequest request) throws Exception;
@@ -29,6 +32,7 @@ public interface McpGatewayService {
             }
             @Override public ArrayNode listTools(GatewayRequest request) { return json.createArrayNode(); }
             @Override public ArrayNode listResources(GatewayRequest request) { return json.createArrayNode(); }
+            @Override public ArrayNode listResourceTemplates(GatewayRequest request) { return json.createArrayNode(); }
             @Override public ArrayNode listPrompts(GatewayRequest request) { return json.createArrayNode(); }
             @Override public JsonNode callTool(String name, JsonNode params, GatewayRequest request) {
                 throw new UnsupportedOperationException("tool registry is empty");
