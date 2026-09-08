@@ -185,6 +185,21 @@ public final class AppBridgeApi {
             return rpcError(id, -32603, "AppBridge policy evaluation failed");
         }
 
+        if ("ui/initialize".equals(method) && session.lifecycleState() == AppBridgeLifecycleState.INITIALIZED) {
+            return rpcError(id, -32600, "AppBridge session is already initialized");
+        }
+        if ("ui/notifications/initialized".equals(method)
+                && session.lifecycleState() == AppBridgeLifecycleState.CREATED) {
+            // JSON-RPC notifications never receive an error response. Ignore an out-of-order completion signal;
+            // the state remains CREATED, so the caller still cannot enter the interactive phase.
+            return new GatewayResponse(202, Map.of(), new byte[0]);
+        }
+        if (requiresInitializedLifecycle(method)
+                && session.lifecycleState() != AppBridgeLifecycleState.INITIALIZED) {
+            if (notification) return new GatewayResponse(202, Map.of(), new byte[0]);
+            return rpcError(id, -32600, "AppBridge session is not initialized");
+        }
+
         GatewayResponse bindingError = currentSessionResource(scoped, session, request);
         if (bindingError != null) return bindingError;
 
@@ -194,9 +209,17 @@ public final class AppBridgeApi {
                     boolean appToolsAvailable = principal.hasPermission("tools.read")
                             && principal.hasPermission("tools.execute")
                             && !scoped.listAppTools(request).isEmpty();
-                    yield rpcSuccess(id, initializeResult(params, appToolsAvailable));
+                    ObjectNode result = initializeResult(params, appToolsAvailable);
+                    Optional<AppBridgeSession> started = sessions.beginInitialization(session, clock.getAsLong());
+                    if (started.isEmpty()) {
+                        yield rpcError(id, -32600, "AppBridge session cannot be initialized");
+                    }
+                    yield rpcSuccess(id, result);
                 }
-                case "ui/notifications/initialized" -> new GatewayResponse(202, Map.of(), new byte[0]);
+                case "ui/notifications/initialized" -> {
+                    sessions.completeInitialization(session, clock.getAsLong());
+                    yield new GatewayResponse(202, Map.of(), new byte[0]);
+                }
                 case "ping" -> rpcSuccess(id, JSON.createObjectNode());
                 case "tools/list" -> {
                     ObjectNode result = JSON.createObjectNode();
@@ -402,6 +425,13 @@ public final class AppBridgeApi {
             return (padding == 1 && remainder == 3) || (padding == 2 && remainder == 2);
         }
         return (length & 3) != 1;
+    }
+
+    private static boolean requiresInitializedLifecycle(String method) {
+        return switch (method) {
+            case "ui/initialize", "ui/notifications/initialized", "ping" -> false;
+            default -> true;
+        };
     }
 
     private static boolean notificationMethod(String method) {
