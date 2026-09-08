@@ -148,14 +148,26 @@ public final class AppBridgeApi {
         }
         String method = body.path("method").asText("");
         if (method.isBlank()) return rpcError(id, -32600, "JSON-RPC method is required");
-        if (!allowedMethod(method)) return rpcError(id, -32601, "Unsupported AppBridge method");
-        boolean notification = notificationMethod(method);
-        if (notification && body.has("id")) {
+        boolean hasId = body.has("id");
+        boolean declaredNotification = notificationMethod(method);
+        if (!allowedMethod(method)) {
+            // JSON-RPC notifications never receive a response, including extension notifications that this Host does
+            // not implement. Requests with an id still get the normal method-not-found error.
+            return hasId ? rpcError(id, -32601, "Unsupported AppBridge method")
+                    : new GatewayResponse(202, Map.of(), new byte[0]);
+        }
+        if (declaredNotification && hasId) {
             return rpcError(id, -32600, method + " must not contain id");
         }
-        if (!notification && (!body.has("id") || id == null || id.isNull())) {
-            return rpcError(id, -32600, "AppBridge request must contain id");
+        if (!declaredNotification && !hasId) {
+            // A request-only method without id is a JSON-RPC notification. Never execute request methods such as
+            // tools/call or resources/read for a fire-and-forget envelope; silently discard it like the main MCP path.
+            return new GatewayResponse(202, Map.of(), new byte[0]);
         }
+        if (!declaredNotification && (id == null || id.isNull())) {
+            return rpcError(id, -32600, "AppBridge request must contain a non-null id");
+        }
+        boolean notification = declaredNotification;
         JsonNode rawParams = body.get("params");
         if (rawParams != null && !rawParams.isObject()) {
             return rpcError(id, -32602, "AppBridge params must be an object");
@@ -232,16 +244,16 @@ public final class AppBridgeApi {
         try {
             return switch (method) {
                 case "ui/initialize" -> {
-                    // Validate the handshake envelope before consulting tool discovery. An invalid initialize request
-                    // must not create an observable APP tool-catalog read merely to compute response capabilities.
+                    // Validate parameters before changing lifecycle state, then win/confirm the lifecycle CAS before
+                    // consulting discovery. A stale cross-replica initialize therefore cannot read the APP tool catalog.
                     ObjectNode result = initializeResult(params);
-                    if (principal.hasPermission("tools.read") && principal.hasPermission("tools.execute")
-                            && !scoped.listAppTools(request).isEmpty()) {
-                        ((ObjectNode) result.get("hostCapabilities")).putObject("serverTools");
-                    }
                     Optional<AppBridgeSession> started = sessions.beginInitialization(session, clock.getAsLong());
                     if (started.isEmpty()) {
                         yield rpcError(id, -32600, "AppBridge session cannot be initialized");
+                    }
+                    if (principal.hasPermission("tools.read") && principal.hasPermission("tools.execute")
+                            && !scoped.listAppTools(request).isEmpty()) {
+                        ((ObjectNode) result.get("hostCapabilities")).putObject("serverTools");
                     }
                     yield rpcSuccess(id, result);
                 }
