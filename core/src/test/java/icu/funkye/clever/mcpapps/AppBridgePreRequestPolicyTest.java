@@ -82,8 +82,8 @@ class AppBridgePreRequestPolicyTest {
         DenyingScopedService scoped = new DenyingScopedService();
         AppBridgeApi api = api(scoped);
         Principal principal = principal(Set.of("resources.read", "tools.read", "servers.use"));
-        String appId = create(api, principal);
-        assertThat(scoped.resourceListCalls).isEqualTo(1);
+        String appId = createInitialized(api, principal);
+        int resourceCallsBeforeDeniedRequest = scoped.resourceListCalls;
 
         GatewayResponse response = api.rpcAuthorized(rpc(appId, principal,
                 "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{}}"));
@@ -91,8 +91,8 @@ class AppBridgePreRequestPolicyTest {
         JsonNode error = JSON.readTree(response.body()).path("error");
         assertThat(error.path("code").asInt()).isEqualTo(-32003);
         assertThat(error.path("message").asText()).isEqualTo("blocked by app pre-request");
-        assertThat(scoped.preRequestCalls).isEqualTo(1);
-        assertThat(scoped.resourceListCalls).isEqualTo(1);
+        assertThat(scoped.deniedPreRequestCalls).isEqualTo(1);
+        assertThat(scoped.resourceListCalls).isEqualTo(resourceCallsBeforeDeniedRequest);
         assertThat(scoped.toolListCalls).isZero();
     }
 
@@ -101,16 +101,16 @@ class AppBridgePreRequestPolicyTest {
         DenyingScopedService scoped = new DenyingScopedService();
         AppBridgeApi api = api(scoped);
         Principal principal = principal(Set.of("resources.read", "servers.use"));
-        String appId = create(api, principal);
-        assertThat(scoped.resourceListCalls).isEqualTo(1);
+        String appId = createInitialized(api, principal);
+        int resourceCallsBeforeDeniedNotification = scoped.resourceListCalls;
 
         GatewayResponse response = api.rpcAuthorized(rpc(appId, principal,
-                "{\"jsonrpc\":\"2.0\",\"method\":\"ui/notifications/initialized\",\"params\":{}}"));
+                "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\",\"params\":{}}"));
 
         assertThat(response.status()).isEqualTo(202);
         assertThat(response.body()).isEmpty();
-        assertThat(scoped.preRequestCalls).isEqualTo(1);
-        assertThat(scoped.resourceListCalls).isEqualTo(1);
+        assertThat(scoped.deniedPreRequestCalls).isEqualTo(1);
+        assertThat(scoped.resourceListCalls).isEqualTo(resourceCallsBeforeDeniedNotification);
     }
 
     private static AppBridgeApi api(AppBridgeScopedMcpService scoped) {
@@ -121,11 +121,22 @@ class AppBridgePreRequestPolicyTest {
                 ignored -> scoped, () -> NOW);
     }
 
-    private static String create(AppBridgeApi api, Principal principal) throws Exception {
+    private static String createInitialized(AppBridgeApi api, Principal principal) throws Exception {
         GatewayResponse created = api.createAuthorized(request("/appbridge/sessions", "host-1",
                 "{\"resourceUri\":\"ui://widgets/main\",\"serverId\":\"server-1\"}", Map.of(), principal));
         assertThat(created.status()).isEqualTo(201);
-        return JSON.readTree(created.body()).path("appSessionId").asText();
+        String id = JSON.readTree(created.body()).path("appSessionId").asText();
+        GatewayResponse initialize = api.rpcAuthorized(rpc(id, principal,
+                "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ui/initialize\",\"params\":{"
+                        + "\"protocolVersion\":\"2026-01-26\","
+                        + "\"appInfo\":{\"name\":\"test-view\",\"version\":\"1.0.0\"},"
+                        + "\"appCapabilities\":{}}}"));
+        assertThat(initialize.status()).isEqualTo(200);
+        assertThat(JSON.readTree(initialize.body()).has("result")).isTrue();
+        GatewayResponse initialized = api.rpcAuthorized(rpc(id, principal,
+                "{\"jsonrpc\":\"2.0\",\"method\":\"ui/notifications/initialized\",\"params\":{}}"));
+        assertThat(initialized.status()).isEqualTo(202);
+        return id;
     }
 
     private static Principal principal(Set<String> permissions) {
@@ -183,13 +194,14 @@ class AppBridgePreRequestPolicyTest {
     }
 
     private static final class DenyingScopedService implements AppBridgeScopedMcpService {
-        int preRequestCalls;
+        int deniedPreRequestCalls;
         int resourceListCalls;
         int toolListCalls;
 
         @Override
         public void beforeAppRequest(String method, boolean notification, GatewayRequest request) throws Exception {
-            preRequestCalls++;
+            if ("ui/initialize".equals(method) || "ui/notifications/initialized".equals(method)) return;
+            deniedPreRequestCalls++;
             throw new McpServiceException(-32003, "blocked by app pre-request");
         }
 
@@ -262,18 +274,32 @@ class AppBridgePreRequestPolicyTest {
         private final Map<String, AppBridgeSession> values = new LinkedHashMap<>();
 
         @Override
-        public AppBridgeSession create(AppBridgeSession session) {
+        public synchronized AppBridgeSession create(AppBridgeSession session) {
             values.put(session.id(), session);
             return session;
         }
 
         @Override
-        public Optional<AppBridgeSession> findActive(String id, String principalSubject, String mcpSessionId, long now) {
+        public synchronized Optional<AppBridgeSession> findActive(
+                String id, String principalSubject, String mcpSessionId, long now) {
             AppBridgeSession session = values.get(id);
             if (session == null || session.expiresAt() <= now
                     || !session.principalSubject().equals(principalSubject)
                     || !session.mcpSessionId().equals(mcpSessionId)) return Optional.empty();
             return Optional.of(session);
+        }
+
+        @Override
+        public synchronized boolean transitionLifecycle(String id, String principalSubject, String mcpSessionId,
+                                                        AppBridgeLifecycleState expected,
+                                                        AppBridgeLifecycleState target, long now) {
+            AppBridgeSession session = values.get(id);
+            if (session == null || session.expiresAt() <= now
+                    || !session.principalSubject().equals(principalSubject)
+                    || !session.mcpSessionId().equals(mcpSessionId)
+                    || session.lifecycleState() != expected) return false;
+            values.put(id, session.withLifecycleState(target));
+            return true;
         }
 
         @Override public boolean deleteOwned(String id, String principalSubject) { return false; }
