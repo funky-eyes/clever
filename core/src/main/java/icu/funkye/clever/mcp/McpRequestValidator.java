@@ -89,6 +89,9 @@ final class McpRequestValidator {
 
     private void validateRequestMetadataHeaders(GatewayRequest request, JsonNode params,
                                                 String method, JsonNode id) throws McpProtocolException {
+        requireSingleHeader(request, "mcp-protocol-version", "MCP-Protocol-Version", id);
+        requireSingleHeader(request, "mcp-method", "Mcp-Method", id);
+
         String headerVersion = request.header("mcp-protocol-version");
         if (headerVersion == null || headerVersion.isBlank()) {
             throw new McpProtocolException(400, HEADER_MISMATCH,
@@ -118,6 +121,7 @@ final class McpRequestValidator {
                     "Mcp-Method header must match JSON-RPC method", id);
         }
         if (NAMED_METHODS.contains(method)) {
+            requireSingleHeader(request, "mcp-name", "Mcp-Name", id);
             String field = NAME_FIELDS.get(method);
             String bodyName = params.path(field).isTextual() ? params.path(field).asText() : null;
             String rawHeaderName = request.header("mcp-name");
@@ -132,6 +136,14 @@ final class McpRequestValidator {
                 throw new McpProtocolException(400, HEADER_MISMATCH,
                         "Mcp-Name header must match params." + field, id);
             }
+        }
+    }
+
+    private static void requireSingleHeader(GatewayRequest request, String name, String displayName, JsonNode id)
+            throws McpProtocolException {
+        if (request.headerValues(name).size() > 1) {
+            throw new McpProtocolException(400, HEADER_MISMATCH,
+                    displayName + " must appear exactly once", id);
         }
     }
 
