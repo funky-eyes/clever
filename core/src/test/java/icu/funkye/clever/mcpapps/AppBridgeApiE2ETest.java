@@ -43,7 +43,7 @@ class AppBridgeApiE2ETest {
         config.setUsername("sa");
         dataSource = new HikariDataSource(config);
         try (Connection connection = dataSource.getConnection(); Statement statement = connection.createStatement()) {
-            statement.execute("CREATE TABLE clever_appbridge_session (id VARCHAR(128) PRIMARY KEY, principal_subject VARCHAR(512) NOT NULL, mcp_session_id VARCHAR(2048) NOT NULL, server_id VARCHAR(128) NOT NULL, resource_uri VARCHAR(2048) NOT NULL, created_at BIGINT NOT NULL, expires_at BIGINT NOT NULL)");
+            statement.execute("CREATE TABLE clever_appbridge_session (id VARCHAR(128) PRIMARY KEY, principal_subject VARCHAR(512) NOT NULL, mcp_session_id VARCHAR(2048) NOT NULL, server_id VARCHAR(128) NOT NULL, resource_uri VARCHAR(2048) NOT NULL, created_at BIGINT NOT NULL, expires_at BIGINT NOT NULL, lifecycle_state VARCHAR(32) NOT NULL DEFAULT 'created')");
             statement.execute("CREATE INDEX idx_clever_appbridge_expiry ON clever_appbridge_session(expires_at)");
         }
         now = 1_000_000L;
@@ -293,7 +293,23 @@ class AppBridgeApiE2ETest {
         GatewayResponse response = api.createAuthorized(request(principal, "/appbridge/sessions",
                 "host-1", "{\"resourceUri\":\"ui://widgets/main\",\"serverId\":\"server-1\"}", Map.of()));
         assertThat(response.status()).isEqualTo(201);
-        return JSON.readTree(response.body()).path("appSessionId").asText();
+        String appId = JSON.readTree(response.body()).path("appSessionId").asText();
+        completeHandshake(appId, principal);
+        return appId;
+    }
+
+    private void completeHandshake(String appId, Principal principal) throws Exception {
+        GatewayResponse initialize = api.rpcAuthorized(request(principal, rpcPath(appId), "host-1",
+                "{\"jsonrpc\":\"2.0\",\"id\":\"init\",\"method\":\"ui/initialize\",\"params\":{"
+                        + "\"protocolVersion\":\"2026-01-26\","
+                        + "\"appInfo\":{\"name\":\"test-view\",\"version\":\"1.0.0\"},"
+                        + "\"appCapabilities\":{}}}", Map.of("id", appId)));
+        assertThat(initialize.status()).isEqualTo(200);
+        assertThat(JSON.readTree(initialize.body()).has("result")).isTrue();
+        GatewayResponse initialized = api.rpcAuthorized(request(principal, rpcPath(appId), "host-1",
+                "{\"jsonrpc\":\"2.0\",\"method\":\"ui/notifications/initialized\",\"params\":{}}",
+                Map.of("id", appId)));
+        assertThat(initialized.status()).isEqualTo(202);
     }
 
     private String createSession() throws Exception {
@@ -337,6 +353,13 @@ class AppBridgeApiE2ETest {
             ArrayNode result = JSON.createArrayNode().add(descriptor);
             if (duplicateResource) result.add(descriptor.deepCopy());
             return result;
+        }
+        @Override public ArrayNode listAppTools(GatewayRequest request) {
+            ArrayNode tools = JSON.createArrayNode();
+            if (boundServer != null && boundServer.toolIds().contains("tool-1")) {
+                tools.addObject().put("name", "helper").putObject("inputSchema").put("type", "object");
+            }
+            return tools;
         }
         @Override public JsonNode readResource(String uri, JsonNode params, GatewayRequest request) throws McpServiceException {
             readCalls++;
