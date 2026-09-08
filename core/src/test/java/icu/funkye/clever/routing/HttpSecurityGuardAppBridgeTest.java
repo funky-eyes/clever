@@ -55,14 +55,49 @@ class HttpSecurityGuardAppBridgeTest {
     }
 
     @Test
-    void singleHostValuePreservesExistingRoutingSemantics() {
+    void duplicateAuthenticationHeadersAreRejectedBeforeAuthentication() {
+        assertDuplicateRejected("Authorization", List.of("Bearer first", "Bearer second"));
+        assertDuplicateRejected("Clever-Workload-Authorization", List.of("Bearer workload-a", "Bearer workload-b"));
+    }
+
+    @Test
+    void duplicateOriginIsRejectedEvenWhenOriginPolicyAllowsEverything() {
+        HttpSecurityGuard permissiveOrigin = new HttpSecurityGuard(Set.of("*"), Set.of());
+        GatewayResponse response = permissiveOrigin.validate(rawRequest("/mcp",
+                Map.of("Origin", List.of("https://one.example", "https://two.example"))));
+
+        assertThat(response).isNotNull();
+        assertThat(response.status()).isEqualTo(400);
+        assertThat(new String(response.body(), StandardCharsets.UTF_8)).contains("Origin");
+    }
+
+    @Test
+    void singletonSecurityHeadersPreserveExistingRoutingSemantics() {
         assertThat(guard.validate(request("/mcp", List.of(), List.of("one.example")))).isNull();
+        assertThat(guard.validate(rawRequest("/mcp",
+                Map.of("Authorization", List.of("Bearer one"))))).isNull();
+        assertThat(guard.validate(rawRequest("/mcp",
+                Map.of("Clever-Workload-Authorization", List.of("Bearer workload"))))).isNull();
+        HttpSecurityGuard permissiveOrigin = new HttpSecurityGuard(Set.of("*"), Set.of());
+        assertThat(permissiveOrigin.validate(rawRequest("/mcp",
+                Map.of("Origin", List.of("https://one.example"))))).isNull();
+    }
+
+    private void assertDuplicateRejected(String header, List<String> values) {
+        GatewayResponse response = guard.validate(rawRequest("/mcp", Map.of(header, values)));
+        assertThat(response).as(header).isNotNull();
+        assertThat(response.status()).as(header).isEqualTo(400);
+        assertThat(new String(response.body(), StandardCharsets.UTF_8)).as(header).contains(header);
     }
 
     private static GatewayRequest request(String path, List<String> sessionIds, List<String> hosts) {
         Map<String, List<String>> headers = new LinkedHashMap<>();
         if (!sessionIds.isEmpty()) headers.put("Mcp-Session-Id", sessionIds);
         if (!hosts.isEmpty()) headers.put("Host", hosts);
+        return rawRequest(path, headers);
+    }
+
+    private static GatewayRequest rawRequest(String path, Map<String, List<String>> headers) {
         return new GatewayRequest("POST", path, null, headers, new byte[0], null);
     }
 }
