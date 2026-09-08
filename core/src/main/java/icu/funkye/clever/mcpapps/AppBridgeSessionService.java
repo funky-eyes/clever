@@ -8,7 +8,13 @@ import java.util.Optional;
 /** Creates opaque, short-lived bridge sessions and delegates ownership/lifecycle checks to persistent storage. */
 public final class AppBridgeSessionService {
     private static final int TOKEN_BYTES = 32;
-    private static final int MAX_BINDING_LENGTH = 2048;
+    // Keep request validation aligned with clever_appbridge_session column widths. Reject before JDBC so a caller
+    // cannot turn an oversized security binding into a provider-specific truncation/error or a misleading 500.
+    private static final int MAX_SESSION_ID_LENGTH = 64;
+    private static final int MAX_PRINCIPAL_SUBJECT_LENGTH = 512;
+    private static final int MAX_HOST_SESSION_ID_LENGTH = 512;
+    private static final int MAX_SERVER_ID_LENGTH = 36;
+    private static final int MAX_RESOURCE_URI_LENGTH = 2048;
     private static final Duration MAX_TTL = Duration.ofMinutes(30);
 
     private final McpAppsPolicy policy;
@@ -30,10 +36,10 @@ public final class AppBridgeSessionService {
     public AppBridgeSession create(
             String principalSubject, String mcpSessionId, String serverId, String resourceUri, long now) throws Exception {
         requireEnabled();
-        String subject = requireBinding(principalSubject, "principal subject");
-        String hostSession = requireBinding(mcpSessionId, "Mcp-Session-Id");
-        String server = requireBinding(serverId, "server id");
-        String resource = requireBinding(resourceUri, "resource URI");
+        String subject = requireBinding(principalSubject, "principal subject", MAX_PRINCIPAL_SUBJECT_LENGTH);
+        String hostSession = requireBinding(mcpSessionId, "Mcp-Session-Id", MAX_HOST_SESSION_ID_LENGTH);
+        String server = requireBinding(serverId, "server id", MAX_SERVER_ID_LENGTH);
+        String resource = requireBinding(resourceUri, "resource URI", MAX_RESOURCE_URI_LENGTH);
         if (!resource.regionMatches(true, 0, "ui://", 0, 5)) {
             throw new IllegalArgumentException("AppBridge resource URI must use ui://");
         }
@@ -48,9 +54,9 @@ public final class AppBridgeSessionService {
     public Optional<AppBridgeSession> resolve(
             String id, String principalSubject, String mcpSessionId, long now) throws Exception {
         requireEnabled();
-        return store.findActive(requireBinding(id, "bridge session id"),
-                requireBinding(principalSubject, "principal subject"),
-                requireBinding(mcpSessionId, "Mcp-Session-Id"), now);
+        return store.findActive(requireBinding(id, "bridge session id", MAX_SESSION_ID_LENGTH),
+                requireBinding(principalSubject, "principal subject", MAX_PRINCIPAL_SUBJECT_LENGTH),
+                requireBinding(mcpSessionId, "Mcp-Session-Id", MAX_HOST_SESSION_ID_LENGTH), now);
     }
 
     /**
@@ -110,10 +116,10 @@ public final class AppBridgeSessionService {
         return value;
     }
 
-    private static String requireBinding(String value, String field) {
+    private static String requireBinding(String value, String field, int maxLength) {
         if (value == null || value.isBlank()) throw new IllegalArgumentException(field + " must not be blank");
         String normalized = value.trim();
-        if (normalized.length() > MAX_BINDING_LENGTH) throw new IllegalArgumentException(field + " is too long");
+        if (normalized.length() > maxLength) throw new IllegalArgumentException(field + " is too long");
         return normalized;
     }
 }
