@@ -75,9 +75,9 @@ public final class AppBridgeApi {
         String hostSessionId;
         try {
             body = parseObject(request);
-            resourceUri = requiredText(body, "resourceUri");
-            serverId = requiredText(body, "serverId");
-            hostSessionId = requiredHeader(request, HOST_SESSION_HEADER);
+            resourceUri = AppBridgeSessionService.requireResourceUri(requiredText(body, "resourceUri"));
+            serverId = AppBridgeSessionService.requireServerId(requiredText(body, "serverId"));
+            hostSessionId = AppBridgeSessionService.requireHostSessionId(requiredHeader(request, HOST_SESSION_HEADER));
         } catch (IllegalArgumentException e) {
             return ApiSecurity.error(400, e.getMessage());
         }
@@ -118,8 +118,13 @@ public final class AppBridgeApi {
             return ApiSecurity.error(500, "AppBridge resource execution failed");
         }
 
-        AppBridgeSession session = sessions.create(
-                principal.subject(), hostSessionId, server.id(), resourceUri, clock.getAsLong());
+        AppBridgeSession session;
+        try {
+            session = sessions.create(principal.subject(), hostSessionId, server.id(), resourceUri, clock.getAsLong());
+        } catch (IllegalArgumentException e) {
+            // Defense in depth for non-request bindings such as an invalid authenticated subject.
+            return ApiSecurity.error(400, e.getMessage());
+        }
         ObjectNode response = JSON.createObjectNode();
         response.put("appSessionId", session.id());
         response.put("serverId", session.serverId());
@@ -168,11 +173,19 @@ public final class AppBridgeApi {
         }
 
         String hostSessionId;
-        try { hostSessionId = requiredHeader(request, HOST_SESSION_HEADER); }
-        catch (IllegalArgumentException e) { return ApiSecurity.error(400, e.getMessage()); }
-        String appSessionId = request.pathParam("id");
-        Optional<AppBridgeSession> resolved = sessions.resolve(
-                appSessionId, principal.subject(), hostSessionId, clock.getAsLong());
+        String appSessionId;
+        try {
+            hostSessionId = AppBridgeSessionService.requireHostSessionId(requiredHeader(request, HOST_SESSION_HEADER));
+            appSessionId = AppBridgeSessionService.requireBridgeSessionId(request.pathParam("id"));
+        } catch (IllegalArgumentException e) {
+            return ApiSecurity.error(400, e.getMessage());
+        }
+        Optional<AppBridgeSession> resolved;
+        try {
+            resolved = sessions.resolve(appSessionId, principal.subject(), hostSessionId, clock.getAsLong());
+        } catch (IllegalArgumentException e) {
+            return ApiSecurity.error(400, e.getMessage());
+        }
         if (resolved.isEmpty()) return ApiSecurity.error(404, "AppBridge session not found");
         AppBridgeSession session = resolved.orElseThrow();
 
