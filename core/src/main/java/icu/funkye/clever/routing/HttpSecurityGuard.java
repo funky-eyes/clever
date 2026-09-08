@@ -23,6 +23,13 @@ public final class HttpSecurityGuard {
     }
 
     public GatewayResponse validate(GatewayRequest request) {
+        // All supported HTTP adapters preserve duplicate field values. Never choose an arbitrary first Host value:
+        // HTTP/3 additionally normalizes :authority into this same Host view, so :authority + regular Host is also
+        // rejected here if both are present. This removes proxy/intermediary first-vs-last routing ambiguity.
+        if (request.headerValues("host").size() > 1) {
+            return GatewayResponse.text(400, "Host must appear at most once");
+        }
+
         // AppBridge session identity is cryptographically opaque but transported in a single MCP-Session-Id field.
         // Netty preserves duplicate HTTP header fields as separate values. Reject ambiguity before routing so HTTP/1,
         // HTTP/2 and HTTP/3 cannot disagree with an intermediary that chooses first-vs-last value semantics.
