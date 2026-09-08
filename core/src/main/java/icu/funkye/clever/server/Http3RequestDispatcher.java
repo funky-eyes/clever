@@ -52,11 +52,19 @@ final class Http3RequestDispatcher extends Http3RequestStreamInboundHandler {
         if (frame.headers().method() != null) method = frame.headers().method().toString();
         if (frame.headers().path() != null) uri = frame.headers().path().toString();
         if (frame.headers().authority() != null) {
-            headers.put("host", List.of(frame.headers().authority().toString()));
+            // Normalize :authority into the transport-neutral Host view using a mutable list. A legal-but-redundant
+            // regular Host field can then be accumulated and rejected by HttpSecurityGuard instead of throwing
+            // UnsupportedOperationException while decoding the HTTP/3 request.
+            headers.computeIfAbsent("host", ignored -> new ArrayList<>())
+                    .add(frame.headers().authority().toString());
         }
-        frame.headers().forEach(entry -> headers.computeIfAbsent(
-                entry.getKey().toString().toLowerCase(Locale.ROOT), ignored -> new ArrayList<>())
-                .add(entry.getValue().toString()));
+        frame.headers().forEach(entry -> {
+            String name = entry.getKey().toString().toLowerCase(Locale.ROOT);
+            // HTTP/3 pseudo-headers are transport metadata, not application headers. method/path/authority are
+            // normalized above; do not expose duplicate pseudo-header representations to routing/plugins.
+            if (name.startsWith(":")) return;
+            headers.computeIfAbsent(name, ignored -> new ArrayList<>()).add(entry.getValue().toString());
+        });
         ReferenceCountUtil.release(frame);
     }
 
