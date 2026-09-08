@@ -183,9 +183,11 @@ public final class AppBridgeApi {
         Principal principal = request.principal();
         // resources.read is the session-level capability: without current access to the UI resource that minted
         // the session, no AppBridge RPC is allowed to keep using that session, including ping or tools/call.
-        // Check before lookup so permission revocation cannot become a session-existence oracle.
+        // Check before lookup so permission revocation cannot become a session-existence oracle. Notifications are
+        // one-way after envelope recognition, so authorization failure is represented only by stopping execution.
         if (!principal.hasPermission("resources.read")) {
-            return ApiSecurity.error(403, "Missing permission: resources.read");
+            return notification ? emptyNotificationResponse()
+                    : ApiSecurity.error(403, "Missing permission: resources.read");
         }
         String requiredPermission = notification ? null : permissionFor(method);
         if (requiredPermission != null && !principal.hasPermission(requiredPermission)) {
@@ -203,37 +205,52 @@ public final class AppBridgeApi {
             appSessionId = AppBridgeSessionService.requireBridgeSessionId(request.pathParam("id"));
             workloadId = AppBridgeSessionService.requireOptionalWorkloadId(currentWorkloadId(principal));
         } catch (IllegalArgumentException e) {
-            return ApiSecurity.error(400, e.getMessage());
+            return notification ? emptyNotificationResponse() : ApiSecurity.error(400, e.getMessage());
         }
         Optional<AppBridgeSession> resolved;
         try {
             resolved = sessions.resolve(appSessionId, principalSubject, workloadId,
                     hostSessionId, clock.getAsLong());
         } catch (IllegalArgumentException e) {
-            return ApiSecurity.error(400, e.getMessage());
+            return notification ? emptyNotificationResponse() : ApiSecurity.error(400, e.getMessage());
+        } catch (Exception e) {
+            if (notification) return emptyNotificationResponse();
+            throw e;
         }
-        if (resolved.isEmpty()) return ApiSecurity.error(404, "AppBridge session not found");
+        if (resolved.isEmpty()) {
+            return notification ? emptyNotificationResponse()
+                    : ApiSecurity.error(404, "AppBridge session not found");
+        }
         AppBridgeSession session = resolved.orElseThrow();
 
-        ServerAccess access = currentServer(principal, session.serverId());
-        if (access.error() != null) return access.error();
-        AppBridgeScopedMcpService scoped = scopedServices.forServer(access.server());
+        ServerAccess access;
+        AppBridgeScopedMcpService scoped;
+        try {
+            access = currentServer(principal, session.serverId());
+            if (access.error() != null) {
+                return notification ? emptyNotificationResponse() : access.error();
+            }
+            scoped = scopedServices.forServer(access.server());
+        } catch (Exception e) {
+            if (notification) return emptyNotificationResponse();
+            throw e;
+        }
 
         // Match the main MCP transport ordering: after authentication and Virtual Server resolution, global MCP
         // policy runs before touching scoped catalog data. A deny therefore cannot trigger tool/resource discovery.
         try {
             scoped.beforeAppRequest(method, notification, request);
         } catch (McpServiceException e) {
-            if (notification) return new GatewayResponse(202, Map.of(), new byte[0]);
+            if (notification) return emptyNotificationResponse();
             return rpcError(id, e.code(), safeMessage(e));
         } catch (Exception e) {
-            if (notification) return new GatewayResponse(202, Map.of(), new byte[0]);
+            if (notification) return emptyNotificationResponse();
             return rpcError(id, -32603, "AppBridge policy evaluation failed");
         }
 
         // Invalid notification params still receive no JSON-RPC response, but policy has already observed the event.
         // Do not let malformed ui/notifications/initialized mutate lifecycle state.
-        if (invalidNotificationParams) return new GatewayResponse(202, Map.of(), new byte[0]);
+        if (invalidNotificationParams) return emptyNotificationResponse();
 
         if ("ui/initialize".equals(method) && session.lifecycleState() == AppBridgeLifecycleState.INITIALIZED) {
             return rpcError(id, -32600, "AppBridge session is already initialized");
@@ -242,20 +259,22 @@ public final class AppBridgeApi {
                 && session.lifecycleState() == AppBridgeLifecycleState.CREATED) {
             // JSON-RPC notifications never receive an error response. Ignore an out-of-order completion signal;
             // the state remains CREATED, so the caller still cannot enter the interactive phase.
-            return new GatewayResponse(202, Map.of(), new byte[0]);
+            return emptyNotificationResponse();
         }
         if (requiresInitializedLifecycle(method)
                 && session.lifecycleState() != AppBridgeLifecycleState.INITIALIZED) {
-            if (notification) return new GatewayResponse(202, Map.of(), new byte[0]);
+            if (notification) return emptyNotificationResponse();
             return rpcError(id, -32600, "AppBridge session is not initialized");
         }
 
         GatewayResponse bindingError = currentSessionResource(scoped, session, request);
-        if (bindingError != null) return bindingError;
+        if (bindingError != null) {
+            return notification ? emptyNotificationResponse() : bindingError;
+        }
 
         // Unsupported extension notifications and request-only methods without id are intentionally no-ops, but only
         // after the same session/server/policy/lifecycle/resource closure as supported AppBridge notifications.
-        if (!dispatchable) return new GatewayResponse(202, Map.of(), new byte[0]);
+        if (!dispatchable) return emptyNotificationResponse();
 
         try {
             return switch (method) {
@@ -275,7 +294,7 @@ public final class AppBridgeApi {
                 }
                 case "ui/notifications/initialized" -> {
                     sessions.completeInitialization(session, clock.getAsLong());
-                    yield new GatewayResponse(202, Map.of(), new byte[0]);
+                    yield emptyNotificationResponse();
                 }
                 case "ping" -> rpcSuccess(id, JSON.createObjectNode());
                 case "tools/list" -> {
@@ -310,14 +329,14 @@ public final class AppBridgeApi {
                     result.set("prompts", scoped.listPrompts(request));
                     yield rpcSuccess(id, result);
                 }
-                case "notifications/message" -> new GatewayResponse(202, Map.of(), new byte[0]);
+                case "notifications/message" -> emptyNotificationResponse();
                 default -> throw new IllegalStateException("validated AppBridge method escaped dispatch");
             };
         } catch (McpServiceException e) {
-            if (notification) return new GatewayResponse(202, Map.of(), new byte[0]);
+            if (notification) return emptyNotificationResponse();
             return rpcError(id, e.code(), safeMessage(e));
         } catch (Exception e) {
-            if (notification) return new GatewayResponse(202, Map.of(), new byte[0]);
+            if (notification) return emptyNotificationResponse();
             return rpcError(id, -32603, "AppBridge execution failed");
         }
     }
@@ -563,6 +582,10 @@ public final class AppBridgeApi {
 
     private static String safeMessage(Exception e) {
         return e.getMessage() == null || e.getMessage().isBlank() ? "AppBridge request failed" : e.getMessage();
+    }
+
+    private static GatewayResponse emptyNotificationResponse() {
+        return new GatewayResponse(202, Map.of(), new byte[0]);
     }
 
     private static GatewayResponse rpcSuccess(JsonNode id, JsonNode result) {
