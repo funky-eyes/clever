@@ -176,6 +176,7 @@ public final class AppBridgeApi {
         if (bindingError != null) return bindingError;
 
         try {
+            scoped.beforeAppRequest(method, notification, request);
             return switch (method) {
                 case "ui/initialize" -> {
                     boolean appToolsAvailable = principal.hasPermission("tools.read")
@@ -221,8 +222,10 @@ public final class AppBridgeApi {
                 default -> throw new IllegalStateException("validated AppBridge method escaped dispatch");
             };
         } catch (McpServiceException e) {
+            if (notification) return new GatewayResponse(202, Map.of(), new byte[0]);
             return rpcError(id, e.code(), safeMessage(e));
         } catch (Exception e) {
+            if (notification) return new GatewayResponse(202, Map.of(), new byte[0]);
             return rpcError(id, -32603, "AppBridge execution failed");
         }
     }
