@@ -1,6 +1,7 @@
 package icu.funkye.clever.mcpapps;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -60,14 +61,53 @@ class McpAppsMetadataNormalizerTest {
     }
 
     @Test
-    void malformedMetaDoesNotEraseExistingExtensionMetadata() throws Exception {
+    void malformedCanonicalUiOverridesStaleMetadataAndFailsClosed() throws Exception {
+        ObjectNode existing = (ObjectNode) JSON.readTree("""
+                {
+                  "io.modelcontextprotocol/ui":{"resourceUri":"ui://widgets/local","visibility":["model","app"]},
+                  "com.example/other":{"value":7}
+                }
+                """);
+        ObjectNode malformed = (ObjectNode) JSON.readTree("""
+                {"ui":"not-an-object","ui/resourceUri":"ui://widgets/legacy"}
+                """);
+
+        ObjectNode normalized = McpAppsMetadataNormalizer.normalize(existing, malformed);
+        assertThat(normalized.get(McpAppsPolicy.EXTENSION_ID).isTextual()).isTrue();
+        assertThat(normalized.get(McpAppsPolicy.EXTENSION_ID).asText()).isEqualTo("not-an-object");
+        assertThat(normalized.at("/com.example~1other/value").asInt()).isEqualTo(7);
+
+        McpAppsPolicy policy = new McpAppsPolicy(true);
+        assertThatThrownBy(() -> policy.validateToolExtensionMetadata(normalized))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("must be an object");
+        assertThat(policy.modelVisible(normalized)).isFalse();
+        assertThat(policy.appVisible(normalized)).isFalse();
+    }
+
+    @Test
+    void explicitNullCanonicalUiIsNotTreatedAsOmittedMetadata() throws Exception {
+        ObjectNode meta = (ObjectNode) JSON.readTree("{\"ui\":null}");
+        ObjectNode normalized = McpAppsMetadataNormalizer.normalize(null, meta);
+        assertThat(normalized.has(McpAppsPolicy.EXTENSION_ID)).isTrue();
+        assertThat(normalized.get(McpAppsPolicy.EXTENSION_ID).isNull()).isTrue();
+
+        McpAppsPolicy policy = new McpAppsPolicy(true);
+        assertThatThrownBy(() -> policy.validateUiResource(
+                "ui://widgets/main", McpAppsPolicy.RESOURCE_MIME_TYPE, normalized))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("must be an object");
+        assertThat(policy.modelVisible(normalized)).isFalse();
+        assertThat(policy.appVisible(normalized)).isFalse();
+    }
+
+    @Test
+    void malformedLegacyFallbackDoesNotEraseExistingExtensionMetadata() throws Exception {
         ObjectNode existing = (ObjectNode) JSON.readTree("""
                 {"io.modelcontextprotocol/ui":{"resourceUri":"ui://widgets/local"}}
                 """);
-        ObjectNode malformed = (ObjectNode) JSON.readTree("""
-                {"ui":"not-an-object","ui/resourceUri":12}
-                """);
-        assertThat(McpAppsMetadataNormalizer.normalize(existing, malformed)).isEqualTo(existing);
+        ObjectNode malformedLegacy = (ObjectNode) JSON.readTree("{\"ui/resourceUri\":12}");
+        assertThat(McpAppsMetadataNormalizer.normalize(existing, malformedLegacy)).isEqualTo(existing);
         assertThat(McpAppsMetadataNormalizer.normalize(existing, null)).isEqualTo(existing);
     }
 
