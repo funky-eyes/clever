@@ -28,6 +28,8 @@ import java.util.function.LongSupplier;
 public final class AppBridgeApi {
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final String HOST_SESSION_HEADER = "Mcp-Session-Id";
+    private static final String HOST_NAME = "clever";
+    private static final String HOST_VERSION = "0.3.0-SNAPSHOT";
 
     @FunctionalInterface
     public interface ScopedServiceFactory {
@@ -135,8 +137,11 @@ public final class AppBridgeApi {
         String method = body.path("method").asText("");
         if (method.isBlank()) return rpcError(id, -32600, "JSON-RPC method is required");
         if (!allowedMethod(method)) return rpcError(id, -32601, "Unsupported AppBridge method");
-        if ("notifications/message".equals(method) && body.has("id")) {
-            return rpcError(id, -32600, "notifications/message must not contain id");
+        if (notificationMethod(method) && body.has("id")) {
+            return rpcError(id, -32600, method + " must not contain id");
+        }
+        if ("ui/initialize".equals(method) && (!body.has("id") || id == null || id.isNull())) {
+            return rpcError(id, -32600, "ui/initialize must contain id");
         }
 
         Principal principal = request.principal();
@@ -171,6 +176,8 @@ public final class AppBridgeApi {
 
         try {
             return switch (method) {
+                case "ui/initialize" -> rpcSuccess(id, initializeResult(params));
+                case "ui/notifications/initialized" -> new GatewayResponse(202, Map.of(), new byte[0]);
                 case "ping" -> rpcSuccess(id, JSON.createObjectNode());
                 case "tools/list" -> {
                     ObjectNode result = JSON.createObjectNode();
@@ -212,6 +219,38 @@ public final class AppBridgeApi {
         } catch (Exception e) {
             return rpcError(id, -32603, "AppBridge execution failed");
         }
+    }
+
+    private static ObjectNode initializeResult(JsonNode params) throws McpServiceException {
+        JsonNode protocolVersion = params.get("protocolVersion");
+        if (protocolVersion == null || !protocolVersion.isTextual() || protocolVersion.asText().isBlank()) {
+            throw new McpServiceException(-32602, "MCP Apps protocolVersion is required");
+        }
+        JsonNode appInfo = params.get("appInfo");
+        if (appInfo == null || !appInfo.isObject()
+                || !appInfo.path("name").isTextual() || appInfo.path("name").asText().isBlank()
+                || !appInfo.path("version").isTextual() || appInfo.path("version").asText().isBlank()) {
+            throw new McpServiceException(-32602, "MCP Apps appInfo must contain name and version");
+        }
+        JsonNode appCapabilities = params.get("appCapabilities");
+        if (appCapabilities == null || !appCapabilities.isObject()) {
+            throw new McpServiceException(-32602, "MCP Apps appCapabilities must be an object");
+        }
+
+        ObjectNode result = JSON.createObjectNode();
+        String requestedVersion = protocolVersion.asText();
+        result.put("protocolVersion", McpAppsPolicy.EXTENSION_VERSION.equals(requestedVersion)
+                ? requestedVersion : McpAppsPolicy.EXTENSION_VERSION);
+        ObjectNode hostInfo = result.putObject("hostInfo");
+        hostInfo.put("name", HOST_NAME);
+        hostInfo.put("version", HOST_VERSION);
+        ObjectNode hostCapabilities = result.putObject("hostCapabilities");
+        // These are the only stable MCP Apps host capabilities Clever currently implements. listChanged is omitted
+        // because AppBridge does not yet deliver the corresponding change notifications to the View.
+        hostCapabilities.putObject("serverTools");
+        hostCapabilities.putObject("serverResources");
+        result.putObject("hostContext");
+        return result;
     }
 
     private static int creationStatus(int code) {
@@ -328,10 +367,14 @@ public final class AppBridgeApi {
         return (length & 3) != 1;
     }
 
+    private static boolean notificationMethod(String method) {
+        return "notifications/message".equals(method) || "ui/notifications/initialized".equals(method);
+    }
+
     private static boolean allowedMethod(String method) {
         return switch (method) {
-            case "tools/list", "tools/call", "resources/list", "resources/templates/list", "resources/read",
-                    "prompts/list", "notifications/message", "ping" -> true;
+            case "ui/initialize", "ui/notifications/initialized", "tools/list", "tools/call", "resources/list",
+                    "resources/templates/list", "resources/read", "prompts/list", "notifications/message", "ping" -> true;
             default -> false;
         };
     }
