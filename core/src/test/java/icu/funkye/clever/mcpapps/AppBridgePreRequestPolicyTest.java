@@ -83,6 +83,7 @@ class AppBridgePreRequestPolicyTest {
         AppBridgeApi api = api(scoped);
         Principal principal = principal(Set.of("resources.read", "tools.read", "servers.use"));
         String appId = create(api, principal);
+        assertThat(scoped.resourceListCalls).isEqualTo(1);
 
         GatewayResponse response = api.rpcAuthorized(rpc(appId, principal,
                 "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{}}"));
@@ -91,15 +92,17 @@ class AppBridgePreRequestPolicyTest {
         assertThat(error.path("code").asInt()).isEqualTo(-32003);
         assertThat(error.path("message").asText()).isEqualTo("blocked by app pre-request");
         assertThat(scoped.preRequestCalls).isEqualTo(1);
+        assertThat(scoped.resourceListCalls).isEqualTo(1);
         assertThat(scoped.toolListCalls).isZero();
     }
 
     @Test
-    void deniedNotificationIsDroppedWithoutJsonRpcResponseBody() throws Exception {
+    void deniedNotificationIsDroppedBeforeCatalogRevalidation() throws Exception {
         DenyingScopedService scoped = new DenyingScopedService();
         AppBridgeApi api = api(scoped);
         Principal principal = principal(Set.of("resources.read", "servers.use"));
         String appId = create(api, principal);
+        assertThat(scoped.resourceListCalls).isEqualTo(1);
 
         GatewayResponse response = api.rpcAuthorized(rpc(appId, principal,
                 "{\"jsonrpc\":\"2.0\",\"method\":\"ui/notifications/initialized\",\"params\":{}}"));
@@ -107,6 +110,7 @@ class AppBridgePreRequestPolicyTest {
         assertThat(response.status()).isEqualTo(202);
         assertThat(response.body()).isEmpty();
         assertThat(scoped.preRequestCalls).isEqualTo(1);
+        assertThat(scoped.resourceListCalls).isEqualTo(1);
     }
 
     private static AppBridgeApi api(AppBridgeScopedMcpService scoped) {
@@ -180,6 +184,7 @@ class AppBridgePreRequestPolicyTest {
 
     private static final class DenyingScopedService implements AppBridgeScopedMcpService {
         int preRequestCalls;
+        int resourceListCalls;
         int toolListCalls;
 
         @Override
@@ -190,6 +195,7 @@ class AppBridgePreRequestPolicyTest {
 
         @Override
         public ArrayNode listResources(GatewayRequest request) {
+            resourceListCalls++;
             ObjectNode descriptor = JSON.createObjectNode()
                     .put("uri", "ui://widgets/main")
                     .put("name", "main")
