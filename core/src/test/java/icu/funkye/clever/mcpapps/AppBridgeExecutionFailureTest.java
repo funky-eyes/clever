@@ -57,6 +57,39 @@ class AppBridgeExecutionFailureTest {
     }
 
     @Test
+    void sessionCreationMapsDiscoveryPermissionDenialWithoutReadingOrPersisting() throws Exception {
+        InMemorySessionStore sessions = new InMemorySessionStore();
+        FailingScopedService scoped = new FailingScopedService();
+        scoped.listFailure = new McpServiceException(-32003, "resource discovery denied");
+        AppBridgeApi api = api(sessions, scoped);
+
+        GatewayResponse response = api.createAuthorized(createRequest());
+
+        assertThat(response.status()).isEqualTo(403);
+        assertThat(JSON.readTree(response.body()).path("detail").asText())
+                .isEqualTo("resource discovery denied");
+        assertThat(scoped.readCalls).isZero();
+        assertThat(sessions.values).isEmpty();
+    }
+
+    @Test
+    void sessionCreationMapsDiscoveryTimeoutWithoutLeakingProviderDetail() throws Exception {
+        InMemorySessionStore sessions = new InMemorySessionStore();
+        FailingScopedService scoped = new FailingScopedService();
+        scoped.listFailure = new McpServiceException(-32004, "internal upstream timeout host=secret.internal");
+        AppBridgeApi api = api(sessions, scoped);
+
+        GatewayResponse response = api.createAuthorized(createRequest());
+
+        assertThat(response.status()).isEqualTo(504);
+        assertThat(JSON.readTree(response.body()).path("detail").asText())
+                .isEqualTo("AppBridge resource discovery failed");
+        assertThat(new String(response.body(), StandardCharsets.UTF_8)).doesNotContain("secret.internal");
+        assertThat(scoped.readCalls).isZero();
+        assertThat(sessions.values).isEmpty();
+    }
+
+    @Test
     void resourceRpcTreatsScopedValidationFailureAsInternalJsonRpcError() throws Exception {
         InMemorySessionStore sessions = new InMemorySessionStore();
         FailingScopedService scoped = new FailingScopedService();
@@ -135,10 +168,13 @@ class AppBridgeExecutionFailureTest {
 
     private static final class FailingScopedService implements AppBridgeScopedMcpService {
         boolean failRead;
+        int readCalls;
         McpServiceException mcpFailure;
+        McpServiceException listFailure;
 
         @Override
-        public ArrayNode listResources(GatewayRequest request) {
+        public ArrayNode listResources(GatewayRequest request) throws Exception {
+            if (listFailure != null) throw listFailure;
             ObjectNode extension = JSON.createObjectNode();
             extension.putObject(McpAppsPolicy.EXTENSION_ID)
                     .putObject("csp").putArray("resourceDomains").add("https://static.example.com");
@@ -157,6 +193,7 @@ class AppBridgeExecutionFailureTest {
 
         @Override
         public JsonNode readResource(String uri, JsonNode params, GatewayRequest request) throws Exception {
+            readCalls++;
             if (mcpFailure != null) throw mcpFailure;
             if (failRead) throw new IllegalArgumentException("malformed scoped resource");
             ObjectNode result = JSON.createObjectNode();
