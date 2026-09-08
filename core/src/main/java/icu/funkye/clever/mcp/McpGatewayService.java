@@ -12,6 +12,10 @@ public interface McpGatewayService {
     ArrayNode listTools(GatewayRequest request) throws Exception;
     ArrayNode listResources(GatewayRequest request) throws Exception;
     default ArrayNode listResourceTemplates(GatewayRequest request) throws Exception {
+        if (request != null && request.principal() != null && request.principal().authenticated()
+                && !request.principal().hasPermission("resources.read")) {
+            throw new McpServiceException(-32003, "Missing permission: resources.read");
+        }
         return JsonNodeFactory.instance.arrayNode();
     }
     ArrayNode listPrompts(GatewayRequest request) throws Exception;
@@ -33,7 +37,6 @@ public interface McpGatewayService {
             }
             @Override public ArrayNode listTools(GatewayRequest request) { return json.createArrayNode(); }
             @Override public ArrayNode listResources(GatewayRequest request) { return json.createArrayNode(); }
-            @Override public ArrayNode listResourceTemplates(GatewayRequest request) { return json.createArrayNode(); }
             @Override public ArrayNode listPrompts(GatewayRequest request) { return json.createArrayNode(); }
             @Override public JsonNode callTool(String name, JsonNode params, GatewayRequest request) {
                 throw new UnsupportedOperationException("tool registry is empty");
