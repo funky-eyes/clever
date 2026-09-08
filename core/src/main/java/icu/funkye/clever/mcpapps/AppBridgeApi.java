@@ -176,7 +176,12 @@ public final class AppBridgeApi {
 
         try {
             return switch (method) {
-                case "ui/initialize" -> rpcSuccess(id, initializeResult(params));
+                case "ui/initialize" -> {
+                    boolean appToolsAvailable = principal.hasPermission("tools.read")
+                            && principal.hasPermission("tools.execute")
+                            && !scoped.listAppTools(request).isEmpty();
+                    yield rpcSuccess(id, initializeResult(params, appToolsAvailable));
+                }
                 case "ui/notifications/initialized" -> new GatewayResponse(202, Map.of(), new byte[0]);
                 case "ping" -> rpcSuccess(id, JSON.createObjectNode());
                 case "tools/list" -> {
@@ -221,7 +226,7 @@ public final class AppBridgeApi {
         }
     }
 
-    private static ObjectNode initializeResult(JsonNode params) throws McpServiceException {
+    private static ObjectNode initializeResult(JsonNode params, boolean appToolsAvailable) throws McpServiceException {
         JsonNode protocolVersion = params.get("protocolVersion");
         if (protocolVersion == null || !protocolVersion.isTextual() || protocolVersion.asText().isBlank()) {
             throw new McpServiceException(-32602, "MCP Apps protocolVersion is required");
@@ -245,9 +250,11 @@ public final class AppBridgeApi {
         hostInfo.put("name", HOST_NAME);
         hostInfo.put("version", HOST_VERSION);
         ObjectNode hostCapabilities = result.putObject("hostCapabilities");
-        // These are the only stable MCP Apps host capabilities Clever currently implements. listChanged is omitted
-        // because AppBridge does not yet deliver the corresponding change notifications to the View.
-        hostCapabilities.putObject("serverTools");
+        // Capability advertisement is part of the authorization boundary. Do not advertise serverTools unless the
+        // current principal can both discover and execute at least one APP-audience tool in this Virtual Server.
+        if (appToolsAvailable) hostCapabilities.putObject("serverTools");
+        // Every live AppBridge session is anchored to a currently-readable UI resource, so resource proxying is
+        // always available here. listChanged is omitted because AppBridge does not yet forward change notifications.
         hostCapabilities.putObject("serverResources");
         result.putObject("hostContext");
         return result;
