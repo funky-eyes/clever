@@ -1,4 +1,4 @@
-name: Validate Resource Policy 0.3.41
+name: Validate Security and MCP Apps 0.3.41
 
 on:
   push:
@@ -6,6 +6,12 @@ on:
     paths:
       - .github/workflows/validate-resource-policy-041.yml
       - core/src/main/java/icu/funkye/clever/security/**
+      - core/src/main/java/icu/funkye/clever/auth/PermissionPolicy.java
+      - core/src/main/java/icu/funkye/clever/auth/Principal.java
+      - core/src/main/java/icu/funkye/clever/auth/WorkloadIdentity.java
+      - core/src/main/java/icu/funkye/clever/mcp/RegistryMcpGatewayService.java
+      - core/src/main/java/icu/funkye/clever/mcpapps/**
+      - core/src/main/java/icu/funkye/clever/persistence/McpAppsJdbcModule.java
       - core/src/main/java/icu/funkye/clever/plugins/CleverPlugin.java
       - core/src/main/java/icu/funkye/clever/plugins/PluginDecision.java
       - core/src/main/java/icu/funkye/clever/plugins/PluginPipeline.java
@@ -16,7 +22,10 @@ on:
       - core/src/main/java/icu/funkye/clever/plugins/builtin/FileTypeAllowlistPlugin.java
       - core/src/main/java/icu/funkye/clever/plugins/builtin/ResourceFilterPlugin.java
       - core/src/main/java/icu/funkye/clever/plugins/builtin/URLReputationPlugin.java
+      - core/src/main/resources/META-INF/services/icu.funkye.clever.persistence.JdbcMigrationModule
       - core/src/main/resources/META-INF/services/icu.funkye.clever.plugins.CleverPlugin
+      - core/src/test/java/icu/funkye/clever/mcpapps/**
+      - core/src/test/java/icu/funkye/clever/persistence/McpAppsJdbcModuleTest.java
       - core/src/test/java/icu/funkye/clever/security/**
       - core/src/test/java/icu/funkye/clever/plugins/FileTypeAllowlistPluginTest.java
       - core/src/test/java/icu/funkye/clever/plugins/ResourceFilterPluginTest.java
@@ -46,6 +55,12 @@ jobs:
         run: >-
           mvn -B -ntp -pl core
           -Dtest=FileTypeAllowlistPluginTest,ResourceFilterPluginTest,PluginPipelineResourcePolicyTest,ResourceUriCanonicalizerTest,IanaTldRegistryTest,UnicodeDomainSecurityTest,StaticUrlReputationPolicyTest,URLReputationPluginTest
+          test
+
+      - name: Run MCP Apps and AppBridge regressions
+        run: >-
+          mvn -B -ntp -pl core
+          -Dtest='AppBridge*Test,McpApps*Test,JdbcAppBridgeSessionStoreTest'
           test
 
       - name: Run full JVM suite
