@@ -45,6 +45,7 @@ class AppBridgeDiscoveryTest {
         String appId = JSON.readTree(created.body()).path("appSessionId").asText();
         assertThat(appId).isNotBlank();
         assertThat(scoped.appReadCalls).isEqualTo(1);
+        completeHandshake(api, appId, principal);
 
         GatewayResponse tools = api.rpcAuthorized(rpcRequest(appId, principal, "tools/list"));
         JsonNode toolsBody = JSON.readTree(tools.body());
@@ -54,15 +55,16 @@ class AppBridgeDiscoveryTest {
                 .isEqualTo("app-helper");
         assertThat(scoped.toolListCalls).isEqualTo(1);
 
+        int beforeResourcesList = scoped.resourceListCalls;
         GatewayResponse resources = api.rpcAuthorized(rpcRequest(appId, principal, "resources/list"));
         JsonNode resourcesBody = JSON.readTree(resources.body());
         assertThat(resources.status()).isEqualTo(200);
         assertThat(resourcesBody.path("result").path("resources")).hasSize(1);
         assertThat(resourcesBody.path("result").path("resources").get(0).path("uri").asText())
                 .isEqualTo("ui://widgets/main");
-        // Session creation resolves once, then every RPC revalidates the bound UI resource. resources/list itself
-        // performs one additional catalog read after that binding check.
-        assertThat(scoped.resourceListCalls).isEqualTo(4);
+        // Every initialized RPC revalidates the session-bound UI resource; resources/list then performs the actual
+        // scoped discovery as a second catalog read. Keep this security property explicit without coupling to setup.
+        assertThat(scoped.resourceListCalls - beforeResourcesList).isEqualTo(2);
 
         GatewayResponse read = api.rpcAuthorized(resourceReadRequest(appId, principal));
         JsonNode readBody = JSON.readTree(read.body());
@@ -88,6 +90,19 @@ class AppBridgeDiscoveryTest {
         GatewayResponse deniedPrompts = api.rpcAuthorized(rpcRequest(appId, revokedPromptRead, "prompts/list"));
         assertThat(deniedPrompts.status()).isEqualTo(403);
         assertThat(scoped.promptListCalls).isEqualTo(1);
+    }
+
+    private static void completeHandshake(AppBridgeApi api, String appId, Principal principal) throws Exception {
+        GatewayResponse initialize = api.rpcAuthorized(rpcBodyRequest(appId, principal,
+                "{\"jsonrpc\":\"2.0\",\"id\":\"init\",\"method\":\"ui/initialize\",\"params\":{"
+                        + "\"protocolVersion\":\"2026-01-26\","
+                        + "\"appInfo\":{\"name\":\"test-view\",\"version\":\"1.0.0\"},"
+                        + "\"appCapabilities\":{}}}"));
+        assertThat(initialize.status()).isEqualTo(200);
+        assertThat(JSON.readTree(initialize.body()).has("result")).isTrue();
+        GatewayResponse initialized = api.rpcAuthorized(rpcBodyRequest(appId, principal,
+                "{\"jsonrpc\":\"2.0\",\"method\":\"ui/notifications/initialized\",\"params\":{}}"));
+        assertThat(initialized.status()).isEqualTo(202);
     }
 
     private static Principal principal(Set<String> permissions) {
@@ -208,18 +223,32 @@ class AppBridgeDiscoveryTest {
         private final Map<String, AppBridgeSession> values = new LinkedHashMap<>();
 
         @Override
-        public AppBridgeSession create(AppBridgeSession session) {
+        public synchronized AppBridgeSession create(AppBridgeSession session) {
             values.put(session.id(), session);
             return session;
         }
 
         @Override
-        public Optional<AppBridgeSession> findActive(String id, String principalSubject, String mcpSessionId, long now) {
+        public synchronized Optional<AppBridgeSession> findActive(
+                String id, String principalSubject, String mcpSessionId, long now) {
             AppBridgeSession session = values.get(id);
             if (session == null || session.expiresAt() <= now
                     || !session.principalSubject().equals(principalSubject)
                     || !session.mcpSessionId().equals(mcpSessionId)) return Optional.empty();
             return Optional.of(session);
+        }
+
+        @Override
+        public synchronized boolean transitionLifecycle(String id, String principalSubject, String mcpSessionId,
+                                                        AppBridgeLifecycleState expected,
+                                                        AppBridgeLifecycleState target, long now) {
+            AppBridgeSession session = values.get(id);
+            if (session == null || session.expiresAt() <= now
+                    || !session.principalSubject().equals(principalSubject)
+                    || !session.mcpSessionId().equals(mcpSessionId)
+                    || session.lifecycleState() != expected) return false;
+            values.put(id, session.withLifecycleState(target));
+            return true;
         }
 
         @Override public boolean deleteOwned(String id, String principalSubject) { return false; }
