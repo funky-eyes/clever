@@ -160,30 +160,25 @@ public final class AppBridgeApi {
         String method = body.path("method").asText("");
         if (method.isBlank()) return rpcError(id, -32600, "JSON-RPC method is required");
         boolean hasId = body.has("id");
+        boolean supportedMethod = allowedMethod(method);
         boolean declaredNotification = notificationMethod(method);
-        if (!allowedMethod(method)) {
-            // JSON-RPC notifications never receive a response, including extension notifications that this Host does
-            // not implement. Requests with an id still get the normal method-not-found error.
-            return hasId ? rpcError(id, -32601, "Unsupported AppBridge method")
-                    : new GatewayResponse(202, Map.of(), new byte[0]);
+        if (!supportedMethod && hasId) {
+            return rpcError(id, -32601, "Unsupported AppBridge method");
         }
         if (declaredNotification && hasId) {
             return rpcError(id, -32600, method + " must not contain id");
         }
-        if (!declaredNotification && !hasId) {
-            // A request-only method without id is a JSON-RPC notification. Never execute request methods such as
-            // tools/call or resources/read for a fire-and-forget envelope; silently discard it like the main MCP path.
-            return new GatewayResponse(202, Map.of(), new byte[0]);
-        }
-        if (!declaredNotification && id == null) {
-            return rpcError(null, -32600, "AppBridge request must contain a non-null id");
-        }
-        boolean notification = declaredNotification;
+        // Per JSON-RPC, every no-id method envelope is a notification. Request-only methods such as tools/call are
+        // therefore never dispatched without an id, but they still cross authentication/session and MCP_PRE_REQUEST
+        // policy so fire-and-forget traffic cannot bypass policy/rate-limit enforcement.
+        boolean notification = !hasId;
+        boolean dispatchable = supportedMethod && (!notification || declaredNotification);
         JsonNode rawParams = body.get("params");
-        if (rawParams != null && !rawParams.isObject()) {
+        boolean invalidNotificationParams = notification && rawParams != null && !rawParams.isObject();
+        if (!notification && rawParams != null && !rawParams.isObject()) {
             return rpcError(id, -32602, "AppBridge params must be an object");
         }
-        JsonNode params = rawParams == null ? JSON.createObjectNode() : rawParams;
+        JsonNode params = rawParams != null && rawParams.isObject() ? rawParams : JSON.createObjectNode();
 
         Principal principal = request.principal();
         // resources.read is the session-level capability: without current access to the UI resource that minted
@@ -192,7 +187,7 @@ public final class AppBridgeApi {
         if (!principal.hasPermission("resources.read")) {
             return ApiSecurity.error(403, "Missing permission: resources.read");
         }
-        String requiredPermission = permissionFor(method);
+        String requiredPermission = notification ? null : permissionFor(method);
         if (requiredPermission != null && !principal.hasPermission(requiredPermission)) {
             // Deliberately precedes session lookup: revoked callers cannot use the endpoint as a session-existence oracle.
             return ApiSecurity.error(403, "Missing permission: " + requiredPermission);
@@ -236,6 +231,10 @@ public final class AppBridgeApi {
             return rpcError(id, -32603, "AppBridge policy evaluation failed");
         }
 
+        // Invalid notification params still receive no JSON-RPC response, but policy has already observed the event.
+        // Do not let malformed ui/notifications/initialized mutate lifecycle state.
+        if (invalidNotificationParams) return new GatewayResponse(202, Map.of(), new byte[0]);
+
         if ("ui/initialize".equals(method) && session.lifecycleState() == AppBridgeLifecycleState.INITIALIZED) {
             return rpcError(id, -32600, "AppBridge session is already initialized");
         }
@@ -253,6 +252,10 @@ public final class AppBridgeApi {
 
         GatewayResponse bindingError = currentSessionResource(scoped, session, request);
         if (bindingError != null) return bindingError;
+
+        // Unsupported extension notifications and request-only methods without id are intentionally no-ops, but only
+        // after the same session/server/policy/lifecycle/resource closure as supported AppBridge notifications.
+        if (!dispatchable) return new GatewayResponse(202, Map.of(), new byte[0]);
 
         try {
             return switch (method) {
