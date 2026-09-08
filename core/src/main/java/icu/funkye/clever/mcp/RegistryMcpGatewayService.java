@@ -129,6 +129,16 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
     }
 
     @Override
+    public void beforeAppRequest(String method, boolean notification, GatewayRequest request) throws Exception {
+        if (!mcpApps.enabled()) throw new McpServiceException(-32601, "MCP Apps support is disabled");
+        try {
+            plugins.beforeMcp(method, notification, request.principal(), serverScopeId(), "app");
+        } catch (PluginExecutionException failure) {
+            throw pluginFailure(failure);
+        }
+    }
+
+    @Override
     public ObjectNode capabilities() {
         ObjectNode capabilities = JSON.createObjectNode();
         if (serverScope == null || !serverScope.toolIds().isEmpty() || !serverScope.a2aAgentIds().isEmpty()
