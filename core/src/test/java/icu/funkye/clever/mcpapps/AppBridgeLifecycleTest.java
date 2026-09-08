@@ -28,7 +28,7 @@ class AppBridgeLifecycleTest {
     private static final long NOW = 1_000_000L;
 
     @Test
-    void stableInitializeNegotiatesProtocolAndAdvertisesOnlyEffectiveCapabilities() throws Exception {
+    void stableInitializeNegotiatesProtocolAndMovesSessionToInitializing() throws Exception {
         Fixture fixture = fixture(true);
         Principal principal = principal(Set.of(
                 "resources.read", "tools.read", "tools.execute", "servers.use"));
@@ -49,6 +49,37 @@ class AppBridgeLifecycleTest {
         assertThat(result.path("hostCapabilities").has("updateModelContext")).isFalse();
         assertThat(result.path("hostCapabilities").has("sampling")).isFalse();
         assertThat(result.path("hostContext").isObject()).isTrue();
+        assertThat(fixture.sessions.state(appId)).isEqualTo(AppBridgeLifecycleState.INITIALIZING);
+    }
+
+    @Test
+    void interactiveMethodsRequireCompletedHandshakeButPingDoesNot() throws Exception {
+        Fixture fixture = fixture(false);
+        Principal principal = principal(Set.of("resources.read", "servers.use"));
+        String appId = fixture.create(principal);
+
+        GatewayResponse ping = fixture.api.rpcAuthorized(rpc(appId, principal,
+                "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"params\":{}}"));
+        assertThat(ping.status()).isEqualTo(200);
+        assertThat(JSON.readTree(ping.body()).path("result").isObject()).isTrue();
+
+        assertNotInitialized(fixture.api.rpcAuthorized(rpc(appId, principal,
+                "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"resources/list\",\"params\":{}}")));
+
+        fixture.api.rpcAuthorized(rpc(appId, principal, initialize("2026-01-26")));
+        assertThat(fixture.sessions.state(appId)).isEqualTo(AppBridgeLifecycleState.INITIALIZING);
+        assertNotInitialized(fixture.api.rpcAuthorized(rpc(appId, principal,
+                "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"resources/list\",\"params\":{}}")));
+
+        GatewayResponse initialized = fixture.api.rpcAuthorized(rpc(appId, principal,
+                "{\"jsonrpc\":\"2.0\",\"method\":\"ui/notifications/initialized\",\"params\":{}}"));
+        assertThat(initialized.status()).isEqualTo(202);
+        assertThat(fixture.sessions.state(appId)).isEqualTo(AppBridgeLifecycleState.INITIALIZED);
+
+        GatewayResponse resources = fixture.api.rpcAuthorized(rpc(appId, principal,
+                "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"resources/list\",\"params\":{}}"));
+        assertThat(resources.status()).isEqualTo(200);
+        assertThat(JSON.readTree(resources.body()).path("result").path("resources")).hasSize(1);
     }
 
     @Test
@@ -85,7 +116,7 @@ class AppBridgeLifecycleTest {
     }
 
     @Test
-    void initializedNotificationIsOneWayAndRejectsIds() throws Exception {
+    void initializedNotificationCannotSkipInitializeAndRejectsIds() throws Exception {
         Fixture fixture = fixture(false);
         Principal principal = principal(Set.of("resources.read", "servers.use"));
         String appId = fixture.create(principal);
@@ -94,6 +125,9 @@ class AppBridgeLifecycleTest {
                 "{\"jsonrpc\":\"2.0\",\"method\":\"ui/notifications/initialized\",\"params\":{}}"));
         assertThat(accepted.status()).isEqualTo(202);
         assertThat(accepted.body()).isEmpty();
+        assertThat(fixture.sessions.state(appId)).isEqualTo(AppBridgeLifecycleState.CREATED);
+        assertNotInitialized(fixture.api.rpcAuthorized(rpc(appId, principal,
+                "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"resources/list\",\"params\":{}}")));
 
         GatewayResponse invalid = fixture.api.rpcAuthorized(rpc(appId, principal,
                 "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ui/notifications/initialized\",\"params\":{}}"));
@@ -102,7 +136,24 @@ class AppBridgeLifecycleTest {
     }
 
     @Test
-    void malformedInitializeFailsAsInvalidParamsWithoutCapabilityExpansion() throws Exception {
+    void repeatedInitializeIsIdempotentUntilCompletionThenRejected() throws Exception {
+        Fixture fixture = fixture(false);
+        Principal principal = principal(Set.of("resources.read", "servers.use"));
+        String appId = fixture.create(principal);
+
+        assertThat(fixture.api.rpcAuthorized(rpc(appId, principal, initialize("2026-01-26"))).status()).isEqualTo(200);
+        assertThat(fixture.api.rpcAuthorized(rpc(appId, principal, initialize("2026-01-26"))).status()).isEqualTo(200);
+        assertThat(fixture.sessions.state(appId)).isEqualTo(AppBridgeLifecycleState.INITIALIZING);
+
+        fixture.api.rpcAuthorized(rpc(appId, principal,
+                "{\"jsonrpc\":\"2.0\",\"method\":\"ui/notifications/initialized\",\"params\":{}}"));
+        GatewayResponse reinitialize = fixture.api.rpcAuthorized(rpc(appId, principal, initialize("2026-01-26")));
+        assertThat(JSON.readTree(reinitialize.body()).path("error").path("code").asInt()).isEqualTo(-32600);
+        assertThat(fixture.sessions.state(appId)).isEqualTo(AppBridgeLifecycleState.INITIALIZED);
+    }
+
+    @Test
+    void malformedInitializeFailsWithoutAdvancingLifecycle() throws Exception {
         Fixture fixture = fixture(true);
         Principal principal = principal(Set.of(
                 "resources.read", "tools.read", "tools.execute", "servers.use"));
@@ -116,6 +167,14 @@ class AppBridgeLifecycleTest {
         assertThat(response.status()).isEqualTo(200);
         assertThat(error.path("code").asInt()).isEqualTo(-32602);
         assertThat(error.path("message").asText()).contains("appInfo");
+        assertThat(fixture.sessions.state(appId)).isEqualTo(AppBridgeLifecycleState.CREATED);
+    }
+
+    private static void assertNotInitialized(GatewayResponse response) throws Exception {
+        JsonNode error = JSON.readTree(response.body()).path("error");
+        assertThat(response.status()).isEqualTo(200);
+        assertThat(error.path("code").asInt()).isEqualTo(-32600);
+        assertThat(error.path("message").asText()).contains("not initialized");
     }
 
     private static String initialize(String protocolVersion) {
@@ -134,7 +193,7 @@ class AppBridgeLifecycleTest {
         AppBridgeApi api = new AppBridgeApi(
                 TestAuthFactory.unauthenticatedOnly(), serverStore(), policy, sessionService,
                 ignored -> scoped, () -> NOW);
-        return new Fixture(api);
+        return new Fixture(api, sessions);
     }
 
     private static Principal principal(Set<String> permissions) {
@@ -174,11 +233,13 @@ class AppBridgeLifecycleTest {
                 .withPrincipal(principal);
     }
 
-    private record Fixture(AppBridgeApi api) {
+    private record Fixture(AppBridgeApi api, InMemorySessionStore sessions) {
         String create(Principal principal) throws Exception {
             GatewayResponse created = api.createAuthorized(createRequest(principal));
             assertThat(created.status()).isEqualTo(201);
-            return JSON.readTree(created.body()).path("appSessionId").asText();
+            String id = JSON.readTree(created.body()).path("appSessionId").asText();
+            assertThat(sessions.state(id)).isEqualTo(AppBridgeLifecycleState.CREATED);
+            return id;
         }
     }
 
@@ -238,18 +299,37 @@ class AppBridgeLifecycleTest {
         private final Map<String, AppBridgeSession> values = new LinkedHashMap<>();
 
         @Override
-        public AppBridgeSession create(AppBridgeSession session) {
+        public synchronized AppBridgeSession create(AppBridgeSession session) {
             values.put(session.id(), session);
             return session;
         }
 
         @Override
-        public Optional<AppBridgeSession> findActive(String id, String principalSubject, String mcpSessionId, long now) {
+        public synchronized Optional<AppBridgeSession> findActive(
+                String id, String principalSubject, String mcpSessionId, long now) {
             AppBridgeSession session = values.get(id);
             if (session == null || session.expiresAt() <= now
                     || !session.principalSubject().equals(principalSubject)
                     || !session.mcpSessionId().equals(mcpSessionId)) return Optional.empty();
             return Optional.of(session);
+        }
+
+        @Override
+        public synchronized boolean transitionLifecycle(String id, String principalSubject, String mcpSessionId,
+                                                        AppBridgeLifecycleState expected,
+                                                        AppBridgeLifecycleState target, long now) {
+            AppBridgeSession session = values.get(id);
+            if (session == null || session.expiresAt() <= now
+                    || !session.principalSubject().equals(principalSubject)
+                    || !session.mcpSessionId().equals(mcpSessionId)
+                    || session.lifecycleState() != expected) return false;
+            values.put(id, session.withLifecycleState(target));
+            return true;
+        }
+
+        synchronized AppBridgeLifecycleState state(String id) {
+            AppBridgeSession session = values.get(id);
+            return session == null ? null : session.lifecycleState();
         }
 
         @Override public boolean deleteOwned(String id, String principalSubject) { return false; }
