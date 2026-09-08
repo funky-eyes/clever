@@ -100,13 +100,7 @@ public final class AppBridgeApi {
         // content that the current principal can actually read through this server scope before minting a session.
         try {
             ObjectNode params = JSON.createObjectNode().put("uri", resourceUri);
-            JsonNode readResult = scoped.readAppResource(resourceUri, params, request);
-            JsonNode content = uniqueResourceContent(readResult, resourceUri);
-            if (content == null) throw new IllegalArgumentException("resources/read returned invalid UI resource content");
-            validateResourceContentShape(content);
-            ObjectNode extensionMetadata = McpAppsMetadataNormalizer.normalize(null, content.get("_meta"));
-            policy.validateUiResource(resourceUri, textOrNull(content, "mimeType"),
-                    extensionMetadata.isEmpty() ? null : extensionMetadata);
+            readValidatedAppResource(scoped, resourceUri, params, request);
         } catch (McpServiceException e) {
             int status = creationStatus(e.code());
             String message = status >= 500 ? "AppBridge resource execution failed" : safeMessage(e);
@@ -134,15 +128,24 @@ public final class AppBridgeApi {
         catch (IllegalArgumentException e) { return rpcError(null, -32600, e.getMessage()); }
         JsonNode id = body.get("id");
         if (!"2.0".equals(body.path("jsonrpc").asText())) return rpcError(id, -32600, "Invalid JSON-RPC envelope");
+        if (id != null && !id.isNull() && !(id.isTextual() || id.isNumber())) {
+            return rpcError(null, -32600, "JSON-RPC id must be a string or number");
+        }
         String method = body.path("method").asText("");
         if (method.isBlank()) return rpcError(id, -32600, "JSON-RPC method is required");
         if (!allowedMethod(method)) return rpcError(id, -32601, "Unsupported AppBridge method");
-        if (notificationMethod(method) && body.has("id")) {
+        boolean notification = notificationMethod(method);
+        if (notification && body.has("id")) {
             return rpcError(id, -32600, method + " must not contain id");
         }
-        if ("ui/initialize".equals(method) && (!body.has("id") || id == null || id.isNull())) {
-            return rpcError(id, -32600, "ui/initialize must contain id");
+        if (!notification && (!body.has("id") || id == null || id.isNull())) {
+            return rpcError(id, -32600, "AppBridge request must contain id");
         }
+        JsonNode rawParams = body.get("params");
+        if (rawParams != null && !rawParams.isObject()) {
+            return rpcError(id, -32602, "AppBridge params must be an object");
+        }
+        JsonNode params = rawParams == null ? JSON.createObjectNode() : rawParams;
 
         Principal principal = request.principal();
         // resources.read is the session-level capability: without current access to the UI resource that minted
@@ -171,8 +174,6 @@ public final class AppBridgeApi {
         AppBridgeScopedMcpService scoped = scopedServices.forServer(access.server());
         GatewayResponse bindingError = currentSessionResource(scoped, session, request);
         if (bindingError != null) return bindingError;
-        JsonNode params = body.path("params");
-        if (!params.isObject()) params = JSON.createObjectNode();
 
         try {
             return switch (method) {
@@ -209,7 +210,7 @@ public final class AppBridgeApi {
                 case "resources/read" -> {
                     String uri = params.path("uri").asText("");
                     if (uri.isBlank()) yield rpcError(id, -32602, "Resource URI is required");
-                    yield rpcSuccess(id, scoped.readAppResource(uri, params, request));
+                    yield rpcSuccess(id, readValidatedAppResource(scoped, uri, params, request));
                 }
                 case "prompts/list" -> {
                     ObjectNode result = JSON.createObjectNode();
@@ -224,6 +225,26 @@ public final class AppBridgeApi {
         } catch (Exception e) {
             return rpcError(id, -32603, "AppBridge execution failed");
         }
+    }
+
+    private JsonNode readValidatedAppResource(AppBridgeScopedMcpService scoped, String uri, JsonNode params,
+                                              GatewayRequest request) throws Exception {
+        JsonNode result = scoped.readAppResource(uri, params, request);
+        if (uri == null || !uri.regionMatches(true, 0, "ui://", 0, 5)) return result;
+
+        JsonNode content = uniqueResourceContent(result, uri);
+        if (content == null) {
+            throw new McpServiceException(-32603, "AppBridge UI resource response is invalid");
+        }
+        try {
+            validateResourceContentShape(content);
+            ObjectNode extensionMetadata = McpAppsMetadataNormalizer.normalize(null, content.get("_meta"));
+            policy.validateUiResource(uri, textOrNull(content, "mimeType"),
+                    extensionMetadata.isEmpty() ? null : extensionMetadata);
+        } catch (IllegalArgumentException invalid) {
+            throw new McpServiceException(-32603, "AppBridge UI resource response is invalid");
+        }
+        return result;
     }
 
     private static ObjectNode initializeResult(JsonNode params, boolean appToolsAvailable) throws McpServiceException {
@@ -320,16 +341,10 @@ public final class AppBridgeApi {
     private static JsonNode uniqueResourceContent(JsonNode result, String uri) {
         if (result == null || !result.isObject()) return null;
         JsonNode contents = result.get("contents");
-        if (contents == null || !contents.isArray()) return null;
-        JsonNode match = null;
-        int count = 0;
-        for (JsonNode content : contents) {
-            if (content == null || !content.isObject()) continue;
-            if (!uri.equals(content.path("uri").asText())) continue;
-            match = content;
-            count++;
-        }
-        return count == 1 ? match : null;
+        if (contents == null || !contents.isArray() || contents.size() != 1) return null;
+        JsonNode content = contents.get(0);
+        if (content == null || !content.isObject()) return null;
+        return uri.equals(content.path("uri").asText()) ? content : null;
     }
 
     private static void validateResourceContentShape(JsonNode content) {
