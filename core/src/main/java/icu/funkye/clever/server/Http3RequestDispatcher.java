@@ -13,6 +13,7 @@ import io.netty.handler.codec.http.QueryStringDecoder;
 import io.netty.handler.codec.http3.DefaultHttp3DataFrame;
 import io.netty.handler.codec.http3.DefaultHttp3HeadersFrame;
 import io.netty.handler.codec.http3.Http3DataFrame;
+import io.netty.handler.codec.http3.Http3Headers;
 import io.netty.handler.codec.http3.Http3HeadersFrame;
 import io.netty.handler.codec.http3.Http3RequestStreamInboundHandler;
 import io.netty.handler.codec.quic.QuicStreamChannel;
@@ -51,21 +52,40 @@ final class Http3RequestDispatcher extends Http3RequestStreamInboundHandler {
     protected void channelRead(ChannelHandlerContext ctx, Http3HeadersFrame frame) {
         if (frame.headers().method() != null) method = frame.headers().method().toString();
         if (frame.headers().path() != null) uri = frame.headers().path().toString();
-        if (frame.headers().authority() != null) {
-            // Normalize :authority into the transport-neutral Host view using a mutable list. A legal-but-redundant
-            // regular Host field can then be accumulated and rejected by HttpSecurityGuard instead of throwing
-            // UnsupportedOperationException while decoding the HTTP/3 request.
-            headers.computeIfAbsent("host", ignored -> new ArrayList<>())
-                    .add(frame.headers().authority().toString());
-        }
-        frame.headers().forEach(entry -> {
-            String name = entry.getKey().toString().toLowerCase(Locale.ROOT);
-            // HTTP/3 pseudo-headers are transport metadata, not application headers. method/path/authority are
-            // normalized above; do not expose duplicate pseudo-header representations to routing/plugins.
-            if (name.startsWith(":")) return;
-            headers.computeIfAbsent(name, ignored -> new ArrayList<>()).add(entry.getValue().toString());
-        });
+        mergeRequestHeaders(headers, frame.headers());
         ReferenceCountUtil.release(frame);
+    }
+
+    /**
+     * Normalize HTTP/3 control data into the same application-header view used by the other transports.
+     * A single regular Host that agrees with :authority is redundant and is collapsed. Conflicting Host values or
+     * duplicate regular Host fields remain as multiple values so HttpSecurityGuard can reject them before routing.
+     */
+    static void mergeRequestHeaders(Map<String, List<String>> target, Http3Headers source) {
+        String authority = source.authority() == null ? null : source.authority().toString();
+        if (authority != null) {
+            target.computeIfAbsent("host", ignored -> new ArrayList<>()).add(authority);
+        }
+        boolean regularHostSeen = false;
+        for (var entry : source) {
+            String name = entry.getKey().toString().toLowerCase(Locale.ROOT);
+            // Pseudo-headers are transport control data, never application headers. :authority is normalized above.
+            if (name.startsWith(":")) continue;
+            String value = entry.getValue().toString();
+            if ("host".equals(name) && authority != null) {
+                if (!regularHostSeen && sameAuthority(authority, value)) {
+                    // RFC 9114 permits both fields when they contain the same value. Keep one canonical Host view.
+                    regularHostSeen = true;
+                    continue;
+                }
+                regularHostSeen = true;
+            }
+            target.computeIfAbsent(name, ignored -> new ArrayList<>()).add(value);
+        }
+    }
+
+    private static boolean sameAuthority(String authority, String host) {
+        return authority != null && host != null && authority.trim().equalsIgnoreCase(host.trim());
     }
 
     @Override
