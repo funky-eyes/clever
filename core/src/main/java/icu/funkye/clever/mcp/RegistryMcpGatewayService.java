@@ -413,15 +413,25 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         if (local.isPresent()) {
             if (localToolExecutor == null) throw new McpServiceException(-32603, "Local Tool runtime is unavailable");
             ObjectNode definition = toolJson(local.get());
-            McpHeaderCodec.validateToolCall(definition, arguments, request);
+            validateToolCallForAudience(definition, arguments, request, audienceName);
             return localToolExecutor.execute(local.get(), arguments);
         }
         ToolRecord tool = federated.getFirst();
         ObjectNode definition = toolJson(tool);
-        McpHeaderCodec.validateToolCall(definition, arguments, request);
+        GatewayRequest toolRequest = validateToolCallForAudience(definition, arguments, request, audienceName);
         ObjectNode forwarded = params.deepCopy();
         forwarded.set("arguments", arguments.deepCopy());
-        return upstream.invoke(gateway(tool.gatewayId()), "tools/call", name, forwarded, request);
+        return upstream.invoke(gateway(tool.gatewayId()), "tools/call", name, forwarded, toolRequest);
+    }
+
+    private static GatewayRequest validateToolCallForAudience(ObjectNode definition, JsonNode arguments,
+                                                               GatewayRequest request, String audienceName)
+            throws McpServiceException {
+        if ("app".equals(audienceName)) {
+            return McpHeaderCodec.prepareAppToolCall(definition, arguments, request);
+        }
+        McpHeaderCodec.validateToolCall(definition, arguments, request);
+        return request;
     }
 
     @Override
