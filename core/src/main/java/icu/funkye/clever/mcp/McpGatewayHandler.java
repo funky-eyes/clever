@@ -82,8 +82,6 @@ public final class McpGatewayHandler implements GatewayHandler {
         Principal principal = request.principal();
         if (principal.workloadIdentity() != null && serverId == null
                 && !principal.workloadIdentity().unrestrictedServers()) {
-            // A scoped workload must enter through /servers/{id}/mcp so the Virtual Server association boundary
-            // is evaluated before any global catalog operation. Otherwise the global endpoint would bypass its allowlist.
             return observed("other", "client_error", started,
                     forbidden("Workload is restricted to authorized Virtual Server endpoints"));
         }
@@ -102,7 +100,6 @@ public final class McpGatewayHandler implements GatewayHandler {
         } catch (PluginExecutionException e) {
             String outcome = e.kind() == PluginExecutionException.Kind.DENIED ? "client_error" : "internal_error";
             if (envelope.notification()) {
-                // JSON-RPC notifications never receive an error body; policy still prevents dispatch.
                 return observed(method, outcome, started, GatewayResponse.empty(202));
             }
             if (e.kind() == PluginExecutionException.Kind.DENIED) {
@@ -140,6 +137,7 @@ public final class McpGatewayHandler implements GatewayHandler {
                 case "server/discover" -> discover(envelope.id(), request);
                 case "tools/list" -> list(envelope.id(), "tools", service.listTools(request));
                 case "resources/list" -> list(envelope.id(), "resources", service.listResources(request));
+                case "resources/templates/list" -> list(envelope.id(), "resourceTemplates", service.listResourceTemplates(request));
                 case "prompts/list" -> list(envelope.id(), "prompts", service.listPrompts(request));
                 case "tools/call" -> result(envelope.id(), service.callTool(
                         envelope.params().path("name").asText(), envelope.params(), request));
@@ -246,8 +244,6 @@ public final class McpGatewayHandler implements GatewayHandler {
     private static void stampServerInfo(JsonNode result) {
         if (!(result instanceof ObjectNode object)) return;
         ObjectNode meta = object.withObject("_meta");
-        // This result crosses Clever's downstream trust boundary. The immediate server identity is Clever,
-        // never an arbitrary upstream serverInfo value returned by a federated backend.
         ObjectNode serverInfo = meta.putObject("io.modelcontextprotocol/serverInfo");
         serverInfo.put("name", "clever");
         serverInfo.put("version", "0.3.0-SNAPSHOT");
