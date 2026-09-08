@@ -12,6 +12,7 @@ public final class AppBridgeSessionService {
     // cannot turn an oversized security binding into a provider-specific truncation/error or a misleading 500.
     private static final int MAX_SESSION_ID_LENGTH = 64;
     private static final int MAX_PRINCIPAL_SUBJECT_LENGTH = 512;
+    private static final int MAX_WORKLOAD_ID_LENGTH = 36;
     private static final int MAX_HOST_SESSION_ID_LENGTH = 512;
     private static final int MAX_SERVER_ID_LENGTH = 36;
     private static final int MAX_RESOURCE_URI_LENGTH = 2048;
@@ -35,8 +36,14 @@ public final class AppBridgeSessionService {
 
     public AppBridgeSession create(
             String principalSubject, String mcpSessionId, String serverId, String resourceUri, long now) throws Exception {
+        return create(principalSubject, null, mcpSessionId, serverId, resourceUri, now);
+    }
+
+    public AppBridgeSession create(String principalSubject, String workloadId, String mcpSessionId,
+                                   String serverId, String resourceUri, long now) throws Exception {
         requireEnabled();
         String subject = requirePrincipalSubject(principalSubject);
+        String workload = requireOptionalWorkloadId(workloadId);
         String hostSession = requireHostSessionId(mcpSessionId);
         String server = requireServerId(serverId);
         String resource = requireResourceUri(resourceUri);
@@ -44,15 +51,20 @@ public final class AppBridgeSessionService {
         long expiresAt;
         try { expiresAt = Math.addExact(now, ttlMillis); }
         catch (ArithmeticException e) { throw new IllegalArgumentException("AppBridge session expiry overflow", e); }
-        return store.create(new AppBridgeSession(randomId(), subject, hostSession, server, resource, now, expiresAt,
-                AppBridgeLifecycleState.CREATED));
+        return store.create(new AppBridgeSession(randomId(), subject, workload, hostSession, server, resource,
+                now, expiresAt, AppBridgeLifecycleState.CREATED));
     }
 
     public Optional<AppBridgeSession> resolve(
             String id, String principalSubject, String mcpSessionId, long now) throws Exception {
+        return resolve(id, principalSubject, null, mcpSessionId, now);
+    }
+
+    public Optional<AppBridgeSession> resolve(String id, String principalSubject, String workloadId,
+                                              String mcpSessionId, long now) throws Exception {
         requireEnabled();
         return store.findActive(requireBridgeSessionId(id), requirePrincipalSubject(principalSubject),
-                requireHostSessionId(mcpSessionId), now);
+                requireOptionalWorkloadId(workloadId), requireHostSessionId(mcpSessionId), now);
     }
 
     /** Package-visible validators let the HTTP adapter reject invalid bindings before policy/catalog/database work. */
@@ -62,6 +74,11 @@ public final class AppBridgeSessionService {
 
     static String requirePrincipalSubject(String value) {
         return requireBinding(value, "principal subject", MAX_PRINCIPAL_SUBJECT_LENGTH);
+    }
+
+    static String requireOptionalWorkloadId(String value) {
+        if (value == null) return null;
+        return requireBinding(value, "workload id", MAX_WORKLOAD_ID_LENGTH);
     }
 
     static String requireHostSessionId(String value) {
@@ -91,8 +108,8 @@ public final class AppBridgeSessionService {
         if (session.lifecycleState() == AppBridgeLifecycleState.INITIALIZING) {
             return refresh(session, now).filter(value -> value.lifecycleState() == AppBridgeLifecycleState.INITIALIZING);
         }
-        if (store.transitionLifecycle(session.id(), session.principalSubject(), session.mcpSessionId(),
-                AppBridgeLifecycleState.CREATED, AppBridgeLifecycleState.INITIALIZING, now)) {
+        if (store.transitionLifecycle(session.id(), session.principalSubject(), session.workloadId(),
+                session.mcpSessionId(), AppBridgeLifecycleState.CREATED, AppBridgeLifecycleState.INITIALIZING, now)) {
             return Optional.of(session.withLifecycleState(AppBridgeLifecycleState.INITIALIZING));
         }
         return refresh(session, now).filter(value -> value.lifecycleState() == AppBridgeLifecycleState.INITIALIZING);
@@ -109,15 +126,16 @@ public final class AppBridgeSessionService {
             return refresh(session, now).filter(value -> value.lifecycleState() == AppBridgeLifecycleState.INITIALIZED);
         }
         if (session.lifecycleState() != AppBridgeLifecycleState.INITIALIZING) return Optional.empty();
-        if (store.transitionLifecycle(session.id(), session.principalSubject(), session.mcpSessionId(),
-                AppBridgeLifecycleState.INITIALIZING, AppBridgeLifecycleState.INITIALIZED, now)) {
+        if (store.transitionLifecycle(session.id(), session.principalSubject(), session.workloadId(),
+                session.mcpSessionId(), AppBridgeLifecycleState.INITIALIZING, AppBridgeLifecycleState.INITIALIZED, now)) {
             return Optional.of(session.withLifecycleState(AppBridgeLifecycleState.INITIALIZED));
         }
         return refresh(session, now).filter(value -> value.lifecycleState() == AppBridgeLifecycleState.INITIALIZED);
     }
 
     private Optional<AppBridgeSession> refresh(AppBridgeSession session, long now) throws Exception {
-        return store.findActive(session.id(), session.principalSubject(), session.mcpSessionId(), now);
+        return store.findActive(session.id(), session.principalSubject(), session.workloadId(),
+                session.mcpSessionId(), now);
     }
 
     private String randomId() {
