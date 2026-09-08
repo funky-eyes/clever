@@ -61,9 +61,7 @@ class AppBridgeExecutionFailureTest {
         InMemorySessionStore sessions = new InMemorySessionStore();
         FailingScopedService scoped = new FailingScopedService();
         AppBridgeApi api = api(sessions, scoped);
-        GatewayResponse created = api.createAuthorized(createRequest());
-        assertThat(created.status()).isEqualTo(201);
-        String appId = JSON.readTree(created.body()).path("appSessionId").asText();
+        String appId = createInitialized(api);
 
         scoped.failRead = true;
         GatewayResponse response = api.rpcAuthorized(rpcRequest(appId));
@@ -73,6 +71,23 @@ class AppBridgeExecutionFailureTest {
         assertThat(body.path("error").path("code").asInt()).isEqualTo(-32603);
         assertThat(body.path("error").path("message").asText()).isEqualTo("AppBridge execution failed");
         assertThat(new String(response.body(), StandardCharsets.UTF_8)).doesNotContain("malformed scoped resource");
+    }
+
+    private static String createInitialized(AppBridgeApi api) throws Exception {
+        GatewayResponse created = api.createAuthorized(createRequest());
+        assertThat(created.status()).isEqualTo(201);
+        String appId = JSON.readTree(created.body()).path("appSessionId").asText();
+        GatewayResponse initialize = api.rpcAuthorized(rpcBody(appId,
+                "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ui/initialize\",\"params\":{"
+                        + "\"protocolVersion\":\"2026-01-26\","
+                        + "\"appInfo\":{\"name\":\"test-view\",\"version\":\"1.0.0\"},"
+                        + "\"appCapabilities\":{}}}"));
+        assertThat(initialize.status()).isEqualTo(200);
+        assertThat(JSON.readTree(initialize.body()).has("result")).isTrue();
+        GatewayResponse initialized = api.rpcAuthorized(rpcBody(appId,
+                "{\"jsonrpc\":\"2.0\",\"method\":\"ui/notifications/initialized\",\"params\":{}}"));
+        assertThat(initialized.status()).isEqualTo(202);
+        return appId;
     }
 
     private static AppBridgeApi api(InMemorySessionStore store, FailingScopedService scoped) {
@@ -102,6 +117,10 @@ class AppBridgeExecutionFailureTest {
     private static GatewayRequest rpcRequest(String appId) {
         String body = "{\"jsonrpc\":\"2.0\",\"id\":\"r1\",\"method\":\"resources/read\","
                 + "\"params\":{\"uri\":\"ui://widgets/main\"}}";
+        return rpcBody(appId, body);
+    }
+
+    private static GatewayRequest rpcBody(String appId, String body) {
         return new GatewayRequest("POST", "/appbridge/sessions/" + appId + "/rpc", null,
                 Map.of("Mcp-Session-Id", List.of("host-1")),
                 body.getBytes(StandardCharsets.UTF_8), new InetSocketAddress("127.0.0.1", 1234),
@@ -132,6 +151,11 @@ class AppBridgeExecutionFailureTest {
         }
 
         @Override
+        public ArrayNode listAppTools(GatewayRequest request) {
+            return JSON.createArrayNode();
+        }
+
+        @Override
         public JsonNode readResource(String uri, JsonNode params, GatewayRequest request) throws Exception {
             if (mcpFailure != null) throw mcpFailure;
             if (failRead) throw new IllegalArgumentException("malformed scoped resource");
@@ -156,18 +180,32 @@ class AppBridgeExecutionFailureTest {
         final Map<String, AppBridgeSession> values = new LinkedHashMap<>();
 
         @Override
-        public AppBridgeSession create(AppBridgeSession session) {
+        public synchronized AppBridgeSession create(AppBridgeSession session) {
             values.put(session.id(), session);
             return session;
         }
 
         @Override
-        public Optional<AppBridgeSession> findActive(String id, String principalSubject, String mcpSessionId, long now) {
+        public synchronized Optional<AppBridgeSession> findActive(
+                String id, String principalSubject, String mcpSessionId, long now) {
             AppBridgeSession session = values.get(id);
             if (session == null || session.expiresAt() <= now
                     || !session.principalSubject().equals(principalSubject)
                     || !session.mcpSessionId().equals(mcpSessionId)) return Optional.empty();
             return Optional.of(session);
+        }
+
+        @Override
+        public synchronized boolean transitionLifecycle(String id, String principalSubject, String mcpSessionId,
+                                                        AppBridgeLifecycleState expected,
+                                                        AppBridgeLifecycleState target, long now) {
+            AppBridgeSession session = values.get(id);
+            if (session == null || session.expiresAt() <= now
+                    || !session.principalSubject().equals(principalSubject)
+                    || !session.mcpSessionId().equals(mcpSessionId)
+                    || session.lifecycleState() != expected) return false;
+            values.put(id, session.withLifecycleState(target));
+            return true;
         }
 
         @Override public boolean deleteOwned(String id, String principalSubject) { return false; }
