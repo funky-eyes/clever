@@ -73,11 +73,13 @@ public final class AppBridgeApi {
         String resourceUri;
         String serverId;
         String hostSessionId;
+        String workloadId;
         try {
             body = parseObject(request);
             resourceUri = AppBridgeSessionService.requireResourceUri(requiredText(body, "resourceUri"));
             serverId = AppBridgeSessionService.requireServerId(requiredText(body, "serverId"));
             hostSessionId = AppBridgeSessionService.requireHostSessionId(requiredHeader(request, HOST_SESSION_HEADER));
+            workloadId = AppBridgeSessionService.requireOptionalWorkloadId(currentWorkloadId(principal));
         } catch (IllegalArgumentException e) {
             return ApiSecurity.error(400, e.getMessage());
         }
@@ -120,7 +122,8 @@ public final class AppBridgeApi {
 
         AppBridgeSession session;
         try {
-            session = sessions.create(principal.subject(), hostSessionId, server.id(), resourceUri, clock.getAsLong());
+            session = sessions.create(principal.subject(), workloadId, hostSessionId,
+                    server.id(), resourceUri, clock.getAsLong());
         } catch (IllegalArgumentException e) {
             // Defense in depth for non-request bindings such as an invalid authenticated subject.
             return ApiSecurity.error(400, e.getMessage());
@@ -174,15 +177,18 @@ public final class AppBridgeApi {
 
         String hostSessionId;
         String appSessionId;
+        String workloadId;
         try {
             hostSessionId = AppBridgeSessionService.requireHostSessionId(requiredHeader(request, HOST_SESSION_HEADER));
             appSessionId = AppBridgeSessionService.requireBridgeSessionId(request.pathParam("id"));
+            workloadId = AppBridgeSessionService.requireOptionalWorkloadId(currentWorkloadId(principal));
         } catch (IllegalArgumentException e) {
             return ApiSecurity.error(400, e.getMessage());
         }
         Optional<AppBridgeSession> resolved;
         try {
-            resolved = sessions.resolve(appSessionId, principal.subject(), hostSessionId, clock.getAsLong());
+            resolved = sessions.resolve(appSessionId, principal.subject(), workloadId,
+                    hostSessionId, clock.getAsLong());
         } catch (IllegalArgumentException e) {
             return ApiSecurity.error(400, e.getMessage());
         }
@@ -516,6 +522,10 @@ public final class AppBridgeApi {
         String value = request.header(name);
         if (value == null || value.isBlank()) throw new IllegalArgumentException(name + " is required");
         return value.trim();
+    }
+
+    private static String currentWorkloadId(Principal principal) {
+        return principal == null || principal.workloadIdentity() == null ? null : principal.workloadIdentity().id();
     }
 
     private static String textOrNull(JsonNode node, String field) {
