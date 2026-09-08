@@ -10,6 +10,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -71,6 +72,44 @@ public final class McpHeaderCodec {
         }
     }
 
+    /**
+     * Build the trusted transport view for an AppBridge-originated tool call.
+     *
+     * <p>The View sends JSON-RPC arguments to the Host; it is not the MCP HTTP transport peer and therefore must
+     * not be trusted to provide SEP-2243 {@code Mcp-Param-*} headers. Strip every caller-supplied parameter header,
+     * derive only schema-declared headers from the final effective arguments, then run the normal header/body
+     * consistency validator. The returned immutable request can safely be passed to the normal upstream path.</p>
+     */
+    public static GatewayRequest prepareAppToolCall(JsonNode tool, JsonNode arguments, GatewayRequest request)
+            throws McpServiceException {
+        List<Binding> bindings;
+        try {
+            bindings = headerBindings(tool.path("inputSchema"));
+        } catch (IllegalArgumentException e) {
+            throw new McpServiceException(-32602, "Invalid tool x-mcp-header schema: " + e.getMessage());
+        }
+        if (arguments == null || !arguments.isObject()) {
+            throw new McpServiceException(-32602, "tools/call arguments must be an object");
+        }
+        if (request == null) throw new McpServiceException(-32603, "App tool request context is unavailable");
+
+        LinkedHashMap<String, List<String>> headers = new LinkedHashMap<>();
+        request.headers().forEach((name, values) -> {
+            if (!name.toLowerCase(Locale.ROOT).startsWith("mcp-param-")) headers.put(name, values);
+        });
+        for (Binding binding : bindings) {
+            JsonNode value = valueAt(arguments, binding.path());
+            if (value == null || value.isNull()) continue;
+            String plain = primitiveHeaderValue(value, binding.type());
+            headers.put("mcp-param-" + binding.headerName().toLowerCase(Locale.ROOT),
+                    List.of(encodeHeaderValue(plain)));
+        }
+
+        GatewayRequest prepared = request.withHeaders(headers);
+        validateToolCall(tool, arguments, prepared);
+        return prepared;
+    }
+
     /** Encode a body value for an SEP-2243 mirrored HTTP header. */
     public static String encodeHeaderValue(String value) {
         if (value == null) return null;
@@ -112,7 +151,6 @@ public final class McpHeaderCodec {
         // half-sentinel is ordinary ASCII and is compared literally.
         return value;
     }
-
 
     private static boolean requiresBase64(String value) {
         if (!value.equals(value.strip())) return true;
@@ -185,6 +223,28 @@ public final class McpHeaderCodec {
             current = current.get(segment);
         }
         return current;
+    }
+
+    private static String primitiveHeaderValue(JsonNode value, String type) throws McpServiceException {
+        return switch (type) {
+            case "string" -> {
+                if (!value.isTextual()) throw invalidType(type);
+                yield value.asText();
+            }
+            case "boolean" -> {
+                if (!value.isBoolean()) throw invalidType(type);
+                yield Boolean.toString(value.asBoolean());
+            }
+            case "integer" -> {
+                if (!value.isIntegralNumber()) throw invalidType(type);
+                BigInteger expected = value.bigIntegerValue();
+                if (expected.compareTo(MIN_SAFE_INTEGER) < 0 || expected.compareTo(MAX_SAFE_INTEGER) > 0) {
+                    throw new McpServiceException(-32602, "MCP header integer exceeds JavaScript safe integer range");
+                }
+                yield expected.toString();
+            }
+            default -> throw invalidType(type);
+        };
     }
 
     private static boolean matchesPrimitive(JsonNode value, String type, String actual) throws McpServiceException {
