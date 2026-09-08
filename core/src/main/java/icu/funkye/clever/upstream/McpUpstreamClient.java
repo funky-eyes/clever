@@ -216,10 +216,17 @@ public final class McpUpstreamClient {
                 : governance.headerRules(gateway.id(), gateway.removeHeaders());
         Set<String> removed = governanceHeaders == null
                 ? lowerSet(gateway.removeHeaders()) : governanceHeaders.removedHeaders();
+        boolean appBridgeInbound = inbound != null && inbound.path() != null
+                && ("/appbridge/sessions".equals(inbound.path())
+                    || inbound.path().startsWith("/appbridge/sessions/"));
         if (inbound != null) {
             inbound.headers().forEach((header, values) -> {
                 String lower = header.toLowerCase(Locale.ROOT);
                 if (removed.contains(lower)) return;
+                // AppBridge is a View-to-Host JSON-RPC boundary, not a raw MCP HTTP transport. Parameter headers have
+                // no legitimate source on non-tool operations. For tools/call RegistryMcpGatewayService strips all
+                // caller values and supplies only the schema-derived trusted set after TOOL_PRE_INVOKE transforms.
+                if (appBridgeInbound && lower.startsWith("mcp-param-") && !"tools/call".equals(method)) return;
                 if (governanceHeaders != null) {
                     if (!governance.allowCallerHeader(governanceHeaders, lower, tracer.enabled())) return;
                 } else {
