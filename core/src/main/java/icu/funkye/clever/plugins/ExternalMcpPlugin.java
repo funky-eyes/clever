@@ -146,7 +146,7 @@ public final class ExternalMcpPlugin implements CleverPlugin {
         ObjectNode payload = JSON.createObjectNode();
         payload.put("path", context.path());
         payload.put("method", context.method());
-        ObjectNode safeHeaders = PluginPipeline.safeExternalRequestHeaders(context.headers());
+        ObjectNode safeHeaders = safeExternalHttpHeaders(context.headers());
         payload.set("headers", safeHeaders);
         payload.put("client_host", context.clientHost());
         payload.put("client_port", context.clientPort());
@@ -158,7 +158,7 @@ public final class ExternalMcpPlugin implements CleverPlugin {
         ObjectNode payload = JSON.createObjectNode();
         payload.put("path", context.path());
         payload.put("method", context.method());
-        payload.set("headers", PluginPipeline.safeExternalRequestHeaders(context.headers()));
+        payload.set("headers", safeExternalHttpHeaders(context.headers()));
         payload.put("client_host", context.clientHost());
         payload.put("client_port", context.clientPort());
         ObjectNode safeResponseHeaders = PluginPipeline.safeExternalResponseHeaders(context.responseHeaders());
@@ -166,6 +166,14 @@ public final class ExternalMcpPlugin implements CleverPlugin {
         payload.put("status_code", context.statusCode());
         return invoke(PluginHook.HTTP_POST_REQUEST, payload, null, null, false,
                 contextNode(null, "anonymous", Set.of(), Set.of(), "", "http"), safeResponseHeaders);
+    }
+
+    /** External plugins may observe ordinary HTTP metadata, never authentication or AppBridge session secrets. */
+    static ObjectNode safeExternalHttpHeaders(JsonNode headers) {
+        ObjectNode safe = PluginPipeline.safeExternalRequestHeaders(headers);
+        safe.remove("clever-workload-authorization");
+        safe.remove("mcp-session-id");
+        return safe;
     }
 
     private PluginDecision invoke(PluginHook hook, ObjectNode payload, String identityField, String expectedIdentity,
