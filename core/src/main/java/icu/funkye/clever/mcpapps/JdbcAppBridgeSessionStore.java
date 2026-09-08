@@ -19,8 +19,8 @@ public final class JdbcAppBridgeSessionStore implements AppBridgeSessionStore {
     public AppBridgeSession create(AppBridgeSession session) throws Exception {
         String sql = """
                 INSERT INTO clever_appbridge_session
-                (id,principal_subject,mcp_session_id,server_id,resource_uri,created_at,expires_at)
-                VALUES (?,?,?,?,?,?,?)
+                (id,principal_subject,mcp_session_id,server_id,resource_uri,created_at,expires_at,lifecycle_state)
+                VALUES (?,?,?,?,?,?,?,?)
                 """;
         try (var connection = dataSource.getConnection(); PreparedStatement ps = connection.prepareStatement(sql)) {
             ps.setString(1, session.id());
@@ -30,6 +30,7 @@ public final class JdbcAppBridgeSessionStore implements AppBridgeSessionStore {
             ps.setString(5, session.resourceUri());
             ps.setLong(6, session.createdAt());
             ps.setLong(7, session.expiresAt());
+            ps.setString(8, session.lifecycleState().storageValue());
             ps.executeUpdate();
             return session;
         }
@@ -39,7 +40,7 @@ public final class JdbcAppBridgeSessionStore implements AppBridgeSessionStore {
     public Optional<AppBridgeSession> findActive(
             String id, String principalSubject, String mcpSessionId, long now) throws Exception {
         String sql = """
-                SELECT id,principal_subject,mcp_session_id,server_id,resource_uri,created_at,expires_at
+                SELECT id,principal_subject,mcp_session_id,server_id,resource_uri,created_at,expires_at,lifecycle_state
                 FROM clever_appbridge_session
                 WHERE id=? AND principal_subject=? AND mcp_session_id=? AND expires_at>?
                 """;
@@ -51,6 +52,27 @@ public final class JdbcAppBridgeSessionStore implements AppBridgeSessionStore {
             try (ResultSet rs = ps.executeQuery()) {
                 return rs.next() ? Optional.of(read(rs)) : Optional.empty();
             }
+        }
+    }
+
+    @Override
+    public boolean transitionLifecycle(String id, String principalSubject, String mcpSessionId,
+                                       AppBridgeLifecycleState expected, AppBridgeLifecycleState target, long now)
+            throws Exception {
+        if (expected == null || target == null) throw new IllegalArgumentException("lifecycle states are required");
+        if (expected == target) throw new IllegalArgumentException("lifecycle transition must change state");
+        String sql = """
+                UPDATE clever_appbridge_session SET lifecycle_state=?
+                WHERE id=? AND principal_subject=? AND mcp_session_id=? AND lifecycle_state=? AND expires_at>?
+                """;
+        try (var connection = dataSource.getConnection(); PreparedStatement ps = connection.prepareStatement(sql)) {
+            ps.setString(1, target.storageValue());
+            ps.setString(2, id);
+            ps.setString(3, principalSubject);
+            ps.setString(4, mcpSessionId);
+            ps.setString(5, expected.storageValue());
+            ps.setLong(6, now);
+            return ps.executeUpdate() == 1;
         }
     }
 
@@ -112,6 +134,7 @@ public final class JdbcAppBridgeSessionStore implements AppBridgeSessionStore {
                 rs.getString("server_id"),
                 rs.getString("resource_uri"),
                 rs.getLong("created_at"),
-                rs.getLong("expires_at"));
+                rs.getLong("expires_at"),
+                AppBridgeLifecycleState.fromStorage(rs.getString("lifecycle_state")));
     }
 }
