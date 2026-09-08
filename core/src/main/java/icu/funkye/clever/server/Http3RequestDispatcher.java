@@ -121,9 +121,14 @@ final class Http3RequestDispatcher extends Http3RequestStreamInboundHandler {
     }
 
     private GatewayResponse dispatch(GatewayRequest original) throws Exception {
+        // Match HTTP/1.1 and HTTP/2: reject wire-level routing/origin/credential ambiguity before any HTTP plugin
+        // observes the request, then validate the allowed transformed request again before route dispatch.
+        GatewayResponse rawRejected = securityGuard.validate(original);
+        if (rawRejected != null) return router.afterHttp(original, rawRejected);
+
         GatewayRequest request = router.beforeHttp(original);
-        GatewayResponse rejected = securityGuard.validate(request);
-        if (rejected != null) return router.afterHttp(request, rejected);
+        GatewayResponse transformedRejected = securityGuard.validate(request);
+        if (transformedRejected != null) return router.afterHttp(request, transformedRejected);
         RouteMatch route = router.lookup(request.method(), request.path());
         if (route == null) return router.afterHttp(request, GatewayResponse.text(404, "not found"));
         GatewayResponse response = route.handler().handle(request.withPathParams(route.pathParams()));
