@@ -179,6 +179,13 @@ public final class AppBridgeApi {
                     result.set("resources", scoped.listResources(request));
                     yield rpcSuccess(id, result);
                 }
+                case "resources/templates/list" -> {
+                    // Clever currently has no resource-template registry. Returning an explicit empty catalog keeps
+                    // stable AppBridge discovery interoperable without inventing templates or bypassing server scope.
+                    ObjectNode result = JSON.createObjectNode();
+                    result.set("resourceTemplates", JSON.createArrayNode());
+                    yield rpcSuccess(id, result);
+                }
                 case "resources/read" -> {
                     String uri = params.path("uri").asText("");
                     if (uri.isBlank()) yield rpcError(id, -32602, "Resource URI is required");
@@ -292,7 +299,8 @@ public final class AppBridgeApi {
 
     private static boolean allowedMethod(String method) {
         return switch (method) {
-            case "tools/list", "tools/call", "resources/list", "resources/read", "prompts/list", "notifications/message", "ping" -> true;
+            case "tools/list", "tools/call", "resources/list", "resources/templates/list", "resources/read",
+                    "prompts/list", "notifications/message", "ping" -> true;
             default -> false;
         };
     }
@@ -301,7 +309,7 @@ public final class AppBridgeApi {
         return switch (method) {
             case "tools/list" -> "tools.read";
             case "tools/call" -> "tools.execute";
-            case "resources/list", "resources/read" -> "resources.read";
+            case "resources/list", "resources/templates/list", "resources/read" -> "resources.read";
             case "prompts/list" -> "prompts.read";
             default -> null;
         };
