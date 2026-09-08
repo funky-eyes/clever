@@ -136,7 +136,13 @@ class AppBridgeExecutionFailureTest {
             if (mcpFailure != null) throw mcpFailure;
             if (failRead) throw new IllegalArgumentException("malformed scoped resource");
             ObjectNode result = JSON.createObjectNode();
-            result.putArray("contents").addObject().put("uri", uri).put("text", "<html>ok</html>");
+            ObjectNode content = result.putArray("contents").addObject()
+                    .put("uri", uri)
+                    .put("mimeType", "text/html;profile=mcp-app")
+                    .put("text", "<html>ok</html>");
+            ObjectNode ui = content.putObject("_meta").putObject("ui");
+            ui.putObject("csp").putArray("resourceDomains").add("https://static.example.com");
+            ui.putArray("sandbox").add("allow-scripts");
             return result;
         }
 

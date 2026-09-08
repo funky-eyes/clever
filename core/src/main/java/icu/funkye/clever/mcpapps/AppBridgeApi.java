@@ -169,10 +169,20 @@ public final class AppBridgeApi {
                     if (name.isBlank()) yield rpcError(id, -32602, "Tool name is required");
                     yield rpcSuccess(id, scoped.callAppTool(name, params, request));
                 }
+                case "resources/list" -> {
+                    ObjectNode result = JSON.createObjectNode();
+                    result.set("resources", scoped.listResources(request));
+                    yield rpcSuccess(id, result);
+                }
                 case "resources/read" -> {
                     String uri = params.path("uri").asText("");
                     if (uri.isBlank()) yield rpcError(id, -32602, "Resource URI is required");
                     yield rpcSuccess(id, scoped.readResource(uri, params, request));
+                }
+                case "prompts/list" -> {
+                    ObjectNode result = JSON.createObjectNode();
+                    result.set("prompts", scoped.listPrompts(request));
+                    yield rpcSuccess(id, result);
                 }
                 case "notifications/message" -> new GatewayResponse(202, Map.of(), new byte[0]);
                 default -> throw new IllegalStateException("validated AppBridge method escaped dispatch");
@@ -277,7 +287,7 @@ public final class AppBridgeApi {
 
     private static boolean allowedMethod(String method) {
         return switch (method) {
-            case "tools/call", "resources/read", "notifications/message", "ping" -> true;
+            case "tools/call", "resources/list", "resources/read", "prompts/list", "notifications/message", "ping" -> true;
             default -> false;
         };
     }
@@ -285,7 +295,8 @@ public final class AppBridgeApi {
     private static String permissionFor(String method) {
         return switch (method) {
             case "tools/call" -> "tools.execute";
-            case "resources/read" -> "resources.read";
+            case "resources/list", "resources/read" -> "resources.read";
+            case "prompts/list" -> "prompts.read";
             default -> null;
         };
     }
