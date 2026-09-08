@@ -51,6 +51,29 @@ class JdbcAppBridgeSessionStoreTest {
     }
 
     @Test
+    void workloadBindingIsCheckedInsideLookupAndLifecycleCas() throws Exception {
+        AppBridgeSession bound = new AppBridgeSession(
+                "bridge-workload", "user-1", "workload-a", "host-1", "server-1", "ui://widgets/search",
+                1_000, 2_000, AppBridgeLifecycleState.CREATED);
+        store.create(bound);
+
+        assertThat(store.findActive("bridge-workload", "user-1", "workload-a", "host-1", 1_500))
+                .contains(bound);
+        assertThat(store.findActive("bridge-workload", "user-1", "workload-b", "host-1", 1_500)).isEmpty();
+        assertThat(store.findActive("bridge-workload", "user-1", null, "host-1", 1_500)).isEmpty();
+
+        assertThat(store.transitionLifecycle("bridge-workload", "user-1", "workload-b", "host-1",
+                AppBridgeLifecycleState.CREATED, AppBridgeLifecycleState.INITIALIZING, 1_500)).isFalse();
+        assertThat(store.transitionLifecycle("bridge-workload", "user-1", null, "host-1",
+                AppBridgeLifecycleState.CREATED, AppBridgeLifecycleState.INITIALIZING, 1_500)).isFalse();
+        assertThat(store.transitionLifecycle("bridge-workload", "user-1", "workload-a", "host-1",
+                AppBridgeLifecycleState.CREATED, AppBridgeLifecycleState.INITIALIZING, 1_500)).isTrue();
+        assertThat(store.findActive("bridge-workload", "user-1", "workload-a", "host-1", 1_500))
+                .get().extracting(AppBridgeSession::lifecycleState)
+                .isEqualTo(AppBridgeLifecycleState.INITIALIZING);
+    }
+
+    @Test
     void lifecycleCasRequiresOwnerHostExpectedStateAndLiveSession() throws Exception {
         store.create(session("bridge-cas", "user-1", "host-1", 1_000, 2_000));
 
