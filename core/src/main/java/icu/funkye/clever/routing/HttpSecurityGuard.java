@@ -5,7 +5,7 @@ import java.net.URI;
 import java.util.Locale;
 import java.util.Set;
 
-/** Transport-neutral Host/Origin validation used before route dispatch. */
+/** Transport-neutral Host/Origin and singleton security-header validation used before route dispatch. */
 public final class HttpSecurityGuard {
     private static final String APPBRIDGE_SESSION_PREFIX = "/appbridge/sessions/";
     private static final String APPBRIDGE_RPC_SUFFIX = "/rpc";
@@ -23,16 +23,21 @@ public final class HttpSecurityGuard {
     }
 
     public GatewayResponse validate(GatewayRequest request) {
-        // All supported HTTP adapters preserve duplicate field values. Never choose an arbitrary first Host value:
-        // HTTP/3 additionally normalizes :authority into this same Host view, so :authority + regular Host is also
-        // rejected here if both are present. This removes proxy/intermediary first-vs-last routing ambiguity.
-        if (request.headerValues("host").size() > 1) {
-            return GatewayResponse.text(400, "Host must appear at most once");
-        }
+        // All supported HTTP adapters preserve duplicate field values. Headers that select routing, browser origin,
+        // or either authenticated security principal are singleton inputs; never let downstream code silently choose
+        // the first value while an intermediary/WAF might choose the last one.
+        GatewayResponse duplicate = rejectDuplicate(request, "host", "Host");
+        if (duplicate != null) return duplicate;
+        duplicate = rejectDuplicate(request, "authorization", "Authorization");
+        if (duplicate != null) return duplicate;
+        duplicate = rejectDuplicate(request, "clever-workload-authorization", "Clever-Workload-Authorization");
+        if (duplicate != null) return duplicate;
+        duplicate = rejectDuplicate(request, "origin", "Origin");
+        if (duplicate != null) return duplicate;
 
         // AppBridge session identity is cryptographically opaque but transported in a single MCP-Session-Id field.
-        // Netty preserves duplicate HTTP header fields as separate values. Reject ambiguity before routing so HTTP/1,
-        // HTTP/2 and HTTP/3 cannot disagree with an intermediary that chooses first-vs-last value semantics.
+        // Reject ambiguity only on the custom AppBridge endpoints; current core MCP transport intentionally ignores
+        // legacy session headers and must not gain new semantics here.
         if (appBridgeSessionEndpoint(request.path()) && request.headerValues("mcp-session-id").size() > 1) {
             return GatewayResponse.text(400, "Mcp-Session-Id must appear at most once");
         }
@@ -48,6 +53,12 @@ public final class HttpSecurityGuard {
         if ("null".equals(origin)) return GatewayResponse.text(403, "origin not allowed");
         if (sameOrigin(origin, host)) return null;
         return GatewayResponse.text(403, "origin not allowed");
+    }
+
+    private static GatewayResponse rejectDuplicate(GatewayRequest request, String headerName, String displayName) {
+        return request.headerValues(headerName).size() > 1
+                ? GatewayResponse.text(400, displayName + " must appear at most once")
+                : null;
     }
 
     private static boolean appBridgeSessionEndpoint(String path) {
