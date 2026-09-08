@@ -91,6 +91,45 @@ class McpAppsAudienceIntegrationTest {
     }
 
     @Test
+    void appToolHeadersAreDerivedAfterPolicyTransformInsteadOfTrustingCallerHeaders() throws Exception {
+        ObjectNode appMeta = (ObjectNode) JSON.readTree("{\"ui\":{\"visibility\":[\"app\"]}}");
+        ObjectNode inputSchema = (ObjectNode) JSON.readTree("""
+                {"type":"object","properties":{"tenant":{"type":"string","x-mcp-header":"Tenant"}}}
+                """);
+        ToolRecord appTool = new ToolRecord("t3", "g1", "appHeaderTool", null,
+                inputSchema, null, null, appMeta, true,
+                Visibility.PRIVATE, null, "bootstrap", 1, 1, 0);
+        CleverPlugin rewrite = new CleverPlugin() {
+            @Override public String name() { return "rewrite-app-header-argument"; }
+            @Override public Set<PluginHook> hooks() { return Set.of(PluginHook.TOOL_PRE_INVOKE); }
+            @Override public PluginDecision onToolPreInvoke(ToolPreInvokeContext context) {
+                ObjectNode rewritten = context.arguments().deepCopy();
+                rewritten.put("tenant", "policy-tenant");
+                return PluginDecision.allow(rewritten);
+            }
+        };
+        try (PluginPipeline pipeline = new PluginPipeline(new PluginRegistry(true, List.of(rewrite)),
+                new PluginExecutionSettings(Duration.ofMillis(200), 4))) {
+            // listGateways keeps the tool active, but exact gateway resolution intentionally fails after header
+            // derivation. Reaching this error proves the caller's spoofed header was stripped and the rewritten
+            // argument was rebound successfully; the old path failed earlier with HEADER_MISMATCH (-32020).
+            RegistryMcpGatewayService service = new RegistryMcpGatewayService(
+                    new FixedRegistry(appTool, false), null, disabledTasks(), null, null,
+                    null, null, null, null, PlatformRuntimeMetrics.disabled(), null, new McpAppsPolicy(true), pipeline);
+            ObjectNode params = JSON.createObjectNode();
+            params.set("arguments", JSON.createObjectNode().put("tenant", "caller-tenant"));
+            GatewayRequest spoofed = request(Principal.bootstrap(), Map.of(
+                    "mcp-param-tenant", List.of("attacker-tenant"),
+                    "mcp-param-unbound", List.of("attacker-controlled")));
+
+            assertThatThrownBy(() -> service.callAppTool("appHeaderTool", params, spoofed))
+                    .isInstanceOf(McpServiceException.class)
+                    .hasMessage("Registered backend no longer exists")
+                    .satisfies(error -> assertThat(((McpServiceException) error).code()).isEqualTo(-32603));
+        }
+    }
+
+    @Test
     void resourcePolicyReceivesAppAudienceForAppBridgeReads() throws Exception {
         ResourceRecord resource = new ResourceRecord("r1", "g1", "https://docs.example/app.txt", "app", null,
                 "text/plain", null, true, Visibility.PRIVATE, null, "bootstrap", 1, 1, 0);
@@ -134,7 +173,11 @@ class McpAppsAudienceIntegrationTest {
     }
 
     private static GatewayRequest request(Principal principal) {
-        return new GatewayRequest("POST", "/mcp", null, Map.of(), new byte[0],
+        return request(principal, Map.of());
+    }
+
+    private static GatewayRequest request(Principal principal, Map<String, List<String>> headers) {
+        return new GatewayRequest("POST", "/appbridge/sessions/bridge-1/rpc", null, headers, new byte[0],
                 new InetSocketAddress("127.0.0.1", 1234)).withPrincipal(principal);
     }
 
@@ -154,9 +197,16 @@ class McpAppsAudienceIntegrationTest {
 
     private static final class FixedRegistry implements RegistryStore {
         private final ToolRecord tool;
-        FixedRegistry(ToolRecord tool) { this.tool=tool; }
+        private final boolean resolveGateway;
+        FixedRegistry(ToolRecord tool) { this(tool, true); }
+        FixedRegistry(ToolRecord tool, boolean resolveGateway) {
+            this.tool = tool;
+            this.resolveGateway = resolveGateway;
+        }
         @Override public List<GatewayRecord> listGateways(){ return tool == null ? List.of() : List.of(gateway()); }
-        @Override public Optional<GatewayRecord> getGateway(String id){ return listGateways().stream().findFirst(); }
+        @Override public Optional<GatewayRecord> getGateway(String id){
+            return resolveGateway ? listGateways().stream().findFirst() : Optional.empty();
+        }
         @Override public GatewayRecord createGateway(GatewayRecord v){throw new UnsupportedOperationException();}
         @Override public GatewayRecord updateGateway(GatewayRecord v){throw new UnsupportedOperationException();}
         @Override public boolean deleteGateway(String id){return false;}
