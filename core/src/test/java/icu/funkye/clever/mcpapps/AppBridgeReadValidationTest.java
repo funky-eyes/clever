@@ -31,7 +31,7 @@ class AppBridgeReadValidationTest {
     void uiReadRevalidatesAuthoritativeMetadataAfterSessionCreation() throws Exception {
         Fixture fixture = fixture();
         Principal principal = principal();
-        String appId = fixture.create(principal);
+        String appId = fixture.createInitialized(principal);
 
         fixture.scoped.unsafeMetadata = true;
         GatewayResponse response = fixture.api.rpcAuthorized(rpc(appId, principal,
@@ -48,7 +48,7 @@ class AppBridgeReadValidationTest {
     void uiReadRejectsExtraContentsInsteadOfPassingThroughMixedAuthority() throws Exception {
         Fixture fixture = fixture();
         Principal principal = principal();
-        String appId = fixture.create(principal);
+        String appId = fixture.createInitialized(principal);
 
         fixture.scoped.extraContent = true;
         GatewayResponse response = fixture.api.rpcAuthorized(rpc(appId, principal,
@@ -128,10 +128,21 @@ class AppBridgeReadValidationTest {
     }
 
     private record Fixture(AppBridgeApi api, ReadScopedService scoped) {
-        String create(Principal principal) throws Exception {
+        String createInitialized(Principal principal) throws Exception {
             GatewayResponse created = api.createAuthorized(createRequest(principal));
             assertThat(created.status()).isEqualTo(201);
-            return JSON.readTree(created.body()).path("appSessionId").asText();
+            String id = JSON.readTree(created.body()).path("appSessionId").asText();
+            GatewayResponse initialize = api.rpcAuthorized(rpc(id, principal,
+                    "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ui/initialize\",\"params\":{"
+                            + "\"protocolVersion\":\"2026-01-26\","
+                            + "\"appInfo\":{\"name\":\"test-view\",\"version\":\"1.0.0\"},"
+                            + "\"appCapabilities\":{}}}"));
+            assertThat(initialize.status()).isEqualTo(200);
+            assertThat(JSON.readTree(initialize.body()).has("result")).isTrue();
+            GatewayResponse initialized = api.rpcAuthorized(rpc(id, principal,
+                    "{\"jsonrpc\":\"2.0\",\"method\":\"ui/notifications/initialized\",\"params\":{}}"));
+            assertThat(initialized.status()).isEqualTo(202);
+            return id;
         }
     }
 
@@ -186,18 +197,32 @@ class AppBridgeReadValidationTest {
         private final Map<String, AppBridgeSession> values = new LinkedHashMap<>();
 
         @Override
-        public AppBridgeSession create(AppBridgeSession session) {
+        public synchronized AppBridgeSession create(AppBridgeSession session) {
             values.put(session.id(), session);
             return session;
         }
 
         @Override
-        public Optional<AppBridgeSession> findActive(String id, String principalSubject, String mcpSessionId, long now) {
+        public synchronized Optional<AppBridgeSession> findActive(
+                String id, String principalSubject, String mcpSessionId, long now) {
             AppBridgeSession session = values.get(id);
             if (session == null || session.expiresAt() <= now
                     || !session.principalSubject().equals(principalSubject)
                     || !session.mcpSessionId().equals(mcpSessionId)) return Optional.empty();
             return Optional.of(session);
+        }
+
+        @Override
+        public synchronized boolean transitionLifecycle(String id, String principalSubject, String mcpSessionId,
+                                                        AppBridgeLifecycleState expected,
+                                                        AppBridgeLifecycleState target, long now) {
+            AppBridgeSession session = values.get(id);
+            if (session == null || session.expiresAt() <= now
+                    || !session.principalSubject().equals(principalSubject)
+                    || !session.mcpSessionId().equals(mcpSessionId)
+                    || session.lifecycleState() != expected) return false;
+            values.put(id, session.withLifecycleState(target));
+            return true;
         }
 
         @Override public boolean deleteOwned(String id, String principalSubject) { return false; }
