@@ -95,9 +95,11 @@ class AppBridgeConcurrentInitializationTest {
         @Override
         public ArrayNode listAppTools(GatewayRequest request) {
             toolListCalls++;
-            return JSON.createArrayNode().addObject()
-                    .put("name", "helper")
-                    .putObject("inputSchema").put("type", "object").parent();
+            ArrayNode tools = JSON.createArrayNode();
+            ObjectNode tool = tools.addObject();
+            tool.put("name", "helper");
+            tool.putObject("inputSchema").put("type", "object");
+            return tools;
         }
 
         @Override
