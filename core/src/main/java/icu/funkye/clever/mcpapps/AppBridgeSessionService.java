@@ -61,7 +61,9 @@ public final class AppBridgeSessionService {
         requireEnabled();
         if (session == null) return Optional.empty();
         if (session.lifecycleState() == AppBridgeLifecycleState.INITIALIZED) return Optional.empty();
-        if (session.lifecycleState() == AppBridgeLifecycleState.INITIALIZING) return Optional.of(session);
+        if (session.lifecycleState() == AppBridgeLifecycleState.INITIALIZING) {
+            return refresh(session, now).filter(value -> value.lifecycleState() == AppBridgeLifecycleState.INITIALIZING);
+        }
         if (store.transitionLifecycle(session.id(), session.principalSubject(), session.mcpSessionId(),
                 AppBridgeLifecycleState.CREATED, AppBridgeLifecycleState.INITIALIZING, now)) {
             return Optional.of(session.withLifecycleState(AppBridgeLifecycleState.INITIALIZING));
@@ -76,7 +78,9 @@ public final class AppBridgeSessionService {
     public Optional<AppBridgeSession> completeInitialization(AppBridgeSession session, long now) throws Exception {
         requireEnabled();
         if (session == null) return Optional.empty();
-        if (session.lifecycleState() == AppBridgeLifecycleState.INITIALIZED) return Optional.of(session);
+        if (session.lifecycleState() == AppBridgeLifecycleState.INITIALIZED) {
+            return refresh(session, now).filter(value -> value.lifecycleState() == AppBridgeLifecycleState.INITIALIZED);
+        }
         if (session.lifecycleState() != AppBridgeLifecycleState.INITIALIZING) return Optional.empty();
         if (store.transitionLifecycle(session.id(), session.principalSubject(), session.mcpSessionId(),
                 AppBridgeLifecycleState.INITIALIZING, AppBridgeLifecycleState.INITIALIZED, now)) {
