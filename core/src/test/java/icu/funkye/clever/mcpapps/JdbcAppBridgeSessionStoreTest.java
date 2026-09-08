@@ -40,8 +40,7 @@ class JdbcAppBridgeSessionStoreTest {
 
     @Test
     void ownershipHostBindingAndExpiryAreCheckedInsideTheLookup() throws Exception {
-        store.create(new AppBridgeSession(
-                "bridge-1", "user-1", "host-session-1", "server-1", "ui://widgets/search", 100, 200));
+        store.create(session("bridge-1", "user-1", "host-session-1", 100, 200));
 
         assertThat(store.findActive("bridge-1", "user-1", "host-session-1", 150)).isPresent();
         assertThat(store.findActive("bridge-1", "user-2", "host-session-1", 150)).isEmpty();
@@ -52,10 +51,38 @@ class JdbcAppBridgeSessionStoreTest {
     }
 
     @Test
+    void lifecycleCasRequiresOwnerHostExpectedStateAndLiveSession() throws Exception {
+        store.create(session("bridge-cas", "user-1", "host-1", 1_000, 2_000));
+
+        assertThat(store.transitionLifecycle("bridge-cas", "other-user", "host-1",
+                AppBridgeLifecycleState.CREATED, AppBridgeLifecycleState.INITIALIZING, 1_500)).isFalse();
+        assertThat(store.transitionLifecycle("bridge-cas", "user-1", "other-host",
+                AppBridgeLifecycleState.CREATED, AppBridgeLifecycleState.INITIALIZING, 1_500)).isFalse();
+        assertThat(store.transitionLifecycle("bridge-cas", "user-1", "host-1",
+                AppBridgeLifecycleState.INITIALIZING, AppBridgeLifecycleState.INITIALIZED, 1_500)).isFalse();
+        assertThat(store.transitionLifecycle("bridge-cas", "user-1", "host-1",
+                AppBridgeLifecycleState.CREATED, AppBridgeLifecycleState.INITIALIZING, 2_000)).isFalse();
+
+        assertThat(store.transitionLifecycle("bridge-cas", "user-1", "host-1",
+                AppBridgeLifecycleState.CREATED, AppBridgeLifecycleState.INITIALIZING, 1_500)).isTrue();
+        assertThat(store.transitionLifecycle("bridge-cas", "user-1", "host-1",
+                AppBridgeLifecycleState.CREATED, AppBridgeLifecycleState.INITIALIZING, 1_500)).isFalse();
+        assertThat(store.findActive("bridge-cas", "user-1", "host-1", 1_500))
+                .get().extracting(AppBridgeSession::lifecycleState)
+                .isEqualTo(AppBridgeLifecycleState.INITIALIZING);
+
+        assertThat(store.transitionLifecycle("bridge-cas", "user-1", "host-1",
+                AppBridgeLifecycleState.INITIALIZING, AppBridgeLifecycleState.INITIALIZED, 1_500)).isTrue();
+        assertThat(store.findActive("bridge-cas", "user-1", "host-1", 1_500))
+                .get().extracting(AppBridgeSession::lifecycleState)
+                .isEqualTo(AppBridgeLifecycleState.INITIALIZED);
+    }
+
+    @Test
     void expiredCleanupIsBoundedAndNeverDeletesActiveRows() throws Exception {
-        store.create(new AppBridgeSession("expired-1", "u", "h", "s", "ui://one", 1, 10));
-        store.create(new AppBridgeSession("expired-2", "u", "h", "s", "ui://two", 1, 20));
-        store.create(new AppBridgeSession("active", "u", "h", "s", "ui://active", 1, 100));
+        store.create(session("expired-1", "u", "h", 1, 10));
+        store.create(session("expired-2", "u", "h", 1, 20));
+        store.create(session("active", "u", "h", 1, 100));
 
         assertThat(store.deleteExpired(50, 1)).isEqualTo(1);
         assertThat(store.findActive("active", "u", "h", 50)).isPresent();
@@ -76,7 +103,21 @@ class JdbcAppBridgeSessionStoreTest {
         AppBridgeSession session = enabled.create("user-1", "host-1", "server-1", "ui://widgets/search", 1_000);
         assertThat(session.id()).hasSize(43).doesNotContain("user-1", "host-1");
         assertThat(session.expiresAt()).isEqualTo(301_000);
+        assertThat(session.lifecycleState()).isEqualTo(AppBridgeLifecycleState.CREATED);
         assertThat(enabled.resolve(session.id(), "user-1", "host-1", 2_000)).contains(session);
         assertThat(enabled.resolve(session.id(), "other", "host-1", 2_000)).isEmpty();
+
+        AppBridgeSession initializing = enabled.beginInitialization(session, 2_000).orElseThrow();
+        assertThat(initializing.lifecycleState()).isEqualTo(AppBridgeLifecycleState.INITIALIZING);
+        AppBridgeSession initialized = enabled.completeInitialization(initializing, 2_000).orElseThrow();
+        assertThat(initialized.lifecycleState()).isEqualTo(AppBridgeLifecycleState.INITIALIZED);
+        assertThat(enabled.resolve(session.id(), "user-1", "host-1", 2_000))
+                .get().extracting(AppBridgeSession::lifecycleState)
+                .isEqualTo(AppBridgeLifecycleState.INITIALIZED);
+    }
+
+    private static AppBridgeSession session(String id, String subject, String host, long createdAt, long expiresAt) {
+        return new AppBridgeSession(id, subject, host, "server-1", "ui://widgets/search",
+                createdAt, expiresAt, AppBridgeLifecycleState.CREATED);
     }
 }
