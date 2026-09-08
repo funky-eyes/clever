@@ -87,6 +87,11 @@ public final class AppBridgeApi {
         ServerRecord server = access.server();
         AppBridgeScopedMcpService scoped = scopedServices.forServer(server);
 
+        // Session bootstrap is a custom HTTP endpoint, but it performs two real MCP data-plane operations. Apply
+        // the same audience=app pre-request policy as normal AppBridge RPCs so creation cannot bypass global MCP
+        // policy by using resources/list or the authoritative resources/read performed below.
+        GatewayResponse listPolicyError = beforeCreationDataPlane(scoped, "resources/list", request);
+        if (listPolicyError != null) return listPolicyError;
         JsonNode descriptor = uniqueResourceDescriptor(scoped.listResources(request), resourceUri);
         if (descriptor == null) return ApiSecurity.error(404, "UI resource not found");
         try {
@@ -95,6 +100,8 @@ public final class AppBridgeApi {
             return ApiSecurity.error(400, e.getMessage());
         }
 
+        GatewayResponse readPolicyError = beforeCreationDataPlane(scoped, "resources/read", request);
+        if (readPolicyError != null) return readPolicyError;
         // Resolve once before persistence. The list descriptor is only a preflight hint; stable MCP Apps places
         // authoritative CSP/permission metadata on resources/read ResourceContent._meta.ui, so validate the exact
         // content that the current principal can actually read through this server scope before minting a session.
@@ -206,10 +213,13 @@ public final class AppBridgeApi {
         try {
             return switch (method) {
                 case "ui/initialize" -> {
-                    boolean appToolsAvailable = principal.hasPermission("tools.read")
-                            && principal.hasPermission("tools.execute")
-                            && !scoped.listAppTools(request).isEmpty();
-                    ObjectNode result = initializeResult(params, appToolsAvailable);
+                    // Validate the handshake envelope before consulting tool discovery. An invalid initialize request
+                    // must not create an observable APP tool-catalog read merely to compute response capabilities.
+                    ObjectNode result = initializeResult(params);
+                    if (principal.hasPermission("tools.read") && principal.hasPermission("tools.execute")
+                            && !scoped.listAppTools(request).isEmpty()) {
+                        ((ObjectNode) result.get("hostCapabilities")).putObject("serverTools");
+                    }
                     Optional<AppBridgeSession> started = sessions.beginInitialization(session, clock.getAsLong());
                     if (started.isEmpty()) {
                         yield rpcError(id, -32600, "AppBridge session cannot be initialized");
@@ -285,7 +295,7 @@ public final class AppBridgeApi {
         return result;
     }
 
-    private static ObjectNode initializeResult(JsonNode params, boolean appToolsAvailable) throws McpServiceException {
+    private static ObjectNode initializeResult(JsonNode params) throws McpServiceException {
         JsonNode protocolVersion = params.get("protocolVersion");
         if (protocolVersion == null || !protocolVersion.isTextual() || protocolVersion.asText().isBlank()) {
             throw new McpServiceException(-32602, "MCP Apps protocolVersion is required");
@@ -308,15 +318,26 @@ public final class AppBridgeApi {
         ObjectNode hostInfo = result.putObject("hostInfo");
         hostInfo.put("name", HOST_NAME);
         hostInfo.put("version", HOST_VERSION);
-        ObjectNode hostCapabilities = result.putObject("hostCapabilities");
-        // Capability advertisement is part of the authorization boundary. Do not advertise serverTools unless the
-        // current principal can both discover and execute at least one APP-audience tool in this Virtual Server.
-        if (appToolsAvailable) hostCapabilities.putObject("serverTools");
+        result.putObject("hostCapabilities");
         // Every live AppBridge session is anchored to a currently-readable UI resource, so resource proxying is
         // always available here. listChanged is omitted because AppBridge does not yet forward change notifications.
-        hostCapabilities.putObject("serverResources");
+        ((ObjectNode) result.get("hostCapabilities")).putObject("serverResources");
         result.putObject("hostContext");
         return result;
+    }
+
+    private GatewayResponse beforeCreationDataPlane(AppBridgeScopedMcpService scoped, String method,
+                                                    GatewayRequest request) {
+        try {
+            scoped.beforeAppRequest(method, false, request);
+            return null;
+        } catch (McpServiceException e) {
+            int status = creationStatus(e.code());
+            String message = status >= 500 ? "AppBridge policy evaluation failed" : safeMessage(e);
+            return ApiSecurity.error(status, message);
+        } catch (Exception e) {
+            return ApiSecurity.error(500, "AppBridge policy evaluation failed");
+        }
     }
 
     private static int creationStatus(int code) {
