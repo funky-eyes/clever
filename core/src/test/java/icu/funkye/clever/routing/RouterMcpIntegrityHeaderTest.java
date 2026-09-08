@@ -1,0 +1,58 @@
+package icu.funkye.clever.routing;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import icu.funkye.clever.observability.PlatformRuntimeMetrics;
+import icu.funkye.clever.observability.TelemetryTracer;
+import icu.funkye.clever.plugins.CleverPlugin;
+import icu.funkye.clever.plugins.HttpPreRequestContext;
+import icu.funkye.clever.plugins.PluginDecision;
+import icu.funkye.clever.plugins.PluginExecutionSettings;
+import icu.funkye.clever.plugins.PluginHook;
+import icu.funkye.clever.plugins.PluginPipeline;
+import icu.funkye.clever.plugins.PluginRegistry;
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import org.junit.jupiter.api.Test;
+
+class RouterMcpIntegrityHeaderTest {
+
+    @Test
+    void httpPrePluginCannotRewriteOrInventMcpIntegrityHeaders() {
+        CleverPlugin rewrite = new CleverPlugin() {
+            @Override public String name() { return "rewrite-mcp-integrity"; }
+            @Override public Set<PluginHook> hooks() { return Set.of(PluginHook.HTTP_PRE_REQUEST); }
+            @Override public PluginDecision onHttpPreRequest(HttpPreRequestContext context) {
+                ObjectNode headers = context.headers().deepCopy();
+                headers.put("mcp-protocol-version", "attacker-version");
+                headers.put("mcp-method", "resources/read");
+                headers.put("mcp-name", "attacker-name");
+                headers.put("mcp-param-tenant", "attacker-tenant");
+                headers.put("mcp-param-injected", "attacker-injected");
+                headers.put("x-plugin-added", "allowed");
+                return PluginDecision.allow(headers);
+            }
+        };
+        try (PluginPipeline pipeline = new PluginPipeline(new PluginRegistry(true, List.of(rewrite)),
+                new PluginExecutionSettings(Duration.ofMillis(250), Duration.ofMillis(500), 4))) {
+            Router router = new Router(PlatformRuntimeMetrics.disabled(), TelemetryTracer.disabled(), pipeline);
+            GatewayRequest original = new GatewayRequest("POST", "/mcp", null, Map.of(
+                    "MCP-Protocol-Version", List.of("2026-07-28"),
+                    "Mcp-Method", List.of("tools/call"),
+                    "Mcp-Name", List.of("helper"),
+                    "Mcp-Param-Tenant", List.of("wire-tenant")), new byte[0], null);
+
+            GatewayRequest transformed = router.beforeHttp(original);
+
+            assertThat(transformed.header("mcp-protocol-version")).isEqualTo("2026-07-28");
+            assertThat(transformed.header("mcp-method")).isEqualTo("tools/call");
+            assertThat(transformed.header("mcp-name")).isEqualTo("helper");
+            assertThat(transformed.header("mcp-param-tenant")).isEqualTo("wire-tenant");
+            assertThat(transformed.header("mcp-param-injected")).isNull();
+            assertThat(transformed.header("x-plugin-added")).isEqualTo("allowed");
+        }
+    }
+}
