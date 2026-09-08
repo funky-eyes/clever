@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.mcpapps.McpAppsPolicy;
@@ -22,9 +23,9 @@ class McpAppsAudienceIntegrationTest {
     private static final ObjectMapper JSON = new ObjectMapper();
 
     @Test
-    void appOnlyFederatedToolIsHiddenAndCannotBeInvokedByTheModelPath() throws Exception {
+    void appOnlyFederatedToolIsHiddenFromModelButDiscoverableByApp() throws Exception {
         ObjectNode meta = (ObjectNode) JSON.readTree("""
-                {"ui":{"audience":["app"],"resourceUri":"ui://widgets/helper"}}
+                {"ui":{"visibility":["app"],"resourceUri":"ui://widgets/helper"}}
                 """);
         ToolRecord helper = new ToolRecord("t1", "g1", "helper", null,
                 JSON.createObjectNode().put("type", "object"), null, null, meta, true,
@@ -34,6 +35,9 @@ class McpAppsAudienceIntegrationTest {
                 null, null, null, null, PlatformRuntimeMetrics.disabled(), null, new McpAppsPolicy(true));
         GatewayRequest request = request(Principal.bootstrap());
         assertThat(service.listTools(request)).isEmpty();
+        ArrayNode appTools = service.listAppTools(request);
+        assertThat(appTools).hasSize(1);
+        assertThat(appTools.get(0).path("name").asText()).isEqualTo("helper");
         ObjectNode params = JSON.createObjectNode().put("name", "helper");
         params.set("arguments", JSON.createObjectNode());
         assertThatThrownBy(() -> service.callTool("helper", params, request))
@@ -42,7 +46,7 @@ class McpAppsAudienceIntegrationTest {
 
     @Test
     void enforcingPipelineBlocksResolvedFederatedToolBeforeUpstreamAndPreservesAudience() throws Exception {
-        ObjectNode modelMeta = JSON.createObjectNode();
+        ObjectNode modelMeta = (ObjectNode) JSON.readTree("{\"ui\":{\"visibility\":[\"model\"]}}");
         ToolRecord modelTool = new ToolRecord("t1", "g1", "modelTool", null,
                 JSON.createObjectNode().put("type", "object"), null, null, modelMeta, true,
                 Visibility.PRIVATE, null, "bootstrap", 1, 1, 0);
@@ -60,14 +64,16 @@ class McpAppsAudienceIntegrationTest {
             RegistryMcpGatewayService service = new RegistryMcpGatewayService(
                     new FixedRegistry(modelTool), null, disabledTasks(), null, null,
                     null, null, null, null, PlatformRuntimeMetrics.disabled(), null, new McpAppsPolicy(true), pipeline);
+            GatewayRequest modelRequest = request(Principal.bootstrap());
+            assertThat(service.listAppTools(modelRequest)).isEmpty();
             ObjectNode params = JSON.createObjectNode();
             params.set("arguments", JSON.createObjectNode());
-            assertThatThrownBy(() -> service.callTool("modelTool", params, request(Principal.bootstrap())))
+            assertThatThrownBy(() -> service.callTool("modelTool", params, modelRequest))
                     .isInstanceOf(McpServiceException.class).hasMessage("blocked by test policy");
             assertThat(audience).hasValue("model");
         }
 
-        ObjectNode appMeta = (ObjectNode) JSON.readTree("{\"ui\":{\"audience\":[\"app\"]}}");
+        ObjectNode appMeta = (ObjectNode) JSON.readTree("{\"ui\":{\"visibility\":[\"app\"]}}");
         ToolRecord appTool = new ToolRecord("t2", "g1", "appTool", null,
                 JSON.createObjectNode().put("type", "object"), null, null, appMeta, true,
                 Visibility.PRIVATE, null, "bootstrap", 1, 1, 0);

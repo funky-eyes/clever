@@ -198,6 +198,33 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
     }
 
     @Override
+    public ArrayNode listAppTools(GatewayRequest request) throws Exception {
+        if (!mcpApps.enabled()) throw new McpServiceException(-32601, "MCP Apps support is disabled");
+        ArrayNode result = JSON.createArrayNode();
+        requirePermission(request.principal(), "tools.read");
+        Set<String> enabledGateways = enabledGatewayIds();
+        for (ToolRecord tool : store.listTools()) {
+            if (!tool.enabled()) continue;
+            if (!enabledGateways.contains(tool.gatewayId())) continue;
+            if (!inServer(tool.id(), EntityKind.TOOL)) continue;
+            if (!PermissionPolicy.can(request.principal(), "tools.read", tool.visibility(), tool.teamId(), tool.ownerId())) continue;
+            ObjectNode node = toolJson(tool);
+            if (!audienceVisible(ToolAudience.APP, node.path("extensionMetadata"))) continue;
+            if (McpHeaderCodec.validToolDefinition(node)) result.add(node);
+        }
+        if (localCatalog != null) {
+            for (LocalToolRecord tool : localCatalog.listTools(false)) {
+                if (!inServer(tool.id(), EntityKind.TOOL)) continue;
+                if (!PermissionPolicy.can(request.principal(), "tools.read", tool.visibility(), tool.teamId(), tool.ownerId())) continue;
+                ObjectNode node = toolJson(tool);
+                if (!audienceVisible(ToolAudience.APP, node.path("extensionMetadata"))) continue;
+                if (McpHeaderCodec.validToolDefinition(node)) result.add(node);
+            }
+        }
+        return result;
+    }
+
+    @Override
     public ArrayNode listResources(GatewayRequest request) throws Exception {
         ArrayNode result = JSON.createArrayNode();
         requirePermission(request.principal(), "resources.read");

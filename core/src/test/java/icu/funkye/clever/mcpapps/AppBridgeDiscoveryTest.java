@@ -28,7 +28,7 @@ class AppBridgeDiscoveryTest {
     private static final long NOW = 1_000_000L;
 
     @Test
-    void resourceAndPromptDiscoveryUseBoundServerAndCurrentPermissions() throws Exception {
+    void discoveryUsesBoundServerAndCurrentPermissions() throws Exception {
         McpAppsPolicy policy = new McpAppsPolicy(true);
         InMemorySessionStore sessions = new InMemorySessionStore();
         AppBridgeSessionService sessionService = new AppBridgeSessionService(
@@ -39,11 +39,19 @@ class AppBridgeDiscoveryTest {
                 TestAuthFactory.unauthenticatedOnly(), serverStore(server), policy, sessionService,
                 ignored -> scoped, () -> NOW);
 
-        Principal principal = principal(Set.of("resources.read", "prompts.read", "servers.use"));
+        Principal principal = principal(Set.of("tools.read", "resources.read", "prompts.read", "servers.use"));
         GatewayResponse created = api.createAuthorized(createRequest(principal));
         assertThat(created.status()).isEqualTo(201);
         String appId = JSON.readTree(created.body()).path("appSessionId").asText();
         assertThat(appId).isNotBlank();
+
+        GatewayResponse tools = api.rpcAuthorized(rpcRequest(appId, principal, "tools/list"));
+        JsonNode toolsBody = JSON.readTree(tools.body());
+        assertThat(tools.status()).isEqualTo(200);
+        assertThat(toolsBody.path("result").path("tools")).hasSize(1);
+        assertThat(toolsBody.path("result").path("tools").get(0).path("name").asText())
+                .isEqualTo("app-helper");
+        assertThat(scoped.toolListCalls).isEqualTo(1);
 
         GatewayResponse resources = api.rpcAuthorized(rpcRequest(appId, principal, "resources/list"));
         JsonNode resourcesBody = JSON.readTree(resources.body());
@@ -61,9 +69,14 @@ class AppBridgeDiscoveryTest {
                 .isEqualTo("welcome");
         assertThat(scoped.promptListCalls).isEqualTo(1);
 
-        Principal revokedPromptRead = principal(Set.of("resources.read", "servers.use"));
-        GatewayResponse denied = api.rpcAuthorized(rpcRequest(appId, revokedPromptRead, "prompts/list"));
-        assertThat(denied.status()).isEqualTo(403);
+        Principal revokedToolRead = principal(Set.of("resources.read", "prompts.read", "servers.use"));
+        GatewayResponse deniedTools = api.rpcAuthorized(rpcRequest(appId, revokedToolRead, "tools/list"));
+        assertThat(deniedTools.status()).isEqualTo(403);
+        assertThat(scoped.toolListCalls).isEqualTo(1);
+
+        Principal revokedPromptRead = principal(Set.of("tools.read", "resources.read", "servers.use"));
+        GatewayResponse deniedPrompts = api.rpcAuthorized(rpcRequest(appId, revokedPromptRead, "prompts/list"));
+        assertThat(deniedPrompts.status()).isEqualTo(403);
         assertThat(scoped.promptListCalls).isEqualTo(1);
     }
 
@@ -106,8 +119,17 @@ class AppBridgeDiscoveryTest {
     }
 
     private static final class DiscoveryScopedService implements AppBridgeScopedMcpService {
+        int toolListCalls;
         int resourceListCalls;
         int promptListCalls;
+
+        @Override
+        public ArrayNode listAppTools(GatewayRequest request) {
+            toolListCalls++;
+            ArrayNode tools = JSON.createArrayNode();
+            tools.addObject().put("name", "app-helper").putObject("inputSchema").put("type", "object");
+            return tools;
+        }
 
         @Override
         public ArrayNode listResources(GatewayRequest request) {

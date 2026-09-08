@@ -164,6 +164,11 @@ public final class AppBridgeApi {
         try {
             return switch (method) {
                 case "ping" -> rpcSuccess(id, JSON.createObjectNode());
+                case "tools/list" -> {
+                    ObjectNode result = JSON.createObjectNode();
+                    result.set("tools", scoped.listAppTools(request));
+                    yield rpcSuccess(id, result);
+                }
                 case "tools/call" -> {
                     String name = params.path("name").asText("");
                     if (name.isBlank()) yield rpcError(id, -32602, "Tool name is required");
@@ -287,13 +292,14 @@ public final class AppBridgeApi {
 
     private static boolean allowedMethod(String method) {
         return switch (method) {
-            case "tools/call", "resources/list", "resources/read", "prompts/list", "notifications/message", "ping" -> true;
+            case "tools/list", "tools/call", "resources/list", "resources/read", "prompts/list", "notifications/message", "ping" -> true;
             default -> false;
         };
     }
 
     private static String permissionFor(String method) {
         return switch (method) {
+            case "tools/list" -> "tools.read";
             case "tools/call" -> "tools.execute";
             case "resources/list", "resources/read" -> "resources.read";
             case "prompts/list" -> "prompts.read";

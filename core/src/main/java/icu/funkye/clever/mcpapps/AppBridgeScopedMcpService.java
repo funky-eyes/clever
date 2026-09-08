@@ -9,6 +9,14 @@ public interface AppBridgeScopedMcpService {
     ArrayNode listResources(GatewayRequest request) throws Exception;
 
     /**
+     * Tool discovery is audience-sensitive. Production adapters must expose only tools callable by the AppBridge
+     * audience rather than reusing a model-facing list that may contain model-only, A2A or gRPC pseudo-tools.
+     */
+    default ArrayNode listAppTools(GatewayRequest request) throws Exception {
+        throw new UnsupportedOperationException("tools/list is not supported by this scoped service");
+    }
+
+    /**
      * Prompt discovery is part of the stable AppBridge request surface. The default keeps lightweight test or
      * alternate adapters source-compatible; the production RegistryMcpGatewayService already overrides listPrompts.
      */
