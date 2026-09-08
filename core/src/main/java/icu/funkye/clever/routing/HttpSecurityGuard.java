@@ -7,15 +7,29 @@ import java.util.Set;
 
 /** Transport-neutral Host/Origin validation used before route dispatch. */
 public final class HttpSecurityGuard {
+    private static final String APPBRIDGE_SESSION_PREFIX = "/appbridge/sessions/";
+    private static final String APPBRIDGE_RPC_SUFFIX = "/rpc";
+
     private final Set<String> allowedOrigins;
     private final Set<String> allowedHosts;
 
     public HttpSecurityGuard(CleverConfig config) {
-        this.allowedOrigins = config.allowedOrigins();
-        this.allowedHosts = config.allowedHosts();
+        this(config.allowedOrigins(), config.allowedHosts());
+    }
+
+    HttpSecurityGuard(Set<String> allowedOrigins, Set<String> allowedHosts) {
+        this.allowedOrigins = Set.copyOf(allowedOrigins == null ? Set.of() : allowedOrigins);
+        this.allowedHosts = Set.copyOf(allowedHosts == null ? Set.of() : allowedHosts);
     }
 
     public GatewayResponse validate(GatewayRequest request) {
+        // AppBridge session identity is cryptographically opaque but transported in a single MCP-Session-Id field.
+        // Netty preserves duplicate HTTP header fields as separate values. Reject ambiguity before routing so HTTP/1,
+        // HTTP/2 and HTTP/3 cannot disagree with an intermediary that chooses first-vs-last value semantics.
+        if (appBridgeSessionEndpoint(request.path()) && request.headerValues("mcp-session-id").size() > 1) {
+            return GatewayResponse.text(400, "Mcp-Session-Id must appear at most once");
+        }
+
         String host = request.header("host");
         if (!allowedHosts.isEmpty() && (host == null || !hostAllowed(host))) {
             return GatewayResponse.text(421, "misdirected request");
@@ -27,6 +41,15 @@ public final class HttpSecurityGuard {
         if ("null".equals(origin)) return GatewayResponse.text(403, "origin not allowed");
         if (sameOrigin(origin, host)) return null;
         return GatewayResponse.text(403, "origin not allowed");
+    }
+
+    private static boolean appBridgeSessionEndpoint(String path) {
+        if ("/appbridge/sessions".equals(path)) return true;
+        if (path == null || !path.startsWith(APPBRIDGE_SESSION_PREFIX) || !path.endsWith(APPBRIDGE_RPC_SUFFIX)) {
+            return false;
+        }
+        String id = path.substring(APPBRIDGE_SESSION_PREFIX.length(), path.length() - APPBRIDGE_RPC_SUFFIX.length());
+        return !id.isBlank() && id.indexOf('/') < 0;
     }
 
     private boolean hostAllowed(String hostHeader) {
