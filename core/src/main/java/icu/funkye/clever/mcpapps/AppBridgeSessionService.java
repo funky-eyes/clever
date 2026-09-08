@@ -36,13 +36,10 @@ public final class AppBridgeSessionService {
     public AppBridgeSession create(
             String principalSubject, String mcpSessionId, String serverId, String resourceUri, long now) throws Exception {
         requireEnabled();
-        String subject = requireBinding(principalSubject, "principal subject", MAX_PRINCIPAL_SUBJECT_LENGTH);
-        String hostSession = requireBinding(mcpSessionId, "Mcp-Session-Id", MAX_HOST_SESSION_ID_LENGTH);
-        String server = requireBinding(serverId, "server id", MAX_SERVER_ID_LENGTH);
-        String resource = requireBinding(resourceUri, "resource URI", MAX_RESOURCE_URI_LENGTH);
-        if (!resource.regionMatches(true, 0, "ui://", 0, 5)) {
-            throw new IllegalArgumentException("AppBridge resource URI must use ui://");
-        }
+        String subject = requirePrincipalSubject(principalSubject);
+        String hostSession = requireHostSessionId(mcpSessionId);
+        String server = requireServerId(serverId);
+        String resource = requireResourceUri(resourceUri);
         long ttlMillis = ttl.toMillis();
         long expiresAt;
         try { expiresAt = Math.addExact(now, ttlMillis); }
@@ -54,9 +51,33 @@ public final class AppBridgeSessionService {
     public Optional<AppBridgeSession> resolve(
             String id, String principalSubject, String mcpSessionId, long now) throws Exception {
         requireEnabled();
-        return store.findActive(requireBinding(id, "bridge session id", MAX_SESSION_ID_LENGTH),
-                requireBinding(principalSubject, "principal subject", MAX_PRINCIPAL_SUBJECT_LENGTH),
-                requireBinding(mcpSessionId, "Mcp-Session-Id", MAX_HOST_SESSION_ID_LENGTH), now);
+        return store.findActive(requireBridgeSessionId(id), requirePrincipalSubject(principalSubject),
+                requireHostSessionId(mcpSessionId), now);
+    }
+
+    /** Package-visible validators let the HTTP adapter reject invalid bindings before policy/catalog/database work. */
+    static String requireBridgeSessionId(String value) {
+        return requireBinding(value, "bridge session id", MAX_SESSION_ID_LENGTH);
+    }
+
+    static String requirePrincipalSubject(String value) {
+        return requireBinding(value, "principal subject", MAX_PRINCIPAL_SUBJECT_LENGTH);
+    }
+
+    static String requireHostSessionId(String value) {
+        return requireBinding(value, "Mcp-Session-Id", MAX_HOST_SESSION_ID_LENGTH);
+    }
+
+    static String requireServerId(String value) {
+        return requireBinding(value, "server id", MAX_SERVER_ID_LENGTH);
+    }
+
+    static String requireResourceUri(String value) {
+        String resource = requireBinding(value, "resource URI", MAX_RESOURCE_URI_LENGTH);
+        if (!resource.regionMatches(true, 0, "ui://", 0, 5)) {
+            throw new IllegalArgumentException("AppBridge resource URI must use ui://");
+        }
+        return resource;
     }
 
     /**
