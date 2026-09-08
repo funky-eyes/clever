@@ -169,7 +169,7 @@ public final class ExternalMcpPlugin implements CleverPlugin {
     }
 
     /** External plugins may observe ordinary HTTP metadata, never authentication or AppBridge session secrets. */
-    static ObjectNode safeExternalHttpHeaders(JsonNode headers) {
+    static ObjectNode safeExternalHttpHeaders(ObjectNode headers) {
         ObjectNode safe = PluginPipeline.safeExternalRequestHeaders(headers);
         safe.remove("clever-workload-authorization");
         safe.remove("mcp-session-id");
