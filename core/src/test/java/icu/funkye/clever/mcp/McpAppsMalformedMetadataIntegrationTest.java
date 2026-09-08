@@ -27,29 +27,36 @@ class McpAppsMalformedMetadataIntegrationTest {
     private static final ObjectMapper JSON = new ObjectMapper();
 
     @Test
-    void malformedCanonicalUiMetadataIsHiddenFromBothAudiencesAndCannotBeInvoked() throws Exception {
-        ObjectNode malformedMeta = (ObjectNode) JSON.readTree("{\"ui\":\"not-an-object\"}");
-        ToolRecord tool = new ToolRecord("t1", "g1", "malformed-ui-tool", null,
-                JSON.createObjectNode().put("type", "object"), null, null, malformedMeta, true,
-                Visibility.PRIVATE, null, "bootstrap", 1, 1, 0);
-        RegistryMcpGatewayService service = new RegistryMcpGatewayService(
-                registry(tool), null, disabledTasks(), null, null,
-                null, null, null, null, PlatformRuntimeMetrics.disabled(), null, new McpAppsPolicy(true));
-        GatewayRequest request = new GatewayRequest("POST", "/appbridge/sessions/bridge-1/rpc", null,
-                Map.of(), new byte[0], new InetSocketAddress("127.0.0.1", 1234))
-                .withPrincipal(Principal.bootstrap());
+    void invalidFederatedUiMetadataIsHiddenFromBothAudiencesAndCannotBeInvoked() throws Exception {
+        for (String metadataJson : List.of(
+                "{\"ui\":\"not-an-object\"}",
+                "{\"ui\":{\"visibility\":[\"model\",\"app\"],\"resourceUri\":\"https://example.test/widget\"}}",
+                "{\"ui\":{\"visibility\":[\"model\",\"app\"],\"csp\":{\"connectDomains\":[\"https://api.example.test\"]}}}",
+                "{\"ui\":{\"visibility\":[\"model\",\"app\"],\"permissions\":{\"camera\":{}}}}")) {
+            ObjectNode malformedMeta = (ObjectNode) JSON.readTree(metadataJson);
+            ToolRecord tool = new ToolRecord("t1", "g1", "malformed-ui-tool", null,
+                    JSON.createObjectNode().put("type", "object"), null, null, malformedMeta, true,
+                    Visibility.PRIVATE, null, "bootstrap", 1, 1, 0);
+            RegistryMcpGatewayService service = new RegistryMcpGatewayService(
+                    registry(tool), null, disabledTasks(), null, null,
+                    null, null, null, null, PlatformRuntimeMetrics.disabled(), null, new McpAppsPolicy(true));
+            GatewayRequest request = new GatewayRequest("POST", "/appbridge/sessions/bridge-1/rpc", null,
+                    Map.of(), new byte[0], new InetSocketAddress("127.0.0.1", 1234))
+                    .withPrincipal(Principal.bootstrap());
 
-        assertThat(service.listTools(request)).isEmpty();
-        assertThat(service.listAppTools(request)).isEmpty();
+            assertThat(service.listTools(request)).as(metadataJson).isEmpty();
+            assertThat(service.listAppTools(request)).as(metadataJson).isEmpty();
 
-        ObjectNode params = JSON.createObjectNode().put("name", tool.name());
-        params.set("arguments", JSON.createObjectNode());
-        assertUnknown(() -> service.callTool(tool.name(), params, request));
-        assertUnknown(() -> service.callAppTool(tool.name(), params, request));
+            ObjectNode params = JSON.createObjectNode().put("name", tool.name());
+            params.set("arguments", JSON.createObjectNode());
+            assertUnknown(metadataJson, () -> service.callTool(tool.name(), params, request));
+            assertUnknown(metadataJson, () -> service.callAppTool(tool.name(), params, request));
+        }
     }
 
-    private static void assertUnknown(ThrowingCall call) {
+    private static void assertUnknown(String description, ThrowingCall call) {
         assertThatThrownBy(call::invoke)
+                .as(description)
                 .isInstanceOf(McpServiceException.class)
                 .hasMessageContaining("Unknown tool");
     }
