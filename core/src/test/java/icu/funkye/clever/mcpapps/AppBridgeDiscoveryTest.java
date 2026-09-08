@@ -44,6 +44,7 @@ class AppBridgeDiscoveryTest {
         assertThat(created.status()).isEqualTo(201);
         String appId = JSON.readTree(created.body()).path("appSessionId").asText();
         assertThat(appId).isNotBlank();
+        assertThat(scoped.appReadCalls).isEqualTo(1);
 
         GatewayResponse tools = api.rpcAuthorized(rpcRequest(appId, principal, "tools/list"));
         JsonNode toolsBody = JSON.readTree(tools.body());
@@ -60,6 +61,13 @@ class AppBridgeDiscoveryTest {
         assertThat(resourcesBody.path("result").path("resources").get(0).path("uri").asText())
                 .isEqualTo("ui://widgets/main");
         assertThat(scoped.resourceListCalls).isEqualTo(2);
+
+        GatewayResponse read = api.rpcAuthorized(resourceReadRequest(appId, principal));
+        JsonNode readBody = JSON.readTree(read.body());
+        assertThat(read.status()).isEqualTo(200);
+        assertThat(readBody.path("result").path("contents").get(0).path("uri").asText())
+                .isEqualTo("ui://widgets/main");
+        assertThat(scoped.appReadCalls).isEqualTo(2);
 
         GatewayResponse prompts = api.rpcAuthorized(rpcRequest(appId, principal, "prompts/list"));
         JsonNode promptsBody = JSON.readTree(prompts.body());
@@ -94,6 +102,16 @@ class AppBridgeDiscoveryTest {
 
     private static GatewayRequest rpcRequest(String appId, Principal principal, String method) {
         String body = "{\"jsonrpc\":\"2.0\",\"id\":\"d1\",\"method\":\"" + method + "\",\"params\":{}}";
+        return rpcBodyRequest(appId, principal, body);
+    }
+
+    private static GatewayRequest resourceReadRequest(String appId, Principal principal) {
+        String body = "{\"jsonrpc\":\"2.0\",\"id\":\"r1\",\"method\":\"resources/read\","
+                + "\"params\":{\"uri\":\"ui://widgets/main\"}}";
+        return rpcBodyRequest(appId, principal, body);
+    }
+
+    private static GatewayRequest rpcBodyRequest(String appId, Principal principal, String body) {
         return new GatewayRequest("POST", "/appbridge/sessions/" + appId + "/rpc", null,
                 Map.of("Mcp-Session-Id", List.of("host-1")),
                 body.getBytes(StandardCharsets.UTF_8), new InetSocketAddress("127.0.0.1", 1234),
@@ -122,6 +140,7 @@ class AppBridgeDiscoveryTest {
         int toolListCalls;
         int resourceListCalls;
         int promptListCalls;
+        int appReadCalls;
 
         @Override
         public ArrayNode listAppTools(GatewayRequest request) {
@@ -156,6 +175,16 @@ class AppBridgeDiscoveryTest {
 
         @Override
         public JsonNode readResource(String uri, JsonNode params, GatewayRequest request) {
+            return resourceResult(uri);
+        }
+
+        @Override
+        public JsonNode readAppResource(String uri, JsonNode params, GatewayRequest request) {
+            appReadCalls++;
+            return resourceResult(uri);
+        }
+
+        private static JsonNode resourceResult(String uri) {
             ObjectNode result = JSON.createObjectNode();
             ObjectNode content = result.putArray("contents").addObject()
                     .put("uri", uri)

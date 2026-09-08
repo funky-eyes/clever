@@ -25,5 +25,11 @@ public interface AppBridgeScopedMcpService {
     }
 
     JsonNode readResource(String uri, JsonNode params, GatewayRequest request) throws Exception;
+
+    /** App-originated resource reads must keep their audience identity through resource policy hooks. */
+    default JsonNode readAppResource(String uri, JsonNode params, GatewayRequest request) throws Exception {
+        return readResource(uri, params, request);
+    }
+
     JsonNode callAppTool(String name, JsonNode params, GatewayRequest request) throws Exception;
 }

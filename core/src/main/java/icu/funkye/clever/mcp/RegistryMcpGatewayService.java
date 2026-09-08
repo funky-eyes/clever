@@ -416,6 +416,17 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
 
     @Override
     public JsonNode readResource(String uri, JsonNode params, GatewayRequest request) throws Exception {
+        return readResourceForAudience(uri, params, request, "model");
+    }
+
+    @Override
+    public JsonNode readAppResource(String uri, JsonNode params, GatewayRequest request) throws Exception {
+        if (!mcpApps.enabled()) throw new McpServiceException(-32601, "MCP Apps support is disabled");
+        return readResourceForAudience(uri, params, request, "app");
+    }
+
+    private JsonNode readResourceForAudience(String uri, JsonNode params, GatewayRequest request, String audience)
+            throws Exception {
         requirePermission(request.principal(), "resources.read");
         ResolvedResource original = resolveResource(uri, request);
         JsonNode rawMetadata = params == null ? null : params.get("_meta");
@@ -426,7 +437,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
                 ? (ObjectNode) rawMetadata.deepCopy() : JSON.createObjectNode();
         ResourceFetchInput input;
         try {
-            input = plugins.beforeResource(uri, metadata, request.principal(), serverScopeId(), "model");
+            input = plugins.beforeResource(uri, metadata, request.principal(), serverScopeId(), audience);
         } catch (PluginExecutionException e) {
             throw pluginFailure(e);
         }
@@ -441,7 +452,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
                 ? readLocalResource(effective.local())
                 : upstream.invoke(gateway(effective.federated().gatewayId()), "resources/read", input.uri(), forwarded, request);
         try {
-            return plugins.afterResource(input.uri(), result, request.principal(), serverScopeId(), "model");
+            return plugins.afterResource(input.uri(), result, request.principal(), serverScopeId(), audience);
         } catch (PluginExecutionException e) {
             throw pluginFailure(e);
         }

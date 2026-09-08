@@ -98,7 +98,7 @@ public final class AppBridgeApi {
         // content that the current principal can actually read through this server scope before minting a session.
         try {
             ObjectNode params = JSON.createObjectNode().put("uri", resourceUri);
-            JsonNode readResult = scoped.readResource(resourceUri, params, request);
+            JsonNode readResult = scoped.readAppResource(resourceUri, params, request);
             JsonNode content = uniqueResourceContent(readResult, resourceUri);
             if (content == null) throw new IllegalArgumentException("resources/read returned invalid UI resource content");
             validateResourceContentShape(content);
@@ -182,7 +182,7 @@ public final class AppBridgeApi {
                 case "resources/read" -> {
                     String uri = params.path("uri").asText("");
                     if (uri.isBlank()) yield rpcError(id, -32602, "Resource URI is required");
-                    yield rpcSuccess(id, scoped.readResource(uri, params, request));
+                    yield rpcSuccess(id, scoped.readAppResource(uri, params, request));
                 }
                 case "prompts/list" -> {
                     ObjectNode result = JSON.createObjectNode();

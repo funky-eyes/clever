@@ -91,6 +91,38 @@ class McpAppsAudienceIntegrationTest {
     }
 
     @Test
+    void resourcePolicyReceivesAppAudienceForAppBridgeReads() throws Exception {
+        ResourceRecord resource = new ResourceRecord("r1", "g1", "https://docs.example/app.txt", "app", null,
+                "text/plain", null, true, Visibility.PRIVATE, null, "bootstrap", 1, 1, 0);
+        java.util.concurrent.atomic.AtomicReference<String> audience = new java.util.concurrent.atomic.AtomicReference<>();
+        CleverPlugin blocker = new CleverPlugin() {
+            @Override public String name() { return "resource-audience-blocker"; }
+            @Override public Set<PluginHook> hooks() { return Set.of(PluginHook.RESOURCE_PRE_FETCH); }
+            @Override public PluginDecision onResourcePreFetch(ResourcePreFetchContext context) {
+                audience.set(context.audience());
+                return PluginDecision.deny("blocked by resource audience test");
+            }
+        };
+        try (PluginPipeline pipeline = new PluginPipeline(new PluginRegistry(true, List.of(blocker)),
+                new PluginExecutionSettings(Duration.ofMillis(200), 4))) {
+            RegistryMcpGatewayService service = new RegistryMcpGatewayService(
+                    new FixedResourceRegistry(resource), null, disabledTasks(), null, null,
+                    null, null, null, null, PlatformRuntimeMetrics.disabled(), null, new McpAppsPolicy(true), pipeline);
+            ObjectNode params = JSON.createObjectNode().put("uri", resource.uri());
+            GatewayRequest request = request(Principal.bootstrap());
+
+            assertThatThrownBy(() -> service.readAppResource(resource.uri(), params, request))
+                    .isInstanceOf(McpServiceException.class).hasMessage("blocked by resource audience test");
+            assertThat(audience).hasValue("app");
+
+            audience.set(null);
+            assertThatThrownBy(() -> service.readResource(resource.uri(), params, request))
+                    .isInstanceOf(McpServiceException.class).hasMessage("blocked by resource audience test");
+            assertThat(audience).hasValue("model");
+        }
+    }
+
+    @Test
     void discoverCapabilityRequiresCurrentAuthenticatedResourcesPermission() {
         RegistryMcpGatewayService service = new RegistryMcpGatewayService(
                 new FixedRegistry(null), null, disabledTasks(), null, null,
@@ -123,7 +155,7 @@ class McpAppsAudienceIntegrationTest {
     private static final class FixedRegistry implements RegistryStore {
         private final ToolRecord tool;
         FixedRegistry(ToolRecord tool) { this.tool=tool; }
-        @Override public List<GatewayRecord> listGateways(){ return tool == null ? List.of() : List.of(new GatewayRecord("g1", "g", "http://example.test/mcp", "streamable_http", "open", null, true, Visibility.PRIVATE, null, "bootstrap", Map.of(), List.of(), 1, 1, 0, 1, 0, 0)); }
+        @Override public List<GatewayRecord> listGateways(){ return tool == null ? List.of() : List.of(gateway()); }
         @Override public Optional<GatewayRecord> getGateway(String id){ return listGateways().stream().findFirst(); }
         @Override public GatewayRecord createGateway(GatewayRecord v){throw new UnsupportedOperationException();}
         @Override public GatewayRecord updateGateway(GatewayRecord v){throw new UnsupportedOperationException();}
@@ -141,5 +173,33 @@ class McpAppsAudienceIntegrationTest {
         @Override public List<ToolRecord> findToolsByName(String name){return tool!=null&&tool.name().equals(name)?List.of(tool):List.of();}
         @Override public List<ResourceRecord> findResourcesByUri(String uri){return List.of();}
         @Override public List<PromptRecord> findPromptsByName(String name){return List.of();}
+    }
+
+    private static final class FixedResourceRegistry implements RegistryStore {
+        private final ResourceRecord resource;
+        FixedResourceRegistry(ResourceRecord resource) { this.resource = resource; }
+        @Override public List<GatewayRecord> listGateways(){ return List.of(gateway()); }
+        @Override public Optional<GatewayRecord> getGateway(String id){ return "g1".equals(id) ? Optional.of(gateway()) : Optional.empty(); }
+        @Override public GatewayRecord createGateway(GatewayRecord v){throw new UnsupportedOperationException();}
+        @Override public GatewayRecord updateGateway(GatewayRecord v){throw new UnsupportedOperationException();}
+        @Override public boolean deleteGateway(String id){return false;}
+        @Override public void replaceSnapshot(String gatewayId,List<ToolRecord> tools,List<ResourceRecord> resources,List<PromptRecord> prompts){}
+        @Override public List<ToolRecord> listTools(){return List.of();}
+        @Override public List<ToolRecord> listTools(boolean includeInactive){return List.of();}
+        @Override public Optional<ToolRecord> getTool(String id){return Optional.empty();}
+        @Override public List<ResourceRecord> listResources(){return List.of(resource);}
+        @Override public List<ResourceRecord> listResources(boolean includeInactive){return listResources();}
+        @Override public Optional<ResourceRecord> getResource(String id){return resource.id().equals(id)?Optional.of(resource):Optional.empty();}
+        @Override public List<PromptRecord> listPrompts(){return List.of();}
+        @Override public List<PromptRecord> listPrompts(boolean includeInactive){return List.of();}
+        @Override public Optional<PromptRecord> getPrompt(String id){return Optional.empty();}
+        @Override public List<ToolRecord> findToolsByName(String name){return List.of();}
+        @Override public List<ResourceRecord> findResourcesByUri(String uri){return resource.uri().equals(uri)?List.of(resource):List.of();}
+        @Override public List<PromptRecord> findPromptsByName(String name){return List.of();}
+    }
+
+    private static GatewayRecord gateway() {
+        return new GatewayRecord("g1", "g", "http://example.test/mcp", "streamable_http", "open", null, true,
+                Visibility.PRIVATE, null, "bootstrap", Map.of(), List.of(), 1, 1, 0, 1, 0, 0);
     }
 }
