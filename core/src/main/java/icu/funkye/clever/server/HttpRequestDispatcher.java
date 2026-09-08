@@ -48,9 +48,16 @@ final class HttpRequestDispatcher extends SimpleChannelInboundHandler<FullHttpRe
     }
 
     private GatewayResponse dispatch(GatewayRequest original) throws Exception {
+        // Wire-level Host/Origin/singleton security invariants are evaluated before any HTTP plugin sees the request.
+        // This prevents a pre-request transform from deleting an Origin or normalizing an ambiguous credential field
+        // into a request that would otherwise pass the core transport guard.
+        GatewayResponse rawRejected = securityGuard.validate(original);
+        if (rawRejected != null) return router.afterHttp(original, rawRejected);
+
         GatewayRequest request = router.beforeHttp(original);
-        GatewayResponse rejected = securityGuard.validate(request);
-        if (rejected != null) return router.afterHttp(request, rejected);
+        // Validate once more after allowed plugin transforms so plugins cannot create a malformed transport state.
+        GatewayResponse transformedRejected = securityGuard.validate(request);
+        if (transformedRejected != null) return router.afterHttp(request, transformedRejected);
         RouteMatch route = router.lookup(request.method(), request.path());
         if (route == null) return router.afterHttp(request, GatewayResponse.text(404, "not found"));
         GatewayResponse response = route.handler().handle(request.withPathParams(route.pathParams()));
