@@ -92,6 +92,50 @@ class McpHeaderCodecTest {
                 .satisfies(error -> assertThat(((McpServiceException) error).code()).isEqualTo(-32020));
     }
 
+    @Test
+    void appBridgeDerivesTrustedHeadersAndStripsCallerSpoofs() throws Exception {
+        JsonNode tool = JSON.readTree("""
+                {"inputSchema":{"type":"object","properties":{
+                  "tenant":{"type":"string","x-mcp-header":"Tenant"},
+                  "enabled":{"type":"boolean","x-mcp-header":"Enabled"},
+                  "sequence":{"type":"integer","x-mcp-header":"Sequence"}
+                }}}
+                """);
+        JsonNode arguments = JSON.readTree("{\"tenant\":\"租户-你好\",\"enabled\":true,\"sequence\":42}");
+        GatewayRequest inbound = request(Map.of(
+                "mcp-param-tenant", List.of("attacker"),
+                "mcp-param-unbound", List.of("must-not-pass"),
+                "traceparent", List.of("00-abc-def-01")));
+
+        GatewayRequest prepared = McpHeaderCodec.prepareAppToolCall(tool, arguments, inbound);
+
+        assertThat(McpHeaderCodec.decodeHeaderValue(prepared.header("mcp-param-tenant"))).isEqualTo("租户-你好");
+        assertThat(prepared.header("mcp-param-enabled")).isEqualTo("true");
+        assertThat(prepared.header("mcp-param-sequence")).isEqualTo("42");
+        assertThat(prepared.header("mcp-param-unbound")).isNull();
+        assertThat(prepared.header("traceparent")).isEqualTo("00-abc-def-01");
+        McpHeaderCodec.validateToolCall(tool, arguments, prepared);
+    }
+
+    @Test
+    void appBridgeDerivationRejectsWrongAnnotatedTypesAndUnsafeIntegers() throws Exception {
+        JsonNode stringTool = JSON.readTree("""
+                {"inputSchema":{"type":"object","properties":{"tenant":{"type":"string","x-mcp-header":"Tenant"}}}}
+                """);
+        assertThatThrownBy(() -> McpHeaderCodec.prepareAppToolCall(
+                stringTool, JSON.readTree("{\"tenant\":7}"), request(Map.of())))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("schema type string");
+
+        JsonNode integerTool = JSON.readTree("""
+                {"inputSchema":{"type":"object","properties":{"sequence":{"type":"integer","x-mcp-header":"Sequence"}}}}
+                """);
+        assertThatThrownBy(() -> McpHeaderCodec.prepareAppToolCall(
+                integerTool, JSON.readTree("{\"sequence\":9007199254740992}"), request(Map.of())))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("safe integer range");
+    }
+
     private static GatewayRequest request(Map<String, List<String>> headers) {
         return new GatewayRequest("POST", "/mcp", "", headers, new byte[0], null);
     }
