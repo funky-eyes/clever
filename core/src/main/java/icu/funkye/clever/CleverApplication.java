@@ -34,6 +34,7 @@ import icu.funkye.clever.audit.AuditRetentionService;
 import icu.funkye.clever.audit.AuditRetentionSettings;
 import icu.funkye.clever.audit.AuditTrailService;
 import icu.funkye.clever.audit.AuditTrailStore;
+import icu.funkye.clever.audit.AuditedAppBridgeScopedMcpService;
 import icu.funkye.clever.audit.AuditedMcpGatewayService;
 import icu.funkye.clever.audit.DataPlaneAuditService;
 import icu.funkye.clever.catalog.CatalogApi;
@@ -269,8 +270,11 @@ public final class CleverApplication {
             new GatewayGovernanceApi(auth, store, gatewayGovernanceStore, audit).register(router);
         }
         new AppBridgeApi(auth, serverStore, mcpAppsPolicy, appBridgeSessionService,
-                scopedServer -> new RegistryMcpGatewayService(store, upstream, taskStore, serverStore, scopedServer,
-                        localCatalog, localToolExecutor, a2aAgents, a2aExecutor, platformMetrics, grpcTools, mcpAppsPolicy, pluginPipeline))
+                scopedServer -> new AuditedAppBridgeScopedMcpService(
+                        new RegistryMcpGatewayService(store, upstream, taskStore, serverStore, scopedServer,
+                                localCatalog, localToolExecutor, a2aAgents, a2aExecutor, platformMetrics, grpcTools,
+                                mcpAppsPolicy, pluginPipeline),
+                        dataPlaneAudit, scopedServer.id()))
                 .register(router);
         new RootApi(auth, roots, audit).register(router);
         new MetricsApi(auth, platformMetrics, oauthMetrics).register(router);
