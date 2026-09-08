@@ -267,16 +267,23 @@ public final class McpAppsPolicy {
 
     private static boolean isMcpAppHtml(String mimeType) {
         if (mimeType == null || mimeType.isBlank()) return false;
-        String[] parts = mimeType.split(";");
+        String[] parts = mimeType.split(";", -1);
         if (!"text/html".equalsIgnoreCase(parts[0].trim())) return false;
+        boolean profileSeen = false;
         for (int i = 1; i < parts.length; i++) {
             String parameter = parts[i].trim();
+            if (parameter.isEmpty()) continue;
             int equals = parameter.indexOf('=');
             if (equals <= 0) continue;
             String key = parameter.substring(0, equals).trim();
+            if (!"profile".equalsIgnoreCase(key)) continue;
+            // A duplicated profile parameter is ambiguous across MIME parsers. Reject it even when both values are
+            // mcp-app; the security-sensitive resource classification must have one unambiguous profile value.
+            if (profileSeen) return false;
+            profileSeen = true;
             String value = parameter.substring(equals + 1).trim();
-            if ("profile".equalsIgnoreCase(key) && "mcp-app".equalsIgnoreCase(value)) return true;
+            if (!"mcp-app".equalsIgnoreCase(value)) return false;
         }
-        return false;
+        return profileSeen;
     }
 }
