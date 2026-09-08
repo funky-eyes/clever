@@ -5,7 +5,7 @@ import java.time.Duration;
 import java.util.Base64;
 import java.util.Optional;
 
-/** Creates opaque, short-lived bridge sessions and delegates all ownership checks to JDBC. */
+/** Creates opaque, short-lived bridge sessions and delegates ownership/lifecycle checks to persistent storage. */
 public final class AppBridgeSessionService {
     private static final int TOKEN_BYTES = 32;
     private static final int MAX_BINDING_LENGTH = 2048;
@@ -41,7 +41,8 @@ public final class AppBridgeSessionService {
         long expiresAt;
         try { expiresAt = Math.addExact(now, ttlMillis); }
         catch (ArithmeticException e) { throw new IllegalArgumentException("AppBridge session expiry overflow", e); }
-        return store.create(new AppBridgeSession(randomId(), subject, hostSession, server, resource, now, expiresAt));
+        return store.create(new AppBridgeSession(randomId(), subject, hostSession, server, resource, now, expiresAt,
+                AppBridgeLifecycleState.CREATED));
     }
 
     public Optional<AppBridgeSession> resolve(
@@ -50,6 +51,42 @@ public final class AppBridgeSessionService {
         return store.findActive(requireBinding(id, "bridge session id"),
                 requireBinding(principalSubject, "principal subject"),
                 requireBinding(mcpSessionId, "Mcp-Session-Id"), now);
+    }
+
+    /**
+     * Start the View handshake. Repeated/concurrent initialize requests are idempotent while INITIALIZING, but an
+     * already INITIALIZED session cannot be reinitialized. Empty means the binding expired or raced to another state.
+     */
+    public Optional<AppBridgeSession> beginInitialization(AppBridgeSession session, long now) throws Exception {
+        requireEnabled();
+        if (session == null) return Optional.empty();
+        if (session.lifecycleState() == AppBridgeLifecycleState.INITIALIZED) return Optional.empty();
+        if (session.lifecycleState() == AppBridgeLifecycleState.INITIALIZING) return Optional.of(session);
+        if (store.transitionLifecycle(session.id(), session.principalSubject(), session.mcpSessionId(),
+                AppBridgeLifecycleState.CREATED, AppBridgeLifecycleState.INITIALIZING, now)) {
+            return Optional.of(session.withLifecycleState(AppBridgeLifecycleState.INITIALIZING));
+        }
+        return refresh(session, now).filter(value -> value.lifecycleState() == AppBridgeLifecycleState.INITIALIZING);
+    }
+
+    /**
+     * Complete the handshake after ui/notifications/initialized. Duplicate notifications are idempotent; a session
+     * that never completed ui/initialize cannot skip directly from CREATED to INITIALIZED.
+     */
+    public Optional<AppBridgeSession> completeInitialization(AppBridgeSession session, long now) throws Exception {
+        requireEnabled();
+        if (session == null) return Optional.empty();
+        if (session.lifecycleState() == AppBridgeLifecycleState.INITIALIZED) return Optional.of(session);
+        if (session.lifecycleState() != AppBridgeLifecycleState.INITIALIZING) return Optional.empty();
+        if (store.transitionLifecycle(session.id(), session.principalSubject(), session.mcpSessionId(),
+                AppBridgeLifecycleState.INITIALIZING, AppBridgeLifecycleState.INITIALIZED, now)) {
+            return Optional.of(session.withLifecycleState(AppBridgeLifecycleState.INITIALIZED));
+        }
+        return refresh(session, now).filter(value -> value.lifecycleState() == AppBridgeLifecycleState.INITIALIZED);
+    }
+
+    private Optional<AppBridgeSession> refresh(AppBridgeSession session, long now) throws Exception {
+        return store.findActive(session.id(), session.principalSubject(), session.mcpSessionId(), now);
     }
 
     private String randomId() {
