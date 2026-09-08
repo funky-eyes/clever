@@ -14,6 +14,7 @@ on:
       - core/src/main/java/icu/funkye/clever/mcpapps/**
       - core/src/main/java/icu/funkye/clever/persistence/McpAppsJdbcModule.java
       - core/src/main/java/icu/funkye/clever/routing/HttpSecurityGuard.java
+      - core/src/main/java/icu/funkye/clever/server/Http3RequestDispatcher.java
       - core/src/main/java/icu/funkye/clever/upstream/McpUpstreamClient.java
       - core/src/main/java/icu/funkye/clever/plugins/CleverPlugin.java
       - core/src/main/java/icu/funkye/clever/plugins/PluginDecision.java
@@ -32,6 +33,7 @@ on:
       - core/src/test/java/icu/funkye/clever/mcpapps/**
       - core/src/test/java/icu/funkye/clever/persistence/McpAppsJdbcModuleTest.java
       - core/src/test/java/icu/funkye/clever/routing/HttpSecurityGuardAppBridgeTest.java
+      - core/src/test/java/icu/funkye/clever/server/Http3RequestDispatcherHeaderTest.java
       - core/src/test/java/icu/funkye/clever/upstream/McpUpstreamClientTest.java
       - core/src/test/java/icu/funkye/clever/security/**
       - core/src/test/java/icu/funkye/clever/plugins/FileTypeAllowlistPluginTest.java
@@ -67,7 +69,7 @@ jobs:
       - name: Run MCP Apps and AppBridge regressions
         run: >-
           mvn -B -ntp -pl core
-          -Dtest='AppBridge*Test,McpApps*Test,McpHeaderCodecTest,McpUpstreamClientTest,HttpSecurityGuardAppBridgeTest,JdbcAppBridgeSessionStoreTest'
+          -Dtest='AppBridge*Test,McpApps*Test,McpHeaderCodecTest,McpUpstreamClientTest,HttpSecurityGuardAppBridgeTest,Http3RequestDispatcherHeaderTest,JdbcAppBridgeSessionStoreTest'
           test
 
       - name: Run full JVM suite
