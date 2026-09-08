@@ -25,12 +25,23 @@ public final class McpAppsMetadataNormalizer {
         JsonNode legacy = meta.get(LEGACY_RESOURCE_URI);
 
         ObjectNode ui = null;
-        if (canonical != null && canonical.isObject()) {
-            // Canonical nested _meta.ui is authoritative over a pre-existing UI extension.
+        if (canonical != null) {
+            // Canonical nested _meta.ui is authoritative even when malformed. Preserve an explicit scalar/array/null
+            // in the normalized view so McpAppsPolicy can reject it (and visibility can fail closed) instead of
+            // silently degrading malformed security metadata into the permissive "metadata omitted" default.
+            if (!canonical.isObject()) {
+                result.set(McpAppsPolicy.EXTENSION_ID, canonical.deepCopy());
+                return result;
+            }
             ui = ((ObjectNode) canonical).deepCopy();
         } else {
             JsonNode existingUi = result.get(McpAppsPolicy.EXTENSION_ID);
-            if (existingUi != null && existingUi.isObject()) ui = ((ObjectNode) existingUi).deepCopy();
+            if (existingUi != null) {
+                // Existing protocol-neutral metadata has higher precedence than the deprecated flat fallback. If it
+                // is malformed, preserve it for policy rejection rather than healing it with legacy metadata.
+                if (!existingUi.isObject()) return result;
+                ui = ((ObjectNode) existingUi).deepCopy();
+            }
         }
 
         if (legacy != null && legacy.isTextual() && !legacy.asText().isBlank()) {
