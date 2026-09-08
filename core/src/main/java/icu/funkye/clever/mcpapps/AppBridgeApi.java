@@ -172,11 +172,23 @@ public final class AppBridgeApi {
         ServerAccess access = currentServer(principal, session.serverId());
         if (access.error() != null) return access.error();
         AppBridgeScopedMcpService scoped = scopedServices.forServer(access.server());
+
+        // Match the main MCP transport ordering: after authentication and Virtual Server resolution, global MCP
+        // policy runs before touching scoped catalog data. A deny therefore cannot trigger tool/resource discovery.
+        try {
+            scoped.beforeAppRequest(method, notification, request);
+        } catch (McpServiceException e) {
+            if (notification) return new GatewayResponse(202, Map.of(), new byte[0]);
+            return rpcError(id, e.code(), safeMessage(e));
+        } catch (Exception e) {
+            if (notification) return new GatewayResponse(202, Map.of(), new byte[0]);
+            return rpcError(id, -32603, "AppBridge policy evaluation failed");
+        }
+
         GatewayResponse bindingError = currentSessionResource(scoped, session, request);
         if (bindingError != null) return bindingError;
 
         try {
-            scoped.beforeAppRequest(method, notification, request);
             return switch (method) {
                 case "ui/initialize" -> {
                     boolean appToolsAvailable = principal.hasPermission("tools.read")
