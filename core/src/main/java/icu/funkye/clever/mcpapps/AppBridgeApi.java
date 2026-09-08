@@ -70,12 +70,14 @@ public final class AppBridgeApi {
             return ApiSecurity.error(403, "Missing permission: resources.read");
         }
         ObjectNode body;
+        String principalSubject;
         String resourceUri;
         String serverId;
         String hostSessionId;
         String workloadId;
         try {
             body = parseObject(request);
+            principalSubject = AppBridgeSessionService.requirePrincipalSubject(principal.subject());
             resourceUri = AppBridgeSessionService.requireResourceUri(requiredText(body, "resourceUri"));
             serverId = AppBridgeSessionService.requireServerId(requiredText(body, "serverId"));
             hostSessionId = AppBridgeSessionService.requireHostSessionId(requiredHeader(request, HOST_SESSION_HEADER));
@@ -94,7 +96,16 @@ public final class AppBridgeApi {
         // policy by using resources/list or the authoritative resources/read performed below.
         GatewayResponse listPolicyError = beforeCreationDataPlane(scoped, "resources/list", request);
         if (listPolicyError != null) return listPolicyError;
-        JsonNode descriptor = uniqueResourceDescriptor(scoped.listResources(request), resourceUri);
+        JsonNode descriptor;
+        try {
+            descriptor = uniqueResourceDescriptor(scoped.listResources(request), resourceUri);
+        } catch (McpServiceException e) {
+            int status = creationStatus(e.code());
+            String message = status >= 500 ? "AppBridge resource discovery failed" : safeMessage(e);
+            return ApiSecurity.error(status, message);
+        } catch (Exception e) {
+            return ApiSecurity.error(500, "AppBridge resource discovery failed");
+        }
         if (descriptor == null) return ApiSecurity.error(404, "UI resource not found");
         try {
             policy.validateUiResource(resourceUri, textOrNull(descriptor, "mimeType"), descriptor.get("extensionMetadata"));
@@ -122,10 +133,10 @@ public final class AppBridgeApi {
 
         AppBridgeSession session;
         try {
-            session = sessions.create(principal.subject(), workloadId, hostSessionId,
+            session = sessions.create(principalSubject, workloadId, hostSessionId,
                     server.id(), resourceUri, clock.getAsLong());
         } catch (IllegalArgumentException e) {
-            // Defense in depth for non-request bindings such as an invalid authenticated subject.
+            // Defense in depth for non-request bindings that changed after the adapter-level validation above.
             return ApiSecurity.error(400, e.getMessage());
         }
         ObjectNode response = JSON.createObjectNode();
@@ -143,7 +154,7 @@ public final class AppBridgeApi {
         catch (IllegalArgumentException e) { return rpcError(null, -32600, e.getMessage()); }
         JsonNode id = body.get("id");
         if (!"2.0".equals(body.path("jsonrpc").asText())) return rpcError(id, -32600, "Invalid JSON-RPC envelope");
-        if (id != null && !id.isNull() && !(id.isTextual() || id.isNumber())) {
+        if (id != null && !(id.isTextual() || id.isNumber())) {
             return rpcError(null, -32600, "JSON-RPC id must be a string or number");
         }
         String method = body.path("method").asText("");
@@ -164,8 +175,8 @@ public final class AppBridgeApi {
             // tools/call or resources/read for a fire-and-forget envelope; silently discard it like the main MCP path.
             return new GatewayResponse(202, Map.of(), new byte[0]);
         }
-        if (!declaredNotification && (id == null || id.isNull())) {
-            return rpcError(id, -32600, "AppBridge request must contain a non-null id");
+        if (!declaredNotification && id == null) {
+            return rpcError(null, -32600, "AppBridge request must contain a non-null id");
         }
         boolean notification = declaredNotification;
         JsonNode rawParams = body.get("params");
@@ -187,10 +198,12 @@ public final class AppBridgeApi {
             return ApiSecurity.error(403, "Missing permission: " + requiredPermission);
         }
 
+        String principalSubject;
         String hostSessionId;
         String appSessionId;
         String workloadId;
         try {
+            principalSubject = AppBridgeSessionService.requirePrincipalSubject(principal.subject());
             hostSessionId = AppBridgeSessionService.requireHostSessionId(requiredHeader(request, HOST_SESSION_HEADER));
             appSessionId = AppBridgeSessionService.requireBridgeSessionId(request.pathParam("id"));
             workloadId = AppBridgeSessionService.requireOptionalWorkloadId(currentWorkloadId(principal));
@@ -199,7 +212,7 @@ public final class AppBridgeApi {
         }
         Optional<AppBridgeSession> resolved;
         try {
-            resolved = sessions.resolve(appSessionId, principal.subject(), workloadId,
+            resolved = sessions.resolve(appSessionId, principalSubject, workloadId,
                     hostSessionId, clock.getAsLong());
         } catch (IllegalArgumentException e) {
             return ApiSecurity.error(400, e.getMessage());
