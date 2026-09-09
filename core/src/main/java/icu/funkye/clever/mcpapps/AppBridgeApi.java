@@ -198,6 +198,9 @@ public final class AppBridgeApi {
             return notification ? emptyNotificationResponse()
                     : ApiSecurity.error(403, "Missing permission: resources.read");
         }
+        if (!notification && "tools/call".equals(method) && !principal.hasPermission("tools.read")) {
+            return ApiSecurity.error(403, "Missing permission: tools.read");
+        }
         String requiredPermission = notification ? null : permissionFor(method);
         if (requiredPermission != null && !principal.hasPermission(requiredPermission)) {
             // Deliberately precedes session lookup: revoked callers cannot use the endpoint as a session-existence oracle.
@@ -496,6 +499,7 @@ public final class AppBridgeApi {
             if (descriptor == null) return ApiSecurity.error(404, "AppBridge session not found");
             policy.validateUiResource(session.resourceUri(), textOrNull(descriptor, "mimeType"),
                     descriptor.get("extensionMetadata"));
+            scoped.validateAppResourceAccess(session.resourceUri(), request);
             return null;
         } catch (McpServiceException e) {
             // Loss of entity visibility/association is indistinguishable from an invalid session. Do not expose
