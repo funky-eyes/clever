@@ -48,8 +48,8 @@ public final class AuditedAppBridgeScopedMcpService implements AppBridgeScopedMc
     }
 
     @Override
-    public ArrayNode listResourceTemplates(GatewayRequest request) throws Exception {
-        return delegate.listResourceTemplates(request);
+    public ArrayNode listAppResourceTemplates(GatewayRequest request) throws Exception {
+        return delegate.listAppResourceTemplates(request);
     }
 
     @Override
