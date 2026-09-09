@@ -57,11 +57,14 @@ class McpAppsPermissionClosureTest {
     }
 
     @Test
-    void appDiscoveryCannotCombineReadAndExecuteFromDifferentTeams() throws Exception {
+    void appDiscoveryAndExecutionCannotCombinePermissionsFromDifferentTeams() throws Exception {
         ToolRecord teamATool = teamTool("team-a-tool", "team-a-helper", "team-a");
         FixedRegistry registry = new FixedRegistry(List.of(teamATool));
         RegistryMcpGatewayService service = service(registry, server(Set.of(teamATool.id())));
-        Principal split = new Principal(
+        ObjectNode params = JSON.createObjectNode();
+        params.set("arguments", JSON.createObjectNode());
+
+        Principal readAExecuteB = new Principal(
                 "user-1",
                 CredentialType.API_TOKEN,
                 Set.of(),
@@ -70,16 +73,28 @@ class McpAppsPermissionClosureTest {
                         "team-b", Set.of("tools.execute")),
                 Set.of("team-a", "team-b"),
                 false);
-        GatewayRequest splitRequest = request(split);
+        assertThat(readAExecuteB.hasPermission("tools.read")).isTrue();
+        assertThat(readAExecuteB.hasPermission("tools.execute")).isTrue();
+        GatewayRequest readAExecuteBRequest = request(readAExecuteB);
+        assertThat(service.listAppTools(readAExecuteBRequest)).isEmpty();
+        assertThatThrownBy(() -> service.callAppTool("team-a-helper", params, readAExecuteBRequest))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("Unknown tool");
 
-        // The coarse route gates are deliberately both true, proving that only entity-scoped closure can reject it.
-        assertThat(split.hasPermission("tools.read")).isTrue();
-        assertThat(split.hasPermission("tools.execute")).isTrue();
-        assertThat(service.listAppTools(splitRequest)).isEmpty();
-
-        ObjectNode params = JSON.createObjectNode();
-        params.set("arguments", JSON.createObjectNode());
-        assertThatThrownBy(() -> service.callAppTool("team-a-helper", params, splitRequest))
+        Principal executeAReadB = new Principal(
+                "user-1",
+                CredentialType.API_TOKEN,
+                Set.of(),
+                Map.of(
+                        "team-a", Set.of("tools.execute"),
+                        "team-b", Set.of("tools.read")),
+                Set.of("team-a", "team-b"),
+                false);
+        assertThat(executeAReadB.hasPermission("tools.read")).isTrue();
+        assertThat(executeAReadB.hasPermission("tools.execute")).isTrue();
+        GatewayRequest executeAReadBRequest = request(executeAReadB);
+        assertThat(service.listAppTools(executeAReadBRequest)).isEmpty();
+        assertThatThrownBy(() -> service.callAppTool("team-a-helper", params, executeAReadBRequest))
                 .isInstanceOf(McpServiceException.class)
                 .hasMessageContaining("Unknown tool");
 
