@@ -218,6 +218,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
             if (!enabledGateways.contains(tool.gatewayId())) continue;
             if (!inServer(tool.id(), EntityKind.TOOL)) continue;
             if (!PermissionPolicy.can(request.principal(), "tools.read", tool.visibility(), tool.teamId(), tool.ownerId())) continue;
+            if (!PermissionPolicy.can(request.principal(), "tools.execute", tool.visibility(), tool.teamId(), tool.ownerId())) continue;
             ObjectNode node = toolJson(tool);
             if (!audienceVisible(ToolAudience.APP, node.path("extensionMetadata"))) continue;
             if (McpHeaderCodec.validToolDefinition(node)) result.add(node);
@@ -226,6 +227,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
             for (LocalToolRecord tool : localCatalog.listTools(false)) {
                 if (!inServer(tool.id(), EntityKind.TOOL)) continue;
                 if (!PermissionPolicy.can(request.principal(), "tools.read", tool.visibility(), tool.teamId(), tool.ownerId())) continue;
+                if (!PermissionPolicy.can(request.principal(), "tools.execute", tool.visibility(), tool.teamId(), tool.ownerId())) continue;
                 ObjectNode node = toolJson(tool);
                 if (!audienceVisible(ToolAudience.APP, node.path("extensionMetadata"))) continue;
                 if (McpHeaderCodec.validToolDefinition(node)) result.add(node);
