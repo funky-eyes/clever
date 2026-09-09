@@ -62,7 +62,7 @@ public final class McpAppsPolicy {
     }
 
     public void validateUiResource(String uri, String mimeType, JsonNode extensionMetadata) {
-        if (uri == null || !uri.toLowerCase(Locale.ROOT).startsWith("ui://")) return;
+        if (uri == null || !hasUiScheme(uri)) return;
         requireEnabled();
         if (!validUiUri(uri)) throw new IllegalArgumentException("MCP Apps resource URI must be a valid ui:// URI");
         if (!isMcpAppHtml(mimeType)) {
@@ -269,10 +269,19 @@ public final class McpAppsPolicy {
         }
     }
 
+    private static boolean hasUiScheme(String raw) {
+        if (raw == null) return false;
+        String value = raw.trim();
+        int colon = value.indexOf(':');
+        return colon == 2 && value.regionMatches(true, 0, "ui", 0, 2);
+    }
+
     private static boolean validUiUri(String raw) {
         if (raw == null || raw.isBlank()) return false;
+        String value = raw.trim();
+        if (!value.regionMatches(true, 0, "ui://", 0, 5)) return false;
         try {
-            URI uri = URI.create(raw);
+            URI uri = URI.create(value);
             return "ui".equalsIgnoreCase(uri.getScheme())
                     && ((uri.getHost() != null && !uri.getHost().isBlank())
                     || (uri.getPath() != null && !uri.getPath().isBlank()));
