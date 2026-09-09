@@ -43,6 +43,42 @@ class McpAppsMetadataNormalizerTest {
     }
 
     @Test
+    void malformedCanonicalResourceUriCannotBeHealedByLegacyFallback() throws Exception {
+        McpAppsPolicy policy = new McpAppsPolicy(true);
+        for (String canonicalValue : new String[] {"null", "\"\"", "12"}) {
+            ObjectNode meta = (ObjectNode) JSON.readTree(
+                    "{\"ui\":{\"resourceUri\":" + canonicalValue
+                            + "},\"ui/resourceUri\":\"ui://widgets/legacy\"}");
+            ObjectNode normalized = McpAppsMetadataNormalizer.normalize(null, meta);
+            assertThat(normalized.at("/io.modelcontextprotocol~1ui/resourceUri"))
+                    .as(canonicalValue)
+                    .isEqualTo(meta.path("ui").path("resourceUri"));
+            assertThatThrownBy(() -> policy.validateToolExtensionMetadata(normalized))
+                    .as(canonicalValue)
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("resourceUri");
+            assertThat(policy.modelVisible(normalized)).as(canonicalValue).isFalse();
+            assertThat(policy.appVisible(normalized)).as(canonicalValue).isFalse();
+        }
+    }
+
+    @Test
+    void malformedExistingResourceUriCannotBeHealedByLegacyFallback() throws Exception {
+        McpAppsPolicy policy = new McpAppsPolicy(true);
+        ObjectNode existing = (ObjectNode) JSON.readTree("""
+                {"io.modelcontextprotocol/ui":{"resourceUri":""}}
+                """);
+        ObjectNode legacy = (ObjectNode) JSON.readTree("""
+                {"ui/resourceUri":"ui://widgets/legacy"}
+                """);
+        ObjectNode normalized = McpAppsMetadataNormalizer.normalize(existing, legacy);
+        assertThat(normalized.at("/io.modelcontextprotocol~1ui/resourceUri").asText()).isEmpty();
+        assertThatThrownBy(() -> policy.validateToolExtensionMetadata(normalized))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("resourceUri");
+    }
+
+    @Test
     void canonicalUiObjectReplacesStaleExistingUiButNotOtherExtensions() throws Exception {
         ObjectNode existing = (ObjectNode) JSON.readTree("""
                 {
