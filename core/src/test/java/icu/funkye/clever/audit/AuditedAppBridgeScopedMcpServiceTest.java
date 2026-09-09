@@ -31,7 +31,7 @@ class AuditedAppBridgeScopedMcpServiceTest {
     private static final ObjectMapper JSON = new ObjectMapper();
 
     @Test
-    void auditsContentAccessAndToolFailureButNotDiscovery() throws Exception {
+    void auditsContentAccessAndToolFailureButNotDiscoveryOrSessionPolicyChecks() throws Exception {
         List<Object> records = new ArrayList<>();
         DataPlaneAuditService audit = audit(records);
         RecordingDelegate delegate = new RecordingDelegate();
@@ -42,7 +42,9 @@ class AuditedAppBridgeScopedMcpServiceTest {
         service.listResources(request);
         service.listAppTools(request);
         service.listPrompts(request);
-        service.listResourceTemplates(request);
+        service.listAppResourceTemplates(request);
+        service.validateAppResourceAccess("ui://widgets/main", request);
+        assertThat(delegate.resourcePolicyChecks).isEqualTo(1);
         assertThat(records).isEmpty();
 
         JsonNode resource = service.readAppResource(
@@ -142,12 +144,14 @@ class AuditedAppBridgeScopedMcpServiceTest {
 
     private static final class RecordingDelegate implements AppBridgeScopedMcpService {
         int toolCalls;
+        int resourcePolicyChecks;
         boolean failTool;
 
         @Override public ArrayNode listAppTools(GatewayRequest request) { return JSON.createArrayNode(); }
         @Override public ArrayNode listResources(GatewayRequest request) { return JSON.createArrayNode(); }
         @Override public ArrayNode listPrompts(GatewayRequest request) { return JSON.createArrayNode(); }
-        @Override public ArrayNode listResourceTemplates(GatewayRequest request) { return JSON.createArrayNode(); }
+        @Override public ArrayNode listAppResourceTemplates(GatewayRequest request) { return JSON.createArrayNode(); }
+        @Override public void validateAppResourceAccess(String uri, GatewayRequest request) { resourcePolicyChecks++; }
 
         @Override
         public JsonNode readResource(String uri, JsonNode params, GatewayRequest request) {
