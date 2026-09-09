@@ -30,22 +30,22 @@ class AppBridgeBootstrapPolicyTest {
     private static final long NOW = 1_000_000L;
 
     @Test
-    void sessionCreationPolicyDenialStopsBeforeResourceDiscovery() throws Exception {
+    void optionalResourceListPolicyDoesNotBlockAuthoritativeBootstrapRead() throws Exception {
         BootstrapScopedService scoped = new BootstrapScopedService("resources/list");
         Fixture fixture = fixture(scoped);
 
         GatewayResponse response = fixture.api.createAuthorized(createRequest(principal(
                 Set.of("resources.read", "servers.use"))));
 
-        assertThat(response.status()).isEqualTo(403);
-        assertThat(scoped.preRequestMethods).containsExactly("resources/list");
-        assertThat(scoped.resourceListCalls).isZero();
-        assertThat(scoped.resourceReadCalls).isZero();
-        assertThat(fixture.store.values).isEmpty();
+        assertThat(response.status()).isEqualTo(201);
+        assertThat(scoped.preRequestMethods).containsExactly("resources/read");
+        assertThat(scoped.resourceListCalls).isEqualTo(1);
+        assertThat(scoped.resourceReadCalls).isEqualTo(1);
+        assertThat(fixture.store.values).hasSize(1);
     }
 
     @Test
-    void sessionCreationReadPolicyDenialStopsBeforeAuthoritativeRead() throws Exception {
+    void sessionCreationReadPolicyDenialStopsBeforeCatalogPreflightOrAuthoritativeRead() throws Exception {
         BootstrapScopedService scoped = new BootstrapScopedService("resources/read");
         Fixture fixture = fixture(scoped);
 
@@ -53,8 +53,8 @@ class AppBridgeBootstrapPolicyTest {
                 Set.of("resources.read", "servers.use"))));
 
         assertThat(response.status()).isEqualTo(403);
-        assertThat(scoped.preRequestMethods).containsExactly("resources/list", "resources/read");
-        assertThat(scoped.resourceListCalls).isEqualTo(1);
+        assertThat(scoped.preRequestMethods).containsExactly("resources/read");
+        assertThat(scoped.resourceListCalls).isZero();
         assertThat(scoped.resourceReadCalls).isZero();
         assertThat(fixture.store.values).isEmpty();
     }
