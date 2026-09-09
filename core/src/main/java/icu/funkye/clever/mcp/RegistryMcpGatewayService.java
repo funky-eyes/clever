@@ -298,18 +298,23 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
     private JsonNode callToolForAudience(String name, JsonNode params, GatewayRequest request, ToolAudience audience)
             throws Exception {
         requirePermission(request.principal(), "tools.execute");
+        if (audience == ToolAudience.APP) requirePermission(request.principal(), "tools.read");
         Set<String> enabledGateways = enabledGatewayIds();
         List<ToolRecord> federated = store.findToolsByName(name).stream()
                 .filter(ToolRecord::enabled)
                 .filter(value -> enabledGateways.contains(value.gatewayId()))
                 .filter(value -> inServer(value.id(), EntityKind.TOOL))
                 .filter(value -> PermissionPolicy.can(request.principal(), "tools.execute", value.visibility(), value.teamId(), value.ownerId()))
+                .filter(value -> audience != ToolAudience.APP
+                        || PermissionPolicy.can(request.principal(), "tools.read", value.visibility(), value.teamId(), value.ownerId()))
                 .filter(value -> audienceVisible(audience, McpAppsMetadataNormalizer.normalize(null, value.meta())))
                 .toList();
         Optional<LocalToolRecord> local = localCatalog == null ? Optional.empty() : localCatalog.findToolByName(name)
                 .filter(LocalToolRecord::enabled)
                 .filter(value -> inServer(value.id(), EntityKind.TOOL))
                 .filter(value -> PermissionPolicy.can(request.principal(), "tools.execute", value.visibility(), value.teamId(), value.ownerId()))
+                .filter(value -> audience != ToolAudience.APP
+                        || PermissionPolicy.can(request.principal(), "tools.read", value.visibility(), value.teamId(), value.ownerId()))
                 .filter(value -> audienceVisible(audience, value.extensionMetadata()));
         Optional<A2AAgentRecord> a2a = Optional.empty();
         if (audience == ToolAudience.MODEL && a2aAgents != null && name != null && name.startsWith("a2a_")
