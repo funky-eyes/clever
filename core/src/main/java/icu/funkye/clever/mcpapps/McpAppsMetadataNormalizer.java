@@ -12,13 +12,33 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 public final class McpAppsMetadataNormalizer {
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final String LEGACY_RESOURCE_URI = "ui/resourceUri";
+    private static final String DURABLE_EXTENSION_METADATA = "io.clever/extensionMetadata";
 
     private McpAppsMetadataNormalizer() {}
 
     public static ObjectNode normalize(JsonNode existingExtensionMetadata, JsonNode meta) {
-        ObjectNode result = existingExtensionMetadata != null && existingExtensionMetadata.isObject()
-                ? ((ObjectNode) existingExtensionMetadata).deepCopy()
-                : JSON.createObjectNode();
+        ObjectNode result = JSON.createObjectNode();
+
+        // Federation ingest persists protocol-neutral extensionMetadata inside the raw _meta envelope so it survives
+        // RegistryStore round-trips without adding provider-specific schema columns. Recover that durable copy first.
+        if (meta != null && meta.isObject()) {
+            JsonNode durable = meta.get(DURABLE_EXTENSION_METADATA);
+            if (durable != null) {
+                if (durable.isObject()) {
+                    result.setAll(((ObjectNode) durable).deepCopy());
+                } else {
+                    // This field is written by Clever as an object. Preserve corruption as malformed UI metadata so
+                    // audience checks fail closed instead of silently degrading to the permissive "metadata omitted" case.
+                    result.set(McpAppsPolicy.EXTENSION_ID, durable.deepCopy());
+                }
+            }
+        }
+
+        // A descriptor's current top-level extensionMetadata is newer than the durable snapshot copy. Merge by
+        // namespace so unrelated extensions survive, while explicitly supplied namespaces replace stale durable ones.
+        if (existingExtensionMetadata != null && existingExtensionMetadata.isObject()) {
+            result.setAll(((ObjectNode) existingExtensionMetadata).deepCopy());
+        }
 
         if (meta == null || !meta.isObject()) return result;
         JsonNode canonical = meta.get("ui");
@@ -37,8 +57,8 @@ public final class McpAppsMetadataNormalizer {
         } else {
             JsonNode existingUi = result.get(McpAppsPolicy.EXTENSION_ID);
             if (existingUi != null) {
-                // Existing protocol-neutral metadata has higher precedence than the deprecated flat fallback. If it
-                // is malformed, preserve it for policy rejection rather than healing it with legacy metadata.
+                // Protocol-neutral metadata has higher precedence than the deprecated flat fallback. If it is malformed,
+                // preserve it for policy rejection rather than healing it with legacy metadata.
                 if (!existingUi.isObject()) return result;
                 ui = ((ObjectNode) existingUi).deepCopy();
             }
