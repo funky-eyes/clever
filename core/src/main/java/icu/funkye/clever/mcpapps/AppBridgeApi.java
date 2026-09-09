@@ -93,36 +93,11 @@ public final class AppBridgeApi {
         ServerRecord server = access.server();
         AppBridgeScopedMcpService scoped = scopedServices.forServer(server);
 
-        // Session bootstrap is a custom HTTP endpoint, but it performs two real MCP data-plane operations. Apply
-        // the same audience=app pre-request policy as normal AppBridge RPCs so creation cannot bypass global MCP
-        // policy by using resources/list or the authoritative resources/read performed below.
-        GatewayResponse listPolicyError = beforeCreationDataPlane(scoped, "resources/list", request);
-        if (listPolicyError != null) return listPolicyError;
-        ArrayNode descriptors;
-        try {
-            descriptors = matchingResourceDescriptors(scoped.listResources(request), resourceUri);
-        } catch (McpServiceException e) {
-            int status = creationStatus(e.code());
-            String message = status >= 500 ? "AppBridge resource discovery failed" : safeMessage(e);
-            return ApiSecurity.error(status, message);
-        } catch (Exception e) {
-            return ApiSecurity.error(500, "AppBridge resource discovery failed");
-        }
-        if (descriptors.size() > 1) return ApiSecurity.error(409, "Ambiguous UI resource");
-        if (descriptors.size() == 1) {
-            JsonNode descriptor = descriptors.get(0);
-            try {
-                policy.validateUiResource(resourceUri, textOrNull(descriptor, "mimeType"), descriptor.get("extensionMetadata"));
-            } catch (IllegalArgumentException e) {
-                return ApiSecurity.error(400, e.getMessage());
-            }
-        }
-
+        // The Host already knows resourceUri from the Tool linkage. Stable MCP Apps explicitly allows UI-only
+        // resources to be omitted from resources/list, so bootstrap performs only the authoritative resources/read
+        // operation instead of consuming an optional listing policy/rate-limit check.
         GatewayResponse readPolicyError = beforeCreationDataPlane(scoped, "resources/read", request);
         if (readPolicyError != null) return readPolicyError;
-        // Stable MCP Apps allows UI-only resources to be omitted from resources/list and discovered through a Tool's
-        // _meta.ui.resourceUri. The listing descriptor is therefore only an optional preflight hint; the authoritative
-        // resources/read content and current scoped route decide whether a session can be minted.
         try {
             ObjectNode params = JSON.createObjectNode().put("uri", resourceUri);
             readValidatedAppResource(scoped, resourceUri, params, request);
@@ -131,8 +106,8 @@ public final class AppBridgeApi {
             String message = status >= 500 ? "AppBridge resource execution failed" : safeMessage(e);
             return ApiSecurity.error(status, message);
         } catch (Exception e) {
-            // Caller input and listing metadata already passed validation. Invalid/malicious read content is a
-            // provider/runtime contract failure and must not be misclassified as a caller 400.
+            // Invalid/malicious read content is a provider/runtime contract failure and must not be misclassified as
+            // caller input. The authoritative APP read has already crossed current Server and entity authorization.
             return ApiSecurity.error(500, "AppBridge resource execution failed");
         }
 
