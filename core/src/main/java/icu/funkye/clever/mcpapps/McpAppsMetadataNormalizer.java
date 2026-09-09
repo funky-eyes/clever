@@ -46,8 +46,9 @@ public final class McpAppsMetadataNormalizer {
 
         if (legacy != null && legacy.isTextual() && !legacy.asText().isBlank()) {
             if (ui == null) ui = JSON.createObjectNode();
-            // The deprecated flat key is fallback-only. Canonical nested resourceUri wins.
-            if (!ui.hasNonNull("resourceUri") || ui.path("resourceUri").asText().isBlank()) {
+            // Deprecated flat metadata is fallback-only. The mere presence of canonical/existing resourceUri is
+            // authoritative even when null, blank or otherwise malformed; preserve it so policy can fail closed.
+            if (!ui.has("resourceUri")) {
                 ui.put("resourceUri", legacy.asText().trim());
             }
         }
