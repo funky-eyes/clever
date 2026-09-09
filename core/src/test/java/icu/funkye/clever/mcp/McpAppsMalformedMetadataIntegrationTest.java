@@ -31,6 +31,8 @@ class McpAppsMalformedMetadataIntegrationTest {
         for (String metadataJson : List.of(
                 "{\"ui\":\"not-an-object\"}",
                 "{\"ui\":{\"visibility\":[\"model\",\"app\"],\"resourceUri\":\"https://example.test/widget\"}}",
+                "{\"ui\":{\"visibility\":[\"model\",\"app\"],\"resourceUri\":null},\"ui/resourceUri\":\"ui://widgets/legacy\"}",
+                "{\"ui\":{\"visibility\":[\"model\",\"app\"],\"resourceUri\":\"\"},\"ui/resourceUri\":\"ui://widgets/legacy\"}",
                 "{\"ui\":{\"visibility\":[\"model\",\"app\"],\"csp\":{\"connectDomains\":[\"https://api.example.test\"]}}}",
                 "{\"ui\":{\"visibility\":[\"model\",\"app\"],\"permissions\":{\"camera\":{}}}}")) {
             ObjectNode malformedMeta = (ObjectNode) JSON.readTree(metadataJson);
