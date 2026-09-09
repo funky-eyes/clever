@@ -142,7 +142,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
     public void validateAppResourceAccess(String uri, GatewayRequest request) throws Exception {
         if (!mcpApps.enabled()) throw new McpServiceException(-32601, "MCP Apps support is disabled");
         requirePermission(request.principal(), "resources.read");
-        resolveResource(uri, request);
+        resolveAppResource(uri, request);
         ResourceFetchInput input;
         try {
             input = plugins.beforeResource(uri, JSON.createObjectNode(), request.principal(), serverScopeId(), "app");
@@ -164,7 +164,11 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
             capabilities.putObject("tools").put("listChanged", true);
             if (tasksAvailable) capabilities.putObject("extensions").putObject("io.modelcontextprotocol/tasks");
         }
-        if (serverScope == null || !serverScope.resourceIds().isEmpty()) {
+        if (serverScope == null || !serverScope.resourceIds().isEmpty()
+                || (mcpApps.enabled() && !serverScope.toolIds().isEmpty())) {
+            // MCP Apps permits UI-only resources to be omitted from resources/list and discovered exclusively through
+            // Tool _meta.ui.resourceUri. A Server with tools can therefore support resources/read even with no explicit
+            // resource association row.
             capabilities.putObject("resources").put("listChanged", true);
         }
         if (serverScope == null || !serverScope.promptIds().isEmpty()) {
@@ -473,7 +477,8 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
     private JsonNode readResourceForAudience(String uri, JsonNode params, GatewayRequest request, String audience)
             throws Exception {
         requirePermission(request.principal(), "resources.read");
-        ResolvedResource original = resolveResource(uri, request);
+        AppResourceRoute appRoute = "app".equals(audience) ? resolveAppResource(uri, request) : null;
+        ResolvedResource original = appRoute == null ? resolveResource(uri, request) : appRoute.resource();
         JsonNode rawMetadata = params == null ? null : params.get("_meta");
         if (rawMetadata != null && !rawMetadata.isNull() && !rawMetadata.isObject()) {
             throw new McpServiceException(-32602, "Resource _meta must be an object");
@@ -498,9 +503,14 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         ObjectNode forwarded = params != null && params.isObject() ? (ObjectNode) params.deepCopy() : JSON.createObjectNode();
         forwarded.put("uri", input.uri());
         forwarded.set("_meta", input.metadata().deepCopy());
-        JsonNode result = effective.local() != null
-                ? readLocalResource(effective.local())
-                : upstream.invoke(gateway(effective.federated().gatewayId()), "resources/read", input.uri(), forwarded, request);
+        JsonNode result;
+        if (appRoute != null && appRoute.linkedGateway() != null) {
+            result = upstream.invoke(appRoute.linkedGateway(), "resources/read", input.uri(), forwarded, request);
+        } else {
+            result = effective.local() != null
+                    ? readLocalResource(effective.local())
+                    : upstream.invoke(gateway(effective.federated().gatewayId()), "resources/read", input.uri(), forwarded, request);
+        }
         try {
             return plugins.afterResource(input.uri(), result, request.principal(), serverScopeId(), audience);
         } catch (PluginExecutionException e) {
@@ -544,6 +554,41 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         } catch (PluginExecutionException e) {
             throw pluginFailure(e);
         }
+    }
+
+    private AppResourceRoute resolveAppResource(String uri, GatewayRequest request) throws Exception {
+        try {
+            return new AppResourceRoute(resolveResource(uri, request), null);
+        } catch (McpServiceException missing) {
+            if (missing.code() != -32602) throw missing;
+        }
+
+        Set<String> enabledGateways = enabledGatewayIds();
+        java.util.LinkedHashSet<String> gatewayIds = new java.util.LinkedHashSet<>();
+        for (ToolRecord tool : store.listTools()) {
+            if (!tool.enabled() || !enabledGateways.contains(tool.gatewayId())) continue;
+            if (!inServer(tool.id(), EntityKind.TOOL)) continue;
+            if (!PermissionPolicy.can(request.principal(), "resources.read",
+                    tool.visibility(), tool.teamId(), tool.ownerId())) continue;
+            ObjectNode extensionMetadata = McpAppsMetadataNormalizer.normalize(null, tool.meta());
+            try {
+                mcpApps.validateToolExtensionMetadata(extensionMetadata);
+            } catch (IllegalArgumentException malformed) {
+                continue;
+            }
+            JsonNode ui = extensionMetadata.get(McpAppsPolicy.EXTENSION_ID);
+            if (ui == null || !ui.isObject()) continue;
+            JsonNode resourceUri = ui.get("resourceUri");
+            if (resourceUri == null || !resourceUri.isTextual() || !uri.equals(resourceUri.asText())) continue;
+            gatewayIds.add(tool.gatewayId());
+        }
+        requireExactlyOne(gatewayIds.size(), "resource", uri);
+        GatewayRecord linkedGateway = gateway(gatewayIds.iterator().next());
+        if (!PermissionPolicy.can(request.principal(), "resources.read",
+                linkedGateway.visibility(), linkedGateway.teamId(), linkedGateway.ownerId())) {
+            throw new McpServiceException(-32602, "Unknown resource: " + uri);
+        }
+        return new AppResourceRoute(null, linkedGateway);
     }
 
     private ResolvedResource resolveResource(String uri, GatewayRequest request) throws Exception {
@@ -818,6 +863,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
     }
 
     private record ResolvedResource(ResourceRecord federated, LocalResourceRecord local) {}
+    private record AppResourceRoute(ResolvedResource resource, GatewayRecord linkedGateway) {}
 
     private enum ToolAudience { MODEL, APP }
     private enum EntityKind { TOOL, RESOURCE, PROMPT, A2A, GRPC }
