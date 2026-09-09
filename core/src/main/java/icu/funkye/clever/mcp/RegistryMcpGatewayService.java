@@ -149,7 +149,11 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         } catch (PluginExecutionException failure) {
             throw pluginFailure(failure);
         }
-        if (!input.uri().equals(uri)) resolveResource(input.uri(), request);
+        if (!input.uri().equals(uri)) {
+            // AppBridge sessions are bound to one exact ui:// identity. A transform is valid for ordinary MCP reads,
+            // but allowing it here would silently move an already-authorized View/session to another resource.
+            throw new McpServiceException(-32003, "AppBridge resource identity changed by plugin policy");
+        }
     }
 
     @Override
@@ -483,8 +487,13 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
             throw pluginFailure(e);
         }
 
-        // A plugin may rewrite the URI, but never the authorization decision: a changed URI is resolved again
-        // through the same Layer-1 visibility and server-scope policy before any local/upstream content is read.
+        if ("app".equals(audience) && !input.uri().equals(uri)) {
+            // The View/app session is authorized for the exact resource URI that minted it. Rebinding a read here
+            // would make discovery/session validation and content execution disagree about the resource identity.
+            throw new McpServiceException(-32003, "AppBridge resource identity changed by plugin policy");
+        }
+        // Model-facing MCP reads may rewrite the URI, but never the authorization decision: a changed URI is resolved
+        // again through the same Layer-1 visibility and server-scope policy before any local/upstream content is read.
         ResolvedResource effective = input.uri().equals(uri) ? original : resolveResource(input.uri(), request);
         ObjectNode forwarded = params != null && params.isObject() ? (ObjectNode) params.deepCopy() : JSON.createObjectNode();
         forwarded.put("uri", input.uri());
