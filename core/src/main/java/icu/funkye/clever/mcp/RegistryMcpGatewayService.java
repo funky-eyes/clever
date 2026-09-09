@@ -563,10 +563,19 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
             if (missing.code() != -32602) throw missing;
         }
 
+        // Tool linkage is only a compatibility route for resources genuinely omitted from that Gateway's catalog.
+        // If a Gateway has any ResourceRecord for this URI (including disabled/inactive rows), normal explicit
+        // resource/server association remains authoritative and the Tool must not bypass it.
+        java.util.HashSet<String> cataloguedGatewayIds = new java.util.HashSet<>();
+        for (ResourceRecord known : store.listResources(true)) {
+            if (uri.equals(known.uri())) cataloguedGatewayIds.add(known.gatewayId());
+        }
+
         Set<String> enabledGateways = enabledGatewayIds();
         java.util.LinkedHashSet<String> gatewayIds = new java.util.LinkedHashSet<>();
         for (ToolRecord tool : store.listTools()) {
             if (!tool.enabled() || !enabledGateways.contains(tool.gatewayId())) continue;
+            if (cataloguedGatewayIds.contains(tool.gatewayId())) continue;
             if (!inServer(tool.id(), EntityKind.TOOL)) continue;
             if (!PermissionPolicy.can(request.principal(), "resources.read",
                     tool.visibility(), tool.teamId(), tool.ownerId())) continue;
