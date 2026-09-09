@@ -2,6 +2,7 @@ package icu.funkye.clever.mcpapps;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import icu.funkye.clever.routing.GatewayRequest;
 
 /** Narrow adapter used by AppBridge so it reuses the normal server-scoped MCP execution path. */
@@ -13,6 +14,14 @@ public interface AppBridgeScopedMcpService {
     default void beforeAppRequest(String method, boolean notification, GatewayRequest request) throws Exception {}
 
     ArrayNode listResources(GatewayRequest request) throws Exception;
+
+    /**
+     * Stable AppBridge discovery method. Clever currently has no resource-template registry, so lightweight adapters
+     * return an explicit empty catalog rather than advertising invented templates.
+     */
+    default ArrayNode listResourceTemplates(GatewayRequest request) throws Exception {
+        return JsonNodeFactory.instance.arrayNode();
+    }
 
     /**
      * Revalidate the session anchor's current APP resource policy without fetching its content. Production adapters
