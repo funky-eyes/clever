@@ -28,7 +28,7 @@ class AppBridgeLifecycleTest {
     private static final long NOW = 1_000_000L;
 
     @Test
-    void stableInitializeNegotiatesProtocolAndMovesSessionToInitializing() throws Exception {
+    void stableInitializeNegotiatesProtocolAndMovesSessionToReady() throws Exception {
         Fixture fixture = fixture(true);
         Principal principal = principal(Set.of(
                 "resources.read", "tools.read", "tools.execute", "servers.use"));
@@ -49,7 +49,7 @@ class AppBridgeLifecycleTest {
         assertThat(result.path("hostCapabilities").has("updateModelContext")).isFalse();
         assertThat(result.path("hostCapabilities").has("sampling")).isFalse();
         assertThat(result.path("hostContext").isObject()).isTrue();
-        assertThat(fixture.sessions.state(appId)).isEqualTo(AppBridgeLifecycleState.INITIALIZING);
+        assertThat(fixture.sessions.state(appId)).isEqualTo(AppBridgeLifecycleState.INITIALIZE_READY);
     }
 
     @Test
@@ -67,7 +67,7 @@ class AppBridgeLifecycleTest {
                 "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"resources/list\",\"params\":{}}")));
 
         fixture.api.rpcAuthorized(rpc(appId, principal, initialize("2026-01-26")));
-        assertThat(fixture.sessions.state(appId)).isEqualTo(AppBridgeLifecycleState.INITIALIZING);
+        assertThat(fixture.sessions.state(appId)).isEqualTo(AppBridgeLifecycleState.INITIALIZE_READY);
         assertNotInitialized(fixture.api.rpcAuthorized(rpc(appId, principal,
                 "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"resources/list\",\"params\":{}}")));
 
@@ -143,7 +143,7 @@ class AppBridgeLifecycleTest {
 
         assertThat(fixture.api.rpcAuthorized(rpc(appId, principal, initialize("2026-01-26"))).status()).isEqualTo(200);
         assertThat(fixture.api.rpcAuthorized(rpc(appId, principal, initialize("2026-01-26"))).status()).isEqualTo(200);
-        assertThat(fixture.sessions.state(appId)).isEqualTo(AppBridgeLifecycleState.INITIALIZING);
+        assertThat(fixture.sessions.state(appId)).isEqualTo(AppBridgeLifecycleState.INITIALIZE_READY);
 
         fixture.api.rpcAuthorized(rpc(appId, principal,
                 "{\"jsonrpc\":\"2.0\",\"method\":\"ui/notifications/initialized\",\"params\":{}}"));
