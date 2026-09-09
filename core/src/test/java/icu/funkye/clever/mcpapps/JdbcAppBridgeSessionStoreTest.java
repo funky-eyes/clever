@@ -95,7 +95,12 @@ class JdbcAppBridgeSessionStoreTest {
                 .isEqualTo(AppBridgeLifecycleState.INITIALIZING);
 
         assertThat(store.transitionLifecycle("bridge-cas", "user-1", "host-1",
-                AppBridgeLifecycleState.INITIALIZING, AppBridgeLifecycleState.INITIALIZED, 1_500)).isTrue();
+                AppBridgeLifecycleState.INITIALIZING, AppBridgeLifecycleState.INITIALIZE_READY, 1_500)).isTrue();
+        assertThat(store.findActive("bridge-cas", "user-1", "host-1", 1_500))
+                .get().extracting(AppBridgeSession::lifecycleState)
+                .isEqualTo(AppBridgeLifecycleState.INITIALIZE_READY);
+        assertThat(store.transitionLifecycle("bridge-cas", "user-1", "host-1",
+                AppBridgeLifecycleState.INITIALIZE_READY, AppBridgeLifecycleState.INITIALIZED, 1_500)).isTrue();
         assertThat(store.findActive("bridge-cas", "user-1", "host-1", 1_500))
                 .get().extracting(AppBridgeSession::lifecycleState)
                 .isEqualTo(AppBridgeLifecycleState.INITIALIZED);
@@ -132,7 +137,10 @@ class JdbcAppBridgeSessionStoreTest {
 
         AppBridgeSession initializing = enabled.beginInitialization(session, 2_000).orElseThrow();
         assertThat(initializing.lifecycleState()).isEqualTo(AppBridgeLifecycleState.INITIALIZING);
-        AppBridgeSession initialized = enabled.completeInitialization(initializing, 2_000).orElseThrow();
+        assertThat(enabled.completeInitialization(initializing, 2_000)).isEmpty();
+        AppBridgeSession ready = enabled.markInitializationReady(initializing, 2_000).orElseThrow();
+        assertThat(ready.lifecycleState()).isEqualTo(AppBridgeLifecycleState.INITIALIZE_READY);
+        AppBridgeSession initialized = enabled.completeInitialization(ready, 2_000).orElseThrow();
         assertThat(initialized.lifecycleState()).isEqualTo(AppBridgeLifecycleState.INITIALIZED);
         assertThat(enabled.resolve(session.id(), "user-1", "host-1", 2_000))
                 .get().extracting(AppBridgeSession::lifecycleState)
