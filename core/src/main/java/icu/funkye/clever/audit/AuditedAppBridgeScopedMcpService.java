@@ -11,9 +11,8 @@ import java.util.function.Supplier;
  * Data-plane audit decorator for MCP Apps/AppBridge.
  *
  * <p>Only operations that access resource contents or execute tools emit execution audit records. Discovery,
- * lifecycle and ping traffic intentionally remain un-audited here because AppBridge internally re-runs resource
- * discovery to validate the session binding on every RPC; auditing that internal security check would create a
- * misleading resources/list event for every App message.</p>
+ * lifecycle and policy-only session validation intentionally remain un-audited here because AppBridge re-runs them
+ * internally on every RPC; auditing those security checks would create misleading execution events.</p>
  */
 public final class AuditedAppBridgeScopedMcpService implements AppBridgeScopedMcpService {
     private final AppBridgeScopedMcpService delegate;
@@ -51,6 +50,11 @@ public final class AuditedAppBridgeScopedMcpService implements AppBridgeScopedMc
     @Override
     public ArrayNode listResourceTemplates(GatewayRequest request) throws Exception {
         return delegate.listResourceTemplates(request);
+    }
+
+    @Override
+    public void validateAppResourceAccess(String uri, GatewayRequest request) throws Exception {
+        delegate.validateAppResourceAccess(uri, request);
     }
 
     @Override
