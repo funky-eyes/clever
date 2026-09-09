@@ -36,8 +36,14 @@ public final class McpAppsMetadataNormalizer {
 
         // A descriptor's current top-level extensionMetadata is newer than the durable snapshot copy. Merge by
         // namespace so unrelated extensions survive, while explicitly supplied namespaces replace stale durable ones.
-        if (existingExtensionMetadata != null && existingExtensionMetadata.isObject()) {
-            result.setAll(((ObjectNode) existingExtensionMetadata).deepCopy());
+        if (existingExtensionMetadata != null) {
+            if (existingExtensionMetadata.isObject()) {
+                result.setAll(((ObjectNode) existingExtensionMetadata).deepCopy());
+            } else {
+                // extensionMetadata is protocol-neutral object metadata. A scalar/array/null value is malformed input;
+                // retain it as an invalid UI extension sentinel so audience and resource policy fail closed.
+                result.set(McpAppsPolicy.EXTENSION_ID, existingExtensionMetadata.deepCopy());
+            }
         }
 
         if (meta == null || !meta.isObject()) return result;
