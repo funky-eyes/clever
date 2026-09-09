@@ -43,7 +43,7 @@ class AppBridgeApiE2ETest {
         config.setUsername("sa");
         dataSource = new HikariDataSource(config);
         try (Connection connection = dataSource.getConnection(); Statement statement = connection.createStatement()) {
-            statement.execute("CREATE TABLE clever_appbridge_session (id VARCHAR(128) PRIMARY KEY, principal_subject VARCHAR(512) NOT NULL, mcp_session_id VARCHAR(2048) NOT NULL, server_id VARCHAR(128) NOT NULL, resource_uri VARCHAR(2048) NOT NULL, created_at BIGINT NOT NULL, expires_at BIGINT NOT NULL, lifecycle_state VARCHAR(32) NOT NULL DEFAULT 'created')");
+            statement.execute("CREATE TABLE clever_appbridge_session (id VARCHAR(64) PRIMARY KEY, principal_subject VARCHAR(512) NOT NULL, workload_id VARCHAR(36) NULL, mcp_session_id VARCHAR(512) NOT NULL, server_id VARCHAR(36) NOT NULL, resource_uri VARCHAR(2048) NOT NULL, created_at BIGINT NOT NULL, expires_at BIGINT NOT NULL, lifecycle_state VARCHAR(32) NOT NULL DEFAULT 'created')");
             statement.execute("CREATE INDEX idx_clever_appbridge_expiry ON clever_appbridge_session(expires_at)");
         }
         now = 1_000_000L;
