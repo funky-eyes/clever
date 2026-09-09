@@ -98,9 +98,9 @@ public final class AppBridgeApi {
         // policy by using resources/list or the authoritative resources/read performed below.
         GatewayResponse listPolicyError = beforeCreationDataPlane(scoped, "resources/list", request);
         if (listPolicyError != null) return listPolicyError;
-        JsonNode descriptor;
+        ArrayNode descriptors;
         try {
-            descriptor = uniqueResourceDescriptor(scoped.listResources(request), resourceUri);
+            descriptors = matchingResourceDescriptors(scoped.listResources(request), resourceUri);
         } catch (McpServiceException e) {
             int status = creationStatus(e.code());
             String message = status >= 500 ? "AppBridge resource discovery failed" : safeMessage(e);
@@ -108,18 +108,21 @@ public final class AppBridgeApi {
         } catch (Exception e) {
             return ApiSecurity.error(500, "AppBridge resource discovery failed");
         }
-        if (descriptor == null) return ApiSecurity.error(404, "UI resource not found");
-        try {
-            policy.validateUiResource(resourceUri, textOrNull(descriptor, "mimeType"), descriptor.get("extensionMetadata"));
-        } catch (IllegalArgumentException e) {
-            return ApiSecurity.error(400, e.getMessage());
+        if (descriptors.size() > 1) return ApiSecurity.error(409, "Ambiguous UI resource");
+        if (descriptors.size() == 1) {
+            JsonNode descriptor = descriptors.get(0);
+            try {
+                policy.validateUiResource(resourceUri, textOrNull(descriptor, "mimeType"), descriptor.get("extensionMetadata"));
+            } catch (IllegalArgumentException e) {
+                return ApiSecurity.error(400, e.getMessage());
+            }
         }
 
         GatewayResponse readPolicyError = beforeCreationDataPlane(scoped, "resources/read", request);
         if (readPolicyError != null) return readPolicyError;
-        // Resolve once before persistence. The list descriptor is only a preflight hint; stable MCP Apps places
-        // authoritative CSP/permission metadata on resources/read ResourceContent._meta.ui, so validate the exact
-        // content that the current principal can actually read through this server scope before minting a session.
+        // Stable MCP Apps allows UI-only resources to be omitted from resources/list and discovered through a Tool's
+        // _meta.ui.resourceUri. The listing descriptor is therefore only an optional preflight hint; the authoritative
+        // resources/read content and current scoped route decide whether a session can be minted.
         try {
             ObjectNode params = JSON.createObjectNode().put("uri", resourceUri);
             readValidatedAppResource(scoped, resourceUri, params, request);
@@ -128,7 +131,7 @@ public final class AppBridgeApi {
             String message = status >= 500 ? "AppBridge resource execution failed" : safeMessage(e);
             return ApiSecurity.error(status, message);
         } catch (Exception e) {
-            // Caller input and list metadata already passed validation. Invalid/malicious read content is a
+            // Caller input and listing metadata already passed validation. Invalid/malicious read content is a
             // provider/runtime contract failure and must not be misclassified as a caller 400.
             return ApiSecurity.error(500, "AppBridge resource execution failed");
         }
@@ -496,10 +499,15 @@ public final class AppBridgeApi {
     private GatewayResponse currentSessionResource(AppBridgeScopedMcpService scoped, AppBridgeSession session,
                                                    GatewayRequest request) {
         try {
-            JsonNode descriptor = uniqueResourceDescriptor(scoped.listResources(request), session.resourceUri());
-            if (descriptor == null) return ApiSecurity.error(404, "AppBridge session not found");
-            policy.validateUiResource(session.resourceUri(), textOrNull(descriptor, "mimeType"),
-                    descriptor.get("extensionMetadata"));
+            ArrayNode descriptors = matchingResourceDescriptors(scoped.listResources(request), session.resourceUri());
+            if (descriptors.size() > 1) return ApiSecurity.error(404, "AppBridge session not found");
+            if (descriptors.size() == 1) {
+                JsonNode descriptor = descriptors.get(0);
+                policy.validateUiResource(session.resourceUri(), textOrNull(descriptor, "mimeType"),
+                        descriptor.get("extensionMetadata"));
+            }
+            // No list descriptor is valid for UI-only resources omitted per stable MCP Apps. Exact scoped resolution
+            // (including Tool resourceUri linkage fallback) remains mandatory, so absence never bypasses authorization.
             scoped.validateAppResourceAccess(session.resourceUri(), request);
             return null;
         } catch (McpServiceException e) {
@@ -517,15 +525,12 @@ public final class AppBridgeApi {
         }
     }
 
-    private static JsonNode uniqueResourceDescriptor(ArrayNode resources, String uri) {
-        JsonNode match = null;
-        int count = 0;
+    private static ArrayNode matchingResourceDescriptors(ArrayNode resources, String uri) {
+        ArrayNode matches = JSON.createArrayNode();
         for (JsonNode resource : resources) {
-            if (!uri.equals(resource.path("uri").asText())) continue;
-            match = resource;
-            count++;
+            if (uri.equals(resource.path("uri").asText())) matches.add(resource.deepCopy());
         }
-        return count == 1 ? match : null;
+        return matches;
     }
 
     private static JsonNode uniqueResourceContent(JsonNode result, String uri) {
