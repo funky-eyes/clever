@@ -235,7 +235,7 @@ class McpAppsMetadataNormalizerTest {
         ObjectNode meta = (ObjectNode) JSON.readTree("""
                 {"ui":{"resourceUri":"ui://widgets/a"}}
                 """);
-        ObjectNode normalized = McAppsMetadataNormalizer.normalize(existing, meta);
+        ObjectNode normalized = McpAppsMetadataNormalizer.normalize(existing, meta);
         normalized.withObject("com.example/other").put("value", 2);
         normalized.withObject(McpAppsPolicy.EXTENSION_ID).put("resourceUri", "ui://widgets/b");
         assertThat(existing.at("/com.example~1other/value").asInt()).isEqualTo(1);
