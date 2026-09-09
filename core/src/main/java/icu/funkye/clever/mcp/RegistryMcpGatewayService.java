@@ -557,8 +557,9 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
     }
 
     private AppResourceRoute resolveAppResource(String uri, GatewayRequest request) throws Exception {
+        ResolvedResource explicit = null;
         try {
-            return new AppResourceRoute(resolveResource(uri, request), null);
+            explicit = resolveResource(uri, request);
         } catch (McpServiceException missing) {
             if (missing.code() != -32602) throw missing;
         }
@@ -572,7 +573,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         }
 
         Set<String> enabledGateways = enabledGatewayIds();
-        java.util.LinkedHashSet<String> gatewayIds = new java.util.LinkedHashSet<>();
+        java.util.LinkedHashSet<String> candidateGatewayIds = new java.util.LinkedHashSet<>();
         for (ToolRecord tool : store.listTools()) {
             if (!tool.enabled() || !enabledGateways.contains(tool.gatewayId())) continue;
             if (cataloguedGatewayIds.contains(tool.gatewayId())) continue;
@@ -589,15 +590,24 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
             if (ui == null || !ui.isObject()) continue;
             JsonNode resourceUri = ui.get("resourceUri");
             if (resourceUri == null || !resourceUri.isTextual() || !uri.equals(resourceUri.asText())) continue;
-            gatewayIds.add(tool.gatewayId());
+            candidateGatewayIds.add(tool.gatewayId());
         }
-        requireExactlyOne(gatewayIds.size(), "resource", uri);
-        GatewayRecord linkedGateway = gateway(gatewayIds.iterator().next());
-        if (!PermissionPolicy.can(request.principal(), "resources.read",
-                linkedGateway.visibility(), linkedGateway.teamId(), linkedGateway.ownerId())) {
-            throw new McpServiceException(-32602, "Unknown resource: " + uri);
+
+        java.util.LinkedHashMap<String, GatewayRecord> linkedGateways = new java.util.LinkedHashMap<>();
+        for (String gatewayId : candidateGatewayIds) {
+            GatewayRecord candidate = gateway(gatewayId);
+            if (PermissionPolicy.can(request.principal(), "resources.read",
+                    candidate.visibility(), candidate.teamId(), candidate.ownerId())) {
+                linkedGateways.put(gatewayId, candidate);
+            }
         }
-        return new AppResourceRoute(null, linkedGateway);
+
+        if (explicit != null) {
+            requireExactlyOne(1 + linkedGateways.size(), "resource", uri);
+            return new AppResourceRoute(explicit, null);
+        }
+        requireExactlyOne(linkedGateways.size(), "resource", uri);
+        return new AppResourceRoute(null, linkedGateways.values().iterator().next());
     }
 
     private ResolvedResource resolveResource(String uri, GatewayRequest request) throws Exception {
