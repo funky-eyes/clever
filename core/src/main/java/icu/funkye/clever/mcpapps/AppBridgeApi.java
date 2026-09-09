@@ -293,7 +293,7 @@ public final class AppBridgeApi {
                 case "ui/initialize" -> {
                     // The envelope and stable handshake capability shapes were validated before any authorization/store
                     // work. Win/confirm the lifecycle CAS before consulting discovery so a stale cross-replica initialize
-                    // cannot read the APP tool catalog.
+                    // cannot read the APP tool catalog. Only publish INITIALIZE_READY after all fallible discovery succeeds.
                     ObjectNode result = initializeResult(params);
                     Optional<AppBridgeSession> started = sessions.beginInitialization(session, clock.getAsLong());
                     if (started.isEmpty()) {
@@ -302,6 +302,9 @@ public final class AppBridgeApi {
                     if (principal.hasPermission("tools.read") && principal.hasPermission("tools.execute")
                             && !scoped.listAppTools(request).isEmpty()) {
                         ((ObjectNode) result.get("hostCapabilities")).putObject("serverTools");
+                    }
+                    if (sessions.markInitializationReady(started.orElseThrow(), clock.getAsLong()).isEmpty()) {
+                        yield rpcError(id, -32600, "AppBridge session cannot be initialized");
                     }
                     yield rpcSuccess(id, result);
                 }
@@ -326,10 +329,8 @@ public final class AppBridgeApi {
                     yield rpcSuccess(id, result);
                 }
                 case "resources/templates/list" -> {
-                    // Clever currently has no resource-template registry. Returning an explicit empty catalog keeps
-                    // stable AppBridge discovery interoperable without inventing templates or bypassing server scope.
                     ObjectNode result = JSON.createObjectNode();
-                    result.set("resourceTemplates", JSON.createArrayNode());
+                    result.set("resourceTemplates", scoped.listAppResourceTemplates(request));
                     yield rpcSuccess(id, result);
                 }
                 case "resources/read" -> {
