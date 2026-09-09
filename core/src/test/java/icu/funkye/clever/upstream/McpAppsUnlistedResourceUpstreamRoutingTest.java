@@ -24,7 +24,6 @@ import icu.funkye.clever.tasks.TaskBinding;
 import icu.funkye.clever.tasks.TaskStore;
 import java.net.InetSocketAddress;
 import java.net.http.HttpClient;
-import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -47,10 +46,9 @@ class McpAppsUnlistedResourceUpstreamRoutingTest {
                 JsonNode request = JSON.readTree(exchange.getRequestBody());
                 observedMethod.set(request.path("method").asText());
                 observedUri.set(request.path("params").path("uri").asText());
-                String id = request.path("id").asText();
                 ObjectNode response = JSON.createObjectNode();
                 response.put("jsonrpc", "2.0");
-                response.put("id", id);
+                response.set("id", request.get("id").deepCopy());
                 ObjectNode result = response.putObject("result");
                 result.put("resultType", "complete");
                 ObjectNode content = result.putArray("contents").addObject();
@@ -101,7 +99,7 @@ class McpAppsUnlistedResourceUpstreamRoutingTest {
 
     private static GatewayRecord gateway(HttpServer server) {
         return new GatewayRecord("gateway-1", "gateway",
-                "http://127.0.0.1:" + server.getAddress().getPort() + "/mcp", "streamable-http", "open", null,
+                "http://127.0.0.1:" + server.getAddress().getPort() + "/mcp", "streamable_http", "open", null,
                 true, Visibility.PUBLIC, null, "bootstrap", Map.of(), List.of(), 1, 1, 1, 1, 0, 0);
     }
 
