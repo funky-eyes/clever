@@ -216,6 +216,13 @@ class AppBridgePermissionClosureTest {
         }
 
         @Override
+        public ArrayNode listAppTools(GatewayRequest request) {
+            ObjectNode tool = JSON.createObjectNode().put("name", "helper");
+            tool.putObject("inputSchema").put("type", "object");
+            return JSON.createArrayNode().add(tool);
+        }
+
+        @Override
         public JsonNode readResource(String uri, JsonNode params, GatewayRequest request) {
             return resource(uri);
         }
