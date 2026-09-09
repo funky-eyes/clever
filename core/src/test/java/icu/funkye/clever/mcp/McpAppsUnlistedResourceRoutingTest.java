@@ -35,8 +35,8 @@ class McpAppsUnlistedResourceRoutingTest {
     void appResourceCanResolveThroughUniqueToolLinkageWhenResourcesListOmittedIt() throws Exception {
         ToolRecord linked = tool("tool-1", "gateway-1", URI);
         RegistryMcpGatewayService service = service(
-                new FixedRegistry(List.of(gateway("gateway-1")), List.of(linked)),
-                server(Set.of(linked.id())));
+                new FixedRegistry(List.of(gateway("gateway-1")), List.of(linked), List.of()),
+                server(Set.of(linked.id()), Set.of()));
 
         assertThat(service.capabilities().has("resources")).isTrue();
         assertThatCode(() -> service.validateAppResourceAccess(URI, request())).doesNotThrowAnyException();
@@ -46,12 +46,43 @@ class McpAppsUnlistedResourceRoutingTest {
     void linkageOutsideCurrentVirtualServerDoesNotCreateImplicitResourceAccess() throws Exception {
         ToolRecord linked = tool("tool-1", "gateway-1", URI);
         RegistryMcpGatewayService service = service(
-                new FixedRegistry(List.of(gateway("gateway-1")), List.of(linked)),
-                server(Set.of()));
+                new FixedRegistry(List.of(gateway("gateway-1")), List.of(linked), List.of()),
+                server(Set.of(), Set.of()));
 
-        assertThatThrownBy(() -> service.validateAppResourceAccess(URI, request()))
-                .isInstanceOf(McpServiceException.class)
-                .satisfies(error -> assertThat(((McpServiceException) error).code()).isEqualTo(-32602));
+        assertUnknown(service);
+    }
+
+    @Test
+    void knownResourceExcludedFromVirtualServerCannotBeRecoveredThroughToolLinkage() throws Exception {
+        ToolRecord linked = tool("tool-1", "gateway-1", URI);
+        ResourceRecord known = resource("resource-1", "gateway-1", true);
+        RegistryMcpGatewayService service = service(
+                new FixedRegistry(List.of(gateway("gateway-1")), List.of(linked), List.of(known)),
+                server(Set.of(linked.id()), Set.of()));
+
+        assertUnknown(service);
+    }
+
+    @Test
+    void inactiveKnownResourceStillPreventsToolLinkageFallback() throws Exception {
+        ToolRecord linked = tool("tool-1", "gateway-1", URI);
+        ResourceRecord inactive = resource("resource-1", "gateway-1", false);
+        RegistryMcpGatewayService service = service(
+                new FixedRegistry(List.of(gateway("gateway-1")), List.of(linked), List.of(inactive)),
+                server(Set.of(linked.id()), Set.of()));
+
+        assertUnknown(service);
+    }
+
+    @Test
+    void explicitlyAssociatedKnownResourceKeepsNormalResourceResolution() throws Exception {
+        ToolRecord linked = tool("tool-1", "gateway-1", URI);
+        ResourceRecord known = resource("resource-1", "gateway-1", true);
+        RegistryMcpGatewayService service = service(
+                new FixedRegistry(List.of(gateway("gateway-1")), List.of(linked), List.of(known)),
+                server(Set.of(linked.id()), Set.of(known.id())));
+
+        assertThatCode(() -> service.validateAppResourceAccess(URI, request())).doesNotThrowAnyException();
     }
 
     @Test
@@ -59,12 +90,18 @@ class McpAppsUnlistedResourceRoutingTest {
         ToolRecord first = tool("tool-1", "gateway-1", URI);
         ToolRecord second = tool("tool-2", "gateway-2", URI);
         RegistryMcpGatewayService service = service(
-                new FixedRegistry(List.of(gateway("gateway-1"), gateway("gateway-2")), List.of(first, second)),
-                server(Set.of(first.id(), second.id())));
+                new FixedRegistry(List.of(gateway("gateway-1"), gateway("gateway-2")), List.of(first, second), List.of()),
+                server(Set.of(first.id(), second.id()), Set.of()));
 
         assertThatThrownBy(() -> service.validateAppResourceAccess(URI, request()))
                 .isInstanceOf(McpServiceException.class)
                 .satisfies(error -> assertThat(((McpServiceException) error).code()).isEqualTo(-32002));
+    }
+
+    private static void assertUnknown(RegistryMcpGatewayService service) {
+        assertThatThrownBy(() -> service.validateAppResourceAccess(URI, request()))
+                .isInstanceOf(McpServiceException.class)
+                .satisfies(error -> assertThat(((McpServiceException) error).code()).isEqualTo(-32602));
     }
 
     private static RegistryMcpGatewayService service(RegistryStore store, ServerRecord server) {
@@ -83,14 +120,19 @@ class McpAppsUnlistedResourceRoutingTest {
                 true, Visibility.PUBLIC, null, "bootstrap", 1, 1, 1);
     }
 
+    private static ResourceRecord resource(String id, String gatewayId, boolean enabled) {
+        return new ResourceRecord(id, gatewayId, URI, id, null, McpAppsPolicy.RESOURCE_MIME_TYPE,
+                null, enabled, Visibility.PUBLIC, null, "bootstrap", 1, 1, 1);
+    }
+
     private static GatewayRecord gateway(String id) {
         return new GatewayRecord(id, id, "http://example.test/mcp", "streamable_http", "open", null, true,
                 Visibility.PUBLIC, null, "bootstrap", Map.of(), List.of(), 1, 1, 1, 1, 0, 0);
     }
 
-    private static ServerRecord server(Set<String> toolIds) {
+    private static ServerRecord server(Set<String> toolIds, Set<String> resourceIds) {
         return new ServerRecord("server-1", "app-server", null, null, List.of(), true,
-                Visibility.PUBLIC, null, "bootstrap", toolIds, Set.of(), Set.of(), Set.of(), 1, 1, 1);
+                Visibility.PUBLIC, null, "bootstrap", toolIds, resourceIds, Set.of(), Set.of(), 1, 1, 1);
     }
 
     private static GatewayRequest request() {
@@ -115,10 +157,12 @@ class McpAppsUnlistedResourceRoutingTest {
     private static final class FixedRegistry implements RegistryStore {
         private final List<GatewayRecord> gateways;
         private final List<ToolRecord> tools;
+        private final List<ResourceRecord> resources;
 
-        private FixedRegistry(List<GatewayRecord> gateways, List<ToolRecord> tools) {
+        private FixedRegistry(List<GatewayRecord> gateways, List<ToolRecord> tools, List<ResourceRecord> resources) {
             this.gateways = List.copyOf(gateways);
             this.tools = List.copyOf(tools);
+            this.resources = List.copyOf(resources);
         }
 
         @Override public List<GatewayRecord> listGateways() { return gateways; }
@@ -130,19 +174,32 @@ class McpAppsUnlistedResourceRoutingTest {
         @Override public boolean deleteGateway(String id) { return false; }
         @Override public void replaceSnapshot(String gatewayId, List<ToolRecord> tools,
                                               List<ResourceRecord> resources, List<PromptRecord> prompts) {}
-        @Override public List<ToolRecord> listTools() { return tools; }
-        @Override public List<ToolRecord> listTools(boolean includeInactive) { return tools; }
+        @Override public List<ToolRecord> listTools() {
+            return tools.stream().filter(ToolRecord::enabled).toList();
+        }
+        @Override public List<ToolRecord> listTools(boolean includeInactive) {
+            return includeInactive ? tools : listTools();
+        }
         @Override public Optional<ToolRecord> getTool(String id) {
             return tools.stream().filter(tool -> tool.id().equals(id)).findFirst();
         }
-        @Override public List<ResourceRecord> listResources() { return List.of(); }
-        @Override public List<ResourceRecord> listResources(boolean includeInactive) { return List.of(); }
-        @Override public Optional<ResourceRecord> getResource(String id) { return Optional.empty(); }
+        @Override public List<ResourceRecord> listResources() {
+            return resources.stream().filter(ResourceRecord::enabled).toList();
+        }
+        @Override public List<ResourceRecord> listResources(boolean includeInactive) {
+            return includeInactive ? resources : listResources();
+        }
+        @Override public Optional<ResourceRecord> getResource(String id) {
+            return resources.stream().filter(resource -> resource.id().equals(id)).findFirst();
+        }
         @Override public List<PromptRecord> listPrompts() { return List.of(); }
         @Override public List<PromptRecord> listPrompts(boolean includeInactive) { return List.of(); }
         @Override public Optional<PromptRecord> getPrompt(String id) { return Optional.empty(); }
         @Override public List<ToolRecord> findToolsByName(String name) { return List.of(); }
-        @Override public List<ResourceRecord> findResourcesByUri(String uri) { return List.of(); }
+        @Override public List<ResourceRecord> findResourcesByUri(String uri) {
+            return resources.stream().filter(ResourceRecord::enabled)
+                    .filter(resource -> resource.uri().equals(uri)).toList();
+        }
         @Override public List<PromptRecord> findPromptsByName(String name) { return List.of(); }
     }
 }
