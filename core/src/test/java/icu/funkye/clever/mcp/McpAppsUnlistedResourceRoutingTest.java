@@ -1,0 +1,148 @@
+package icu.funkye.clever.mcp;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import icu.funkye.clever.auth.Principal;
+import icu.funkye.clever.mcpapps.McpAppsPolicy;
+import icu.funkye.clever.observability.PlatformRuntimeMetrics;
+import icu.funkye.clever.plugins.PluginPipeline;
+import icu.funkye.clever.registry.GatewayRecord;
+import icu.funkye.clever.registry.PromptRecord;
+import icu.funkye.clever.registry.RegistryStore;
+import icu.funkye.clever.registry.ResourceRecord;
+import icu.funkye.clever.registry.ToolRecord;
+import icu.funkye.clever.registry.Visibility;
+import icu.funkye.clever.routing.GatewayRequest;
+import icu.funkye.clever.servers.ServerRecord;
+import icu.funkye.clever.tasks.TaskBinding;
+import icu.funkye.clever.tasks.TaskStore;
+import java.net.InetSocketAddress;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import org.junit.jupiter.api.Test;
+
+class McpAppsUnlistedResourceRoutingTest {
+    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final String URI = "ui://weather/dashboard";
+
+    @Test
+    void appResourceCanResolveThroughUniqueToolLinkageWhenResourcesListOmittedIt() throws Exception {
+        ToolRecord linked = tool("tool-1", "gateway-1", URI);
+        RegistryMcpGatewayService service = service(
+                new FixedRegistry(List.of(gateway("gateway-1")), List.of(linked)),
+                server(Set.of(linked.id())));
+
+        assertThat(service.capabilities().has("resources")).isTrue();
+        assertThatCode(() -> service.validateAppResourceAccess(URI, request())).doesNotThrowAnyException();
+    }
+
+    @Test
+    void linkageOutsideCurrentVirtualServerDoesNotCreateImplicitResourceAccess() throws Exception {
+        ToolRecord linked = tool("tool-1", "gateway-1", URI);
+        RegistryMcpGatewayService service = service(
+                new FixedRegistry(List.of(gateway("gateway-1")), List.of(linked)),
+                server(Set.of()));
+
+        assertThatThrownBy(() -> service.validateAppResourceAccess(URI, request()))
+                .isInstanceOf(McpServiceException.class)
+                .satisfies(error -> assertThat(((McpServiceException) error).code()).isEqualTo(-32602));
+    }
+
+    @Test
+    void sameUnlistedUriAcrossTwoLinkedGatewaysRemainsAmbiguous() throws Exception {
+        ToolRecord first = tool("tool-1", "gateway-1", URI);
+        ToolRecord second = tool("tool-2", "gateway-2", URI);
+        RegistryMcpGatewayService service = service(
+                new FixedRegistry(List.of(gateway("gateway-1"), gateway("gateway-2")), List.of(first, second)),
+                server(Set.of(first.id(), second.id())));
+
+        assertThatThrownBy(() -> service.validateAppResourceAccess(URI, request()))
+                .isInstanceOf(McpServiceException.class)
+                .satisfies(error -> assertThat(((McpServiceException) error).code()).isEqualTo(-32002));
+    }
+
+    private static RegistryMcpGatewayService service(RegistryStore store, ServerRecord server) {
+        return new RegistryMcpGatewayService(store, null, disabledTasks(), null, server,
+                null, null, null, null, PlatformRuntimeMetrics.disabled(), null,
+                new McpAppsPolicy(true), PluginPipeline.disabled());
+    }
+
+    private static ToolRecord tool(String id, String gatewayId, String resourceUri) {
+        ObjectNode meta = JSON.createObjectNode();
+        ObjectNode ui = meta.putObject("ui");
+        ui.put("resourceUri", resourceUri);
+        ui.putArray("visibility").add("model");
+        return new ToolRecord(id, gatewayId, "tool-" + id, null,
+                JSON.createObjectNode().put("type", "object"), null, null, meta,
+                true, Visibility.PUBLIC, null, "bootstrap", 1, 1, 1);
+    }
+
+    private static GatewayRecord gateway(String id) {
+        return new GatewayRecord(id, id, "http://example.test/mcp", "streamable_http", "open", null, true,
+                Visibility.PUBLIC, null, "bootstrap", Map.of(), List.of(), 1, 1, 1, 1, 0, 0);
+    }
+
+    private static ServerRecord server(Set<String> toolIds) {
+        return new ServerRecord("server-1", "app-server", null, null, List.of(), true,
+                Visibility.PUBLIC, null, "bootstrap", toolIds, Set.of(), Set.of(), Set.of(), 1, 1, 1);
+    }
+
+    private static GatewayRequest request() {
+        return new GatewayRequest("POST", "/appbridge/sessions/bridge-1/rpc", null, Map.of(), new byte[0],
+                new InetSocketAddress("127.0.0.1", 1234)).withPrincipal(Principal.bootstrap());
+    }
+
+    private static TaskStore disabledTasks() {
+        return new TaskStore() {
+            @Override public boolean available() { return false; }
+            @Override public TaskBinding create(TaskBinding value) { throw new UnsupportedOperationException(); }
+            @Override public Optional<TaskBinding> get(String id) { return Optional.empty(); }
+            @Override public boolean delete(String id) { return false; }
+            @Override public boolean acquirePollLease(String id, String owner, long leaseUntil, long now) { return false; }
+            @Override public void updateRuntimeHints(String id, Long expiresAt, Long pollIntervalMs, long now) {}
+            @Override public void completePoll(String id, String owner, Long pollIntervalMs, Long nextPollAt, long now) {}
+            @Override public void failPoll(String id, String owner, Long nextPollAt, long now) {}
+            @Override public void updateStatusFingerprint(String id, String fingerprint, long now) {}
+        };
+    }
+
+    private static final class FixedRegistry implements RegistryStore {
+        private final List<GatewayRecord> gateways;
+        private final List<ToolRecord> tools;
+
+        private FixedRegistry(List<GatewayRecord> gateways, List<ToolRecord> tools) {
+            this.gateways = List.copyOf(gateways);
+            this.tools = List.copyOf(tools);
+        }
+
+        @Override public List<GatewayRecord> listGateways() { return gateways; }
+        @Override public Optional<GatewayRecord> getGateway(String id) {
+            return gateways.stream().filter(gateway -> gateway.id().equals(id)).findFirst();
+        }
+        @Override public GatewayRecord createGateway(GatewayRecord value) { throw new UnsupportedOperationException(); }
+        @Override public GatewayRecord updateGateway(GatewayRecord value) { throw new UnsupportedOperationException(); }
+        @Override public boolean deleteGateway(String id) { return false; }
+        @Override public void replaceSnapshot(String gatewayId, List<ToolRecord> tools,
+                                              List<ResourceRecord> resources, List<PromptRecord> prompts) {}
+        @Override public List<ToolRecord> listTools() { return tools; }
+        @Override public List<ToolRecord> listTools(boolean includeInactive) { return tools; }
+        @Override public Optional<ToolRecord> getTool(String id) {
+            return tools.stream().filter(tool -> tool.id().equals(id)).findFirst();
+        }
+        @Override public List<ResourceRecord> listResources() { return List.of(); }
+        @Override public List<ResourceRecord> listResources(boolean includeInactive) { return List.of(); }
+        @Override public Optional<ResourceRecord> getResource(String id) { return Optional.empty(); }
+        @Override public List<PromptRecord> listPrompts() { return List.of(); }
+        @Override public List<PromptRecord> listPrompts(boolean includeInactive) { return List.of(); }
+        @Override public Optional<PromptRecord> getPrompt(String id) { return Optional.empty(); }
+        @Override public List<ToolRecord> findToolsByName(String name) { return List.of(); }
+        @Override public List<ResourceRecord> findResourcesByUri(String uri) { return List.of(); }
+        @Override public List<PromptRecord> findPromptsByName(String name) { return List.of(); }
+    }
+}
