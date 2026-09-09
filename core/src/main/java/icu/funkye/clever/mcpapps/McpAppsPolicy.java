@@ -238,6 +238,17 @@ public final class McpAppsPolicy {
         if (uri.getHost() == null || uri.getHost().isBlank() || uri.getUserInfo() != null) {
             throw new IllegalArgumentException("invalid MCP Apps CSP source authority");
         }
+        try {
+            // CSP is ultimately interpreted by a browser URL parser. Reuse the same strict host canonicalizer as
+            // Resource/URL policy so legacy numeric IPv4, encoded zone ids and ambiguous IDN forms cannot acquire a
+            // different network meaning after this validation step.
+            ResourceUriCanonicalizer.canonicalHost(uri.getHost());
+        } catch (IllegalArgumentException invalidHost) {
+            throw new IllegalArgumentException("invalid MCP Apps CSP source authority", invalidHost);
+        }
+        if (uri.getPort() > 65_535) {
+            throw new IllegalArgumentException("invalid MCP Apps CSP source port");
+        }
         if (uri.getQuery() != null || uri.getFragment() != null) {
             throw new IllegalArgumentException("MCP Apps CSP sources must be origins without query or fragment");
         }
