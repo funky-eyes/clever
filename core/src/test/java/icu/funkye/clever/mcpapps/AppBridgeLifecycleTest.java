@@ -136,13 +136,17 @@ class AppBridgeLifecycleTest {
     }
 
     @Test
-    void repeatedInitializeIsIdempotentUntilCompletionThenRejected() throws Exception {
+    void successfulInitializeRejectsReentryBeforeAndAfterCompletion() throws Exception {
         Fixture fixture = fixture(false);
         Principal principal = principal(Set.of("resources.read", "servers.use"));
         String appId = fixture.create(principal);
 
-        assertThat(fixture.api.rpcAuthorized(rpc(appId, principal, initialize("2026-01-26"))).status()).isEqualTo(200);
-        assertThat(fixture.api.rpcAuthorized(rpc(appId, principal, initialize("2026-01-26"))).status()).isEqualTo(200);
+        GatewayResponse first = fixture.api.rpcAuthorized(rpc(appId, principal, initialize("2026-01-26")));
+        assertThat(JSON.readTree(first.body()).has("result")).isTrue();
+        assertThat(fixture.sessions.state(appId)).isEqualTo(AppBridgeLifecycleState.INITIALIZE_READY);
+
+        GatewayResponse duplicate = fixture.api.rpcAuthorized(rpc(appId, principal, initialize("2026-01-26")));
+        assertThat(JSON.readTree(duplicate.body()).path("error").path("code").asInt()).isEqualTo(-32600);
         assertThat(fixture.sessions.state(appId)).isEqualTo(AppBridgeLifecycleState.INITIALIZE_READY);
 
         fixture.api.rpcAuthorized(rpc(appId, principal,
