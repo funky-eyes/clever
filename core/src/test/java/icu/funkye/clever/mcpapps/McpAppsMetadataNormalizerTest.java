@@ -26,6 +26,86 @@ class McpAppsMetadataNormalizerTest {
     }
 
     @Test
+    void durableFederatedExtensionMetadataRoundTripsWhenRawMetaHasNoUiNamespace() throws Exception {
+        ObjectNode durable = (ObjectNode) JSON.readTree("""
+                {
+                  "io.modelcontextprotocol/ui":{"resourceUri":"ui://widgets/durable","visibility":["app"]},
+                  "com.example/other":{"enabled":true}
+                }
+                """);
+        ObjectNode storedMeta = JSON.createObjectNode();
+        storedMeta.set("io.clever/extensionMetadata", durable.deepCopy());
+
+        ObjectNode normalized = McpAppsMetadataNormalizer.normalize(null, storedMeta);
+
+        assertThat(normalized).isEqualTo(durable);
+        assertThat(new McpAppsPolicy(true).appVisible(normalized)).isTrue();
+        assertThat(new McpAppsPolicy(true).modelVisible(normalized)).isFalse();
+    }
+
+    @Test
+    void currentTopLevelExtensionMetadataOverridesStaleDurableNamespaces() throws Exception {
+        ObjectNode storedMeta = (ObjectNode) JSON.readTree("""
+                {"io.clever/extensionMetadata":{
+                  "io.modelcontextprotocol/ui":{"resourceUri":"ui://widgets/stale","visibility":["model"]},
+                  "com.example/other":{"value":1}
+                }}
+                """);
+        ObjectNode current = (ObjectNode) JSON.readTree("""
+                {
+                  "io.modelcontextprotocol/ui":{"resourceUri":"ui://widgets/current","visibility":["app"]},
+                  "com.example/new":{"value":2}
+                }
+                """);
+
+        ObjectNode normalized = McpAppsMetadataNormalizer.normalize(current, storedMeta);
+
+        assertThat(normalized.at("/io.modelcontextprotocol~1ui/resourceUri").asText())
+                .isEqualTo("ui://widgets/current");
+        assertThat(normalized.at("/io.modelcontextprotocol~1ui/visibility/0").asText()).isEqualTo("app");
+        assertThat(normalized.at("/com.example~1other/value").asInt()).isEqualTo(1);
+        assertThat(normalized.at("/com.example~1new/value").asInt()).isEqualTo(2);
+    }
+
+    @Test
+    void canonicalRawUiOverridesStaleDurableUiButPreservesOtherDurableExtensions() throws Exception {
+        ObjectNode storedMeta = (ObjectNode) JSON.readTree("""
+                {
+                  "io.clever/extensionMetadata":{
+                    "io.modelcontextprotocol/ui":{"resourceUri":"ui://widgets/stale","visibility":["model"]},
+                    "com.example/other":{"value":7}
+                  },
+                  "ui":{"resourceUri":"ui://widgets/raw","visibility":["app"]}
+                }
+                """);
+
+        ObjectNode normalized = McpAppsMetadataNormalizer.normalize(null, storedMeta);
+
+        assertThat(normalized.at("/io.modelcontextprotocol~1ui/resourceUri").asText())
+                .isEqualTo("ui://widgets/raw");
+        assertThat(normalized.at("/io.modelcontextprotocol~1ui/visibility/0").asText()).isEqualTo("app");
+        assertThat(normalized.at("/com.example~1other/value").asInt()).isEqualTo(7);
+    }
+
+    @Test
+    void malformedDurableExtensionMetadataFailsClosedUnlessCanonicalRawUiReplacesIt() throws Exception {
+        ObjectNode malformed = (ObjectNode) JSON.readTree("""
+                {"io.clever/extensionMetadata":"corrupt"}
+                """);
+        ObjectNode normalized = McpAppsMetadataNormalizer.normalize(null, malformed);
+        McpAppsPolicy policy = new McpAppsPolicy(true);
+        assertThat(policy.modelVisible(normalized)).isFalse();
+        assertThat(policy.appVisible(normalized)).isFalse();
+
+        ObjectNode recovered = (ObjectNode) JSON.readTree("""
+                {"io.clever/extensionMetadata":"corrupt","ui":{"visibility":["app"]}}
+                """);
+        ObjectNode recoveredNormalized = McpAppsMetadataNormalizer.normalize(null, recovered);
+        assertThat(policy.appVisible(recoveredNormalized)).isTrue();
+        assertThat(policy.modelVisible(recoveredNormalized)).isFalse();
+    }
+
+    @Test
     void legacyFlatResourceUriIsSupportedButCanonicalNestedValueWins() throws Exception {
         ObjectNode legacyOnly = (ObjectNode) JSON.readTree("""
                 {"ui/resourceUri":"ui://widgets/legacy"}
@@ -155,7 +235,7 @@ class McpAppsMetadataNormalizerTest {
         ObjectNode meta = (ObjectNode) JSON.readTree("""
                 {"ui":{"resourceUri":"ui://widgets/a"}}
                 """);
-        ObjectNode normalized = McpAppsMetadataNormalizer.normalize(existing, meta);
+        ObjectNode normalized = McAppsMetadataNormalizer.normalize(existing, meta);
         normalized.withObject("com.example/other").put("value", 2);
         normalized.withObject(McpAppsPolicy.EXTENSION_ID).put("resourceUri", "ui://widgets/b");
         assertThat(existing.at("/com.example~1other/value").asInt()).isEqualTo(1);
