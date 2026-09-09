@@ -62,7 +62,7 @@ class McpAppsResourceAccessClosureTest {
     }
 
     @Test
-    void resourceRewriteIsReauthorizedAgainstCurrentVirtualServerScope() throws Exception {
+    void appResourceRewriteIsRejectedWithoutRevealingTargetServerScope() throws Exception {
         ResourceRecord original = resource("r1", "https://docs.example/original.txt");
         ResourceRecord rewritten = resource("r2", "https://docs.example/rewritten.txt");
         CleverPlugin rewrite = new CleverPlugin() {
@@ -79,15 +79,19 @@ class McpAppsResourceAccessClosureTest {
         try (PluginPipeline pipeline = pipeline(rewrite)) {
             RegistryMcpGatewayService outsideScope = service(
                     List.of(original, rewritten), server(Set.of(original.id())), pipeline);
-            assertThatThrownBy(() -> outsideScope.validateAppResourceAccess(original.uri(), request()))
-                    .isInstanceOf(McpServiceException.class)
-                    .hasMessageContaining("Unknown resource")
-                    .satisfies(error -> assertThat(((McpServiceException) error).code()).isEqualTo(-32602));
+            assertIdentityRewriteDenied(outsideScope, original.uri());
 
             RegistryMcpGatewayService insideScope = service(
                     List.of(original, rewritten), server(Set.of(original.id(), rewritten.id())), pipeline);
-            insideScope.validateAppResourceAccess(original.uri(), request());
+            assertIdentityRewriteDenied(insideScope, original.uri());
         }
+    }
+
+    private static void assertIdentityRewriteDenied(RegistryMcpGatewayService service, String uri) {
+        assertThatThrownBy(() -> service.validateAppResourceAccess(uri, request()))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessage("AppBridge resource identity changed by plugin policy")
+                .satisfies(error -> assertThat(((McpServiceException) error).code()).isEqualTo(-32003));
     }
 
     private static RegistryMcpGatewayService service(List<ResourceRecord> resources, ServerRecord server,
