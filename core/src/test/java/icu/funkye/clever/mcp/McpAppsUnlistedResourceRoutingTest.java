@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import icu.funkye.clever.auth.CredentialType;
 import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.mcpapps.McpAppsPolicy;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
@@ -86,6 +87,33 @@ class McpAppsUnlistedResourceRoutingTest {
     }
 
     @Test
+    void explicitAndUnlistedLinkedProvidersWithSameUriRemainAmbiguous() throws Exception {
+        ResourceRecord explicit = resource("resource-1", "gateway-1", true);
+        ToolRecord linked = tool("tool-2", "gateway-2", URI);
+        RegistryMcpGatewayService service = service(
+                new FixedRegistry(List.of(gateway("gateway-1"), gateway("gateway-2")), List.of(linked), List.of(explicit)),
+                server(Set.of(linked.id()), Set.of(explicit.id())));
+
+        assertThatThrownBy(() -> service.validateAppResourceAccess(URI, request()))
+                .isInstanceOf(McpServiceException.class)
+                .satisfies(error -> assertThat(((McpServiceException) error).code()).isEqualTo(-32002));
+    }
+
+    @Test
+    void inaccessibleCurrentLinkedGatewayDoesNotCreateFalseAmbiguityForExplicitResource() throws Exception {
+        ResourceRecord explicit = resource("resource-1", "gateway-1", true);
+        ToolRecord staleLinked = tool("tool-2", "gateway-2", URI);
+        GatewayRecord restricted = gateway("gateway-2", Visibility.TEAM, "team-b", "owner-b");
+        RegistryMcpGatewayService service = service(
+                new FixedRegistry(List.of(gateway("gateway-1"), restricted), List.of(staleLinked), List.of(explicit)),
+                server(Set.of(staleLinked.id()), Set.of(explicit.id())));
+        Principal principal = new Principal("user-1", CredentialType.API_TOKEN,
+                Set.of("resources.read"), Set.of(), false);
+
+        assertThatCode(() -> service.validateAppResourceAccess(URI, request(principal))).doesNotThrowAnyException();
+    }
+
+    @Test
     void sameUnlistedUriAcrossTwoLinkedGatewaysRemainsAmbiguous() throws Exception {
         ToolRecord first = tool("tool-1", "gateway-1", URI);
         ToolRecord second = tool("tool-2", "gateway-2", URI);
@@ -126,8 +154,12 @@ class McpAppsUnlistedResourceRoutingTest {
     }
 
     private static GatewayRecord gateway(String id) {
+        return gateway(id, Visibility.PUBLIC, null, "bootstrap");
+    }
+
+    private static GatewayRecord gateway(String id, Visibility visibility, String teamId, String ownerId) {
         return new GatewayRecord(id, id, "http://example.test/mcp", "streamable_http", "open", null, true,
-                Visibility.PUBLIC, null, "bootstrap", Map.of(), List.of(), 1, 1, 1, 1, 0, 0);
+                visibility, teamId, ownerId, Map.of(), List.of(), 1, 1, 1, 1, 0, 0);
     }
 
     private static ServerRecord server(Set<String> toolIds, Set<String> resourceIds) {
@@ -136,8 +168,12 @@ class McpAppsUnlistedResourceRoutingTest {
     }
 
     private static GatewayRequest request() {
+        return request(Principal.bootstrap());
+    }
+
+    private static GatewayRequest request(Principal principal) {
         return new GatewayRequest("POST", "/appbridge/sessions/bridge-1/rpc", null, Map.of(), new byte[0],
-                new InetSocketAddress("127.0.0.1", 1234)).withPrincipal(Principal.bootstrap());
+                new InetSocketAddress("127.0.0.1", 1234)).withPrincipal(principal);
     }
 
     private static TaskStore disabledTasks() {
