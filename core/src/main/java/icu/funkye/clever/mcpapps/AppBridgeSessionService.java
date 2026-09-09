@@ -98,44 +98,44 @@ public final class AppBridgeSessionService {
     }
 
     /**
-     * Start the View handshake. Repeated/concurrent initialize requests are idempotent while another initialize is
-     * running or after one has successfully prepared a result, but an already INITIALIZED session cannot restart.
-     * Empty means the binding expired or raced to a state that must not perform initialize discovery.
+     * Start the View handshake. Truly concurrent requests may share work only while the persisted state is still
+     * INITIALIZING. Once a successful initialize publishes INITIALIZE_READY, all later initialize requests are
+     * rejected so a stale request cannot re-enter discovery after the Host is already allowed to complete handshake.
      */
     public Optional<AppBridgeSession> beginInitialization(AppBridgeSession session, long now) throws Exception {
         requireEnabled();
         if (session == null) return Optional.empty();
-        if (session.lifecycleState() == AppBridgeLifecycleState.INITIALIZED) return Optional.empty();
-        if (session.lifecycleState() == AppBridgeLifecycleState.INITIALIZING
-                || session.lifecycleState() == AppBridgeLifecycleState.INITIALIZE_READY) {
-            return refresh(session, now).filter(AppBridgeSessionService::canRunInitialize);
+        if (session.lifecycleState() == AppBridgeLifecycleState.INITIALIZE_READY
+                || session.lifecycleState() == AppBridgeLifecycleState.INITIALIZED) return Optional.empty();
+        if (session.lifecycleState() == AppBridgeLifecycleState.INITIALIZING) {
+            return refresh(session, now)
+                    .filter(value -> value.lifecycleState() == AppBridgeLifecycleState.INITIALIZING);
         }
         if (store.transitionLifecycle(session.id(), session.principalSubject(), session.workloadId(),
                 session.mcpSessionId(), AppBridgeLifecycleState.CREATED, AppBridgeLifecycleState.INITIALIZING, now)) {
             return Optional.of(session.withLifecycleState(AppBridgeLifecycleState.INITIALIZING));
         }
-        return refresh(session, now).filter(AppBridgeSessionService::canRunInitialize);
+        return refresh(session, now)
+                .filter(value -> value.lifecycleState() == AppBridgeLifecycleState.INITIALIZING);
     }
 
     /**
      * Publish that ui/initialize finished all fallible discovery/capability work successfully. This separate CAS is
      * the proof required by ui/notifications/initialized; merely entering INITIALIZING is never enough to complete
-     * the handshake. Concurrent successful initialize requests are idempotent.
+     * the handshake. A concurrent CAS loser may share READY, but never an already-completed INITIALIZED state.
      */
     public Optional<AppBridgeSession> markInitializationReady(AppBridgeSession session, long now) throws Exception {
         requireEnabled();
-        if (session == null || session.lifecycleState() == AppBridgeLifecycleState.CREATED) return Optional.empty();
-        if (session.lifecycleState() == AppBridgeLifecycleState.INITIALIZED
-                || session.lifecycleState() == AppBridgeLifecycleState.INITIALIZE_READY) {
-            return refresh(session, now).filter(AppBridgeSessionService::readyOrInitialized);
+        if (session == null || session.lifecycleState() != AppBridgeLifecycleState.INITIALIZING) {
+            return Optional.empty();
         }
-        if (session.lifecycleState() != AppBridgeLifecycleState.INITIALIZING) return Optional.empty();
         if (store.transitionLifecycle(session.id(), session.principalSubject(), session.workloadId(),
                 session.mcpSessionId(), AppBridgeLifecycleState.INITIALIZING,
                 AppBridgeLifecycleState.INITIALIZE_READY, now)) {
             return Optional.of(session.withLifecycleState(AppBridgeLifecycleState.INITIALIZE_READY));
         }
-        return refresh(session, now).filter(AppBridgeSessionService::readyOrInitialized);
+        return refresh(session, now)
+                .filter(value -> value.lifecycleState() == AppBridgeLifecycleState.INITIALIZE_READY);
     }
 
     /**
@@ -160,16 +160,6 @@ public final class AppBridgeSessionService {
     private Optional<AppBridgeSession> refresh(AppBridgeSession session, long now) throws Exception {
         return store.findActive(session.id(), session.principalSubject(), session.workloadId(),
                 session.mcpSessionId(), now);
-    }
-
-    private static boolean canRunInitialize(AppBridgeSession session) {
-        return session.lifecycleState() == AppBridgeLifecycleState.INITIALIZING
-                || session.lifecycleState() == AppBridgeLifecycleState.INITIALIZE_READY;
-    }
-
-    private static boolean readyOrInitialized(AppBridgeSession session) {
-        return session.lifecycleState() == AppBridgeLifecycleState.INITIALIZE_READY
-                || session.lifecycleState() == AppBridgeLifecycleState.INITIALIZED;
     }
 
     private String randomId() {
