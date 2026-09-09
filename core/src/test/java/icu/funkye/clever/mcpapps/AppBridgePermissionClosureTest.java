@@ -8,6 +8,7 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.auth.CredentialType;
 import icu.funkye.clever.auth.Principal;
+import icu.funkye.clever.mcp.McpServiceException;
 import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
@@ -47,11 +48,31 @@ class AppBridgePermissionClosureTest {
     }
 
     @Test
+    void dynamicResourcePolicyRevocationInvalidatesWholeSessionBeforeToolExecution() throws Exception {
+        Fixture fixture = fixture();
+        Principal principal = principal(Set.of("resources.read", "tools.execute", "tools.read", "servers.use"));
+        String appId = fixture.createInitialized(principal);
+
+        fixture.scoped.resourcePolicyDenied = true;
+
+        GatewayResponse ping = fixture.api.rpcAuthorized(rpc(appId, principal,
+                "{\"jsonrpc\":\"2.0\",\"id\":\"p\",\"method\":\"ping\",\"params\":{}}"));
+        assertThat(ping.status()).isEqualTo(404);
+
+        GatewayResponse tool = fixture.api.rpcAuthorized(rpc(appId, principal,
+                "{\"jsonrpc\":\"2.0\",\"id\":\"t\",\"method\":\"tools/call\","
+                        + "\"params\":{\"name\":\"helper\",\"arguments\":{}}}"));
+        assertThat(tool.status()).isEqualTo(404);
+        assertThat(fixture.scoped.resourcePolicyChecks).isGreaterThanOrEqualTo(2);
+        assertThat(fixture.scoped.toolCalls).isZero();
+    }
+
+    @Test
     void resourceReadRevocationIsSessionLevelAndPrecedesSessionLookup() throws Exception {
         Fixture fixture = fixture();
-        Principal allowed = principal(Set.of("resources.read", "tools.execute", "servers.use"));
+        Principal allowed = principal(Set.of("resources.read", "tools.execute", "tools.read", "servers.use"));
         String appId = fixture.createInitialized(allowed);
-        Principal revoked = principal(Set.of("tools.execute", "servers.use"));
+        Principal revoked = principal(Set.of("tools.execute", "tools.read", "servers.use"));
 
         GatewayResponse known = fixture.api.rpcAuthorized(rpc(appId, revoked,
                 "{\"jsonrpc\":\"2.0\",\"id\":\"t\",\"method\":\"tools/call\","
@@ -64,6 +85,27 @@ class AppBridgePermissionClosureTest {
         assertThat(unknown.status()).isEqualTo(403);
         assertThat(JSON.readTree(known.body()).path("detail").asText()).contains("resources.read");
         assertThat(JSON.readTree(unknown.body()).path("detail").asText()).contains("resources.read");
+        assertThat(fixture.scoped.toolCalls).isZero();
+    }
+
+    @Test
+    void toolReadRevocationPrecedesSessionLookupAndCannotBecomeAnOracle() throws Exception {
+        Fixture fixture = fixture();
+        Principal allowed = principal(Set.of("resources.read", "tools.execute", "tools.read", "servers.use"));
+        String appId = fixture.createInitialized(allowed);
+        Principal revoked = principal(Set.of("resources.read", "tools.execute", "servers.use"));
+
+        GatewayResponse known = fixture.api.rpcAuthorized(rpc(appId, revoked,
+                "{\"jsonrpc\":\"2.0\",\"id\":\"t\",\"method\":\"tools/call\","
+                        + "\"params\":{\"name\":\"helper\",\"arguments\":{}}}"));
+        GatewayResponse unknown = fixture.api.rpcAuthorized(rpc("not-a-real-session", revoked,
+                "{\"jsonrpc\":\"2.0\",\"id\":\"t\",\"method\":\"tools/call\","
+                        + "\"params\":{\"name\":\"helper\",\"arguments\":{}}}"));
+
+        assertThat(known.status()).isEqualTo(403);
+        assertThat(unknown.status()).isEqualTo(403);
+        assertThat(JSON.readTree(known.body()).path("detail").asText()).contains("tools.read");
+        assertThat(JSON.readTree(unknown.body()).path("detail").asText()).contains("tools.read");
         assertThat(fixture.scoped.toolCalls).isZero();
     }
 
@@ -150,7 +192,9 @@ class AppBridgePermissionClosureTest {
 
     private static final class RecordingScopedService implements AppBridgeScopedMcpService {
         boolean resourceVisible = true;
+        boolean resourcePolicyDenied;
         String mimeType = McpAppsPolicy.RESOURCE_MIME_TYPE;
+        int resourcePolicyChecks;
         int toolCalls;
 
         @Override
@@ -163,6 +207,12 @@ class AppBridgePermissionClosureTest {
             descriptor.put("mimeType", mimeType);
             descriptor.putObject("extensionMetadata").putObject(McpAppsPolicy.EXTENSION_ID);
             return result;
+        }
+
+        @Override
+        public void validateAppResourceAccess(String uri, GatewayRequest request) throws Exception {
+            resourcePolicyChecks++;
+            if (resourcePolicyDenied) throw new McpServiceException(-32003, "resource policy revoked");
         }
 
         @Override
