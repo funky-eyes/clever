@@ -15,6 +15,13 @@ public interface AppBridgeScopedMcpService {
     ArrayNode listResources(GatewayRequest request) throws Exception;
 
     /**
+     * Revalidate the session anchor's current APP resource policy without fetching its content. Production adapters
+     * should repeat exact resource authorization plus RESOURCE_PRE_FETCH policy (including rewrite re-authorization).
+     * The default keeps lightweight test/alternate adapters source-compatible.
+     */
+    default void validateAppResourceAccess(String uri, GatewayRequest request) throws Exception {}
+
+    /**
      * Tool discovery is audience-sensitive. Production adapters must expose only tools callable by the AppBridge
      * audience rather than reusing a model-facing list that may contain model-only, A2A or gRPC pseudo-tools.
      */
