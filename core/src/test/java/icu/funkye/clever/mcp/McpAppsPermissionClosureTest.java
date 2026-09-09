@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import icu.funkye.clever.auth.CredentialType;
 import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.mcpapps.McpAppsPolicy;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
@@ -56,6 +57,45 @@ class McpAppsPermissionClosureTest {
     }
 
     @Test
+    void appDiscoveryCannotCombineReadAndExecuteFromDifferentTeams() throws Exception {
+        ToolRecord teamATool = teamTool("team-a-tool", "team-a-helper", "team-a");
+        FixedRegistry registry = new FixedRegistry(List.of(teamATool));
+        RegistryMcpGatewayService service = service(registry, server(Set.of(teamATool.id())));
+        Principal split = new Principal(
+                "user-1",
+                CredentialType.API_TOKEN,
+                Set.of(),
+                Map.of(
+                        "team-a", Set.of("tools.read"),
+                        "team-b", Set.of("tools.execute")),
+                Set.of("team-a", "team-b"),
+                false);
+        GatewayRequest splitRequest = request(split);
+
+        // The coarse route gates are deliberately both true, proving that only entity-scoped closure can reject it.
+        assertThat(split.hasPermission("tools.read")).isTrue();
+        assertThat(split.hasPermission("tools.execute")).isTrue();
+        assertThat(service.listAppTools(splitRequest)).isEmpty();
+
+        ObjectNode params = JSON.createObjectNode();
+        params.set("arguments", JSON.createObjectNode());
+        assertThatThrownBy(() -> service.callAppTool("team-a-helper", params, splitRequest))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("Unknown tool");
+
+        Principal closed = new Principal(
+                "user-1",
+                CredentialType.API_TOKEN,
+                Set.of(),
+                Map.of("team-a", Set.of("tools.read", "tools.execute")),
+                Set.of("team-a"),
+                false);
+        ArrayNode callable = service.listAppTools(request(closed));
+        assertThat(callable).hasSize(1);
+        assertThat(callable.get(0).path("name").asText()).isEqualTo("team-a-helper");
+    }
+
+    @Test
     void disabledGatewayCannotReenterAppAudienceThroughExactResolution() throws Exception {
         ToolRecord appTool = tool("app-tool", "app-helper", "app");
         FixedRegistry registry = new FixedRegistry(List.of(appTool), false);
@@ -83,14 +123,26 @@ class McpAppsPermissionClosureTest {
                 Visibility.PUBLIC, null, "system", 1, 1, 0);
     }
 
+    private static ToolRecord teamTool(String id, String name, String teamId) throws Exception {
+        ObjectNode meta = (ObjectNode) JSON.readTree(
+                "{\"ui\":{\"visibility\":[\"app\"]}}");
+        return new ToolRecord(id, "g1", name, null,
+                JSON.createObjectNode().put("type", "object"), null, null, meta, true,
+                Visibility.TEAM, teamId, "system", 1, 1, 0);
+    }
+
     private static ServerRecord server(Set<String> toolIds) {
         return new ServerRecord("server-1", "app-server", null, null, List.of(), true,
                 Visibility.PUBLIC, null, "system", toolIds, Set.of(), Set.of(), Set.of(), 1, 1, 1);
     }
 
     private static GatewayRequest request() {
+        return request(Principal.bootstrap());
+    }
+
+    private static GatewayRequest request(Principal principal) {
         return new GatewayRequest("POST", "/servers/server-1/mcp", null, Map.of(), new byte[0],
-                new InetSocketAddress("127.0.0.1", 1234)).withPrincipal(Principal.bootstrap());
+                new InetSocketAddress("127.0.0.1", 1234)).withPrincipal(principal);
     }
 
     private static TaskStore disabledTasks() {
