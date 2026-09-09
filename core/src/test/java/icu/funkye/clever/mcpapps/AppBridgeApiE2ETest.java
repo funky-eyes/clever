@@ -245,7 +245,8 @@ class AppBridgeApiE2ETest {
         GatewayResponse resource = api.rpcAuthorized(request(Principal.bootstrap(), rpcPath(appId), "host-1",
                 "{\"jsonrpc\":\"2.0\",\"id\":\"r\",\"method\":\"resources/read\",\"params\":{\"uri\":\"ui://widgets/main\"}}",
                 Map.of("id", appId)));
-        assertThat(JSON.readTree(resource.body()).path("error").path("code").asInt()).isEqualTo(-32601);
+        assertThat(resource.status()).isEqualTo(404);
+        assertThat(JSON.readTree(resource.body()).path("detail").asText()).contains("session");
     }
 
     @Test
