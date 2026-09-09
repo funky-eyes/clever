@@ -37,8 +37,7 @@ class AppBridgeConcurrentInitializationTest {
         RecordingScopedService scoped = new RecordingScopedService();
         AppBridgeApi api = new AppBridgeApi(TestAuthFactory.unauthenticatedOnly(), serverStore(), policy,
                 sessions, ignored -> scoped, () -> NOW);
-        Principal principal = new Principal("user-1", CredentialType.API_TOKEN,
-                Set.of("resources.read", "tools.read", "tools.execute", "servers.use"), Set.of(), false);
+        Principal principal = principal();
 
         GatewayResponse response = api.rpcAuthorized(rpc(principal));
 
@@ -49,6 +48,33 @@ class AppBridgeConcurrentInitializationTest {
         assertThat(store.finds).isEqualTo(2);
         assertThat(scoped.resourceListCalls).isEqualTo(1);
         assertThat(scoped.toolListCalls).isZero();
+    }
+
+    @Test
+    void readySessionRejectsReinitializeBeforeToolCatalogDiscovery() throws Exception {
+        AppBridgeSession ready = new AppBridgeSession(
+                "bridge-1", "user-1", "host-1", "server-1", "ui://widgets/main",
+                NOW - 1_000, NOW + 60_000, AppBridgeLifecycleState.INITIALIZE_READY);
+        RacingStore store = new RacingStore(ready);
+        McpAppsPolicy policy = new McpAppsPolicy(true);
+        AppBridgeSessionService sessions = new AppBridgeSessionService(policy, store, Duration.ofMinutes(15));
+        RecordingScopedService scoped = new RecordingScopedService();
+        AppBridgeApi api = new AppBridgeApi(TestAuthFactory.unauthenticatedOnly(), serverStore(), policy,
+                sessions, ignored -> scoped, () -> NOW);
+
+        GatewayResponse response = api.rpcAuthorized(rpc(principal()));
+
+        JsonNode error = JSON.readTree(response.body()).path("error");
+        assertThat(error.path("code").asInt()).isEqualTo(-32600);
+        assertThat(error.path("message").asText()).contains("cannot be initialized");
+        assertThat(store.finds).isEqualTo(1);
+        assertThat(scoped.resourceListCalls).isEqualTo(1);
+        assertThat(scoped.toolListCalls).isZero();
+    }
+
+    private static Principal principal() {
+        return new Principal("user-1", CredentialType.API_TOKEN,
+                Set.of("resources.read", "tools.read", "tools.execute", "servers.use"), Set.of(), false);
     }
 
     private static GatewayRequest rpc(Principal principal) {
@@ -136,7 +162,7 @@ class AppBridgeConcurrentInitializationTest {
         @Override
         public boolean transitionLifecycle(String id, String principalSubject, String mcpSessionId,
                                            AppBridgeLifecycleState expected, AppBridgeLifecycleState target, long now) {
-            throw new AssertionError("INITIALIZING refresh path must not attempt a CAS");
+            throw new AssertionError("refresh-only initialization paths must not attempt a CAS");
         }
 
         @Override public boolean deleteOwned(String id, String principalSubject) { return false; }
