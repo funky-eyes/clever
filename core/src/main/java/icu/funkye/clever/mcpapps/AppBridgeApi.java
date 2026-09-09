@@ -93,11 +93,37 @@ public final class AppBridgeApi {
         ServerRecord server = access.server();
         AppBridgeScopedMcpService scoped = scopedServices.forServer(server);
 
-        // The Host already knows resourceUri from the Tool linkage. Stable MCP Apps explicitly allows UI-only
-        // resources to be omitted from resources/list, so bootstrap performs only the authoritative resources/read
-        // operation instead of consuming an optional listing policy/rate-limit check.
+        // The Host already knows resourceUri from Tool linkage. Stable MCP Apps permits UI-only resources to be
+        // omitted from resources/list, so bootstrap authorizes the real resources/read operation first and does not
+        // consume a separate resources/list policy/rate-limit event.
         GatewayResponse readPolicyError = beforeCreationDataPlane(scoped, "resources/read", request);
         if (readPolicyError != null) return readPolicyError;
+
+        // A locally cached list descriptor remains useful as a fail-closed preflight when present, but it is optional.
+        // No upstream list operation is performed here: RegistryMcpGatewayService.listResources reads the scoped
+        // catalog, and zero matches is a valid stable MCP Apps state for UI-only resources.
+        ArrayNode descriptors;
+        try {
+            descriptors = matchingResourceDescriptors(scoped.listResources(request), resourceUri);
+        } catch (McpServiceException e) {
+            int status = creationStatus(e.code());
+            String message = status >= 500 ? "AppBridge resource discovery failed" : safeMessage(e);
+            return ApiSecurity.error(status, message);
+        } catch (Exception e) {
+            return ApiSecurity.error(500, "AppBridge resource discovery failed");
+        }
+        if (descriptors.size() > 1) return ApiSecurity.error(409, "Ambiguous UI resource");
+        if (descriptors.size() == 1) {
+            JsonNode descriptor = descriptors.get(0);
+            try {
+                policy.validateUiResource(resourceUri, textOrNull(descriptor, "mimeType"), descriptor.get("extensionMetadata"));
+            } catch (IllegalArgumentException e) {
+                return ApiSecurity.error(400, e.getMessage());
+            }
+        }
+
+        // The authoritative APP read decides whether the exact URI can be routed and rendered in the current Server
+        // scope. Its content metadata takes precedence over list metadata and is validated before session persistence.
         try {
             ObjectNode params = JSON.createObjectNode().put("uri", resourceUri);
             readValidatedAppResource(scoped, resourceUri, params, request);
