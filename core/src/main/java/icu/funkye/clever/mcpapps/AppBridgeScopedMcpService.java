@@ -16,10 +16,11 @@ public interface AppBridgeScopedMcpService {
     ArrayNode listResources(GatewayRequest request) throws Exception;
 
     /**
-     * Stable AppBridge discovery method. Clever currently has no resource-template registry, so lightweight adapters
-     * return an explicit empty catalog rather than advertising invented templates.
+     * Stable AppBridge discovery adapter for the external resources/templates/list method. Clever currently has no
+     * resource-template registry, so lightweight adapters return an explicit empty catalog rather than invented data.
+     * The distinct internal name avoids a default-method collision with McpGatewayService implementations.
      */
-    default ArrayNode listResourceTemplates(GatewayRequest request) throws Exception {
+    default ArrayNode listAppResourceTemplates(GatewayRequest request) throws Exception {
         return JsonNodeFactory.instance.arrayNode();
     }
 
