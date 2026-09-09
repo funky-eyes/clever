@@ -6,6 +6,7 @@ import java.util.Locale;
 public enum AppBridgeLifecycleState {
     CREATED,
     INITIALIZING,
+    INITIALIZE_READY,
     INITIALIZED;
 
     public String storageValue() {
