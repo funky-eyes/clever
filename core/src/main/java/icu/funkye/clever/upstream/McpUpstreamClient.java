@@ -441,8 +441,23 @@ public final class McpUpstreamClient {
             throw new McpServiceException(-32603, "Upstream returned invalid JSON-RPC envelope");
         }
         JsonNode id = envelope.get("id");
-        if (id == null || !(id.isTextual() || id.isNumber()) || !requestId.equals(id.asText())) {
+        // Clever sends a JSON string id. JSON-RPC requires the response id to be the same value; a numeric 1 is not
+        // interchangeable with string "1" even though JsonNode.asText() would make them look equal.
+        if (id == null || !id.isTextual() || !requestId.equals(id.asText())) {
             throw new McpServiceException(-32603, "Upstream JSON-RPC response id mismatch");
+        }
+        boolean hasResult = envelope.has("result");
+        boolean hasError = envelope.has("error");
+        if (hasResult == hasError) {
+            throw new McpServiceException(-32603,
+                    "Upstream JSON-RPC response must contain exactly one of result or error");
+        }
+        if (hasError) {
+            JsonNode error = envelope.get("error");
+            if (error == null || !error.isObject() || !error.path("code").canConvertToInt()
+                    || !error.path("message").isTextual()) {
+                throw new McpServiceException(-32603, "Upstream JSON-RPC error object is invalid");
+            }
         }
         return envelope;
     }
