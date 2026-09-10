@@ -101,6 +101,8 @@ public final class HttpSecurityGuard {
             }
             String path = uri.getRawPath();
             if (path != null && !path.isEmpty()) return false;
+            String authority = uri.getRawAuthority();
+            if (authority == null || authority.isBlank() || authority.endsWith(":")) return false;
             return uri.getPort() <= 65_535;
         } catch (IllegalArgumentException ignored) {
             return false;
