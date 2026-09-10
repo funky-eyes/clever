@@ -12,6 +12,7 @@ on:
       - core/src/main/java/icu/funkye/clever/audit/AuditedAppBridgeScopedMcpService.java
       - core/src/main/java/icu/funkye/clever/governance/GatewayGovernanceService.java
       - core/src/main/java/icu/funkye/clever/mcp/McpHeaderCodec.java
+      - core/src/main/java/icu/funkye/clever/mcp/McpRequestValidator.java
       - core/src/main/java/icu/funkye/clever/mcp/RegistryMcpGatewayService.java
       - core/src/main/java/icu/funkye/clever/mcpapps/**
       - core/src/main/java/icu/funkye/clever/persistence/McpAppsJdbcModule.java
@@ -36,7 +37,9 @@ on:
       - core/src/test/java/icu/funkye/clever/audit/AuditedAppBridgeScopedMcpServiceTest.java
       - core/src/test/java/icu/funkye/clever/governance/GatewayGovernanceCredentialHeaderTest.java
       - core/src/test/java/icu/funkye/clever/mcp/McpApps*Test.java
+      - core/src/test/java/icu/funkye/clever/mcp/McpBatchRejectionTest.java
       - core/src/test/java/icu/funkye/clever/mcp/McpHeaderCodecTest.java
+      - core/src/test/java/icu/funkye/clever/mcp/McpMediaTypeHeaderSemanticsTest.java
       - core/src/test/java/icu/funkye/clever/mcpapps/**
       - core/src/test/java/icu/funkye/clever/persistence/McpAppsJdbcModuleTest.java
       - core/src/test/java/icu/funkye/clever/persistence/McpAppsJdbcRegistryLookupTest.java
@@ -81,7 +84,7 @@ jobs:
       - name: Run MCP Apps and AppBridge regressions
         run: >-
           mvn -B -ntp -pl core
-          -Dtest='AppBridge*Test,McpApps*Test,AuditedAppBridgeScopedMcpServiceTest,GatewayGovernanceCredentialHeaderTest,McpHeaderCodecTest,McpUpstreamClientTest,HttpSecurityGuardAppBridgeTest,Http3RequestDispatcherHeaderTest,RouterMcpIntegrityHeaderTest,RouterSecurityHeaderTest,ExternalMcpPluginHeaderSanitizationTest,JdbcAppBridgeSessionStoreTest'
+          -Dtest='AppBridge*Test,McpApps*Test,McpBatchRejectionTest,McpHeaderCodecTest,McpMediaTypeHeaderSemanticsTest,McpUpstreamClientTest,AuditedAppBridgeScopedMcpServiceTest,GatewayGovernanceCredentialHeaderTest,HttpSecurityGuardAppBridgeTest,Http3RequestDispatcherHeaderTest,RouterMcpIntegrityHeaderTest,RouterSecurityHeaderTest,ExternalMcpPluginHeaderSanitizationTest,JdbcAppBridgeSessionStoreTest'
           test
 
       - name: Run full JVM suite
