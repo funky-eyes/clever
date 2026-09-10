@@ -95,6 +95,31 @@ class McpUpstreamResponseStrictParsingTest {
     }
 
     @Test
+    void duplicateContentTypeResponseFieldsAreRejected() {
+        String response = "{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"result\":{\"resultType\":\"complete\"}}";
+        for (List<String> values : List.of(
+                List.of("application/json", "application/json"),
+                List.of("application/json", "text/event-stream"))) {
+            assertThatThrownBy(() -> invokeResponse(values, response))
+                    .as(values.toString())
+                    .isInstanceOf(McpServiceException.class)
+                    .hasMessageContaining("ambiguous Content-Type");
+        }
+    }
+
+    @Test
+    void sseStreamRejectsMoreThanOneFinalResponseForTheRequest() {
+        String first = "{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"result\":{\"resultType\":\"complete\"}}";
+        String second = "{\"jsonrpc\":\"2.0\",\"id\":\"1\","
+                + "\"error\":{\"code\":-32001,\"message\":\"late error\"}}";
+        String stream = "data: " + first + "\n\n" + "data: " + second + "\n\n";
+
+        assertThatThrownBy(() -> invokeResponse("text/event-stream", stream))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("multiple final JSON-RPC responses");
+    }
+
+    @Test
     void validJsonAndSseResponsesRemainAccepted() throws Exception {
         String response = "{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"result\":{\"resultType\":\"complete\"}}";
         assertThat(invokeResponse("application/json", response).path("resultType").asText()).isEqualTo("complete");
@@ -109,11 +134,15 @@ class McpUpstreamResponseStrictParsingTest {
     }
 
     private static JsonNode invokeResponse(String contentType, String body) throws Exception {
+        return invokeResponse(List.of(contentType), body);
+    }
+
+    private static JsonNode invokeResponse(List<String> contentTypes, String body) throws Exception {
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/mcp", exchange -> {
             try {
                 byte[] response = body.getBytes(StandardCharsets.UTF_8);
-                exchange.getResponseHeaders().set("content-type", contentType);
+                for (String contentType : contentTypes) exchange.getResponseHeaders().add("content-type", contentType);
                 exchange.sendResponseHeaders(200, response.length);
                 exchange.getResponseBody().write(response);
             } finally {
