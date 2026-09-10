@@ -49,8 +49,11 @@ public final class HttpSecurityGuard {
 
         String origin = request.header("origin");
         if (origin == null || origin.isBlank()) return null;
-        if (allowedOrigins.contains("*") || allowedOrigins.contains(origin)) return null;
+        // An opaque browser origin (sandboxed iframe, data/file URL, etc.) has no trustworthy origin tuple to compare.
+        // It must remain rejected even when the administrator uses '*' for ordinary network origins; otherwise the
+        // explicit null-origin fence below would be bypassed by the earlier wildcard match.
         if ("null".equals(origin)) return GatewayResponse.text(403, "origin not allowed");
+        if (allowedOrigins.contains("*") || allowedOrigins.contains(origin)) return null;
         if (sameOrigin(origin, host)) return null;
         return GatewayResponse.text(403, "origin not allowed");
     }
