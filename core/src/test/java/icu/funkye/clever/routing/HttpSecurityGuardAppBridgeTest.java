@@ -55,6 +55,24 @@ class HttpSecurityGuardAppBridgeTest {
     }
 
     @Test
+    void malformedHostCannotBypassExactOrWildcardHostPolicy() {
+        for (Set<String> allowed : List.of(Set.of("one.example"), Set.of("*"))) {
+            HttpSecurityGuard hostPolicy = new HttpSecurityGuard(Set.of(), allowed);
+            for (String host : List.of(
+                    "one.example?tenant=a",
+                    "one.example#fragment",
+                    "one.example:",
+                    "[2001:db8::1]:")) {
+                GatewayResponse response = hostPolicy.validate(rawRequest("/appbridge/sessions",
+                        Map.of("Host", List.of(host))));
+
+                assertThat(response).as(allowed + " host=" + host).isNotNull();
+                assertThat(response.status()).as(allowed + " host=" + host).isEqualTo(421);
+            }
+        }
+    }
+
+    @Test
     void duplicateAuthenticationHeadersAreRejectedBeforeAuthentication() {
         assertDuplicateRejected("Authorization", List.of("Bearer first", "Bearer second"));
         assertDuplicateRejected("Clever-Workload-Authorization", List.of("Bearer workload-a", "Bearer workload-b"));
