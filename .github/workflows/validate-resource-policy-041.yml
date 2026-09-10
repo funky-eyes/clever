@@ -42,6 +42,7 @@ on:
       - core/src/test/java/icu/funkye/clever/persistence/McpAppsJdbcRegistryLookupTest.java
       - core/src/test/java/icu/funkye/clever/plugins/ExternalMcpPluginHeaderSanitizationTest.java
       - core/src/test/java/icu/funkye/clever/routing/HttpSecurityGuardAppBridgeTest.java
+      - core/src/test/java/icu/funkye/clever/routing/RouterMcpIntegrityHeaderTest.java
       - core/src/test/java/icu/funkye/clever/routing/RouterSecurityHeaderTest.java
       - core/src/test/java/icu/funkye/clever/server/Http3RequestDispatcherHeaderTest.java
       - core/src/test/java/icu/funkye/clever/upstream/McpUpstreamClientTest.java
@@ -80,7 +81,7 @@ jobs:
       - name: Run MCP Apps and AppBridge regressions
         run: >-
           mvn -B -ntp -pl core
-          -Dtest='AppBridge*Test,McpApps*Test,AuditedAppBridgeScopedMcpServiceTest,GatewayGovernanceCredentialHeaderTest,McpHeaderCodecTest,McpUpstreamClientTest,HttpSecurityGuardAppBridgeTest,Http3RequestDispatcherHeaderTest,RouterSecurityHeaderTest,ExternalMcpPluginHeaderSanitizationTest,JdbcAppBridgeSessionStoreTest'
+          -Dtest='AppBridge*Test,McpApps*Test,AuditedAppBridgeScopedMcpServiceTest,GatewayGovernanceCredentialHeaderTest,McpHeaderCodecTest,McpUpstreamClientTest,HttpSecurityGuardAppBridgeTest,Http3RequestDispatcherHeaderTest,RouterMcpIntegrityHeaderTest,RouterSecurityHeaderTest,ExternalMcpPluginHeaderSanitizationTest,JdbcAppBridgeSessionStoreTest'
           test
 
       - name: Run full JVM suite
