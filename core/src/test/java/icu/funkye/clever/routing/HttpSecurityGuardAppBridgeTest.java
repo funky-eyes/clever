@@ -62,7 +62,9 @@ class HttpSecurityGuardAppBridgeTest {
                     "one.example?tenant=a",
                     "one.example#fragment",
                     "one.example:",
-                    "[2001:db8::1]:")) {
+                    "one.example:65536",
+                    "[2001:db8::1]:",
+                    "[2001:db8::1]:65536")) {
                 GatewayResponse response = hostPolicy.validate(rawRequest("/appbridge/sessions",
                         Map.of("Host", List.of(host))));
 
