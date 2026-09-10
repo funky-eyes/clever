@@ -1,0 +1,91 @@
+package icu.funkye.clever.upstream;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.sun.net.httpserver.HttpServer;
+import icu.funkye.clever.mcp.McpServiceException;
+import icu.funkye.clever.observability.PlatformRuntimeMetrics;
+import icu.funkye.clever.observability.TelemetryTracer;
+import icu.funkye.clever.registry.GatewayRecord;
+import icu.funkye.clever.registry.Visibility;
+import java.net.InetSocketAddress;
+import java.net.http.HttpClient;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import org.junit.jupiter.api.Test;
+
+class McpUpstreamResponseStrictParsingTest {
+
+    @Test
+    void jsonResponseRejectsTrailingRootAndDuplicateFields() {
+        for (String body : List.of(
+                "{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"result\":{\"resultType\":\"complete\"}}"
+                        + "{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"result\":{\"resultType\":\"complete\"}}",
+                "{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"id\":\"attacker\","
+                        + "\"result\":{\"resultType\":\"complete\"}}",
+                "{\"jsonrpc\":\"2.0\",\"id\":\"1\","
+                        + "\"result\":{\"resultType\":\"complete\"},"
+                        + "\"result\":{\"resultType\":\"task\"}}")) {
+            assertInvalidResponse("application/json", body);
+        }
+    }
+
+    @Test
+    void sseDataRejectsTrailingRootAndDuplicateFields() {
+        for (String data : List.of(
+                "{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"result\":{\"resultType\":\"complete\"}}"
+                        + "{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"result\":{\"resultType\":\"complete\"}}",
+                "{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"id\":\"attacker\","
+                        + "\"result\":{\"resultType\":\"complete\"}}")) {
+            assertInvalidResponse("text/event-stream", "data: " + data + "\n\n");
+        }
+    }
+
+    @Test
+    void validJsonAndSseResponsesRemainAccepted() throws Exception {
+        String response = "{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"result\":{\"resultType\":\"complete\"}}";
+        assertThat(invokeResponse("application/json", response).path("resultType").asText()).isEqualTo("complete");
+        assertThat(invokeResponse("text/event-stream", "data: " + response + "\n\n")
+                .path("resultType").asText()).isEqualTo("complete");
+    }
+
+    private static void assertInvalidResponse(String contentType, String body) {
+        assertThatThrownBy(() -> invokeResponse(contentType, body))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("invalid MCP response");
+    }
+
+    private static JsonNode invokeResponse(String contentType, String body) throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/mcp", exchange -> {
+            try {
+                byte[] response = body.getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("content-type", contentType);
+                exchange.sendResponseHeaders(200, response.length);
+                exchange.getResponseBody().write(response);
+            } finally {
+                exchange.close();
+            }
+        });
+        server.start();
+        try {
+            HttpClient http = HttpClient.newHttpClient();
+            UpstreamTargetPolicy policy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
+            GatewayOAuthTokenProvider oauth = new GatewayOAuthTokenProvider(
+                    http, Duration.ofSeconds(5), 64 * 1024, 0, policy);
+            McpUpstreamClient client = new McpUpstreamClient(http, Duration.ofSeconds(5), 64 * 1024,
+                    policy, oauth, PlatformRuntimeMetrics.disabled(), TelemetryTracer.disabled());
+            GatewayRecord gateway = new GatewayRecord("g1", "gateway",
+                    "http://127.0.0.1:" + server.getAddress().getPort() + "/mcp", "streamable-http", "open", null,
+                    true, Visibility.PUBLIC, null, null, Map.of(), List.of(), 1, 1, 1, 0, 0, 0);
+            return client.invoke(gateway, "tools/list");
+        } finally {
+            server.stop(0);
+        }
+    }
+}
