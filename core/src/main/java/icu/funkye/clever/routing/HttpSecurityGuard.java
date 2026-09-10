@@ -133,7 +133,7 @@ public final class HttpSecurityGuard {
             URI uri = URI.create("http://" + value);
             String authority = uri.getRawAuthority();
             if (uri.getHost() == null || uri.getUserInfo() != null || uri.getPath() == null || !uri.getPath().isEmpty()
-                    || uri.getQuery() != null || uri.getFragment() != null
+                    || uri.getQuery() != null || uri.getFragment() != null || uri.getPort() > 65_535
                     || authority == null || authority.isBlank() || authority.endsWith(":")) {
                 return null;
             }
