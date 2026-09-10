@@ -39,6 +39,7 @@ on:
       - core/src/test/java/icu/funkye/clever/mcp/McpHeaderCodecTest.java
       - core/src/test/java/icu/funkye/clever/mcpapps/**
       - core/src/test/java/icu/funkye/clever/persistence/McpAppsJdbcModuleTest.java
+      - core/src/test/java/icu/funkye/clever/persistence/McpAppsJdbcRegistryLookupTest.java
       - core/src/test/java/icu/funkye/clever/plugins/ExternalMcpPluginHeaderSanitizationTest.java
       - core/src/test/java/icu/funkye/clever/routing/HttpSecurityGuardAppBridgeTest.java
       - core/src/test/java/icu/funkye/clever/routing/RouterSecurityHeaderTest.java
