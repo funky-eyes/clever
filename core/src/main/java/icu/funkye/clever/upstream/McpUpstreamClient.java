@@ -36,7 +36,9 @@ import java.util.concurrent.atomic.AtomicLong;
 
 /** Stateless MCP 2026-07-28 upstream client. No session affinity or Redis is required. */
 public final class McpUpstreamClient {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = new ObjectMapper()
+            .enable(com.fasterxml.jackson.core.JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
+            .enable(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
     private static final Set<String> PROTECTED_HEADERS = Set.of(
             "host", "content-length", "content-type", "accept", "authorization", "clever-workload-authorization",
             "mcp-protocol-version", "mcp-method", "mcp-name", "mcp-session-id", "last-event-id");
