@@ -46,7 +46,13 @@ public final class McpHeaderCodec {
         }
         for (Binding binding : bindings) {
             JsonNode value = valueAt(arguments, binding.path());
-            String rawActual = request.header("mcp-param-" + binding.headerName());
+            String headerName = "mcp-param-" + binding.headerName();
+            List<String> actualValues = request.headerValues(headerName);
+            if (actualValues.size() > 1) {
+                throw new McpServiceException(McpRequestValidator.HEADER_MISMATCH,
+                        "Mcp-Param-" + binding.headerName() + " must appear at most once");
+            }
+            String rawActual = actualValues.isEmpty() ? null : actualValues.getFirst();
             if (value == null || value.isNull()) {
                 if (rawActual != null) {
                     throw new McpServiceException(McpRequestValidator.HEADER_MISMATCH,
