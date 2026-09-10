@@ -49,6 +49,10 @@ public final class HttpSecurityGuard {
 
         String origin = request.header("origin");
         if (origin == null || origin.isBlank()) return null;
+        // Optional whitespace around an HTTP field value is transport syntax, not part of the serialized Origin.
+        // Normalize it before all policy checks so Netty/proxy whitespace handling cannot change an opaque origin into
+        // a wildcard-authorized value.
+        origin = origin.trim();
         // An opaque browser origin (sandboxed iframe, data/file URL, etc.) has no trustworthy origin tuple to compare.
         // It must remain rejected even when the administrator uses '*' for ordinary network origins; otherwise the
         // explicit null-origin fence below would be bypassed by the earlier wildcard match.
