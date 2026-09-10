@@ -55,4 +55,30 @@ class RouterMcpIntegrityHeaderTest {
             assertThat(transformed.header("x-plugin-added")).isEqualTo("allowed");
         }
     }
+
+    @Test
+    void pluginCannotDeleteMultiValueParameterHeaderOrInventAbsentNameHeader() {
+        CleverPlugin rewrite = new CleverPlugin() {
+            @Override public String name() { return "delete-mcp-integrity"; }
+            @Override public Set<PluginHook> hooks() { return Set.of(PluginHook.HTTP_PRE_REQUEST); }
+            @Override public PluginDecision onHttpPreRequest(HttpPreRequestContext context) {
+                ObjectNode headers = context.headers().deepCopy();
+                headers.remove("mcp-param-tag");
+                headers.put("mcp-name", "invented-name");
+                return PluginDecision.allow(headers);
+            }
+        };
+        try (PluginPipeline pipeline = new PluginPipeline(new PluginRegistry(true, List.of(rewrite)),
+                new PluginExecutionSettings(Duration.ofMillis(250), Duration.ofMillis(500), 4))) {
+            Router router = new Router(PlatformRuntimeMetrics.disabled(), TelemetryTracer.disabled(), pipeline);
+            GatewayRequest original = new GatewayRequest("POST", "/mcp", null, Map.of(
+                    "Mcp-Method", List.of("tools/list"),
+                    "Mcp-Param-Tag", List.of("one", "two")), new byte[0], null);
+
+            GatewayRequest transformed = router.beforeHttp(original);
+
+            assertThat(transformed.headerValues("mcp-param-tag")).containsExactly("one", "two");
+            assertThat(transformed.header("mcp-name")).isNull();
+        }
+    }
 }
