@@ -24,5 +24,9 @@ public interface RegistryStore {
     List<PromptRecord> listPrompts(boolean includeInactive) throws Exception;
     List<ToolRecord> findToolsByName(String name) throws Exception;
     List<ResourceRecord> findResourcesByUri(String uri) throws Exception;
+    default List<ResourceRecord> findResourcesByUri(String uri, boolean includeInactive) throws Exception {
+        if (!includeInactive) return findResourcesByUri(uri);
+        return listResources(true).stream().filter(value -> value.uri().equals(uri)).toList();
+    }
     List<PromptRecord> findPromptsByName(String name) throws Exception;
 }
