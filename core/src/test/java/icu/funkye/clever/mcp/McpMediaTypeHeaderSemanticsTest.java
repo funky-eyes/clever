@@ -48,18 +48,43 @@ class McpMediaTypeHeaderSemanticsTest {
     }
 
     @Test
-    void zeroQualityRequiredMediaTypeIsNotAcceptable() {
-        GatewayRequest request = request(Map.of(
-                "content-type", List.of("application/json"),
-                "accept", List.of("application/json, text/event-stream;q=0")));
+    void positiveQualityRequiredMediaTypesRemainAcceptable() throws Exception {
+        for (String quality : List.of("0.001", "0.1", "0.999", "1", "1.000")) {
+            GatewayRequest request = validRequest("application/json, text/event-stream;q=" + quality);
+            assertThat(validator().validate(request).method()).as(quality).isEqualTo("tools/list");
+        }
+    }
 
-        assertThatThrownBy(() -> validator().validate(request))
-                .isInstanceOf(McpProtocolException.class)
-                .satisfies(error -> {
-                    McpProtocolException protocol = (McpProtocolException) error;
-                    assertThat(protocol.httpStatus()).isEqualTo(406);
-                    assertThat(protocol.rpcCode()).isEqualTo(-32600);
-                });
+    @Test
+    void zeroMalformedOrDuplicateQualityRequiredMediaTypeIsNotAcceptable() {
+        for (String value : List.of(
+                "text/event-stream;q=0",
+                "text/event-stream;q=0.000",
+                "text/event-stream;q=1.001",
+                "text/event-stream;q=2",
+                "text/event-stream;q=bogus",
+                "text/event-stream;q=1;q=0.5")) {
+            GatewayRequest request = request(Map.of(
+                    "content-type", List.of("application/json"),
+                    "accept", List.of("application/json, " + value)));
+
+            assertThatThrownBy(() -> validator().validate(request))
+                    .as(value)
+                    .isInstanceOf(McpProtocolException.class)
+                    .satisfies(error -> {
+                        McpProtocolException protocol = (McpProtocolException) error;
+                        assertThat(protocol.httpStatus()).isEqualTo(406);
+                        assertThat(protocol.rpcCode()).isEqualTo(-32600);
+                    });
+        }
+    }
+
+    private static GatewayRequest validRequest(String accept) {
+        return request(Map.of(
+                "content-type", List.of("application/json"),
+                "accept", List.of(accept),
+                "mcp-protocol-version", List.of("2026-07-28"),
+                "mcp-method", List.of("tools/list")));
     }
 
     private static McpRequestValidator validator() {
