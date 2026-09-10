@@ -129,8 +129,12 @@ public final class HttpSecurityGuard {
     private static HostPort parseHost(String hostHeader) {
         if (hostHeader == null || hostHeader.isBlank()) return null;
         try {
-            URI uri = URI.create("http://" + hostHeader.trim());
-            if (uri.getHost() == null || uri.getUserInfo() != null || uri.getPath() == null || !uri.getPath().isEmpty()) {
+            String value = hostHeader.trim();
+            URI uri = URI.create("http://" + value);
+            String authority = uri.getRawAuthority();
+            if (uri.getHost() == null || uri.getUserInfo() != null || uri.getPath() == null || !uri.getPath().isEmpty()
+                    || uri.getQuery() != null || uri.getFragment() != null
+                    || authority == null || authority.isBlank() || authority.endsWith(":")) {
                 return null;
             }
             return new HostPort(uri.getHost().toLowerCase(Locale.ROOT), uri.getPort());
