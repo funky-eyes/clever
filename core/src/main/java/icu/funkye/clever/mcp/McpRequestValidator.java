@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.routing.GatewayRequest;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -35,10 +36,15 @@ final class McpRequestValidator {
         if (!"POST".equals(request.method())) {
             throw new McpProtocolException(405, -32600, "MCP endpoint only accepts POST in protocol 2026-07-28");
         }
-        if (!hasJsonContentType(request.header("content-type"))) {
+        List<String> contentTypes = request.headerValues("content-type");
+        // Content-Type is a singleton representation-metadata field. Never choose one value from conflicting duplicate
+        // fields because an intermediary may choose or combine them differently from Clever.
+        if (contentTypes.size() != 1 || !hasJsonContentType(contentTypes.getFirst())) {
             throw new McpProtocolException(415, -32600, "MCP requests must use application/json");
         }
-        if (!acceptsRequiredMediaTypes(request.header("accept"))) {
+        // Accept is a list field and repeated field lines are semantically equivalent to one comma-joined value.
+        // Inspect every field line instead of only GatewayRequest.header(), which intentionally returns one value.
+        if (!acceptsRequiredMediaTypes(request.headerValues("accept"))) {
             throw new McpProtocolException(406, -32600,
                     "Accept must include application/json and text/event-stream");
         }
@@ -181,17 +187,20 @@ final class McpRequestValidator {
         return "application/json".equalsIgnoreCase(mediaType);
     }
 
-    private static boolean acceptsRequiredMediaTypes(String header) {
-        if (header == null || header.isBlank()) return false;
+    private static boolean acceptsRequiredMediaTypes(List<String> headers) {
+        if (headers == null || headers.isEmpty()) return false;
         boolean json = false;
         boolean sse = false;
-        for (String part : header.split(",")) {
-            String token = part.trim();
-            int semicolon = token.indexOf(';');
-            String mediaType = (semicolon < 0 ? token : token.substring(0, semicolon)).trim()
-                    .toLowerCase(Locale.ROOT);
-            if ("application/json".equals(mediaType)) json = true;
-            if ("text/event-stream".equals(mediaType)) sse = true;
+        for (String header : headers) {
+            if (header == null || header.isBlank()) continue;
+            for (String part : header.split(",")) {
+                String token = part.trim();
+                int semicolon = token.indexOf(';');
+                String mediaType = (semicolon < 0 ? token : token.substring(0, semicolon)).trim()
+                        .toLowerCase(Locale.ROOT);
+                if ("application/json".equals(mediaType)) json = true;
+                if ("text/event-stream".equals(mediaType)) sse = true;
+            }
         }
         return json && sse;
     }
