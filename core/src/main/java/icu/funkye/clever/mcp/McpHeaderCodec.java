@@ -116,6 +116,42 @@ public final class McpHeaderCodec {
         return prepared;
     }
 
+    /**
+     * Rebuild schema-declared parameter headers after MODEL-side policy transforms while preserving unknown
+     * {@code Mcp-Param-*} fields for SEP-2243 intermediary forward compatibility.
+     *
+     * <p>The caller must validate the original client arguments/header pair before applying policy. This method then
+     * replaces only bindings declared by the selected Tool schema with values derived from the final effective
+     * arguments. Unknown parameter headers and unrelated transport metadata are left untouched.</p>
+     */
+    public static GatewayRequest prepareModelToolCall(JsonNode tool, JsonNode arguments, GatewayRequest request)
+            throws McpServiceException {
+        List<Binding> bindings;
+        try {
+            bindings = headerBindings(tool.path("inputSchema"));
+        } catch (IllegalArgumentException e) {
+            throw new McpServiceException(-32602, "Invalid tool x-mcp-header schema: " + e.getMessage());
+        }
+        if (arguments == null || !arguments.isObject()) {
+            throw new McpServiceException(-32602, "tools/call arguments must be an object");
+        }
+        if (request == null) throw new McpServiceException(-32603, "Tool request context is unavailable");
+
+        LinkedHashMap<String, List<String>> headers = new LinkedHashMap<>(request.headers());
+        for (Binding binding : bindings) {
+            String headerName = "mcp-param-" + binding.headerName().toLowerCase(Locale.ROOT);
+            headers.remove(headerName);
+            JsonNode value = valueAt(arguments, binding.path());
+            if (value == null || value.isNull()) continue;
+            String plain = primitiveHeaderValue(value, binding.type());
+            headers.put(headerName, List.of(encodeHeaderValue(plain)));
+        }
+
+        GatewayRequest prepared = request.withHeaders(headers);
+        validateToolCall(tool, arguments, prepared);
+        return prepared;
+    }
+
     /** Encode a body value for an SEP-2243 mirrored HTTP header. */
     public static String encodeHeaderValue(String value) {
         if (value == null) return null;
