@@ -16,6 +16,7 @@ class McpHeaderCodecCanonicalBase64Test {
     @Test
     void canonicalPaddedBase64DecodesButUnpaddedAndNonCanonicalTrailingBitsAreRejected() {
         assertThat(McpHeaderCodec.decodeHeaderValue("=?base64?SGVsbG8=?=")).isEqualTo("Hello");
+        assertThat(McpHeaderCodec.decodeHeaderValue("=?base64??=")).isEmpty();
 
         assertThatThrownBy(() -> McpHeaderCodec.decodeHeaderValue("=?base64?SGVsbG8?="))
                 .isInstanceOf(IllegalArgumentException.class)
