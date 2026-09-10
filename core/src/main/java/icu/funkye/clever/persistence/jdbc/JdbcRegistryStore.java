@@ -248,9 +248,17 @@ public final class JdbcRegistryStore implements RegistryStore {
 
     @Override
     public List<ResourceRecord> findResourcesByUri(String uri) throws Exception {
-        return queryResources("SELECT r.* FROM clever_resource r JOIN clever_gateway g ON g.id=r.gateway_id " +
-                "WHERE r.enabled=TRUE AND g.enabled=TRUE AND r.uri_hash=? ORDER BY r.id", StableKeyHash.sha256(uri))
-                .stream().filter(value -> value.uri().equals(uri)).toList();
+        return findResourcesByUri(uri, false);
+    }
+
+    @Override
+    public List<ResourceRecord> findResourcesByUri(String uri, boolean includeInactive) throws Exception {
+        String sql = includeInactive
+                ? "SELECT r.* FROM clever_resource r WHERE r.uri_hash=? ORDER BY r.id"
+                : "SELECT r.* FROM clever_resource r JOIN clever_gateway g ON g.id=r.gateway_id "
+                    + "WHERE r.enabled=TRUE AND g.enabled=TRUE AND r.uri_hash=? ORDER BY r.id";
+        return queryResources(sql, StableKeyHash.sha256(uri)).stream()
+                .filter(value -> value.uri().equals(uri)).toList();
     }
 
     @Override
