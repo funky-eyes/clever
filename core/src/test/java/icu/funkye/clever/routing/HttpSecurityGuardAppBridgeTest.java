@@ -72,6 +72,20 @@ class HttpSecurityGuardAppBridgeTest {
     }
 
     @Test
+    void opaqueOriginCannotBeAuthorizedByWildcardOrExplicitAllowlistEntry() {
+        for (Set<String> allowed : List.of(Set.of("*"), Set.of("null"), Set.of("*", "null"))) {
+            HttpSecurityGuard originPolicy = new HttpSecurityGuard(allowed, Set.of());
+            GatewayResponse response = originPolicy.validate(rawRequest("/appbridge/sessions",
+                    Map.of("Origin", List.of("null"))));
+
+            assertThat(response).as(allowed.toString()).isNotNull();
+            assertThat(response.status()).as(allowed.toString()).isEqualTo(403);
+            assertThat(new String(response.body(), StandardCharsets.UTF_8))
+                    .as(allowed.toString()).contains("origin not allowed");
+        }
+    }
+
+    @Test
     void singletonSecurityHeadersPreserveExistingRoutingSemantics() {
         assertThat(guard.validate(request("/mcp", List.of(), List.of("one.example")))).isNull();
         assertThat(guard.validate(rawRequest("/mcp",
