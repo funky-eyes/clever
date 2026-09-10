@@ -1,5 +1,6 @@
 package icu.funkye.clever.mcp;
 
+import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -53,11 +54,12 @@ final class McpRequestValidator {
 
         JsonNode rpc;
         try {
-            // A Streamable HTTP POST carries exactly one JSON-RPC message. ObjectMapper.readTree() accepts the first
-            // root value and can otherwise leave a second root value unread, creating a parser differential with
-            // intermediaries that inspect the complete body. Reject any non-whitespace trailing JSON token.
+            // A Streamable HTTP POST carries exactly one unambiguous JSON-RPC message. Reject a second root value and
+            // duplicate object members: otherwise Clever may use Jackson's last-wins value while a WAF/intermediary
+            // authorizes the first occurrence, creating a parser differential on method/name/_meta or arguments.
             rpc = json.readerFor(JsonNode.class)
                     .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+                    .with(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
                     .readValue(request.body());
         } catch (Exception e) {
             throw new McpProtocolException(400, -32700, "Invalid JSON");
