@@ -95,7 +95,9 @@ class HttpSecurityGuardAppBridgeTest {
                 "https://one.example/path",
                 "https://one.example?tenant=a",
                 "https://one.example#fragment",
-                "https://user@one.example")) {
+                "https://user@one.example",
+                "https://one.example:",
+                "https://[2001:db8::1]:")) {
             GatewayResponse response = permissiveOrigin.validate(rawRequest("/appbridge/sessions",
                     Map.of("Origin", List.of(origin))));
 
