@@ -93,6 +93,34 @@ class McpHeaderCodecTest {
     }
 
     @Test
+    void duplicateRecognizedMirroredHeadersAreRejectedEvenWhenValuesMatch() throws Exception {
+        JsonNode tool = JSON.readTree("""
+                {"inputSchema":{"type":"object","properties":{"tenant":{"type":"string","x-mcp-header":"Tenant"}}}}
+                """);
+        JsonNode arguments = JSON.readTree("{\"tenant\":\"acme\"}");
+
+        for (List<String> values : List.of(List.of("acme", "other"), List.of("acme", "acme"))) {
+            assertThatThrownBy(() -> McpHeaderCodec.validateToolCall(
+                    tool, arguments, request(Map.of("mcp-param-tenant", values))))
+                    .isInstanceOf(McpServiceException.class)
+                    .satisfies(error -> assertThat(((McpServiceException) error).code()).isEqualTo(-32020))
+                    .hasMessageContaining("at most once");
+        }
+    }
+
+    @Test
+    void unrecognizedMirroredHeadersRemainIgnoredByIntermediaryValidation() throws Exception {
+        JsonNode tool = JSON.readTree("""
+                {"inputSchema":{"type":"object","properties":{"tenant":{"type":"string","x-mcp-header":"Tenant"}}}}
+                """);
+        JsonNode arguments = JSON.readTree("{\"tenant\":\"acme\"}");
+
+        McpHeaderCodec.validateToolCall(tool, arguments, request(Map.of(
+                "mcp-param-tenant", List.of("acme"),
+                "mcp-param-future-extension", List.of("opaque", "values"))));
+    }
+
+    @Test
     void appBridgeDerivesTrustedHeadersAndStripsCallerSpoofs() throws Exception {
         JsonNode tool = JSON.readTree("""
                 {"inputSchema":{"type":"object","properties":{
