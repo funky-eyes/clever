@@ -131,7 +131,6 @@ public final class McpHeaderCodec {
         if (value == null) return null;
         if (value.startsWith(BASE64_PREFIX) && value.endsWith(BASE64_SUFFIX)) {
             String encoded = value.substring(BASE64_PREFIX.length(), value.length() - BASE64_SUFFIX.length());
-            if (encoded.isEmpty()) throw new IllegalArgumentException("empty Base64 sentinel");
             byte[] bytes;
             try {
                 bytes = Base64.getDecoder().decode(encoded);
