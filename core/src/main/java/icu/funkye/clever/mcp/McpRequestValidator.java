@@ -195,6 +195,7 @@ final class McpRequestValidator {
             if (header == null || header.isBlank()) continue;
             for (String part : header.split(",")) {
                 String token = part.trim();
+                if (!positiveAcceptQuality(token)) continue;
                 int semicolon = token.indexOf(';');
                 String mediaType = (semicolon < 0 ? token : token.substring(0, semicolon)).trim()
                         .toLowerCase(Locale.ROOT);
@@ -203,6 +204,32 @@ final class McpRequestValidator {
             }
         }
         return json && sse;
+    }
+
+    private static boolean positiveAcceptQuality(String token) {
+        String[] sections = token.split(";", -1);
+        boolean qualitySeen = false;
+        for (int i = 1; i < sections.length; i++) {
+            String parameter = sections[i].trim();
+            if (parameter.isEmpty()) continue;
+            int equals = parameter.indexOf('=');
+            if (equals <= 0) {
+                if ("q".equalsIgnoreCase(parameter)) return false;
+                continue;
+            }
+            if (!"q".equalsIgnoreCase(parameter.substring(0, equals).trim())) continue;
+            if (qualitySeen) return false;
+            qualitySeen = true;
+            String value = parameter.substring(equals + 1).trim();
+            if (!value.matches("(?:0(?:\\.[0-9]{0,3})?|1(?:\\.0{0,3})?)")) return false;
+            if (value.charAt(0) == '1') continue;
+            for (int j = 1; j < value.length(); j++) {
+                char ch = value.charAt(j);
+                if (ch >= '1' && ch <= '9') return true;
+            }
+            return false;
+        }
+        return true;
     }
 
     private static String text(JsonNode node, String field) {
