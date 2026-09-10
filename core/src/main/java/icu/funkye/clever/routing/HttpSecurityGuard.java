@@ -54,9 +54,12 @@ public final class HttpSecurityGuard {
         // a wildcard-authorized value.
         origin = origin.trim();
         // An opaque browser origin (sandboxed iframe, data/file URL, etc.) has no trustworthy origin tuple to compare.
-        // It must remain rejected even when the administrator uses '*' for ordinary network origins; otherwise the
-        // explicit null-origin fence below would be bypassed by the earlier wildcard match.
+        // It must remain rejected even when the administrator uses '*' for ordinary network origins.
         if ("null".equals(origin)) return GatewayResponse.text(403, "origin not allowed");
+        // The policy model authorizes one origin tuple. RFC 6454 permits an Origin field to carry an origin-list, but
+        // treating that semantic list as one wildcard-authorized string would reintroduce multi-value ambiguity after
+        // the duplicate-header check. Reject lists and malformed pseudo-origins before consulting '*' or exact values.
+        if (!validSerializedOrigin(origin)) return GatewayResponse.text(400, "invalid Origin");
         if (allowedOrigins.contains("*") || allowedOrigins.contains(origin)) return null;
         if (sameOrigin(origin, host)) return null;
         return GatewayResponse.text(403, "origin not allowed");
@@ -87,6 +90,21 @@ public final class HttpSecurityGuard {
                     && (candidate.port() < 0 || candidate.port() == host.port())) return true;
         }
         return false;
+    }
+
+    private static boolean validSerializedOrigin(String origin) {
+        try {
+            URI uri = URI.create(origin);
+            if (uri.getScheme() == null || uri.getScheme().isBlank() || uri.getHost() == null || uri.getHost().isBlank()
+                    || uri.getUserInfo() != null || uri.getQuery() != null || uri.getFragment() != null) {
+                return false;
+            }
+            String path = uri.getRawPath();
+            if (path != null && !path.isEmpty()) return false;
+            return uri.getPort() <= 65_535;
+        } catch (IllegalArgumentException ignored) {
+            return false;
+        }
     }
 
     private static boolean sameOrigin(String origin, String hostHeader) {
