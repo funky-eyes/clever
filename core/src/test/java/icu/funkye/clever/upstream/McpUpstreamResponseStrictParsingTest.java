@@ -31,7 +31,7 @@ class McpUpstreamResponseStrictParsingTest {
                 "{\"jsonrpc\":\"2.0\",\"id\":\"1\","
                         + "\"result\":{\"resultType\":\"complete\"},"
                         + "\"result\":{\"resultType\":\"task\"}}")) {
-            assertInvalidResponse("application/json", body);
+            assertInvalidParserResponse("application/json", body);
         }
     }
 
@@ -42,8 +42,56 @@ class McpUpstreamResponseStrictParsingTest {
                         + "{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"result\":{\"resultType\":\"complete\"}}",
                 "{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"id\":\"attacker\","
                         + "\"result\":{\"resultType\":\"complete\"}}")) {
-            assertInvalidResponse("text/event-stream", "data: " + data + "\n\n");
+            assertInvalidParserResponse("text/event-stream", "data: " + data + "\n\n");
         }
+    }
+
+    @Test
+    void responseIdTypeMustExactlyMatchTheStringRequestId() {
+        String body = "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"resultType\":\"complete\"}}";
+
+        assertThatThrownBy(() -> invokeResponse("application/json", body))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("id mismatch");
+    }
+
+    @Test
+    void responseMustContainExactlyOneOfResultOrError() {
+        for (String body : List.of(
+                "{\"jsonrpc\":\"2.0\",\"id\":\"1\"}",
+                "{\"jsonrpc\":\"2.0\",\"id\":\"1\","
+                        + "\"result\":{\"resultType\":\"complete\"},"
+                        + "\"error\":{\"code\":-32001,\"message\":\"denied\"}}")) {
+            assertThatThrownBy(() -> invokeResponse("application/json", body))
+                    .isInstanceOf(McpServiceException.class)
+                    .hasMessageContaining("exactly one of result or error");
+        }
+    }
+
+    @Test
+    void malformedErrorObjectIsRejectedButValidErrorIsPreserved() {
+        for (String error : List.of(
+                "null",
+                "{\"code\":\"-32042\",\"message\":\"denied\"}",
+                "{\"code\":-32042}",
+                "{\"code\":-32042,\"message\":42}")) {
+            String body = "{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"error\":" + error + "}";
+            assertThatThrownBy(() -> invokeResponse("application/json", body))
+                    .as(error)
+                    .isInstanceOf(McpServiceException.class)
+                    .hasMessageContaining("error object is invalid");
+        }
+
+        String valid = "{\"jsonrpc\":\"2.0\",\"id\":\"1\","
+                + "\"error\":{\"code\":-32042,\"message\":\"denied\",\"data\":{\"reason\":\"policy\"}}}";
+        assertThatThrownBy(() -> invokeResponse("application/json", valid))
+                .isInstanceOf(McpServiceException.class)
+                .satisfies(error -> {
+                    McpServiceException service = (McpServiceException) error;
+                    assertThat(service.code()).isEqualTo(-32042);
+                    assertThat(service.getMessage()).isEqualTo("denied");
+                    assertThat(service.data().path("reason").asText()).isEqualTo("policy");
+                });
     }
 
     @Test
@@ -54,7 +102,7 @@ class McpUpstreamResponseStrictParsingTest {
                 .path("resultType").asText()).isEqualTo("complete");
     }
 
-    private static void assertInvalidResponse(String contentType, String body) {
+    private static void assertInvalidParserResponse(String contentType, String body) {
         assertThatThrownBy(() -> invokeResponse(contentType, body))
                 .isInstanceOf(McpServiceException.class)
                 .hasMessageContaining("invalid MCP response");
