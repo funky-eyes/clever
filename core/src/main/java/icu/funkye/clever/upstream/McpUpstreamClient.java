@@ -29,6 +29,7 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -420,7 +421,11 @@ public final class McpUpstreamClient {
 
     private static JsonNode parseResponseEnvelope(UpstreamResponse response, String responseBody, String requestId)
             throws McpServiceException {
-        String contentType = response.headers().firstValue("content-type").orElse("");
+        List<String> contentTypes = response.headers().allValues("content-type");
+        if (contentTypes.size() > 1) {
+            throw new McpServiceException(-32603, "Upstream returned ambiguous Content-Type");
+        }
+        String contentType = contentTypes.isEmpty() ? "" : contentTypes.getFirst();
         String mediaType = mediaType(contentType);
         JsonNode envelope;
         try {
@@ -493,6 +498,10 @@ public final class McpUpstreamClient {
                     if (event != null && event.isObject() && event.has("id")
                             && requestId.equals(event.path("id").asText())
                             && (event.has("result") || event.has("error"))) {
+                        if (finalResponse != null) {
+                            throw new McpServiceException(-32603,
+                                    "Upstream SSE stream returned multiple final JSON-RPC responses");
+                        }
                         finalResponse = event;
                     }
                     data.setLength(0);
