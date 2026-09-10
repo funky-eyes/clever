@@ -11,8 +11,10 @@ import java.util.Objects;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 public final class Router {
-    private static final List<String> TRANSPORT_SECURITY_HEADERS = List.of(
-            "host", "origin", "authorization", "clever-workload-authorization", "mcp-session-id");
+    private static final List<String> REQUEST_INTEGRITY_HEADERS = List.of(
+            "host", "origin", "authorization", "clever-workload-authorization", "mcp-session-id",
+            "mcp-protocol-version", "mcp-method", "mcp-name");
+    private static final String MCP_PARAM_PREFIX = "mcp-param-";
 
     private final List<Route> routes = new CopyOnWriteArrayList<>();
     private final PlatformRuntimeMetrics metrics;
@@ -39,7 +41,7 @@ public final class Router {
 
     public GatewayRequest beforeHttp(GatewayRequest request) {
         GatewayRequest transformed = httpPlugins.beforeHttp(request);
-        return restoreTransportSecurityHeaders(request, transformed);
+        return restoreRequestIntegrityHeaders(request, transformed);
     }
 
     public GatewayResponse afterHttp(GatewayRequest request, GatewayResponse response) {
@@ -94,16 +96,34 @@ public final class Router {
         };
     }
 
-    private static GatewayRequest restoreTransportSecurityHeaders(GatewayRequest original, GatewayRequest transformed) {
+    private static GatewayRequest restoreRequestIntegrityHeaders(GatewayRequest original, GatewayRequest transformed) {
         Map<String, List<String>> headers = new LinkedHashMap<>(transformed.headers());
         boolean changed = false;
-        for (String header : TRANSPORT_SECURITY_HEADERS) {
+        for (String header : REQUEST_INTEGRITY_HEADERS) {
             List<String> originalValues = original.headerValues(header);
             List<String> transformedValues = transformed.headerValues(header);
             if (originalValues.equals(transformedValues)) continue;
             changed = true;
             if (originalValues.isEmpty()) headers.remove(header);
             else headers.put(header, originalValues);
+        }
+
+        // Mcp-Param-* is open-ended by schema, so it cannot be protected by a fixed-name set. Existing wire values
+        // are immutable across HTTP_PRE_REQUEST and a plugin must not invent new parameter headers; otherwise the
+        // transport metadata can disagree with the JSON-RPC arguments that MCP validation/dispatch authorized.
+        for (String header : new ArrayList<>(headers.keySet())) {
+            if (!header.startsWith(MCP_PARAM_PREFIX)) continue;
+            List<String> originalValues = original.headerValues(header);
+            List<String> transformedValues = headers.get(header);
+            if (originalValues.equals(transformedValues)) continue;
+            changed = true;
+            if (originalValues.isEmpty()) headers.remove(header);
+            else headers.put(header, originalValues);
+        }
+        for (Map.Entry<String, List<String>> entry : original.headers().entrySet()) {
+            if (!entry.getKey().startsWith(MCP_PARAM_PREFIX) || headers.containsKey(entry.getKey())) continue;
+            headers.put(entry.getKey(), entry.getValue());
+            changed = true;
         }
         return changed ? transformed.withHeaders(headers) : transformed;
     }
