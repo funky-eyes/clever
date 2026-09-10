@@ -88,6 +88,33 @@ class HttpSecurityGuardAppBridgeTest {
     }
 
     @Test
+    void wildcardStillRejectsMalformedOrSemanticMultiOriginValues() {
+        HttpSecurityGuard permissiveOrigin = new HttpSecurityGuard(Set.of("*"), Set.of());
+        for (String origin : List.of(
+                "https://one.example https://two.example",
+                "https://one.example/path",
+                "https://one.example?tenant=a",
+                "https://one.example#fragment",
+                "https://user@one.example")) {
+            GatewayResponse response = permissiveOrigin.validate(rawRequest("/appbridge/sessions",
+                    Map.of("Origin", List.of(origin))));
+
+            assertThat(response).as(origin).isNotNull();
+            assertThat(response.status()).as(origin).isEqualTo(400);
+            assertThat(new String(response.body(), StandardCharsets.UTF_8)).as(origin).contains("invalid Origin");
+        }
+    }
+
+    @Test
+    void explicitAllowlistCanStillAuthorizeAValidCustomTupleScheme() {
+        String origin = "vscode-webview://view-host";
+        HttpSecurityGuard customOrigin = new HttpSecurityGuard(Set.of(origin), Set.of());
+
+        assertThat(customOrigin.validate(rawRequest("/appbridge/sessions",
+                Map.of("Origin", List.of(origin))))).isNull();
+    }
+
+    @Test
     void singletonSecurityHeadersPreserveExistingRoutingSemantics() {
         assertThat(guard.validate(request("/mcp", List.of(), List.of("one.example")))).isNull();
         assertThat(guard.validate(rawRequest("/mcp",
