@@ -138,6 +138,11 @@ public final class McpHeaderCodec {
             } catch (IllegalArgumentException e) {
                 throw new IllegalArgumentException("invalid Base64 sentinel", e);
             }
+            // java.util.Base64.Decoder intentionally accepts omitted padding and non-zero discarded trailing bits.
+            // SEP-2243 conformance requires canonical RFC 4648 encoding, so round-trip before trusting the payload.
+            if (!Base64.getEncoder().encodeToString(bytes).equals(encoded)) {
+                throw new IllegalArgumentException("non-canonical Base64 sentinel");
+            }
             try {
                 return StandardCharsets.UTF_8.newDecoder()
                         .onMalformedInput(CodingErrorAction.REPORT)
