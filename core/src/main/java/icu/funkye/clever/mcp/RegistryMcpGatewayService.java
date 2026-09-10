@@ -568,13 +568,13 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         // If a Gateway has any ResourceRecord for this URI (including disabled/inactive rows), normal explicit
         // resource/server association remains authoritative and the Tool must not bypass it.
         java.util.HashSet<String> cataloguedGatewayIds = new java.util.HashSet<>();
-        for (ResourceRecord known : store.listResources(true)) {
-            if (uri.equals(known.uri())) cataloguedGatewayIds.add(known.gatewayId());
+        for (ResourceRecord known : store.findResourcesByUri(uri, true)) {
+            cataloguedGatewayIds.add(known.gatewayId());
         }
 
         Set<String> enabledGateways = enabledGatewayIds();
         java.util.LinkedHashSet<String> candidateGatewayIds = new java.util.LinkedHashSet<>();
-        for (ToolRecord tool : store.listTools()) {
+        for (ToolRecord tool : appResourceLinkTools()) {
             if (!tool.enabled() || !enabledGateways.contains(tool.gatewayId())) continue;
             if (cataloguedGatewayIds.contains(tool.gatewayId())) continue;
             if (!inServer(tool.id(), EntityKind.TOOL)) continue;
@@ -608,6 +608,15 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         }
         requireExactlyOne(linkedGateways.size(), "resource", uri);
         return new AppResourceRoute(null, linkedGateways.values().iterator().next());
+    }
+
+    private Iterable<ToolRecord> appResourceLinkTools() throws Exception {
+        if (serverScope == null) return store.listTools();
+        java.util.ArrayList<ToolRecord> result = new java.util.ArrayList<>(serverScope.toolIds().size());
+        for (String toolId : serverScope.toolIds()) {
+            store.getTool(toolId).ifPresent(result::add);
+        }
+        return result;
     }
 
     private ResolvedResource resolveResource(String uri, GatewayRequest request) throws Exception {
