@@ -1,0 +1,52 @@
+package icu.funkye.clever.server;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import io.netty.handler.codec.http.DefaultFullHttpRequest;
+import io.netty.handler.codec.http.FullHttpRequest;
+import io.netty.handler.codec.http.HttpMethod;
+import io.netty.handler.codec.http.HttpVersion;
+import io.netty.handler.codec.http2.HttpConversionUtil;
+import org.junit.jupiter.api.Test;
+
+class HttpRequestDispatcherSchemeTest {
+
+    @Test
+    void fixedHttp1SchemeIgnoresSpoofedHttp2ExtensionHeader() {
+        FullHttpRequest request = request();
+        request.headers().set(HttpConversionUtil.ExtensionHeaderNames.SCHEME.text(), "https");
+
+        assertThat(HttpRequestDispatcher.effectiveRequestScheme(request, "http", false)).isEqualTo("http");
+        assertThat(HttpRequestDispatcher.effectiveRequestScheme(request, "https", false)).isEqualTo("https");
+    }
+
+    @Test
+    void http2UsesExactlyOneSupportedPseudoSchemeTranslation() {
+        FullHttpRequest request = request();
+        request.headers().set(HttpConversionUtil.ExtensionHeaderNames.SCHEME.text(), " HTTPS ");
+        assertThat(HttpRequestDispatcher.effectiveRequestScheme(request, null, true)).isEqualTo("https");
+
+        request.headers().set(HttpConversionUtil.ExtensionHeaderNames.SCHEME.text(), "http");
+        assertThat(HttpRequestDispatcher.effectiveRequestScheme(request, null, true)).isEqualTo("http");
+    }
+
+    @Test
+    void duplicateOrUnsupportedHttp2SchemeFailsClosed() {
+        FullHttpRequest duplicate = request();
+        duplicate.headers().add(HttpConversionUtil.ExtensionHeaderNames.SCHEME.text(), "https");
+        duplicate.headers().add(HttpConversionUtil.ExtensionHeaderNames.SCHEME.text(), "http");
+        assertThat(HttpRequestDispatcher.effectiveRequestScheme(duplicate, null, true)).isNull();
+
+        FullHttpRequest unsupported = request();
+        unsupported.headers().set(HttpConversionUtil.ExtensionHeaderNames.SCHEME.text(), "ftp");
+        assertThat(HttpRequestDispatcher.effectiveRequestScheme(unsupported, null, true)).isNull();
+
+        FullHttpRequest missing = request();
+        assertThat(HttpRequestDispatcher.effectiveRequestScheme(missing, null, true)).isNull();
+        assertThat(HttpRequestDispatcher.effectiveRequestScheme(missing, null, false)).isNull();
+    }
+
+    private static FullHttpRequest request() {
+        return new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.POST, "/mcp");
+    }
+}
