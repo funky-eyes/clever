@@ -32,7 +32,7 @@ final class HttpProtocolNegotiationHandler extends ApplicationProtocolNegotiatio
     protected void configurePipeline(ChannelHandlerContext ctx, String protocol) {
         if (ApplicationProtocolNames.HTTP_2.equals(protocol)) {
             ctx.pipeline().addLast("h2", Http2Pipeline.newServerHandler(
-                    config, businessExecutor, securityGuard, router, metrics, "https"));
+                    config, businessExecutor, securityGuard, router, metrics));
             return;
         }
         if (ApplicationProtocolNames.HTTP_1_1.equals(protocol)) {
