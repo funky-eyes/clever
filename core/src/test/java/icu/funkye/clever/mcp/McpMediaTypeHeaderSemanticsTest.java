@@ -48,6 +48,29 @@ class McpMediaTypeHeaderSemanticsTest {
     }
 
     @Test
+    void combinedContentTypeValueIsRejectedWhileJsonParametersRemainValid() throws Exception {
+        for (String contentType : List.of(
+                "application/json, text/plain",
+                "application/json; charset=utf-8, text/plain")) {
+            GatewayRequest request = request(Map.of(
+                    "content-type", List.of(contentType),
+                    "accept", List.of("application/json, text/event-stream")));
+
+            assertThatThrownBy(() -> validator().validate(request))
+                    .as(contentType)
+                    .isInstanceOf(McpProtocolException.class)
+                    .satisfies(error -> assertThat(((McpProtocolException) error).httpStatus()).isEqualTo(415));
+        }
+
+        GatewayRequest parameterized = request(Map.of(
+                "content-type", List.of("Application/JSON; charset=utf-8"),
+                "accept", List.of("application/json, text/event-stream"),
+                "mcp-protocol-version", List.of("2026-07-28"),
+                "mcp-method", List.of("tools/list")));
+        assertThat(validator().validate(parameterized).method()).isEqualTo("tools/list");
+    }
+
+    @Test
     void positiveQualityRequiredMediaTypesRemainAcceptable() throws Exception {
         for (String quality : List.of("0.001", "0.1", "0.999", "1", "1.000")) {
             GatewayRequest request = validRequest("application/json, text/event-stream;q=" + quality);
