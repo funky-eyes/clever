@@ -187,7 +187,7 @@ class RegistryModelHeaderTransformIntegrationTest {
 
     @FunctionalInterface
     private interface ExchangeObserver {
-        void observe(com.sun.net.httpserver.HttpExchange exchange) throws Exception;
+        void observe(com.sun.net.httpserver.HttpExchange exchange) throws java.io.IOException;
     }
 
     private record SingleToolRegistry(GatewayRecord gateway, ToolRecord tool) implements RegistryStore {
