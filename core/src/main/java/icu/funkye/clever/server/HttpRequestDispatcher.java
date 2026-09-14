@@ -50,10 +50,16 @@ final class HttpRequestDispatcher extends SimpleChannelInboundHandler<FullHttpRe
 
     @Override
     protected void channelRead0(ChannelHandlerContext ctx, FullHttpRequest nettyRequest) {
-        GatewayRequest request = NettyRequestAdapter.copy(nettyRequest, ctx.channel().remoteAddress());
+        boolean keepAlive = HttpUtil.isKeepAlive(nettyRequest);
+        GatewayRequest request;
+        try {
+            request = NettyRequestAdapter.copy(nettyRequest, ctx.channel().remoteAddress());
+        } catch (IllegalArgumentException invalidTarget) {
+            write(ctx, GatewayResponse.text(400, "invalid request target"), keepAlive);
+            return;
+        }
         boolean http2Stream = ctx.pipeline().get(Http2StreamFrameToHttpObjectCodec.class) != null;
         String effectiveScheme = effectiveRequestScheme(nettyRequest, requestScheme, http2Stream);
-        boolean keepAlive = HttpUtil.isKeepAlive(nettyRequest);
         businessExecutor.submit(() -> dispatch(request, effectiveScheme))
                 .whenComplete((response, error) -> executeOnEventLoop(ctx, () ->
                         write(ctx, error == null ? response : GatewayResponse.text(500, "internal server error"), keepAlive)));
