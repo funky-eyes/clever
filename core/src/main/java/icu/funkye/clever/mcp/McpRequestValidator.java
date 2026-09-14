@@ -183,7 +183,7 @@ final class McpRequestValidator {
     }
 
     private static boolean hasJsonContentType(String header) {
-        if (header == null || header.isBlank()) return false;
+        if (header == null || header.isBlank() || header.indexOf(',') >= 0) return false;
         int semicolon = header.indexOf(';');
         String mediaType = (semicolon < 0 ? header : header.substring(0, semicolon)).trim();
         return "application/json".equalsIgnoreCase(mediaType);
