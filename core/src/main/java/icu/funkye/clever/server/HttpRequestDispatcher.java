@@ -22,7 +22,10 @@ import io.netty.handler.codec.http.HttpUtil;
 import io.netty.handler.codec.http.HttpVersion;
 import io.netty.handler.codec.http.LastHttpContent;
 import io.netty.handler.codec.http2.Http2StreamFrameToHttpObjectCodec;
+import io.netty.handler.codec.http2.HttpConversionUtil;
 import java.io.IOException;
+import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.RejectedExecutionException;
@@ -48,23 +51,35 @@ final class HttpRequestDispatcher extends SimpleChannelInboundHandler<FullHttpRe
     @Override
     protected void channelRead0(ChannelHandlerContext ctx, FullHttpRequest nettyRequest) {
         GatewayRequest request = NettyRequestAdapter.copy(nettyRequest, ctx.channel().remoteAddress());
+        String effectiveScheme = effectiveRequestScheme(ctx, nettyRequest);
         boolean keepAlive = HttpUtil.isKeepAlive(nettyRequest);
-        businessExecutor.submit(() -> dispatch(request))
+        businessExecutor.submit(() -> dispatch(request, effectiveScheme))
                 .whenComplete((response, error) -> executeOnEventLoop(ctx, () ->
                         write(ctx, error == null ? response : GatewayResponse.text(500, "internal server error"), keepAlive)));
     }
 
-    private GatewayResponse dispatch(GatewayRequest original) throws Exception {
+    private String effectiveRequestScheme(ChannelHandlerContext ctx, FullHttpRequest nettyRequest) {
+        if (requestScheme != null) return requestScheme;
+        // Http2StreamFrameToHttpObjectCodec translates :scheme to x-http2-scheme. Read it only when this is actually an
+        // HTTP/2 stream; an HTTP/1 client-controlled header with the same name must never influence origin identity.
+        if (ctx.pipeline().get(Http2StreamFrameToHttpObjectCodec.class) == null) return null;
+        List<String> values = nettyRequest.headers().getAll(HttpConversionUtil.ExtensionHeaderNames.SCHEME.text());
+        if (values.size() != 1) return null;
+        String value = values.getFirst().trim().toLowerCase(Locale.ROOT);
+        return "http".equals(value) || "https".equals(value) ? value : null;
+    }
+
+    private GatewayResponse dispatch(GatewayRequest original, String effectiveScheme) throws Exception {
         // Wire-level Host/Origin/singleton security invariants are evaluated before any HTTP plugin sees the request.
         // This prevents a pre-request transform from deleting an Origin or normalizing an ambiguous credential field
-        // into a request that would otherwise pass the core transport guard. The actual transport scheme is part of
-        // same-origin identity, so never infer it from Host or a client-controlled forwarding header.
-        GatewayResponse rawRejected = securityGuard.validate(original, requestScheme);
+        // into a request that would otherwise pass the core transport guard. The effective request scheme is resolved
+        // before plugins and reused after them, so request transforms cannot rewrite same-origin identity.
+        GatewayResponse rawRejected = securityGuard.validate(original, effectiveScheme);
         if (rawRejected != null) return router.afterHttp(original, rawRejected);
 
         GatewayRequest request = router.beforeHttp(original);
         // Validate once more after allowed plugin transforms so plugins cannot create a malformed transport state.
-        GatewayResponse transformedRejected = securityGuard.validate(request, requestScheme);
+        GatewayResponse transformedRejected = securityGuard.validate(request, effectiveScheme);
         if (transformedRejected != null) return router.afterHttp(request, transformedRejected);
         RouteMatch route = router.lookup(request.method(), request.path());
         if (route == null) return router.afterHttp(request, GatewayResponse.text(404, "not found"));
