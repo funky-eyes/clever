@@ -129,6 +129,11 @@ final class Http3RequestDispatcher extends Http3RequestStreamInboundHandler {
             write(ctx, GatewayResponse.text(400, "missing method or path"));
             return;
         }
+        String effectiveScheme = RequestSchemePolicy.normalize(requestScheme);
+        if (effectiveScheme == null) {
+            write(ctx, GatewayResponse.text(400, "invalid request scheme"));
+            return;
+        }
         RequestTargetParser.Parsed target;
         try {
             target = RequestTargetParser.parse(uri);
@@ -138,7 +143,6 @@ final class Http3RequestDispatcher extends Http3RequestStreamInboundHandler {
         }
         GatewayRequest request = new GatewayRequest(method, target.path(), target.query(), headers,
                 body.toByteArray(), ctx.channel().remoteAddress());
-        String effectiveScheme = requestScheme;
         businessExecutor.submit(() -> dispatch(request, effectiveScheme))
                 .whenComplete((response, error) -> executeOnEventLoop(ctx, () ->
                         write(ctx, error == null ? response : GatewayResponse.text(500, "internal server error"))));
