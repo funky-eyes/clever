@@ -31,11 +31,18 @@ final class HttpRequestDispatcher extends SimpleChannelInboundHandler<FullHttpRe
     private final BusinessExecutor businessExecutor;
     private final HttpSecurityGuard securityGuard;
     private final Router router;
+    private final String requestScheme;
 
     HttpRequestDispatcher(BusinessExecutor businessExecutor, HttpSecurityGuard securityGuard, Router router) {
+        this(businessExecutor, securityGuard, router, null);
+    }
+
+    HttpRequestDispatcher(BusinessExecutor businessExecutor, HttpSecurityGuard securityGuard,
+                          Router router, String requestScheme) {
         this.businessExecutor = businessExecutor;
         this.securityGuard = securityGuard;
         this.router = router;
+        this.requestScheme = requestScheme;
     }
 
     @Override
@@ -50,13 +57,14 @@ final class HttpRequestDispatcher extends SimpleChannelInboundHandler<FullHttpRe
     private GatewayResponse dispatch(GatewayRequest original) throws Exception {
         // Wire-level Host/Origin/singleton security invariants are evaluated before any HTTP plugin sees the request.
         // This prevents a pre-request transform from deleting an Origin or normalizing an ambiguous credential field
-        // into a request that would otherwise pass the core transport guard.
-        GatewayResponse rawRejected = securityGuard.validate(original);
+        // into a request that would otherwise pass the core transport guard. The actual transport scheme is part of
+        // same-origin identity, so never infer it from Host or a client-controlled forwarding header.
+        GatewayResponse rawRejected = securityGuard.validate(original, requestScheme);
         if (rawRejected != null) return router.afterHttp(original, rawRejected);
 
         GatewayRequest request = router.beforeHttp(original);
         // Validate once more after allowed plugin transforms so plugins cannot create a malformed transport state.
-        GatewayResponse transformedRejected = securityGuard.validate(request);
+        GatewayResponse transformedRejected = securityGuard.validate(request, requestScheme);
         if (transformedRejected != null) return router.afterHttp(request, transformedRejected);
         RouteMatch route = router.lookup(request.method(), request.path());
         if (route == null) return router.afterHttp(request, GatewayResponse.text(404, "not found"));
