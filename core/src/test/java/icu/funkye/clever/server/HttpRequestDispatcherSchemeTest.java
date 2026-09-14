@@ -17,7 +17,8 @@ class HttpRequestDispatcherSchemeTest {
         request.headers().set(HttpConversionUtil.ExtensionHeaderNames.SCHEME.text(), "https");
 
         assertThat(HttpRequestDispatcher.effectiveRequestScheme(request, "http", false)).isEqualTo("http");
-        assertThat(HttpRequestDispatcher.effectiveRequestScheme(request, "https", false)).isEqualTo("https");
+        assertThat(HttpRequestDispatcher.effectiveRequestScheme(request, " HTTPS ", false)).isEqualTo("https");
+        assertThat(HttpRequestDispatcher.effectiveRequestScheme(request, "ftp", false)).isNull();
     }
 
     @Test
@@ -41,9 +42,23 @@ class HttpRequestDispatcherSchemeTest {
         unsupported.headers().set(HttpConversionUtil.ExtensionHeaderNames.SCHEME.text(), "ftp");
         assertThat(HttpRequestDispatcher.effectiveRequestScheme(unsupported, null, true)).isNull();
 
+        FullHttpRequest blank = request();
+        blank.headers().set(HttpConversionUtil.ExtensionHeaderNames.SCHEME.text(), "   ");
+        assertThat(HttpRequestDispatcher.effectiveRequestScheme(blank, null, true)).isNull();
+
         FullHttpRequest missing = request();
         assertThat(HttpRequestDispatcher.effectiveRequestScheme(missing, null, true)).isNull();
         assertThat(HttpRequestDispatcher.effectiveRequestScheme(missing, null, false)).isNull();
+    }
+
+    @Test
+    void sharedSchemePolicyAcceptsOnlyHttpAndHttps() {
+        assertThat(RequestSchemePolicy.normalize("http")).isEqualTo("http");
+        assertThat(RequestSchemePolicy.normalize(" HTTPS ")).isEqualTo("https");
+        assertThat(RequestSchemePolicy.normalize(null)).isNull();
+        assertThat(RequestSchemePolicy.normalize("")).isNull();
+        assertThat(RequestSchemePolicy.normalize("ws")).isNull();
+        assertThat(RequestSchemePolicy.normalize("ftp")).isNull();
     }
 
     private static FullHttpRequest request() {
