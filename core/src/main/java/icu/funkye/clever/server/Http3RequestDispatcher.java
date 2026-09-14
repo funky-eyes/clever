@@ -9,7 +9,6 @@ import icu.funkye.clever.routing.RouteMatch;
 import icu.funkye.clever.routing.Router;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.ChannelHandlerContext;
-import io.netty.handler.codec.http.QueryStringDecoder;
 import io.netty.handler.codec.http3.DefaultHttp3DataFrame;
 import io.netty.handler.codec.http3.DefaultHttp3HeadersFrame;
 import io.netty.handler.codec.http3.Http3DataFrame;
@@ -129,9 +128,14 @@ final class Http3RequestDispatcher extends Http3RequestStreamInboundHandler {
             write(ctx, GatewayResponse.text(400, "missing method or path"));
             return;
         }
-        QueryStringDecoder decoder = new QueryStringDecoder(uri);
-        String query = uri.contains("?") ? uri.substring(uri.indexOf('?') + 1) : "";
-        GatewayRequest request = new GatewayRequest(method, decoder.path(), query, headers,
+        RequestTargetParser.Parsed target;
+        try {
+            target = RequestTargetParser.parse(uri);
+        } catch (IllegalArgumentException invalidTarget) {
+            write(ctx, GatewayResponse.text(400, "invalid request target"));
+            return;
+        }
+        GatewayRequest request = new GatewayRequest(method, target.path(), target.query(), headers,
                 body.toByteArray(), ctx.channel().remoteAddress());
         String effectiveScheme = requestScheme;
         businessExecutor.submit(() -> dispatch(request, effectiveScheme))
