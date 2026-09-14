@@ -25,7 +25,6 @@ import io.netty.handler.codec.http2.Http2StreamFrameToHttpObjectCodec;
 import io.netty.handler.codec.http2.HttpConversionUtil;
 import java.io.IOException;
 import java.util.List;
-import java.util.Locale;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.RejectedExecutionException;
@@ -60,6 +59,13 @@ final class HttpRequestDispatcher extends SimpleChannelInboundHandler<FullHttpRe
         }
         boolean http2Stream = ctx.pipeline().get(Http2StreamFrameToHttpObjectCodec.class) != null;
         String effectiveScheme = effectiveRequestScheme(nettyRequest, requestScheme, http2Stream);
+        // H2 carries the effective URI scheme in a mandatory pseudo-header. Missing, duplicated through a colliding
+        // regular extension header, or unsupported values are transport ambiguity and must not degrade into scheme-less
+        // application requests. HTTP/1 has a fixed adapter-owned scheme and cannot reach this branch.
+        if (http2Stream && effectiveScheme == null) {
+            write(ctx, GatewayResponse.text(400, "invalid request scheme"), keepAlive);
+            return;
+        }
         businessExecutor.submit(() -> dispatch(request, effectiveScheme))
                 .whenComplete((response, error) -> executeOnEventLoop(ctx, () ->
                         write(ctx, error == null ? response : GatewayResponse.text(500, "internal server error"), keepAlive)));
@@ -67,14 +73,13 @@ final class HttpRequestDispatcher extends SimpleChannelInboundHandler<FullHttpRe
 
     static String effectiveRequestScheme(
             FullHttpRequest nettyRequest, String fixedRequestScheme, boolean http2Stream) {
-        if (fixedRequestScheme != null) return fixedRequestScheme;
+        if (fixedRequestScheme != null) return RequestSchemePolicy.normalize(fixedRequestScheme);
         // Http2StreamFrameToHttpObjectCodec translates :scheme to x-http2-scheme. Read it only when this is actually an
         // HTTP/2 stream; an HTTP/1 client-controlled header with the same name must never influence origin identity.
         if (!http2Stream) return null;
         List<String> values = nettyRequest.headers().getAll(HttpConversionUtil.ExtensionHeaderNames.SCHEME.text());
         if (values.size() != 1) return null;
-        String value = values.getFirst().trim().toLowerCase(Locale.ROOT);
-        return "http".equals(value) || "https".equals(value) ? value : null;
+        return RequestSchemePolicy.normalize(values.getFirst());
     }
 
     private GatewayResponse dispatch(GatewayRequest original, String effectiveScheme) throws Exception {
