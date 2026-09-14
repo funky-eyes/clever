@@ -121,6 +121,45 @@ class McpHeaderCodecTest {
     }
 
     @Test
+    void modelPolicyRebuildsDeclaredHeadersAndPreservesUnknownHeaders() throws Exception {
+        JsonNode tool = JSON.readTree("""
+                {"inputSchema":{"type":"object","properties":{
+                  "tenant":{"type":"string","x-mcp-header":"Tenant"},
+                  "enabled":{"type":"boolean","x-mcp-header":"Enabled"}
+                }}}
+                """);
+        JsonNode original = JSON.readTree("{\"tenant\":\"acme\",\"enabled\":true}");
+        JsonNode effective = JSON.readTree("{\"tenant\":\"policy-tenant\"}");
+        GatewayRequest inbound = request(Map.of(
+                "mcp-param-tenant", List.of("acme"),
+                "mcp-param-enabled", List.of("true"),
+                "mcp-param-future-extension", List.of("opaque", "values"),
+                "traceparent", List.of("00-abc-def-01")));
+
+        McpHeaderCodec.validateToolCall(tool, original, inbound);
+        GatewayRequest prepared = McpHeaderCodec.prepareModelToolCall(tool, effective, inbound);
+
+        assertThat(prepared.header("mcp-param-tenant")).isEqualTo("policy-tenant");
+        assertThat(prepared.header("mcp-param-enabled")).isNull();
+        assertThat(prepared.headerValues("mcp-param-future-extension")).containsExactly("opaque", "values");
+        assertThat(prepared.header("traceparent")).isEqualTo("00-abc-def-01");
+        McpHeaderCodec.validateToolCall(tool, effective, prepared);
+    }
+
+    @Test
+    void modelPolicyHeaderRebuildRejectsWrongEffectiveAnnotatedType() throws Exception {
+        JsonNode tool = JSON.readTree("""
+                {"inputSchema":{"type":"object","properties":{"tenant":{"type":"string","x-mcp-header":"Tenant"}}}}
+                """);
+        GatewayRequest inbound = request(Map.of("mcp-param-tenant", List.of("acme")));
+
+        assertThatThrownBy(() -> McpHeaderCodec.prepareModelToolCall(
+                tool, JSON.readTree("{\"tenant\":7}"), inbound))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("schema type string");
+    }
+
+    @Test
     void appBridgeDerivesTrustedHeadersAndStripsCallerSpoofs() throws Exception {
         JsonNode tool = JSON.readTree("""
                 {"inputSchema":{"type":"object","properties":{
