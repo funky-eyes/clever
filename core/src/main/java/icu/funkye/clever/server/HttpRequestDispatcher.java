@@ -17,6 +17,7 @@ import io.netty.handler.codec.http.DefaultHttpResponse;
 import io.netty.handler.codec.http.FullHttpRequest;
 import io.netty.handler.codec.http.FullHttpResponse;
 import io.netty.handler.codec.http.HttpHeaderNames;
+import io.netty.handler.codec.http.HttpMethod;
 import io.netty.handler.codec.http.HttpResponseStatus;
 import io.netty.handler.codec.http.HttpUtil;
 import io.netty.handler.codec.http.HttpVersion;
@@ -57,11 +58,18 @@ final class HttpRequestDispatcher extends SimpleChannelInboundHandler<FullHttpRe
             write(ctx, GatewayResponse.text(400, "invalid request target"), keepAlive);
             return;
         }
+        // Regular CONNECT deliberately omits :scheme/:path in HTTP/2 and uses authority-form in HTTP/1. Clever has no
+        // tunnel route, so reject the feature uniformly as unsupported instead of misclassifying a valid CONNECT as a
+        // malformed scheme/path request. This also keeps HTTP/1, HTTP/2, and HTTP/3 behavior aligned.
+        if (HttpMethod.CONNECT.name().equalsIgnoreCase(request.method())) {
+            write(ctx, GatewayResponse.text(405, "method not allowed"), keepAlive);
+            return;
+        }
         boolean http2Stream = ctx.pipeline().get(Http2StreamFrameToHttpObjectCodec.class) != null;
         String effectiveScheme = effectiveRequestScheme(nettyRequest, requestScheme, http2Stream);
-        // H2 carries the effective URI scheme in a mandatory pseudo-header. Missing, duplicated through a colliding
-        // regular extension header, or unsupported values are transport ambiguity and must not degrade into scheme-less
-        // application requests. HTTP/1 has a fixed adapter-owned scheme and cannot reach this branch.
+        // H2 carries the effective URI scheme in a mandatory pseudo-header for non-CONNECT requests. Missing, duplicated
+        // through a colliding regular extension header, or unsupported values are transport ambiguity and must not degrade
+        // into scheme-less application requests. HTTP/1 has a fixed adapter-owned scheme and cannot reach this branch.
         if (http2Stream && effectiveScheme == null) {
             write(ctx, GatewayResponse.text(400, "invalid request scheme"), keepAlive);
             return;
