@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.routing.GatewayRequest;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -195,7 +196,9 @@ final class McpRequestValidator {
         boolean sse = false;
         for (String header : headers) {
             if (header == null || header.isBlank()) continue;
-            for (String part : header.split(",")) {
+            List<String> parts = splitOutsideQuotes(header, ',');
+            if (parts == null) return false;
+            for (String part : parts) {
                 String token = part.trim();
                 if (!positiveAcceptQuality(token)) continue;
                 int semicolon = token.indexOf(';');
@@ -209,10 +212,11 @@ final class McpRequestValidator {
     }
 
     private static boolean positiveAcceptQuality(String token) {
-        String[] sections = token.split(";", -1);
+        List<String> sections = splitOutsideQuotes(token, ';');
+        if (sections == null) return false;
         boolean qualitySeen = false;
-        for (int i = 1; i < sections.length; i++) {
-            String parameter = sections[i].trim();
+        for (int i = 1; i < sections.size(); i++) {
+            String parameter = sections.get(i).trim();
             if (parameter.isEmpty()) continue;
             int equals = parameter.indexOf('=');
             if (equals <= 0) {
@@ -232,6 +236,40 @@ final class McpRequestValidator {
             return false;
         }
         return true;
+    }
+
+    /** Split an HTTP list/parameter sequence without treating delimiters inside quoted-string as syntax. */
+    private static List<String> splitOutsideQuotes(String value, char delimiter) {
+        List<String> result = new ArrayList<>();
+        boolean quoted = false;
+        boolean escaped = false;
+        int start = 0;
+        for (int i = 0; i < value.length(); i++) {
+            char ch = value.charAt(i);
+            if (quoted) {
+                if (escaped) {
+                    escaped = false;
+                    continue;
+                }
+                if (ch == '\\') {
+                    escaped = true;
+                    continue;
+                }
+                if (ch == '"') quoted = false;
+                continue;
+            }
+            if (ch == '"') {
+                quoted = true;
+                continue;
+            }
+            if (ch == delimiter) {
+                result.add(value.substring(start, i));
+                start = i + 1;
+            }
+        }
+        if (quoted || escaped) return null;
+        result.add(value.substring(start));
+        return result;
     }
 
     private static String text(JsonNode node, String field) {
