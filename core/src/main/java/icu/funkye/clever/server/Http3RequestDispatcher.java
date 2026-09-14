@@ -9,6 +9,7 @@ import icu.funkye.clever.routing.RouteMatch;
 import icu.funkye.clever.routing.Router;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.ChannelHandlerContext;
+import io.netty.handler.codec.http.HttpMethod;
 import io.netty.handler.codec.http3.DefaultHttp3DataFrame;
 import io.netty.handler.codec.http3.DefaultHttp3HeadersFrame;
 import io.netty.handler.codec.http3.Http3DataFrame;
@@ -125,8 +126,18 @@ final class Http3RequestDispatcher extends Http3RequestStreamInboundHandler {
             write(ctx, GatewayResponse.text(413, "request too large"));
             return;
         }
-        if (method == null || uri == null) {
-            write(ctx, GatewayResponse.text(400, "missing method or path"));
+        if (method == null) {
+            write(ctx, GatewayResponse.text(400, "missing method"));
+            return;
+        }
+        // RFC 9114 regular CONNECT intentionally omits :scheme and :path. Clever does not implement tunneling, so
+        // classify it as a supported HTTP method with an unavailable feature (405), not as malformed pseudo-headers.
+        if (HttpMethod.CONNECT.name().equalsIgnoreCase(method)) {
+            write(ctx, GatewayResponse.text(405, "method not allowed"));
+            return;
+        }
+        if (uri == null) {
+            write(ctx, GatewayResponse.text(400, "missing path"));
             return;
         }
         String effectiveScheme = RequestSchemePolicy.normalize(requestScheme);
