@@ -14,7 +14,10 @@ public final class Router {
     private static final List<String> REQUEST_INTEGRITY_HEADERS = List.of(
             "host", "origin", "authorization", "clever-workload-authorization", "mcp-session-id",
             "mcp-protocol-version", "mcp-method", "mcp-name");
+    private static final List<String> MCP_REPRESENTATION_HEADERS = List.of("content-type", "accept");
     private static final String MCP_PARAM_PREFIX = "mcp-param-";
+    private static final String SERVER_MCP_PREFIX = "/servers/";
+    private static final String SERVER_MCP_SUFFIX = "/mcp";
 
     private final List<Route> routes = new CopyOnWriteArrayList<>();
     private final PlatformRuntimeMetrics metrics;
@@ -108,6 +111,20 @@ public final class Router {
             else headers.put(header, originalValues);
         }
 
+        // Content-Type selects the request representation and Accept declares the client's response capabilities.
+        // On MCP endpoints both belong to the wire contract that McpRequestValidator authorizes, so an HTTP plugin
+        // may observe but never repair, delete, or invent them before protocol validation.
+        if (mcpTransportEndpoint(original.path())) {
+            for (String header : MCP_REPRESENTATION_HEADERS) {
+                List<String> originalValues = original.headerValues(header);
+                List<String> transformedValues = transformed.headerValues(header);
+                if (originalValues.equals(transformedValues)) continue;
+                changed = true;
+                if (originalValues.isEmpty()) headers.remove(header);
+                else headers.put(header, originalValues);
+            }
+        }
+
         // Mcp-Param-* is open-ended by schema, so it cannot be protected by a fixed-name set. Existing wire values
         // are immutable across HTTP_PRE_REQUEST and a plugin must not invent new parameter headers; otherwise the
         // transport metadata can disagree with the JSON-RPC arguments that MCP validation/dispatch authorized.
@@ -126,6 +143,13 @@ public final class Router {
             changed = true;
         }
         return changed ? transformed.withHeaders(headers) : transformed;
+    }
+
+    private static boolean mcpTransportEndpoint(String path) {
+        if ("/mcp".equals(path)) return true;
+        if (path == null || !path.startsWith(SERVER_MCP_PREFIX) || !path.endsWith(SERVER_MCP_SUFFIX)) return false;
+        String id = path.substring(SERVER_MCP_PREFIX.length(), path.length() - SERVER_MCP_SUFFIX.length());
+        return !id.isBlank() && id.indexOf('/') < 0;
     }
 
     private record Route(String method, PathPattern pattern, GatewayHandler handler) {
