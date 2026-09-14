@@ -44,7 +44,7 @@ final class HttpTcpServer {
                             ch.pipeline().addLast("http1-codec", new HttpServerCodec());
                             ch.pipeline().addLast("http1-aggregate", new HttpObjectAggregator(config.maxRequestBytes()));
                             ch.pipeline().addLast("dispatch", new HttpRequestDispatcher(
-                                    businessExecutor, securityGuard, router));
+                                    businessExecutor, securityGuard, router, "http"));
                         }
                     }
                 });
