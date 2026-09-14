@@ -67,11 +67,12 @@ public final class HttpSecurityGuard {
         }
 
         // AppBridge create/RPC bodies are JSON by definition. Content-Type is representation metadata, not a list field:
-        // choosing one value from duplicate fields (or from a comma-joined pseudo-list) can make a proxy/WAF and Clever
-        // parse the same bytes under different semantics. Validate raw and post-plugin requests through this same guard.
+        // choosing one value from duplicate fields (or accepting malformed parameters that another HTTP stack parses
+        // differently) can make a proxy/WAF and Clever disagree about the same bytes. Validate raw and post-plugin
+        // requests through this same strict media-type parser.
         if ("POST".equals(request.method()) && appBridgeSessionEndpoint(request.path())) {
             List<String> contentTypes = request.headerValues("content-type");
-            if (contentTypes.size() != 1 || !isJsonContentType(contentTypes.getFirst())) {
+            if (contentTypes.size() != 1 || !HttpMediaTypes.isApplicationJson(contentTypes.getFirst())) {
                 return GatewayResponse.text(415, "AppBridge requests must use application/json");
             }
         }
@@ -93,13 +94,6 @@ public final class HttpSecurityGuard {
         String id = normalized.substring(
                 APPBRIDGE_SESSION_PREFIX.length(), normalized.length() - APPBRIDGE_RPC_SUFFIX.length());
         return !id.isBlank() && id.indexOf('/') < 0;
-    }
-
-    private static boolean isJsonContentType(String value) {
-        if (value == null || value.isBlank() || value.indexOf(',') >= 0) return false;
-        int semicolon = value.indexOf(';');
-        String mediaType = (semicolon < 0 ? value : value.substring(0, semicolon)).trim();
-        return "application/json".equalsIgnoreCase(mediaType);
     }
 
     private boolean hostAllowed(String hostHeader) {
