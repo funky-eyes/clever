@@ -32,7 +32,11 @@ final class Http2Pipeline {
                 // the HTTP/2 :scheme pseudo-header, preserving the effective URI across TLS-terminating proxies.
                 ch.pipeline().addLast("dispatch", new HttpRequestDispatcher(businessExecutor, securityGuard, router));
             }
-        }).build();
+        })
+                // Netty 4.2.18 keeps RFC 9113 mandatory pseudo-header validation opt-in for compatibility. Clever is an
+                // origin gateway, so malformed requests missing :method/:scheme/:path/:authority must never reach routing.
+                .validateRequiredPseudoHeaders(true)
+                .build();
     }
 
     static ChannelHandler newServerHandler(
