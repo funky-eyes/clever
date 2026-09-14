@@ -81,4 +81,61 @@ class RouterMcpIntegrityHeaderTest {
             assertThat(transformed.header("mcp-name")).isNull();
         }
     }
+
+    @Test
+    void mcpRepresentationHeadersRemainWireAuthoritativeAcrossHttpPlugins() {
+        CleverPlugin rewrite = new CleverPlugin() {
+            @Override public String name() { return "rewrite-mcp-representation"; }
+            @Override public Set<PluginHook> hooks() { return Set.of(PluginHook.HTTP_PRE_REQUEST); }
+            @Override public PluginDecision onHttpPreRequest(HttpPreRequestContext context) {
+                ObjectNode headers = context.headers().deepCopy();
+                headers.put("content-type", "text/plain");
+                headers.put("accept", "*/*");
+                return PluginDecision.allow(headers);
+            }
+        };
+        try (PluginPipeline pipeline = new PluginPipeline(new PluginRegistry(true, List.of(rewrite)),
+                new PluginExecutionSettings(Duration.ofMillis(250), Duration.ofMillis(500), 4))) {
+            Router router = new Router(PlatformRuntimeMetrics.disabled(), TelemetryTracer.disabled(), pipeline);
+            for (String path : List.of("/mcp", "/servers/server-1/mcp")) {
+                GatewayRequest original = new GatewayRequest("POST", path, null, Map.of(
+                        "Content-Type", List.of("application/json"),
+                        "Accept", List.of("application/json", "text/event-stream")), new byte[0], null);
+
+                GatewayRequest transformed = router.beforeHttp(original);
+
+                assertThat(transformed.headerValues("content-type")).as(path).containsExactly("application/json");
+                assertThat(transformed.headerValues("accept")).as(path)
+                        .containsExactly("application/json", "text/event-stream");
+            }
+        }
+    }
+
+    @Test
+    void httpPluginCannotInventMissingMcpAcceptButNonMcpRoutesRemainTransformable() {
+        CleverPlugin rewrite = new CleverPlugin() {
+            @Override public String name() { return "inject-accept"; }
+            @Override public Set<PluginHook> hooks() { return Set.of(PluginHook.HTTP_PRE_REQUEST); }
+            @Override public PluginDecision onHttpPreRequest(HttpPreRequestContext context) {
+                ObjectNode headers = context.headers().deepCopy();
+                headers.put("accept", "application/json, text/event-stream");
+                headers.put("content-type", "application/json");
+                return PluginDecision.allow(headers);
+            }
+        };
+        try (PluginPipeline pipeline = new PluginPipeline(new PluginRegistry(true, List.of(rewrite)),
+                new PluginExecutionSettings(Duration.ofMillis(250), Duration.ofMillis(500), 4))) {
+            Router router = new Router(PlatformRuntimeMetrics.disabled(), TelemetryTracer.disabled(), pipeline);
+
+            GatewayRequest mcp = router.beforeHttp(new GatewayRequest(
+                    "POST", "/mcp", null, Map.of(), new byte[0], null));
+            assertThat(mcp.header("accept")).isNull();
+            assertThat(mcp.header("content-type")).isNull();
+
+            GatewayRequest management = router.beforeHttp(new GatewayRequest(
+                    "POST", "/api/example", null, Map.of(), new byte[0], null));
+            assertThat(management.header("accept")).isEqualTo("application/json, text/event-stream");
+            assertThat(management.header("content-type")).isEqualTo("application/json");
+        }
+    }
 }
