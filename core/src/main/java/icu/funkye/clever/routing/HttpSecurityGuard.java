@@ -24,6 +24,15 @@ public final class HttpSecurityGuard {
     }
 
     public GatewayResponse validate(GatewayRequest request) {
+        return validate(request, null);
+    }
+
+    /**
+     * Validate wire-level HTTP security invariants. requestScheme is the scheme of the transport that delivered the
+     * request (http or https); callers that cannot prove it must pass null, which disables implicit same-origin
+     * authorization and leaves only the explicit CLEVER_ALLOWED_ORIGINS policy.
+     */
+    public GatewayResponse validate(GatewayRequest request, String requestScheme) {
         // All supported HTTP adapters preserve duplicate field values. Headers that select routing, browser origin,
         // or either authenticated security principal are singleton inputs; never let downstream code silently choose
         // the first value while an intermediary/WAF might choose the last one.
@@ -61,7 +70,8 @@ public final class HttpSecurityGuard {
             // treating that semantic list as one wildcard-authorized string would reintroduce multi-value ambiguity after
             // the duplicate-header check. Reject lists and malformed pseudo-origins before consulting '*' or exact values.
             if (!validSerializedOrigin(origin)) return GatewayResponse.text(400, "invalid Origin");
-            if (!(allowedOrigins.contains("*") || allowedOrigins.contains(origin) || sameOrigin(origin, host))) {
+            if (!(allowedOrigins.contains("*") || allowedOrigins.contains(origin)
+                    || sameOrigin(origin, host, requestScheme))) {
                 return GatewayResponse.text(403, "origin not allowed");
             }
         }
@@ -125,18 +135,21 @@ public final class HttpSecurityGuard {
         }
     }
 
-    private static boolean sameOrigin(String origin, String hostHeader) {
-        if (hostHeader == null || hostHeader.isBlank()) return false;
+    private static boolean sameOrigin(String origin, String hostHeader, String requestScheme) {
+        if (hostHeader == null || hostHeader.isBlank() || requestScheme == null) return false;
+        String effectiveScheme = requestScheme.trim().toLowerCase(Locale.ROOT);
+        if (!("http".equals(effectiveScheme) || "https".equals(effectiveScheme))) return false;
         try {
             URI uri = URI.create(origin);
-            String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
-            if (!("http".equals(scheme) || "https".equals(scheme)) || uri.getHost() == null
+            String originScheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
+            if (!effectiveScheme.equals(originScheme) || uri.getHost() == null
                     || uri.getUserInfo() != null || uri.getFragment() != null) return false;
             HostPort requestHost = parseHost(hostHeader);
             if (requestHost == null || !uri.getHost().equalsIgnoreCase(requestHost.host())) return false;
-            int originPort = uri.getPort() >= 0 ? uri.getPort() : ("https".equals(scheme) ? 443 : 80);
-            int requestPort = requestHost.port();
-            return requestPort < 0 ? originPort == 80 || originPort == 443 : requestPort == originPort;
+            int defaultPort = "https".equals(effectiveScheme) ? 443 : 80;
+            int originPort = uri.getPort() >= 0 ? uri.getPort() : defaultPort;
+            int requestPort = requestHost.port() >= 0 ? requestHost.port() : defaultPort;
+            return requestPort == originPort;
         } catch (IllegalArgumentException ignored) {
             return false;
         }
