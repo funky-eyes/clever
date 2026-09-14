@@ -51,18 +51,20 @@ final class HttpRequestDispatcher extends SimpleChannelInboundHandler<FullHttpRe
     @Override
     protected void channelRead0(ChannelHandlerContext ctx, FullHttpRequest nettyRequest) {
         GatewayRequest request = NettyRequestAdapter.copy(nettyRequest, ctx.channel().remoteAddress());
-        String effectiveScheme = effectiveRequestScheme(ctx, nettyRequest);
+        boolean http2Stream = ctx.pipeline().get(Http2StreamFrameToHttpObjectCodec.class) != null;
+        String effectiveScheme = effectiveRequestScheme(nettyRequest, requestScheme, http2Stream);
         boolean keepAlive = HttpUtil.isKeepAlive(nettyRequest);
         businessExecutor.submit(() -> dispatch(request, effectiveScheme))
                 .whenComplete((response, error) -> executeOnEventLoop(ctx, () ->
                         write(ctx, error == null ? response : GatewayResponse.text(500, "internal server error"), keepAlive)));
     }
 
-    private String effectiveRequestScheme(ChannelHandlerContext ctx, FullHttpRequest nettyRequest) {
-        if (requestScheme != null) return requestScheme;
+    static String effectiveRequestScheme(
+            FullHttpRequest nettyRequest, String fixedRequestScheme, boolean http2Stream) {
+        if (fixedRequestScheme != null) return fixedRequestScheme;
         // Http2StreamFrameToHttpObjectCodec translates :scheme to x-http2-scheme. Read it only when this is actually an
         // HTTP/2 stream; an HTTP/1 client-controlled header with the same name must never influence origin identity.
-        if (ctx.pipeline().get(Http2StreamFrameToHttpObjectCodec.class) == null) return null;
+        if (!http2Stream) return null;
         List<String> values = nettyRequest.headers().getAll(HttpConversionUtil.ExtensionHeaderNames.SCHEME.text());
         if (values.size() != 1) return null;
         String value = values.getFirst().trim().toLowerCase(Locale.ROOT);
