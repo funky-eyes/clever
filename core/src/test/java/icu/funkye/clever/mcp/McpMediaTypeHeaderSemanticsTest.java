@@ -48,7 +48,7 @@ class McpMediaTypeHeaderSemanticsTest {
     }
 
     @Test
-    void combinedContentTypeValueIsRejectedWhileJsonParametersRemainValid() throws Exception {
+    void combinedContentTypeValueIsRejectedWhileValidJsonParametersRemainAccepted() throws Exception {
         for (String contentType : List.of(
                 "application/json, text/plain",
                 "application/json; charset=utf-8, text/plain")) {
@@ -62,12 +62,36 @@ class McpMediaTypeHeaderSemanticsTest {
                     .satisfies(error -> assertThat(((McpProtocolException) error).httpStatus()).isEqualTo(415));
         }
 
-        GatewayRequest parameterized = request(Map.of(
-                "content-type", List.of("Application/JSON; charset=utf-8"),
-                "accept", List.of("application/json, text/event-stream"),
-                "mcp-protocol-version", List.of("2026-07-28"),
-                "mcp-method", List.of("tools/list")));
-        assertThat(validator().validate(parameterized).method()).isEqualTo("tools/list");
+        for (String contentType : List.of(
+                "Application/JSON; charset=utf-8",
+                "application/json; profile=\"a,b;c\"")) {
+            GatewayRequest parameterized = request(Map.of(
+                    "content-type", List.of(contentType),
+                    "accept", List.of("application/json, text/event-stream"),
+                    "mcp-protocol-version", List.of("2026-07-28"),
+                    "mcp-method", List.of("tools/list")));
+            assertThat(validator().validate(parameterized).method()).as(contentType).isEqualTo("tools/list");
+        }
+    }
+
+    @Test
+    void malformedContentTypeParametersAreRejectedBeforeJsonParsing() {
+        for (String contentType : List.of(
+                "application/json;",
+                "application/json; charset",
+                "application/json; charset=",
+                "application/json; charset=\"unterminated",
+                "application/json; charset=utf-8; CHARSET=ascii",
+                "application/json; profile=bad value")) {
+            GatewayRequest request = request(Map.of(
+                    "content-type", List.of(contentType),
+                    "accept", List.of("application/json, text/event-stream")));
+
+            assertThatThrownBy(() -> validator().validate(request))
+                    .as(contentType)
+                    .isInstanceOf(McpProtocolException.class)
+                    .satisfies(error -> assertThat(((McpProtocolException) error).httpStatus()).isEqualTo(415));
+        }
     }
 
     @Test
