@@ -38,6 +38,23 @@ class Http3RequestDispatcherHeaderTest {
     }
 
     @Test
+    void reservedHttp2ExtensionNamespaceCannotBeSpoofedOverHttp3() {
+        DefaultHttp3HeadersFrame frame = new DefaultHttp3HeadersFrame();
+        frame.headers().method("POST").scheme("https").path("/mcp").authority("good.example");
+        frame.headers().add("x-http2-scheme", "http");
+        frame.headers().add("x-http2-stream-id", "99");
+        frame.headers().add("x-http2-future-metadata", "spoofed");
+        frame.headers().add("x-test", "visible");
+        Map<String, List<String>> normalized = new LinkedHashMap<>();
+
+        Http3RequestDispatcher.mergeRequestHeaders(normalized, frame.headers());
+
+        assertThat(normalized).doesNotContainKeys(
+                "x-http2-scheme", "x-http2-stream-id", "x-http2-future-metadata");
+        assertThat(normalized.get("x-test")).containsExactly("visible");
+    }
+
+    @Test
     void trailingHeadersCannotInjectAuthenticationOrRepresentationMetadata() {
         DefaultHttp3HeadersFrame initial = new DefaultHttp3HeadersFrame();
         initial.headers().method("POST").scheme("https").path("/appbridge/sessions").authority("good.example");
@@ -51,6 +68,7 @@ class Http3RequestDispatcherHeaderTest {
         trailers.headers().add("content-type", "application/json");
         trailers.headers().add("mcp-session-id", "trailer-session");
         trailers.headers().add("host", "evil.example");
+        trailers.headers().add("x-http2-scheme", "http");
 
         boolean trailersAccepted = Http3RequestDispatcher.mergeInitialRequestHeaders(
                 normalized, trailers.headers(), initialAccepted);
@@ -58,6 +76,7 @@ class Http3RequestDispatcherHeaderTest {
         assertThat(initialAccepted).isTrue();
         assertThat(trailersAccepted).isFalse();
         assertThat(normalized.get("host")).containsExactly("good.example");
-        assertThat(normalized).doesNotContainKeys("authorization", "content-type", "mcp-session-id");
+        assertThat(normalized).doesNotContainKeys(
+                "authorization", "content-type", "mcp-session-id", "x-http2-scheme");
     }
 }
