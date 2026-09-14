@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.routing.GatewayRequest;
+import icu.funkye.clever.routing.HttpMediaTypes;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -39,9 +40,9 @@ final class McpRequestValidator {
             throw new McpProtocolException(405, -32600, "MCP endpoint only accepts POST in protocol 2026-07-28");
         }
         List<String> contentTypes = request.headerValues("content-type");
-        // Content-Type is a singleton representation-metadata field. Never choose one value from conflicting duplicate
-        // fields because an intermediary may choose or combine them differently from Clever.
-        if (contentTypes.size() != 1 || !hasJsonContentType(contentTypes.getFirst())) {
+        // Content-Type is singleton representation metadata. Never choose one value from conflicting duplicate fields or
+        // accept malformed parameters that another intermediary may parse differently from Clever.
+        if (contentTypes.size() != 1 || !HttpMediaTypes.isApplicationJson(contentTypes.getFirst())) {
             throw new McpProtocolException(415, -32600, "MCP requests must use application/json");
         }
         // Accept is a list field and repeated field lines are semantically equivalent to one comma-joined value.
@@ -181,13 +182,6 @@ final class McpRequestValidator {
                         "_meta.io.modelcontextprotocol/clientInfo must contain name and version", id);
             }
         }
-    }
-
-    private static boolean hasJsonContentType(String header) {
-        if (header == null || header.isBlank() || header.indexOf(',') >= 0) return false;
-        int semicolon = header.indexOf(';');
-        String mediaType = (semicolon < 0 ? header : header.substring(0, semicolon)).trim();
-        return "application/json".equalsIgnoreCase(mediaType);
     }
 
     private static boolean acceptsRequiredMediaTypes(List<String> headers) {
