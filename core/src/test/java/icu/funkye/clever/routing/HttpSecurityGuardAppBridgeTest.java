@@ -45,13 +45,14 @@ class HttpSecurityGuardAppBridgeTest {
 
     @Test
     void appBridgePostRequiresExactlyOneJsonContentType() {
+        List<Map<String, List<String>>> invalidHeaders = List.of(
+                Map.of(),
+                Map.of("Content-Type", List.of("text/plain")),
+                Map.of("Content-Type", List.of("application/json", "application/json")),
+                Map.of("Content-Type", List.of("application/json", "text/plain")),
+                Map.of("Content-Type", List.of("application/json, text/plain")));
         for (String path : List.of("/appbridge/sessions", "/appbridge/sessions/bridge-1/rpc")) {
-            for (Map<String, List<String>> headers : List.of(
-                    Map.of(),
-                    Map.of("Content-Type", List.of("text/plain")),
-                    Map.of("Content-Type", List.of("application/json", "application/json")),
-                    Map.of("Content-Type", List.of("application/json", "text/plain")),
-                    Map.of("Content-Type", List.of("application/json, text/plain")))) {
+            for (Map<String, List<String>> headers : invalidHeaders) {
                 GatewayResponse response = guard.validate(unmodifiedRequest("POST", path, headers));
                 assertThat(response).as(path + " " + headers).isNotNull();
                 assertThat(response.status()).as(path + " " + headers).isEqualTo(415);
@@ -128,7 +129,7 @@ class HttpSecurityGuardAppBridgeTest {
                 assertThat(response).as(allowed + " origin=" + origin).isNotNull();
                 assertThat(response.status()).as(allowed + " origin=" + origin).isEqualTo(403);
                 assertThat(new String(response.body(), StandardCharsets.UTF_8))
-                        .as(allowed + " origin=" + origin).contains("origin not allowed");
+                    .as(allowed + " origin=" + origin).contains("origin not allowed");
             }
         }
     }
