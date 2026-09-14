@@ -2,6 +2,7 @@ package icu.funkye.clever.routing;
 
 import icu.funkye.clever.config.CleverConfig;
 import java.net.URI;
+import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 
@@ -48,21 +49,33 @@ public final class HttpSecurityGuard {
         }
 
         String origin = request.header("origin");
-        if (origin == null || origin.isBlank()) return null;
-        // Optional whitespace around an HTTP field value is transport syntax, not part of the serialized Origin.
-        // Normalize it before all policy checks so Netty/proxy whitespace handling cannot change an opaque origin into
-        // a wildcard-authorized value.
-        origin = origin.trim();
-        // An opaque browser origin (sandboxed iframe, data/file URL, etc.) has no trustworthy origin tuple to compare.
-        // It must remain rejected even when the administrator uses '*' for ordinary network origins.
-        if ("null".equals(origin)) return GatewayResponse.text(403, "origin not allowed");
-        // The policy model authorizes one origin tuple. RFC 6454 permits an Origin field to carry an origin-list, but
-        // treating that semantic list as one wildcard-authorized string would reintroduce multi-value ambiguity after
-        // the duplicate-header check. Reject lists and malformed pseudo-origins before consulting '*' or exact values.
-        if (!validSerializedOrigin(origin)) return GatewayResponse.text(400, "invalid Origin");
-        if (allowedOrigins.contains("*") || allowedOrigins.contains(origin)) return null;
-        if (sameOrigin(origin, host)) return null;
-        return GatewayResponse.text(403, "origin not allowed");
+        if (origin != null && !origin.isBlank()) {
+            // Optional whitespace around an HTTP field value is transport syntax, not part of the serialized Origin.
+            // Normalize it before all policy checks so Netty/proxy whitespace handling cannot change an opaque origin into
+            // a wildcard-authorized value.
+            origin = origin.trim();
+            // An opaque browser origin (sandboxed iframe, data/file URL, etc.) has no trustworthy origin tuple to compare.
+            // It must remain rejected even when the administrator uses '*' for ordinary network origins.
+            if ("null".equals(origin)) return GatewayResponse.text(403, "origin not allowed");
+            // The policy model authorizes one origin tuple. RFC 6454 permits an Origin field to carry an origin-list, but
+            // treating that semantic list as one wildcard-authorized string would reintroduce multi-value ambiguity after
+            // the duplicate-header check. Reject lists and malformed pseudo-origins before consulting '*' or exact values.
+            if (!validSerializedOrigin(origin)) return GatewayResponse.text(400, "invalid Origin");
+            if (!(allowedOrigins.contains("*") || allowedOrigins.contains(origin) || sameOrigin(origin, host))) {
+                return GatewayResponse.text(403, "origin not allowed");
+            }
+        }
+
+        // AppBridge create/RPC bodies are JSON by definition. Content-Type is representation metadata, not a list field:
+        // choosing one value from duplicate fields (or from a comma-joined pseudo-list) can make a proxy/WAF and Clever
+        // parse the same bytes under different semantics. Validate raw and post-plugin requests through this same guard.
+        if ("POST".equals(request.method()) && appBridgeSessionEndpoint(request.path())) {
+            List<String> contentTypes = request.headerValues("content-type");
+            if (contentTypes.size() != 1 || !isJsonContentType(contentTypes.getFirst())) {
+                return GatewayResponse.text(415, "AppBridge requests must use application/json");
+            }
+        }
+        return null;
     }
 
     private static GatewayResponse rejectDuplicate(GatewayRequest request, String headerName, String displayName) {
@@ -78,6 +91,13 @@ public final class HttpSecurityGuard {
         }
         String id = path.substring(APPBRIDGE_SESSION_PREFIX.length(), path.length() - APPBRIDGE_RPC_SUFFIX.length());
         return !id.isBlank() && id.indexOf('/') < 0;
+    }
+
+    private static boolean isJsonContentType(String value) {
+        if (value == null || value.isBlank() || value.indexOf(',') >= 0) return false;
+        int semicolon = value.indexOf(';');
+        String mediaType = (semicolon < 0 ? value : value.substring(0, semicolon)).trim();
+        return "application/json".equalsIgnoreCase(mediaType);
     }
 
     private boolean hostAllowed(String hostHeader) {
