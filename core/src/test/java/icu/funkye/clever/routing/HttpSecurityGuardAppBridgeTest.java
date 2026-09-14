@@ -44,6 +44,32 @@ class HttpSecurityGuardAppBridgeTest {
     }
 
     @Test
+    void appBridgePostRequiresExactlyOneJsonContentType() {
+        for (String path : List.of("/appbridge/sessions", "/appbridge/sessions/bridge-1/rpc")) {
+            for (Map<String, List<String>> headers : List.of(
+                    Map.of(),
+                    Map.of("Content-Type", List.of("text/plain")),
+                    Map.of("Content-Type", List.of("application/json", "application/json")),
+                    Map.of("Content-Type", List.of("application/json", "text/plain")),
+                    Map.of("Content-Type", List.of("application/json, text/plain")))) {
+                GatewayResponse response = guard.validate(unmodifiedRequest("POST", path, headers));
+                assertThat(response).as(path + " " + headers).isNotNull();
+                assertThat(response.status()).as(path + " " + headers).isEqualTo(415);
+            }
+
+            assertThat(guard.validate(unmodifiedRequest("POST", path,
+                    Map.of("Content-Type", List.of("Application/JSON; charset=utf-8"))))).isNull();
+        }
+    }
+
+    @Test
+    void appBridgeContentTypeRuleDoesNotLeakToOtherRoutesOrMethods() {
+        assertThat(guard.validate(unmodifiedRequest("POST", "/mcp", Map.of()))).isNull();
+        assertThat(guard.validate(unmodifiedRequest("GET", "/appbridge/sessions", Map.of()))).isNull();
+        assertThat(guard.validate(unmodifiedRequest("POST", "/appbridge/sessions/bridge-1/other", Map.of()))).isNull();
+    }
+
+    @Test
     void duplicateHostValuesAreRejectedBeforeRoutingOnEveryPath() {
         for (String path : List.of("/mcp", "/appbridge/sessions", "/appbridge/sessions/bridge-1/rpc")) {
             GatewayResponse response = guard.validate(request(path, List.of(), List.of("one.example", "two.example")));
@@ -163,6 +189,19 @@ class HttpSecurityGuardAppBridgeTest {
     }
 
     private static GatewayRequest rawRequest(String path, Map<String, List<String>> headers) {
-        return new GatewayRequest("POST", path, null, headers, new byte[0], null);
+        Map<String, List<String>> normalized = new LinkedHashMap<>(headers);
+        if (appBridgeEndpoint(path)) normalized.putIfAbsent("Content-Type", List.of("application/json"));
+        return unmodifiedRequest("POST", path, normalized);
+    }
+
+    private static GatewayRequest unmodifiedRequest(String method, String path, Map<String, List<String>> headers) {
+        return new GatewayRequest(method, path, null, headers, new byte[0], null);
+    }
+
+    private static boolean appBridgeEndpoint(String path) {
+        if ("/appbridge/sessions".equals(path)) return true;
+        if (path == null || !path.startsWith("/appbridge/sessions/") || !path.endsWith("/rpc")) return false;
+        String id = path.substring("/appbridge/sessions/".length(), path.length() - "/rpc".length());
+        return !id.isBlank() && id.indexOf('/') < 0;
     }
 }
