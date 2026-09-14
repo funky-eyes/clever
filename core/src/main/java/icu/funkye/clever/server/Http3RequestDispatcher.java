@@ -38,6 +38,7 @@ final class Http3RequestDispatcher extends Http3RequestStreamInboundHandler {
     private final Map<String, List<String>> headers = new LinkedHashMap<>();
     private String method;
     private String uri;
+    private boolean initialHeadersReceived;
     private boolean tooLarge;
 
     Http3RequestDispatcher(int maxRequestBytes, BusinessExecutor businessExecutor,
@@ -50,10 +51,25 @@ final class Http3RequestDispatcher extends Http3RequestStreamInboundHandler {
 
     @Override
     protected void channelRead(ChannelHandlerContext ctx, Http3HeadersFrame frame) {
-        if (frame.headers().method() != null) method = frame.headers().method().toString();
-        if (frame.headers().path() != null) uri = frame.headers().path().toString();
-        mergeRequestHeaders(headers, frame.headers());
+        Http3Headers source = frame.headers();
+        if (mergeInitialRequestHeaders(headers, source, initialHeadersReceived)) {
+            initialHeadersReceived = true;
+            if (source.method() != null) method = source.method().toString();
+            if (source.path() != null) uri = source.path().toString();
+        }
         ReferenceCountUtil.release(frame);
+    }
+
+    /**
+     * Only the first HEADERS frame defines the request head. Later HEADERS frames are request trailers and must not
+     * become authentication, routing, representation, or MCP metadata. HTTP/1.1 and HTTP/2 adapters likewise expose
+     * only the initial request headers through GatewayRequest, so ignoring trailers here keeps the transports aligned.
+     */
+    static boolean mergeInitialRequestHeaders(
+            Map<String, List<String>> target, Http3Headers source, boolean initialHeadersReceived) {
+        if (initialHeadersReceived) return false;
+        mergeRequestHeaders(target, source);
+        return true;
     }
 
     /**
