@@ -38,6 +38,7 @@ final class Http3RequestDispatcher extends Http3RequestStreamInboundHandler {
     private final Map<String, List<String>> headers = new LinkedHashMap<>();
     private String method;
     private String uri;
+    private String requestScheme;
     private boolean initialHeadersReceived;
     private boolean tooLarge;
 
@@ -56,6 +57,7 @@ final class Http3RequestDispatcher extends Http3RequestStreamInboundHandler {
             initialHeadersReceived = true;
             if (source.method() != null) method = source.method().toString();
             if (source.path() != null) uri = source.path().toString();
+            if (source.scheme() != null) requestScheme = source.scheme().toString();
         }
         ReferenceCountUtil.release(frame);
     }
@@ -131,19 +133,21 @@ final class Http3RequestDispatcher extends Http3RequestStreamInboundHandler {
         String query = uri.contains("?") ? uri.substring(uri.indexOf('?') + 1) : "";
         GatewayRequest request = new GatewayRequest(method, decoder.path(), query, headers,
                 body.toByteArray(), ctx.channel().remoteAddress());
-        businessExecutor.submit(() -> dispatch(request))
+        String effectiveScheme = requestScheme;
+        businessExecutor.submit(() -> dispatch(request, effectiveScheme))
                 .whenComplete((response, error) -> executeOnEventLoop(ctx, () ->
                         write(ctx, error == null ? response : GatewayResponse.text(500, "internal server error"))));
     }
 
-    private GatewayResponse dispatch(GatewayRequest original) throws Exception {
+    private GatewayResponse dispatch(GatewayRequest original, String effectiveScheme) throws Exception {
         // Match HTTP/1.1 and HTTP/2: reject wire-level routing/origin/credential ambiguity before any HTTP plugin
-        // observes the request, then validate the allowed transformed request again before route dispatch.
-        GatewayResponse rawRejected = securityGuard.validate(original);
+        // observes the request, then validate the allowed transformed request again before route dispatch. :scheme is
+        // captured from the initial HTTP/3 HEADERS frame and cannot be rewritten by application-header plugins.
+        GatewayResponse rawRejected = securityGuard.validate(original, effectiveScheme);
         if (rawRejected != null) return router.afterHttp(original, rawRejected);
 
         GatewayRequest request = router.beforeHttp(original);
-        GatewayResponse transformedRejected = securityGuard.validate(request);
+        GatewayResponse transformedRejected = securityGuard.validate(request, effectiveScheme);
         if (transformedRejected != null) return router.afterHttp(request, transformedRejected);
         RouteMatch route = router.lookup(request.method(), request.path());
         if (route == null) return router.afterHttp(request, GatewayResponse.text(404, "not found"));
