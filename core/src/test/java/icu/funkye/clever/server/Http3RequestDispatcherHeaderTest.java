@@ -36,4 +36,28 @@ class Http3RequestDispatcherHeaderTest {
 
         assertThat(normalized.get("host")).containsExactly("good.example", "evil.example");
     }
+
+    @Test
+    void trailingHeadersCannotInjectAuthenticationOrRepresentationMetadata() {
+        DefaultHttp3HeadersFrame initial = new DefaultHttp3HeadersFrame();
+        initial.headers().method("POST").scheme("https").path("/appbridge/sessions").authority("good.example");
+        Map<String, List<String>> normalized = new LinkedHashMap<>();
+
+        boolean initialAccepted = Http3RequestDispatcher.mergeInitialRequestHeaders(
+                normalized, initial.headers(), false);
+
+        DefaultHttp3HeadersFrame trailers = new DefaultHttp3HeadersFrame();
+        trailers.headers().add("authorization", "Bearer trailer-token");
+        trailers.headers().add("content-type", "application/json");
+        trailers.headers().add("mcp-session-id", "trailer-session");
+        trailers.headers().add("host", "evil.example");
+
+        boolean trailersAccepted = Http3RequestDispatcher.mergeInitialRequestHeaders(
+                normalized, trailers.headers(), initialAccepted);
+
+        assertThat(initialAccepted).isTrue();
+        assertThat(trailersAccepted).isFalse();
+        assertThat(normalized.get("host")).containsExactly("good.example");
+        assertThat(normalized).doesNotContainKeys("authorization", "content-type", "mcp-session-id");
+    }
 }
