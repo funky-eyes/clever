@@ -39,6 +39,8 @@ on:
       - core/src/main/java/icu/funkye/clever/server/HttpRequestDispatcher.java
       - core/src/main/java/icu/funkye/clever/server/HttpTcpServer.java
       - core/src/main/java/icu/funkye/clever/server/Http3RequestDispatcher.java
+      - core/src/main/java/icu/funkye/clever/server/NettyRequestAdapter.java
+      - core/src/main/java/icu/funkye/clever/server/RequestTargetParser.java
       - core/src/main/java/icu/funkye/clever/upstream/McpUpstreamClient.java
       - core/src/main/resources/META-INF/services/icu.funkye.clever.persistence.JdbcMigrationModule
       - core/src/main/resources/META-INF/services/icu.funkye.clever.plugins.CleverPlugin
@@ -60,6 +62,7 @@ on:
       - core/src/test/java/icu/funkye/clever/routing/RouterSecurityHeaderTest.java
       - core/src/test/java/icu/funkye/clever/server/Http3RequestDispatcherHeaderTest.java
       - core/src/test/java/icu/funkye/clever/server/HttpRequestDispatcherSchemeTest.java
+      - core/src/test/java/icu/funkye/clever/server/RequestTargetParserTest.java
       - core/src/test/java/icu/funkye/clever/upstream/McpUpstreamClientTest.java
       - core/src/test/java/icu/funkye/clever/upstream/McpUpstreamResponseStrictParsingTest.java
       - core/src/test/java/icu/funkye/clever/upstream/RegistryModelHeaderTransformIntegrationTest.java
@@ -98,7 +101,7 @@ jobs:
       - name: Run MCP Apps and AppBridge regressions
         run: >-
           mvn -B -ntp -pl core
-          -Dtest='AppBridge*Test,McpApps*Test,McpBatchRejectionTest,McpHeaderCodecTest,McpMediaTypeHeaderSemanticsTest,McpUpstreamClientTest,McpUpstreamResponseStrictParsingTest,RegistryModelHeaderTransformIntegrationTest,AuditedAppBridgeScopedMcpServiceTest,GatewayGovernanceCredentialHeaderTest,HttpMediaTypesTest,HttpSecurityGuardAppBridgeTest,HttpSecurityGuardOriginSchemeTest,Http3RequestDispatcherHeaderTest,HttpRequestDispatcherSchemeTest,RequestPathSemanticsTest,RouterMcpIntegrityHeaderTest,RouterSecurityHeaderTest,ExternalMcpPluginHeaderSanitizationTest,JdbcAppBridgeSessionStoreTest'
+          -Dtest='AppBridge*Test,McpApps*Test,McpBatchRejectionTest,McpHeaderCodecTest,McpMediaTypeHeaderSemanticsTest,McpUpstreamClientTest,McpUpstreamResponseStrictParsingTest,RegistryModelHeaderTransformIntegrationTest,AuditedAppBridgeScopedMcpServiceTest,GatewayGovernanceCredentialHeaderTest,HttpMediaTypesTest,HttpSecurityGuardAppBridgeTest,HttpSecurityGuardOriginSchemeTest,Http3RequestDispatcherHeaderTest,HttpRequestDispatcherSchemeTest,RequestPathSemanticsTest,RequestTargetParserTest,RouterMcpIntegrityHeaderTest,RouterSecurityHeaderTest,ExternalMcpPluginHeaderSanitizationTest,JdbcAppBridgeSessionStoreTest'
           test
 
       - name: Run full JVM suite
