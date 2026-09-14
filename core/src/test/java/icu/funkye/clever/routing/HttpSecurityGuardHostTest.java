@@ -2,6 +2,7 @@ package icu.funkye.clever.routing;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -47,7 +48,7 @@ class HttpSecurityGuardHostTest {
         GatewayResponse network = guard.validate(request, "http");
         assertThat(network).isNotNull();
         assertThat(network.status()).isEqualTo(400);
-        assertThat(network.bodyUtf8()).isEqualTo("Host header required");
+        assertThat(new String(network.body(), StandardCharsets.UTF_8)).isEqualTo("Host header required");
 
         assertThat(guard.validate(request)).isNull();
     }
