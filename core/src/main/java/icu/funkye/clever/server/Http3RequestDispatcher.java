@@ -86,8 +86,9 @@ final class Http3RequestDispatcher extends Http3RequestStreamInboundHandler {
         boolean regularHostSeen = false;
         for (var entry : source) {
             String name = entry.getKey().toString().toLowerCase(Locale.ROOT);
-            // Pseudo-headers are transport control data, never application headers. :authority is normalized above.
-            if (name.startsWith(":")) continue;
+            // Pseudo-headers and Netty's x-http2-* conversion namespace are transport control data, never application
+            // headers. Reserve the same namespace on HTTP/3 so clients cannot create protocol-dependent metadata.
+            if (name.startsWith(":") || !TransportHeaderPolicy.exposeToApplication(name)) continue;
             String value = entry.getValue().toString();
             if ("host".equals(name) && authority != null) {
                 if (!regularHostSeen && sameAuthority(authority, value)) {
