@@ -33,12 +33,12 @@ final class CleartextHttp2Initializer {
         HttpServerUpgradeHandler.UpgradeCodecFactory factory = protocol -> {
             if (!AsciiString.contentEquals(Http2CodecUtil.HTTP_UPGRADE_PROTOCOL_NAME, protocol)) return null;
             Http2MultiplexCodec codec = Http2Pipeline.newMultiplexCodec(
-                    config, businessExecutor, securityGuard, router, metrics, "http");
+                    config, businessExecutor, securityGuard, router, metrics);
             return new Http2ServerUpgradeCodec(codec);
         };
         HttpServerUpgradeHandler upgradeHandler = new HttpServerUpgradeHandler(sourceCodec, factory);
         Http2MultiplexCodec priorKnowledgeCodec = Http2Pipeline.newMultiplexCodec(
-                config, businessExecutor, securityGuard, router, metrics, "http");
+                config, businessExecutor, securityGuard, router, metrics);
 
         pipeline.addLast("h2c-detect", new CleartextHttp2ServerUpgradeHandler(
                 sourceCodec, upgradeHandler, priorKnowledgeCodec));
