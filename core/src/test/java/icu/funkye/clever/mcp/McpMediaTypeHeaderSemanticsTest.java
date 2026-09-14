@@ -102,6 +102,41 @@ class McpMediaTypeHeaderSemanticsTest {
         }
     }
 
+    @Test
+    void quotedCommasAndSemicolonsCannotHideZeroQuality() {
+        for (String accept : List.of(
+                "application/json;profile=\"a,b\";q=0, text/event-stream",
+                "application/json;profile=\"a;b\";q=0, text/event-stream")) {
+            GatewayRequest request = request(Map.of(
+                    "content-type", List.of("application/json"),
+                    "accept", List.of(accept)));
+
+            assertThatThrownBy(() -> validator().validate(request))
+                    .as(accept)
+                    .isInstanceOf(McpProtocolException.class)
+                    .satisfies(error -> assertThat(((McpProtocolException) error).httpStatus()).isEqualTo(406));
+        }
+    }
+
+    @Test
+    void quotedParameterTextThatLooksLikeQualityDoesNotChangeActualQuality() throws Exception {
+        GatewayRequest request = validRequest(
+                "application/json;profile=\"a;q=0,b\", text/event-stream;q=1");
+
+        assertThat(validator().validate(request).method()).isEqualTo("tools/list");
+    }
+
+    @Test
+    void unterminatedQuotedAcceptValueIsRejected() {
+        GatewayRequest request = request(Map.of(
+                "content-type", List.of("application/json"),
+                "accept", List.of("application/json;profile=\"unterminated, text/event-stream")));
+
+        assertThatThrownBy(() -> validator().validate(request))
+                .isInstanceOf(McpProtocolException.class)
+                .satisfies(error -> assertThat(((McpProtocolException) error).httpStatus()).isEqualTo(406));
+    }
+
     private static GatewayRequest validRequest(String accept) {
         return request(Map.of(
                 "content-type", List.of("application/json"),
