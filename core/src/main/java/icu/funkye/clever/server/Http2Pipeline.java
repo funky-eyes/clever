@@ -22,24 +22,15 @@ final class Http2Pipeline {
             HttpSecurityGuard securityGuard,
             Router router,
             PlatformRuntimeMetrics metrics) {
-        return newMultiplexCodec(config, businessExecutor, securityGuard, router, metrics, null);
-    }
-
-    static Http2MultiplexCodec newMultiplexCodec(
-            CleverConfig config,
-            BusinessExecutor businessExecutor,
-            HttpSecurityGuard securityGuard,
-            Router router,
-            PlatformRuntimeMetrics metrics,
-            String requestScheme) {
         return Http2MultiplexCodecBuilder.forServer(new ChannelInitializer<Channel>() {
             @Override
             protected void initChannel(Channel ch) {
                 ch.pipeline().addLast("stream-metrics", new NettyChannelMetricsHandler(metrics, "http2_stream"));
                 ch.pipeline().addLast("h2-to-http", new Http2StreamFrameToHttpObjectCodec(true));
                 ch.pipeline().addLast("h2-aggregate", new HttpObjectAggregator(config.maxRequestBytes()));
-                ch.pipeline().addLast("dispatch", new HttpRequestDispatcher(
-                        businessExecutor, securityGuard, router, requestScheme));
+                // No fixed scheme: HttpRequestDispatcher consumes Netty's x-http2-scheme extension generated from
+                // the HTTP/2 :scheme pseudo-header, preserving the effective URI across TLS-terminating proxies.
+                ch.pipeline().addLast("dispatch", new HttpRequestDispatcher(businessExecutor, securityGuard, router));
             }
         }).build();
     }
@@ -50,16 +41,6 @@ final class Http2Pipeline {
             HttpSecurityGuard securityGuard,
             Router router,
             PlatformRuntimeMetrics metrics) {
-        return newServerHandler(config, businessExecutor, securityGuard, router, metrics, null);
-    }
-
-    static ChannelHandler newServerHandler(
-            CleverConfig config,
-            BusinessExecutor businessExecutor,
-            HttpSecurityGuard securityGuard,
-            Router router,
-            PlatformRuntimeMetrics metrics,
-            String requestScheme) {
-        return newMultiplexCodec(config, businessExecutor, securityGuard, router, metrics, requestScheme);
+        return newMultiplexCodec(config, businessExecutor, securityGuard, router, metrics);
     }
 }
