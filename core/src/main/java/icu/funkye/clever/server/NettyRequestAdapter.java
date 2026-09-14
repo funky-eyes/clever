@@ -10,8 +10,6 @@ import java.util.Locale;
 import java.util.Map;
 
 final class NettyRequestAdapter {
-    private static final String NETTY_HTTP2_EXTENSION_PREFIX = "x-http2-";
-
     private NettyRequestAdapter() {}
 
     static GatewayRequest copy(FullHttpRequest request, SocketAddress remoteAddress) {
@@ -22,7 +20,7 @@ final class NettyRequestAdapter {
             // Http2StreamFrameToHttpObjectCodec serializes pseudo-header/stream metadata into x-http2-* extension
             // headers. They are adapter internals, not application headers. Reserve the namespace on every TCP request
             // so an HTTP/1 client cannot spoof transport metadata that an HTTP plugin or handler might accidentally trust.
-            if (name.startsWith(NETTY_HTTP2_EXTENSION_PREFIX)) return;
+            if (!TransportHeaderPolicy.exposeToApplication(name)) return;
             headers.computeIfAbsent(name, ignored -> new ArrayList<>()).add(entry.getValue());
         });
         byte[] body = new byte[request.content().readableBytes()];
