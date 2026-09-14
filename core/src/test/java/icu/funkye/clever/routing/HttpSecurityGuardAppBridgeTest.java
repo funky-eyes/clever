@@ -49,13 +49,19 @@ class HttpSecurityGuardAppBridgeTest {
     }
 
     @Test
-    void appBridgePostRequiresExactlyOneJsonContentType() {
+    void appBridgePostRequiresExactlyOneSyntacticallyValidJsonContentType() {
         List<Map<String, List<String>>> invalidHeaders = List.of(
                 Map.of(),
                 Map.of("Content-Type", List.of("text/plain")),
                 Map.of("Content-Type", List.of("application/json", "application/json")),
                 Map.of("Content-Type", List.of("application/json", "text/plain")),
-                Map.of("Content-Type", List.of("application/json, text/plain")));
+                Map.of("Content-Type", List.of("application/json, text/plain")),
+                Map.of("Content-Type", List.of("application/json;")),
+                Map.of("Content-Type", List.of("application/json; charset")),
+                Map.of("Content-Type", List.of("application/json; charset=")),
+                Map.of("Content-Type", List.of("application/json; charset=\"unterminated")),
+                Map.of("Content-Type", List.of("application/json; charset=utf-8; CHARSET=ascii")),
+                Map.of("Content-Type", List.of("application/json; profile=bad value")));
         for (String path : List.of(
                 "/appbridge/sessions",
                 "/appbridge/sessions/",
@@ -67,8 +73,12 @@ class HttpSecurityGuardAppBridgeTest {
                 assertThat(response.status()).as(path + " " + headers).isEqualTo(415);
             }
 
-            assertThat(guard.validate(unmodifiedRequest("POST", path,
-                    Map.of("Content-Type", List.of("Application/JSON; charset=utf-8"))))).as(path).isNull();
+            for (String contentType : List.of(
+                    "Application/JSON; charset=utf-8",
+                    "application/json; profile=\"a,b;c\"")) {
+                assertThat(guard.validate(unmodifiedRequest("POST", path,
+                        Map.of("Content-Type", List.of(contentType))))).as(path + " " + contentType).isNull();
+            }
         }
     }
 
@@ -209,15 +219,10 @@ class HttpSecurityGuardAppBridgeTest {
     }
 
     private static boolean appBridgeEndpoint(String path) {
-        String normalized = normalizePath(path);
+        String normalized = RequestPathSemantics.normalizeForRouting(path);
         if ("/appbridge/sessions".equals(normalized)) return true;
-        if (normalized == null || !normalized.startsWith("/appbridge/sessions/") || !normalized.endsWith("/rpc")) return false;
+        if (!normalized.startsWith("/appbridge/sessions/") || !normalized.endsWith("/rpc")) return false;
         String id = normalized.substring("/appbridge/sessions/".length(), normalized.length() - "/rpc".length());
         return !id.isBlank() && id.indexOf('/') < 0;
-    }
-
-    private static String normalizePath(String path) {
-        if (path == null || path.isBlank()) return "/";
-        return path.length() > 1 && path.endsWith("/") ? path.substring(0, path.length() - 1) : path;
     }
 }
