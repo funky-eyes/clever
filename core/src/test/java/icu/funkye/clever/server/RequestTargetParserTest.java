@@ -46,7 +46,11 @@ class RequestTargetParserTest {
 
     @Test
     void emptyAndMalformedPercentEncodedTargetsAreRejected() {
-        for (String target : new String[] {"", "   ", "?x=1", "/mcp%", "/mcp%2", "/mcp%GG"}) {
+        for (String target : new String[] {
+                "", "   ", "?x=1",
+                "/mcp%", "/mcp%2", "/mcp%GG",
+                "/mcp?x=%", "/mcp?x=%2", "/mcp?x=%GG"
+        }) {
             assertThatThrownBy(() -> RequestTargetParser.parse(target))
                     .as(target)
                     .isInstanceOf(IllegalArgumentException.class)
