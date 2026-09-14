@@ -354,6 +354,15 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
                 + (grpc.isPresent() ? 1 : 0), "tool", name);
         JsonNode arguments = params.path("arguments");
         if (!arguments.isObject()) arguments = JSON.createObjectNode();
+        if (audience == ToolAudience.MODEL) {
+            ObjectNode definition = grpc.isPresent() ? grpcTools.toolJson(grpc.get())
+                    : a2a.isPresent() ? a2aToolJson(a2a.get())
+                    : local.isPresent() ? toolJson(local.get())
+                    : toolJson(federated.getFirst());
+            // Validate the wire pair before TOOL_PRE_INVOKE. Policy is allowed to transform arguments, but it must
+            // not turn an originally inconsistent client body/header pair into an apparently trusted request.
+            McpHeaderCodec.validateToolCall(definition, arguments, request);
+        }
         String audienceName = audience.name().toLowerCase(java.util.Locale.ROOT);
         String activeTeamId = toolBindingTeamId(federated, local, a2a, grpc);
         try {
@@ -397,7 +406,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
                                        List<ToolRecord> federated) throws Exception {
         if (grpc.isPresent()) {
             ObjectNode definition = grpcTools.toolJson(grpc.get());
-            McpHeaderCodec.validateToolCall(definition, arguments, request);
+            validateToolCallForAudience(definition, arguments, request, audienceName);
             try {
                 return grpcToolResult(grpcTools.invoke(grpc.get(), arguments));
             } catch (GrpcInvocationException failure) {
@@ -412,7 +421,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
             if (a2aExecutor == null) throw new McpServiceException(-32603, "A2A runtime is unavailable");
             A2AAgentRecord agent = a2a.get();
             ObjectNode definition = a2aToolJson(agent);
-            McpHeaderCodec.validateToolCall(definition, arguments, request);
+            validateToolCallForAudience(definition, arguments, request, audienceName);
             JsonNode rawAgentParams = arguments.get("params");
             ObjectNode agentParams = rawAgentParams != null && rawAgentParams.isObject()
                     ? (ObjectNode) rawAgentParams.deepCopy() : JSON.createObjectNode();
@@ -459,8 +468,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         if ("app".equals(audienceName)) {
             return McpHeaderCodec.prepareAppToolCall(definition, arguments, request);
         }
-        McpHeaderCodec.validateToolCall(definition, arguments, request);
-        return request;
+        return McpHeaderCodec.prepareModelToolCall(definition, arguments, request);
     }
 
     @Override
