@@ -31,13 +31,15 @@ final class HttpProtocolNegotiationHandler extends ApplicationProtocolNegotiatio
     @Override
     protected void configurePipeline(ChannelHandlerContext ctx, String protocol) {
         if (ApplicationProtocolNames.HTTP_2.equals(protocol)) {
-            ctx.pipeline().addLast("h2", Http2Pipeline.newServerHandler(config, businessExecutor, securityGuard, router, metrics));
+            ctx.pipeline().addLast("h2", Http2Pipeline.newServerHandler(
+                    config, businessExecutor, securityGuard, router, metrics, "https"));
             return;
         }
         if (ApplicationProtocolNames.HTTP_1_1.equals(protocol)) {
             ctx.pipeline().addLast("http1-codec", new HttpServerCodec());
             ctx.pipeline().addLast("http1-aggregate", new HttpObjectAggregator(config.maxRequestBytes()));
-            ctx.pipeline().addLast("dispatch", new HttpRequestDispatcher(businessExecutor, securityGuard, router));
+            ctx.pipeline().addLast("dispatch", new HttpRequestDispatcher(
+                    businessExecutor, securityGuard, router, "https"));
             return;
         }
         throw new IllegalStateException("Unsupported ALPN protocol: " + protocol);
