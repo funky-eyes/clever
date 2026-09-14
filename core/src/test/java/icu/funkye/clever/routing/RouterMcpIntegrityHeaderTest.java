@@ -97,7 +97,7 @@ class RouterMcpIntegrityHeaderTest {
         try (PluginPipeline pipeline = new PluginPipeline(new PluginRegistry(true, List.of(rewrite)),
                 new PluginExecutionSettings(Duration.ofMillis(250), Duration.ofMillis(500), 4))) {
             Router router = new Router(PlatformRuntimeMetrics.disabled(), TelemetryTracer.disabled(), pipeline);
-            for (String path : List.of("/mcp", "/servers/server-1/mcp")) {
+            for (String path : List.of("/mcp", "/mcp/", "/servers/server-1/mcp", "/servers/server-1/mcp/")) {
                 GatewayRequest original = new GatewayRequest("POST", path, null, Map.of(
                         "Content-Type", List.of("application/json"),
                         "Accept", List.of("application/json", "text/event-stream")), new byte[0], null);
@@ -127,10 +127,12 @@ class RouterMcpIntegrityHeaderTest {
                 new PluginExecutionSettings(Duration.ofMillis(250), Duration.ofMillis(500), 4))) {
             Router router = new Router(PlatformRuntimeMetrics.disabled(), TelemetryTracer.disabled(), pipeline);
 
-            GatewayRequest mcp = router.beforeHttp(new GatewayRequest(
-                    "POST", "/mcp", null, Map.of(), new byte[0], null));
-            assertThat(mcp.header("accept")).isNull();
-            assertThat(mcp.header("content-type")).isNull();
+            for (String path : List.of("/mcp", "/mcp/", "/servers/server-1/mcp", "/servers/server-1/mcp/")) {
+                GatewayRequest mcp = router.beforeHttp(new GatewayRequest(
+                        "POST", path, null, Map.of(), new byte[0], null));
+                assertThat(mcp.header("accept")).as(path).isNull();
+                assertThat(mcp.header("content-type")).as(path).isNull();
+            }
 
             GatewayRequest management = router.beforeHttp(new GatewayRequest(
                     "POST", "/api/example", null, Map.of(), new byte[0], null));
