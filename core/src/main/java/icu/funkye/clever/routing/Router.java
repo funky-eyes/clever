@@ -146,16 +146,11 @@ public final class Router {
     }
 
     private static boolean mcpTransportEndpoint(String path) {
-        String normalized = normalizePath(path);
+        String normalized = RequestPathSemantics.normalizeForRouting(path);
         if ("/mcp".equals(normalized)) return true;
         if (!normalized.startsWith(SERVER_MCP_PREFIX) || !normalized.endsWith(SERVER_MCP_SUFFIX)) return false;
         String id = normalized.substring(SERVER_MCP_PREFIX.length(), normalized.length() - SERVER_MCP_SUFFIX.length());
         return !id.isBlank() && id.indexOf('/') < 0;
-    }
-
-    private static String normalizePath(String path) {
-        if (path == null || path.isBlank()) return "/";
-        return path.length() > 1 && path.endsWith("/") ? path.substring(0, path.length() - 1) : path;
     }
 
     private record Route(String method, PathPattern pattern, GatewayHandler handler) {
@@ -220,7 +215,7 @@ public final class Router {
         }
 
         private static String normalize(String path) {
-            return normalizePath(path);
+            return RequestPathSemantics.normalizeForRouting(path);
         }
 
         private static List<String> split(String path) {
