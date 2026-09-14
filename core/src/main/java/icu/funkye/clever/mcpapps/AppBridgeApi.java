@@ -27,7 +27,9 @@ import java.util.function.LongSupplier;
  * virtual server and re-authorizes the current principal before reusing the normal scoped MCP execution path.
  */
 public final class AppBridgeApi {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = new ObjectMapper()
+            .enable(com.fasterxml.jackson.core.JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
+            .enable(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
     private static final String HOST_SESSION_HEADER = "Mcp-Session-Id";
     private static final String HOST_NAME = "clever";
     private static final String HOST_VERSION = "0.3.0-SNAPSHOT";
