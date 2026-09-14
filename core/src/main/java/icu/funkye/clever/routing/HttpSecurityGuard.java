@@ -85,12 +85,19 @@ public final class HttpSecurityGuard {
     }
 
     private static boolean appBridgeSessionEndpoint(String path) {
-        if ("/appbridge/sessions".equals(path)) return true;
-        if (path == null || !path.startsWith(APPBRIDGE_SESSION_PREFIX) || !path.endsWith(APPBRIDGE_RPC_SUFFIX)) {
+        String normalized = normalizePath(path);
+        if ("/appbridge/sessions".equals(normalized)) return true;
+        if (!normalized.startsWith(APPBRIDGE_SESSION_PREFIX) || !normalized.endsWith(APPBRIDGE_RPC_SUFFIX)) {
             return false;
         }
-        String id = path.substring(APPBRIDGE_SESSION_PREFIX.length(), path.length() - APPBRIDGE_RPC_SUFFIX.length());
+        String id = normalized.substring(
+                APPBRIDGE_SESSION_PREFIX.length(), normalized.length() - APPBRIDGE_RPC_SUFFIX.length());
         return !id.isBlank() && id.indexOf('/') < 0;
+    }
+
+    private static String normalizePath(String path) {
+        if (path == null || path.isBlank()) return "/";
+        return path.length() > 1 && path.endsWith("/") ? path.substring(0, path.length() - 1) : path;
     }
 
     private static boolean isJsonContentType(String value) {
