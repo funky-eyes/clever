@@ -17,7 +17,9 @@ class HttpSecurityGuardAppBridgeTest {
     void duplicateSessionHeaderIsRejectedOnCreateAndRpcEndpoints() {
         for (String path : List.of(
                 "/appbridge/sessions",
-                "/appbridge/sessions/bridge-1/rpc")) {
+                "/appbridge/sessions/",
+                "/appbridge/sessions/bridge-1/rpc",
+                "/appbridge/sessions/bridge-1/rpc/")) {
             GatewayResponse response = guard.validate(request(path, List.of("host-a", "host-b"), List.of()));
 
             assertThat(response).as(path).isNotNull();
@@ -29,11 +31,14 @@ class HttpSecurityGuardAppBridgeTest {
 
     @Test
     void singleOrMissingSessionHeaderKeepsExistingAppBridgeRoutingSemantics() {
-        assertThat(guard.validate(request("/appbridge/sessions", List.of("host-a"), List.of()))).isNull();
-        assertThat(guard.validate(request("/appbridge/sessions/bridge-1/rpc", List.of("host-a"), List.of()))).isNull();
-
-        assertThat(guard.validate(request("/appbridge/sessions", List.of(), List.of()))).isNull();
-        assertThat(guard.validate(request("/appbridge/sessions/bridge-1/rpc", List.of(), List.of()))).isNull();
+        for (String path : List.of(
+                "/appbridge/sessions",
+                "/appbridge/sessions/",
+                "/appbridge/sessions/bridge-1/rpc",
+                "/appbridge/sessions/bridge-1/rpc/")) {
+            assertThat(guard.validate(request(path, List.of("host-a"), List.of()))).as(path).isNull();
+            assertThat(guard.validate(request(path, List.of(), List.of()))).as(path).isNull();
+        }
     }
 
     @Test
@@ -51,7 +56,11 @@ class HttpSecurityGuardAppBridgeTest {
                 Map.of("Content-Type", List.of("application/json", "application/json")),
                 Map.of("Content-Type", List.of("application/json", "text/plain")),
                 Map.of("Content-Type", List.of("application/json, text/plain")));
-        for (String path : List.of("/appbridge/sessions", "/appbridge/sessions/bridge-1/rpc")) {
+        for (String path : List.of(
+                "/appbridge/sessions",
+                "/appbridge/sessions/",
+                "/appbridge/sessions/bridge-1/rpc",
+                "/appbridge/sessions/bridge-1/rpc/")) {
             for (Map<String, List<String>> headers : invalidHeaders) {
                 GatewayResponse response = guard.validate(unmodifiedRequest("POST", path, headers));
                 assertThat(response).as(path + " " + headers).isNotNull();
@@ -59,7 +68,7 @@ class HttpSecurityGuardAppBridgeTest {
             }
 
             assertThat(guard.validate(unmodifiedRequest("POST", path,
-                    Map.of("Content-Type", List.of("Application/JSON; charset=utf-8"))))).isNull();
+                    Map.of("Content-Type", List.of("Application/JSON; charset=utf-8"))))).as(path).isNull();
         }
     }
 
@@ -200,9 +209,15 @@ class HttpSecurityGuardAppBridgeTest {
     }
 
     private static boolean appBridgeEndpoint(String path) {
-        if ("/appbridge/sessions".equals(path)) return true;
-        if (path == null || !path.startsWith("/appbridge/sessions/") || !path.endsWith("/rpc")) return false;
-        String id = path.substring("/appbridge/sessions/".length(), path.length() - "/rpc".length());
+        String normalized = normalizePath(path);
+        if ("/appbridge/sessions".equals(normalized)) return true;
+        if (normalized == null || !normalized.startsWith("/appbridge/sessions/") || !normalized.endsWith("/rpc")) return false;
+        String id = normalized.substring("/appbridge/sessions/".length(), normalized.length() - "/rpc".length());
         return !id.isBlank() && id.indexOf('/') < 0;
+    }
+
+    private static String normalizePath(String path) {
+        if (path == null || path.isBlank()) return "/";
+        return path.length() > 1 && path.endsWith("/") ? path.substring(0, path.length() - 1) : path;
     }
 }
