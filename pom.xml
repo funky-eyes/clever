@@ -21,7 +21,7 @@
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     <maven.compiler.release>21</maven.compiler.release>
     <maven.compiler.parameters>true</maven.compiler.parameters>
-    <netty.version>4.2.17.Final</netty.version>
+    <netty.version>4.2.18.Final</netty.version>
     <jackson.version>2.20.0</jackson.version>
     <jackson-jq.version>1.6.2</jackson-jq.version>
     <slf4j.version>2.0.17</slf4j.version>
