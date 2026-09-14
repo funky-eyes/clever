@@ -53,6 +53,12 @@ public final class HttpSecurityGuard {
         }
 
         String host = request.header("host");
+        // Host is routing/security metadata even when no allowlist is configured. Never allow malformed authorities to
+        // reach plugins/handlers just because CLEVER_ALLOWED_HOSTS is empty; an upstream proxy may have parsed them under
+        // different rules. Missing Host remains a transport-version concern and is enforced by the network adapter.
+        if (host != null && parseHost(host) == null) {
+            return GatewayResponse.text(400, "invalid Host");
+        }
         if (!allowedHosts.isEmpty() && (host == null || !hostAllowed(host))) {
             return GatewayResponse.text(421, "misdirected request");
         }
