@@ -19,6 +19,18 @@ class RequestPathSemanticsTest {
     }
 
     @Test
+    void exactRouterRoutesAcceptSingleTrailingSlashForMcpEndpoints() {
+        Router router = new Router();
+        router.post("/mcp", request -> GatewayResponse.text(200, "ok"));
+        router.post("/servers/{id}/mcp", request -> GatewayResponse.text(200, "ok"));
+
+        assertThat(router.lookup("POST", "/mcp/")).isNotNull();
+        RouteMatch server = router.lookup("POST", "/servers/server-1/mcp/");
+        assertThat(server).isNotNull();
+        assertThat(server.pathParams()).containsEntry("id", "server-1");
+    }
+
+    @Test
     void normalizationDoesNotBroadenRoutingByCanonicalizingOtherPathForms() {
         assertThat(RequestPathSemantics.normalizeForRouting("/mcp//")).isEqualTo("/mcp/");
         assertThat(RequestPathSemantics.normalizeForRouting("/servers//server-1/mcp"))
