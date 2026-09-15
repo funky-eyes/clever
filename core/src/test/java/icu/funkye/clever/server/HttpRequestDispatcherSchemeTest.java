@@ -61,6 +61,17 @@ class HttpRequestDispatcherSchemeTest {
         assertThat(RequestSchemePolicy.normalize("ftp")).isNull();
     }
 
+    @Test
+    void sharedMethodPolicyRejectsOnlyConnectCaseInsensitively() {
+        assertThat(RequestMethodPolicy.unsupportedConnect("CONNECT")).isTrue();
+        assertThat(RequestMethodPolicy.unsupportedConnect("connect")).isTrue();
+        assertThat(RequestMethodPolicy.unsupportedConnect("CoNnEcT")).isTrue();
+        assertThat(RequestMethodPolicy.unsupportedConnect("GET")).isFalse();
+        assertThat(RequestMethodPolicy.unsupportedConnect("CONNECT ")).isFalse();
+        assertThat(RequestMethodPolicy.unsupportedConnect("")).isFalse();
+        assertThat(RequestMethodPolicy.unsupportedConnect(null)).isFalse();
+    }
+
     private static FullHttpRequest request() {
         return new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.POST, "/mcp");
     }
