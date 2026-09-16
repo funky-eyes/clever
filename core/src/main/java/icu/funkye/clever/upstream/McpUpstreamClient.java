@@ -536,11 +536,10 @@ public final class McpUpstreamClient {
         boolean hasResult = event.has("result");
         boolean hasError = event.has("error");
         if (method != null) {
-            if (!method.isTextual() || method.asText().isBlank() || hasResult || hasError) {
-                throw new McpServiceException(-32603, "Upstream SSE data is not a valid JSON-RPC request/notification");
-            }
-            if (id != null && !(id.isTextual() || id.isNumber())) {
-                throw new McpServiceException(-32603, "Upstream SSE JSON-RPC id is invalid");
+            // MCP 2026-07-28 has no server-to-client request channel. Related messages emitted before the terminal
+            // response may be notifications, but any method-bearing message with an id is a protocol-era violation.
+            if (!method.isTextual() || method.asText().isBlank() || id != null || hasResult || hasError) {
+                throw new McpServiceException(-32603, "Upstream SSE data is not a valid JSON-RPC notification");
             }
             JsonNode params = event.get("params");
             if (params != null && !params.isObject()) {
