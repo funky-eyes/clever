@@ -12,6 +12,7 @@ import icu.funkye.clever.governance.GatewayGovernanceService;
 import icu.funkye.clever.governance.GatewayGovernanceStore;
 import icu.funkye.clever.mcp.McpGatewayHandler;
 import icu.funkye.clever.mcp.McpHeaderCodec;
+import icu.funkye.clever.mcp.McpResultSemantics;
 import icu.funkye.clever.mcp.McpServiceException;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.observability.TelemetryTracer;
@@ -340,6 +341,10 @@ public final class McpUpstreamClient {
             throw new McpServiceException(-32603, "Upstream MCP 2026-07-28 result has no resultType");
         }
         String resultType = result.path("resultType").asText();
+        if ("input_required".equals(resultType)) {
+            McpResultSemantics.validateInputRequiredResult(method, result);
+            return result;
+        }
         if (!("complete".equals(resultType) || ("task".equals(resultType) && "tools/call".equals(method)))) {
             throw new McpServiceException(-32603, "Upstream returned invalid resultType for " + method);
         }
