@@ -8,6 +8,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.HttpMediaTypes;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -194,7 +195,9 @@ final class McpRequestValidator {
             if (parts == null) return false;
             for (String part : parts) {
                 String token = part.trim();
-                if (!positiveAcceptQuality(token)) continue;
+                int quality = acceptQuality(token);
+                if (quality < 0) return false;
+                if (quality == 0) continue;
                 int semicolon = token.indexOf(';');
                 String mediaType = (semicolon < 0 ? token : token.substring(0, semicolon)).trim()
                         .toLowerCase(Locale.ROOT);
@@ -205,31 +208,91 @@ final class McpRequestValidator {
         return json && sse;
     }
 
-    private static boolean positiveAcceptQuality(String token) {
+    /** Returns -1 for malformed syntax, 0 for q=0, and 1 for a positive/default quality. */
+    private static int acceptQuality(String token) {
         List<String> sections = splitOutsideQuotes(token, ';');
-        if (sections == null) return false;
-        boolean qualitySeen = false;
+        if (sections == null || sections.isEmpty() || !validMediaRange(sections.getFirst().trim())) return -1;
+        Set<String> parameterNames = new HashSet<>();
+        String quality = null;
         for (int i = 1; i < sections.size(); i++) {
             String parameter = sections.get(i).trim();
-            if (parameter.isEmpty()) continue;
+            if (parameter.isEmpty()) return -1;
             int equals = parameter.indexOf('=');
-            if (equals <= 0) {
-                if ("q".equalsIgnoreCase(parameter)) return false;
+            if (equals <= 0) return -1;
+            String name = parameter.substring(0, equals).trim();
+            if (!token(name)) return -1;
+            String lowerName = name.toLowerCase(Locale.ROOT);
+            if (!parameterNames.add(lowerName)) return -1;
+            String value = parameter.substring(equals + 1).trim();
+            if (!parameterValue(value)) return -1;
+            if (!"q".equals(lowerName)) continue;
+            if (value.startsWith("\"") || !validQValue(value)) return -1;
+            quality = value;
+        }
+        if (quality == null || quality.charAt(0) == '1') return 1;
+        for (int i = 1; i < quality.length(); i++) {
+            char ch = quality.charAt(i);
+            if (ch >= '1' && ch <= '9') return 1;
+        }
+        return 0;
+    }
+
+    private static boolean validMediaRange(String value) {
+        int slash = value.indexOf('/');
+        if (slash <= 0 || slash != value.lastIndexOf('/') || slash == value.length() - 1) return false;
+        String type = value.substring(0, slash);
+        String subtype = value.substring(slash + 1);
+        if ("*".equals(type)) return "*".equals(subtype);
+        return token(type) && ("*".equals(subtype) || token(subtype));
+    }
+
+    private static boolean parameterValue(String value) {
+        if (value.isEmpty()) return false;
+        if (value.charAt(0) != '"') return token(value);
+        if (value.length() < 2 || value.charAt(value.length() - 1) != '"') return false;
+        boolean escaped = false;
+        for (int i = 1; i < value.length() - 1; i++) {
+            char ch = value.charAt(i);
+            if (escaped) {
+                if (!quotedPairChar(ch)) return false;
+                escaped = false;
                 continue;
             }
-            if (!"q".equalsIgnoreCase(parameter.substring(0, equals).trim())) continue;
-            if (qualitySeen) return false;
-            qualitySeen = true;
-            String value = parameter.substring(equals + 1).trim();
-            if (!value.matches("(?:0(?:\\.[0-9]{0,3})?|1(?:\\.0{0,3})?)")) return false;
-            if (value.charAt(0) == '1') continue;
-            for (int j = 1; j < value.length(); j++) {
-                char ch = value.charAt(j);
-                if (ch >= '1' && ch <= '9') return true;
+            if (ch == '\\') {
+                escaped = true;
+                continue;
             }
-            return false;
+            if (!quotedTextChar(ch)) return false;
         }
+        return !escaped;
+    }
+
+    private static boolean validQValue(String value) {
+        return value.matches("(?:0(?:\\.[0-9]{0,3})?|1(?:\\.0{0,3})?)");
+    }
+
+    private static boolean token(String value) {
+        if (value == null || value.isEmpty()) return false;
+        for (int i = 0; i < value.length(); i++) if (!tokenChar(value.charAt(i))) return false;
         return true;
+    }
+
+    private static boolean tokenChar(char ch) {
+        return (ch >= '0' && ch <= '9')
+                || (ch >= 'A' && ch <= 'Z')
+                || (ch >= 'a' && ch <= 'z')
+                || switch (ch) {
+                    case '!', '#', '$', '%', '&', '\'', '*', '+', '-', '.', '^', '_', '`', '|', '~' -> true;
+                    default -> false;
+                };
+    }
+
+    private static boolean quotedTextChar(char ch) {
+        return ch == '\t' || ch == ' ' || ch == '!' || (ch >= '#' && ch <= '[') || (ch >= ']' && ch <= '~');
+    }
+
+    private static boolean quotedPairChar(char ch) {
+        return ch == '\t' || ch == ' ' || (ch >= '!' && ch <= '~');
     }
 
     /** Split an HTTP list/parameter sequence without treating delimiters inside quoted-string as syntax. */
