@@ -27,8 +27,7 @@ class McpResultSemanticsTest {
 
     @Test
     void acceptsEmbeddedInputRequestsAndOpaqueStateWithoutInterpretingState() throws Exception {
-        ObjectNode result = JSON.createObjectNode();
-        result.put("resultType", "input_required");
+        ObjectNode result = inputRequiredOnly();
         ObjectNode requests = result.putObject("inputRequests");
         requests.putObject("confirm")
                 .put("method", "elicitation/create")
@@ -50,12 +49,11 @@ class McpResultSemanticsTest {
     void rejectsMalformedInputRequiredShape() {
         for (ObjectNode result : List.of(
                 inputRequiredOnly(),
-                withRequests(JSON.createObjectNode()),
-                withRequestState(JSON.createObjectNode().put("requestState", 42)),
-                withRequests(JSON.createObjectNode().putObject("inputRequests").put("bad", "not-a-request")),
-                withRequests(JSON.createObjectNode().putObject("inputRequests").putObject("bad").put("method", "tools/call")),
-                withRequests(JSON.createObjectNode().putObject("inputRequests").putObject("bad")
-                        .put("method", "elicitation/create").putArray("params")))) {
+                emptyInputRequests(),
+                numericRequestState(),
+                inputRequestValue("not-a-request"),
+                inputRequest("tools/call", JSON.createObjectNode()),
+                inputRequest("elicitation/create", JSON.createArrayNode()))) {
             assertThatThrownBy(() -> McpResultSemantics.validateInputRequiredResult("tools/call", result))
                     .as(result.toString())
                     .isInstanceOf(McpServiceException.class)
@@ -73,13 +71,29 @@ class McpResultSemanticsTest {
         return JSON.createObjectNode().put("resultType", "input_required");
     }
 
-    private static ObjectNode withRequests(ObjectNode fields) {
+    private static ObjectNode emptyInputRequests() {
         ObjectNode result = inputRequiredOnly();
-        fields.fields().forEachRemaining(entry -> result.set(entry.getKey(), entry.getValue()));
+        result.putObject("inputRequests");
         return result;
     }
 
-    private static ObjectNode withRequestState(ObjectNode fields) {
-        return withRequests(fields);
+    private static ObjectNode numericRequestState() {
+        ObjectNode result = inputRequiredOnly();
+        result.put("requestState", 42);
+        return result;
+    }
+
+    private static ObjectNode inputRequestValue(String value) {
+        ObjectNode result = inputRequiredOnly();
+        result.putObject("inputRequests").put("bad", value);
+        return result;
+    }
+
+    private static ObjectNode inputRequest(String method, com.fasterxml.jackson.databind.JsonNode params) {
+        ObjectNode result = inputRequiredOnly();
+        ObjectNode request = result.putObject("inputRequests").putObject("bad");
+        request.put("method", method);
+        request.set("params", params);
+        return result;
     }
 }
