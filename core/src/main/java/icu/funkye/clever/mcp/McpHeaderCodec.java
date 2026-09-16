@@ -189,7 +189,7 @@ public final class McpHeaderCodec {
         }
         for (int i = 0; i < value.length(); i++) {
             char c = value.charAt(i);
-            if (!(c >= 0x20 && c <= 0x7E)) {
+            if (!((c >= 0x20 && c <= 0x7E) || c == '\t')) {
                 throw new IllegalArgumentException("header contains a non-ASCII/control character");
             }
         }
@@ -203,7 +203,7 @@ public final class McpHeaderCodec {
         if (value.startsWith(BASE64_PREFIX) && value.endsWith(BASE64_SUFFIX)) return true;
         for (int i = 0; i < value.length(); i++) {
             char c = value.charAt(i);
-            if (!(c >= 0x20 && c <= 0x7E)) return true;
+            if (!((c >= 0x20 && c <= 0x7E) || c == '\t')) return true;
         }
         return false;
     }
