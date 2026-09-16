@@ -127,6 +127,36 @@ class McpMediaTypeHeaderSemanticsTest {
     }
 
     @Test
+    void malformedNonQualityAcceptParametersFailClosed() {
+        for (String accept : List.of(
+                "application/json; profile, text/event-stream",
+                "application/json; profile=, text/event-stream",
+                "application/json; profile=bad value, text/event-stream",
+                "application/json; profile=one; PROFILE=two, text/event-stream",
+                "application/json; profile=\"ok\"junk, text/event-stream",
+                "application/json, text/event-stream; extension=bad value")) {
+            GatewayRequest request = request(Map.of(
+                    "content-type", List.of("application/json"),
+                    "accept", List.of(accept)));
+
+            assertThatThrownBy(() -> validator().validate(request))
+                    .as(accept)
+                    .isInstanceOf(McpProtocolException.class)
+                    .satisfies(error -> assertThat(((McpProtocolException) error).httpStatus()).isEqualTo(406));
+        }
+    }
+
+    @Test
+    void validAcceptParametersAndWildcardRangesRemainAccepted() throws Exception {
+        for (String accept : List.of(
+                "application/json; profile=compact, text/event-stream; charset=\"utf-8\"",
+                "*/*;q=0.1, application/json;profile=\"a,b;c\", text/event-stream;q=1",
+                "application/*;q=0.2, application/json, text/event-stream")) {
+            assertThat(validator().validate(validRequest(accept)).method()).as(accept).isEqualTo("tools/list");
+        }
+    }
+
+    @Test
     void quotedCommasAndSemicolonsCannotHideZeroQuality() {
         for (String accept : List.of(
                 "application/json;profile=\"a,b\";q=0, text/event-stream",
