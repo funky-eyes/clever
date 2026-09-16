@@ -20,6 +20,23 @@ class HttpMediaTypesTest {
     }
 
     @Test
+    void acceptsSseWithTheSameStrictParameterGrammar() {
+        for (String value : List.of(
+                "text/event-stream",
+                "Text/Event-Stream; charset=utf-8",
+                "text/event-stream; profile=\"a,b;c\"")) {
+            assertThat(HttpMediaTypes.isTextEventStream(value)).as(value).isTrue();
+        }
+        for (String value : List.of(
+                "text/event-stream;",
+                "text/event-stream; charset",
+                "text/event-stream; charset=bad value",
+                "text/event-stream; charset=utf-8; CHARSET=ascii")) {
+            assertThat(HttpMediaTypes.isTextEventStream(value)).as(value).isFalse();
+        }
+    }
+
+    @Test
     void rejectsMalformedOrAmbiguousJsonMediaTypeParameters() {
         for (String value : List.of(
                 "application/json, text/plain",
