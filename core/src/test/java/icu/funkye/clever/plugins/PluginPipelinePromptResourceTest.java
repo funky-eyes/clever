@@ -9,6 +9,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.time.Duration;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 
 class PluginPipelinePromptResourceTest {
@@ -55,6 +56,49 @@ class PluginPipelinePromptResourceTest {
             assertThat(filtered.path("contents").get(0).path("text").asText()).isEqualTo("one-filtered");
             assertThat(filtered.path("contents").get(1).path("text").asText()).isEqualTo("two-filtered");
         }
+    }
+
+    @Test void inputRequiredBypassesFinalResultAndRetryHooksWithoutMutation() throws Exception {
+        AtomicInteger toolPost = new AtomicInteger();
+        AtomicInteger toolRetry = new AtomicInteger();
+        AtomicInteger promptPost = new AtomicInteger();
+        AtomicInteger resourcePost = new AtomicInteger();
+        CleverPlugin plugin = new CleverPlugin() {
+            public String name(){return "must-not-see-input-required";}
+            public Set<PluginHook> hooks(){return Set.of(
+                    PluginHook.TOOL_POST_INVOKE, PluginHook.PROMPT_POST_FETCH, PluginHook.RESOURCE_POST_FETCH);}
+            public PluginDecision onToolPostInvoke(ToolPostInvokeContext c){
+                toolPost.incrementAndGet();
+                return PluginDecision.deny("interim result must not reach tool post hook");
+            }
+            public ToolRetryDirective onToolRetry(ToolPostInvokeContext c, int attempt, JsonNode config){
+                toolRetry.incrementAndGet();
+                return ToolRetryDirective.retryAfter(1);
+            }
+            public PluginDecision onPromptPostFetch(PromptPostFetchContext c){
+                promptPost.incrementAndGet();
+                return PluginDecision.deny("interim result must not reach prompt post hook");
+            }
+            public PluginDecision onResourcePostFetch(ResourcePostFetchContext c){
+                resourcePost.incrementAndGet();
+                return PluginDecision.deny("interim result must not reach resource post hook");
+            }
+        };
+        ObjectNode interim = JSON.createObjectNode()
+                .put("resultType", "input_required")
+                .put("requestState", " opaque-state ");
+        ObjectNode arguments = JSON.createObjectNode().put("x", 1);
+
+        try (PluginPipeline p = pipeline(plugin, Duration.ofMillis(500))) {
+            assertThat(p.afterTool("helper", arguments, interim, null, "s", "model")).isEqualTo(interim);
+            assertThat(p.retryAfterTool("helper", arguments, interim, null, "s", "model", null, 0).retry()).isFalse();
+            assertThat(p.afterPrompt("prompt", arguments, interim, null, "s", "model")).isEqualTo(interim);
+            assertThat(p.afterResource("demo://r", interim, null, "s", "model")).isEqualTo(interim);
+        }
+        assertThat(toolPost).hasValue(0);
+        assertThat(toolRetry).hasValue(0);
+        assertThat(promptPost).hasValue(0);
+        assertThat(resourcePost).hasValue(0);
     }
 
     @Test void disabledPipelineStillRejectsMalformedResourceContents() {
