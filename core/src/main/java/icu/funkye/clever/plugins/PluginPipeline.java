@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.auth.Principal;
+import icu.funkye.clever.mcp.McpResultSemantics;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
 import java.net.InetSocketAddress;
@@ -127,6 +128,7 @@ public final class PluginPipeline implements AutoCloseable {
     public JsonNode afterTool(String name, JsonNode arguments, JsonNode result, Principal principal,
                               String serverId, String audience, String activeTeamId) throws PluginExecutionException {
         JsonNode current = result == null ? null : result.deepCopy();
+        if (McpResultSemantics.isInputRequired(current)) return current;
         TaskEnvelope taskEnvelope = TaskEnvelope.capture(current);
         if (executor == null) return current;
         long stageDeadline = deadlineAfter(stageTimeout);
@@ -164,6 +166,7 @@ public final class PluginPipeline implements AutoCloseable {
     public ToolRetryDirective retryAfterTool(String name, JsonNode arguments, JsonNode result, Principal principal,
                                              String serverId, String audience, String activeTeamId, int attempt)
             throws PluginExecutionException {
+        if (McpResultSemantics.isInputRequired(result)) return ToolRetryDirective.none();
         if (executor == null) return ToolRetryDirective.none();
         long stageDeadline = deadlineAfter(stageTimeout);
         for (ToolExecution execution : toolExecutions(PluginHook.TOOL_POST_INVOKE, activeTeamId, name)) {
@@ -280,6 +283,7 @@ public final class PluginPipeline implements AutoCloseable {
     public JsonNode afterPrompt(String name, JsonNode arguments, JsonNode result, Principal principal,
                                 String serverId, String audience) throws PluginExecutionException {
         JsonNode current = requireObject(result == null ? null : result.deepCopy(), "prompt result");
+        if (McpResultSemantics.isInputRequired(current)) return current;
         if (executor == null) return current;
         long stageDeadline = deadlineAfter(stageTimeout);
         for (PluginRegistry.RuntimePlugin runtime : registry.runtimePlugins(PluginHook.PROMPT_POST_FETCH)) {
@@ -341,6 +345,7 @@ public final class PluginPipeline implements AutoCloseable {
     public JsonNode afterResource(String uri, JsonNode result, Principal principal, String serverId, String audience)
             throws PluginExecutionException {
         JsonNode copied = requireObject(result == null ? null : result.deepCopy(), "resource result");
+        if (McpResultSemantics.isInputRequired(copied)) return copied;
         ObjectNode current = (ObjectNode) copied;
         JsonNode rawContents = current.get("contents");
         if (rawContents == null || !rawContents.isArray()) {
