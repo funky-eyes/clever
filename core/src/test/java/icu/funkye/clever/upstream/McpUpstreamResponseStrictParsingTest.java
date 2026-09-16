@@ -73,6 +73,8 @@ class McpUpstreamResponseStrictParsingTest {
         for (String error : List.of(
                 "null",
                 "{\"code\":\"-32042\",\"message\":\"denied\"}",
+                "{\"code\":-32042.5,\"message\":\"denied\"}",
+                "{\"code\":2147483648,\"message\":\"denied\"}",
                 "{\"code\":-32042}",
                 "{\"code\":-32042,\"message\":42}")) {
             String body = "{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"error\":" + error + "}";
