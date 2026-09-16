@@ -94,6 +94,7 @@ final class McpRequestValidator {
         if (!notification) {
             validateRequestMetadataHeaders(request, params, method, id);
             validatePerRequestMeta(params, id);
+            validateMultiRoundTripRetry(method, params, id);
         }
 
         if ("initialize".equals(method) || "notifications/initialized".equals(method)) {
@@ -161,6 +162,15 @@ final class McpRequestValidator {
         if (request.headerValues(name).size() > 1) {
             throw new McpProtocolException(400, HEADER_MISMATCH,
                     displayName + " must appear exactly once", id);
+        }
+    }
+
+    private static void validateMultiRoundTripRetry(String method, JsonNode params, JsonNode id)
+            throws McpProtocolException {
+        try {
+            McpResultSemantics.validateRetryParams(method, params);
+        } catch (McpServiceException e) {
+            throw new McpProtocolException(400, e.code(), e.getMessage(), id, e.data());
         }
     }
 
