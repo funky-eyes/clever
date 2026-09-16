@@ -38,8 +38,8 @@ public final class McpResultSemantics {
         boolean hasState = requestState != null;
 
         if (hasRequests) {
-            if (!inputRequests.isObject() || inputRequests.isEmpty()) {
-                throw invalidResult("inputRequests must be a non-empty object when present");
+            if (!inputRequests.isObject()) {
+                throw invalidResult("inputRequests must be an object when present");
             }
             Iterator<Map.Entry<String, JsonNode>> fields = inputRequests.fields();
             while (fields.hasNext()) {
