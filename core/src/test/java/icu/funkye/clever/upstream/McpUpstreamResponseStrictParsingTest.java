@@ -47,6 +47,33 @@ class McpUpstreamResponseStrictParsingTest {
     }
 
     @Test
+    void sseRejectsSyntacticJsonThatIsNotAJsonRpcMessage() {
+        String finalResponse = completeResponse();
+        for (String invalid : List.of(
+                "{\"garbage\":true}",
+                "{\"jsonrpc\":\"1.0\",\"method\":\"notifications/message\"}",
+                "{\"jsonrpc\":\"2.0\",\"method\":42}",
+                "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\",\"result\":{}}",
+                "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\",\"id\":{},\"params\":{}}",
+                "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\",\"params\":[]}")) {
+            String stream = "data: " + invalid + "\n\n" + "data: " + finalResponse + "\n\n";
+            assertThatThrownBy(() -> invokeResponse("text/event-stream", stream))
+                    .as(invalid)
+                    .isInstanceOf(McpServiceException.class)
+                    .hasMessageContaining("Upstream SSE");
+        }
+    }
+
+    @Test
+    void validSseNotificationBeforeFinalResponseRemainsAccepted() throws Exception {
+        String notification = "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\","
+                + "\"params\":{\"level\":\"info\"}}";
+        String stream = "data: " + notification + "\n\n" + "data: " + completeResponse() + "\n\n";
+
+        assertThat(invokeResponse("text/event-stream", stream).path("resultType").asText()).isEqualTo("complete");
+    }
+
+    @Test
     void responseIdTypeMustExactlyMatchTheStringRequestId() {
         String body = "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"resultType\":\"complete\"}}";
 
