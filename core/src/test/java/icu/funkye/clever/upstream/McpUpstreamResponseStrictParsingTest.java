@@ -95,8 +95,12 @@ class McpUpstreamResponseStrictParsingTest {
     }
 
     @Test
-    void duplicateContentTypeResponseFieldsAreRejected() {
-        String response = "{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"result\":{\"resultType\":\"complete\"}}";
+    void missingOrDuplicateContentTypeResponseFieldsAreRejected() {
+        String response = completeResponse();
+        assertThatThrownBy(() -> invokeResponse(List.of(), response))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("missing Content-Type");
+
         for (List<String> values : List.of(
                 List.of("application/json", "application/json"),
                 List.of("application/json", "text/event-stream"))) {
@@ -108,8 +112,37 @@ class McpUpstreamResponseStrictParsingTest {
     }
 
     @Test
+    void malformedContentTypeParametersAreRejected() {
+        String response = completeResponse();
+        for (String contentType : List.of(
+                "application/json;",
+                "application/json; profile",
+                "application/json; profile=",
+                "application/json; profile=bad value",
+                "application/json; charset=utf-8; CHARSET=ascii",
+                "text/event-stream; charset=\"unterminated",
+                "text/event-stream; profile=bad value")) {
+            String body = contentType.startsWith("text/event-stream")
+                    ? "data: " + response + "\n\n" : response;
+            assertThatThrownBy(() -> invokeResponse(contentType, body))
+                    .as(contentType)
+                    .isInstanceOf(McpServiceException.class)
+                    .hasMessageContaining("Content-Type");
+        }
+    }
+
+    @Test
+    void validParameterizedJsonAndSseContentTypesRemainAccepted() throws Exception {
+        String response = completeResponse();
+        assertThat(invokeResponse("Application/JSON; charset=utf-8", response)
+                .path("resultType").asText()).isEqualTo("complete");
+        assertThat(invokeResponse("Text/Event-Stream; charset=\"utf-8\"", "data: " + response + "\n\n")
+                .path("resultType").asText()).isEqualTo("complete");
+    }
+
+    @Test
     void sseStreamRejectsMoreThanOneFinalResponseForTheRequest() {
-        String first = "{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"result\":{\"resultType\":\"complete\"}}";
+        String first = completeResponse();
         String second = "{\"jsonrpc\":\"2.0\",\"id\":\"1\","
                 + "\"error\":{\"code\":-32001,\"message\":\"late error\"}}";
         String stream = "data: " + first + "\n\n" + "data: " + second + "\n\n";
@@ -121,7 +154,7 @@ class McpUpstreamResponseStrictParsingTest {
 
     @Test
     void validJsonAndSseResponsesRemainAccepted() throws Exception {
-        String response = "{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"result\":{\"resultType\":\"complete\"}}";
+        String response = completeResponse();
         assertThat(invokeResponse("application/json", response).path("resultType").asText()).isEqualTo("complete");
         assertThat(invokeResponse("text/event-stream", "data: " + response + "\n\n")
                 .path("resultType").asText()).isEqualTo("complete");
@@ -164,5 +197,9 @@ class McpUpstreamResponseStrictParsingTest {
         } finally {
             server.stop(0);
         }
+    }
+
+    private static String completeResponse() {
+        return "{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"result\":{\"resultType\":\"complete\"}}";
     }
 }
