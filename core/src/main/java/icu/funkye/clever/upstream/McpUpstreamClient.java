@@ -145,6 +145,16 @@ public final class McpUpstreamClient {
                       PlatformRuntimeMetrics metrics, TelemetryTracer tracer,
                       PerUserCredentialProvider perUserCredentialProvider,
                       IdentityPropagationSettings identityPropagation, IdentityPropagationSigner identitySigner) {
+        this(client, requestTimeout, maxResponseBytes, targetPolicy, oauthTokenProvider, metrics, tracer,
+                perUserCredentialProvider, identityPropagation, identitySigner, null);
+    }
+
+    McpUpstreamClient(HttpClient client, Duration requestTimeout, int maxResponseBytes,
+                      UpstreamTargetPolicy targetPolicy, GatewayOAuthTokenProvider oauthTokenProvider,
+                      PlatformRuntimeMetrics metrics, TelemetryTracer tracer,
+                      PerUserCredentialProvider perUserCredentialProvider,
+                      IdentityPropagationSettings identityPropagation, IdentityPropagationSigner identitySigner,
+                      GatewayGovernanceService governance) {
         this.client = java.util.Objects.requireNonNull(client, "client");
         this.requestTimeout = java.util.Objects.requireNonNull(requestTimeout, "requestTimeout");
         this.maxResponseBytes = maxResponseBytes;
@@ -153,7 +163,7 @@ public final class McpUpstreamClient {
         this.perUserCredentialProvider = java.util.Objects.requireNonNull(perUserCredentialProvider, "perUserCredentialProvider");
         this.identityPropagation = java.util.Objects.requireNonNull(identityPropagation, "identityPropagation");
         this.identitySigner = java.util.Objects.requireNonNull(identitySigner, "identitySigner");
-        this.governance = null;
+        this.governance = governance;
         this.metrics = java.util.Objects.requireNonNull(metrics, "metrics");
         this.tracer = java.util.Objects.requireNonNull(tracer, "tracer");
     }
@@ -318,37 +328,48 @@ public final class McpUpstreamClient {
                     oauthCredential == null ? null : oauthCredential.accessToken());
         }
 
+        JsonNode envelope;
+        JsonNode result = null;
+        try {
+            envelope = parseResponseEnvelope(response, response.body(), requestId);
+            if (envelope.has("result")) {
+                result = envelope.get("result");
+                validateResultShape(method, result);
+            }
+        } catch (McpServiceException protocolFailure) {
+            if (governance != null) governance.recordCall(gateway.id(), false);
+            throw protocolFailure;
+        }
+
         if (governance != null) {
             governance.recordCall(gateway.id(), !GatewayGovernanceService.circuitFailureStatus(response.statusCode()));
         }
 
-        JsonNode envelope = parseResponseEnvelope(response, response.body(), requestId);
         JsonNode error = envelope.path("error");
         if (error.isObject()) {
-            int code = error.path("code").canConvertToInt() ? error.path("code").asInt() : -32000;
-            String message = error.path("message").asText("Upstream MCP error");
+            int code = error.path("code").asInt();
+            String message = error.path("message").asText();
             throw new McpServiceException(code, message, error.get("data"));
         }
         if (response.statusCode() < 200 || response.statusCode() >= 300) {
             throw new McpServiceException(-32001,
                     "Upstream gateway returned HTTP " + response.statusCode());
         }
-        if (!envelope.has("result")) {
-            throw new McpServiceException(-32603, "Upstream JSON-RPC response has no result");
-        }
-        JsonNode result = envelope.get("result");
-        if (!result.isObject() || !result.path("resultType").isTextual()) {
+        return result;
+    }
+
+    private static void validateResultShape(String method, JsonNode result) throws McpServiceException {
+        if (result == null || !result.isObject() || !result.path("resultType").isTextual()) {
             throw new McpServiceException(-32603, "Upstream MCP 2026-07-28 result has no resultType");
         }
         String resultType = result.path("resultType").asText();
         if ("input_required".equals(resultType)) {
             McpResultSemantics.validateInputRequiredResult(method, result);
-            return result;
+            return;
         }
         if (!("complete".equals(resultType) || ("task".equals(resultType) && "tools/call".equals(method)))) {
             throw new McpServiceException(-32603, "Upstream returned invalid resultType for " + method);
         }
-        return result;
     }
 
     public JsonNode invoke(GatewayRecord gateway, String method) throws Exception {
