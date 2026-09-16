@@ -54,6 +54,7 @@ class McpUpstreamResponseStrictParsingTest {
                 "{\"jsonrpc\":\"1.0\",\"method\":\"notifications/message\"}",
                 "{\"jsonrpc\":\"2.0\",\"method\":42}",
                 "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\",\"result\":{}}",
+                "{\"jsonrpc\":\"2.0\",\"id\":\"server-1\",\"method\":\"elicitation/create\",\"params\":{}}",
                 "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\",\"id\":{},\"params\":{}}",
                 "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\",\"params\":[]}")) {
             String stream = "data: " + invalid + "\n\n" + "data: " + finalResponse + "\n\n";
