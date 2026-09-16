@@ -32,7 +32,7 @@ jobs:
       - name: Run MCP Apps and AppBridge regressions
         run: >-
           mvn -B -ntp -pl core
-          -Dtest='AppBridge*Test,McpApps*Test,McpBatchRejectionTest,McpHeaderCodec*Test,McpMediaTypeHeaderSemanticsTest,McpUpstreamClientTest,McpUpstreamResponseStrictParsingTest,RegistryModelHeaderTransformIntegrationTest,AuditedAppBridgeScopedMcpServiceTest,GatewayGovernanceCredentialHeaderTest,HttpMediaTypesTest,HttpSecurityGuardAppBridgeTest,HttpSecurityGuardHostTest,HttpSecurityGuardOriginSchemeTest,Http3RequestDispatcherHeaderTest,HttpRequestDispatcherSchemeTest,NettyRequestAdapterTest,RequestPathSemanticsTest,RequestTargetParserTest,RouterMcpIntegrityHeaderTest,RouterSecurityHeaderTest,ExternalMcpPluginHeaderSanitizationTest,JdbcAppBridgeSessionStoreTest'
+          -Dtest='AppBridge*Test,McpApps*Test,McpBatchRejectionTest,McpHeaderCodec*Test,McpMediaTypeHeaderSemanticsTest,McpMrtrRetryValidationTest,McpResultSemanticsTest,McpUpstream*Test,PluginPipelinePromptResourceTest,RegistryModelHeaderTransformIntegrationTest,AuditedAppBridgeScopedMcpServiceTest,GatewayGovernanceCredentialHeaderTest,HttpMediaTypesTest,HttpSecurityGuardAppBridgeTest,HttpSecurityGuardHostTest,HttpSecurityGuardOriginSchemeTest,Http3RequestDispatcherHeaderTest,HttpRequestDispatcherSchemeTest,NettyRequestAdapterTest,RequestPathSemanticsTest,RequestTargetParserTest,RouterMcpIntegrityHeaderTest,RouterSecurityHeaderTest,ExternalMcpPluginHeaderSanitizationTest,JdbcAppBridgeSessionStoreTest'
           test
 
       - name: Run full JVM suite
