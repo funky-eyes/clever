@@ -5,7 +5,7 @@ import java.util.Iterator;
 import java.util.Map;
 import java.util.Set;
 
-/** Shared 2026-07-28 polymorphic-result semantics used at gateway protocol boundaries. */
+/** Shared 2026-07-28 polymorphic-result and multi-round-trip request semantics. */
 public final class McpResultSemantics {
     private static final Set<String> INPUT_REQUIRED_METHODS = Set.of(
             "tools/call", "prompts/get", "resources/read");
@@ -26,10 +26,10 @@ public final class McpResultSemantics {
      */
     public static void validateInputRequiredResult(String method, JsonNode result) throws McpServiceException {
         if (!isInputRequired(result)) {
-            throw invalid("result is not input_required");
+            throw invalidResult("result is not input_required");
         }
         if (!INPUT_REQUIRED_METHODS.contains(method)) {
-            throw invalid("input_required is not valid for " + method);
+            throw invalidResult("input_required is not valid for " + method);
         }
 
         JsonNode inputRequests = result.get("inputRequests");
@@ -39,31 +39,61 @@ public final class McpResultSemantics {
 
         if (hasRequests) {
             if (!inputRequests.isObject() || inputRequests.isEmpty()) {
-                throw invalid("inputRequests must be a non-empty object when present");
+                throw invalidResult("inputRequests must be a non-empty object when present");
             }
             Iterator<Map.Entry<String, JsonNode>> fields = inputRequests.fields();
             while (fields.hasNext()) {
                 Map.Entry<String, JsonNode> entry = fields.next();
                 JsonNode request = entry.getValue();
                 if (request == null || !request.isObject()) {
-                    throw invalid("inputRequests entries must be request objects");
+                    throw invalidResult("inputRequests entries must be request objects");
                 }
                 JsonNode embeddedMethod = request.get("method");
                 if (embeddedMethod == null || !embeddedMethod.isTextual()
                         || !EMBEDDED_INPUT_METHODS.contains(embeddedMethod.asText())) {
-                    throw invalid("inputRequests contains an unsupported request method");
+                    throw invalidResult("inputRequests contains an unsupported request method");
                 }
                 JsonNode params = request.get("params");
                 if (params != null && !params.isObject()) {
-                    throw invalid("inputRequests request params must be an object when present");
+                    throw invalidResult("inputRequests request params must be an object when present");
                 }
             }
         }
         if (hasState && !requestState.isTextual()) {
-            throw invalid("requestState must be an opaque string");
+            throw invalidResult("requestState must be an opaque string");
         }
         if (!hasRequests && !hasState) {
-            throw invalid("input_required requires inputRequests or requestState");
+            throw invalidResult("input_required requires inputRequests or requestState");
+        }
+    }
+
+    /**
+     * Validate only the transport-level shape of a retried MRTR request. The values in inputResponses are deliberately
+     * left opaque and untrusted: Clever must preserve them for the originating MCP server rather than reinterpret them.
+     */
+    public static void validateRetryParams(String method, JsonNode params) throws McpServiceException {
+        if (params == null || !params.isObject()) return;
+        JsonNode inputResponses = params.get("inputResponses");
+        JsonNode requestState = params.get("requestState");
+        if (inputResponses == null && requestState == null) return;
+
+        if (!INPUT_REQUIRED_METHODS.contains(method)) {
+            throw invalidRetry("inputResponses/requestState are not valid for " + method);
+        }
+        if (requestState != null && !requestState.isTextual()) {
+            throw invalidRetry("requestState must be an opaque string");
+        }
+        if (inputResponses != null) {
+            if (!inputResponses.isObject()) {
+                throw invalidRetry("inputResponses must be an object");
+            }
+            Iterator<Map.Entry<String, JsonNode>> fields = inputResponses.fields();
+            while (fields.hasNext()) {
+                JsonNode response = fields.next().getValue();
+                if (response == null || !response.isObject()) {
+                    throw invalidRetry("inputResponses entries must be bare response objects");
+                }
+            }
         }
     }
 
@@ -71,7 +101,11 @@ public final class McpResultSemantics {
         return INPUT_REQUIRED_METHODS.contains(method);
     }
 
-    private static McpServiceException invalid(String detail) {
+    private static McpServiceException invalidResult(String detail) {
         return new McpServiceException(-32603, "Upstream returned invalid input_required result: " + detail);
+    }
+
+    private static McpServiceException invalidRetry(String detail) {
+        return new McpServiceException(-32602, "Invalid MRTR retry params: " + detail);
     }
 }
