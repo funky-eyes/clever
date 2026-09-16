@@ -8,21 +8,31 @@ import java.util.Set;
 public final class HttpMediaTypes {
     private HttpMediaTypes() {}
 
+    /** Accept application/json case-insensitively with optional syntactically valid parameters. */
+    public static boolean isApplicationJson(String value) {
+        return isMediaType(value, "application", "json");
+    }
+
+    /** Accept text/event-stream case-insensitively with optional syntactically valid parameters. */
+    public static boolean isTextEventStream(String value) {
+        return isMediaType(value, "text", "event-stream");
+    }
+
     /**
-     * Accept application/json case-insensitively with optional syntactically valid parameters.
+     * Match one exact media type with optional syntactically valid parameters.
      * Duplicate parameter names are rejected because their interpretation is not unambiguous across HTTP stacks.
      */
-    public static boolean isApplicationJson(String value) {
-        if (value == null) return false;
+    public static boolean isMediaType(String value, String expectedType, String expectedSubtype) {
+        if (value == null || expectedType == null || expectedSubtype == null) return false;
         int length = value.length();
         int cursor = skipOws(value, 0);
         int typeEnd = readTokenEnd(value, cursor);
-        if (typeEnd == cursor || !"application".equalsIgnoreCase(value.substring(cursor, typeEnd))) return false;
+        if (typeEnd == cursor || !expectedType.equalsIgnoreCase(value.substring(cursor, typeEnd))) return false;
         cursor = typeEnd;
         if (cursor >= length || value.charAt(cursor) != '/') return false;
         cursor++;
         int subtypeEnd = readTokenEnd(value, cursor);
-        if (subtypeEnd == cursor || !"json".equalsIgnoreCase(value.substring(cursor, subtypeEnd))) return false;
+        if (subtypeEnd == cursor || !expectedSubtype.equalsIgnoreCase(value.substring(cursor, subtypeEnd))) return false;
         cursor = subtypeEnd;
 
         Set<String> parameterNames = new HashSet<>();
