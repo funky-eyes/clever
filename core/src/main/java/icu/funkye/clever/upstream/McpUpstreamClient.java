@@ -18,6 +18,7 @@ import icu.funkye.clever.observability.TelemetryTracer;
 import icu.funkye.clever.oauth.GatewayOAuthStore;
 import icu.funkye.clever.registry.GatewayRecord;
 import icu.funkye.clever.routing.GatewayRequest;
+import icu.funkye.clever.routing.HttpMediaTypes;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -422,20 +423,20 @@ public final class McpUpstreamClient {
     private static JsonNode parseResponseEnvelope(UpstreamResponse response, String responseBody, String requestId)
             throws McpServiceException {
         List<String> contentTypes = response.headers().allValues("content-type");
-        if (contentTypes.size() > 1) {
-            throw new McpServiceException(-32603, "Upstream returned ambiguous Content-Type");
+        if (contentTypes.size() != 1) {
+            String problem = contentTypes.isEmpty() ? "missing" : "ambiguous";
+            throw new McpServiceException(-32603, "Upstream returned " + problem + " Content-Type");
         }
-        String contentType = contentTypes.isEmpty() ? "" : contentTypes.getFirst();
-        String mediaType = mediaType(contentType);
+        String contentType = contentTypes.getFirst();
         JsonNode envelope;
         try {
-            if ("text/event-stream".equals(mediaType)) {
+            if (HttpMediaTypes.isTextEventStream(contentType)) {
                 envelope = finalSseResponse(responseBody, requestId);
-            } else if ("application/json".equals(mediaType) || mediaType.isEmpty()) {
+            } else if (HttpMediaTypes.isApplicationJson(contentType)) {
                 envelope = JSON.readTree(responseBody);
             } else {
                 throw new McpServiceException(-32603,
-                        "Upstream returned unsupported Content-Type " + contentType);
+                        "Upstream returned unsupported or malformed Content-Type " + contentType);
             }
         } catch (McpServiceException e) {
             throw e;
