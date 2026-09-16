@@ -460,8 +460,8 @@ public final class McpUpstreamClient {
         }
         if (hasError) {
             JsonNode error = envelope.get("error");
-            if (error == null || !error.isObject() || !error.path("code").canConvertToInt()
-                    || !error.path("message").isTextual()) {
+            if (error == null || !error.isObject() || !error.path("code").isIntegralNumber()
+                    || !error.path("code").canConvertToInt() || !error.path("message").isTextual()) {
                 throw new McpServiceException(-32603, "Upstream JSON-RPC error object is invalid");
             }
         }
