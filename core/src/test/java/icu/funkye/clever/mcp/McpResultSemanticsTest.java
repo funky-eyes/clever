@@ -46,10 +46,29 @@ class McpResultSemanticsTest {
     }
 
     @Test
+    void presenceRuleAllowsEmptyInputRequestMap() throws Exception {
+        ObjectNode result = inputRequiredOnly();
+        result.putObject("inputRequests");
+
+        McpResultSemantics.validateInputRequiredResult("tools/call", result);
+    }
+
+    @Test
+    void retryShapeValidationIsStructuralAndPreservesOpaqueValues() throws Exception {
+        ObjectNode params = JSON.createObjectNode();
+        params.put("requestState", "  opaque\u0000state  ");
+        params.putObject("inputResponses")
+                .putObject("answer")
+                .put("action", "accept");
+
+        McpResultSemantics.validateRetryParams("tools/call", params);
+        assertThat(params.path("requestState").asText()).isEqualTo("  opaque\u0000state  ");
+    }
+
+    @Test
     void rejectsMalformedInputRequiredShape() {
         for (ObjectNode result : List.of(
                 inputRequiredOnly(),
-                emptyInputRequests(),
                 numericRequestState(),
                 inputRequestValue("not-a-request"),
                 inputRequest("tools/call", JSON.createObjectNode()),
@@ -61,6 +80,25 @@ class McpResultSemanticsTest {
         }
     }
 
+    @Test
+    void rejectsMalformedRetryShape() {
+        ObjectNode unsupported = JSON.createObjectNode().put("requestState", "state");
+        assertThatThrownBy(() -> McpResultSemantics.validateRetryParams("tools/list", unsupported))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("not valid for tools/list");
+
+        ObjectNode numericState = JSON.createObjectNode().put("requestState", 42);
+        assertThatThrownBy(() -> McpResultSemantics.validateRetryParams("tools/call", numericState))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("requestState");
+
+        ObjectNode scalarResponse = JSON.createObjectNode();
+        scalarResponse.putObject("inputResponses").put("answer", "bad");
+        assertThatThrownBy(() -> McpResultSemantics.validateRetryParams("tools/call", scalarResponse))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("bare response objects");
+    }
+
     private static ObjectNode stateOnly(String state) {
         ObjectNode result = inputRequiredOnly();
         result.put("requestState", state);
@@ -69,12 +107,6 @@ class McpResultSemanticsTest {
 
     private static ObjectNode inputRequiredOnly() {
         return JSON.createObjectNode().put("resultType", "input_required");
-    }
-
-    private static ObjectNode emptyInputRequests() {
-        ObjectNode result = inputRequiredOnly();
-        result.putObject("inputRequests");
-        return result;
     }
 
     private static ObjectNode numericRequestState() {
