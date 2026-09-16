@@ -35,6 +35,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
 /** Stateless MCP 2026-07-28 upstream client. No session affinity or Redis is required. */
@@ -304,6 +305,7 @@ public final class McpUpstreamClient {
         boolean tokenExchangeRetried = false;
         if (oauth && response.statusCode() == 401
                 && oauthTokenProvider.invalidateTokenExchange(oauthCredential)) {
+            finishResponseObservation(response, true);
             // A 401 means the exchanged credential was rejected before the MCP request could be authorized.
             // Evict the cache and perform exactly one fresh exchange/retry; never forward the original user JWT.
             tokenExchangeRetried = true;
@@ -315,12 +317,14 @@ public final class McpUpstreamClient {
                     "retry.attempt", 2));
         }
         if (tokenExchangeRetried && response.statusCode() == 401) {
+            finishResponseObservation(response, true);
             oauthTokenProvider.metrics().upstream401Failure();
             oauthTokenProvider.invalidateTokenExchange(oauthCredential);
             throw new McpServiceException(-32001,
                     "Upstream Gateway rejected a freshly exchanged OAuth token with HTTP 401");
         }
         if (oauth && response.statusCode() == 401) {
+            finishResponseObservation(response, true);
             // RFC 9728 challenges must be processed before JSON-RPC parsing because an OAuth 401 body need not be
             // a JSON-RPC envelope. A resource_metadata challenge also invalidates the rejected local credential.
             oauthTokenProvider.handleUnauthorizedChallenge(
@@ -337,10 +341,18 @@ public final class McpUpstreamClient {
                 validateResultShape(method, result);
             }
         } catch (McpServiceException protocolFailure) {
-            if (governance != null) governance.recordCall(gateway.id(), false);
+            finishResponseObservation(response, false);
+            if (governance != null) {
+                try {
+                    governance.recordCall(gateway.id(), false);
+                } catch (Exception governanceFailure) {
+                    protocolFailure.addSuppressed(governanceFailure);
+                }
+            }
             throw protocolFailure;
         }
 
+        finishResponseObservation(response, true);
         if (governance != null) {
             governance.recordCall(gateway.id(), !GatewayGovernanceService.circuitFailureStatus(response.statusCode()));
         }
@@ -432,18 +444,28 @@ public final class McpUpstreamClient {
                 throw failure;
             }
             String responseBody = new String(response.body(), StandardCharsets.UTF_8);
-            metrics.observeUpstreamMcp(method, response.statusCode(),
-                    response.statusCode() >= 200 && response.statusCode() < 300 ? "success" : "upstream_error", started);
-            span.setHttpStatus(response.statusCode(), true);
-            return new UpstreamResponse(response.statusCode(), response.headers(), responseBody);
+            return new UpstreamResponse(response.statusCode(), response.headers(), responseBody,
+                    method, started, span, new AtomicBoolean());
         } catch (Exception | Error failure) {
             span.addEvent("exception", Map.of("exception.type", failure.getClass().getName()));
             span.markError();
             metrics.observeUpstreamMcp(method, 0, "upstream_error", started);
-            throw failure;
-        } finally {
             span.close();
+            throw failure;
         }
+    }
+
+    private void finishResponseObservation(UpstreamResponse response, boolean protocolValid) {
+        if (response == null || !response.observed().compareAndSet(false, true)) return;
+        boolean httpSuccess = response.statusCode() >= 200 && response.statusCode() < 300;
+        String outcome = protocolValid && httpSuccess ? "success" : "upstream_error";
+        metrics.observeUpstreamMcp(response.method(), response.statusCode(), outcome, response.startedNanos());
+        response.span().setHttpStatus(response.statusCode(), true);
+        if (!protocolValid) {
+            response.span().addEvent("exception", Map.of("exception.type", McpServiceException.class.getName()));
+            response.span().markError();
+        }
+        response.span().close();
     }
 
     private static JsonNode parseResponseEnvelope(UpstreamResponse response, String responseBody, String requestId)
@@ -579,5 +601,7 @@ public final class McpUpstreamClient {
         return result;
     }
 
-    private record UpstreamResponse(int statusCode, HttpHeaders headers, String body) { }
+    private record UpstreamResponse(int statusCode, HttpHeaders headers, String body,
+                                    String method, long startedNanos, TelemetryTracer.SpanScope span,
+                                    AtomicBoolean observed) { }
 }
