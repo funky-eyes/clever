@@ -496,8 +496,8 @@ public final class McpUpstreamClient {
             if (line.isEmpty()) {
                 if (data.length() != 0) {
                     JsonNode event = JSON.readTree(data.toString());
-                    if (event != null && event.isObject() && event.has("id")
-                            && requestId.equals(event.path("id").asText())
+                    validateSseJsonRpcMessage(event);
+                    if (event.has("id") && requestId.equals(event.path("id").asText())
                             && (event.has("result") || event.has("error"))) {
                         if (finalResponse != null) {
                             throw new McpServiceException(-32603,
@@ -522,9 +522,30 @@ public final class McpUpstreamClient {
         return finalResponse;
     }
 
-    private static String mediaType(String value) {
-        int semicolon = value.indexOf(';');
-        return (semicolon < 0 ? value : value.substring(0, semicolon)).trim().toLowerCase(Locale.ROOT);
+    private static void validateSseJsonRpcMessage(JsonNode event) throws McpServiceException {
+        if (event == null || !event.isObject() || !"2.0".equals(event.path("jsonrpc").asText())) {
+            throw new McpServiceException(-32603, "Upstream SSE data is not a JSON-RPC 2.0 message");
+        }
+        JsonNode method = event.get("method");
+        JsonNode id = event.get("id");
+        boolean hasResult = event.has("result");
+        boolean hasError = event.has("error");
+        if (method != null) {
+            if (!method.isTextual() || method.asText().isBlank() || hasResult || hasError) {
+                throw new McpServiceException(-32603, "Upstream SSE data is not a valid JSON-RPC request/notification");
+            }
+            if (id != null && !(id.isTextual() || id.isNumber())) {
+                throw new McpServiceException(-32603, "Upstream SSE JSON-RPC id is invalid");
+            }
+            JsonNode params = event.get("params");
+            if (params != null && !params.isObject()) {
+                throw new McpServiceException(-32603, "Upstream SSE JSON-RPC params must be an object");
+            }
+            return;
+        }
+        if (id == null || !(id.isTextual() || id.isNumber()) || hasResult == hasError) {
+            throw new McpServiceException(-32603, "Upstream SSE data is not a valid JSON-RPC response");
+        }
     }
 
     private static Set<String> lowerSet(Iterable<String> values) {
