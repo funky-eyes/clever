@@ -2,9 +2,12 @@ package icu.funkye.clever.server;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.handler.codec.http.DefaultFullHttpRequest;
 import io.netty.handler.codec.http.FullHttpRequest;
+import io.netty.handler.codec.http.FullHttpResponse;
 import io.netty.handler.codec.http.HttpMethod;
+import io.netty.handler.codec.http.HttpResponseStatus;
 import io.netty.handler.codec.http.HttpVersion;
 import io.netty.handler.codec.http2.HttpConversionUtil;
 import org.junit.jupiter.api.Test;
@@ -52,6 +55,12 @@ class HttpRequestDispatcherSchemeTest {
     }
 
     @Test
+    void connectIsRejectedBeforeAuthorityOrMissingPathIsAdapted() {
+        assertConnectRejected("example.internal:443");
+        assertConnectRejected("");
+    }
+
+    @Test
     void sharedSchemePolicyAcceptsOnlyHttpAndHttps() {
         assertThat(RequestSchemePolicy.normalize("http")).isEqualTo("http");
         assertThat(RequestSchemePolicy.normalize(" HTTPS ")).isEqualTo("https");
@@ -70,6 +79,22 @@ class HttpRequestDispatcherSchemeTest {
         assertThat(RequestMethodPolicy.unsupportedConnect("CONNECT ")).isFalse();
         assertThat(RequestMethodPolicy.unsupportedConnect("")).isFalse();
         assertThat(RequestMethodPolicy.unsupportedConnect(null)).isFalse();
+    }
+
+    private static void assertConnectRejected(String requestTarget) {
+        EmbeddedChannel channel = new EmbeddedChannel(new HttpRequestDispatcher(null, null, null, "http"));
+        try {
+            channel.writeInbound(new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.CONNECT, requestTarget));
+            FullHttpResponse response = channel.readOutbound();
+            assertThat(response).isNotNull();
+            try {
+                assertThat(response.status()).isEqualTo(HttpResponseStatus.METHOD_NOT_ALLOWED);
+            } finally {
+                response.release();
+            }
+        } finally {
+            channel.finishAndReleaseAll();
+        }
     }
 
     private static FullHttpRequest request() {
