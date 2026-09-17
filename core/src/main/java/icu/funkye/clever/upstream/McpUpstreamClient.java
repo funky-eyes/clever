@@ -301,73 +301,74 @@ public final class McpUpstreamClient {
         if (!circuitPermit.allowed()) {
             throw new McpServiceException(-32001, "Upstream Gateway circuit breaker is open");
         }
-        UpstreamResponse response = sendGoverned(gateway.id(), builder, outboundBody, method);
-        boolean tokenExchangeRetried = false;
-        if (oauth && response.statusCode() == 401
-                && oauthTokenProvider.invalidateTokenExchange(oauthCredential)) {
-            finishResponseObservation(response, true);
-            // A 401 means the exchanged credential was rejected before the MCP request could be authorized.
-            // Evict the cache and perform exactly one fresh exchange/retry; never forward the original user JWT.
-            tokenExchangeRetried = true;
-            oauthTokenProvider.metrics().upstream401Retry();
-            oauthCredential = oauthTokenProvider.resolveAccessToken(gateway, upstreamPrincipal, inboundAuthorization);
-            builder.setHeader("authorization", "Bearer " + oauthCredential.accessToken());
-            response = sendGoverned(gateway.id(), builder, outboundBody, method, Map.of(
-                    "retry.reason", "oauth_token_exchange_401",
-                    "retry.attempt", 2));
-        }
-        if (tokenExchangeRetried && response.statusCode() == 401) {
-            finishResponseObservation(response, true);
-            oauthTokenProvider.metrics().upstream401Failure();
-            oauthTokenProvider.invalidateTokenExchange(oauthCredential);
-            throw new McpServiceException(-32001,
-                    "Upstream Gateway rejected a freshly exchanged OAuth token with HTTP 401");
-        }
-        if (oauth && response.statusCode() == 401) {
-            finishResponseObservation(response, true);
-            // RFC 9728 challenges must be processed before JSON-RPC parsing because an OAuth 401 body need not be
-            // a JSON-RPC envelope. A resource_metadata challenge also invalidates the rejected local credential.
-            oauthTokenProvider.handleUnauthorizedChallenge(
-                    gateway, upstreamPrincipal, response.headers(),
-                    oauthCredential == null ? null : oauthCredential.accessToken());
-        }
-
-        JsonNode envelope;
-        JsonNode result = null;
+        CircuitSettlement circuit = new CircuitSettlement(governance, gateway.id());
         try {
-            envelope = parseResponseEnvelope(response, response.body(), requestId);
-            if (envelope.has("result")) {
-                result = envelope.get("result");
-                validateResultShape(method, result);
+            UpstreamResponse response = sendGoverned(gateway.id(), builder, outboundBody, method);
+            boolean tokenExchangeRetried = false;
+            if (oauth && response.statusCode() == 401
+                    && oauthTokenProvider.invalidateTokenExchange(oauthCredential)) {
+                finishResponseObservation(response, true);
+                // A 401 means the exchanged credential was rejected before the MCP request could be authorized.
+                // Evict the cache and perform exactly one fresh exchange/retry; never forward the original user JWT.
+                tokenExchangeRetried = true;
+                oauthTokenProvider.metrics().upstream401Retry();
+                oauthCredential = oauthTokenProvider.resolveAccessToken(gateway, upstreamPrincipal, inboundAuthorization);
+                builder.setHeader("authorization", "Bearer " + oauthCredential.accessToken());
+                response = sendGoverned(gateway.id(), builder, outboundBody, method, Map.of(
+                        "retry.reason", "oauth_token_exchange_401",
+                        "retry.attempt", 2));
             }
-        } catch (McpServiceException protocolFailure) {
-            finishResponseObservation(response, false);
-            if (governance != null) {
-                try {
-                    governance.recordCall(gateway.id(), false);
-                } catch (Exception governanceFailure) {
-                    protocolFailure.addSuppressed(governanceFailure);
+            if (tokenExchangeRetried && response.statusCode() == 401) {
+                finishResponseObservation(response, true);
+                oauthTokenProvider.metrics().upstream401Failure();
+                oauthTokenProvider.invalidateTokenExchange(oauthCredential);
+                throw new McpServiceException(-32001,
+                        "Upstream Gateway rejected a freshly exchanged OAuth token with HTTP 401");
+            }
+            if (oauth && response.statusCode() == 401) {
+                finishResponseObservation(response, true);
+                // RFC 9728 challenges must be processed before JSON-RPC parsing because an OAuth 401 body need not be
+                // a JSON-RPC envelope. A resource_metadata challenge also invalidates the rejected local credential.
+                oauthTokenProvider.handleUnauthorizedChallenge(
+                        gateway, upstreamPrincipal, response.headers(),
+                        oauthCredential == null ? null : oauthCredential.accessToken());
+            }
+
+            JsonNode envelope;
+            JsonNode result = null;
+            try {
+                envelope = parseResponseEnvelope(response, response.body(), requestId);
+                if (envelope.has("result")) {
+                    result = envelope.get("result");
+                    validateResultShape(method, result);
                 }
+            } catch (McpServiceException protocolFailure) {
+                finishResponseObservation(response, false);
+                throw protocolFailure;
             }
-            throw protocolFailure;
-        }
 
-        finishResponseObservation(response, true);
-        if (governance != null) {
-            governance.recordCall(gateway.id(), !GatewayGovernanceService.circuitFailureStatus(response.statusCode()));
-        }
+            finishResponseObservation(response, true);
+            circuit.settle(circuitSuccessStatus(response.statusCode()));
 
-        JsonNode error = envelope.path("error");
-        if (error.isObject()) {
-            int code = error.path("code").asInt();
-            String message = error.path("message").asText();
-            throw new McpServiceException(code, message, error.get("data"));
+            JsonNode error = envelope.path("error");
+            if (error.isObject()) {
+                int code = error.path("code").asInt();
+                String message = error.path("message").asText();
+                throw new McpServiceException(code, message, error.get("data"));
+            }
+            if (response.statusCode() < 200 || response.statusCode() >= 300) {
+                throw new McpServiceException(-32001,
+                        "Upstream gateway returned HTTP " + response.statusCode());
+            }
+            return result;
+        } catch (Exception | Error failure) {
+            circuit.failIfOpen(failure);
+            throw failure;
         }
-        if (response.statusCode() < 200 || response.statusCode() >= 300) {
-            throw new McpServiceException(-32001,
-                    "Upstream gateway returned HTTP " + response.statusCode());
-        }
-        return result;
+    }
+
+    private static boolean circuitSuccessStatus(int status) {
+        return status != 401 && status != 403 && !GatewayGovernanceService.circuitFailureStatus(status);
     }
 
     private static void validateResultShape(String method, JsonNode result) throws McpServiceException {
@@ -401,18 +402,7 @@ public final class McpUpstreamClient {
     private UpstreamResponse sendGoverned(String gatewayId, HttpRequest.Builder builder,
                                           String body, String method,
                                           java.util.Map<String, ?> retryEventAttributes) throws Exception {
-        try {
-            return send(builder, body, method, retryEventAttributes);
-        } catch (Exception | Error failure) {
-            if (governance != null) {
-                try {
-                    governance.recordCall(gatewayId, false);
-                } catch (Exception governanceFailure) {
-                    failure.addSuppressed(governanceFailure);
-                }
-            }
-            throw failure;
-        }
+        return send(builder, body, method, retryEventAttributes);
     }
 
     private UpstreamResponse send(HttpRequest.Builder builder, String body, String method) throws Exception {
@@ -599,6 +589,35 @@ public final class McpUpstreamClient {
         Set<String> result = new HashSet<>();
         for (String value : values) result.add(value.toLowerCase(Locale.ROOT));
         return result;
+    }
+
+    private static final class CircuitSettlement {
+        private final GatewayGovernanceService governance;
+        private final String gatewayId;
+        private boolean settled;
+
+        private CircuitSettlement(GatewayGovernanceService governance, String gatewayId) {
+            this.governance = governance;
+            this.gatewayId = gatewayId;
+            this.settled = governance == null;
+        }
+
+        private void settle(boolean success) throws Exception {
+            if (settled) return;
+            // Mark first: recordCall may persist the transition and then throw. Retrying from a catch/finally path
+            // could otherwise consume the same HALF_OPEN probe twice.
+            settled = true;
+            governance.recordCall(gatewayId, success);
+        }
+
+        private void failIfOpen(Throwable failure) {
+            if (settled) return;
+            try {
+                settle(false);
+            } catch (Exception governanceFailure) {
+                failure.addSuppressed(governanceFailure);
+            }
+        }
     }
 
     private record UpstreamResponse(int statusCode, HttpHeaders headers, String body,
