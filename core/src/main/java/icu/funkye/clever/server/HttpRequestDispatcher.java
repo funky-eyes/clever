@@ -50,18 +50,18 @@ final class HttpRequestDispatcher extends SimpleChannelInboundHandler<FullHttpRe
     @Override
     protected void channelRead0(ChannelHandlerContext ctx, FullHttpRequest nettyRequest) {
         boolean keepAlive = HttpUtil.isKeepAlive(nettyRequest);
+        // Regular CONNECT deliberately omits :scheme/:path in HTTP/2 and uses authority-form in HTTP/1. Decide from
+        // the wire-level method before request-target adaptation so a syntactically valid CONNECT cannot become a 400
+        // merely because its transport intentionally has no application path. HTTP/3 follows the same ordering.
+        if (RequestMethodPolicy.unsupportedConnect(nettyRequest.method().name())) {
+            write(ctx, GatewayResponse.text(405, "method not allowed"), keepAlive);
+            return;
+        }
         GatewayRequest request;
         try {
             request = NettyRequestAdapter.copy(nettyRequest, ctx.channel().remoteAddress());
         } catch (IllegalArgumentException invalidTarget) {
             write(ctx, GatewayResponse.text(400, "invalid request target"), keepAlive);
-            return;
-        }
-        // Regular CONNECT deliberately omits :scheme/:path in HTTP/2 and uses authority-form in HTTP/1. Clever has no
-        // tunnel route, so reject the feature uniformly as unsupported instead of misclassifying a valid CONNECT as a
-        // malformed scheme/path request. This also keeps HTTP/1, HTTP/2, and HTTP/3 behavior aligned.
-        if (RequestMethodPolicy.unsupportedConnect(request.method())) {
-            write(ctx, GatewayResponse.text(405, "method not allowed"), keepAlive);
             return;
         }
         boolean http2Stream = ctx.pipeline().get(Http2StreamFrameToHttpObjectCodec.class) != null;
