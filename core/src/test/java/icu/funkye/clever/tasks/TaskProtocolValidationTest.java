@@ -46,6 +46,21 @@ class TaskProtocolValidationTest {
         TaskProxyService.validateTaskShape(working, true);
     }
 
+    @Test
+    void optionalTaskFieldsRejectExplicitNull() {
+        ObjectNode nullPollInterval = task("working");
+        nullPollInterval.putNull("pollIntervalMs");
+        assertThatThrownBy(() -> TaskProxyService.validateTaskShape(nullPollInterval, true))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("pollIntervalMs");
+
+        ObjectNode nullStatusMessage = task("working");
+        nullStatusMessage.putNull("statusMessage");
+        assertThatThrownBy(() -> TaskProxyService.validateTaskShape(nullStatusMessage, true))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("statusMessage");
+    }
+
     private static ObjectNode task(String status) {
         ObjectNode task = JSON.createObjectNode();
         task.put("resultType", "task");
