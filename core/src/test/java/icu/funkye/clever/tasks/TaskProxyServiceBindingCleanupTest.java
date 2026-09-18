@@ -1,9 +1,12 @@
 package icu.funkye.clever.tasks;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import icu.funkye.clever.mcp.McpServiceException;
+import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
@@ -27,6 +30,20 @@ class TaskProxyServiceBindingCleanupTest {
         assertThat(service.discardBoundTaskIfPresent(JSON.createObjectNode().put("resultType", "task").put("taskId", ""))).isFalse();
         assertThat(service.discardBoundTaskIfPresent(null)).isFalse();
         assertThat(store.deleteCalls).hasValue(1);
+    }
+
+    @Test
+    void missingTaskCapabilityIsRecordedAsClientError() {
+        RecordingTaskStore store = new RecordingTaskStore();
+        PlatformRuntimeMetrics metrics = new PlatformRuntimeMetrics();
+        TaskProxyService service = new TaskProxyService(null, store, null, null, metrics);
+
+        assertThatThrownBy(() -> service.get(JSON.createObjectNode(), null))
+                .isInstanceOf(McpServiceException.class)
+                .satisfies(error -> assertThat(((McpServiceException) error).code()).isEqualTo(-32021));
+
+        assertThat(metrics.prometheus()).contains(
+                "clever_task_operations_total{operation=\"get\",outcome=\"client_error\"} 1");
     }
 
     private static final class RecordingTaskStore implements TaskStore {
