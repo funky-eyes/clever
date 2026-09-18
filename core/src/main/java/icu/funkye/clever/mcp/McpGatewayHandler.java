@@ -197,7 +197,7 @@ public final class McpGatewayHandler implements GatewayHandler {
         result.put("instructions", "Clever MCP gateway: stateless 2026-07-28 data plane");
         result.put("ttlMs", CACHE_TTL_MS);
         result.put("cacheScope", "private");
-        ObjectNode serverInfo = result.putObject("_meta").putObject("io.modelcontextprotocol/serverInfo");
+        ObjectNode serverInfo = result.withObject("_meta").withObject("io.modelcontextprotocol/serverInfo");
         serverInfo.put("name", "clever");
         serverInfo.put("version", "0.3.0-SNAPSHOT");
         return response;
