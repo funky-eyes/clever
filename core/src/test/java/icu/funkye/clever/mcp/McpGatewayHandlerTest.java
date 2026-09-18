@@ -192,8 +192,6 @@ class McpGatewayHandlerTest {
     @Test
     void malformedKnownClientCapabilitiesUseInvalidParams() throws Exception {
         ObjectNode scalarRootMeta = modernMeta();
-        scalarRootMeta.path("io.modelcontextprotocol/clientCapabilities")
-                .isObject();
         ((ObjectNode) scalarRootMeta.get("io.modelcontextprotocol/clientCapabilities"))
                 .put("roots", "yes");
 
