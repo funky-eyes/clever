@@ -181,6 +181,7 @@ final class McpRequestValidator {
         if (meta == null || !meta.isObject()) {
             throw new McpProtocolException(400, -32602, "Request params._meta is required", id);
         }
+        validateMetaKeys(meta, id);
         JsonNode capabilities = meta.get("io.modelcontextprotocol/clientCapabilities");
         if (capabilities == null || !capabilities.isObject()) {
             throw new McpProtocolException(400, -32602,
@@ -201,8 +202,8 @@ final class McpRequestValidator {
             validateCapabilityObject(elicitation, "url", id,
                     "_meta.io.modelcontextprotocol/clientCapabilities.elicitation");
         }
-        validateCapabilityMap(capabilities, "experimental", id);
-        validateCapabilityMap(capabilities, "extensions", id);
+        validateCapabilityMap(capabilities, "experimental", id, false);
+        validateCapabilityMap(capabilities, "extensions", id, true);
         JsonNode clientInfo = meta.get("io.modelcontextprotocol/clientInfo");
         if (clientInfo != null) {
             if (!clientInfo.isObject()
@@ -244,7 +245,8 @@ final class McpRequestValidator {
         return value;
     }
 
-    private static void validateCapabilityMap(JsonNode capabilities, String field, JsonNode id)
+    private static void validateCapabilityMap(
+            JsonNode capabilities, String field, JsonNode id, boolean requirePrefixedKeys)
             throws McpProtocolException {
         JsonNode map = capabilities.get(field);
         if (map == null) return;
@@ -255,12 +257,72 @@ final class McpRequestValidator {
         java.util.Iterator<Map.Entry<String, JsonNode>> fields = map.fields();
         while (fields.hasNext()) {
             Map.Entry<String, JsonNode> entry = fields.next();
+            if (requirePrefixedKeys && !validMetaKey(entry.getKey(), true)) {
+                throw new McpProtocolException(400, -32602,
+                        "_meta.io.modelcontextprotocol/clientCapabilities.extensions keys must use a valid prefix", id);
+            }
             if (entry.getValue() == null || !entry.getValue().isObject()) {
                 throw new McpProtocolException(400, -32602,
                         "_meta.io.modelcontextprotocol/clientCapabilities." + field
                                 + " values must be objects", id);
             }
         }
+    }
+
+    private static void validateMetaKeys(JsonNode meta, JsonNode id) throws McpProtocolException {
+        java.util.Iterator<String> names = meta.fieldNames();
+        while (names.hasNext()) {
+            if (!validMetaKey(names.next(), false)) {
+                throw new McpProtocolException(400, -32602, "Request _meta contains an invalid key", id);
+            }
+        }
+    }
+
+    private static boolean validMetaKey(String key, boolean requirePrefix) {
+        if (key == null) return false;
+        int slash = key.indexOf('/');
+        if (slash < 0) return !requirePrefix && validMetaName(key);
+        if (slash == 0 || slash != key.lastIndexOf('/')) return false;
+
+        String prefix = key.substring(0, slash);
+        String[] labels = prefix.split("\\.", -1);
+        if (labels.length == 0) return false;
+        for (String label : labels) {
+            if (!validMetaLabel(label)) return false;
+        }
+        return validMetaName(key.substring(slash + 1));
+    }
+
+    private static boolean validMetaLabel(String label) {
+        if (label == null || label.isEmpty() || !asciiLetter(label.charAt(0))
+                || !asciiAlphaNumeric(label.charAt(label.length() - 1))) {
+            return false;
+        }
+        for (int i = 1; i < label.length() - 1; i++) {
+            char ch = label.charAt(i);
+            if (!asciiAlphaNumeric(ch) && ch != '-') return false;
+        }
+        return true;
+    }
+
+    private static boolean validMetaName(String name) {
+        if (name == null || name.isEmpty()) return true;
+        if (!asciiAlphaNumeric(name.charAt(0)) || !asciiAlphaNumeric(name.charAt(name.length() - 1))) {
+            return false;
+        }
+        for (int i = 1; i < name.length() - 1; i++) {
+            char ch = name.charAt(i);
+            if (!asciiAlphaNumeric(ch) && ch != '-' && ch != '_' && ch != '.') return false;
+        }
+        return true;
+    }
+
+    private static boolean asciiLetter(char ch) {
+        return (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z');
+    }
+
+    private static boolean asciiAlphaNumeric(char ch) {
+        return asciiLetter(ch) || (ch >= '0' && ch <= '9');
     }
 
     private static boolean acceptsRequiredMediaTypes(List<String> headers) {
