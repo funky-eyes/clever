@@ -190,6 +190,37 @@ class McpGatewayHandlerTest {
     }
 
     @Test
+    void malformedKnownClientCapabilitiesUseInvalidParams() throws Exception {
+        ObjectNode scalarRootMeta = modernMeta();
+        scalarRootMeta.path("io.modelcontextprotocol/clientCapabilities")
+                .isObject();
+        ((ObjectNode) scalarRootMeta.get("io.modelcontextprotocol/clientCapabilities"))
+                .put("roots", "yes");
+
+        ObjectNode malformedSamplingMeta = modernMeta();
+        ((ObjectNode) malformedSamplingMeta.get("io.modelcontextprotocol/clientCapabilities"))
+                .putObject("sampling")
+                .putNull("tools");
+
+        ObjectNode malformedElicitationMeta = modernMeta();
+        ((ObjectNode) malformedElicitationMeta.get("io.modelcontextprotocol/clientCapabilities"))
+                .putObject("elicitation")
+                .put("url", true);
+
+        ObjectNode malformedExperimentalMeta = modernMeta();
+        ((ObjectNode) malformedExperimentalMeta.get("io.modelcontextprotocol/clientCapabilities"))
+                .putObject("experimental")
+                .put("com.example/flag", "enabled");
+
+        for (ObjectNode meta : List.of(
+                scalarRootMeta, malformedSamplingMeta, malformedElicitationMeta, malformedExperimentalMeta)) {
+            GatewayResponse response = new McpGatewayHandler().handle(requestWithMeta("tools/list", meta));
+            assertThat(response.status()).isEqualTo(400);
+            assertThat(JSON.readTree(response.body()).path("error").path("code").asInt()).isEqualTo(-32602);
+        }
+    }
+
+    @Test
     void malformedClientInfoUsesInvalidParams() throws Exception {
         ObjectNode meta = JSON.createObjectNode();
         meta.put("io.modelcontextprotocol/protocolVersion", McpGatewayHandler.PROTOCOL_VERSION);
@@ -324,6 +355,13 @@ class McpGatewayHandlerTest {
                 return delegate.cancelTask(params, request);
             }
         };
+    }
+
+    private static ObjectNode modernMeta() {
+        ObjectNode meta = JSON.createObjectNode();
+        meta.put("io.modelcontextprotocol/protocolVersion", McpGatewayHandler.PROTOCOL_VERSION);
+        meta.putObject("io.modelcontextprotocol/clientCapabilities");
+        return meta;
     }
 
     private static GatewayRequest requestWithMeta(String method, ObjectNode meta) {
