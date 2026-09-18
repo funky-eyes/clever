@@ -177,11 +177,11 @@ final class McpRequestValidator {
     private static void validatePerRequestMeta(JsonNode params, JsonNode id) throws McpProtocolException {
         JsonNode meta = params.get("_meta");
         if (meta == null || !meta.isObject()) {
-            throw new McpProtocolException(400, -32600, "Request params._meta is required", id);
+            throw new McpProtocolException(400, -32602, "Request params._meta is required", id);
         }
         JsonNode capabilities = meta.get("io.modelcontextprotocol/clientCapabilities");
         if (capabilities == null || !capabilities.isObject()) {
-            throw new McpProtocolException(400, -32600,
+            throw new McpProtocolException(400, -32602,
                     "_meta.io.modelcontextprotocol/clientCapabilities must be an object", id);
         }
         JsonNode clientInfo = meta.get("io.modelcontextprotocol/clientInfo");
@@ -189,7 +189,7 @@ final class McpRequestValidator {
             if (!clientInfo.isObject()
                     || !clientInfo.path("name").isTextual() || clientInfo.path("name").asText().isBlank()
                     || !clientInfo.path("version").isTextual() || clientInfo.path("version").asText().isBlank()) {
-                throw new McpProtocolException(400, -32600,
+                throw new McpProtocolException(400, -32602,
                         "_meta.io.modelcontextprotocol/clientInfo must contain name and version", id);
             }
         }
