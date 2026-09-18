@@ -176,6 +176,20 @@ class McpGatewayHandlerTest {
     }
 
     @Test
+    void nonObjectClientExtensionCapabilityUsesInvalidParams() throws Exception {
+        ObjectNode meta = JSON.createObjectNode();
+        meta.put("io.modelcontextprotocol/protocolVersion", McpGatewayHandler.PROTOCOL_VERSION);
+        meta.putObject("io.modelcontextprotocol/clientCapabilities")
+                .putObject("extensions")
+                .putNull("io.modelcontextprotocol/tasks");
+
+        GatewayResponse response = new McpGatewayHandler().handle(requestWithMeta("tools/list", meta));
+
+        assertThat(response.status()).isEqualTo(400);
+        assertThat(JSON.readTree(response.body()).path("error").path("code").asInt()).isEqualTo(-32602);
+    }
+
+    @Test
     void malformedClientInfoUsesInvalidParams() throws Exception {
         ObjectNode meta = JSON.createObjectNode();
         meta.put("io.modelcontextprotocol/protocolVersion", McpGatewayHandler.PROTOCOL_VERSION);
