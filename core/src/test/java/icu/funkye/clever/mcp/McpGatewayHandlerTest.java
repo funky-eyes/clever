@@ -296,6 +296,40 @@ class McpGatewayHandlerTest {
     }
 
     @Test
+    void malformedMetaAndExtensionKeysUseInvalidParams() throws Exception {
+        ObjectNode badMetaKey = modernMeta();
+        badMetaKey.put("bad//key", "value");
+
+        ObjectNode unprefixedExtension = modernMeta();
+        ((ObjectNode) unprefixedExtension.get("io.modelcontextprotocol/clientCapabilities"))
+                .putObject("extensions")
+                .putObject("tasks");
+
+        ObjectNode malformedExtensionPrefix = modernMeta();
+        ((ObjectNode) malformedExtensionPrefix.get("io.modelcontextprotocol/clientCapabilities"))
+                .putObject("extensions")
+                .putObject("9example/tasks");
+
+        for (ObjectNode meta : List.of(badMetaKey, unprefixedExtension, malformedExtensionPrefix)) {
+            GatewayResponse response = new McpGatewayHandler().handle(requestWithMeta("tools/list", meta));
+            assertThat(response.status()).isEqualTo(400);
+            assertThat(JSON.readTree(response.body()).path("error").path("code").asInt()).isEqualTo(-32602);
+        }
+    }
+
+    @Test
+    void prefixedExtensionCapabilityKeyRemainsValid() throws Exception {
+        ObjectNode meta = modernMeta();
+        ((ObjectNode) meta.get("io.modelcontextprotocol/clientCapabilities"))
+                .putObject("extensions")
+                .putObject("com.example/tasks");
+
+        GatewayResponse response = new McpGatewayHandler().handle(requestWithMeta("tools/list", meta));
+
+        assertThat(response.status()).isEqualTo(200);
+    }
+
+    @Test
     void unknownMethodUsesHttp404AndJsonRpcMethodNotFound() throws Exception {
         GatewayResponse response = new McpGatewayHandler().handle(request(
                 "clever/unknown", Map.of(), Map.of(), "2026-07-28"));
