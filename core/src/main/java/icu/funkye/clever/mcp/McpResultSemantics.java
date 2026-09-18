@@ -7,6 +7,7 @@ import java.util.Set;
 
 /** Shared 2026-07-28 polymorphic-result and multi-round-trip request semantics. */
 public final class McpResultSemantics {
+    public static final int MISSING_REQUIRED_CLIENT_CAPABILITY = -32021;
     private static final Set<String> INPUT_REQUIRED_METHODS = Set.of(
             "tools/call", "prompts/get", "resources/read");
     private static final Set<String> EMBEDDED_INPUT_METHODS = Set.of(
@@ -80,6 +81,86 @@ public final class McpResultSemantics {
         return taskContext
                 ? new McpServiceException(-32603, "Upstream task has invalid inputRequests: " + detail)
                 : invalidResult(detail);
+    }
+
+    /**
+     * Enforce the capability closure of an input_required result at the final server seam.
+     * Upstream servers receive the same per-request capabilities, but Clever must not trust an
+     * upstream or local provider to emit client requests the caller did not declare it can fulfil.
+     */
+    public static void requireInputRequestCapabilities(String method, JsonNode requestParams, JsonNode result)
+            throws McpServiceException {
+        JsonNode inputRequests = null;
+        if (isInputRequired(result)) {
+            validateInputRequiredResult(method, result);
+            inputRequests = result.get("inputRequests");
+        } else if ("tasks/get".equals(method) && result != null && result.isObject()
+                && "input_required".equals(result.path("status").asText())) {
+            inputRequests = result.get("inputRequests");
+            validateTaskInputRequests(inputRequests);
+        }
+        if (inputRequests == null) return;
+
+        JsonNode capabilities = requestParams == null ? null
+                : requestParams.path("_meta").path("io.modelcontextprotocol/clientCapabilities");
+        ObjectNode required = com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode();
+
+        Iterator<Map.Entry<String, JsonNode>> fields = inputRequests.fields();
+        while (fields.hasNext()) {
+            JsonNode request = fields.next().getValue();
+            String embeddedMethod = request.path("method").asText();
+            JsonNode embeddedParams = request.path("params");
+            switch (embeddedMethod) {
+                case "elicitation/create" -> requireElicitationCapability(capabilities, embeddedParams, required);
+                case "sampling/createMessage" -> requireSamplingCapability(capabilities, embeddedParams, required);
+                case "roots/list" -> {
+                    if (capabilities == null || !capabilities.path("roots").isObject()) {
+                        required.putObject("roots");
+                    }
+                }
+                default -> {
+                    // Shape validation above rejects unknown methods.
+                }
+            }
+        }
+
+        if (!required.isEmpty()) {
+            ObjectNode data = com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode();
+            data.set("requiredCapabilities", required);
+            throw new McpServiceException(
+                    MISSING_REQUIRED_CLIENT_CAPABILITY,
+                    "Client did not declare capabilities required by input requests",
+                    data);
+        }
+    }
+
+    private static void requireElicitationCapability(JsonNode capabilities, JsonNode params, ObjectNode required) {
+        JsonNode elicitation = capabilities == null ? null : capabilities.get("elicitation");
+        String mode = params != null && params.path("mode").isTextual() ? params.path("mode").asText() : "form";
+        if ("url".equals(mode)) {
+            if (elicitation == null || !elicitation.isObject() || !elicitation.path("url").isObject()) {
+                required.withObject("elicitation").putObject("url");
+            }
+            return;
+        }
+
+        boolean bareFormDeclaration = elicitation != null && elicitation.isObject() && elicitation.isEmpty();
+        if (elicitation == null || !elicitation.isObject()
+                || (!bareFormDeclaration && !elicitation.path("form").isObject())) {
+            required.withObject("elicitation").putObject("form");
+        }
+    }
+
+    private static void requireSamplingCapability(JsonNode capabilities, JsonNode params, ObjectNode required) {
+        JsonNode sampling = capabilities == null ? null : capabilities.get("sampling");
+        if (sampling == null || !sampling.isObject()) {
+            required.putObject("sampling");
+            sampling = null;
+        }
+        boolean requestsTools = params != null && (params.has("tools") || params.has("toolChoice"));
+        if (requestsTools && (sampling == null || !sampling.path("tools").isObject())) {
+            required.withObject("sampling").putObject("tools");
+        }
     }
 
     /**
