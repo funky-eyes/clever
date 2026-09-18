@@ -75,6 +75,16 @@ public final class McpResultSemantics {
         if (params == null || !params.isObject()) return;
         JsonNode inputResponses = params.get("inputResponses");
         JsonNode requestState = params.get("requestState");
+        if ("tasks/update".equals(method)) {
+            if (requestState != null) {
+                throw invalidTaskUpdate("requestState is not valid for tasks/update");
+            }
+            if (inputResponses == null) {
+                throw invalidTaskUpdate("inputResponses is required");
+            }
+            validateInputResponses(inputResponses, true);
+            return;
+        }
         if (inputResponses == null && requestState == null) return;
 
         if (!INPUT_REQUIRED_METHODS.contains(method)) {
@@ -84,15 +94,24 @@ public final class McpResultSemantics {
             throw invalidRetry("requestState must be an opaque string");
         }
         if (inputResponses != null) {
-            if (!inputResponses.isObject()) {
-                throw invalidRetry("inputResponses must be an object");
-            }
-            Iterator<Map.Entry<String, JsonNode>> fields = inputResponses.fields();
-            while (fields.hasNext()) {
-                JsonNode response = fields.next().getValue();
-                if (response == null || !response.isObject()) {
-                    throw invalidRetry("inputResponses entries must be bare response objects");
-                }
+            validateInputResponses(inputResponses, false);
+        }
+    }
+
+    private static void validateInputResponses(JsonNode inputResponses, boolean taskUpdate)
+            throws McpServiceException {
+        if (!inputResponses.isObject()) {
+            throw taskUpdate
+                    ? invalidTaskUpdate("inputResponses must be an object")
+                    : invalidRetry("inputResponses must be an object");
+        }
+        Iterator<Map.Entry<String, JsonNode>> fields = inputResponses.fields();
+        while (fields.hasNext()) {
+            JsonNode response = fields.next().getValue();
+            if (response == null || !response.isObject()) {
+                throw taskUpdate
+                        ? invalidTaskUpdate("inputResponses entries must be bare response objects")
+                        : invalidRetry("inputResponses entries must be bare response objects");
             }
         }
     }
@@ -107,5 +126,9 @@ public final class McpResultSemantics {
 
     private static McpServiceException invalidRetry(String detail) {
         return new McpServiceException(-32602, "Invalid MRTR retry params: " + detail);
+    }
+
+    private static McpServiceException invalidTaskUpdate(String detail) {
+        return new McpServiceException(-32602, "Invalid tasks/update params: " + detail);
     }
 }
