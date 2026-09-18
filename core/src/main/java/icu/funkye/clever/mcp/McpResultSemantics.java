@@ -1,6 +1,7 @@
 package icu.funkye.clever.mcp;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.util.Iterator;
 import java.util.Map;
 import java.util.Set;
@@ -22,8 +23,8 @@ public final class McpResultSemantics {
 
     /**
      * Validate the generic MRTR envelope without interpreting requestState or the embedded request payloads.
-     * Capability-specific validation remains the downstream client's responsibility because Clever is an intermediary,
-     * not the Host that fulfils elicitation/sampling/roots requests.
+     * Embedded payload contents remain opaque to Clever; capability closure is enforced separately at the final
+     * server response seam before an input_required result is exposed to the caller.
      */
     public static void validateInputRequiredResult(String method, JsonNode result) throws McpServiceException {
         if (!isInputRequired(result)) {
