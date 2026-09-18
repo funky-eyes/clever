@@ -18,6 +18,8 @@ import java.util.Set;
 final class McpRequestValidator {
     static final int HEADER_MISMATCH = -32020;
     static final int UNSUPPORTED_PROTOCOL_VERSION = -32022;
+    private static final Set<String> LOG_LEVELS = Set.of(
+            "debug", "info", "notice", "warning", "error", "critical", "alert", "emergency");
     private static final Set<String> NAMED_METHODS = Set.of(
             "tools/call", "resources/read", "prompts/get", "tasks/get", "tasks/update", "tasks/cancel");
     private static final Map<String, String> NAME_FIELDS = Map.of(
@@ -202,13 +204,26 @@ final class McpRequestValidator {
         validateCapabilityMap(capabilities, "experimental", id);
         validateCapabilityMap(capabilities, "extensions", id);
         JsonNode clientInfo = meta.get("io.modelcontextprotocol/clientInfo");
-        if (clientInfo != null && !clientInfo.isNull()) {
+        if (clientInfo != null) {
             if (!clientInfo.isObject()
-                    || !clientInfo.path("name").isTextual() || clientInfo.path("name").asText().isBlank()
-                    || !clientInfo.path("version").isTextual() || clientInfo.path("version").asText().isBlank()) {
+                    || !clientInfo.path("name").isTextual()
+                    || !clientInfo.path("version").isTextual()) {
                 throw new McpProtocolException(400, -32602,
-                        "_meta.io.modelcontextprotocol/clientInfo must contain name and version", id);
+                        "_meta.io.modelcontextprotocol/clientInfo must contain string name and version", id);
             }
+        }
+
+        JsonNode progressToken = meta.get("progressToken");
+        if (progressToken != null && !(progressToken.isTextual() || progressToken.isNumber())) {
+            throw new McpProtocolException(400, -32602,
+                    "_meta.progressToken must be a string or number", id);
+        }
+
+        JsonNode logLevel = meta.get("io.modelcontextprotocol/logLevel");
+        if (logLevel != null
+                && (!logLevel.isTextual() || !LOG_LEVELS.contains(logLevel.asText()))) {
+            throw new McpProtocolException(400, -32602,
+                    "_meta.io.modelcontextprotocol/logLevel is invalid", id);
         }
     }
 
