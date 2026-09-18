@@ -29,16 +29,9 @@ class McpResultSemanticsTest {
     void acceptsEmbeddedInputRequestsAndOpaqueStateWithoutInterpretingState() throws Exception {
         ObjectNode result = inputRequiredOnly();
         ObjectNode requests = result.putObject("inputRequests");
-        requests.putObject("confirm")
-                .put("method", "elicitation/create")
-                .putObject("params")
-                .put("message", "continue?");
-        requests.putObject("sample")
-                .put("method", "sampling/createMessage")
-                .putObject("params");
-        requests.putObject("roots")
-                .put("method", "roots/list")
-                .putObject("params");
+        putValidFormElicitation(requests, "confirm");
+        putValidSampling(requests, "sample");
+        requests.putObject("roots").put("method", "roots/list");
         result.put("requestState", "  opaque\u0000state  ");
 
         McpResultSemantics.validateInputRequiredResult("tools/call", result);
@@ -57,16 +50,10 @@ class McpResultSemanticsTest {
     void missingEmbeddedCapabilitiesAreReportedAsRequiredCapabilities() {
         ObjectNode result = inputRequiredOnly();
         ObjectNode requests = result.putObject("inputRequests");
-        requests.putObject("confirm")
-                .put("method", "elicitation/create")
-                .putObject("params")
-                .put("mode", "form");
-        ObjectNode sample = requests.putObject("sample");
-        sample.put("method", "sampling/createMessage");
-        sample.putObject("params").putArray("tools");
-        requests.putObject("roots")
-                .put("method", "roots/list")
-                .putObject("params");
+        putValidFormElicitation(requests, "confirm");
+        ObjectNode sampleParams = putValidSampling(requests, "sample");
+        sampleParams.putArray("tools");
+        requests.putObject("roots").put("method", "roots/list");
 
         ObjectNode params = JSON.createObjectNode();
         params.putObject("_meta").putObject("io.modelcontextprotocol/clientCapabilities");
@@ -88,16 +75,10 @@ class McpResultSemanticsTest {
     void declaredEmbeddedCapabilitiesAllowInputRequiredResult() throws Exception {
         ObjectNode result = inputRequiredOnly();
         ObjectNode requests = result.putObject("inputRequests");
-        requests.putObject("confirm")
-                .put("method", "elicitation/create")
-                .putObject("params")
-                .put("mode", "form");
-        ObjectNode sample = requests.putObject("sample");
-        sample.put("method", "sampling/createMessage");
-        sample.putObject("params").putArray("tools");
-        requests.putObject("roots")
-                .put("method", "roots/list")
-                .putObject("params");
+        putValidFormElicitation(requests, "confirm");
+        ObjectNode sampleParams = putValidSampling(requests, "sample");
+        sampleParams.putArray("tools");
+        requests.putObject("roots").put("method", "roots/list");
 
         ObjectNode params = JSON.createObjectNode();
         ObjectNode capabilities = params.putObject("_meta")
@@ -128,6 +109,66 @@ class McpResultSemanticsTest {
                     assertThat(protocol.code()).isEqualTo(-32021);
                     assertThat(protocol.data().path("requiredCapabilities").path("roots").isObject()).isTrue();
                 });
+    }
+
+    @Test
+    void validatesEmbeddedRequestMethodSpecificEnvelopes() {
+        ObjectNode missingSamplingParams = inputRequiredOnly();
+        missingSamplingParams.putObject("inputRequests")
+                .putObject("sample")
+                .put("method", "sampling/createMessage");
+
+        ObjectNode missingSamplingFields = inputRequiredOnly();
+        missingSamplingFields.putObject("inputRequests")
+                .putObject("sample")
+                .put("method", "sampling/createMessage")
+                .putObject("params")
+                .putArray("messages");
+
+        ObjectNode malformedForm = inputRequiredOnly();
+        ObjectNode formParams = malformedForm.putObject("inputRequests")
+                .putObject("confirm")
+                .put("method", "elicitation/create")
+                .putObject("params");
+        formParams.put("message", "continue?");
+        formParams.putObject("requestedSchema").put("type", "object");
+
+        ObjectNode malformedUrl = inputRequiredOnly();
+        ObjectNode urlParams = malformedUrl.putObject("inputRequests")
+                .putObject("login")
+                .put("method", "elicitation/create")
+                .putObject("params");
+        urlParams.put("message", "sign in");
+        urlParams.put("mode", "url");
+        urlParams.put("url", 42);
+
+        for (ObjectNode result : List.of(
+                missingSamplingParams, missingSamplingFields, malformedForm, malformedUrl)) {
+            assertThatThrownBy(() -> McpResultSemantics.validateInputRequiredResult("tools/call", result))
+                    .as(result.toString())
+                    .isInstanceOf(McpServiceException.class)
+                    .hasMessageContaining("invalid input_required");
+        }
+    }
+
+    @Test
+    void acceptsValidUrlElicitationAndSamplingOptions() throws Exception {
+        ObjectNode result = inputRequiredOnly();
+        ObjectNode requests = result.putObject("inputRequests");
+
+        ObjectNode urlParams = requests.putObject("login")
+                .put("method", "elicitation/create")
+                .putObject("params");
+        urlParams.put("message", "sign in");
+        urlParams.put("mode", "url");
+        urlParams.put("url", "https://example.com/login");
+
+        ObjectNode sampleParams = putValidSampling(requests, "sample");
+        sampleParams.put("includeContext", "none");
+        sampleParams.putArray("stopSequences").add("STOP");
+        sampleParams.putObject("metadata").put("trace", "abc");
+
+        McpResultSemantics.validateInputRequiredResult("tools/call", result);
     }
 
     @Test
@@ -174,6 +215,25 @@ class McpResultSemanticsTest {
         assertThatThrownBy(() -> McpResultSemantics.validateRetryParams("tools/call", scalarResponse))
                 .isInstanceOf(McpServiceException.class)
                 .hasMessageContaining("bare response objects");
+    }
+
+    private static void putValidFormElicitation(ObjectNode requests, String key) {
+        ObjectNode params = requests.putObject(key)
+                .put("method", "elicitation/create")
+                .putObject("params");
+        params.put("message", "continue?");
+        ObjectNode schema = params.putObject("requestedSchema");
+        schema.put("type", "object");
+        schema.putObject("properties");
+    }
+
+    private static ObjectNode putValidSampling(ObjectNode requests, String key) {
+        ObjectNode params = requests.putObject(key)
+                .put("method", "sampling/createMessage")
+                .putObject("params");
+        params.putArray("messages");
+        params.put("maxTokens", 64);
+        return params;
     }
 
     private static ObjectNode stateOnly(String state) {
