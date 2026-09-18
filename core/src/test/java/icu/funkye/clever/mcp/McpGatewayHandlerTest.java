@@ -255,6 +255,47 @@ class McpGatewayHandlerTest {
     }
 
     @Test
+    void explicitNullClientInfoUsesInvalidParams() throws Exception {
+        ObjectNode meta = modernMeta();
+        meta.putNull("io.modelcontextprotocol/clientInfo");
+
+        GatewayResponse response = new McpGatewayHandler().handle(requestWithMeta("tools/list", meta));
+
+        assertThat(response.status()).isEqualTo(400);
+        assertThat(JSON.readTree(response.body()).path("error").path("code").asInt()).isEqualTo(-32602);
+    }
+
+    @Test
+    void emptyClientInfoStringsRemainSchemaValid() throws Exception {
+        ObjectNode meta = modernMeta();
+        meta.putObject("io.modelcontextprotocol/clientInfo")
+                .put("name", "")
+                .put("version", "");
+
+        GatewayResponse response = new McpGatewayHandler().handle(requestWithMeta("tools/list", meta));
+
+        assertThat(response.status()).isEqualTo(200);
+    }
+
+    @Test
+    void malformedProgressTokenAndLogLevelUseInvalidParams() throws Exception {
+        ObjectNode badProgress = modernMeta();
+        badProgress.putObject("progressToken");
+
+        ObjectNode badLogLevel = modernMeta();
+        badLogLevel.put("io.modelcontextprotocol/logLevel", "verbose");
+
+        ObjectNode nullLogLevel = modernMeta();
+        nullLogLevel.putNull("io.modelcontextprotocol/logLevel");
+
+        for (ObjectNode meta : List.of(badProgress, badLogLevel, nullLogLevel)) {
+            GatewayResponse response = new McpGatewayHandler().handle(requestWithMeta("tools/list", meta));
+            assertThat(response.status()).isEqualTo(400);
+            assertThat(JSON.readTree(response.body()).path("error").path("code").asInt()).isEqualTo(-32602);
+        }
+    }
+
+    @Test
     void unknownMethodUsesHttp404AndJsonRpcMethodNotFound() throws Exception {
         GatewayResponse response = new McpGatewayHandler().handle(request(
                 "clever/unknown", Map.of(), Map.of(), "2026-07-28"));
