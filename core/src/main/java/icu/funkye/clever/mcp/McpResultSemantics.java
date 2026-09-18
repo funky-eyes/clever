@@ -38,26 +38,7 @@ public final class McpResultSemantics {
         boolean hasState = requestState != null;
 
         if (hasRequests) {
-            if (!inputRequests.isObject()) {
-                throw invalidResult("inputRequests must be an object when present");
-            }
-            Iterator<Map.Entry<String, JsonNode>> fields = inputRequests.fields();
-            while (fields.hasNext()) {
-                Map.Entry<String, JsonNode> entry = fields.next();
-                JsonNode request = entry.getValue();
-                if (request == null || !request.isObject()) {
-                    throw invalidResult("inputRequests entries must be request objects");
-                }
-                JsonNode embeddedMethod = request.get("method");
-                if (embeddedMethod == null || !embeddedMethod.isTextual()
-                        || !EMBEDDED_INPUT_METHODS.contains(embeddedMethod.asText())) {
-                    throw invalidResult("inputRequests contains an unsupported request method");
-                }
-                JsonNode params = request.get("params");
-                if (params != null && !params.isObject()) {
-                    throw invalidResult("inputRequests request params must be an object when present");
-                }
-            }
+            validateInputRequests(inputRequests, false);
         }
         if (hasState && !requestState.isTextual()) {
             throw invalidResult("requestState must be an opaque string");
@@ -65,6 +46,40 @@ public final class McpResultSemantics {
         if (!hasRequests && !hasState) {
             throw invalidResult("input_required requires inputRequests or requestState");
         }
+    }
+
+    /** Validate task inputRequests using the same embedded-request grammar as MRTR. */
+    public static void validateTaskInputRequests(JsonNode inputRequests) throws McpServiceException {
+        validateInputRequests(inputRequests, true);
+    }
+
+    private static void validateInputRequests(JsonNode inputRequests, boolean taskContext)
+            throws McpServiceException {
+        if (inputRequests == null || !inputRequests.isObject()) {
+            throw inputRequestError(taskContext, "inputRequests must be an object");
+        }
+        Iterator<Map.Entry<String, JsonNode>> fields = inputRequests.fields();
+        while (fields.hasNext()) {
+            JsonNode request = fields.next().getValue();
+            if (request == null || !request.isObject()) {
+                throw inputRequestError(taskContext, "inputRequests entries must be request objects");
+            }
+            JsonNode embeddedMethod = request.get("method");
+            if (embeddedMethod == null || !embeddedMethod.isTextual()
+                    || !EMBEDDED_INPUT_METHODS.contains(embeddedMethod.asText())) {
+                throw inputRequestError(taskContext, "inputRequests contains an unsupported request method");
+            }
+            JsonNode params = request.get("params");
+            if (params != null && !params.isObject()) {
+                throw inputRequestError(taskContext, "inputRequests request params must be an object when present");
+            }
+        }
+    }
+
+    private static McpServiceException inputRequestError(boolean taskContext, String detail) {
+        return taskContext
+                ? new McpServiceException(-32603, "Upstream task has invalid inputRequests: " + detail)
+                : invalidResult(detail);
     }
 
     /**
