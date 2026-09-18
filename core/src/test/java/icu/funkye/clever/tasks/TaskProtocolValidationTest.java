@@ -47,6 +47,35 @@ class TaskProtocolValidationTest {
     }
 
     @Test
+    void taskIdMustBeAString() {
+        ObjectNode malformed = task("working");
+        malformed.put("taskId", 123);
+
+        assertThatThrownBy(() -> TaskProxyService.validateTaskShape(malformed, true))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("taskId");
+    }
+
+    @Test
+    void inputRequiredTaskValidatesEmbeddedRequestShape() {
+        ObjectNode unsupportedMethod = task("input_required");
+        unsupportedMethod.putObject("inputRequests")
+                .putObject("request-1")
+                .put("method", "tools/call")
+                .putObject("params");
+
+        ObjectNode scalarRequest = task("input_required");
+        scalarRequest.putObject("inputRequests").put("request-1", "bad");
+
+        assertThatThrownBy(() -> TaskProxyService.validateTaskShape(unsupportedMethod, true))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("unsupported request method");
+        assertThatThrownBy(() -> TaskProxyService.validateTaskShape(scalarRequest, true))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("request objects");
+    }
+
+    @Test
     void optionalTaskFieldsRejectExplicitNull() {
         ObjectNode nullPollInterval = task("working");
         nullPollInterval.putNull("pollIntervalMs");
