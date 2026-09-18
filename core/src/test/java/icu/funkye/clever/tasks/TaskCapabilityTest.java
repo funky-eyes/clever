@@ -21,6 +21,15 @@ class TaskCapabilityTest {
     }
 
     @Test
+    void nullExtensionValueIsNotADeclaration() throws Exception {
+        JsonNode params = JSON.readTree("""
+                {"_meta":{"io.modelcontextprotocol/clientCapabilities":{"extensions":{"io.modelcontextprotocol/tasks":null}}}}
+                """);
+
+        assertThat(TaskCapability.declared(params)).isFalse();
+    }
+
+    @Test
     void missingCapabilityUsesFinalGaCodeAndRequiredCapabilitiesShape() throws Exception {
         JsonNode params = JSON.readTree("""
                 {"_meta":{"io.modelcontextprotocol/clientCapabilities":{"extensions":{}}}}
