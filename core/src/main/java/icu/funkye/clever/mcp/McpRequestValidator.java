@@ -184,21 +184,23 @@ final class McpRequestValidator {
             throw new McpProtocolException(400, -32602,
                     "_meta.io.modelcontextprotocol/clientCapabilities must be an object", id);
         }
-        JsonNode extensions = capabilities.get("extensions");
-        if (extensions != null) {
-            if (!extensions.isObject()) {
-                throw new McpProtocolException(400, -32602,
-                        "_meta.io.modelcontextprotocol/clientCapabilities.extensions must be an object", id);
-            }
-            java.util.Iterator<Map.Entry<String, JsonNode>> fields = extensions.fields();
-            while (fields.hasNext()) {
-                Map.Entry<String, JsonNode> extension = fields.next();
-                if (extension.getValue() == null || !extension.getValue().isObject()) {
-                    throw new McpProtocolException(400, -32602,
-                            "_meta.io.modelcontextprotocol/clientCapabilities.extensions values must be objects", id);
-                }
-            }
+        validateCapabilityObject(capabilities, "roots", id);
+        JsonNode sampling = validateCapabilityObject(capabilities, "sampling", id);
+        if (sampling != null) {
+            validateCapabilityObject(sampling, "context", id,
+                    "_meta.io.modelcontextprotocol/clientCapabilities.sampling");
+            validateCapabilityObject(sampling, "tools", id,
+                    "_meta.io.modelcontextprotocol/clientCapabilities.sampling");
         }
+        JsonNode elicitation = validateCapabilityObject(capabilities, "elicitation", id);
+        if (elicitation != null) {
+            validateCapabilityObject(elicitation, "form", id,
+                    "_meta.io.modelcontextprotocol/clientCapabilities.elicitation");
+            validateCapabilityObject(elicitation, "url", id,
+                    "_meta.io.modelcontextprotocol/clientCapabilities.elicitation");
+        }
+        validateCapabilityMap(capabilities, "experimental", id);
+        validateCapabilityMap(capabilities, "extensions", id);
         JsonNode clientInfo = meta.get("io.modelcontextprotocol/clientInfo");
         if (clientInfo != null && !clientInfo.isNull()) {
             if (!clientInfo.isObject()
@@ -206,6 +208,42 @@ final class McpRequestValidator {
                     || !clientInfo.path("version").isTextual() || clientInfo.path("version").asText().isBlank()) {
                 throw new McpProtocolException(400, -32602,
                         "_meta.io.modelcontextprotocol/clientInfo must contain name and version", id);
+            }
+        }
+    }
+
+    private static JsonNode validateCapabilityObject(JsonNode parent, String field, JsonNode id)
+            throws McpProtocolException {
+        return validateCapabilityObject(
+                parent, field, id, "_meta.io.modelcontextprotocol/clientCapabilities");
+    }
+
+    private static JsonNode validateCapabilityObject(
+            JsonNode parent, String field, JsonNode id, String parentPath) throws McpProtocolException {
+        JsonNode value = parent.get(field);
+        if (value == null) return null;
+        if (!value.isObject()) {
+            throw new McpProtocolException(
+                    400, -32602, parentPath + "." + field + " must be an object", id);
+        }
+        return value;
+    }
+
+    private static void validateCapabilityMap(JsonNode capabilities, String field, JsonNode id)
+            throws McpProtocolException {
+        JsonNode map = capabilities.get(field);
+        if (map == null) return;
+        if (!map.isObject()) {
+            throw new McpProtocolException(400, -32602,
+                    "_meta.io.modelcontextprotocol/clientCapabilities." + field + " must be an object", id);
+        }
+        java.util.Iterator<Map.Entry<String, JsonNode>> fields = map.fields();
+        while (fields.hasNext()) {
+            Map.Entry<String, JsonNode> entry = fields.next();
+            if (entry.getValue() == null || !entry.getValue().isObject()) {
+                throw new McpProtocolException(400, -32602,
+                        "_meta.io.modelcontextprotocol/clientCapabilities." + field
+                                + " values must be objects", id);
             }
         }
     }
