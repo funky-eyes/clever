@@ -234,11 +234,14 @@ class McpGatewayHandlerTest {
     @Test
     void inputRequiredMissingClientCapabilityUsesHttp400() throws Exception {
         ObjectNode inputRequired = JSON.createObjectNode().put("resultType", "input_required");
-        inputRequired.putObject("inputRequests")
+        ObjectNode elicitationParams = inputRequired.putObject("inputRequests")
                 .putObject("confirm")
                 .put("method", "elicitation/create")
-                .putObject("params")
-                .put("mode", "form");
+                .putObject("params");
+        elicitationParams.put("message", "continue?");
+        ObjectNode requestedSchema = elicitationParams.putObject("requestedSchema");
+        requestedSchema.put("type", "object");
+        requestedSchema.putObject("properties");
         McpGatewayHandler handler = new McpGatewayHandler(toolResultService(inputRequired));
 
         GatewayResponse response = handler.handle(request(
