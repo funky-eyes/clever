@@ -29,7 +29,7 @@ class TaskCapabilityTest {
                 .isInstanceOf(McpServiceException.class)
                 .satisfies(error -> {
                     McpServiceException mcp = (McpServiceException) error;
-                    assertThat(mcp.code()).isEqualTo(-32003);
+                    assertThat(mcp.code()).isEqualTo(-32021);
                     assertThat(mcp.data().path("requiredCapabilities").path("extensions")
                             .has("io.modelcontextprotocol/tasks")).isTrue();
                 });
