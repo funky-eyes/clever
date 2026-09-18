@@ -333,7 +333,7 @@ public final class TaskProxyService {
                 throw new McpServiceException(-32603, "Upstream task ttlMs must be a non-negative integer or null");
             }
         }
-        if (task.has("pollIntervalMs") && !task.get("pollIntervalMs").isNull()) {
+        if (task.has("pollIntervalMs")) {
             if (!task.get("pollIntervalMs").isIntegralNumber() || !task.get("pollIntervalMs").canConvertToLong()
                     || task.get("pollIntervalMs").asLong() < 0) {
                 throw new McpServiceException(-32603, "Upstream task pollIntervalMs must be a non-negative integer");
@@ -342,8 +342,7 @@ public final class TaskProxyService {
         if (createResult && !"task".equals(task.path("resultType").asText())) {
             throw new McpServiceException(-32603, "CreateTaskResult must use resultType=task");
         }
-        if (task.has("statusMessage") && !task.get("statusMessage").isNull()
-                && !task.get("statusMessage").isTextual()) {
+        if (task.has("statusMessage") && !task.get("statusMessage").isTextual()) {
             throw new McpServiceException(-32603, "Upstream task statusMessage must be a string");
         }
         switch (status) {
