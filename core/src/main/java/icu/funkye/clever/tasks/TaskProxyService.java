@@ -266,7 +266,8 @@ public final class TaskProxyService {
 
     private static String taskOutcome(Throwable failure) {
         if (failure instanceof McpServiceException service) {
-            if (service.code() == -32600 || service.code() == -32601 || service.code() == -32602) {
+            if (service.code() == -32600 || service.code() == -32601 || service.code() == -32602
+                    || service.code() == TaskCapability.MISSING_REQUIRED_CLIENT_CAPABILITY) {
                 return "client_error";
             }
             if (service.code() == -32001) return "upstream_error";
