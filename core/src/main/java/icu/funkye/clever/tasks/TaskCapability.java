@@ -9,7 +9,7 @@ import icu.funkye.clever.mcp.McpServiceException;
 public final class TaskCapability {
     public static final String EXTENSION_ID = "io.modelcontextprotocol/tasks";
     /** MCP 2026-07-28 / SEP-2663 Missing Required Client Capability. */
-    public static final int MISSING_REQUIRED_CLIENT_CAPABILITY = -32003;
+    public static final int MISSING_REQUIRED_CLIENT_CAPABILITY = -32021;
 
     private TaskCapability() {}
 
