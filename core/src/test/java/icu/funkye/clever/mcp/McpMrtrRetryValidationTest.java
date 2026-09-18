@@ -54,6 +54,34 @@ class McpMrtrRetryValidationTest {
     }
 
     @Test
+    void acceptsTaskUpdateInputResponsesWithoutTreatingThemAsMrtrRetry() throws Exception {
+        ObjectNode params = baseParams("tasks/update", "task-1");
+        params.putObject("inputResponses")
+                .putObject("answer")
+                .put("action", "accept")
+                .putObject("content")
+                .put("value", "ok");
+
+        McpEnvelope envelope = validator().validate(request("tasks/update", "task-1", params));
+
+        assertThat(envelope.params().path("inputResponses").path("answer").path("action").asText())
+                .isEqualTo("accept");
+    }
+
+    @Test
+    void taskUpdateRejectsMrtrRequestStateAndMalformedBareResponses() {
+        ObjectNode withState = baseParams("tasks/update", "task-1");
+        withState.putObject("inputResponses").putObject("answer").put("action", "accept");
+        withState.put("requestState", "mrtr-state");
+
+        ObjectNode scalarResponse = baseParams("tasks/update", "task-1");
+        scalarResponse.putObject("inputResponses").put("answer", "invalid");
+
+        assertProtocolInvalid(request("tasks/update", "task-1", withState), "Invalid tasks/update params");
+        assertProtocolInvalid(request("tasks/update", "task-1", scalarResponse), "Invalid tasks/update params");
+    }
+
+    @Test
     void rejectsRetryFieldsOnMethodsThatCannotReturnInputRequired() {
         ObjectNode params = baseParams("tools/list", null);
         params.put("requestState", "state");
@@ -105,6 +133,8 @@ class McpMrtrRetryValidationTest {
             params.putObject("arguments");
         } else if ("resources/read".equals(method)) {
             params.put("uri", name);
+        } else if ("tasks/update".equals(method)) {
+            params.put("taskId", name);
         }
         ObjectNode meta = params.putObject("_meta");
         meta.put("io.modelcontextprotocol/protocolVersion", McpGatewayHandler.PROTOCOL_VERSION);
