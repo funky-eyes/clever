@@ -165,6 +165,30 @@ class McpGatewayHandlerTest {
     }
 
     @Test
+    void missingClientCapabilitiesUsesInvalidParams() throws Exception {
+        ObjectNode meta = JSON.createObjectNode();
+        meta.put("io.modelcontextprotocol/protocolVersion", McpGatewayHandler.PROTOCOL_VERSION);
+
+        GatewayResponse response = new McpGatewayHandler().handle(requestWithMeta("tools/list", meta));
+
+        assertThat(response.status()).isEqualTo(400);
+        assertThat(JSON.readTree(response.body()).path("error").path("code").asInt()).isEqualTo(-32602);
+    }
+
+    @Test
+    void malformedClientInfoUsesInvalidParams() throws Exception {
+        ObjectNode meta = JSON.createObjectNode();
+        meta.put("io.modelcontextprotocol/protocolVersion", McpGatewayHandler.PROTOCOL_VERSION);
+        meta.putObject("io.modelcontextprotocol/clientCapabilities");
+        meta.putObject("io.modelcontextprotocol/clientInfo").put("name", "client-without-version");
+
+        GatewayResponse response = new McpGatewayHandler().handle(requestWithMeta("tools/list", meta));
+
+        assertThat(response.status()).isEqualTo(400);
+        assertThat(JSON.readTree(response.body()).path("error").path("code").asInt()).isEqualTo(-32602);
+    }
+
+    @Test
     void unknownMethodUsesHttp404AndJsonRpcMethodNotFound() throws Exception {
         GatewayResponse response = new McpGatewayHandler().handle(request(
                 "clever/unknown", Map.of(), Map.of(), "2026-07-28"));
@@ -252,6 +276,20 @@ class McpGatewayHandlerTest {
                 return delegate.cancelTask(params, request);
             }
         };
+    }
+
+    private static GatewayRequest requestWithMeta(String method, ObjectNode meta) {
+        ObjectNode params = JSON.createObjectNode();
+        params.set("_meta", meta);
+        ObjectNode rpc = JSON.createObjectNode();
+        rpc.put("jsonrpc", "2.0");
+        rpc.put("id", 1);
+        rpc.put("method", method);
+        rpc.set("params", params);
+
+        Map<String, List<String>> headers = baseHeaders(method);
+        return new GatewayRequest("POST", "/mcp", "", headers,
+                rpc.toString().getBytes(StandardCharsets.UTF_8), null);
     }
 
     private static GatewayRequest request(String method, Map<String, ?> params,
