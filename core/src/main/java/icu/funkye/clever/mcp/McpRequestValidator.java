@@ -184,6 +184,21 @@ final class McpRequestValidator {
             throw new McpProtocolException(400, -32602,
                     "_meta.io.modelcontextprotocol/clientCapabilities must be an object", id);
         }
+        JsonNode extensions = capabilities.get("extensions");
+        if (extensions != null) {
+            if (!extensions.isObject()) {
+                throw new McpProtocolException(400, -32602,
+                        "_meta.io.modelcontextprotocol/clientCapabilities.extensions must be an object", id);
+            }
+            java.util.Iterator<Map.Entry<String, JsonNode>> fields = extensions.fields();
+            while (fields.hasNext()) {
+                Map.Entry<String, JsonNode> extension = fields.next();
+                if (extension.getValue() == null || !extension.getValue().isObject()) {
+                    throw new McpProtocolException(400, -32602,
+                            "_meta.io.modelcontextprotocol/clientCapabilities.extensions values must be objects", id);
+                }
+            }
+        }
         JsonNode clientInfo = meta.get("io.modelcontextprotocol/clientInfo");
         if (clientInfo != null && !clientInfo.isNull()) {
             if (!clientInfo.isObject()
