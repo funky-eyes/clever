@@ -139,15 +139,18 @@ public final class McpGatewayHandler implements GatewayHandler {
                 case "resources/list" -> list(envelope.id(), "resources", service.listResources(request));
                 case "resources/templates/list" -> list(envelope.id(), "resourceTemplates", service.listResourceTemplates(request));
                 case "prompts/list" -> list(envelope.id(), "prompts", service.listPrompts(request));
-                case "tools/call" -> result(envelope.id(), service.callTool(
-                        envelope.params().path("name").asText(), envelope.params(), request));
-                case "resources/read" -> cacheableResult(envelope.id(), service.readResource(
-                        envelope.params().path("uri").asText(), envelope.params(), request));
-                case "prompts/get" -> result(envelope.id(), service.getPrompt(
-                        envelope.params().path("name").asText(), envelope.params(), request));
-                case "tasks/get" -> result(envelope.id(), service.getTask(envelope.params(), request));
-                case "tasks/update" -> result(envelope.id(), service.updateTask(envelope.params(), request));
-                case "tasks/cancel" -> result(envelope.id(), service.cancelTask(envelope.params(), request));
+                case "tools/call" -> result(envelope.id(), protocolResult(method, envelope.params(), service.callTool(
+                        envelope.params().path("name").asText(), envelope.params(), request)));
+                case "resources/read" -> cacheableResult(envelope.id(), protocolResult(method, envelope.params(),
+                        service.readResource(envelope.params().path("uri").asText(), envelope.params(), request)));
+                case "prompts/get" -> result(envelope.id(), protocolResult(method, envelope.params(), service.getPrompt(
+                        envelope.params().path("name").asText(), envelope.params(), request)));
+                case "tasks/get" -> result(envelope.id(), protocolResult(
+                        method, envelope.params(), service.getTask(envelope.params(), request)));
+                case "tasks/update" -> result(envelope.id(), protocolResult(
+                        method, envelope.params(), service.updateTask(envelope.params(), request)));
+                case "tasks/cancel" -> result(envelope.id(), protocolResult(
+                        method, envelope.params(), service.cancelTask(envelope.params(), request)));
                 default -> null;
             };
             if (response == null) {
@@ -207,6 +210,12 @@ public final class McpGatewayHandler implements GatewayHandler {
         result.put("ttlMs", CACHE_TTL_MS);
         result.put("cacheScope", "private");
         return response;
+    }
+
+    private static JsonNode protocolResult(String method, JsonNode params, JsonNode value)
+            throws McpServiceException {
+        McpResultSemantics.requireInputRequestCapabilities(method, params, value);
+        return value;
     }
 
     private static ObjectNode cacheableResult(JsonNode id, JsonNode value) {
