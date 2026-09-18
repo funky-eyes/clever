@@ -32,7 +32,7 @@ jobs:
       - name: Run MCP Apps and AppBridge regressions
         run: >-
           mvn -B -ntp -pl core
-          -Dtest='AppBridge*Test,McpApps*Test,McpBatchRejectionTest,McpGatewayHandlerTest,McpHeaderCodec*Test,McpMediaTypeHeaderSemanticsTest,McpMrtrRetryValidationTest,McpResultSemanticsTest,McpUpstream*Test,PluginPipelinePromptResourceTest,RegistryModelHeaderTransformIntegrationTest,AuditedAppBridgeScopedMcpServiceTest,GatewayGovernanceCredentialHeaderTest,HttpMediaTypesTest,HttpSecurityGuardAppBridgeTest,HttpSecurityGuardHostTest,HttpSecurityGuardOriginSchemeTest,Http3RequestDispatcherHeaderTest,HttpRequestDispatcherSchemeTest,NettyRequestAdapterTest,RequestPathSemanticsTest,RequestTargetParserTest,RouterMcpIntegrityHeaderTest,RouterSecurityHeaderTest,ExternalMcpPluginHeaderSanitizationTest,JdbcAppBridgeSessionStoreTest,TaskCapabilityTest'
+          -Dtest='AppBridge*Test,McpApps*Test,McpBatchRejectionTest,McpGatewayHandlerTest,McpHeaderCodec*Test,McpMediaTypeHeaderSemanticsTest,McpMrtrRetryValidationTest,McpResultSemanticsTest,McpUpstream*Test,PluginPipelinePromptResourceTest,RegistryModelHeaderTransformIntegrationTest,AuditedAppBridgeScopedMcpServiceTest,GatewayGovernanceCredentialHeaderTest,HttpMediaTypesTest,HttpSecurityGuardAppBridgeTest,HttpSecurityGuardHostTest,HttpSecurityGuardOriginSchemeTest,Http3RequestDispatcherHeaderTest,HttpRequestDispatcherSchemeTest,NettyRequestAdapterTest,RequestPathSemanticsTest,RequestTargetParserTest,RouterMcpIntegrityHeaderTest,RouterSecurityHeaderTest,ExternalMcpPluginHeaderSanitizationTest,JdbcAppBridgeSessionStoreTest,TaskCapabilityTest,TaskProtocolValidationTest'
           test
 
       - name: Run full JVM suite
