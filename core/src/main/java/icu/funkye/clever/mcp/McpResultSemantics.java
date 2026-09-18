@@ -75,7 +75,119 @@ public final class McpResultSemantics {
             if (params != null && !params.isObject()) {
                 throw inputRequestError(taskContext, "inputRequests request params must be an object when present");
             }
+            validateEmbeddedInputRequest(embeddedMethod.asText(), params, taskContext);
         }
+    }
+
+    private static void validateEmbeddedInputRequest(
+            String method, JsonNode params, boolean taskContext) throws McpServiceException {
+        switch (method) {
+            case "roots/list" -> {
+                // The request has no required params. Preserve any object-valued extension params.
+            }
+            case "sampling/createMessage" -> validateSamplingRequest(params, taskContext);
+            case "elicitation/create" -> validateElicitationRequest(params, taskContext);
+            default -> throw inputRequestError(taskContext, "inputRequests contains an unsupported request method");
+        }
+    }
+
+    private static void validateSamplingRequest(JsonNode params, boolean taskContext) throws McpServiceException {
+        if (params == null || !params.isObject()) {
+            throw inputRequestError(taskContext, "sampling/createMessage requires object params");
+        }
+        JsonNode messages = params.get("messages");
+        JsonNode maxTokens = params.get("maxTokens");
+        if (messages == null || !messages.isArray()) {
+            throw inputRequestError(taskContext, "sampling/createMessage messages must be an array");
+        }
+        if (maxTokens == null || !maxTokens.isIntegralNumber()) {
+            throw inputRequestError(taskContext, "sampling/createMessage maxTokens must be an integer");
+        }
+
+        JsonNode includeContext = params.get("includeContext");
+        if (includeContext != null
+                && (!includeContext.isTextual()
+                || !Set.of("none", "thisServer", "allServers").contains(includeContext.asText()))) {
+            throw inputRequestError(taskContext, "sampling/createMessage includeContext is invalid");
+        }
+        requireTypeIfPresent(params, "metadata", JsonNode::isObject, "an object", taskContext, methodName("sampling"));
+        requireTypeIfPresent(params, "modelPreferences", JsonNode::isObject, "an object", taskContext, methodName("sampling"));
+        requireTypeIfPresent(params, "systemPrompt", JsonNode::isTextual, "a string", taskContext, methodName("sampling"));
+        requireTypeIfPresent(params, "temperature", JsonNode::isNumber, "a number", taskContext, methodName("sampling"));
+        requireTypeIfPresent(params, "tools", JsonNode::isArray, "an array", taskContext, methodName("sampling"));
+        requireTypeIfPresent(params, "toolChoice", JsonNode::isObject, "an object", taskContext, methodName("sampling"));
+
+        JsonNode stopSequences = params.get("stopSequences");
+        if (stopSequences != null) {
+            if (!stopSequences.isArray()) {
+                throw inputRequestError(taskContext, "sampling/createMessage stopSequences must be an array");
+            }
+            for (JsonNode value : stopSequences) {
+                if (!value.isTextual()) {
+                    throw inputRequestError(taskContext, "sampling/createMessage stopSequences must contain strings");
+                }
+            }
+        }
+    }
+
+    private static void validateElicitationRequest(JsonNode params, boolean taskContext) throws McpServiceException {
+        if (params == null || !params.isObject()) {
+            throw inputRequestError(taskContext, "elicitation/create requires object params");
+        }
+        JsonNode message = params.get("message");
+        if (message == null || !message.isTextual()) {
+            throw inputRequestError(taskContext, "elicitation/create message must be a string");
+        }
+
+        JsonNode modeNode = params.get("mode");
+        String mode = modeNode == null ? "form" : modeNode.isTextual() ? modeNode.asText() : "";
+        if ("url".equals(mode)) {
+            JsonNode url = params.get("url");
+            if (url == null || !url.isTextual()) {
+                throw inputRequestError(taskContext, "elicitation/create url mode requires string url");
+            }
+            return;
+        }
+        if (!"form".equals(mode)) {
+            throw inputRequestError(taskContext, "elicitation/create mode must be form or url");
+        }
+
+        JsonNode requestedSchema = params.get("requestedSchema");
+        if (requestedSchema == null || !requestedSchema.isObject()
+                || !"object".equals(requestedSchema.path("type").asText())
+                || !requestedSchema.path("properties").isObject()) {
+            throw inputRequestError(
+                    taskContext, "elicitation/create form mode requires an object requestedSchema");
+        }
+        JsonNode required = requestedSchema.get("required");
+        if (required != null) {
+            if (!required.isArray()) {
+                throw inputRequestError(taskContext, "elicitation/create requestedSchema.required must be an array");
+            }
+            for (JsonNode value : required) {
+                if (!value.isTextual()) {
+                    throw inputRequestError(
+                            taskContext, "elicitation/create requestedSchema.required must contain strings");
+                }
+            }
+        }
+    }
+
+    private static void requireTypeIfPresent(
+            JsonNode parent,
+            String field,
+            java.util.function.Predicate<JsonNode> predicate,
+            String expected,
+            boolean taskContext,
+            String method) throws McpServiceException {
+        JsonNode value = parent.get(field);
+        if (value != null && !predicate.test(value)) {
+            throw inputRequestError(taskContext, method + " " + field + " must be " + expected);
+        }
+    }
+
+    private static String methodName(String family) {
+        return "sampling".equals(family) ? "sampling/createMessage" : family;
     }
 
     private static McpServiceException inputRequestError(boolean taskContext, String detail) {
