@@ -4,6 +4,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.auth.CredentialType;
 import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.auth.WorkloadIdentity;
@@ -18,6 +20,7 @@ import icu.funkye.clever.plugins.PluginPipeline;
 import icu.funkye.clever.plugins.PluginRegistry;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
+import icu.funkye.clever.tasks.TaskCapability;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.LinkedHashMap;
@@ -140,6 +143,28 @@ class McpGatewayHandlerTest {
     }
 
     @Test
+    void relayedMissingRequiredClientCapabilityUsesHttp400() throws Exception {
+        ObjectNode data = JSON.createObjectNode();
+        data.putObject("requiredCapabilities")
+                .putObject("extensions")
+                .putObject("com.example/relay-capability");
+        McpServiceException failure = new McpServiceException(
+                TaskCapability.MISSING_REQUIRED_CLIENT_CAPABILITY,
+                "Missing required client capability: com.example/relay-capability",
+                data);
+        McpGatewayHandler handler = new McpGatewayHandler(failingListService(failure));
+
+        GatewayResponse response = handler.handle(request(
+                "tools/list", Map.of(), Map.of(), "2026-07-28"));
+
+        JsonNode body = JSON.readTree(response.body());
+        assertThat(response.status()).isEqualTo(400);
+        assertThat(body.path("error").path("code").asInt()).isEqualTo(-32021);
+        assertThat(body.path("error").path("data").path("requiredCapabilities")
+                .path("extensions").has("com.example/relay-capability")).isTrue();
+    }
+
+    @Test
     void unknownMethodUsesHttp404AndJsonRpcMethodNotFound() throws Exception {
         GatewayResponse response = new McpGatewayHandler().handle(request(
                 "clever/unknown", Map.of(), Map.of(), "2026-07-28"));
@@ -195,6 +220,38 @@ class McpGatewayHandlerTest {
         assertThat(exposition).contains(
                 "clever_mcp_requests_total{method=\"other\",outcome=\"client_error\"} 1");
         assertThat(exposition).doesNotContain("attacker/method/");
+    }
+
+    private static McpGatewayService failingListService(McpServiceException failure) {
+        McpGatewayService delegate = McpGatewayService.empty(JSON);
+        return new McpGatewayService() {
+            @Override public ObjectNode capabilities() { return delegate.capabilities(); }
+            @Override public ArrayNode listTools(GatewayRequest request) throws Exception { throw failure; }
+            @Override public ArrayNode listResources(GatewayRequest request) throws Exception {
+                return delegate.listResources(request);
+            }
+            @Override public ArrayNode listPrompts(GatewayRequest request) throws Exception {
+                return delegate.listPrompts(request);
+            }
+            @Override public JsonNode callTool(String name, JsonNode params, GatewayRequest request) throws Exception {
+                return delegate.callTool(name, params, request);
+            }
+            @Override public JsonNode readResource(String uri, JsonNode params, GatewayRequest request) throws Exception {
+                return delegate.readResource(uri, params, request);
+            }
+            @Override public JsonNode getPrompt(String name, JsonNode params, GatewayRequest request) throws Exception {
+                return delegate.getPrompt(name, params, request);
+            }
+            @Override public JsonNode getTask(JsonNode params, GatewayRequest request) throws Exception {
+                return delegate.getTask(params, request);
+            }
+            @Override public JsonNode updateTask(JsonNode params, GatewayRequest request) throws Exception {
+                return delegate.updateTask(params, request);
+            }
+            @Override public JsonNode cancelTask(JsonNode params, GatewayRequest request) throws Exception {
+                return delegate.cancelTask(params, request);
+            }
+        };
     }
 
     private static GatewayRequest request(String method, Map<String, ?> params,
