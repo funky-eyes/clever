@@ -13,6 +13,7 @@ public final class McpResultSemantics {
             "tools/call", "prompts/get", "resources/read");
     private static final Set<String> EMBEDDED_INPUT_METHODS = Set.of(
             "elicitation/create", "sampling/createMessage", "roots/list");
+    private static final Set<String> SAMPLING_CONTEXT_VALUES = Set.of("none", "thisServer", "allServers");
 
     private McpResultSemantics() {}
 
@@ -107,15 +108,15 @@ public final class McpResultSemantics {
         JsonNode includeContext = params.get("includeContext");
         if (includeContext != null
                 && (!includeContext.isTextual()
-                || !Set.of("none", "thisServer", "allServers").contains(includeContext.asText()))) {
+                || !SAMPLING_CONTEXT_VALUES.contains(includeContext.asText()))) {
             throw inputRequestError(taskContext, "sampling/createMessage includeContext is invalid");
         }
-        requireTypeIfPresent(params, "metadata", JsonNode::isObject, "an object", taskContext, methodName("sampling"));
-        requireTypeIfPresent(params, "modelPreferences", JsonNode::isObject, "an object", taskContext, methodName("sampling"));
-        requireTypeIfPresent(params, "systemPrompt", JsonNode::isTextual, "a string", taskContext, methodName("sampling"));
-        requireTypeIfPresent(params, "temperature", JsonNode::isNumber, "a number", taskContext, methodName("sampling"));
-        requireTypeIfPresent(params, "tools", JsonNode::isArray, "an array", taskContext, methodName("sampling"));
-        requireTypeIfPresent(params, "toolChoice", JsonNode::isObject, "an object", taskContext, methodName("sampling"));
+        requireTypeIfPresent(params, "metadata", JsonNode::isObject, "an object", taskContext, "sampling/createMessage");
+        requireTypeIfPresent(params, "modelPreferences", JsonNode::isObject, "an object", taskContext, "sampling/createMessage");
+        requireTypeIfPresent(params, "systemPrompt", JsonNode::isTextual, "a string", taskContext, "sampling/createMessage");
+        requireTypeIfPresent(params, "temperature", JsonNode::isNumber, "a number", taskContext, "sampling/createMessage");
+        requireTypeIfPresent(params, "tools", JsonNode::isArray, "an array", taskContext, "sampling/createMessage");
+        requireTypeIfPresent(params, "toolChoice", JsonNode::isObject, "an object", taskContext, "sampling/createMessage");
 
         JsonNode stopSequences = params.get("stopSequences");
         if (stopSequences != null) {
@@ -184,10 +185,6 @@ public final class McpResultSemantics {
         if (value != null && !predicate.test(value)) {
             throw inputRequestError(taskContext, method + " " + field + " must be " + expected);
         }
-    }
-
-    private static String methodName(String family) {
-        return "sampling".equals(family) ? "sampling/createMessage" : family;
     }
 
     private static McpServiceException inputRequestError(boolean taskContext, String detail) {
