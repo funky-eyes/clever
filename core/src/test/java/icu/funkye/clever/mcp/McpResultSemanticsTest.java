@@ -54,6 +54,83 @@ class McpResultSemanticsTest {
     }
 
     @Test
+    void missingEmbeddedCapabilitiesAreReportedAsRequiredCapabilities() {
+        ObjectNode result = inputRequiredOnly();
+        ObjectNode requests = result.putObject("inputRequests");
+        requests.putObject("confirm")
+                .put("method", "elicitation/create")
+                .putObject("params")
+                .put("mode", "form");
+        ObjectNode sample = requests.putObject("sample");
+        sample.put("method", "sampling/createMessage");
+        sample.putObject("params").putArray("tools");
+        requests.putObject("roots")
+                .put("method", "roots/list")
+                .putObject("params");
+
+        ObjectNode params = JSON.createObjectNode();
+        params.putObject("_meta").putObject("io.modelcontextprotocol/clientCapabilities");
+
+        assertThatThrownBy(() -> McpResultSemantics.requireInputRequestCapabilities("tools/call", params, result))
+                .isInstanceOf(McpServiceException.class)
+                .satisfies(error -> {
+                    McpServiceException protocol = (McpServiceException) error;
+                    assertThat(protocol.code()).isEqualTo(-32021);
+                    assertThat(protocol.data().path("requiredCapabilities").path("elicitation").path("form").isObject())
+                            .isTrue();
+                    assertThat(protocol.data().path("requiredCapabilities").path("sampling").path("tools").isObject())
+                            .isTrue();
+                    assertThat(protocol.data().path("requiredCapabilities").path("roots").isObject()).isTrue();
+                });
+    }
+
+    @Test
+    void declaredEmbeddedCapabilitiesAllowInputRequiredResult() throws Exception {
+        ObjectNode result = inputRequiredOnly();
+        ObjectNode requests = result.putObject("inputRequests");
+        requests.putObject("confirm")
+                .put("method", "elicitation/create")
+                .putObject("params")
+                .put("mode", "form");
+        ObjectNode sample = requests.putObject("sample");
+        sample.put("method", "sampling/createMessage");
+        sample.putObject("params").putArray("tools");
+        requests.putObject("roots")
+                .put("method", "roots/list")
+                .putObject("params");
+
+        ObjectNode params = JSON.createObjectNode();
+        ObjectNode capabilities = params.putObject("_meta")
+                .putObject("io.modelcontextprotocol/clientCapabilities");
+        capabilities.putObject("elicitation");
+        capabilities.putObject("sampling").putObject("tools");
+        capabilities.putObject("roots");
+
+        McpResultSemantics.requireInputRequestCapabilities("tools/call", params, result);
+    }
+
+    @Test
+    void taskInputRequestsUseTheSameCapabilityGate() {
+        ObjectNode task = JSON.createObjectNode()
+                .put("resultType", "complete")
+                .put("status", "input_required");
+        task.putObject("inputRequests")
+                .putObject("roots")
+                .put("method", "roots/list")
+                .putObject("params");
+        ObjectNode params = JSON.createObjectNode();
+        params.putObject("_meta").putObject("io.modelcontextprotocol/clientCapabilities");
+
+        assertThatThrownBy(() -> McpResultSemantics.requireInputRequestCapabilities("tasks/get", params, task))
+                .isInstanceOf(McpServiceException.class)
+                .satisfies(error -> {
+                    McpServiceException protocol = (McpServiceException) error;
+                    assertThat(protocol.code()).isEqualTo(-32021);
+                    assertThat(protocol.data().path("requiredCapabilities").path("roots").isObject()).isTrue();
+                });
+    }
+
+    @Test
     void retryShapeValidationIsStructuralAndPreservesOpaqueValues() throws Exception {
         ObjectNode params = JSON.createObjectNode();
         params.put("requestState", "  opaque\u0000state  ");
