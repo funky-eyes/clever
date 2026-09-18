@@ -203,6 +203,29 @@ class McpGatewayHandlerTest {
     }
 
     @Test
+    void inputRequiredMissingClientCapabilityUsesHttp400() throws Exception {
+        ObjectNode inputRequired = JSON.createObjectNode().put("resultType", "input_required");
+        inputRequired.putObject("inputRequests")
+                .putObject("confirm")
+                .put("method", "elicitation/create")
+                .putObject("params")
+                .put("mode", "form");
+        McpGatewayHandler handler = new McpGatewayHandler(toolResultService(inputRequired));
+
+        GatewayResponse response = handler.handle(request(
+                "tools/call",
+                Map.of("name", "helper", "arguments", Map.of()),
+                Map.of("mcp-name", List.of("helper")),
+                "2026-07-28"));
+
+        JsonNode body = JSON.readTree(response.body());
+        assertThat(response.status()).isEqualTo(400);
+        assertThat(body.path("error").path("code").asInt()).isEqualTo(-32021);
+        assertThat(body.path("error").path("data").path("requiredCapabilities")
+                .path("elicitation").path("form").isObject()).isTrue();
+    }
+
+    @Test
     void unknownMethodUsesHttp404AndJsonRpcMethodNotFound() throws Exception {
         GatewayResponse response = new McpGatewayHandler().handle(request(
                 "clever/unknown", Map.of(), Map.of(), "2026-07-28"));
@@ -261,10 +284,21 @@ class McpGatewayHandlerTest {
     }
 
     private static McpGatewayService failingListService(McpServiceException failure) {
+        return testService(failure, null);
+    }
+
+    private static McpGatewayService toolResultService(JsonNode result) {
+        return testService(null, result);
+    }
+
+    private static McpGatewayService testService(McpServiceException listFailure, JsonNode toolResult) {
         McpGatewayService delegate = McpGatewayService.empty(JSON);
         return new McpGatewayService() {
             @Override public ObjectNode capabilities() { return delegate.capabilities(); }
-            @Override public ArrayNode listTools(GatewayRequest request) throws Exception { throw failure; }
+            @Override public ArrayNode listTools(GatewayRequest request) throws Exception {
+                if (listFailure != null) throw listFailure;
+                return delegate.listTools(request);
+            }
             @Override public ArrayNode listResources(GatewayRequest request) throws Exception {
                 return delegate.listResources(request);
             }
@@ -272,7 +306,7 @@ class McpGatewayHandlerTest {
                 return delegate.listPrompts(request);
             }
             @Override public JsonNode callTool(String name, JsonNode params, GatewayRequest request) throws Exception {
-                return delegate.callTool(name, params, request);
+                return toolResult == null ? delegate.callTool(name, params, request) : toolResult.deepCopy();
             }
             @Override public JsonNode readResource(String uri, JsonNode params, GatewayRequest request) throws Exception {
                 return delegate.readResource(uri, params, request);
