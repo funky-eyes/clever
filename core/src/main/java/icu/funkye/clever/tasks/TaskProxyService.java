@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.auth.PermissionPolicy;
 import icu.funkye.clever.auth.Principal;
+import icu.funkye.clever.mcp.McpResultSemantics;
 import icu.funkye.clever.mcp.McpServiceException;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.registry.GatewayRecord;
@@ -312,10 +313,12 @@ public final class TaskProxyService {
     }
 
     static void validateTaskShape(ObjectNode task, boolean createResult) throws McpServiceException {
-        String taskId = task.path("taskId").asText();
+        JsonNode taskIdNode = task.get("taskId");
         String status = task.path("status").asText();
         String createdAt = task.path("createdAt").asText();
-        if (taskId.isBlank()) throw new McpServiceException(-32603, "Upstream task has no taskId");
+        if (taskIdNode == null || !taskIdNode.isTextual() || taskIdNode.asText().isBlank()) {
+            throw new McpServiceException(-32603, "Upstream task has invalid taskId");
+        }
         if (!VALID_STATUSES.contains(status)) throw new McpServiceException(-32603, "Upstream task has invalid status");
         if (createdAt.isBlank()) throw new McpServiceException(-32603, "Upstream task has no createdAt");
         parseCreatedAt(createdAt);
@@ -346,11 +349,8 @@ public final class TaskProxyService {
             throw new McpServiceException(-32603, "Upstream task statusMessage must be a string");
         }
         switch (status) {
-            case "input_required" -> {
-                if (!task.path("inputRequests").isObject()) {
-                    throw new McpServiceException(-32603, "input_required task must include object inputRequests");
-                }
-            }
+            case "input_required" ->
+                    McpResultSemantics.validateTaskInputRequests(task.get("inputRequests"));
             case "completed" -> {
                 if (!task.path("result").isObject()) {
                     throw new McpServiceException(-32603, "completed task must include object result");
