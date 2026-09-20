@@ -32,12 +32,9 @@ public final class McpResultSemantics {
             throw new McpServiceException(-32603, "MCP result _meta is invalid");
         }
         JsonNode serverInfo = meta.get("io.modelcontextprotocol/serverInfo");
-        if (serverInfo != null
-                && (!serverInfo.isObject()
-                || !serverInfo.path("name").isTextual()
-                || !serverInfo.path("version").isTextual())) {
-            throw new McpServiceException(-32603,
-                    "MCP result _meta.io.modelcontextprotocol/serverInfo must contain string name and version");
+        if (serverInfo != null) {
+            validateImplementation(serverInfo,
+                    "MCP result _meta.io.modelcontextprotocol/serverInfo");
         }
     }
 
@@ -302,19 +299,21 @@ public final class McpResultSemantics {
             }
             requireTextual(tool, "name", "MCP tool");
             JsonNode inputSchema = tool.get("inputSchema");
-            if (inputSchema == null || !inputSchema.isObject()) {
-                throw invalidCompleteResult("tools/list", "tool inputSchema must be a JSON Schema object");
+            if (inputSchema == null || !inputSchema.isObject()
+                    || !inputSchema.path("type").isTextual()
+                    || !"object".equals(inputSchema.path("type").asText())) {
+                throw invalidCompleteResult("tools/list",
+                        "tool inputSchema must be a JSON Schema object with root type=object");
             }
+            requireOptionalTextual(inputSchema, "$schema", "MCP tool inputSchema");
             JsonNode outputSchema = tool.get("outputSchema");
             if (outputSchema != null && !outputSchema.isObject()) {
                 throw invalidCompleteResult("tools/list", "tool outputSchema must be a JSON Schema object");
             }
             requireOptionalTextual(tool, "title", "MCP tool");
             requireOptionalTextual(tool, "description", "MCP tool");
-            JsonNode annotations = tool.get("annotations");
-            if (annotations != null && !annotations.isObject()) {
-                throw invalidCompleteResult("tools/list", "tool annotations must be an object");
-            }
+            validateToolAnnotations(tool.get("annotations"));
+            validateIcons(tool, "MCP tool");
             validateOptionalMeta(tool);
             if (!McpHeaderCodec.validToolDefinition(tool)) {
                 throw invalidCompleteResult("tools/list", "tool inputSchema contains invalid x-mcp-header metadata");
@@ -330,6 +329,7 @@ public final class McpResultSemantics {
             requireTextual(prompt, "name", "MCP prompt");
             requireOptionalTextual(prompt, "title", "MCP prompt");
             requireOptionalTextual(prompt, "description", "MCP prompt");
+            validateIcons(prompt, "MCP prompt");
             validateOptionalMeta(prompt);
             JsonNode arguments = prompt.get("arguments");
             if (arguments == null) continue;
@@ -341,6 +341,7 @@ public final class McpResultSemantics {
                     throw invalidCompleteResult("prompts/list", "prompt arguments entries must be objects");
                 }
                 requireTextual(argument, "name", "MCP prompt argument");
+                requireOptionalTextual(argument, "title", "MCP prompt argument");
                 requireOptionalTextual(argument, "description", "MCP prompt argument");
                 JsonNode required = argument.get("required");
                 if (required != null && !required.isBoolean()) {
@@ -369,10 +370,8 @@ public final class McpResultSemantics {
         if (size != null && (!size.isIntegralNumber() || size.bigIntegerValue().signum() < 0)) {
             throw invalidCompleteResult(method, "resource size must be a non-negative integer");
         }
-        JsonNode annotations = resource.get("annotations");
-        if (annotations != null && !annotations.isObject()) {
-            throw invalidCompleteResult(method, "resource annotations must be an object");
-        }
+        validateAnnotations(resource.get("annotations"), "MCP resource annotations");
+        validateIcons(resource, "MCP resource");
         validateOptionalMeta(resource);
     }
 
@@ -386,11 +385,9 @@ public final class McpResultSemantics {
             requireOptionalTextual(template, "title", "MCP resource template");
             requireOptionalTextual(template, "description", "MCP resource template");
             requireOptionalTextual(template, "mimeType", "MCP resource template");
-            JsonNode annotations = template.get("annotations");
-            if (annotations != null && !annotations.isObject()) {
-                throw invalidCompleteResult("resources/templates/list",
-                        "resource template annotations must be an object");
-            }
+            validateAnnotations(template.get("annotations"),
+                    "MCP resource template annotations");
+            validateIcons(template, "MCP resource template");
             validateOptionalMeta(template);
         }
     }
@@ -463,6 +460,7 @@ public final class McpResultSemantics {
         if (type == null || !type.isTextual()) {
             throw new McpServiceException(-32603, context + " block type is required");
         }
+        validateAnnotations(content.get("annotations"), context + " annotations");
         validateOptionalMeta(content);
         switch (type.asText()) {
             case "text" -> requireTextual(content, "text", context + " text block");
@@ -476,6 +474,7 @@ public final class McpResultSemantics {
                 requireOptionalTextual(content, "title", context + " resource_link block");
                 requireOptionalTextual(content, "description", context + " resource_link block");
                 requireOptionalTextual(content, "mimeType", context + " resource_link block");
+                validateIcons(content, context + " resource_link block");
                 JsonNode size = content.get("size");
                 if (size != null && (!size.isIntegralNumber() || size.bigIntegerValue().signum() < 0)) {
                     throw new McpServiceException(-32603,
@@ -491,6 +490,103 @@ public final class McpResultSemantics {
             }
             default -> throw new McpServiceException(-32603,
                     context + " block has unsupported type " + type.asText());
+        }
+    }
+
+    private static void validateImplementation(JsonNode value, String context)
+            throws McpServiceException {
+        if (value == null || !value.isObject()) {
+            throw new McpServiceException(-32603, context + " must be an object");
+        }
+        requireTextual(value, "name", context);
+        requireTextual(value, "version", context);
+        requireOptionalTextual(value, "title", context);
+        requireOptionalTextual(value, "description", context);
+        JsonNode websiteUrl = value.get("websiteUrl");
+        if (websiteUrl != null) {
+            requireUri(value, "websiteUrl", context);
+        }
+        validateIcons(value, context);
+    }
+
+    private static void validateToolAnnotations(JsonNode annotations) throws McpServiceException {
+        if (annotations == null) return;
+        if (!annotations.isObject()) {
+            throw invalidCompleteResult("tools/list", "tool annotations must be an object");
+        }
+        requireOptionalTextual(annotations, "title", "MCP tool annotations");
+        for (String field : java.util.List.of(
+                "readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint")) {
+            JsonNode value = annotations.get(field);
+            if (value != null && !value.isBoolean()) {
+                throw invalidCompleteResult("tools/list",
+                        "tool annotations." + field + " must be boolean");
+            }
+        }
+    }
+
+    private static void validateAnnotations(JsonNode annotations, String context)
+            throws McpServiceException {
+        if (annotations == null) return;
+        if (!annotations.isObject()) {
+            throw new McpServiceException(-32603, context + " must be an object");
+        }
+        JsonNode audience = annotations.get("audience");
+        if (audience != null) {
+            if (!audience.isArray()) {
+                throw new McpServiceException(-32603, context + ".audience must be an array");
+            }
+            for (JsonNode role : audience) {
+                if (!role.isTextual()
+                        || !("user".equals(role.asText()) || "assistant".equals(role.asText()))) {
+                    throw new McpServiceException(-32603,
+                            context + ".audience entries must be user or assistant");
+                }
+            }
+        }
+        JsonNode priority = annotations.get("priority");
+        if (priority != null) {
+            if (!priority.isNumber()
+                    || priority.decimalValue().compareTo(java.math.BigDecimal.ZERO) < 0
+                    || priority.decimalValue().compareTo(java.math.BigDecimal.ONE) > 0) {
+                throw new McpServiceException(-32603,
+                        context + ".priority must be a number between 0 and 1");
+            }
+        }
+        requireOptionalTextual(annotations, "lastModified", context);
+    }
+
+    private static void validateIcons(JsonNode object, String context) throws McpServiceException {
+        JsonNode icons = object.get("icons");
+        if (icons == null) return;
+        if (!icons.isArray()) {
+            throw new McpServiceException(-32603, context + " icons must be an array");
+        }
+        for (JsonNode icon : icons) {
+            if (icon == null || !icon.isObject()) {
+                throw new McpServiceException(-32603, context + " icons entries must be objects");
+            }
+            requireUri(icon, "src", context + " icon");
+            requireOptionalTextual(icon, "mimeType", context + " icon");
+            JsonNode sizes = icon.get("sizes");
+            if (sizes != null) {
+                if (!sizes.isArray()) {
+                    throw new McpServiceException(-32603, context + " icon sizes must be an array");
+                }
+                for (JsonNode size : sizes) {
+                    if (!size.isTextual()) {
+                        throw new McpServiceException(-32603,
+                                context + " icon sizes entries must be strings");
+                    }
+                }
+            }
+            JsonNode theme = icon.get("theme");
+            if (theme != null
+                    && (!theme.isTextual()
+                    || !("light".equals(theme.asText()) || "dark".equals(theme.asText())))) {
+                throw new McpServiceException(-32603,
+                        context + " icon theme must be light or dark");
+            }
         }
     }
 
