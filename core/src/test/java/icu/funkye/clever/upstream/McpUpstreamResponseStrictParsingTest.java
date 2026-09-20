@@ -125,6 +125,34 @@ class McpUpstreamResponseStrictParsingTest {
     }
 
     @Test
+    void cacheableResultRequiresValidCacheHints() {
+        for (String result : List.of(
+                "{\"resultType\":\"complete\",\"cacheScope\":\"private\"}",
+                "{\"resultType\":\"complete\",\"ttlMs\":0}",
+                "{\"resultType\":\"complete\",\"ttlMs\":-1,\"cacheScope\":\"private\"}",
+                "{\"resultType\":\"complete\",\"ttlMs\":1.5,\"cacheScope\":\"private\"}",
+                "{\"resultType\":\"complete\",\"ttlMs\":0,\"cacheScope\":\"shared\"}")) {
+            String body = "{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"result\":" + result + "}";
+
+            assertThatThrownBy(() -> invokeResponse("application/json", body))
+                    .as(result)
+                    .isInstanceOf(McpServiceException.class)
+                    .hasMessageContaining("cacheable MCP result");
+        }
+    }
+
+    @Test
+    void arbitrarilyLargeNonNegativeIntegerTtlRemainsSchemaValid() throws Exception {
+        String body = "{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"result\":"
+                + "{\"resultType\":\"complete\","
+                + "\"ttlMs\":123456789012345678901234567890,"
+                + "\"cacheScope\":\"private\"}}";
+
+        assertThat(invokeResponse("application/json", body).path("resultType").asText())
+                .isEqualTo("complete");
+    }
+
+    @Test
     void malformedResultMetadataIsRejected() {
         for (String result : List.of(
                 "{\"resultType\":\"complete\",\"_meta\":\"invalid\"}",
@@ -244,6 +272,7 @@ class McpUpstreamResponseStrictParsingTest {
     }
 
     private static String completeResponse() {
-        return "{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"result\":{\"resultType\":\"complete\"}}";
+        return "{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"result\":"
+                + "{\"resultType\":\"complete\",\"ttlMs\":0,\"cacheScope\":\"private\"}}";
     }
 }
