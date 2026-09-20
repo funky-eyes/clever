@@ -217,7 +217,6 @@ public final class McpResultSemantics {
                 JsonNode error = task.get("error");
                 if (error == null || !error.isObject()
                         || !error.path("code").isIntegralNumber()
-                        || !error.path("code").canConvertToInt()
                         || !error.path("message").isTextual()) {
                     throw new McpServiceException(-32603,
                             "failed task must include a valid JSON-RPC error");
