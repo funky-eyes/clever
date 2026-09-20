@@ -529,8 +529,12 @@ public final class McpUpstreamClient {
                 if (data.length() != 0) {
                     JsonNode event = JSON.readTree(data.toString());
                     validateSseJsonRpcMessage(event);
-                    if (event.has("id") && requestId.equals(event.path("id").asText())
-                            && (event.has("result") || event.has("error"))) {
+                    if (event.has("id")) {
+                        JsonNode eventId = event.get("id");
+                        if (!eventId.isTextual() || !requestId.equals(eventId.asText())) {
+                            throw new McpServiceException(-32603,
+                                    "Upstream request-scoped SSE response id mismatch");
+                        }
                         if (finalResponse != null) {
                             throw new McpServiceException(-32603,
                                     "Upstream SSE stream returned multiple final JSON-RPC responses");
