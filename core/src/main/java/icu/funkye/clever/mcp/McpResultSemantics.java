@@ -60,18 +60,22 @@ public final class McpResultSemantics {
         switch (method) {
             case "tools/list" -> {
                 requireArray(result, "tools", method);
+                validateTools(result.get("tools"));
                 validateOptionalCursor(result, method);
             }
             case "prompts/list" -> {
                 requireArray(result, "prompts", method);
+                validatePrompts(result.get("prompts"));
                 validateOptionalCursor(result, method);
             }
             case "resources/list" -> {
                 requireArray(result, "resources", method);
+                validateResources(result.get("resources"));
                 validateOptionalCursor(result, method);
             }
             case "resources/templates/list" -> {
                 requireArray(result, "resourceTemplates", method);
+                validateResourceTemplates(result.get("resourceTemplates"));
                 validateOptionalCursor(result, method);
             }
             case "resources/read" -> {
@@ -212,6 +216,106 @@ public final class McpResultSemantics {
             default -> {
                 // working/cancelled have no additional required payload.
             }
+        }
+    }
+
+    private static void validateTools(JsonNode tools) throws McpServiceException {
+        for (JsonNode tool : tools) {
+            if (tool == null || !tool.isObject()) {
+                throw invalidCompleteResult("tools/list", "tools entries must be objects");
+            }
+            requireTextual(tool, "name", "MCP tool");
+            JsonNode inputSchema = tool.get("inputSchema");
+            if (inputSchema == null || !inputSchema.isObject()) {
+                throw invalidCompleteResult("tools/list", "tool inputSchema must be a JSON Schema object");
+            }
+            JsonNode outputSchema = tool.get("outputSchema");
+            if (outputSchema != null && !outputSchema.isObject()) {
+                throw invalidCompleteResult("tools/list", "tool outputSchema must be a JSON Schema object");
+            }
+            requireOptionalTextual(tool, "title", "MCP tool");
+            requireOptionalTextual(tool, "description", "MCP tool");
+            JsonNode annotations = tool.get("annotations");
+            if (annotations != null && !annotations.isObject()) {
+                throw invalidCompleteResult("tools/list", "tool annotations must be an object");
+            }
+            validateOptionalMeta(tool);
+            if (!McpHeaderCodec.validToolDefinition(tool)) {
+                throw invalidCompleteResult("tools/list", "tool inputSchema contains invalid x-mcp-header metadata");
+            }
+        }
+    }
+
+    private static void validatePrompts(JsonNode prompts) throws McpServiceException {
+        for (JsonNode prompt : prompts) {
+            if (prompt == null || !prompt.isObject()) {
+                throw invalidCompleteResult("prompts/list", "prompts entries must be objects");
+            }
+            requireTextual(prompt, "name", "MCP prompt");
+            requireOptionalTextual(prompt, "title", "MCP prompt");
+            requireOptionalTextual(prompt, "description", "MCP prompt");
+            validateOptionalMeta(prompt);
+            JsonNode arguments = prompt.get("arguments");
+            if (arguments == null) continue;
+            if (!arguments.isArray()) {
+                throw invalidCompleteResult("prompts/list", "prompt arguments must be an array");
+            }
+            for (JsonNode argument : arguments) {
+                if (argument == null || !argument.isObject()) {
+                    throw invalidCompleteResult("prompts/list", "prompt arguments entries must be objects");
+                }
+                requireTextual(argument, "name", "MCP prompt argument");
+                requireOptionalTextual(argument, "description", "MCP prompt argument");
+                JsonNode required = argument.get("required");
+                if (required != null && !required.isBoolean()) {
+                    throw invalidCompleteResult("prompts/list", "prompt argument required must be boolean");
+                }
+            }
+        }
+    }
+
+    private static void validateResources(JsonNode resources) throws McpServiceException {
+        for (JsonNode resource : resources) {
+            validateResourceDescriptor(resource, "resources/list");
+        }
+    }
+
+    private static void validateResourceDescriptor(JsonNode resource, String method) throws McpServiceException {
+        if (resource == null || !resource.isObject()) {
+            throw invalidCompleteResult(method, "resource entries must be objects");
+        }
+        requireUri(resource, "uri", "MCP resource");
+        requireTextual(resource, "name", "MCP resource");
+        requireOptionalTextual(resource, "title", "MCP resource");
+        requireOptionalTextual(resource, "description", "MCP resource");
+        requireOptionalTextual(resource, "mimeType", "MCP resource");
+        JsonNode size = resource.get("size");
+        if (size != null && (!size.isIntegralNumber() || size.bigIntegerValue().signum() < 0)) {
+            throw invalidCompleteResult(method, "resource size must be a non-negative integer");
+        }
+        JsonNode annotations = resource.get("annotations");
+        if (annotations != null && !annotations.isObject()) {
+            throw invalidCompleteResult(method, "resource annotations must be an object");
+        }
+        validateOptionalMeta(resource);
+    }
+
+    private static void validateResourceTemplates(JsonNode templates) throws McpServiceException {
+        for (JsonNode template : templates) {
+            if (template == null || !template.isObject()) {
+                throw invalidCompleteResult("resources/templates/list", "resourceTemplates entries must be objects");
+            }
+            requireTextual(template, "uriTemplate", "MCP resource template");
+            requireTextual(template, "name", "MCP resource template");
+            requireOptionalTextual(template, "title", "MCP resource template");
+            requireOptionalTextual(template, "description", "MCP resource template");
+            requireOptionalTextual(template, "mimeType", "MCP resource template");
+            JsonNode annotations = template.get("annotations");
+            if (annotations != null && !annotations.isObject()) {
+                throw invalidCompleteResult("resources/templates/list",
+                        "resource template annotations must be an object");
+            }
+            validateOptionalMeta(template);
         }
     }
 
