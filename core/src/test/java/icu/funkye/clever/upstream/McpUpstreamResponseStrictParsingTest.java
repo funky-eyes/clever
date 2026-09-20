@@ -130,7 +130,6 @@ class McpUpstreamResponseStrictParsingTest {
                 "{\"resultType\":\"complete\",\"cacheScope\":\"private\"}",
                 "{\"resultType\":\"complete\",\"ttlMs\":0}",
                 "{\"resultType\":\"complete\",\"ttlMs\":-1,\"cacheScope\":\"private\"}",
-                "{\"resultType\":\"complete\",\"ttlMs\":1.5,\"cacheScope\":\"private\"}",
                 "{\"resultType\":\"complete\",\"ttlMs\":0,\"cacheScope\":\"shared\"}")) {
             String body = "{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"result\":" + result + "}";
 
@@ -139,6 +138,16 @@ class McpUpstreamResponseStrictParsingTest {
                     .isInstanceOf(McpServiceException.class)
                     .hasMessageContaining("cacheable MCP result");
         }
+    }
+
+    @Test
+    void nonNegativeFractionalTtlRemainsSchemaValid() throws Exception {
+        String body = "{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"result\":"
+                + "{\"resultType\":\"complete\",\"tools\":[],"
+                + "\"ttlMs\":1.5,\"cacheScope\":\"private\"}}";
+
+        assertThat(invokeResponse("application/json", body).path("ttlMs").decimalValue())
+                .isEqualByComparingTo("1.5");
     }
 
     @Test
