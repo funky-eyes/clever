@@ -125,6 +125,20 @@ class McpUpstreamResponseStrictParsingTest {
     }
 
     @Test
+    void malformedResultMetadataIsRejected() {
+        for (String result : List.of(
+                "{\"resultType\":\"complete\",\"_meta\":\"invalid\"}",
+                "{\"resultType\":\"complete\",\"_meta\":{\"bad//key\":true}}")) {
+            String body = "{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"result\":" + result + "}";
+
+            assertThatThrownBy(() -> invokeResponse("application/json", body))
+                    .as(result)
+                    .isInstanceOf(McpServiceException.class)
+                    .hasMessageContaining("result _meta");
+        }
+    }
+
+    @Test
     void missingOrDuplicateContentTypeResponseFieldsAreRejected() {
         String response = completeResponse();
         assertThatThrownBy(() -> invokeResponse(List.of(), response))
