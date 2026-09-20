@@ -18,6 +18,7 @@ public final class McpResultSemantics {
     private static final Set<String> SAMPLING_CONTEXT_VALUES = Set.of("none", "thisServer", "allServers");
     private static final Set<String> TASK_STATUSES = Set.of(
             "working", "input_required", "completed", "failed", "cancelled");
+    private static final String TASKS_EXTENSION_ID = "io.modelcontextprotocol/tasks";
 
     private McpResultSemantics() {}
 
@@ -431,8 +432,26 @@ public final class McpResultSemantics {
      * Upstream servers receive the same per-request capabilities, but Clever must not trust an
      * upstream or local provider to emit client requests the caller did not declare it can fulfil.
      */
-    public static void requireInputRequestCapabilities(String method, JsonNode requestParams, JsonNode result)
+    public static void requireResultCapabilities(String method, JsonNode requestParams, JsonNode result)
             throws McpServiceException {
+        JsonNode capabilities = requestParams == null ? null
+                : requestParams.path("_meta").path("io.modelcontextprotocol/clientCapabilities");
+
+        if ("tools/call".equals(method)
+                && result != null && result.isObject()
+                && "task".equals(result.path("resultType").asText())
+                && (capabilities == null
+                || !capabilities.path("extensions").path(TASKS_EXTENSION_ID).isObject())) {
+            ObjectNode data = com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode();
+            data.putObject("requiredCapabilities")
+                    .putObject("extensions")
+                    .putObject(TASKS_EXTENSION_ID);
+            throw new McpServiceException(
+                    MISSING_REQUIRED_CLIENT_CAPABILITY,
+                    "Client did not declare capabilities required by result",
+                    data);
+        }
+
         JsonNode inputRequests = null;
         if (isInputRequired(result)) {
             validateInputRequiredResult(method, result);
@@ -444,8 +463,6 @@ public final class McpResultSemantics {
         }
         if (inputRequests == null) return;
 
-        JsonNode capabilities = requestParams == null ? null
-                : requestParams.path("_meta").path("io.modelcontextprotocol/clientCapabilities");
         ObjectNode required = com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode();
 
         Iterator<Map.Entry<String, JsonNode>> fields = inputRequests.fields();
@@ -475,6 +492,12 @@ public final class McpResultSemantics {
                     "Client did not declare capabilities required by input requests",
                     data);
         }
+    }
+
+    /** Backward-compatible name for callers that only need MRTR/task input-request capability closure. */
+    public static void requireInputRequestCapabilities(String method, JsonNode requestParams, JsonNode result)
+            throws McpServiceException {
+        requireResultCapabilities(method, requestParams, result);
     }
 
     private static void requireElicitationCapability(JsonNode capabilities, JsonNode params, ObjectNode required) {
