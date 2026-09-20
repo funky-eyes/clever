@@ -88,6 +88,7 @@ public final class McpResultSemantics {
                 validateResourceContents(result.get("contents"));
             }
             case "prompts/get" -> {
+                requireOptionalTextual(result, "description", "prompts/get result");
                 requireArray(result, "messages", method);
                 validatePromptMessages(result.get("messages"));
             }
