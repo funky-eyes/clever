@@ -248,7 +248,8 @@ public final class CleverApplication {
                 : new GrpcReflectionService(grpcServices, new GrpcReflectionClient(grpcTargets));
         if (grpcServices != null) {
             new GrpcManagementApi(
-                    grpcServices, auth, identities, grpcTargets, grpcReflection, registryChanges, audit).register(router);
+                    grpcServices, serverStore, auth, identities, grpcTargets, grpcReflection, registryChanges, audit)
+                    .register(router);
         }
         new ServerManagementApi(serverStore, serverRegistry, auth, identities, registryChanges, audit, workloadStore).register(router);
         new TokenApi(auth, tokenStore, jwt, audit).register(router);
