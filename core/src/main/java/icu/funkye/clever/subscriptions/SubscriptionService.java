@@ -395,8 +395,11 @@ public final class SubscriptionService implements AutoCloseable {
         return List.copyOf(result);
     }
 
-    private static boolean supportsTools(ServerRecord server) {
-        return server == null || !server.toolIds().isEmpty();
+    static boolean supportsTools(ServerRecord server) {
+        return server == null
+                || !server.toolIds().isEmpty()
+                || !server.a2aAgentIds().isEmpty()
+                || !server.grpcServiceIds().isEmpty();
     }
 
     private static boolean supportsResources(ServerRecord server) {
