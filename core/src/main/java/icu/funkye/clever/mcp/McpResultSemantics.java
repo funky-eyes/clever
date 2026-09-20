@@ -1078,8 +1078,8 @@ public final class McpResultSemantics {
 
     private static void validateElicitationStringSchema(
             JsonNode schema, boolean taskContext, String prefix) throws McpServiceException {
-        requireEmbeddedOptionalNumber(schema, "minLength", taskContext, prefix);
-        requireEmbeddedOptionalNumber(schema, "maxLength", taskContext, prefix);
+        requireEmbeddedOptionalInteger(schema, "minLength", taskContext, prefix);
+        requireEmbeddedOptionalInteger(schema, "maxLength", taskContext, prefix);
         JsonNode format = schema.get("format");
         if (format != null
                 && (!format.isTextual()
@@ -1103,8 +1103,8 @@ public final class McpResultSemantics {
 
     private static void validateElicitationArraySchema(
             JsonNode schema, boolean taskContext, String prefix) throws McpServiceException {
-        requireEmbeddedOptionalNumber(schema, "minItems", taskContext, prefix);
-        requireEmbeddedOptionalNumber(schema, "maxItems", taskContext, prefix);
+        requireEmbeddedOptionalInteger(schema, "minItems", taskContext, prefix);
+        requireEmbeddedOptionalInteger(schema, "maxItems", taskContext, prefix);
         JsonNode defaultValue = schema.get("default");
         validateStringArrayField(defaultValue, taskContext, prefix + " default");
 
@@ -1163,6 +1163,14 @@ public final class McpResultSemantics {
         JsonNode value = object.get(field);
         if (value != null && !value.isTextual()) {
             throw inputRequestError(taskContext, prefix + " " + field + " must be a string");
+        }
+    }
+
+    private static void requireEmbeddedOptionalInteger(
+            JsonNode object, String field, boolean taskContext, String prefix) throws McpServiceException {
+        JsonNode value = object.get(field);
+        if (value != null && !value.isIntegralNumber()) {
+            throw inputRequestError(taskContext, prefix + " " + field + " must be an integer");
         }
     }
 
