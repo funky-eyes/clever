@@ -519,13 +519,13 @@ class McpResultSemanticsTest {
     }
 
     @Test
-    void samplingEmbeddedRequestUsesReleasedUnionShapesAndNumberSemantics() throws Exception {
+    void samplingEmbeddedRequestUsesReleasedUnionShapesAndNumericSemantics() throws Exception {
         ObjectNode result = inputRequiredOnly();
         ObjectNode requests = result.putObject("inputRequests");
         ObjectNode params = requests.putObject("sample")
                 .put("method", "sampling/createMessage")
                 .putObject("params");
-        params.put("maxTokens", 64.5);
+        params.put("maxTokens", 64);
         params.put("temperature", 0.25);
         params.put("includeContext", "none");
         params.putArray("stopSequences").add("STOP");
@@ -562,6 +562,15 @@ class McpResultSemanticsTest {
         tool.putObject("inputSchema").put("type", "object");
 
         McpResultSemantics.validateInputRequiredResult("tools/call", result);
+
+        ObjectNode fractionalMaxTokens = result.deepCopy();
+        ((ObjectNode) fractionalMaxTokens.path("inputRequests").path("sample").path("params"))
+                .put("maxTokens", 64.5);
+        assertThatThrownBy(() -> McpResultSemantics.validateInputRequiredResult(
+                "tools/call", fractionalMaxTokens))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("maxTokens")
+                .hasMessageContaining("integer");
 
         ObjectNode badRole = result.deepCopy();
         ((ObjectNode) badRole.path("inputRequests").path("sample").path("params")
