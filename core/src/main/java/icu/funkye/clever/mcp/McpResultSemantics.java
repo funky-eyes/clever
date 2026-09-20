@@ -347,39 +347,45 @@ public final class McpResultSemantics {
     }
 
     private static void validatePrompts(JsonNode prompts) throws McpServiceException {
-        for (JsonNode prompt : prompts) {
-            if (prompt == null || !prompt.isObject()) {
-                throw invalidCompleteResult("prompts/list", "prompts entries must be objects");
+        for (JsonNode prompt : prompts) validatePromptDescriptor(prompt);
+    }
+
+    /** Validate one released MCP Prompt descriptor before it reaches a list result or durable local storage. */
+    public static void validatePromptDescriptor(JsonNode prompt) throws McpServiceException {
+        if (prompt == null || !prompt.isObject()) {
+            throw invalidCompleteResult("prompts/list", "prompts entries must be objects");
+        }
+        requireTextual(prompt, "name", "MCP prompt");
+        requireOptionalTextual(prompt, "title", "MCP prompt");
+        requireOptionalTextual(prompt, "description", "MCP prompt");
+        validateIcons(prompt, "MCP prompt");
+        validateOptionalMeta(prompt);
+        JsonNode arguments = prompt.get("arguments");
+        if (arguments == null) return;
+        if (!arguments.isArray()) {
+            throw invalidCompleteResult("prompts/list", "prompt arguments must be an array");
+        }
+        for (JsonNode argument : arguments) {
+            if (argument == null || !argument.isObject()) {
+                throw invalidCompleteResult("prompts/list", "prompt arguments entries must be objects");
             }
-            requireTextual(prompt, "name", "MCP prompt");
-            requireOptionalTextual(prompt, "title", "MCP prompt");
-            requireOptionalTextual(prompt, "description", "MCP prompt");
-            validateIcons(prompt, "MCP prompt");
-            validateOptionalMeta(prompt);
-            JsonNode arguments = prompt.get("arguments");
-            if (arguments == null) continue;
-            if (!arguments.isArray()) {
-                throw invalidCompleteResult("prompts/list", "prompt arguments must be an array");
-            }
-            for (JsonNode argument : arguments) {
-                if (argument == null || !argument.isObject()) {
-                    throw invalidCompleteResult("prompts/list", "prompt arguments entries must be objects");
-                }
-                requireTextual(argument, "name", "MCP prompt argument");
-                requireOptionalTextual(argument, "title", "MCP prompt argument");
-                requireOptionalTextual(argument, "description", "MCP prompt argument");
-                JsonNode required = argument.get("required");
-                if (required != null && !required.isBoolean()) {
-                    throw invalidCompleteResult("prompts/list", "prompt argument required must be boolean");
-                }
+            requireTextual(argument, "name", "MCP prompt argument");
+            requireOptionalTextual(argument, "title", "MCP prompt argument");
+            requireOptionalTextual(argument, "description", "MCP prompt argument");
+            JsonNode required = argument.get("required");
+            if (required != null && !required.isBoolean()) {
+                throw invalidCompleteResult("prompts/list", "prompt argument required must be boolean");
             }
         }
     }
 
     private static void validateResources(JsonNode resources) throws McpServiceException {
-        for (JsonNode resource : resources) {
-            validateResourceDescriptor(resource, "resources/list");
-        }
+        for (JsonNode resource : resources) validateResourceDescriptor(resource);
+    }
+
+    /** Validate one released MCP Resource descriptor before it reaches a list result or durable local storage. */
+    public static void validateResourceDescriptor(JsonNode resource) throws McpServiceException {
+        validateResourceDescriptor(resource, "resources/list");
     }
 
     private static void validateResourceDescriptor(JsonNode resource, String method) throws McpServiceException {
