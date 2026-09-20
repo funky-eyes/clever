@@ -24,6 +24,13 @@ final class McpRequestValidator {
             "debug", "info", "notice", "warning", "error", "critical", "alert", "emergency");
     private static final Set<String> NAMED_METHODS = Set.of(
             "tools/call", "resources/read", "prompts/get", "tasks/get", "tasks/update", "tasks/cancel");
+    private static final Set<String> REQUEST_METHODS = Set.of(
+            "server/discover",
+            "tools/list", "tools/call",
+            "resources/list", "resources/templates/list", "resources/read",
+            "prompts/list", "prompts/get",
+            "subscriptions/listen",
+            "tasks/get", "tasks/update", "tasks/cancel");
     private static final Map<String, String> NAME_FIELDS = Map.of(
             "tools/call", "name",
             "resources/read", "uri",
@@ -76,13 +83,17 @@ final class McpRequestValidator {
         }
 
         JsonNode id = rpc.get("id");
-        if (id != null && !(id.isTextual() || id.isNumber())) {
-            throw new McpProtocolException(400, -32600, "JSON-RPC id must be a string or number");
+        if (id != null && !validRequestId(id)) {
+            throw new McpProtocolException(400, -32600, "JSON-RPC id must be a string or integer");
         }
         String method = text(rpc, "method");
-        boolean notification = method != null && id == null;
         if (method == null || method.isBlank()) {
             throw new McpProtocolException(400, -32600, "JSON-RPC request is missing method", id);
+        }
+        boolean notification = id == null;
+        if (notification && REQUEST_METHODS.contains(method)) {
+            throw new McpProtocolException(400, -32600,
+                    method + " is a request and requires a JSON-RPC id");
         }
 
         JsonNode params = rpc.get("params");
@@ -101,6 +112,8 @@ final class McpRequestValidator {
             validateMethodParams(method, params, id);
             validateRequiredClientCapabilities(method, params, id);
             validateMultiRoundTripRetry(method, params, id);
+        } else if ("notifications/cancelled".equals(method)) {
+            validateCancelledNotification(params);
         }
 
         if ("initialize".equals(method) || "notifications/initialized".equals(method)) {
@@ -109,6 +122,34 @@ final class McpRequestValidator {
         }
 
         return new McpEnvelope(rpc, id, method, params, notification);
+    }
+
+    private static boolean validRequestId(JsonNode value) {
+        return value != null && (value.isTextual() || value.isIntegralNumber());
+    }
+
+    private static void validateCancelledNotification(JsonNode params) throws McpProtocolException {
+        JsonNode requestId = params.get("requestId");
+        if (!validRequestId(requestId)) {
+            throw new McpProtocolException(400, -32602,
+                    "notifications/cancelled requestId must be a string or integer");
+        }
+        JsonNode reason = params.get("reason");
+        if (reason != null && !reason.isTextual()) {
+            throw new McpProtocolException(400, -32602,
+                    "notifications/cancelled reason must be a string");
+        }
+        JsonNode meta = params.get("_meta");
+        if (meta == null) return;
+        if (!meta.isObject() || !McpMetadataSemantics.validMetaObject(meta)) {
+            throw new McpProtocolException(400, -32602,
+                    "notifications/cancelled _meta is invalid");
+        }
+        JsonNode subscriptionId = meta.get("io.modelcontextprotocol/subscriptionId");
+        if (subscriptionId != null && !validRequestId(subscriptionId)) {
+            throw new McpProtocolException(400, -32602,
+                    "notifications/cancelled subscriptionId must be a string or integer");
+        }
     }
 
     private void validateRequestMetadataHeaders(GatewayRequest request, JsonNode params,
