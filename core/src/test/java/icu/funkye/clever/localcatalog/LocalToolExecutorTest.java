@@ -66,6 +66,24 @@ class LocalToolExecutorTest {
     }
 
     @Test
+    void rejectsArgumentsThatDoNotSatisfyInputSchemaBeforeNetworkExecution() throws Exception {
+        var schema = JSON.createObjectNode().put("type", "object");
+        schema.putArray("required").add("id");
+        schema.putObject("properties").putObject("id").put("type", "integer").put("minimum", 1);
+        LocalToolRecord tool = withInputSchema(
+                tool("https://example.com/tool", null, null,
+                        JSON.createObjectNode(), JSON.createObjectNode(), JSON.createArrayNode(),
+                        JSON.createArrayNode(), JSON.createArrayNode()),
+                schema);
+
+        assertThatThrownBy(() -> executor().execute(tool, JSON.createObjectNode().put("id", 0)))
+                .isInstanceOf(McpServiceException.class)
+                .satisfies(error -> assertThat(((McpServiceException) error).code()).isEqualTo(-32602))
+                .hasMessageContaining("inputSchema")
+                .hasMessageContaining("minimum");
+    }
+
+    @Test
     void rejectsTargetOutsideToolAllowlist() throws Exception {
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/", exchange -> { throw new AssertionError("request must not reach upstream"); });
@@ -602,6 +620,18 @@ class LocalToolExecutorTest {
         return new LocalToolRecord(tool.id(), tool.name(), tool.displayName(), tool.url(), tool.requestType(),
                 tool.description(), tool.headers(), tool.inputSchema(), tool.outputSchema(), tool.annotations(),
                 filter, tool.tags(), tool.authType(), tool.authConfig(), tool.rateLimit(),
+                tool.timeoutMs(), tool.baseUrl(), tool.pathTemplate(), tool.queryMapping(), tool.headerMapping(),
+                tool.cookieMapping(), tool.bodyMode(), tool.bodyArgument(), tool.bodyContentType(),
+                tool.exposePassthrough(), tool.allowlist(), tool.pluginChainPre(), tool.pluginChainPost(),
+                tool.enabled(), tool.visibility(), tool.teamId(), tool.ownerId(), tool.createdAt(),
+                tool.updatedAt(), tool.version());
+    }
+
+    private static LocalToolRecord withInputSchema(LocalToolRecord tool,
+                                                    com.fasterxml.jackson.databind.JsonNode inputSchema) {
+        return new LocalToolRecord(tool.id(), tool.name(), tool.displayName(), tool.url(), tool.requestType(),
+                tool.description(), tool.headers(), inputSchema, tool.outputSchema(), tool.annotations(),
+                tool.jsonPathFilter(), tool.tags(), tool.authType(), tool.authConfig(), tool.rateLimit(),
                 tool.timeoutMs(), tool.baseUrl(), tool.pathTemplate(), tool.queryMapping(), tool.headerMapping(),
                 tool.cookieMapping(), tool.bodyMode(), tool.bodyArgument(), tool.bodyContentType(),
                 tool.exposePassthrough(), tool.allowlist(), tool.pluginChainPre(), tool.pluginChainPost(),
