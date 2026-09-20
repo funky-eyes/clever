@@ -668,10 +668,13 @@ public final class LocalCatalogManagementApi {
         String mimeType = firstText(body, "mime_type", "mimeType");
         JsonNode extensionMetadata = objectOrNull(first(body, "extensionMetadata", "extension_metadata"));
         mcpApps.validateUiResource(uri, mimeType, extensionMetadata);
-        LocalResourceRecord created = catalog.createResource(new LocalResourceRecord(UUID.randomUUID().toString(), uri,
+        LocalResourceRecord candidate = new LocalResourceRecord(UUID.randomUUID().toString(), uri,
                 requiredText(body, "name"), nullableText(body, "description"), mimeType,
-                nullableText(body, "content"), extensionMetadata, arrayOrEmpty(body.get("tags")), bool(body, "enabled", bool(body, "is_active", true)),
-                scope.visibility(), scope.teamId(), scope.ownerId(), now, now, 0L));
+                nullableText(body, "content"), extensionMetadata, arrayOrEmpty(body.get("tags")),
+                bool(body, "enabled", bool(body, "is_active", true)),
+                scope.visibility(), scope.teamId(), scope.ownerId(), now, now, 0L);
+        validateMcpResourceRecord(candidate);
+        LocalResourceRecord created = catalog.createResource(candidate);
         publishResource(created);
         return GatewayResponse.json(201, resourceJson(created, false).toString());
     }
@@ -697,7 +700,7 @@ public final class LocalCatalogManagementApi {
         mcpApps.validateUiResource(uri, mimeType, extensionMetadata);
         Optional<LocalResourceRecord> conflict = catalog.findResourceByUri(uri);
         if (conflict.isPresent() && !conflict.get().id().equals(existing.id())) return error(409, "Resource URI already exists: " + uri);
-        LocalResourceRecord written = catalog.updateResource(new LocalResourceRecord(existing.id(), uri,
+        LocalResourceRecord update = new LocalResourceRecord(existing.id(), uri,
                 body.has("name") ? requiredText(body, "name") : existing.name(),
                 body.has("description") ? nullableText(body, "description") : existing.description(),
                 mimeType,
@@ -705,7 +708,9 @@ public final class LocalCatalogManagementApi {
                 extensionMetadata,
                 body.has("tags") ? arrayOrEmpty(body.get("tags")) : existing.tags(),
                 body.has("enabled") ? bool(body, "enabled", existing.enabled()) : bool(body, "is_active", existing.enabled()),
-                scope.visibility(), scope.teamId(), scope.ownerId(), existing.createdAt(), System.currentTimeMillis(), existing.version()), existing.version());
+                scope.visibility(), scope.teamId(), scope.ownerId(), existing.createdAt(), System.currentTimeMillis(), existing.version());
+        validateMcpResourceRecord(update);
+        LocalResourceRecord written = catalog.updateResource(update, existing.version());
         publishResourceUpdate(existing, written);
         return GatewayResponse.json(200, resourceJson(written, false).toString());
     }
@@ -722,10 +727,13 @@ public final class LocalCatalogManagementApi {
         ObjectNode body = objectBody(request); String name = requiredText(body, "name");
         if (catalog.findPromptByName(name).isPresent()) return error(409, "Prompt name already exists: " + name);
         Scope scope = createScope(request.principal(), body, "prompts.create"); long now = System.currentTimeMillis();
-        LocalPromptRecord created = catalog.createPrompt(new LocalPromptRecord(UUID.randomUUID().toString(), name,
-                firstText(body, "display_name", "displayName"), nullableText(body, "description"), requiredText(body, "template"),
-                arrayOrEmpty(body.get("arguments")), arrayOrEmpty(body.get("tags")), bool(body, "enabled", bool(body, "is_active", true)),
-                scope.visibility(), scope.teamId(), scope.ownerId(), now, now, 0L));
+        LocalPromptRecord candidate = new LocalPromptRecord(UUID.randomUUID().toString(), name,
+                firstText(body, "display_name", "displayName"), nullableText(body, "description"),
+                requiredText(body, "template"), arrayOrEmpty(body.get("arguments")),
+                arrayOrEmpty(body.get("tags")), bool(body, "enabled", bool(body, "is_active", true)),
+                scope.visibility(), scope.teamId(), scope.ownerId(), now, now, 0L);
+        validateMcpPromptRecord(candidate);
+        LocalPromptRecord created = catalog.createPrompt(candidate);
         publishPrompt(created);
         return GatewayResponse.json(201, promptJson(created, false).toString());
     }
@@ -747,14 +755,16 @@ public final class LocalCatalogManagementApi {
         String name = body.has("name") ? requiredText(body, "name") : existing.name();
         Optional<LocalPromptRecord> conflict = catalog.findPromptByName(name);
         if (conflict.isPresent() && !conflict.get().id().equals(existing.id())) return error(409, "Prompt name already exists: " + name);
-        LocalPromptRecord written = catalog.updatePrompt(new LocalPromptRecord(existing.id(), name,
+        LocalPromptRecord update = new LocalPromptRecord(existing.id(), name,
                 hasAny(body, "display_name", "displayName") ? firstText(body, "display_name", "displayName") : existing.displayName(),
                 body.has("description") ? nullableText(body, "description") : existing.description(),
                 body.has("template") ? requiredText(body, "template") : existing.template(),
                 body.has("arguments") ? arrayOrEmpty(body.get("arguments")) : existing.arguments(),
                 body.has("tags") ? arrayOrEmpty(body.get("tags")) : existing.tags(),
                 body.has("enabled") ? bool(body, "enabled", existing.enabled()) : bool(body, "is_active", existing.enabled()),
-                scope.visibility(), scope.teamId(), scope.ownerId(), existing.createdAt(), System.currentTimeMillis(), existing.version()), existing.version());
+                scope.visibility(), scope.teamId(), scope.ownerId(), existing.createdAt(), System.currentTimeMillis(), existing.version());
+        validateMcpPromptRecord(update);
+        LocalPromptRecord written = catalog.updatePrompt(update, existing.version());
         publishPromptUpdate(existing, written);
         return GatewayResponse.json(200, promptJson(written, false).toString());
     }
@@ -865,6 +875,31 @@ public final class LocalCatalogManagementApi {
         node.set("plugin_chain_post", value.pluginChainPost() == null ? JSON.createArrayNode() : value.pluginChainPost());
         appendScope(node, value.enabled(), value.visibility(), value.teamId(), value.ownerId(), value.createdAt(), value.updatedAt(), value.version());
         return node;
+    }
+
+    static void validateMcpResourceRecord(LocalResourceRecord value) {
+        ObjectNode descriptor = JSON.createObjectNode();
+        descriptor.put("uri", value.uri());
+        descriptor.put("name", value.name() == null ? value.uri() : value.name());
+        if (value.description() != null) descriptor.put("description", value.description());
+        if (value.mimeType() != null) descriptor.put("mimeType", value.mimeType());
+        try {
+            McpResultSemantics.validateResourceDescriptor(descriptor);
+        } catch (McpServiceException invalid) {
+            throw new IllegalArgumentException("Invalid MCP Resource definition: " + invalid.getMessage(), invalid);
+        }
+    }
+
+    static void validateMcpPromptRecord(LocalPromptRecord value) {
+        ObjectNode descriptor = JSON.createObjectNode();
+        descriptor.put("name", value.name());
+        if (value.description() != null) descriptor.put("description", value.description());
+        if (value.arguments() != null) descriptor.set("arguments", value.arguments().deepCopy());
+        try {
+            McpResultSemantics.validatePromptDescriptor(descriptor);
+        } catch (McpServiceException invalid) {
+            throw new IllegalArgumentException("Invalid MCP Prompt definition: " + invalid.getMessage(), invalid);
+        }
     }
 
     private ObjectNode resourceJson(LocalResourceRecord value, boolean revealContent) throws Exception {
