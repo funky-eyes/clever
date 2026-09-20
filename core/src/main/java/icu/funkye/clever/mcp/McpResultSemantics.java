@@ -1405,7 +1405,7 @@ public final class McpResultSemantics {
         for (JsonNode root : roots) {
             if (root == null || !root.isObject()) return false;
             JsonNode uri = root.get("uri");
-            if (uri == null || !uri.isTextual() || !validAbsoluteUri(uri.asText())) return false;
+            if (uri == null || !uri.isTextual() || !validFileUri(uri.asText())) return false;
             JsonNode name = root.get("name");
             if (name != null && !name.isTextual()) return false;
             JsonNode meta = root.get("_meta");
@@ -1436,6 +1436,15 @@ public final class McpResultSemantics {
             }
             return true;
         } catch (McpServiceException invalid) {
+            return false;
+        }
+    }
+
+    private static boolean validFileUri(String value) {
+        if (!validAbsoluteUri(value)) return false;
+        try {
+            return "file".equalsIgnoreCase(new URI(value).getScheme());
+        } catch (java.net.URISyntaxException impossibleAfterValidation) {
             return false;
         }
     }
