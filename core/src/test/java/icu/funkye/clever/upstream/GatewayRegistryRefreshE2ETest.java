@@ -26,6 +26,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 
 class GatewayRegistryRefreshE2ETest {
@@ -64,6 +65,49 @@ class GatewayRegistryRefreshE2ETest {
     }
 
     @Test
+    void refreshExhaustsAllCatalogPagesBeforeReplacingSnapshot() throws Exception {
+        AtomicBoolean malformed = new AtomicBoolean();
+        AtomicReference<PaginationMode> pagination = new AtomicReference<>(PaginationMode.TWO_PAGES);
+        try (CatalogServer server = new CatalogServer(malformed, pagination)) {
+            MemoryStore store = new MemoryStore(openGateway("g-pages", server.url()));
+            GatewayRegistryService registry = new GatewayRegistryService(store, client());
+
+            GatewayRegistryService.RefreshResult result = registry.refreshCatalog("g-pages", null);
+
+            assertThat(result.toolsAdded()).isEqualTo(2);
+            assertThat(result.resourcesAdded()).isEqualTo(2);
+            assertThat(result.promptsAdded()).isEqualTo(2);
+            assertThat(store.listTools(true)).extracting(ToolRecord::name)
+                    .containsExactlyInAnyOrder("weather", "forecast");
+            assertThat(store.listResources(true)).extracting(ResourceRecord::uri)
+                    .containsExactlyInAnyOrder("demo://one", "demo://two");
+            assertThat(store.listPrompts(true)).extracting(PromptRecord::name)
+                    .containsExactlyInAnyOrder("hello", "goodbye");
+        }
+    }
+
+    @Test
+    void repeatedCatalogCursorFailsBeforeReplacingCommittedSnapshot() throws Exception {
+        AtomicBoolean malformed = new AtomicBoolean();
+        AtomicReference<PaginationMode> pagination = new AtomicReference<>(PaginationMode.NONE);
+        try (CatalogServer server = new CatalogServer(malformed, pagination)) {
+            MemoryStore store = new MemoryStore(openGateway("g-loop", server.url()));
+            GatewayRegistryService registry = new GatewayRegistryService(store, client());
+            registry.refreshCatalog("g-loop", null);
+            assertThat(store.listTools(true)).extracting(ToolRecord::name).containsExactly("weather");
+
+            pagination.set(PaginationMode.REPEAT_CURSOR);
+            assertThatThrownBy(() -> registry.refreshCatalog("g-loop", null))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("repeated nextCursor");
+
+            assertThat(store.listTools(true)).extracting(ToolRecord::name).containsExactly("weather");
+            assertThat(store.listResources(true)).extracting(ResourceRecord::uri).containsExactly("demo://one");
+            assertThat(store.listPrompts(true)).extracting(PromptRecord::name).containsExactly("hello");
+        }
+    }
+
+    @Test
     void callerScopedGatewayNeverRefreshesInBackgroundWithoutCallerIdentity() throws Exception {
         AtomicBoolean malformed = new AtomicBoolean();
         try (CatalogServer server = new CatalogServer(malformed)) {
@@ -93,13 +137,21 @@ class GatewayRegistryRefreshE2ETest {
         return new McpUpstreamClient(http, Duration.ofSeconds(2), 1_048_576, policy, oauth);
     }
 
+    private enum PaginationMode { NONE, TWO_PAGES, REPEAT_CURSOR }
+
     private static final class CatalogServer implements AutoCloseable {
         private final HttpServer server;
         private final AtomicBoolean malformedTools;
+        private final AtomicReference<PaginationMode> pagination;
         private final AtomicInteger requests = new AtomicInteger();
 
         CatalogServer(AtomicBoolean malformedTools) throws Exception {
+            this(malformedTools, new AtomicReference<>(PaginationMode.NONE));
+        }
+
+        CatalogServer(AtomicBoolean malformedTools, AtomicReference<PaginationMode> pagination) throws Exception {
             this.malformedTools = malformedTools;
+            this.pagination = pagination;
             server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
             server.createContext("/mcp", this::handle);
             server.start();
@@ -115,6 +167,12 @@ class GatewayRegistryRefreshE2ETest {
                 String method = request.path("method").asText();
                 ObjectNode result = JSON.createObjectNode();
                 result.put("resultType", "complete");
+                result.put("ttlMs", 0);
+                result.put("cacheScope", "private");
+                String cursor = request.path("params").path("cursor").isTextual()
+                        ? request.path("params").path("cursor").asText() : null;
+                boolean secondPage = "page-2".equals(cursor) || "loop".equals(cursor);
+                PaginationMode mode = pagination.get();
                 switch (method) {
                     case "server/discover" -> {
                         result.putArray("supportedVersions").add("2026-07-28");
@@ -125,13 +183,23 @@ class GatewayRegistryRefreshE2ETest {
                     }
                     case "tools/list" -> {
                         var tools = result.putArray("tools");
-                        ObjectNode tool = tools.addObject().put("name", "weather").put("description", "Weather");
+                        String name = mode == PaginationMode.TWO_PAGES && secondPage ? "forecast" : "weather";
+                        ObjectNode tool = tools.addObject().put("name", name).put("description", "Weather");
                         if (!malformedTools.get()) tool.putObject("inputSchema").put("type", "object");
+                        appendCursor(result, mode, secondPage);
                     }
-                    case "resources/list" -> result.putArray("resources").addObject()
-                            .put("uri", "demo://one").put("name", "one");
-                    case "prompts/list" -> result.putArray("prompts").addObject()
-                            .put("name", "hello").putArray("arguments");
+                    case "resources/list" -> {
+                        result.putArray("resources").addObject()
+                                .put("uri", mode == PaginationMode.TWO_PAGES && secondPage ? "demo://two" : "demo://one")
+                                .put("name", mode == PaginationMode.TWO_PAGES && secondPage ? "two" : "one");
+                        appendCursor(result, mode, secondPage);
+                    }
+                    case "prompts/list" -> {
+                        result.putArray("prompts").addObject()
+                                .put("name", mode == PaginationMode.TWO_PAGES && secondPage ? "goodbye" : "hello")
+                                .putArray("arguments");
+                        appendCursor(result, mode, secondPage);
+                    }
                     default -> throw new IllegalArgumentException("unexpected method " + method);
                 }
                 ObjectNode envelope = JSON.createObjectNode();
@@ -146,6 +214,14 @@ class GatewayRegistryRefreshE2ETest {
                 try { exchange.sendResponseHeaders(500, -1); } catch (Exception ignored) { }
             } finally {
                 exchange.close();
+            }
+        }
+
+        private static void appendCursor(ObjectNode result, PaginationMode mode, boolean secondPage) {
+            if (mode == PaginationMode.TWO_PAGES && !secondPage) {
+                result.put("nextCursor", "page-2");
+            } else if (mode == PaginationMode.REPEAT_CURSOR) {
+                result.put("nextCursor", "loop");
             }
         }
 
