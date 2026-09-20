@@ -488,6 +488,15 @@ class McpGatewayHandlerTest {
         assertThat(JSON.readTree(badCursor.body()).path("error").path("message").asText())
                 .contains("cursor");
 
+        GatewayResponse badResourceUri = new McpGatewayHandler().handle(request(
+                "resources/read",
+                Map.of("uri", "relative/path"),
+                Map.of("mcp-name", List.of("relative/path")),
+                "2026-07-28"));
+        assertThat(badResourceUri.status()).isEqualTo(400);
+        assertThat(JSON.readTree(badResourceUri.body()).path("error").path("message").asText())
+                .contains("absolute URI");
+
         GatewayResponse badSubscription = new McpGatewayHandler().handle(request(
                 "subscriptions/listen",
                 Map.of("notifications", Map.of("toolsListChanged", "yes")),
