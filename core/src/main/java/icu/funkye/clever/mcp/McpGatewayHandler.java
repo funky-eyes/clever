@@ -135,10 +135,11 @@ public final class McpGatewayHandler implements GatewayHandler {
         try {
             ObjectNode response = switch (method) {
                 case "server/discover" -> discover(envelope.id(), request);
-                case "tools/list" -> list(envelope.id(), "tools", service.listTools(request));
-                case "resources/list" -> list(envelope.id(), "resources", service.listResources(request));
-                case "resources/templates/list" -> list(envelope.id(), "resourceTemplates", service.listResourceTemplates(request));
-                case "prompts/list" -> list(envelope.id(), "prompts", service.listPrompts(request));
+                case "tools/list" -> list(envelope.id(), method, "tools", service.listTools(request));
+                case "resources/list" -> list(envelope.id(), method, "resources", service.listResources(request));
+                case "resources/templates/list" -> list(
+                        envelope.id(), method, "resourceTemplates", service.listResourceTemplates(request));
+                case "prompts/list" -> list(envelope.id(), method, "prompts", service.listPrompts(request));
                 case "tools/call" -> result(envelope.id(), protocolResult(method, envelope.params(), service.callTool(
                         envelope.params().path("name").asText(), envelope.params(), request)));
                 case "resources/read" -> cacheableResult(envelope.id(), protocolResult(method, envelope.params(),
@@ -189,7 +190,7 @@ public final class McpGatewayHandler implements GatewayHandler {
         return "internal_error";
     }
 
-    private ObjectNode discover(JsonNode id, GatewayRequest request) {
+    private ObjectNode discover(JsonNode id, GatewayRequest request) throws McpServiceException {
         ObjectNode response = rpcResult(id);
         ObjectNode result = (ObjectNode) response.get("result");
         result.putArray("supportedVersions").add(PROTOCOL_VERSION);
@@ -200,15 +201,22 @@ public final class McpGatewayHandler implements GatewayHandler {
         ObjectNode serverInfo = result.withObject("_meta").withObject("io.modelcontextprotocol/serverInfo");
         serverInfo.put("name", "clever");
         serverInfo.put("version", "0.3.0-SNAPSHOT");
+        McpResultSemantics.validateResultMeta(result);
+        McpResultSemantics.validateCacheableResult("server/discover", result);
+        McpResultSemantics.validateMethodResultShape("server/discover", result);
         return response;
     }
 
-    private static ObjectNode list(JsonNode id, String field, ArrayNode values) {
+    private static ObjectNode list(JsonNode id, String method, String field, ArrayNode values)
+            throws McpServiceException {
         ObjectNode response = rpcResult(id);
         ObjectNode result = (ObjectNode) response.get("result");
         result.set(field, values);
         result.put("ttlMs", CACHE_TTL_MS);
         result.put("cacheScope", "private");
+        McpResultSemantics.validateResultMeta(result);
+        McpResultSemantics.validateCacheableResult(method, result);
+        McpResultSemantics.validateMethodResultShape(method, result);
         return response;
     }
 
