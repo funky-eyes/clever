@@ -43,6 +43,19 @@ class McpMrtrRetryValidationTest {
     }
 
     @Test
+    void rootsInputResponseRequiresFileUris() {
+        ObjectNode params = baseParams("tools/call", "helper");
+        params.putObject("inputResponses")
+                .putObject("roots")
+                .putArray("roots")
+                .addObject()
+                .put("uri", "https://example.test/workspace");
+
+        assertProtocolInvalid(request("tools/call", "helper", params),
+                "must match an MCP input response result");
+    }
+
+    @Test
     void acceptsEitherRetryFieldIndependentlyForSupportedMethods() throws Exception {
         ObjectNode stateOnly = baseParams("prompts/get", "prompt-1");
         stateOnly.put("requestState", "state-only");
