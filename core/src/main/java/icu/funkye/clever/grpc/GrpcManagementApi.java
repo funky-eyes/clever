@@ -180,6 +180,7 @@ public final class GrpcManagementApi {
                 bool(body, "enabled", existing.enabled()), scope.visibility(), scope.teamId(), scope.ownerId(),
                 existing.createdAt(), System.currentTimeMillis(), existing.version()), existing.version());
         refreshBestEffort(updated);
+        if (scopeChanged(existing, updated)) publishToolChange(existing);
         publishToolChange(updated);
         return GatewayResponse.json(200, json(updated).toString());
     }
@@ -197,6 +198,8 @@ public final class GrpcManagementApi {
             publishToolChange(service);
             return GatewayResponse.json(200, discoveryJson(service, snapshot).toString());
         } catch (GrpcReflectionException e) {
+            // refresh() persists an unreachable snapshot best-effort, which can remove previously exposed MCP tools.
+            publishToolChange(service);
             return error(502, "gRPC reflection failed");
         }
     }
@@ -304,8 +307,14 @@ public final class GrpcManagementApi {
         try {
             changes.grpcServiceChanged(service);
         } catch (Exception ignored) {
-            // Catalog mutation/reflection already succeeded. Notification fan-out is best-effort and durable on retry.
+            // Never turn a successful catalog mutation/reflection state change into a management-plane failure.
         }
+    }
+
+    private static boolean scopeChanged(GrpcServiceRecord before, GrpcServiceRecord after) {
+        return before.visibility() != after.visibility()
+                || !Objects.equals(before.teamId(), after.teamId())
+                || !Objects.equals(before.ownerId(), after.ownerId());
     }
 
     private void refreshBestEffort(GrpcServiceRecord service) {
