@@ -222,10 +222,16 @@ public final class McpGatewayHandler implements GatewayHandler {
 
     private static JsonNode protocolResult(String method, JsonNode params, JsonNode value)
             throws McpServiceException {
-        McpResultSemantics.validateResultMeta(value);
-        McpResultSemantics.validateMethodResultShape(method, value);
-        McpResultSemantics.requireResultCapabilities(method, params, value);
-        return value;
+        JsonNode normalized = value;
+        if (value instanceof ObjectNode object && !object.has("resultType")) {
+            ObjectNode copy = object.deepCopy();
+            copy.put("resultType", "complete");
+            normalized = copy;
+        }
+        McpResultSemantics.validateResultMeta(normalized);
+        McpResultSemantics.validateMethodResultShape(method, normalized);
+        McpResultSemantics.requireResultCapabilities(method, params, normalized);
+        return normalized;
     }
 
     private static ObjectNode cacheableResult(JsonNode id, JsonNode value) {
