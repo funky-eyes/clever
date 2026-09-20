@@ -499,6 +499,39 @@ class McpGatewayHandlerTest {
     }
 
     @Test
+    void taskMethodsAndNonEmptyTaskSubscriptionsRequireNegotiatedExtensionAtIngress() throws Exception {
+        GatewayResponse taskGet = new McpGatewayHandler().handle(request(
+                "tasks/get",
+                Map.of("taskId", "task-1"),
+                Map.of("mcp-name", List.of("task-1")),
+                "2026-07-28"));
+        JsonNode taskError = JSON.readTree(taskGet.body());
+        assertThat(taskGet.status()).isEqualTo(400);
+        assertThat(taskError.path("error").path("code").asInt()).isEqualTo(-32021);
+        assertThat(taskError.path("error").path("data").path("requiredCapabilities")
+                .path("extensions").path("io.modelcontextprotocol/tasks").isObject()).isTrue();
+
+        GatewayResponse taskSubscription = new McpGatewayHandler().handle(request(
+                "subscriptions/listen",
+                Map.of("notifications", Map.of("taskIds", List.of("task-1"))),
+                Map.of(),
+                "2026-07-28"));
+        assertThat(taskSubscription.status()).isEqualTo(400);
+        assertThat(JSON.readTree(taskSubscription.body()).path("error").path("code").asInt())
+                .isEqualTo(-32021);
+
+        GatewayResponse emptyTaskSubscription = new McpGatewayHandler().handle(request(
+                "subscriptions/listen",
+                Map.of("notifications", Map.of("taskIds", List.of())),
+                Map.of(),
+                "2026-07-28"));
+        // No task capability is required for an empty task filter; this handler simply has no subscription service.
+        assertThat(emptyTaskSubscription.status()).isEqualTo(404);
+        assertThat(JSON.readTree(emptyTaskSubscription.body()).path("error").path("code").asInt())
+                .isEqualTo(-32601);
+    }
+
+    @Test
     void unknownMethodUsesHttp404AndJsonRpcMethodNotFound() throws Exception {
         GatewayResponse response = new McpGatewayHandler().handle(request(
                 "clever/unknown", Map.of(), Map.of(), "2026-07-28"));
