@@ -231,7 +231,7 @@ public final class LocalCatalogManagementApi {
                 body.has("enabled") ? bool(body, "enabled", existing.enabled()) : bool(body, "is_active", existing.enabled()),
                 scope.visibility(), scope.teamId(), scope.ownerId(), existing.createdAt(), System.currentTimeMillis(), existing.version());
         LocalToolRecord written = catalog.updateTool(update, existing.version());
-        publishTool(written);
+        publishToolUpdate(existing, written);
         return GatewayResponse.json(200, toolJson(written, false).toString());
     }
 
@@ -374,7 +374,7 @@ public final class LocalCatalogManagementApi {
                 LocalToolRecord value = importedTool(id, definition, authConfig, usable, createScope,
                         now, now, 0L, null, controls);
                 if (!usable) disabled++;
-                plans.add(new OpenApiImportPlan(true, value, -1));
+                plans.add(new OpenApiImportPlan(true, value, -1, null));
             } else {
                 PermissionPolicy.requireForTarget(request.principal(), "tools.update", existing.visibility(),
                         existing.teamId(), existing.ownerId());
@@ -387,7 +387,7 @@ public final class LocalCatalogManagementApi {
                 LocalToolRecord value = importedTool(existing.id(), definition, authConfig, enabled, updateScope,
                         existing.createdAt(), now, existing.version(), existing, controls);
                 if (!enabled) disabled++;
-                plans.add(new OpenApiImportPlan(false, value, existing.version()));
+                plans.add(new OpenApiImportPlan(false, value, existing.version(), existing));
             }
         }
 
@@ -418,7 +418,8 @@ public final class LocalCatalogManagementApi {
                 if (committed != null) value = committed.get(index);
                 else if (plan.create()) value = catalog.createTool(value);
                 else value = catalog.updateTool(value, plan.expectedVersion());
-                publishTool(value);
+                if (plan.create()) publishTool(value);
+                else publishToolUpdate(plan.previous(), value);
             }
             if (plan.create()) {
                 created++;
@@ -698,7 +699,7 @@ public final class LocalCatalogManagementApi {
                 body.has("tags") ? arrayOrEmpty(body.get("tags")) : existing.tags(),
                 body.has("enabled") ? bool(body, "enabled", existing.enabled()) : bool(body, "is_active", existing.enabled()),
                 scope.visibility(), scope.teamId(), scope.ownerId(), existing.createdAt(), System.currentTimeMillis(), existing.version()), existing.version());
-        publishResource(written);
+        publishResourceUpdate(existing, written);
         return GatewayResponse.json(200, resourceJson(written, false).toString());
     }
 
@@ -747,7 +748,7 @@ public final class LocalCatalogManagementApi {
                 body.has("tags") ? arrayOrEmpty(body.get("tags")) : existing.tags(),
                 body.has("enabled") ? bool(body, "enabled", existing.enabled()) : bool(body, "is_active", existing.enabled()),
                 scope.visibility(), scope.teamId(), scope.ownerId(), existing.createdAt(), System.currentTimeMillis(), existing.version()), existing.version());
-        publishPrompt(written);
+        publishPromptUpdate(existing, written);
         return GatewayResponse.json(200, promptJson(written, false).toString());
     }
 
@@ -863,6 +864,28 @@ public final class LocalCatalogManagementApi {
         node.put("created_at", createdAt); node.put("updated_at", updatedAt); node.put("version", version);
     }
 
+    private void publishToolUpdate(LocalToolRecord before, LocalToolRecord after) {
+        if (scopeChanged(before.visibility(), before.teamId(), before.ownerId(),
+                after.visibility(), after.teamId(), after.ownerId())) publishTool(before);
+        publishTool(after);
+    }
+    private void publishResourceUpdate(LocalResourceRecord before, LocalResourceRecord after) {
+        if (scopeChanged(before.visibility(), before.teamId(), before.ownerId(),
+                after.visibility(), after.teamId(), after.ownerId())) publishResource(before);
+        publishResource(after);
+    }
+    private void publishPromptUpdate(LocalPromptRecord before, LocalPromptRecord after) {
+        if (scopeChanged(before.visibility(), before.teamId(), before.ownerId(),
+                after.visibility(), after.teamId(), after.ownerId())) publishPrompt(before);
+        publishPrompt(after);
+    }
+    private static boolean scopeChanged(
+            Visibility beforeVisibility, String beforeTeamId, String beforeOwnerId,
+            Visibility afterVisibility, String afterTeamId, String afterOwnerId) {
+        return beforeVisibility != afterVisibility
+                || !java.util.Objects.equals(beforeTeamId, afterTeamId)
+                || !java.util.Objects.equals(beforeOwnerId, afterOwnerId);
+    }
     private void publishTool(LocalToolRecord value) { if (changes != null) try { changes.localToolChanged(value); } catch (Exception ignored) { } }
     private void publishResource(LocalResourceRecord value) { if (changes != null) try { changes.localResourceChanged(value); } catch (Exception ignored) { } }
     private void publishPrompt(LocalPromptRecord value) { if (changes != null) try { changes.localPromptChanged(value); } catch (Exception ignored) { } }
@@ -983,5 +1006,6 @@ public final class LocalCatalogManagementApi {
     private record Scope(Visibility visibility, String teamId, String ownerId) { }
     private record OpenApiRequest(JsonNode document, ObjectNode controls, OpenApiToolImportService.Options options,
                                   String sourceUrl) { }
-    private record OpenApiImportPlan(boolean create, LocalToolRecord value, long expectedVersion) { }
+    private record OpenApiImportPlan(
+            boolean create, LocalToolRecord value, long expectedVersion, LocalToolRecord previous) { }
 }
