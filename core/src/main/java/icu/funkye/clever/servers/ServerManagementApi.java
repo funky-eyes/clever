@@ -231,11 +231,31 @@ public final class ServerManagementApi {
                     || !Objects.equals(existing.teamId(), updated.teamId())
                     || !Objects.equals(existing.ownerId(), updated.ownerId());
             if (scopeChanged || !existing.toolIds().equals(updated.toolIds())
-                    || !existing.grpcServiceIds().equals(updated.grpcServiceIds())) changes.serverToolsChanged(updated);
-            if (scopeChanged || !existing.resourceIds().equals(updated.resourceIds())) changes.serverResourcesChanged(updated);
-            if (scopeChanged || !existing.promptIds().equals(updated.promptIds())) changes.serverPromptsChanged(updated);
+                    || !existing.a2aAgentIds().equals(updated.a2aAgentIds())
+                    || !existing.grpcServiceIds().equals(updated.grpcServiceIds())) {
+                publishServerChangeBestEffort(() -> changes.serverToolsChanged(updated));
+            }
+            if (scopeChanged || !existing.resourceIds().equals(updated.resourceIds())) {
+                publishServerChangeBestEffort(() -> changes.serverResourcesChanged(updated));
+            }
+            if (scopeChanged || !existing.promptIds().equals(updated.promptIds())) {
+                publishServerChangeBestEffort(() -> changes.serverPromptsChanged(updated));
+            }
         }
         return GatewayResponse.json(200, serverJson(updated, request.principal()).toString());
+    }
+
+    private static void publishServerChangeBestEffort(CheckedChange change) {
+        try {
+            change.publish();
+        } catch (Exception ignored) {
+            // The Server mutation is already committed; journal failure must not manufacture a false 5xx.
+        }
+    }
+
+    @FunctionalInterface
+    private interface CheckedChange {
+        void publish() throws Exception;
     }
 
     private GatewayResponse deleteServer(GatewayRequest request) throws Exception {
