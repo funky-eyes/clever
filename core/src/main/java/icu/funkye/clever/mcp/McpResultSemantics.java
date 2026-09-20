@@ -763,8 +763,11 @@ public final class McpResultSemantics {
         if (messages == null || !messages.isArray()) {
             throw inputRequestError(taskContext, "sampling/createMessage messages must be an array");
         }
-        if (maxTokens == null || !maxTokens.isIntegralNumber()) {
-            throw inputRequestError(taskContext, "sampling/createMessage maxTokens must be an integer");
+        for (JsonNode message : messages) {
+            validateSamplingMessage(message, taskContext);
+        }
+        if (maxTokens == null || !maxTokens.isNumber()) {
+            throw inputRequestError(taskContext, "sampling/createMessage maxTokens must be a number");
         }
 
         JsonNode includeContext = params.get("includeContext");
@@ -774,11 +777,38 @@ public final class McpResultSemantics {
             throw inputRequestError(taskContext, "sampling/createMessage includeContext is invalid");
         }
         requireTypeIfPresent(params, "metadata", JsonNode::isObject, "an object", taskContext, "sampling/createMessage");
-        requireTypeIfPresent(params, "modelPreferences", JsonNode::isObject, "an object", taskContext, "sampling/createMessage");
         requireTypeIfPresent(params, "systemPrompt", JsonNode::isTextual, "a string", taskContext, "sampling/createMessage");
         requireTypeIfPresent(params, "temperature", JsonNode::isNumber, "a number", taskContext, "sampling/createMessage");
-        requireTypeIfPresent(params, "tools", JsonNode::isArray, "an array", taskContext, "sampling/createMessage");
-        requireTypeIfPresent(params, "toolChoice", JsonNode::isObject, "an object", taskContext, "sampling/createMessage");
+
+        JsonNode modelPreferences = params.get("modelPreferences");
+        if (modelPreferences != null) {
+            validateModelPreferences(modelPreferences, taskContext);
+        }
+
+        JsonNode tools = params.get("tools");
+        if (tools != null) {
+            if (!tools.isArray()) {
+                throw inputRequestError(taskContext, "sampling/createMessage tools must be an array");
+            }
+            for (JsonNode tool : tools) {
+                validateSamplingTool(tool, taskContext);
+            }
+        }
+
+        JsonNode toolChoice = params.get("toolChoice");
+        if (toolChoice != null) {
+            if (!toolChoice.isObject()) {
+                throw inputRequestError(taskContext, "sampling/createMessage toolChoice must be an object");
+            }
+            JsonNode mode = toolChoice.get("mode");
+            if (mode != null
+                    && (!mode.isTextual()
+                    || !(("auto".equals(mode.asText()))
+                    || "required".equals(mode.asText())
+                    || "none".equals(mode.asText())))) {
+                throw inputRequestError(taskContext, "sampling/createMessage toolChoice.mode is invalid");
+            }
+        }
 
         JsonNode stopSequences = params.get("stopSequences");
         if (stopSequences != null) {
@@ -790,6 +820,158 @@ public final class McpResultSemantics {
                     throw inputRequestError(taskContext, "sampling/createMessage stopSequences must contain strings");
                 }
             }
+        }
+    }
+
+    private static void validateSamplingMessage(JsonNode message, boolean taskContext)
+            throws McpServiceException {
+        if (message == null || !message.isObject()) {
+            throw inputRequestError(taskContext, "sampling/createMessage messages entries must be objects");
+        }
+        JsonNode role = message.get("role");
+        if (role == null || !role.isTextual()
+                || !("user".equals(role.asText()) || "assistant".equals(role.asText()))) {
+            throw inputRequestError(taskContext, "sampling/createMessage message role must be user or assistant");
+        }
+        JsonNode meta = message.get("_meta");
+        if (meta != null && !McpMetadataSemantics.validMetaObject(meta)) {
+            throw inputRequestError(taskContext, "sampling/createMessage message _meta is invalid");
+        }
+        JsonNode content = message.get("content");
+        if (content == null) {
+            throw inputRequestError(taskContext, "sampling/createMessage message content is required");
+        }
+        if (content.isArray()) {
+            for (JsonNode block : content) validateSamplingContentBlock(block, taskContext);
+        } else {
+            validateSamplingContentBlock(content, taskContext);
+        }
+    }
+
+    private static void validateSamplingContentBlock(JsonNode block, boolean taskContext)
+            throws McpServiceException {
+        if (block == null || !block.isObject() || !block.path("type").isTextual()) {
+            throw inputRequestError(taskContext, "sampling/createMessage content block type is required");
+        }
+        String type = block.path("type").asText();
+        switch (type) {
+            case "text", "image", "audio" -> {
+                try {
+                    validateContentBlock(block, "sampling/createMessage");
+                } catch (McpServiceException e) {
+                    throw inputRequestError(taskContext, e.getMessage());
+                }
+            }
+            case "tool_use" -> {
+                if (!block.path("id").isTextual()
+                        || !block.path("name").isTextual()
+                        || !block.path("input").isObject()) {
+                    throw inputRequestError(taskContext,
+                            "sampling/createMessage tool_use requires string id/name and object input");
+                }
+                validateSamplingMeta(block.get("_meta"), taskContext, "tool_use");
+            }
+            case "tool_result" -> {
+                if (!block.path("toolUseId").isTextual()) {
+                    throw inputRequestError(taskContext,
+                            "sampling/createMessage tool_result requires string toolUseId");
+                }
+                JsonNode content = block.get("content");
+                if (content == null || !content.isArray()) {
+                    throw inputRequestError(taskContext,
+                            "sampling/createMessage tool_result content must be an array");
+                }
+                try {
+                    validateContentBlocks(content, "sampling/createMessage tool_result");
+                } catch (McpServiceException e) {
+                    throw inputRequestError(taskContext, e.getMessage());
+                }
+                JsonNode isError = block.get("isError");
+                if (isError != null && !isError.isBoolean()) {
+                    throw inputRequestError(taskContext,
+                            "sampling/createMessage tool_result isError must be boolean");
+                }
+                validateSamplingMeta(block.get("_meta"), taskContext, "tool_result");
+                // structuredContent is intentionally unconstrained: the schema permits any JSON value.
+            }
+            default -> throw inputRequestError(taskContext,
+                    "sampling/createMessage content block type is unsupported");
+        }
+    }
+
+    private static void validateSamplingMeta(JsonNode meta, boolean taskContext, String context)
+            throws McpServiceException {
+        if (meta != null && !McpMetadataSemantics.validMetaObject(meta)) {
+            throw inputRequestError(taskContext,
+                    "sampling/createMessage " + context + " _meta is invalid");
+        }
+    }
+
+    private static void validateModelPreferences(JsonNode preferences, boolean taskContext)
+            throws McpServiceException {
+        if (!preferences.isObject()) {
+            throw inputRequestError(taskContext,
+                    "sampling/createMessage modelPreferences must be an object");
+        }
+        JsonNode hints = preferences.get("hints");
+        if (hints != null) {
+            if (!hints.isArray()) {
+                throw inputRequestError(taskContext,
+                        "sampling/createMessage modelPreferences.hints must be an array");
+            }
+            for (JsonNode hint : hints) {
+                if (hint == null || !hint.isObject()) {
+                    throw inputRequestError(taskContext,
+                            "sampling/createMessage modelPreferences.hints entries must be objects");
+                }
+                JsonNode name = hint.get("name");
+                if (name != null && !name.isTextual()) {
+                    throw inputRequestError(taskContext,
+                            "sampling/createMessage modelPreferences hint name must be a string");
+                }
+            }
+        }
+        for (String field : java.util.List.of(
+                "costPriority", "speedPriority", "intelligencePriority")) {
+            JsonNode value = preferences.get(field);
+            if (value != null
+                    && (!value.isNumber()
+                    || value.decimalValue().compareTo(java.math.BigDecimal.ZERO) < 0
+                    || value.decimalValue().compareTo(java.math.BigDecimal.ONE) > 0)) {
+                throw inputRequestError(taskContext,
+                        "sampling/createMessage modelPreferences." + field
+                                + " must be a number between 0 and 1");
+            }
+        }
+    }
+
+    private static void validateSamplingTool(JsonNode tool, boolean taskContext)
+            throws McpServiceException {
+        if (tool == null || !tool.isObject() || !tool.path("name").isTextual()) {
+            throw inputRequestError(taskContext,
+                    "sampling/createMessage tools entries must be tool objects with string name");
+        }
+        JsonNode inputSchema = tool.get("inputSchema");
+        if (inputSchema == null || !inputSchema.isObject()
+                || !"object".equals(inputSchema.path("type").asText())) {
+            throw inputRequestError(taskContext,
+                    "sampling/createMessage tool inputSchema must have root type=object");
+        }
+        JsonNode outputSchema = tool.get("outputSchema");
+        if (outputSchema != null && !outputSchema.isObject()) {
+            throw inputRequestError(taskContext,
+                    "sampling/createMessage tool outputSchema must be an object");
+        }
+        try {
+            validateToolAnnotations(tool.get("annotations"));
+            validateIcons(tool, "sampling/createMessage tool");
+            validateOptionalMeta(tool);
+        } catch (McpServiceException e) {
+            throw inputRequestError(taskContext, e.getMessage());
+        }
+        if (!McpHeaderCodec.validToolDefinition(tool)) {
+            throw inputRequestError(taskContext,
+                    "sampling/createMessage tool inputSchema contains invalid x-mcp-header metadata");
         }
     }
 
