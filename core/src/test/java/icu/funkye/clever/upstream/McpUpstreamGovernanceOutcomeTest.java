@@ -91,6 +91,22 @@ class McpUpstreamGovernanceOutcomeTest {
     }
 
     @Test
+    void http200MalformedToolContentCountsAsCircuitFailure() throws Exception {
+        RecordingStore store = new RecordingStore();
+        try (Harness harness = harness(store, request -> response(request,
+                "\"result\":{\"resultType\":\"complete\","
+                        + "\"content\":[{\"type\":\"image\",\"data\":\"AQID\"}]}"))) {
+            ObjectNode params = JSON.createObjectNode().put("name", "helper");
+            params.putObject("arguments");
+            assertThatThrownBy(() -> harness.client().invoke(
+                    harness.gateway(), "tools/call", "helper", params, null))
+                    .isInstanceOf(McpServiceException.class)
+                    .hasMessageContaining("mimeType");
+        }
+        assertThat(store.outcomes).containsExactly(false);
+    }
+
+    @Test
     void http200ValidCompleteResponseCountsAsCircuitSuccess() throws Exception {
         RecordingStore store = new RecordingStore();
         try (Harness harness = harness(store, request -> response(request,
