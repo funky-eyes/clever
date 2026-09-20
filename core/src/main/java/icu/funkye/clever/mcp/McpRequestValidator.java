@@ -360,6 +360,14 @@ final class McpRequestValidator {
         }
         validateCapabilityMap(capabilities, "experimental", id, false);
         validateCapabilityMap(capabilities, "extensions", id, true);
+        JsonNode extensions = capabilities.get("extensions");
+        JsonNode tasksExtension = extensions != null && extensions.isObject()
+                ? extensions.get(TaskCapability.EXTENSION_ID) : null;
+        if (tasksExtension != null && (!tasksExtension.isObject() || !tasksExtension.isEmpty())) {
+            throw new McpProtocolException(400, -32602,
+                    "_meta.io.modelcontextprotocol/clientCapabilities.extensions."
+                            + TaskCapability.EXTENSION_ID + " must be an empty object", id);
+        }
         JsonNode clientInfo = meta.get("io.modelcontextprotocol/clientInfo");
         if (clientInfo != null) {
             try {
