@@ -2,6 +2,8 @@ package icu.funkye.clever.mcp;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import java.time.Instant;
+import java.time.format.DateTimeParseException;
 import java.util.Iterator;
 import java.util.Map;
 import java.util.Set;
@@ -14,6 +16,8 @@ public final class McpResultSemantics {
     private static final Set<String> EMBEDDED_INPUT_METHODS = Set.of(
             "elicitation/create", "sampling/createMessage", "roots/list");
     private static final Set<String> SAMPLING_CONTEXT_VALUES = Set.of("none", "thisServer", "allServers");
+    private static final Set<String> TASK_STATUSES = Set.of(
+            "working", "input_required", "completed", "failed", "cancelled");
 
     private McpResultSemantics() {}
 
@@ -83,9 +87,123 @@ public final class McpResultSemantics {
                     }
                 }
             }
+            case "tasks/get" -> validateTaskState(result, false);
+            case "tasks/update", "tasks/cancel" -> validateEmptyTaskAcknowledgement(method, result);
             default -> {
-                // Extension methods own their result grammar.
+                // Other extension methods own their result grammar.
             }
+        }
+    }
+
+    /** Validate a result discriminator and method-specific shape before it crosses an MCP boundary. */
+    public static void validateMethodResultShape(String method, JsonNode result) throws McpServiceException {
+        if (result == null || !result.isObject() || !result.path("resultType").isTextual()) {
+            throw new McpServiceException(-32603, "MCP 2026-07-28 result has no resultType");
+        }
+        String resultType = result.path("resultType").asText();
+        if ("input_required".equals(resultType)) {
+            validateInputRequiredResult(method, result);
+            return;
+        }
+        if ("complete".equals(resultType)) {
+            validateCompleteResultShape(method, result);
+            return;
+        }
+        if ("task".equals(resultType) && "tools/call".equals(method)) {
+            validateTaskState(result, true);
+            return;
+        }
+        throw new McpServiceException(-32603, "MCP resultType is invalid for " + method);
+    }
+
+    /**
+     * Validate the Tasks extension task state. This is shared by tools/call CreateTaskResult,
+     * tasks/get, task persistence, and subscription notification production.
+     */
+    public static void validateTaskState(JsonNode task, boolean createResult) throws McpServiceException {
+        if (task == null || !task.isObject()) {
+            throw new McpServiceException(-32603, "Task result must be an object");
+        }
+        String expectedResultType = createResult ? "task" : "complete";
+        if (!expectedResultType.equals(task.path("resultType").asText())) {
+            throw new McpServiceException(-32603,
+                    "Task result must use resultType=" + expectedResultType);
+        }
+
+        JsonNode taskId = task.get("taskId");
+        if (taskId == null || !taskId.isTextual() || taskId.asText().isBlank()) {
+            throw new McpServiceException(-32603, "Task has invalid taskId");
+        }
+        JsonNode statusNode = task.get("status");
+        if (statusNode == null || !statusNode.isTextual() || !TASK_STATUSES.contains(statusNode.asText())) {
+            throw new McpServiceException(-32603, "Task has invalid status");
+        }
+        requireTaskTimestamp(task, "createdAt");
+        requireTaskTimestamp(task, "lastUpdatedAt");
+
+        JsonNode ttlMs = task.get("ttlMs");
+        if (ttlMs == null) {
+            throw new McpServiceException(-32603, "Task has no ttlMs");
+        }
+        if (!ttlMs.isNull()
+                && (!ttlMs.isIntegralNumber() || !ttlMs.canConvertToLong() || ttlMs.asLong() < 0)) {
+            throw new McpServiceException(-32603,
+                    "Task ttlMs must be a non-negative integer or null");
+        }
+
+        JsonNode pollIntervalMs = task.get("pollIntervalMs");
+        if (pollIntervalMs != null
+                && (!pollIntervalMs.isIntegralNumber()
+                || !pollIntervalMs.canConvertToLong()
+                || pollIntervalMs.asLong() < 0)) {
+            throw new McpServiceException(-32603,
+                    "Task pollIntervalMs must be a non-negative integer");
+        }
+        JsonNode statusMessage = task.get("statusMessage");
+        if (statusMessage != null && !statusMessage.isTextual()) {
+            throw new McpServiceException(-32603, "Task statusMessage must be a string");
+        }
+
+        switch (statusNode.asText()) {
+            case "input_required" -> validateTaskInputRequests(task.get("inputRequests"));
+            case "completed" -> {
+                if (!task.path("result").isObject()) {
+                    throw new McpServiceException(-32603,
+                            "completed task must include object result");
+                }
+            }
+            case "failed" -> {
+                if (!task.path("error").isObject()) {
+                    throw new McpServiceException(-32603,
+                            "failed task must include object error");
+                }
+            }
+            default -> {
+                // working/cancelled have no additional required payload.
+            }
+        }
+    }
+
+    private static void validateEmptyTaskAcknowledgement(String method, JsonNode result)
+            throws McpServiceException {
+        Iterator<String> fields = result.fieldNames();
+        while (fields.hasNext()) {
+            String field = fields.next();
+            if (!"resultType".equals(field) && !"_meta".equals(field)) {
+                throw invalidCompleteResult(method, "success acknowledgement must be empty");
+            }
+        }
+    }
+
+    private static void requireTaskTimestamp(JsonNode task, String field) throws McpServiceException {
+        JsonNode value = task.get(field);
+        if (value == null || !value.isTextual() || value.asText().isBlank()) {
+            throw new McpServiceException(-32603, "Task has invalid " + field);
+        }
+        try {
+            Instant.parse(value.asText());
+        } catch (DateTimeParseException e) {
+            throw new McpServiceException(-32603, "Task " + field + " must be an ISO-8601 instant");
         }
     }
 
