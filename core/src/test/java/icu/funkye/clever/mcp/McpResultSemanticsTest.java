@@ -210,6 +210,15 @@ class McpResultSemanticsTest {
                 .isInstanceOf(McpServiceException.class)
                 .hasMessageContaining("extension identifier");
 
+        ObjectNode badTaskSettings = result.deepCopy();
+        ((ObjectNode) badTaskSettings.path("capabilities").path("extensions")
+                .path("io.modelcontextprotocol/tasks")).put("unsupported", true);
+        assertThatThrownBy(() -> McpResultSemantics.validateMethodResultShape(
+                "server/discover", badTaskSettings))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("io.modelcontextprotocol/tasks")
+                .hasMessageContaining("empty object");
+
         ObjectNode badInstructions = result.deepCopy();
         badInstructions.put("instructions", 42);
         assertThatThrownBy(() -> McpResultSemantics.validateMethodResultShape("server/discover", badInstructions))
