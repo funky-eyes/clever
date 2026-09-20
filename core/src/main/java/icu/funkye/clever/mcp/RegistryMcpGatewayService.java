@@ -885,8 +885,14 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
     }
 
     private static ObjectNode promptJson(PromptRecord prompt) {
-        ObjectNode node = JSON.createObjectNode(); node.put("name", prompt.name()); if (prompt.description() != null) node.put("description", prompt.description());
-        node.set("arguments", prompt.arguments()); if (prompt.meta() != null) node.set("_meta", prompt.meta()); return node;
+        ObjectNode node = JSON.createObjectNode();
+        node.put("name", prompt.name());
+        if (prompt.description() != null) node.put("description", prompt.description());
+        if (prompt.arguments() != null && prompt.arguments().isArray()) {
+            node.set("arguments", prompt.arguments());
+        }
+        if (prompt.meta() != null) node.set("_meta", prompt.meta());
+        return node;
     }
 
     private static ObjectNode promptJson(LocalPromptRecord prompt) {
