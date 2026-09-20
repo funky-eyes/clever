@@ -206,11 +206,11 @@ final class McpRequestValidator {
         validateCapabilityMap(capabilities, "extensions", id, true);
         JsonNode clientInfo = meta.get("io.modelcontextprotocol/clientInfo");
         if (clientInfo != null) {
-            if (!clientInfo.isObject()
-                    || !clientInfo.path("name").isTextual()
-                    || !clientInfo.path("version").isTextual()) {
-                throw new McpProtocolException(400, -32602,
-                        "_meta.io.modelcontextprotocol/clientInfo must contain string name and version", id);
+            try {
+                McpResultSemantics.validateImplementation(
+                        clientInfo, "_meta.io.modelcontextprotocol/clientInfo");
+            } catch (McpServiceException e) {
+                throw new McpProtocolException(400, -32602, e.getMessage(), id);
             }
         }
 
