@@ -308,8 +308,11 @@ public final class McpResultSemantics {
             }
             requireOptionalTextual(inputSchema, "$schema", "MCP tool inputSchema");
             JsonNode outputSchema = tool.get("outputSchema");
-            if (outputSchema != null && !outputSchema.isObject()) {
-                throw invalidCompleteResult("tools/list", "tool outputSchema must be a JSON Schema object");
+            if (outputSchema != null) {
+                if (!outputSchema.isObject()) {
+                    throw invalidCompleteResult("tools/list", "tool outputSchema must be a JSON Schema object");
+                }
+                requireOptionalTextual(outputSchema, "$schema", "MCP tool outputSchema");
             }
             requireOptionalTextual(tool, "title", "MCP tool");
             requireOptionalTextual(tool, "description", "MCP tool");
@@ -368,8 +371,8 @@ public final class McpResultSemantics {
         requireOptionalTextual(resource, "description", "MCP resource");
         requireOptionalTextual(resource, "mimeType", "MCP resource");
         JsonNode size = resource.get("size");
-        if (size != null && !size.isNumber()) {
-            throw invalidCompleteResult(method, "resource size must be a number");
+        if (size != null && !size.isIntegralNumber()) {
+            throw invalidCompleteResult(method, "resource size must be an integer");
         }
         validateAnnotations(resource.get("annotations"), "MCP resource annotations");
         validateIcons(resource, "MCP resource");
@@ -477,9 +480,9 @@ public final class McpResultSemantics {
                 requireOptionalTextual(content, "mimeType", context + " resource_link block");
                 validateIcons(content, context + " resource_link block");
                 JsonNode size = content.get("size");
-                if (size != null && !size.isNumber()) {
+                if (size != null && !size.isIntegralNumber()) {
                     throw new McpServiceException(-32603,
-                            context + " resource_link block size must be a number");
+                            context + " resource_link block size must be an integer");
                 }
             }
             case "resource" -> {
