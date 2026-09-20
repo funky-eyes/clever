@@ -27,6 +27,34 @@ public final class McpResultSemantics {
         }
     }
 
+    /** Enforce MCP 2026-07-28 cache hint shape for cacheable methods. */
+    public static void validateCacheableResult(String method, JsonNode result) throws McpServiceException {
+        if (!isCacheableMethod(method)) return;
+        if (result == null || !result.isObject()) {
+            throw new McpServiceException(-32603, "Upstream cacheable MCP result must be an object");
+        }
+        JsonNode ttlMs = result.get("ttlMs");
+        if (ttlMs == null || !ttlMs.isIntegralNumber() || ttlMs.bigIntegerValue().signum() < 0) {
+            throw new McpServiceException(-32603,
+                    "Upstream cacheable MCP result ttlMs must be a non-negative integer");
+        }
+        JsonNode cacheScope = result.get("cacheScope");
+        if (cacheScope == null || !cacheScope.isTextual()
+                || !("private".equals(cacheScope.asText()) || "public".equals(cacheScope.asText()))) {
+            throw new McpServiceException(-32603,
+                    "Upstream cacheable MCP result cacheScope must be private or public");
+        }
+    }
+
+    private static boolean isCacheableMethod(String method) {
+        return "server/discover".equals(method)
+                || "tools/list".equals(method)
+                || "prompts/list".equals(method)
+                || "resources/list".equals(method)
+                || "resources/templates/list".equals(method)
+                || "resources/read".equals(method);
+    }
+
     public static boolean isInputRequired(JsonNode result) {
         return result != null && result.isObject()
                 && "input_required".equals(result.path("resultType").asText());
