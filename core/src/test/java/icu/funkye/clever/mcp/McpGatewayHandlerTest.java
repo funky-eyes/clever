@@ -463,6 +463,42 @@ class McpGatewayHandlerTest {
     }
 
     @Test
+    void methodSpecificParamsFailBeforeBusinessOrPluginExecution() throws Exception {
+        GatewayResponse badToolArguments = new McpGatewayHandler().handle(request(
+                "tools/call",
+                Map.of("name", "helper", "arguments", List.of("bad")),
+                Map.of("mcp-name", List.of("helper")),
+                "2026-07-28"));
+        assertThat(badToolArguments.status()).isEqualTo(400);
+        assertThat(JSON.readTree(badToolArguments.body()).path("error").path("code").asInt())
+                .isEqualTo(-32602);
+
+        GatewayResponse badPromptArguments = new McpGatewayHandler().handle(request(
+                "prompts/get",
+                Map.of("name", "prompt", "arguments", Map.of("city", 42)),
+                Map.of("mcp-name", List.of("prompt")),
+                "2026-07-28"));
+        assertThat(badPromptArguments.status()).isEqualTo(400);
+        assertThat(JSON.readTree(badPromptArguments.body()).path("error").path("message").asText())
+                .contains("values must be strings");
+
+        GatewayResponse badCursor = new McpGatewayHandler().handle(request(
+                "tools/list", Map.of("cursor", 42), Map.of(), "2026-07-28"));
+        assertThat(badCursor.status()).isEqualTo(400);
+        assertThat(JSON.readTree(badCursor.body()).path("error").path("message").asText())
+                .contains("cursor");
+
+        GatewayResponse badSubscription = new McpGatewayHandler().handle(request(
+                "subscriptions/listen",
+                Map.of("notifications", Map.of("toolsListChanged", "yes")),
+                Map.of(),
+                "2026-07-28"));
+        assertThat(badSubscription.status()).isEqualTo(400);
+        assertThat(JSON.readTree(badSubscription.body()).path("error").path("message").asText())
+                .contains("toolsListChanged");
+    }
+
+    @Test
     void unknownMethodUsesHttp404AndJsonRpcMethodNotFound() throws Exception {
         GatewayResponse response = new McpGatewayHandler().handle(request(
                 "clever/unknown", Map.of(), Map.of(), "2026-07-28"));
