@@ -47,6 +47,67 @@ public final class McpResultSemantics {
         }
     }
 
+    /** Validate required top-level fields for successful core 2026-07-28 results. */
+    public static void validateCompleteResultShape(String method, JsonNode result) throws McpServiceException {
+        if (result == null || !result.isObject()
+                || !"complete".equals(result.path("resultType").asText())) return;
+        switch (method) {
+            case "tools/list" -> {
+                requireArray(result, "tools", method);
+                validateOptionalCursor(result, method);
+            }
+            case "prompts/list" -> {
+                requireArray(result, "prompts", method);
+                validateOptionalCursor(result, method);
+            }
+            case "resources/list" -> {
+                requireArray(result, "resources", method);
+                validateOptionalCursor(result, method);
+            }
+            case "resources/templates/list" -> {
+                requireArray(result, "resourceTemplates", method);
+                validateOptionalCursor(result, method);
+            }
+            case "resources/read" -> requireArray(result, "contents", method);
+            case "prompts/get" -> requireArray(result, "messages", method);
+            case "tools/call" -> requireArray(result, "content", method);
+            case "server/discover" -> {
+                requireArray(result, "supportedVersions", method);
+                JsonNode capabilities = result.get("capabilities");
+                if (capabilities == null || !capabilities.isObject()) {
+                    throw invalidCompleteResult(method, "capabilities must be an object");
+                }
+                for (JsonNode version : result.path("supportedVersions")) {
+                    if (!version.isTextual()) {
+                        throw invalidCompleteResult(method, "supportedVersions must contain strings");
+                    }
+                }
+            }
+            default -> {
+                // Extension methods own their result grammar.
+            }
+        }
+    }
+
+    private static void requireArray(JsonNode result, String field, String method) throws McpServiceException {
+        JsonNode value = result.get(field);
+        if (value == null || !value.isArray()) {
+            throw invalidCompleteResult(method, field + " must be an array");
+        }
+    }
+
+    private static void validateOptionalCursor(JsonNode result, String method) throws McpServiceException {
+        JsonNode cursor = result.get("nextCursor");
+        if (cursor != null && !cursor.isTextual()) {
+            throw invalidCompleteResult(method, "nextCursor must be a string");
+        }
+    }
+
+    private static McpServiceException invalidCompleteResult(String method, String detail) {
+        return new McpServiceException(-32603,
+                "Upstream returned invalid " + method + " result: " + detail);
+    }
+
     private static boolean isCacheableMethod(String method) {
         return "server/discover".equals(method)
                 || "tools/list".equals(method)
