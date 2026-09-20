@@ -4,6 +4,7 @@ import icu.funkye.clever.a2a.A2AAgentRecord;
 import icu.funkye.clever.localcatalog.LocalPromptRecord;
 import icu.funkye.clever.localcatalog.LocalResourceRecord;
 import icu.funkye.clever.localcatalog.LocalToolRecord;
+import icu.funkye.clever.grpc.GrpcServiceRecord;
 import icu.funkye.clever.registry.GatewayRecord;
 import icu.funkye.clever.registry.PromptRecord;
 import icu.funkye.clever.registry.RegistryStore;
@@ -85,8 +86,19 @@ public final class RegistryChangePublisher {
                 agent.id(), agent.name(), serverIdsForA2AAgents(Set.of(agent.id())));
     }
 
+    /** Publish a gRPC service/reflection change as an MCP Tool catalog invalidation. */
+    public void grpcServiceChanged(GrpcServiceRecord service) throws Exception {
+        publishLocal(NotificationEventType.TOOLS_LIST_CHANGED,
+                service.visibility(), service.teamId(), service.ownerId(),
+                service.id(), service.name(), serverIdsForGrpcServices(Set.of(service.id())));
+    }
+
     public Set<String> serverIdsForA2AAgents(Set<String> ids) throws Exception {
         return serverIds(ids, Kind.A2A);
+    }
+
+    public Set<String> serverIdsForGrpcServices(Set<String> ids) throws Exception {
+        return serverIds(ids, Kind.GRPC);
     }
 
     public void publishGatewayImpact(GatewayRecord gateway, GatewayImpact impact) throws Exception {
@@ -136,6 +148,7 @@ public final class RegistryChangePublisher {
                 case RESOURCE -> server.resourceIds();
                 case PROMPT -> server.promptIds();
                 case A2A -> server.a2aAgentIds();
+                case GRPC -> server.grpcServiceIds();
             };
             for (String id : ids) {
                 if (associated.contains(id)) {
@@ -147,7 +160,7 @@ public final class RegistryChangePublisher {
         return Set.copyOf(result);
     }
 
-    private enum Kind { TOOL, RESOURCE, PROMPT, A2A }
+    private enum Kind { TOOL, RESOURCE, PROMPT, A2A, GRPC }
 
     public record GatewayImpact(
             Set<String> toolIds,
