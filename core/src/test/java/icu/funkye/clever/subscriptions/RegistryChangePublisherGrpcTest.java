@@ -1,0 +1,88 @@
+package icu.funkye.clever.subscriptions;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import icu.funkye.clever.grpc.GrpcServiceRecord;
+import icu.funkye.clever.registry.RegistryStore;
+import icu.funkye.clever.registry.Visibility;
+import icu.funkye.clever.servers.ServerRecord;
+import icu.funkye.clever.servers.ServerStore;
+import java.lang.reflect.Proxy;
+import java.util.List;
+import java.util.Set;
+import org.junit.jupiter.api.Test;
+
+class RegistryChangePublisherGrpcTest {
+    @Test
+    void grpcServiceChangesPublishToolInvalidationForGlobalAndAssociatedViews() throws Exception {
+        RecordingJournal journal = new RecordingJournal();
+        ServerRecord associated = new ServerRecord(
+                "server-1", "server", null, null, List.of(), true,
+                Visibility.PUBLIC, null, null,
+                Set.of(), Set.of(), Set.of(), Set.of(), Set.of("grpc-1"),
+                1L, 1L, 0L);
+        ServerStore servers = proxy(ServerStore.class, (method, args) -> {
+            if ("list".equals(method)) return List.of(associated);
+            throw new UnsupportedOperationException(method);
+        });
+        RegistryStore registry = proxy(RegistryStore.class,
+                (method, args) -> { throw new UnsupportedOperationException(method); });
+
+        RegistryChangePublisher publisher = new RegistryChangePublisher(journal, registry, servers);
+        GrpcServiceRecord service = new GrpcServiceRecord(
+                "grpc-1", "orders", "orders.internal:443", null,
+                true, true, null, null, null, List.of(),
+                30_000L, 4L * 1024 * 1024, true,
+                Visibility.PUBLIC, null, null, 1L, 2L, 3L);
+
+        publisher.grpcServiceChanged(service);
+
+        NotificationEventDraft event = journal.event;
+        assertThat(event).isNotNull();
+        assertThat(event.type()).isEqualTo(NotificationEventType.TOOLS_LIST_CHANGED);
+        assertThat(event.requiredPermission()).isEqualTo("tools.read");
+        assertThat(event.visibility()).isEqualTo(Visibility.PUBLIC);
+        assertThat(event.gatewayId()).isNull();
+        assertThat(event.entityId()).isEqualTo("grpc-1");
+        assertThat(event.entityKey()).isEqualTo("orders");
+        assertThat(event.serverIds()).containsExactly("server-1");
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <T> T proxy(Class<T> type, Invocation invocation) {
+        return (T) Proxy.newProxyInstance(
+                type.getClassLoader(),
+                new Class<?>[] {type},
+                (proxy, method, args) -> invocation.call(method.getName(), args));
+    }
+
+    @FunctionalInterface
+    private interface Invocation {
+        Object call(String method, Object[] args) throws Throwable;
+    }
+
+    private static final class RecordingJournal implements NotificationJournal {
+        private NotificationEventDraft event;
+
+        @Override
+        public long publish(NotificationEventDraft event) {
+            this.event = event;
+            return 1L;
+        }
+
+        @Override
+        public List<NotificationEvent> readAfter(long sequence, int limit) {
+            return List.of();
+        }
+
+        @Override
+        public long latestSequence() {
+            return 0L;
+        }
+
+        @Override
+        public int deleteOlderThan(long createdAtExclusive) {
+            return 0;
+        }
+    }
+}
