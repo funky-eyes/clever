@@ -18,7 +18,6 @@ import icu.funkye.clever.upstream.McpUpstreamClient;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.Objects;
-import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -27,9 +26,6 @@ import java.util.UUID;
  */
 public final class TaskProxyService {
     private static final ObjectMapper JSON = new ObjectMapper();
-    private static final Set<String> VALID_STATUSES = Set.of(
-            "working", "input_required", "completed", "failed", "cancelled");
-
     private final RegistryStore registry;
     private final TaskStore tasks;
     private final McpUpstreamClient upstream;
@@ -308,9 +304,7 @@ public final class TaskProxyService {
     }
 
     private static void requireCompleteAck(JsonNode value, String method) throws McpServiceException {
-        if (!value.isObject() || !"complete".equals(value.path("resultType").asText())) {
-            throw new McpServiceException(-32603, "Upstream " + method + " returned invalid acknowledgement");
-        }
+        McpResultSemantics.validateMethodResultShape(method, value);
     }
 
     static void validateTaskShape(ObjectNode task, boolean createResult) throws McpServiceException {
