@@ -586,6 +586,23 @@ class McpResultSemanticsTest {
                 .isInstanceOf(McpServiceException.class)
                 .hasMessageContaining("toolChoice.mode");
 
+        ObjectNode badSamplingToolTitle = result.deepCopy();
+        ((ObjectNode) badSamplingToolTitle.path("inputRequests").path("sample").path("params")
+                .path("tools").get(0)).put("title", 42);
+        assertThatThrownBy(() -> McpResultSemantics.validateInputRequiredResult(
+                "tools/call", badSamplingToolTitle))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("title");
+
+        ObjectNode badSamplingOutputDialect = result.deepCopy();
+        ((ObjectNode) badSamplingOutputDialect.path("inputRequests").path("sample").path("params")
+                .path("tools").get(0)).putObject("outputSchema").put("$schema", 42);
+        assertThatThrownBy(() -> McpResultSemantics.validateInputRequiredResult(
+                "tools/call", badSamplingOutputDialect))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("outputSchema")
+                .hasMessageContaining("$schema");
+
         ObjectNode badPriority = result.deepCopy();
         ((ObjectNode) badPriority.path("inputRequests").path("sample").path("params")
                 .path("modelPreferences")).put("speedPriority", 1.1);
