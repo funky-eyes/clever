@@ -154,7 +154,7 @@ public final class PluginPipeline implements AutoCloseable {
             }
             JsonNode candidate = decision.value().deepCopy();
             if (!taskEnvelope.accepts(candidate)) {
-                handleInvalid(runtime, "tool post-invoke plugin changed the Clever task envelope identity");
+                handleInvalid(runtime, "tool post-invoke plugin changed the Clever task operational envelope");
                 continue;
             }
             current = candidate;
@@ -884,17 +884,31 @@ public final class PluginPipeline implements AutoCloseable {
         }
     }
 
-    private record TaskEnvelope(boolean task, String taskId) {
+    private record TaskEnvelope(
+            boolean task,
+            String taskId,
+            JsonNode status,
+            JsonNode createdAt,
+            JsonNode lastUpdatedAt,
+            JsonNode ttlMs,
+            JsonNode pollIntervalMs) {
         private static TaskEnvelope capture(JsonNode value) {
             if (value == null || !"task".equals(value.path("resultType").asText())) {
-                return new TaskEnvelope(false, null);
+                return new TaskEnvelope(false, null, null, null, null, null, null);
             }
             JsonNode id = value.get("taskId");
             if (id == null || !id.isTextual() || id.asText().isBlank()) {
                 // A malformed task should already have been rejected by the task proxy; fail safe if it reaches plugins.
-                return new TaskEnvelope(true, null);
+                return new TaskEnvelope(true, null, null, null, null, null, null);
             }
-            return new TaskEnvelope(true, id.asText());
+            return new TaskEnvelope(
+                    true,
+                    id.asText(),
+                    copy(value.get("status")),
+                    copy(value.get("createdAt")),
+                    copy(value.get("lastUpdatedAt")),
+                    copy(value.get("ttlMs")),
+                    copy(value.get("pollIntervalMs")));
         }
 
         private boolean accepts(JsonNode candidate) {
@@ -902,7 +916,18 @@ public final class PluginPipeline implements AutoCloseable {
             if (!task) return !candidateTask;
             if (!candidateTask || taskId == null) return false;
             JsonNode id = candidate.get("taskId");
-            return id != null && id.isTextual() && taskId.equals(id.asText());
+            return id != null
+                    && id.isTextual()
+                    && taskId.equals(id.asText())
+                    && java.util.Objects.equals(status, candidate.get("status"))
+                    && java.util.Objects.equals(createdAt, candidate.get("createdAt"))
+                    && java.util.Objects.equals(lastUpdatedAt, candidate.get("lastUpdatedAt"))
+                    && java.util.Objects.equals(ttlMs, candidate.get("ttlMs"))
+                    && java.util.Objects.equals(pollIntervalMs, candidate.get("pollIntervalMs"));
+        }
+
+        private static JsonNode copy(JsonNode value) {
+            return value == null ? null : value.deepCopy();
         }
     }
 
