@@ -29,8 +29,9 @@ public final class McpResultSemantics {
 
     /** Enforce MCP 2026-07-28 cache hint shape for cacheable methods. */
     public static void validateCacheableResult(String method, JsonNode result) throws McpServiceException {
-        if (!isCacheableMethod(method)) return;
-        if (result == null || !result.isObject()) {
+        if (!isCacheableMethod(method)
+                || result == null || !"complete".equals(result.path("resultType").asText())) return;
+        if (!result.isObject()) {
             throw new McpServiceException(-32603, "Upstream cacheable MCP result must be an object");
         }
         JsonNode ttlMs = result.get("ttlMs");
