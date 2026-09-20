@@ -34,6 +34,56 @@ class McpResultSemanticsTest {
     }
 
     @Test
+    void validatesTasksExtensionResultsBeforeSuccessSettlement() throws Exception {
+        ObjectNode task = JSON.createObjectNode();
+        task.put("resultType", "complete");
+        task.put("taskId", "task-1");
+        task.put("status", "working");
+        task.put("createdAt", "2026-09-20T00:00:00Z");
+        task.put("lastUpdatedAt", "2026-09-20T00:00:01Z");
+        task.put("ttlMs", 60_000);
+        task.put("pollIntervalMs", 1_000);
+
+        McpResultSemantics.validateMethodResultShape("tasks/get", task);
+
+        ObjectNode missingTimestamp = task.deepCopy();
+        missingTimestamp.remove("lastUpdatedAt");
+        assertThatThrownBy(() -> McpResultSemantics.validateMethodResultShape("tasks/get", missingTimestamp))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("lastUpdatedAt");
+
+        ObjectNode malformedAck = JSON.createObjectNode().put("resultType", "complete");
+        malformedAck.put("taskId", "must-not-be-present");
+        assertThatThrownBy(() -> McpResultSemantics.validateMethodResultShape("tasks/update", malformedAck))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("acknowledgement");
+
+        ObjectNode validAck = JSON.createObjectNode().put("resultType", "complete");
+        validAck.putObject("_meta").put("com.example/trace", "ok");
+        McpResultSemantics.validateResultMeta(validAck);
+        McpResultSemantics.validateMethodResultShape("tasks/cancel", validAck);
+    }
+
+    @Test
+    void validatesCreateTaskResultOnToolsCall() throws Exception {
+        ObjectNode task = JSON.createObjectNode();
+        task.put("resultType", "task");
+        task.put("taskId", "task-1");
+        task.put("status", "working");
+        task.put("createdAt", "2026-09-20T00:00:00Z");
+        task.put("lastUpdatedAt", "2026-09-20T00:00:01Z");
+        task.putNull("ttlMs");
+
+        McpResultSemantics.validateMethodResultShape("tools/call", task);
+
+        ObjectNode invalid = task.deepCopy();
+        invalid.putNull("pollIntervalMs");
+        assertThatThrownBy(() -> McpResultSemantics.validateMethodResultShape("tools/call", invalid))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("pollIntervalMs");
+    }
+
+    @Test
     void acceptsEmbeddedInputRequestsAndOpaqueStateWithoutInterpretingState() throws Exception {
         ObjectNode result = inputRequiredOnly();
         ObjectNode requests = result.putObject("inputRequests");
