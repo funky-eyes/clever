@@ -73,9 +73,22 @@ public final class McpResultSemantics {
                 requireArray(result, "resourceTemplates", method);
                 validateOptionalCursor(result, method);
             }
-            case "resources/read" -> requireArray(result, "contents", method);
-            case "prompts/get" -> requireArray(result, "messages", method);
-            case "tools/call" -> requireArray(result, "content", method);
+            case "resources/read" -> {
+                requireArray(result, "contents", method);
+                validateResourceContents(result.get("contents"));
+            }
+            case "prompts/get" -> {
+                requireArray(result, "messages", method);
+                validatePromptMessages(result.get("messages"));
+            }
+            case "tools/call" -> {
+                requireArray(result, "content", method);
+                validateContentBlocks(result.get("content"), "tools/call");
+                JsonNode isError = result.get("isError");
+                if (isError != null && !isError.isBoolean()) {
+                    throw invalidCompleteResult(method, "isError must be boolean");
+                }
+            }
             case "server/discover" -> {
                 requireArray(result, "supportedVersions", method);
                 JsonNode capabilities = result.get("capabilities");
@@ -178,6 +191,7 @@ public final class McpResultSemantics {
                     throw new McpServiceException(-32603,
                             "completed task result must contain tool content array");
                 }
+                validateContentBlocks(content, "completed task result");
                 JsonNode isError = completedResult.get("isError");
                 if (isError != null && !isError.isBoolean()) {
                     throw new McpServiceException(-32603,
@@ -197,6 +211,127 @@ public final class McpResultSemantics {
             default -> {
                 // working/cancelled have no additional required payload.
             }
+        }
+    }
+
+    /** Validate ResourceContents[] using the released 2026-07-28 anyOf semantics. */
+    public static void validateResourceContents(JsonNode contents) throws McpServiceException {
+        if (contents == null || !contents.isArray()) {
+            throw new McpServiceException(-32603, "MCP resource contents must be an array");
+        }
+        for (JsonNode content : contents) {
+            validateResourceContent(content);
+        }
+    }
+
+    private static void validateResourceContent(JsonNode content) throws McpServiceException {
+        if (content == null || !content.isObject()) {
+            throw new McpServiceException(-32603, "MCP resource content must be an object");
+        }
+        requireTextual(content, "uri", "MCP resource content");
+        JsonNode mimeType = content.get("mimeType");
+        if (mimeType != null && !mimeType.isTextual()) {
+            throw new McpServiceException(-32603, "MCP resource content mimeType must be a string");
+        }
+        validateOptionalMeta(content);
+
+        JsonNode text = content.get("text");
+        JsonNode blob = content.get("blob");
+        boolean hasText = text != null && !text.isNull();
+        boolean hasBlob = blob != null && !blob.isNull();
+        if (!hasText && !hasBlob) {
+            throw new McpServiceException(-32603, "MCP resource content must contain text or blob");
+        }
+        if (hasText && !text.isTextual()) {
+            throw new McpServiceException(-32603, "MCP resource content text must be a string");
+        }
+        if (hasBlob && !blob.isTextual()) {
+            throw new McpServiceException(-32603, "MCP resource content blob must be a string");
+        }
+    }
+
+    private static void validatePromptMessages(JsonNode messages) throws McpServiceException {
+        for (JsonNode message : messages) {
+            if (message == null || !message.isObject()) {
+                throw new McpServiceException(-32603, "MCP prompt message must be an object");
+            }
+            JsonNode role = message.get("role");
+            if (role == null || !role.isTextual()
+                    || !("user".equals(role.asText()) || "assistant".equals(role.asText()))) {
+                throw new McpServiceException(-32603, "MCP prompt message role must be user or assistant");
+            }
+            JsonNode content = message.get("content");
+            validateContentBlock(content, "prompt message content");
+        }
+    }
+
+    private static void validateContentBlocks(JsonNode contents, String context) throws McpServiceException {
+        if (contents == null || !contents.isArray()) {
+            throw new McpServiceException(-32603, context + " content must be an array");
+        }
+        for (JsonNode content : contents) {
+            validateContentBlock(content, context + " content");
+        }
+    }
+
+    private static void validateContentBlock(JsonNode content, String context) throws McpServiceException {
+        if (content == null || !content.isObject()) {
+            throw new McpServiceException(-32603, context + " block must be an object");
+        }
+        JsonNode type = content.get("type");
+        if (type == null || !type.isTextual()) {
+            throw new McpServiceException(-32603, context + " block type is required");
+        }
+        validateOptionalMeta(content);
+        switch (type.asText()) {
+            case "text" -> requireTextual(content, "text", context + " text block");
+            case "image", "audio" -> {
+                requireTextual(content, "data", context + " " + type.asText() + " block");
+                requireTextual(content, "mimeType", context + " " + type.asText() + " block");
+            }
+            case "resource_link" -> {
+                requireTextual(content, "uri", context + " resource_link block");
+                requireTextual(content, "name", context + " resource_link block");
+                requireOptionalTextual(content, "title", context + " resource_link block");
+                requireOptionalTextual(content, "description", context + " resource_link block");
+                requireOptionalTextual(content, "mimeType", context + " resource_link block");
+                JsonNode size = content.get("size");
+                if (size != null && (!size.isIntegralNumber() || size.bigIntegerValue().signum() < 0)) {
+                    throw new McpServiceException(-32603,
+                            context + " resource_link block size must be a non-negative integer");
+                }
+            }
+            case "resource" -> {
+                JsonNode resource = content.get("resource");
+                if (resource == null || !resource.isObject()) {
+                    throw new McpServiceException(-32603, context + " resource block resource must be an object");
+                }
+                validateResourceContent(resource);
+            }
+            default -> throw new McpServiceException(-32603,
+                    context + " block has unsupported type " + type.asText());
+        }
+    }
+
+    private static void validateOptionalMeta(JsonNode object) throws McpServiceException {
+        JsonNode meta = object.get("_meta");
+        if (meta != null && !McpMetadataSemantics.validMetaObject(meta)) {
+            throw new McpServiceException(-32603, "MCP content _meta is invalid");
+        }
+    }
+
+    private static void requireTextual(JsonNode object, String field, String context) throws McpServiceException {
+        JsonNode value = object.get(field);
+        if (value == null || !value.isTextual()) {
+            throw new McpServiceException(-32603, context + " " + field + " must be a string");
+        }
+    }
+
+    private static void requireOptionalTextual(JsonNode object, String field, String context)
+            throws McpServiceException {
+        JsonNode value = object.get(field);
+        if (value != null && !value.isTextual()) {
+            throw new McpServiceException(-32603, context + " " + field + " must be a string");
         }
     }
 
