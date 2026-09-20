@@ -39,6 +39,37 @@ class TaskProtocolValidationTest {
     }
 
     @Test
+    void terminalPayloadsFollowUnderlyingToolAndJsonRpcShapes() throws Exception {
+        ObjectNode completed = task("completed");
+        completed.putObject("result").putArray("content");
+        TaskProxyService.validateTaskShape(completed, true);
+
+        ObjectNode badCompleted = task("completed");
+        badCompleted.putObject("result").put("content", "not-an-array");
+        assertThatThrownBy(() -> TaskProxyService.validateTaskShape(badCompleted, true))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("content array");
+
+        ObjectNode badCompletedErrorFlag = task("completed");
+        ObjectNode completedResult = badCompletedErrorFlag.putObject("result");
+        completedResult.putArray("content");
+        completedResult.put("isError", "false");
+        assertThatThrownBy(() -> TaskProxyService.validateTaskShape(badCompletedErrorFlag, true))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("isError");
+
+        ObjectNode failed = task("failed");
+        failed.putObject("error").put("code", -32603).put("message", "boom");
+        TaskProxyService.validateTaskShape(failed, true);
+
+        ObjectNode badFailed = task("failed");
+        badFailed.putObject("error").put("code", "bad").put("message", "boom");
+        assertThatThrownBy(() -> TaskProxyService.validateTaskShape(badFailed, true))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("JSON-RPC error");
+    }
+
+    @Test
     void nullableTtlAndOptionalPollIntervalAreValid() throws Exception {
         ObjectNode working = task("working");
         working.putNull("ttlMs");
