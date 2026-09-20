@@ -314,58 +314,7 @@ public final class TaskProxyService {
     }
 
     static void validateTaskShape(ObjectNode task, boolean createResult) throws McpServiceException {
-        JsonNode taskIdNode = task.get("taskId");
-        String status = task.path("status").asText();
-        String createdAt = task.path("createdAt").asText();
-        if (taskIdNode == null || !taskIdNode.isTextual() || taskIdNode.asText().isBlank()) {
-            throw new McpServiceException(-32603, "Upstream task has invalid taskId");
-        }
-        if (!VALID_STATUSES.contains(status)) throw new McpServiceException(-32603, "Upstream task has invalid status");
-        if (createdAt.isBlank()) throw new McpServiceException(-32603, "Upstream task has no createdAt");
-        parseCreatedAt(createdAt);
-        JsonNode lastUpdatedAt = task.get("lastUpdatedAt");
-        if (lastUpdatedAt == null || !lastUpdatedAt.isTextual() || lastUpdatedAt.asText().isBlank()) {
-            throw new McpServiceException(-32603, "Upstream task has no lastUpdatedAt");
-        }
-        parseCreatedAt(lastUpdatedAt.asText());
-        JsonNode ttlMs = task.get("ttlMs");
-        if (ttlMs == null) {
-            throw new McpServiceException(-32603, "Upstream task has no ttlMs");
-        }
-        if (!ttlMs.isNull()) {
-            if (!ttlMs.isIntegralNumber() || !ttlMs.canConvertToLong() || ttlMs.asLong() < 0) {
-                throw new McpServiceException(-32603, "Upstream task ttlMs must be a non-negative integer or null");
-            }
-        }
-        if (task.has("pollIntervalMs")) {
-            if (!task.get("pollIntervalMs").isIntegralNumber() || !task.get("pollIntervalMs").canConvertToLong()
-                    || task.get("pollIntervalMs").asLong() < 0) {
-                throw new McpServiceException(-32603, "Upstream task pollIntervalMs must be a non-negative integer");
-            }
-        }
-        if (createResult && !"task".equals(task.path("resultType").asText())) {
-            throw new McpServiceException(-32603, "CreateTaskResult must use resultType=task");
-        }
-        if (task.has("statusMessage") && !task.get("statusMessage").isTextual()) {
-            throw new McpServiceException(-32603, "Upstream task statusMessage must be a string");
-        }
-        switch (status) {
-            case "input_required" ->
-                    McpResultSemantics.validateTaskInputRequests(task.get("inputRequests"));
-            case "completed" -> {
-                if (!task.path("result").isObject()) {
-                    throw new McpServiceException(-32603, "completed task must include object result");
-                }
-            }
-            case "failed" -> {
-                if (!task.path("error").isObject()) {
-                    throw new McpServiceException(-32603, "failed task must include object error");
-                }
-            }
-            default -> {
-                // working/cancelled have no additional required payload fields.
-            }
-        }
+        McpResultSemantics.validateTaskState(task, createResult);
     }
 
     private static long parseCreatedAt(String value) throws McpServiceException {
