@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.registry.Visibility;
+import icu.funkye.clever.servers.ServerRecord;
 import java.util.List;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
@@ -36,6 +37,20 @@ class SubscriptionEventRoutingTest {
     }
 
     @Test
+    void toolSubscriptionCapabilityIncludesA2AAndGrpcProjectedTools() {
+        ServerRecord grpcOnly = server("grpc-only", Set.of(), Set.of(), Set.of("grpc-1"));
+        ServerRecord a2aOnly = server("a2a-only", Set.of(), Set.of("agent-1"), Set.of());
+        ServerRecord nativeOnly = server("native-only", Set.of("tool-1"), Set.of(), Set.of());
+        ServerRecord empty = server("empty", Set.of(), Set.of(), Set.of());
+
+        assertThat(SubscriptionService.supportsTools(grpcOnly)).isTrue();
+        assertThat(SubscriptionService.supportsTools(a2aOnly)).isTrue();
+        assertThat(SubscriptionService.supportsTools(nativeOnly)).isTrue();
+        assertThat(SubscriptionService.supportsTools(empty)).isFalse();
+        assertThat(SubscriptionService.supportsTools(null)).isTrue();
+    }
+
+    @Test
     void associationOnlyChangesRemainVirtualServerLocal() {
         NotificationEvent associationChange = new NotificationEvent(
                 2L,
@@ -55,4 +70,13 @@ class SubscriptionEventRoutingTest {
         assertThat(SubscriptionService.matches(associationChange, TOOLS, PRINCIPAL, null)).isFalse();
         assertThat(SubscriptionService.matches(associationChange, TOOLS, PRINCIPAL, "server-1")).isTrue();
     }
+    private static ServerRecord server(
+            String id, Set<String> toolIds, Set<String> a2aIds, Set<String> grpcIds) {
+        return new ServerRecord(
+                id, id, null, null, List.of(), true,
+                Visibility.PUBLIC, null, null,
+                toolIds, Set.of(), Set.of(), a2aIds, grpcIds,
+                1L, 1L, 0L);
+    }
+
 }
