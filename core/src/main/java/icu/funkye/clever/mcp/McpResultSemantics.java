@@ -773,8 +773,8 @@ public final class McpResultSemantics {
         for (JsonNode message : messages) {
             validateSamplingMessage(message, taskContext);
         }
-        if (maxTokens == null || !maxTokens.isNumber()) {
-            throw inputRequestError(taskContext, "sampling/createMessage maxTokens must be a number");
+        if (maxTokens == null || !maxTokens.isIntegralNumber()) {
+            throw inputRequestError(taskContext, "sampling/createMessage maxTokens must be an integer");
         }
 
         JsonNode includeContext = params.get("includeContext");
