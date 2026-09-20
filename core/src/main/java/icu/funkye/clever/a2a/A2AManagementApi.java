@@ -174,7 +174,7 @@ public final class A2AManagementApi {
                 body.has("timeout_ms") ? positiveLong(body.get("timeout_ms")) : existing.timeoutMs(),
                 bool(body, "enabled", existing.enabled()), scope.visibility(), scope.teamId(), scope.ownerId(),
                 existing.createdAt(), System.currentTimeMillis(), existing.version()), existing.version());
-        publishAgent(updated);
+        publishAgentUpdate(existing, updated);
         return GatewayResponse.json(200, json(updated).toString());
     }
 
@@ -243,6 +243,17 @@ public final class A2AManagementApi {
 
     private void validateEndpoint(String endpoint) {
         targetPolicy.validate(endpoint);
+    }
+
+    private void publishAgentUpdate(A2AAgentRecord before, A2AAgentRecord after) {
+        if (scopeChanged(before, after)) publishAgent(before);
+        publishAgent(after);
+    }
+
+    private static boolean scopeChanged(A2AAgentRecord before, A2AAgentRecord after) {
+        return before.visibility() != after.visibility()
+                || !Objects.equals(before.teamId(), after.teamId())
+                || !Objects.equals(before.ownerId(), after.ownerId());
     }
 
     private void publishAgent(A2AAgentRecord agent) {
