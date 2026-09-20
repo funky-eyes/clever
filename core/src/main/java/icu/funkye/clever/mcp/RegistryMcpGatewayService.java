@@ -393,7 +393,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
                     name, arguments, result, request.principal(), serverScopeId(), audienceName, activeTeamId);
         } catch (PluginExecutionException e) {
             try {
-                tasks.discardBoundTaskIfPresent(result);
+                tasks.discardBoundTaskIfPresent(result, request);
             } catch (Exception cleanupFailure) {
                 throw new McpServiceException(-32603, "Plugin policy cleanup failed");
             }
