@@ -247,6 +247,38 @@ class PluginPipelineTest {
                             e -> assertThat(e.kind()).isEqualTo(PluginExecutionException.Kind.INVALID_TRANSFORM));
         }
 
+        CleverPlugin rewriteState = new CleverPlugin() {
+            public String name(){return "rewrite-task-state";}
+            public Set<PluginHook> hooks(){return Set.of(PluginHook.TOOL_POST_INVOKE);}
+            public PluginDecision onToolPostInvoke(ToolPostInvokeContext c){
+                ObjectNode value=(ObjectNode)c.result().deepCopy();
+                value.put("status", "cancelled");
+                return PluginDecision.allow(value);
+            }
+        };
+        try (PluginPipeline pipeline = pipeline(List.of(rewriteState), 500)) {
+            assertThatThrownBy(() -> pipeline.afterTool(
+                    "t", JSON.createObjectNode(), task, Principal.bootstrap(), "s", "model"))
+                    .isInstanceOfSatisfying(PluginExecutionException.class,
+                            e -> assertThat(e.kind()).isEqualTo(PluginExecutionException.Kind.INVALID_TRANSFORM));
+        }
+
+        CleverPlugin rewriteTtl = new CleverPlugin() {
+            public String name(){return "rewrite-task-ttl";}
+            public Set<PluginHook> hooks(){return Set.of(PluginHook.TOOL_POST_INVOKE);}
+            public PluginDecision onToolPostInvoke(ToolPostInvokeContext c){
+                ObjectNode value=(ObjectNode)c.result().deepCopy();
+                value.put("ttlMs", 1);
+                return PluginDecision.allow(value);
+            }
+        };
+        try (PluginPipeline pipeline = pipeline(List.of(rewriteTtl), 500)) {
+            assertThatThrownBy(() -> pipeline.afterTool(
+                    "t", JSON.createObjectNode(), task, Principal.bootstrap(), "s", "model"))
+                    .isInstanceOfSatisfying(PluginExecutionException.class,
+                            e -> assertThat(e.kind()).isEqualTo(PluginExecutionException.Kind.INVALID_TRANSFORM));
+        }
+
         CleverPlugin ignoreRewrite = new CleverPlugin() {
             public String name(){return "ignore-rewrite";}
             public PluginMode mode(){return PluginMode.ENFORCE_IGNORE_ERROR;}
