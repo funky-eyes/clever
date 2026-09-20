@@ -54,6 +54,22 @@ class McpUpstreamGovernanceOutcomeTest {
     }
 
     @Test
+    void http200MalformedTaskResultCountsAsCircuitFailure() throws Exception {
+        RecordingStore store = new RecordingStore();
+        try (Harness harness = harness(store, request -> response(request,
+                "\"result\":{\"resultType\":\"complete\",\"taskId\":\"task-1\","
+                        + "\"status\":\"working\",\"createdAt\":\"2026-09-20T00:00:00Z\","
+                        + "\"ttlMs\":60000}"))) {
+            JsonNode params = JSON.createObjectNode().put("taskId", "task-1");
+            assertThatThrownBy(() -> harness.client().invoke(
+                    harness.gateway(), "tasks/get", "task-1", params, null))
+                    .isInstanceOf(McpServiceException.class)
+                    .hasMessageContaining("lastUpdatedAt");
+        }
+        assertThat(store.outcomes).containsExactly(false);
+    }
+
+    @Test
     void http200ValidCompleteResponseCountsAsCircuitSuccess() throws Exception {
         RecordingStore store = new RecordingStore();
         try (Harness harness = harness(store, request -> response(request,
