@@ -216,7 +216,7 @@ public final class McpGatewayHandler implements GatewayHandler {
             throws McpServiceException {
         McpResultSemantics.validateResultMeta(value);
         McpResultSemantics.validateMethodResultShape(method, value);
-        McpResultSemantics.requireInputRequestCapabilities(method, params, value);
+        McpResultSemantics.requireResultCapabilities(method, params, value);
         return value;
     }
 
