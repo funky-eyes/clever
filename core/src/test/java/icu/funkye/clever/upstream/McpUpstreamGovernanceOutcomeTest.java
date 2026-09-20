@@ -42,6 +42,18 @@ class McpUpstreamGovernanceOutcomeTest {
     }
 
     @Test
+    void http200MalformedCacheHintsCountAsCircuitFailure() throws Exception {
+        RecordingStore store = new RecordingStore();
+        try (Harness harness = harness(store, request -> response(request,
+                "\"result\":{\"resultType\":\"complete\",\"tools\":[],\"ttlMs\":-1,\"cacheScope\":\"private\"}"))) {
+            assertThatThrownBy(() -> harness.client().invoke(harness.gateway(), "tools/list"))
+                    .isInstanceOf(McpServiceException.class)
+                    .hasMessageContaining("cacheable MCP result");
+        }
+        assertThat(store.outcomes).containsExactly(false);
+    }
+
+    @Test
     void http200ValidCompleteResponseCountsAsCircuitSuccess() throws Exception {
         RecordingStore store = new RecordingStore();
         try (Harness harness = harness(store, request -> response(request,
