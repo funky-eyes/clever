@@ -8,6 +8,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.HttpMediaTypes;
 import icu.funkye.clever.tasks.TaskCapability;
+import java.net.URI;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -175,6 +176,7 @@ final class McpRequestValidator {
         switch (method) {
             case "tools/call" -> validateOptionalObject(params, "arguments", "tools/call arguments", id);
             case "prompts/get" -> validatePromptArguments(params.get("arguments"), id);
+            case "resources/read" -> validateUriParam(params.get("uri"), "resources/read uri", id);
             case "tools/list", "resources/list", "resources/templates/list", "prompts/list" -> {
                 JsonNode cursor = params.get("cursor");
                 if (cursor != null && !cursor.isTextual()) {
@@ -194,6 +196,21 @@ final class McpRequestValidator {
         JsonNode value = parent.get(field);
         if (value != null && !value.isObject()) {
             throw new McpProtocolException(400, -32602, displayName + " must be an object", id);
+        }
+    }
+
+    private static void validateUriParam(JsonNode value, String displayName, JsonNode id)
+            throws McpProtocolException {
+        if (value == null || !value.isTextual() || value.asText().isBlank()) {
+            throw new McpProtocolException(400, -32602, displayName + " must be a URI string", id);
+        }
+        try {
+            URI uri = new URI(value.asText());
+            if (!uri.isAbsolute()) {
+                throw new McpProtocolException(400, -32602, displayName + " must be an absolute URI", id);
+            }
+        } catch (java.net.URISyntaxException e) {
+            throw new McpProtocolException(400, -32602, displayName + " must be a valid URI", id);
         }
     }
 
