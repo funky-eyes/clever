@@ -1227,8 +1227,7 @@ public final class McpResultSemantics {
         if ("tools/call".equals(method)
                 && result != null && result.isObject()
                 && "task".equals(result.path("resultType").asText())
-                && (capabilities == null
-                || !capabilities.path("extensions").path(TASKS_EXTENSION_ID).isObject())) {
+                && !tasksCapabilityDeclared(capabilities)) {
             ObjectNode data = com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode();
             data.putObject("requiredCapabilities")
                     .putObject("extensions")
@@ -1279,6 +1278,14 @@ public final class McpResultSemantics {
                     "Client did not declare capabilities required by input requests",
                     data);
         }
+    }
+
+    private static boolean tasksCapabilityDeclared(JsonNode capabilities) {
+        if (capabilities == null || !capabilities.isObject()) return false;
+        JsonNode extensions = capabilities.get("extensions");
+        if (extensions == null || !extensions.isObject()) return false;
+        JsonNode tasks = extensions.get(TASKS_EXTENSION_ID);
+        return tasks != null && tasks.isObject() && tasks.isEmpty();
     }
 
     /** Backward-compatible name for callers that only need MRTR/task input-request capability closure. */
