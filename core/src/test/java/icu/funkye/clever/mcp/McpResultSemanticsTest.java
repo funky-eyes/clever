@@ -155,6 +155,41 @@ class McpResultSemanticsTest {
     }
 
     @Test
+    void validatesKnownServerCapabilitiesWhilePreservingOpenCapabilitySet() throws Exception {
+        ObjectNode result = JSON.createObjectNode().put("resultType", "complete");
+        result.putArray("supportedVersions").add("2026-07-28");
+        ObjectNode capabilities = result.putObject("capabilities");
+        capabilities.putObject("tools").put("listChanged", true);
+        capabilities.putObject("resources").put("subscribe", false).put("listChanged", true);
+        capabilities.putObject("extensions").putObject("io.modelcontextprotocol/tasks");
+        capabilities.putObject("experimental").putObject("vendor-feature");
+        capabilities.putObject("vendorUnknown").put("anything", true);
+        result.put("instructions", "Use carefully");
+
+        McpResultSemantics.validateMethodResultShape("server/discover", result);
+
+        ObjectNode badBoolean = result.deepCopy();
+        ((ObjectNode) badBoolean.path("capabilities").path("tools")).put("listChanged", "yes");
+        assertThatThrownBy(() -> McpResultSemantics.validateMethodResultShape("server/discover", badBoolean))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("listChanged");
+
+        ObjectNode badExtension = result.deepCopy();
+        ((ObjectNode) badExtension.path("capabilities").path("extensions"))
+                .removeAll()
+                .putObject("tasks");
+        assertThatThrownBy(() -> McpResultSemantics.validateMethodResultShape("server/discover", badExtension))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("extension identifier");
+
+        ObjectNode badInstructions = result.deepCopy();
+        badInstructions.put("instructions", 42);
+        assertThatThrownBy(() -> McpResultSemantics.validateMethodResultShape("server/discover", badInstructions))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("instructions");
+    }
+
+    @Test
     void resultServerInfoMustMatchImplementationShapeWhenPresent() throws Exception {
         ObjectNode valid = JSON.createObjectNode().put("resultType", "complete");
         valid.putObject("_meta")
