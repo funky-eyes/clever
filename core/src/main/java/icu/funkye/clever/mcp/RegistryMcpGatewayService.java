@@ -14,6 +14,7 @@ import icu.funkye.clever.grpc.GrpcMcpToolProvider;
 import icu.funkye.clever.localcatalog.LocalCatalogStore;
 import icu.funkye.clever.localcatalog.LocalPromptRecord;
 import icu.funkye.clever.localcatalog.LocalResourceRecord;
+import icu.funkye.clever.localcatalog.BoundedJsonSchemaValidator;
 import icu.funkye.clever.localcatalog.LocalToolExecutor;
 import icu.funkye.clever.localcatalog.LocalToolRecord;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
@@ -44,6 +45,7 @@ import java.util.Set;
 /** Aggregates federated and locally-authored entities into one stateless MCP data plane. */
 public final class RegistryMcpGatewayService implements McpGatewayService, AppBridgeScopedMcpService {
     private static final ObjectMapper JSON = new ObjectMapper();
+    private static final BoundedJsonSchemaValidator LOCAL_SCHEMA_VALIDATOR = new BoundedJsonSchemaValidator();
     private final RegistryStore store;
     private final McpUpstreamClient upstream;
     private final TaskProxyService tasks;
@@ -389,8 +391,10 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
             result = tasks.bindToolResultIfTask(federated.getFirst(), result, request, serverScopeId());
         }
         try {
-            return plugins.afterTool(
+            JsonNode finalResult = plugins.afterTool(
                     name, arguments, result, request.principal(), serverScopeId(), audienceName, activeTeamId);
+            if (local.isPresent()) validateLocalToolOutput(local.get(), finalResult);
+            return finalResult;
         } catch (PluginExecutionException e) {
             try {
                 tasks.discardBoundTaskIfPresent(result, request);
@@ -756,6 +760,21 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
             }
         }
         return result;
+    }
+
+    static void validateLocalToolOutput(LocalToolRecord tool, JsonNode result) throws McpServiceException {
+        JsonNode schema = tool == null ? null : tool.outputSchema();
+        if (schema == null || schema.isNull()) return;
+        if (result == null || !result.isObject() || !result.has("structuredContent")) {
+            throw new McpServiceException(-32603,
+                    "Local Tool result with outputSchema must contain structuredContent");
+        }
+        BoundedJsonSchemaValidator.Validation validation =
+                LOCAL_SCHEMA_VALIDATOR.validate(schema, result.get("structuredContent"));
+        if (!validation.valid()) {
+            throw new McpServiceException(-32603,
+                    "Local Tool result violates outputSchema: " + validation.summary());
+        }
     }
 
     private static void requirePermission(Principal principal, String permission) throws McpServiceException {
