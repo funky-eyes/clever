@@ -105,7 +105,7 @@ public final class McpResultSemantics {
 
     private static McpServiceException invalidCompleteResult(String method, String detail) {
         return new McpServiceException(-32603,
-                "Upstream returned invalid " + method + " result: " + detail);
+                "MCP result for " + method + " is invalid: " + detail);
     }
 
     private static boolean isCacheableMethod(String method) {
