@@ -1341,6 +1341,89 @@ public final class McpResultSemantics {
                         ? invalidTaskUpdate("inputResponses entries must be bare response objects")
                         : invalidRetry("inputResponses entries must be bare response objects");
             }
+            if (!matchesInputResponse(response)) {
+                throw taskUpdate
+                        ? invalidTaskUpdate("inputResponses entries must match an MCP input response result")
+                        : invalidRetry("inputResponses entries must match an MCP input response result");
+            }
+        }
+    }
+
+    private static boolean matchesInputResponse(JsonNode response) {
+        return matchesElicitResult(response)
+                || matchesRootsResult(response)
+                || matchesCreateMessageResult(response);
+    }
+
+    private static boolean matchesElicitResult(JsonNode response) {
+        JsonNode action = response.get("action");
+        if (action == null || !action.isTextual()
+                || !Set.of("accept", "decline", "cancel").contains(action.asText())) {
+            return false;
+        }
+        JsonNode content = response.get("content");
+        if (content == null) return true;
+        if (!content.isObject()) return false;
+        Iterator<JsonNode> values = content.elements();
+        while (values.hasNext()) {
+            JsonNode value = values.next();
+            if (value == null) return false;
+            if (value.isTextual() || value.isIntegralNumber() || value.isBoolean()) continue;
+            if (!value.isArray()) return false;
+            for (JsonNode item : value) {
+                if (!item.isTextual()) return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean matchesRootsResult(JsonNode response) {
+        JsonNode roots = response.get("roots");
+        if (roots == null || !roots.isArray()) return false;
+        for (JsonNode root : roots) {
+            if (root == null || !root.isObject()) return false;
+            JsonNode uri = root.get("uri");
+            if (uri == null || !uri.isTextual() || !validAbsoluteUri(uri.asText())) return false;
+            JsonNode name = root.get("name");
+            if (name != null && !name.isTextual()) return false;
+            JsonNode meta = root.get("_meta");
+            if (meta != null && !McpMetadataSemantics.validMetaObject(meta)) return false;
+        }
+        return true;
+    }
+
+    private static boolean matchesCreateMessageResult(JsonNode response) {
+        JsonNode model = response.get("model");
+        JsonNode role = response.get("role");
+        JsonNode content = response.get("content");
+        if (model == null || !model.isTextual()
+                || role == null || !role.isTextual()
+                || !("user".equals(role.asText()) || "assistant".equals(role.asText()))
+                || content == null) {
+            return false;
+        }
+        JsonNode stopReason = response.get("stopReason");
+        if (stopReason != null && !stopReason.isTextual()) return false;
+        JsonNode meta = response.get("_meta");
+        if (meta != null && !McpMetadataSemantics.validMetaObject(meta)) return false;
+        try {
+            if (content.isArray()) {
+                for (JsonNode block : content) validateSamplingContentBlock(block, false);
+            } else {
+                validateSamplingContentBlock(content, false);
+            }
+            return true;
+        } catch (McpServiceException invalid) {
+            return false;
+        }
+    }
+
+    private static boolean validAbsoluteUri(String value) {
+        if (value == null || value.isBlank()) return false;
+        try {
+            return new URI(value).isAbsolute();
+        } catch (java.net.URISyntaxException invalid) {
+            return false;
         }
     }
 
