@@ -48,7 +48,7 @@ class McpUpstreamClientTest {
             try {
                 mirroredTenant.set(exchange.getRequestHeaders().getFirst("Mcp-Param-Tenant"));
                 traceparent.set(exchange.getRequestHeaders().getFirst("traceparent"));
-                byte[] response = completeResponse("1");
+                byte[] response = cacheableCompleteResponse("1");
                 exchange.getResponseHeaders().set("content-type", "application/json");
                 exchange.sendResponseHeaders(200, response.length);
                 exchange.getResponseBody().write(response);
@@ -220,6 +220,12 @@ class McpUpstreamClientTest {
         return new GatewayRecord("g1", "gateway",
                 "http://127.0.0.1:" + server.getAddress().getPort() + "/mcp", "streamable-http", "open", null,
                 true, Visibility.PUBLIC, null, null, Map.of(), List.of(), 1, 1, 1, 0, 0, 0);
+    }
+
+    private static byte[] cacheableCompleteResponse(String id) {
+        return ("{\"jsonrpc\":\"2.0\",\"id\":\"" + id
+                + "\",\"result\":{\"resultType\":\"complete\",\"ttlMs\":0,\"cacheScope\":\"private\"}}")
+                .getBytes(StandardCharsets.UTF_8);
     }
 
     private static byte[] completeResponse(String id) {
