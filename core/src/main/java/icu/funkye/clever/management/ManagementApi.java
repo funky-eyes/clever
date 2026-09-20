@@ -187,15 +187,18 @@ public final class ManagementApi {
                 body.has("remove_headers") ? stringList(body.get("remove_headers")) : existing.removeHeaders(),
                 existing.createdAt(), System.currentTimeMillis(), existing.version(), existing.toolCount(),
                 existing.promptCount(), existing.resourceCount());
-        boolean listVisibilityChanged = existing.enabled() != update.enabled()
-                || existing.visibility() != update.visibility()
+        boolean scopeChanged = existing.visibility() != update.visibility()
                 || !java.util.Objects.equals(existing.teamId(), update.teamId())
                 || !java.util.Objects.equals(existing.ownerId(), update.ownerId());
+        boolean listVisibilityChanged = existing.enabled() != update.enabled() || scopeChanged;
         RegistryChangePublisher.GatewayImpact impact = listVisibilityChanged && changes != null
                 ? changes.captureGatewayImpact(existing.id()) : null;
         registry.validateConfiguration(update);
         GatewayRecord updated = store.updateGateway(update);
-        if (impact != null) changes.publishGatewayImpact(updated, impact);
+        if (impact != null) {
+            if (scopeChanged) publishGatewayImpactBestEffort(existing, impact);
+            publishGatewayImpactBestEffort(updated, impact);
+        }
         return GatewayResponse.json(200, gatewayJson(updated).toString());
     }
 
@@ -205,7 +208,7 @@ public final class ManagementApi {
         if (!can(request.principal(), "gateways.delete", existing)) return error(403, "Missing permission for Gateway scope");
         RegistryChangePublisher.GatewayImpact impact = changes == null ? null : changes.captureGatewayImpact(existing.id());
         if (!store.deleteGateway(existing.id())) return error(404, "Gateway not found");
-        if (impact != null) changes.publishGatewayImpact(existing, impact);
+        if (impact != null) publishGatewayImpactBestEffort(existing, impact);
         return GatewayResponse.empty(204);
     }
 
@@ -253,6 +256,16 @@ public final class ManagementApi {
         body.put("resource_count", result.gateway().resourceCount());
         body.put("prompt_count", result.gateway().promptCount());
         return body;
+    }
+
+    private void publishGatewayImpactBestEffort(
+            GatewayRecord gateway, RegistryChangePublisher.GatewayImpact impact) {
+        if (changes == null || gateway == null || impact == null) return;
+        try {
+            changes.publishGatewayImpact(gateway, impact);
+        } catch (Exception ignored) {
+            // The registry mutation is already committed; notification failure must not manufacture a false 5xx.
+        }
     }
 
     private static GatewayResponse refreshMcpFailure(GatewayRecord gateway, McpServiceException error) {
