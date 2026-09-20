@@ -282,6 +282,45 @@ class McpGatewayHandlerTest {
     }
 
     @Test
+    void resourceReadNormalizesMalformedCacheHintsConservatively() throws Exception {
+        ObjectNode value = JSON.createObjectNode().put("resultType", "complete");
+        value.putArray("contents");
+        value.put("ttlMs", -1);
+        value.put("cacheScope", "shared");
+        McpGatewayHandler handler = new McpGatewayHandler(resourceResultService(value));
+
+        GatewayResponse response = handler.handle(request(
+                "resources/read",
+                Map.of("uri", "file:///safe.txt"),
+                Map.of("mcp-name", List.of("file:///safe.txt")),
+                "2026-07-28"));
+
+        JsonNode result = JSON.readTree(response.body()).path("result");
+        assertThat(response.status()).isEqualTo(200);
+        assertThat(result.path("ttlMs").asLong()).isZero();
+        assertThat(result.path("cacheScope").asText()).isEqualTo("private");
+    }
+
+    @Test
+    void inputRequiredResourceReadDoesNotReceiveCacheHints() throws Exception {
+        ObjectNode value = JSON.createObjectNode().put("resultType", "input_required");
+        value.put("requestState", "opaque-state");
+        McpGatewayHandler handler = new McpGatewayHandler(resourceResultService(value));
+
+        GatewayResponse response = handler.handle(request(
+                "resources/read",
+                Map.of("uri", "file:///safe.txt"),
+                Map.of("mcp-name", List.of("file:///safe.txt")),
+                "2026-07-28"));
+
+        JsonNode result = JSON.readTree(response.body()).path("result");
+        assertThat(response.status()).isEqualTo(200);
+        assertThat(result.path("resultType").asText()).isEqualTo("input_required");
+        assertThat(result.has("ttlMs")).isFalse();
+        assertThat(result.has("cacheScope")).isFalse();
+    }
+
+    @Test
     void explicitNullClientInfoUsesInvalidParams() throws Exception {
         ObjectNode meta = modernMeta();
         meta.putNull("io.modelcontextprotocol/clientInfo");
@@ -415,14 +454,19 @@ class McpGatewayHandlerTest {
     }
 
     private static McpGatewayService failingListService(McpServiceException failure) {
-        return testService(failure, null);
+        return testService(failure, null, null);
     }
 
     private static McpGatewayService toolResultService(JsonNode result) {
-        return testService(null, result);
+        return testService(null, result, null);
     }
 
-    private static McpGatewayService testService(McpServiceException listFailure, JsonNode toolResult) {
+    private static McpGatewayService resourceResultService(JsonNode result) {
+        return testService(null, null, result);
+    }
+
+    private static McpGatewayService testService(
+            McpServiceException listFailure, JsonNode toolResult, JsonNode resourceResult) {
         McpGatewayService delegate = McpGatewayService.empty(JSON);
         return new McpGatewayService() {
             @Override public ObjectNode capabilities() { return delegate.capabilities(); }
@@ -440,7 +484,7 @@ class McpGatewayHandlerTest {
                 return toolResult == null ? delegate.callTool(name, params, request) : toolResult.deepCopy();
             }
             @Override public JsonNode readResource(String uri, JsonNode params, GatewayRequest request) throws Exception {
-                return delegate.readResource(uri, params, request);
+                return resourceResult == null ? delegate.readResource(uri, params, request) : resourceResult.deepCopy();
             }
             @Override public JsonNode getPrompt(String name, JsonNode params, GatewayRequest request) throws Exception {
                 return delegate.getPrompt(name, params, request);
