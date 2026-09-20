@@ -610,7 +610,7 @@ class McpResultSemanticsTest {
         properties.putObject("email")
                 .put("type", "string")
                 .put("format", "email")
-                .put("minLength", 1.5)
+                .put("minLength", 1)
                 .put("default", "a@example.test");
 
         properties.putObject("count")
@@ -632,13 +632,33 @@ class McpResultSemanticsTest {
 
         ObjectNode tags = properties.putObject("tags");
         tags.put("type", "array");
-        tags.put("minItems", 0.5);
+        tags.put("minItems", 0);
         tags.putObject("items").put("type", "string")
                 .putArray("enum").add("a").add("b");
         tags.putArray("default").add("a");
         schema.putArray("required").add("email");
 
         McpResultSemantics.validateInputRequiredResult("tools/call", result);
+
+        ObjectNode fractionalMinLength = result.deepCopy();
+        ((ObjectNode) fractionalMinLength.path("inputRequests").path("form").path("params")
+                .path("requestedSchema").path("properties").path("email"))
+                .put("minLength", 1.5);
+        assertThatThrownBy(() -> McpResultSemantics.validateInputRequiredResult(
+                "tools/call", fractionalMinLength))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("minLength")
+                .hasMessageContaining("integer");
+
+        ObjectNode fractionalMinItems = result.deepCopy();
+        ((ObjectNode) fractionalMinItems.path("inputRequests").path("form").path("params")
+                .path("requestedSchema").path("properties").path("tags"))
+                .put("minItems", 0.5);
+        assertThatThrownBy(() -> McpResultSemantics.validateInputRequiredResult(
+                "tools/call", fractionalMinItems))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("minItems")
+                .hasMessageContaining("integer");
 
         ObjectNode nestedObject = result.deepCopy();
         ((ObjectNode) nestedObject.path("inputRequests").path("form").path("params")
