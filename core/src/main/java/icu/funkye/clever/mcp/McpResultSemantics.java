@@ -17,6 +17,16 @@ public final class McpResultSemantics {
 
     private McpResultSemantics() {}
 
+    /** Validate the optional result _meta container and its MCP metadata keys. */
+    public static void validateResultMeta(JsonNode result) throws McpServiceException {
+        if (result == null || !result.isObject()) return;
+        JsonNode meta = result.get("_meta");
+        if (meta == null) return;
+        if (!McpMetadataSemantics.validMetaObject(meta)) {
+            throw new McpServiceException(-32603, "MCP result _meta is invalid");
+        }
+    }
+
     public static boolean isInputRequired(JsonNode result) {
         return result != null && result.isObject()
                 && "input_required".equals(result.path("resultType").asText());
