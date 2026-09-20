@@ -861,7 +861,9 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
     }
 
     private static ObjectNode resourceJson(ResourceRecord resource) {
-        ObjectNode node = JSON.createObjectNode(); node.put("uri", resource.uri()); if (resource.name() != null) node.put("name", resource.name());
+        ObjectNode node = JSON.createObjectNode();
+        node.put("uri", resource.uri());
+        node.put("name", resource.name() == null ? resource.uri() : resource.name());
         if (resource.description() != null) node.put("description", resource.description()); if (resource.mimeType() != null) node.put("mimeType", resource.mimeType());
         if (resource.meta() != null) node.set("_meta", resource.meta());
         setExtensionMetadata(node, null, resource.meta());
@@ -869,7 +871,9 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
     }
 
     private static ObjectNode resourceJson(LocalResourceRecord resource) {
-        ObjectNode node = JSON.createObjectNode(); node.put("uri", resource.uri()); if (resource.name() != null) node.put("name", resource.name());
+        ObjectNode node = JSON.createObjectNode();
+        node.put("uri", resource.uri());
+        node.put("name", resource.name() == null ? resource.uri() : resource.name());
         if (resource.description() != null) node.put("description", resource.description()); if (resource.mimeType() != null) node.put("mimeType", resource.mimeType());
         setExtensionMetadata(node, resource.extensionMetadata(), null);
         return node;
