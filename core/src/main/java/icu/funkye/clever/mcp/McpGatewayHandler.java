@@ -240,7 +240,8 @@ public final class McpGatewayHandler implements GatewayHandler {
         if (result instanceof ObjectNode object
                 && "complete".equals(object.path("resultType").asText())) {
             JsonNode ttlMs = object.get("ttlMs");
-            if (ttlMs == null || !ttlMs.isIntegralNumber() || ttlMs.bigIntegerValue().signum() < 0) {
+            if (ttlMs == null || !ttlMs.isNumber()
+                    || ttlMs.decimalValue().compareTo(java.math.BigDecimal.ZERO) < 0) {
                 object.put("ttlMs", CACHE_TTL_MS);
             }
             JsonNode cacheScope = object.get("cacheScope");
