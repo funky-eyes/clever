@@ -54,6 +54,49 @@ class LocalCatalogMcpToolValidationTest {
                 .hasMessageContaining("$ref");
     }
 
+    @Test
+    void rejectsNonAbsoluteLocalResourceUrisBeforePersistence() {
+        LocalResourceRecord resource = new LocalResourceRecord(
+                "resource-1", "relative/path", "resource", null, "text/plain", "body",
+                null, JSON.createArrayNode(), true, Visibility.PUBLIC, null, null, 1L, 1L, 0L);
+
+        assertThatThrownBy(() -> LocalCatalogManagementApi.validateMcpResourceRecord(resource))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Resource")
+                .hasMessageContaining("uri");
+    }
+
+    @Test
+    void rejectsMalformedPromptArgumentsBeforePersistence() {
+        var arguments = JSON.createArrayNode();
+        arguments.addObject().put("name", "id").put("required", "yes");
+        LocalPromptRecord prompt = new LocalPromptRecord(
+                "prompt-1", "prompt", null, null, "Hello {id}", arguments,
+                JSON.createArrayNode(), true, Visibility.PUBLIC, null, null, 1L, 1L, 0L);
+
+        assertThatThrownBy(() -> LocalCatalogManagementApi.validateMcpPromptRecord(prompt))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("required")
+                .hasMessageContaining("boolean");
+    }
+
+    @Test
+    void acceptsValidLocalResourceAndPromptDescriptors() {
+        LocalResourceRecord resource = new LocalResourceRecord(
+                "resource-1", "demo://resource/1", "resource", null, "text/plain", "body",
+                null, JSON.createArrayNode(), true, Visibility.PUBLIC, null, null, 1L, 1L, 0L);
+        var arguments = JSON.createArrayNode();
+        arguments.addObject().put("name", "id").put("description", "Identifier").put("required", true);
+        LocalPromptRecord prompt = new LocalPromptRecord(
+                "prompt-1", "prompt", null, null, "Hello {id}", arguments,
+                JSON.createArrayNode(), true, Visibility.PUBLIC, null, null, 1L, 1L, 0L);
+
+        assertThatCode(() -> LocalCatalogManagementApi.validateMcpResourceRecord(resource))
+                .doesNotThrowAnyException();
+        assertThatCode(() -> LocalCatalogManagementApi.validateMcpPromptRecord(prompt))
+                .doesNotThrowAnyException();
+    }
+
     private static LocalToolRecord tool(JsonNode inputSchema, JsonNode outputSchema) {
         return new LocalToolRecord(
                 "tool-1", "tool", null, "https://example.test/tool", "POST", null, null,
