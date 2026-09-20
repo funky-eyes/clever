@@ -190,6 +190,66 @@ class McpResultSemanticsTest {
     }
 
     @Test
+    void validatesAnnotationsIconsAndToolAnnotationTypesWithoutEnforcingShouldText() throws Exception {
+        ObjectNode tools = JSON.createObjectNode().put("resultType", "complete");
+        ObjectNode tool = tools.putArray("tools").addObject();
+        tool.put("name", "icon-tool");
+        tool.putObject("inputSchema").put("type", "object");
+        tool.putObject("annotations")
+                .put("title", "Icon Tool")
+                .put("readOnlyHint", true)
+                .put("destructiveHint", false)
+                .put("idempotentHint", true)
+                .put("openWorldHint", false);
+        ObjectNode icon = tool.putArray("icons").addObject();
+        icon.put("src", "data:image/png;base64,AQID");
+        icon.putArray("sizes").add("not-WxH-but-only-SHOULD");
+        icon.put("theme", "dark");
+        McpResultSemantics.validateMethodResultShape("tools/list", tools);
+
+        ObjectNode missingRootType = tools.deepCopy();
+        ((ObjectNode) missingRootType.path("tools").get(0).path("inputSchema")).remove("type");
+        assertThatThrownBy(() -> McpResultSemantics.validateMethodResultShape("tools/list", missingRootType))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("type=object");
+
+        ObjectNode badToolHint = tools.deepCopy();
+        ((ObjectNode) badToolHint.path("tools").get(0).path("annotations")).put("readOnlyHint", "yes");
+        assertThatThrownBy(() -> McpResultSemantics.validateMethodResultShape("tools/list", badToolHint))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("readOnlyHint");
+
+        ObjectNode badTheme = tools.deepCopy();
+        ((ObjectNode) badTheme.path("tools").get(0).path("icons").get(0)).put("theme", "auto");
+        assertThatThrownBy(() -> McpResultSemantics.validateMethodResultShape("tools/list", badTheme))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("theme");
+
+        ObjectNode resources = JSON.createObjectNode().put("resultType", "complete");
+        ObjectNode resource = resources.putArray("resources").addObject()
+                .put("uri", "demo://resource")
+                .put("name", "resource");
+        ObjectNode annotations = resource.putObject("annotations");
+        annotations.putArray("audience").add("user").add("assistant");
+        annotations.put("priority", 0.5);
+        annotations.put("lastModified", "not-a-timestamp-but-only-SHOULD-be-ISO");
+        McpResultSemantics.validateMethodResultShape("resources/list", resources);
+
+        ObjectNode badPriority = resources.deepCopy();
+        ((ObjectNode) badPriority.path("resources").get(0).path("annotations")).put("priority", 1.1);
+        assertThatThrownBy(() -> McpResultSemantics.validateMethodResultShape("resources/list", badPriority))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("priority");
+
+        ObjectNode badAudience = resources.deepCopy();
+        ((ObjectNode) badAudience.path("resources").get(0).path("annotations"))
+                .putArray("audience").add("system");
+        assertThatThrownBy(() -> McpResultSemantics.validateMethodResultShape("resources/list", badAudience))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("audience");
+    }
+
+    @Test
     void resultServerInfoMustMatchImplementationShapeWhenPresent() throws Exception {
         ObjectNode valid = JSON.createObjectNode().put("resultType", "complete");
         valid.putObject("_meta")
