@@ -120,6 +120,20 @@ class McpUpstreamGovernanceOutcomeTest {
     }
 
     @Test
+    void http200MalformedServerInfoCountsAsCircuitFailure() throws Exception {
+        RecordingStore store = new RecordingStore();
+        try (Harness harness = harness(store, request -> response(request,
+                "\"result\":{\"resultType\":\"complete\",\"tools\":[],"
+                        + "\"ttlMs\":0,\"cacheScope\":\"private\","
+                        + "\"_meta\":{\"io.modelcontextprotocol/serverInfo\":\"bad\"}}"))) {
+            assertThatThrownBy(() -> harness.client().invoke(harness.gateway(), "tools/list"))
+                    .isInstanceOf(McpServiceException.class)
+                    .hasMessageContaining("serverInfo");
+        }
+        assertThat(store.outcomes).containsExactly(false);
+    }
+
+    @Test
     void http200ValidCompleteResponseCountsAsCircuitSuccess() throws Exception {
         RecordingStore store = new RecordingStore();
         try (Harness harness = harness(store, request -> response(request,
