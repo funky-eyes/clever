@@ -988,8 +988,18 @@ public final class McpResultSemantics {
         String mode = modeNode == null ? "form" : modeNode.isTextual() ? modeNode.asText() : "";
         if ("url".equals(mode)) {
             JsonNode url = params.get("url");
-            if (url == null || !url.isTextual()) {
+            if (url == null || !url.isTextual() || url.asText().isBlank()) {
                 throw inputRequestError(taskContext, "elicitation/create url mode requires string url");
+            }
+            try {
+                URI parsed = new URI(url.asText());
+                if (!parsed.isAbsolute()) {
+                    throw inputRequestError(taskContext,
+                            "elicitation/create url mode requires an absolute URI");
+                }
+            } catch (java.net.URISyntaxException e) {
+                throw inputRequestError(taskContext,
+                        "elicitation/create url mode requires a valid URI");
             }
             return;
         }
@@ -1004,6 +1014,19 @@ public final class McpResultSemantics {
             throw inputRequestError(
                     taskContext, "elicitation/create form mode requires an object requestedSchema");
         }
+        JsonNode schemaUri = requestedSchema.get("$schema");
+        if (schemaUri != null && !schemaUri.isTextual()) {
+            throw inputRequestError(taskContext,
+                    "elicitation/create requestedSchema.$schema must be a string");
+        }
+
+        Iterator<Map.Entry<String, JsonNode>> properties =
+                requestedSchema.path("properties").fields();
+        while (properties.hasNext()) {
+            Map.Entry<String, JsonNode> property = properties.next();
+            validatePrimitiveElicitationSchema(property.getValue(), taskContext, property.getKey());
+        }
+
         JsonNode required = requestedSchema.get("required");
         if (required != null) {
             if (!required.isArray()) {
@@ -1015,6 +1038,132 @@ public final class McpResultSemantics {
                             taskContext, "elicitation/create requestedSchema.required must contain strings");
                 }
             }
+        }
+    }
+
+    private static void validatePrimitiveElicitationSchema(
+            JsonNode schema, boolean taskContext, String propertyName) throws McpServiceException {
+        String prefix = "elicitation/create property " + propertyName;
+        if (schema == null || !schema.isObject() || !schema.path("type").isTextual()) {
+            throw inputRequestError(taskContext, prefix + " must be a primitive schema object");
+        }
+        requireEmbeddedOptionalString(schema, "title", taskContext, prefix);
+        requireEmbeddedOptionalString(schema, "description", taskContext, prefix);
+
+        switch (schema.path("type").asText()) {
+            case "string" -> validateElicitationStringSchema(schema, taskContext, prefix);
+            case "number", "integer" -> {
+                requireEmbeddedOptionalNumber(schema, "minimum", taskContext, prefix);
+                requireEmbeddedOptionalNumber(schema, "maximum", taskContext, prefix);
+                requireEmbeddedOptionalNumber(schema, "default", taskContext, prefix);
+            }
+            case "boolean" -> {
+                JsonNode value = schema.get("default");
+                if (value != null && !value.isBoolean()) {
+                    throw inputRequestError(taskContext, prefix + " default must be boolean");
+                }
+            }
+            case "array" -> validateElicitationArraySchema(schema, taskContext, prefix);
+            default -> throw inputRequestError(taskContext,
+                    prefix + " type must be string, number, integer, boolean, or array enum");
+        }
+    }
+
+    private static void validateElicitationStringSchema(
+            JsonNode schema, boolean taskContext, String prefix) throws McpServiceException {
+        requireEmbeddedOptionalNumber(schema, "minLength", taskContext, prefix);
+        requireEmbeddedOptionalNumber(schema, "maxLength", taskContext, prefix);
+        JsonNode format = schema.get("format");
+        if (format != null
+                && (!format.isTextual()
+                || !(java.util.Set.of("email", "uri", "date", "date-time").contains(format.asText())))) {
+            throw inputRequestError(taskContext, prefix + " format is invalid");
+        }
+        JsonNode defaultValue = schema.get("default");
+        if (defaultValue != null && !defaultValue.isTextual()) {
+            throw inputRequestError(taskContext, prefix + " default must be a string");
+        }
+        validateStringArrayField(schema.get("enum"), taskContext, prefix + " enum");
+        validateStringArrayField(schema.get("enumNames"), taskContext, prefix + " enumNames");
+        JsonNode oneOf = schema.get("oneOf");
+        if (oneOf != null) {
+            validateTitledEnumEntries(oneOf, taskContext, prefix + " oneOf");
+        }
+        if (schema.has("enumNames") && !schema.path("enum").isArray()) {
+            throw inputRequestError(taskContext, prefix + " enumNames requires enum");
+        }
+    }
+
+    private static void validateElicitationArraySchema(
+            JsonNode schema, boolean taskContext, String prefix) throws McpServiceException {
+        requireEmbeddedOptionalNumber(schema, "minItems", taskContext, prefix);
+        requireEmbeddedOptionalNumber(schema, "maxItems", taskContext, prefix);
+        JsonNode defaultValue = schema.get("default");
+        validateStringArrayField(defaultValue, taskContext, prefix + " default");
+
+        JsonNode items = schema.get("items");
+        if (items == null || !items.isObject()) {
+            throw inputRequestError(taskContext, prefix + " items must be an object");
+        }
+        JsonNode values = items.get("enum");
+        JsonNode titled = items.get("anyOf");
+        if (values == null && titled == null) {
+            throw inputRequestError(taskContext,
+                    prefix + " items must contain enum or anyOf");
+        }
+        if (values != null) {
+            if (!"string".equals(items.path("type").asText())) {
+                throw inputRequestError(taskContext,
+                        prefix + " enum items.type must be string");
+            }
+            validateStringArrayField(values, taskContext, prefix + " items.enum");
+        }
+        if (titled != null) {
+            validateTitledEnumEntries(titled, taskContext, prefix + " items.anyOf");
+        }
+    }
+
+    private static void validateTitledEnumEntries(
+            JsonNode values, boolean taskContext, String prefix) throws McpServiceException {
+        if (!values.isArray()) {
+            throw inputRequestError(taskContext, prefix + " must be an array");
+        }
+        for (JsonNode option : values) {
+            if (option == null || !option.isObject()
+                    || !option.path("const").isTextual()
+                    || !option.path("title").isTextual()) {
+                throw inputRequestError(taskContext,
+                        prefix + " entries must contain string const and title");
+            }
+        }
+    }
+
+    private static void validateStringArrayField(
+            JsonNode values, boolean taskContext, String prefix) throws McpServiceException {
+        if (values == null) return;
+        if (!values.isArray()) {
+            throw inputRequestError(taskContext, prefix + " must be an array");
+        }
+        for (JsonNode value : values) {
+            if (!value.isTextual()) {
+                throw inputRequestError(taskContext, prefix + " must contain strings");
+            }
+        }
+    }
+
+    private static void requireEmbeddedOptionalString(
+            JsonNode object, String field, boolean taskContext, String prefix) throws McpServiceException {
+        JsonNode value = object.get(field);
+        if (value != null && !value.isTextual()) {
+            throw inputRequestError(taskContext, prefix + " " + field + " must be a string");
+        }
+    }
+
+    private static void requireEmbeddedOptionalNumber(
+            JsonNode object, String field, boolean taskContext, String prefix) throws McpServiceException {
+        JsonNode value = object.get(field);
+        if (value != null && !value.isNumber()) {
+            throw inputRequestError(taskContext, prefix + " " + field + " must be a number");
         }
     }
 
