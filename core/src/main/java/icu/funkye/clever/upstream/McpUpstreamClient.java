@@ -340,7 +340,7 @@ public final class McpUpstreamClient {
                 envelope = parseResponseEnvelope(response, response.body(), requestId);
                 if (envelope.has("result")) {
                     result = envelope.get("result");
-                    validateResultShape(method, result);
+                    validateResultShape(method, requestParams, result);
                 }
             } catch (McpServiceException protocolFailure) {
                 finishResponseObservation(response, false);
@@ -371,10 +371,12 @@ public final class McpUpstreamClient {
         return status != 401 && status != 403 && !GatewayGovernanceService.circuitFailureStatus(status);
     }
 
-    private static void validateResultShape(String method, JsonNode result) throws McpServiceException {
+    private static void validateResultShape(String method, JsonNode requestParams, JsonNode result)
+            throws McpServiceException {
         McpResultSemantics.validateResultMeta(result);
         McpResultSemantics.validateCacheableResult(method, result);
         McpResultSemantics.validateMethodResultShape(method, result);
+        McpResultSemantics.requireResultCapabilities(method, requestParams, result);
     }
 
     public JsonNode invoke(GatewayRecord gateway, String method) throws Exception {
