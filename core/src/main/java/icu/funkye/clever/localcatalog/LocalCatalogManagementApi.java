@@ -14,6 +14,8 @@ import icu.funkye.clever.audit.AuditTrailService;
 import icu.funkye.clever.audit.ManagementAuditSupport;
 import icu.funkye.clever.auth.UserRecord;
 import icu.funkye.clever.registry.Visibility;
+import icu.funkye.clever.mcp.McpResultSemantics;
+import icu.funkye.clever.mcp.McpServiceException;
 import icu.funkye.clever.mcpapps.McpAppsPolicy;
 import icu.funkye.clever.routing.GatewayHandler;
 import icu.funkye.clever.routing.GatewayRequest;
@@ -161,6 +163,7 @@ public final class LocalCatalogManagementApi {
                 allowlist, pluginChainPre, pluginChainPost,
                 bool(body, "enabled", bool(body, "is_active", true)),
                 scope.visibility(), scope.teamId(), scope.ownerId(), now, now, 0L);
+        validateMcpToolRecord(record);
         LocalToolRecord created = catalog.createTool(record);
         publishTool(created);
         return GatewayResponse.json(201, toolJson(created, false).toString());
@@ -230,6 +233,7 @@ public final class LocalCatalogManagementApi {
                 allowlist, pluginChainPre, pluginChainPost,
                 body.has("enabled") ? bool(body, "enabled", existing.enabled()) : bool(body, "is_active", existing.enabled()),
                 scope.visibility(), scope.teamId(), scope.ownerId(), existing.createdAt(), System.currentTimeMillis(), existing.version());
+        validateMcpToolRecord(update);
         LocalToolRecord written = catalog.updateTool(update, existing.version());
         publishToolUpdate(existing, written);
         return GatewayResponse.json(200, toolJson(written, false).toString());
@@ -373,6 +377,7 @@ public final class LocalCatalogManagementApi {
                 String id = UUID.randomUUID().toString();
                 LocalToolRecord value = importedTool(id, definition, authConfig, usable, createScope,
                         now, now, 0L, null, controls);
+                validateMcpToolRecord(value);
                 if (!usable) disabled++;
                 plans.add(new OpenApiImportPlan(true, value, -1, null));
             } else {
@@ -386,6 +391,7 @@ public final class LocalCatalogManagementApi {
                 boolean enabled = usable && (existing.enabled() || enableOnUpdate);
                 LocalToolRecord value = importedTool(existing.id(), definition, authConfig, enabled, updateScope,
                         existing.createdAt(), now, existing.version(), existing, controls);
+                validateMcpToolRecord(value);
                 if (!enabled) disabled++;
                 plans.add(new OpenApiImportPlan(false, value, existing.version(), existing));
             }
@@ -801,6 +807,21 @@ public final class LocalCatalogManagementApi {
             return identities.findUserByLogin(login).orElseThrow(() -> new IllegalArgumentException("Unknown owner_email")).id();
         }
         return fallback;
+    }
+
+    static void validateMcpToolRecord(LocalToolRecord value) {
+        ObjectNode descriptor = JSON.createObjectNode();
+        descriptor.put("name", value.name());
+        if (value.description() != null) descriptor.put("description", value.description());
+        descriptor.set("inputSchema",
+                value.inputSchema() == null ? defaultInputSchema() : value.inputSchema().deepCopy());
+        if (value.outputSchema() != null) descriptor.set("outputSchema", value.outputSchema().deepCopy());
+        if (value.annotations() != null) descriptor.set("annotations", value.annotations().deepCopy());
+        try {
+            McpResultSemantics.validateToolDescriptor(descriptor);
+        } catch (McpServiceException invalid) {
+            throw new IllegalArgumentException("Invalid MCP Tool definition: " + invalid.getMessage(), invalid);
+        }
     }
 
     private ObjectNode toolJson(LocalToolRecord value, boolean revealSecrets) throws Exception {
