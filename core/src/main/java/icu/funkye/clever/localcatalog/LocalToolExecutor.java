@@ -44,6 +44,7 @@ public final class LocalToolExecutor implements AutoCloseable {
     private final LocalToolOAuthTokenProvider oauthTokens;
     private final PlatformRuntimeMetrics metrics;
     private final JqFilterSandbox jqFilters;
+    private final BoundedJsonSchemaValidator inputValidator = new BoundedJsonSchemaValidator();
     private final JsonSchemaOutputValidator outputValidator = new JsonSchemaOutputValidator();
 
     public LocalToolExecutor(CleverConfig config) {
@@ -112,6 +113,12 @@ public final class LocalToolExecutor implements AutoCloseable {
         rejectUnsupportedPluginChains(tool);
         ObjectNode args = arguments != null && arguments.isObject()
                 ? ((ObjectNode) arguments).deepCopy() : JSON.createObjectNode();
+        BoundedJsonSchemaValidator.Validation inputValidation =
+                inputValidator.validate(tool.inputSchema(), args);
+        if (!inputValidation.valid()) {
+            throw new McpServiceException(-32602,
+                    "Tool arguments do not satisfy inputSchema: " + inputValidation.summary());
+        }
         TargetPlan plan = target(tool, args);
         URI target = targetPolicy.validate(plan.uri().toString());
         requireAllowlisted(tool.allowlist(), target);
