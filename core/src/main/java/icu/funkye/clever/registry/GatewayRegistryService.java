@@ -19,6 +19,7 @@ import org.slf4j.LoggerFactory;
 /** Registers and refreshes MCP backends while keeping authorization policy local to Clever. */
 public final class GatewayRegistryService {
     private static final Logger LOG = LoggerFactory.getLogger(GatewayRegistryService.class);
+    private static final int MAX_CATALOG_PAGES = 10_000;
     private final RegistryStore store;
     private final McpUpstreamClient upstream;
     private final RegistryChangePublisher changes;
@@ -74,12 +75,15 @@ public final class GatewayRegistryService {
         verifyDiscovery(discovery);
         JsonNode capabilities = discovery.path("capabilities");
         if (!capabilities.isObject()) throw new IllegalArgumentException("server/discover has no capabilities object");
-        JsonNode toolsResult = capability(capabilities, "tools")
-                ? upstream.invoke(gateway, "tools/list", inbound) : emptyListResult("tools");
-        JsonNode resourcesResult = capability(capabilities, "resources")
-                ? upstream.invoke(gateway, "resources/list", inbound) : emptyListResult("resources");
-        JsonNode promptsResult = capability(capabilities, "prompts")
-                ? upstream.invoke(gateway, "prompts/list", inbound) : emptyListResult("prompts");
+        ArrayNode toolsItems = capability(capabilities, "tools")
+                ? fetchAllListItems(gateway, "tools/list", "tools", inbound)
+                : com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.arrayNode();
+        ArrayNode resourceItems = capability(capabilities, "resources")
+                ? fetchAllListItems(gateway, "resources/list", "resources", inbound)
+                : com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.arrayNode();
+        ArrayNode promptItems = capability(capabilities, "prompts")
+                ? fetchAllListItems(gateway, "prompts/list", "prompts", inbound)
+                : com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.arrayNode();
 
         List<ToolRecord> oldTools = store.listTools(true).stream()
                 .filter(value -> gateway.id().equals(value.gatewayId())).toList();
@@ -89,9 +93,9 @@ public final class GatewayRegistryService {
                 .filter(value -> gateway.id().equals(value.gatewayId())).toList();
 
         long now = System.currentTimeMillis();
-        List<ToolRecord> tools = parseTools(gateway, toolsResult.path("tools"), now);
-        List<ResourceRecord> resources = parseResources(gateway, resourcesResult.path("resources"), now);
-        List<PromptRecord> prompts = parsePrompts(gateway, promptsResult.path("prompts"), now);
+        List<ToolRecord> tools = parseTools(gateway, toolsItems, now);
+        List<ResourceRecord> resources = parseResources(gateway, resourceItems, now);
+        List<PromptRecord> prompts = parsePrompts(gateway, promptItems, now);
         Delta toolDelta = delta(oldTools, tools, ToolRecord::id, GatewayRegistryService::sameToolRecord);
         Delta resourceDelta = delta(oldResources, resources, ResourceRecord::id, GatewayRegistryService::sameResourceRecord);
         Delta promptDelta = delta(oldPrompts, prompts, PromptRecord::id, GatewayRegistryService::samePromptRecord);
@@ -116,6 +120,34 @@ public final class GatewayRegistryService {
                 toolDelta.added(), toolDelta.updated(), toolDelta.removed(),
                 resourceDelta.added(), resourceDelta.updated(), resourceDelta.removed(),
                 promptDelta.added(), promptDelta.updated(), promptDelta.removed());
+    }
+
+    private ArrayNode fetchAllListItems(
+            GatewayRecord gateway, String method, String field,
+            icu.funkye.clever.routing.GatewayRequest inbound) throws Exception {
+        ArrayNode merged = com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.arrayNode();
+        Set<String> seenCursors = new HashSet<>();
+        String cursor = null;
+        for (int page = 1; page <= MAX_CATALOG_PAGES; page++) {
+            ObjectNode params = com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode();
+            if (cursor != null) params.put("cursor", cursor);
+            JsonNode result = upstream.invoke(
+                    gateway, method, null, params, inbound, gateway.teamId());
+            JsonNode items = result.get(field);
+            if (items == null || !items.isArray()) {
+                throw new IllegalArgumentException(method + " returned no " + field + " array");
+            }
+            for (JsonNode item : items) merged.add(item.deepCopy());
+
+            JsonNode next = result.get("nextCursor");
+            if (next == null) return merged;
+            String nextCursor = next.asText();
+            if (!seenCursors.add(nextCursor)) {
+                throw new IllegalArgumentException(method + " returned a repeated nextCursor");
+            }
+            cursor = nextCursor;
+        }
+        throw new IllegalArgumentException(method + " exceeded the catalog pagination page limit");
     }
 
     /** Validates static egress/configuration boundaries without requiring an end-user credential. */
@@ -227,13 +259,6 @@ public final class GatewayRegistryService {
     private static boolean capability(JsonNode capabilities, String name) {
         JsonNode value = capabilities.get(name);
         return value != null && value.isObject();
-    }
-
-    private static ObjectNode emptyListResult(String field) {
-        ObjectNode result = com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode();
-        result.put("resultType", "complete");
-        result.putArray(field);
-        return result;
     }
 
     private static void verifyDiscovery(JsonNode result) {
