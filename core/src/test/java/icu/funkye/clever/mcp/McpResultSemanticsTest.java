@@ -84,6 +84,26 @@ class McpResultSemanticsTest {
     }
 
     @Test
+    void createTaskResultUsesBaseTaskShapeWhileTasksGetRequiresDetailedPayload() throws Exception {
+        for (String status : List.of("input_required", "completed", "failed")) {
+            ObjectNode create = JSON.createObjectNode();
+            create.put("resultType", "task");
+            create.put("taskId", "task-" + status);
+            create.put("status", status);
+            create.put("createdAt", "2026-09-20T00:00:00Z");
+            create.put("lastUpdatedAt", "2026-09-20T00:00:01Z");
+            create.putNull("ttlMs");
+
+            McpResultSemantics.validateMethodResultShape("tools/call", create);
+
+            ObjectNode detailed = create.deepCopy();
+            detailed.put("resultType", "complete");
+            assertThatThrownBy(() -> McpResultSemantics.validateMethodResultShape("tasks/get", detailed))
+                    .isInstanceOf(McpServiceException.class);
+        }
+    }
+
+    @Test
     void taskResultRequiresPerRequestTasksCapability() throws Exception {
         ObjectNode task = JSON.createObjectNode();
         task.put("resultType", "task");
