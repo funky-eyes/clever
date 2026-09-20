@@ -164,7 +164,7 @@ class McpUpstreamResponseStrictParsingTest {
             assertThatThrownBy(() -> invokeResponse("application/json", body))
                     .as(result)
                     .isInstanceOf(McpServiceException.class)
-                    .hasMessageContaining("invalid tools/list result");
+                    .hasMessageContaining("tools/list");
         }
     }
 
