@@ -724,7 +724,7 @@ class McpResultSemanticsTest {
     }
 
     @Test
-    void retryShapeValidationIsStructuralAndPreservesOpaqueValues() throws Exception {
+    void retryValidationPreservesOpaqueStateAndValidatesBareResponses() throws Exception {
         ObjectNode params = JSON.createObjectNode();
         params.put("requestState", "  opaque\u0000state  ");
         params.putObject("inputResponses")
