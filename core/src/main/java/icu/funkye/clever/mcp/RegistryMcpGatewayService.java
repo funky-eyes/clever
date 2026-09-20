@@ -164,12 +164,13 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
             capabilities.putObject("tools").put("listChanged", true);
             if (tasksAvailable) capabilities.putObject("extensions").putObject("io.modelcontextprotocol/tasks");
         }
-        if (serverScope == null || !serverScope.resourceIds().isEmpty()
-                || (mcpApps.enabled() && !serverScope.toolIds().isEmpty())) {
+        boolean resourceListChanges = serverScope == null || !serverScope.resourceIds().isEmpty();
+        if (resourceListChanges || (mcpApps.enabled() && !serverScope.toolIds().isEmpty())) {
             // MCP Apps permits UI-only resources to be omitted from resources/list and discovered exclusively through
-            // Tool _meta.ui.resourceUri. A Server with tools can therefore support resources/read even with no explicit
-            // resource association row.
-            capabilities.putObject("resources").put("listChanged", true);
+            // Tool _meta.ui.resourceUri. Such a Server supports resources/read, but its empty resources/list has no
+            // catalog to invalidate, so listChanged is advertised only for an actual resource list.
+            ObjectNode resources = capabilities.putObject("resources");
+            if (resourceListChanges) resources.put("listChanged", true);
         }
         if (serverScope == null || !serverScope.promptIds().isEmpty()) {
             capabilities.putObject("prompts").put("listChanged", true);
