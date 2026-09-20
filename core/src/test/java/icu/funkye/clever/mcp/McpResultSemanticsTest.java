@@ -155,6 +155,30 @@ class McpResultSemanticsTest {
     }
 
     @Test
+    void resultServerInfoMustMatchImplementationShapeWhenPresent() throws Exception {
+        ObjectNode valid = JSON.createObjectNode().put("resultType", "complete");
+        valid.putObject("_meta")
+                .putObject("io.modelcontextprotocol/serverInfo")
+                .put("name", "server")
+                .put("version", "1.0");
+        McpResultSemantics.validateResultMeta(valid);
+
+        ObjectNode scalar = JSON.createObjectNode().put("resultType", "complete");
+        scalar.putObject("_meta").put("io.modelcontextprotocol/serverInfo", "spoofed");
+        assertThatThrownBy(() -> McpResultSemantics.validateResultMeta(scalar))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("serverInfo");
+
+        ObjectNode missingVersion = JSON.createObjectNode().put("resultType", "complete");
+        missingVersion.putObject("_meta")
+                .putObject("io.modelcontextprotocol/serverInfo")
+                .put("name", "server");
+        assertThatThrownBy(() -> McpResultSemantics.validateResultMeta(missingVersion))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("name and version");
+    }
+
+    @Test
     void validatesListDescriptorRequiredFieldsWithoutOverEnforcingShouldRules() throws Exception {
         ObjectNode tools = JSON.createObjectNode().put("resultType", "complete");
         ObjectNode tool = tools.putArray("tools").addObject();
