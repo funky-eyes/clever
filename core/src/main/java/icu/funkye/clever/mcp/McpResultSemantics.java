@@ -20,6 +20,7 @@ public final class McpResultSemantics {
     private static final Set<String> TASK_STATUSES = Set.of(
             "working", "input_required", "completed", "failed", "cancelled");
     private static final String TASKS_EXTENSION_ID = "io.modelcontextprotocol/tasks";
+    private static final long MAX_SAFE_INTEGER = 9_007_199_254_740_991L;
 
     private McpResultSemantics() {}
 
@@ -170,18 +171,22 @@ public final class McpResultSemantics {
             throw new McpServiceException(-32603, "Task has no ttlMs");
         }
         if (!ttlMs.isNull()
-                && (!ttlMs.isIntegralNumber() || !ttlMs.canConvertToLong() || ttlMs.asLong() < 0)) {
+                && (!ttlMs.isIntegralNumber()
+                || !ttlMs.canConvertToLong()
+                || ttlMs.asLong() < 0
+                || ttlMs.asLong() > MAX_SAFE_INTEGER)) {
             throw new McpServiceException(-32603,
-                    "Task ttlMs must be a non-negative integer or null");
+                    "Task ttlMs must be a non-negative safe integer or null");
         }
 
         JsonNode pollIntervalMs = task.get("pollIntervalMs");
         if (pollIntervalMs != null
                 && (!pollIntervalMs.isIntegralNumber()
                 || !pollIntervalMs.canConvertToLong()
-                || pollIntervalMs.asLong() < 0)) {
+                || pollIntervalMs.asLong() < 0
+                || pollIntervalMs.asLong() > MAX_SAFE_INTEGER)) {
             throw new McpServiceException(-32603,
-                    "Task pollIntervalMs must be a non-negative integer");
+                    "Task pollIntervalMs must be a non-negative safe integer");
         }
         JsonNode statusMessage = task.get("statusMessage");
         if (statusMessage != null && !statusMessage.isTextual()) {
