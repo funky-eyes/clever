@@ -45,7 +45,7 @@ class McpUpstreamGovernanceOutcomeTest {
     void http200ValidCompleteResponseCountsAsCircuitSuccess() throws Exception {
         RecordingStore store = new RecordingStore();
         try (Harness harness = harness(store, request -> response(request,
-                "\"result\":{\"resultType\":\"complete\",\"tools\":[]}"))) {
+                "\"result\":{\"resultType\":\"complete\",\"tools\":[],\"ttlMs\":0,\"cacheScope\":\"private\"}"))) {
             JsonNode result = harness.client().invoke(harness.gateway(), "tools/list");
             assertThat(result.path("resultType").asText()).isEqualTo("complete");
         }
