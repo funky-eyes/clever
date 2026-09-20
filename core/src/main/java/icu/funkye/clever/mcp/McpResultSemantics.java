@@ -1317,8 +1317,9 @@ public final class McpResultSemantics {
     }
 
     /**
-     * Validate only the transport-level shape of a retried MRTR request. The values in inputResponses are deliberately
-     * left opaque and untrusted: Clever must preserve them for the originating MCP server rather than reinterpret them.
+     * Validate a retried MRTR request before it crosses the gateway boundary. requestState remains fully opaque,
+     * while inputResponses are checked against the released MCP input-response result union and then preserved
+     * byte-for-JSON-value semantics for the originating server.
      */
     public static void validateRetryParams(String method, JsonNode params) throws McpServiceException {
         if (params == null || !params.isObject()) return;
