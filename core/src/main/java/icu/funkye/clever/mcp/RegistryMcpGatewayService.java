@@ -227,7 +227,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
                 if (McpHeaderCodec.validToolDefinition(node)) result.add(node);
             }
         }
-        return result;
+        return withoutAmbiguous(result, "name");
     }
 
     @Override
@@ -256,7 +256,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
                 if (McpHeaderCodec.validToolDefinition(node)) result.add(node);
             }
         }
-        return result;
+        return withoutAmbiguous(result, "name");
     }
 
     @Override
@@ -280,7 +280,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
                 }
             }
         }
-        return result;
+        return withoutAmbiguous(result, "uri");
     }
 
     @Override
@@ -304,7 +304,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
                 }
             }
         }
-        return result;
+        return withoutAmbiguous(result, "name");
     }
 
     @Override
@@ -740,6 +740,22 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         GatewayRecord gateway = store.getGateway(gatewayId).orElseThrow(() -> new McpServiceException(-32603, "Registered backend no longer exists"));
         if (!gateway.enabled()) throw new McpServiceException(-32601, "Backend gateway is disabled");
         return gateway;
+    }
+
+    static ArrayNode withoutAmbiguous(ArrayNode candidates, String key) {
+        java.util.HashMap<String, Integer> counts = new java.util.HashMap<>();
+        for (JsonNode candidate : candidates) {
+            JsonNode value = candidate == null ? null : candidate.get(key);
+            if (value != null && value.isTextual()) counts.merge(value.asText(), 1, Integer::sum);
+        }
+        ArrayNode result = JSON.createArrayNode();
+        for (JsonNode candidate : candidates) {
+            JsonNode value = candidate == null ? null : candidate.get(key);
+            if (value != null && value.isTextual() && counts.getOrDefault(value.asText(), 0) == 1) {
+                result.add(candidate.deepCopy());
+            }
+        }
+        return result;
     }
 
     private static void requirePermission(Principal principal, String permission) throws McpServiceException {
