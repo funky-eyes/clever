@@ -167,15 +167,30 @@ public final class McpResultSemantics {
         switch (statusNode.asText()) {
             case "input_required" -> validateTaskInputRequests(task.get("inputRequests"));
             case "completed" -> {
-                if (!task.path("result").isObject()) {
+                JsonNode completedResult = task.get("result");
+                if (completedResult == null || !completedResult.isObject()) {
                     throw new McpServiceException(-32603,
                             "completed task must include object result");
                 }
+                JsonNode content = completedResult.get("content");
+                if (content == null || !content.isArray()) {
+                    throw new McpServiceException(-32603,
+                            "completed task result must contain tool content array");
+                }
+                JsonNode isError = completedResult.get("isError");
+                if (isError != null && !isError.isBoolean()) {
+                    throw new McpServiceException(-32603,
+                            "completed task result isError must be boolean");
+                }
             }
             case "failed" -> {
-                if (!task.path("error").isObject()) {
+                JsonNode error = task.get("error");
+                if (error == null || !error.isObject()
+                        || !error.path("code").isIntegralNumber()
+                        || !error.path("code").canConvertToInt()
+                        || !error.path("message").isTextual()) {
                     throw new McpServiceException(-32603,
-                            "failed task must include object error");
+                            "failed task must include a valid JSON-RPC error");
                 }
             }
             default -> {
