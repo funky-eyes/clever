@@ -89,6 +89,23 @@ class DisabledGatewayExactResolutionTest {
     }
 
     @Test
+    void legacyNullResourceNameProjectsUriAsRequiredWireName() throws Exception {
+        String uri = "demo://legacy-resource";
+        ResourceRecord resource = new ResourceRecord(
+                "resource-legacy", "g-on", uri, null, null, "text/plain", JSON.createObjectNode(),
+                true, Visibility.PUBLIC, null, "system", 1, 1, 0);
+        RegistryMcpGatewayService service = new RegistryMcpGatewayService(
+                new FixedRegistry(List.of(gateway("g-on", true)), List.of(), List.of(resource), List.of()),
+                null, disabledTasks());
+
+        var listed = service.listResources(request(admin()));
+
+        assertThat(listed).hasSize(1);
+        assertThat(listed.get(0).path("uri").asText()).isEqualTo(uri);
+        assertThat(listed.get(0).path("name").asText()).isEqualTo(uri);
+    }
+
+    @Test
     void disabledFederatedResourceDoesNotCollideWithLocalResource() throws Exception {
         String uri = "demo://safe";
         ResourceRecord ghost = new ResourceRecord("resource-ghost", "g-off", uri, "ghost-resource",
