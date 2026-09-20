@@ -19,7 +19,7 @@ public final class TaskCapability {
                 .path("io.modelcontextprotocol/clientCapabilities")
                 .path("extensions");
         JsonNode taskExtension = extensions.isObject() ? extensions.get(EXTENSION_ID) : null;
-        return taskExtension != null && taskExtension.isObject();
+        return taskExtension != null && taskExtension.isObject() && taskExtension.isEmpty();
     }
 
     public static void require(JsonNode params) throws McpServiceException {
