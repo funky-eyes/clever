@@ -226,13 +226,8 @@ public final class ServerManagementApi {
                 existing.version());
         ServerRecord updated = registry.update(candidate, request.principal());
         if (changes != null) {
-            boolean scopeChanged = existing.enabled() != updated.enabled()
-                    || existing.visibility() != updated.visibility()
-                    || !Objects.equals(existing.teamId(), updated.teamId())
-                    || !Objects.equals(existing.ownerId(), updated.ownerId());
-            if (scopeChanged || !existing.toolIds().equals(updated.toolIds())
-                    || !existing.a2aAgentIds().equals(updated.a2aAgentIds())
-                    || !existing.grpcServiceIds().equals(updated.grpcServiceIds())) {
+            boolean scopeChanged = serverScopeChanged(existing, updated);
+            if (toolsViewChanged(existing, updated)) {
                 publishServerChangeBestEffort(() -> changes.serverToolsChanged(updated));
             }
             if (scopeChanged || !existing.resourceIds().equals(updated.resourceIds())) {
@@ -243,6 +238,20 @@ public final class ServerManagementApi {
             }
         }
         return GatewayResponse.json(200, serverJson(updated, request.principal()).toString());
+    }
+
+    static boolean toolsViewChanged(ServerRecord before, ServerRecord after) {
+        return serverScopeChanged(before, after)
+                || !before.toolIds().equals(after.toolIds())
+                || !before.a2aAgentIds().equals(after.a2aAgentIds())
+                || !before.grpcServiceIds().equals(after.grpcServiceIds());
+    }
+
+    private static boolean serverScopeChanged(ServerRecord before, ServerRecord after) {
+        return before.enabled() != after.enabled()
+                || before.visibility() != after.visibility()
+                || !Objects.equals(before.teamId(), after.teamId())
+                || !Objects.equals(before.ownerId(), after.ownerId());
     }
 
     private static void publishServerChangeBestEffort(CheckedChange change) {
