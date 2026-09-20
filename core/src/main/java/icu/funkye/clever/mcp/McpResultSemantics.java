@@ -105,14 +105,13 @@ public final class McpResultSemantics {
             case "server/discover" -> {
                 requireArray(result, "supportedVersions", method);
                 JsonNode capabilities = result.get("capabilities");
-                if (capabilities == null || !capabilities.isObject()) {
-                    throw invalidCompleteResult(method, "capabilities must be an object");
-                }
+                validateServerCapabilities(capabilities);
                 for (JsonNode version : result.path("supportedVersions")) {
                     if (!version.isTextual()) {
                         throw invalidCompleteResult(method, "supportedVersions must contain strings");
                     }
                 }
+                requireOptionalTextual(result, "instructions", "server/discover result");
             }
             case "tasks/get" -> validateTaskState(result, false);
             case "tasks/update", "tasks/cancel" -> validateEmptyTaskAcknowledgement(method, result);
@@ -224,6 +223,75 @@ public final class McpResultSemantics {
             default -> {
                 // working/cancelled have no additional required payload.
             }
+        }
+    }
+
+    private static void validateServerCapabilities(JsonNode capabilities) throws McpServiceException {
+        if (capabilities == null || !capabilities.isObject()) {
+            throw invalidCompleteResult("server/discover", "capabilities must be an object");
+        }
+        validateCapabilityObject(capabilities, "logging", "server/discover");
+        validateCapabilityObject(capabilities, "completions", "server/discover");
+        validateListChangedCapability(capabilities, "prompts");
+        validateListChangedCapability(capabilities, "tools");
+
+        JsonNode resources = capabilities.get("resources");
+        if (resources != null) {
+            if (!resources.isObject()) {
+                throw invalidCompleteResult("server/discover", "capabilities.resources must be an object");
+            }
+            requireOptionalBoolean(resources, "subscribe", "capabilities.resources");
+            requireOptionalBoolean(resources, "listChanged", "capabilities.resources");
+        }
+
+        validateCapabilityMap(capabilities, "experimental", false);
+        validateCapabilityMap(capabilities, "extensions", true);
+    }
+
+    private static void validateCapabilityObject(JsonNode capabilities, String field, String method)
+            throws McpServiceException {
+        JsonNode value = capabilities.get(field);
+        if (value != null && !value.isObject()) {
+            throw invalidCompleteResult(method, "capabilities." + field + " must be an object");
+        }
+    }
+
+    private static void validateListChangedCapability(JsonNode capabilities, String field)
+            throws McpServiceException {
+        JsonNode value = capabilities.get(field);
+        if (value == null) return;
+        if (!value.isObject()) {
+            throw invalidCompleteResult("server/discover", "capabilities." + field + " must be an object");
+        }
+        requireOptionalBoolean(value, "listChanged", "capabilities." + field);
+    }
+
+    private static void validateCapabilityMap(JsonNode capabilities, String field, boolean requirePrefix)
+            throws McpServiceException {
+        JsonNode value = capabilities.get(field);
+        if (value == null) return;
+        if (!value.isObject()) {
+            throw invalidCompleteResult("server/discover", "capabilities." + field + " must be an object");
+        }
+        Iterator<Map.Entry<String, JsonNode>> entries = value.fields();
+        while (entries.hasNext()) {
+            Map.Entry<String, JsonNode> entry = entries.next();
+            if (requirePrefix && !McpMetadataSemantics.validExtensionIdentifier(entry.getKey())) {
+                throw invalidCompleteResult("server/discover",
+                        "capabilities.extensions contains an invalid extension identifier");
+            }
+            if (entry.getValue() == null || !entry.getValue().isObject()) {
+                throw invalidCompleteResult("server/discover",
+                        "capabilities." + field + " values must be objects");
+            }
+        }
+    }
+
+    private static void requireOptionalBoolean(JsonNode object, String field, String context)
+            throws McpServiceException {
+        JsonNode value = object.get(field);
+        if (value != null && !value.isBoolean()) {
+            throw invalidCompleteResult("server/discover", context + "." + field + " must be boolean");
         }
     }
 
