@@ -46,9 +46,10 @@ public final class McpResultSemantics {
             throw new McpServiceException(-32603, "Upstream cacheable MCP result must be an object");
         }
         JsonNode ttlMs = result.get("ttlMs");
-        if (ttlMs == null || !ttlMs.isIntegralNumber() || ttlMs.bigIntegerValue().signum() < 0) {
+        if (ttlMs == null || !ttlMs.isNumber()
+                || ttlMs.decimalValue().compareTo(java.math.BigDecimal.ZERO) < 0) {
             throw new McpServiceException(-32603,
-                    "Upstream cacheable MCP result ttlMs must be a non-negative integer");
+                    "Upstream cacheable MCP result ttlMs must be a non-negative number");
         }
         JsonNode cacheScope = result.get("cacheScope");
         if (cacheScope == null || !cacheScope.isTextual()
