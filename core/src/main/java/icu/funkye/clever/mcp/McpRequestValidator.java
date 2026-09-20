@@ -96,6 +96,7 @@ final class McpRequestValidator {
         if (!notification) {
             validateRequestMetadataHeaders(request, params, method, id);
             validatePerRequestMeta(params, id);
+            validateMethodParams(method, params, id);
             validateMultiRoundTripRetry(method, params, id);
         }
 
@@ -164,6 +165,83 @@ final class McpRequestValidator {
         if (request.headerValues(name).size() > 1) {
             throw new McpProtocolException(400, HEADER_MISMATCH,
                     displayName + " must appear exactly once", id);
+        }
+    }
+
+    private static void validateMethodParams(String method, JsonNode params, JsonNode id)
+            throws McpProtocolException {
+        switch (method) {
+            case "tools/call" -> validateOptionalObject(params, "arguments", "tools/call arguments", id);
+            case "prompts/get" -> validatePromptArguments(params.get("arguments"), id);
+            case "tools/list", "resources/list", "resources/templates/list", "prompts/list" -> {
+                JsonNode cursor = params.get("cursor");
+                if (cursor != null && !cursor.isTextual()) {
+                    throw new McpProtocolException(400, -32602,
+                            method + " cursor must be a string", id);
+                }
+            }
+            case "subscriptions/listen" -> validateSubscriptionFilter(params.get("notifications"), id);
+            default -> {
+                // Required routing fields are already validated against Mcp-Name above.
+            }
+        }
+    }
+
+    private static void validateOptionalObject(
+            JsonNode parent, String field, String displayName, JsonNode id) throws McpProtocolException {
+        JsonNode value = parent.get(field);
+        if (value != null && !value.isObject()) {
+            throw new McpProtocolException(400, -32602, displayName + " must be an object", id);
+        }
+    }
+
+    private static void validatePromptArguments(JsonNode arguments, JsonNode id) throws McpProtocolException {
+        if (arguments == null) return;
+        if (!arguments.isObject()) {
+            throw new McpProtocolException(400, -32602,
+                    "prompts/get arguments must be an object", id);
+        }
+        java.util.Iterator<Map.Entry<String, JsonNode>> fields = arguments.fields();
+        while (fields.hasNext()) {
+            if (!fields.next().getValue().isTextual()) {
+                throw new McpProtocolException(400, -32602,
+                        "prompts/get arguments values must be strings", id);
+            }
+        }
+    }
+
+    private static void validateSubscriptionFilter(JsonNode notifications, JsonNode id)
+            throws McpProtocolException {
+        if (notifications == null || !notifications.isObject()) {
+            throw new McpProtocolException(400, -32602,
+                    "subscriptions/listen notifications must be an object", id);
+        }
+        for (String field : List.of("toolsListChanged", "promptsListChanged", "resourcesListChanged")) {
+            JsonNode value = notifications.get(field);
+            if (value != null && !value.isBoolean()) {
+                throw new McpProtocolException(400, -32602,
+                        "subscriptions/listen notifications." + field + " must be boolean", id);
+            }
+        }
+        validateStringArrayIfPresent(notifications.get("resourceSubscriptions"),
+                "subscriptions/listen notifications.resourceSubscriptions", id);
+        // taskIds is defined by the Tasks extension rather than the core filter. Preserve the extension
+        // while applying the same structural fail-closed rule before policy/plugin execution.
+        validateStringArrayIfPresent(notifications.get("taskIds"),
+                "subscriptions/listen notifications.taskIds", id);
+    }
+
+    private static void validateStringArrayIfPresent(JsonNode value, String displayName, JsonNode id)
+            throws McpProtocolException {
+        if (value == null) return;
+        if (!value.isArray()) {
+            throw new McpProtocolException(400, -32602, displayName + " must be an array of strings", id);
+        }
+        for (JsonNode item : value) {
+            if (!item.isTextual()) {
+                throw new McpProtocolException(400, -32602,
+                        displayName + " must contain strings", id);
+            }
         }
     }
 
