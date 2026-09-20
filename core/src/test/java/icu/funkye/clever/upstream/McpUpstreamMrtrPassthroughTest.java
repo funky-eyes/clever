@@ -125,7 +125,7 @@ class McpUpstreamMrtrPassthroughTest {
 
     private static byte[] completeResponse(String id) {
         return ("{\"jsonrpc\":\"2.0\",\"id\":\"" + id
-                + "\",\"result\":{\"resultType\":\"complete\"}}")
+                + "\",\"result\":{\"resultType\":\"complete\",\"content\":[]}}")
                 .getBytes(StandardCharsets.UTF_8);
     }
 }
