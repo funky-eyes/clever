@@ -19,6 +19,7 @@ import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.routing.Router;
 import icu.funkye.clever.servers.ServerRegistryService;
+import icu.funkye.clever.subscriptions.RegistryChangePublisher;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -41,21 +42,29 @@ public final class GrpcManagementApi {
     private final IdentityStore identities;
     private final UpstreamTargetPolicy targetPolicy;
     private final GrpcReflectionService reflection;
+    private final RegistryChangePublisher changes;
     private final AuditTrailService audit;
 
     public GrpcManagementApi(GrpcServiceStore store, AuthService auth, IdentityStore identities,
                              UpstreamTargetPolicy targetPolicy, AuditTrailService audit) {
-        this(store, auth, identities, targetPolicy, null, audit);
+        this(store, auth, identities, targetPolicy, null, null, audit);
     }
 
     public GrpcManagementApi(GrpcServiceStore store, AuthService auth, IdentityStore identities,
                              UpstreamTargetPolicy targetPolicy, GrpcReflectionService reflection,
                              AuditTrailService audit) {
+        this(store, auth, identities, targetPolicy, reflection, null, audit);
+    }
+
+    public GrpcManagementApi(GrpcServiceStore store, AuthService auth, IdentityStore identities,
+                             UpstreamTargetPolicy targetPolicy, GrpcReflectionService reflection,
+                             RegistryChangePublisher changes, AuditTrailService audit) {
         this.store = Objects.requireNonNull(store, "store");
         this.auth = Objects.requireNonNull(auth, "auth");
         this.identities = Objects.requireNonNull(identities, "identities");
         this.targetPolicy = Objects.requireNonNull(targetPolicy, "targetPolicy");
         this.reflection = reflection;
+        this.changes = changes;
         this.audit = audit;
     }
 
@@ -136,6 +145,7 @@ public final class GrpcManagementApi {
                 bool(body, "enabled", bool(body, "is_active", true)), scope.visibility(), scope.teamId(), scope.ownerId(),
                 now, now, 0L));
         refreshBestEffort(created);
+        publishToolChange(created);
         return GatewayResponse.json(201, json(created).toString());
     }
 
@@ -170,6 +180,7 @@ public final class GrpcManagementApi {
                 bool(body, "enabled", existing.enabled()), scope.visibility(), scope.teamId(), scope.ownerId(),
                 existing.createdAt(), System.currentTimeMillis(), existing.version()), existing.version());
         refreshBestEffort(updated);
+        publishToolChange(updated);
         return GatewayResponse.json(200, json(updated).toString());
     }
 
@@ -183,6 +194,7 @@ public final class GrpcManagementApi {
         if (reflection == null) return error(503, "gRPC reflection runtime is unavailable");
         try {
             GrpcDiscoverySnapshot snapshot = reflection.refresh(service);
+            publishToolChange(service);
             return GatewayResponse.json(200, discoveryJson(service, snapshot).toString());
         } catch (GrpcReflectionException e) {
             return error(502, "gRPC reflection failed");
@@ -208,6 +220,7 @@ public final class GrpcManagementApi {
             return error(404, "gRPC service not found");
         }
         if (!store.delete(existing.id())) return error(404, "gRPC service not found");
+        publishToolChange(existing);
         return GatewayResponse.json(200, JSON.createObjectNode().put("message", "gRPC service deleted successfully").toString());
     }
 
@@ -284,6 +297,15 @@ public final class GrpcManagementApi {
         node.put("updated_at", service.updatedAt());
         node.put("version", service.version());
         return node;
+    }
+
+    private void publishToolChange(GrpcServiceRecord service) {
+        if (changes == null || service == null) return;
+        try {
+            changes.grpcServiceChanged(service);
+        } catch (Exception ignored) {
+            // Catalog mutation/reflection already succeeded. Notification fan-out is best-effort and durable on retry.
+        }
     }
 
     private void refreshBestEffort(GrpcServiceRecord service) {
