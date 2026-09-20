@@ -309,34 +309,40 @@ public final class McpResultSemantics {
     }
 
     private static void validateTools(JsonNode tools) throws McpServiceException {
-        for (JsonNode tool : tools) {
-            if (tool == null || !tool.isObject()) {
-                throw invalidCompleteResult("tools/list", "tools entries must be objects");
+        for (JsonNode tool : tools) validateToolDescriptor(tool);
+    }
+
+    /**
+     * Validate one released MCP Tool descriptor. Management/import code reuses this before persistence so a
+     * malformed locally-authored Tool cannot poison the entire tools/list result after it has reached storage.
+     */
+    public static void validateToolDescriptor(JsonNode tool) throws McpServiceException {
+        if (tool == null || !tool.isObject()) {
+            throw invalidCompleteResult("tools/list", "tools entries must be objects");
+        }
+        requireTextual(tool, "name", "MCP tool");
+        JsonNode inputSchema = tool.get("inputSchema");
+        if (inputSchema == null || !inputSchema.isObject()
+                || !inputSchema.path("type").isTextual()
+                || !"object".equals(inputSchema.path("type").asText())) {
+            throw invalidCompleteResult("tools/list",
+                    "tool inputSchema must be a JSON Schema object with root type=object");
+        }
+        requireOptionalTextual(inputSchema, "$schema", "MCP tool inputSchema");
+        JsonNode outputSchema = tool.get("outputSchema");
+        if (outputSchema != null) {
+            if (!outputSchema.isObject()) {
+                throw invalidCompleteResult("tools/list", "tool outputSchema must be a JSON Schema object");
             }
-            requireTextual(tool, "name", "MCP tool");
-            JsonNode inputSchema = tool.get("inputSchema");
-            if (inputSchema == null || !inputSchema.isObject()
-                    || !inputSchema.path("type").isTextual()
-                    || !"object".equals(inputSchema.path("type").asText())) {
-                throw invalidCompleteResult("tools/list",
-                        "tool inputSchema must be a JSON Schema object with root type=object");
-            }
-            requireOptionalTextual(inputSchema, "$schema", "MCP tool inputSchema");
-            JsonNode outputSchema = tool.get("outputSchema");
-            if (outputSchema != null) {
-                if (!outputSchema.isObject()) {
-                    throw invalidCompleteResult("tools/list", "tool outputSchema must be a JSON Schema object");
-                }
-                requireOptionalTextual(outputSchema, "$schema", "MCP tool outputSchema");
-            }
-            requireOptionalTextual(tool, "title", "MCP tool");
-            requireOptionalTextual(tool, "description", "MCP tool");
-            validateToolAnnotations(tool.get("annotations"));
-            validateIcons(tool, "MCP tool");
-            validateOptionalMeta(tool);
-            if (!McpHeaderCodec.validToolDefinition(tool)) {
-                throw invalidCompleteResult("tools/list", "tool inputSchema contains invalid x-mcp-header metadata");
-            }
+            requireOptionalTextual(outputSchema, "$schema", "MCP tool outputSchema");
+        }
+        requireOptionalTextual(tool, "title", "MCP tool");
+        requireOptionalTextual(tool, "description", "MCP tool");
+        validateToolAnnotations(tool.get("annotations"));
+        validateIcons(tool, "MCP tool");
+        validateOptionalMeta(tool);
+        if (!McpHeaderCodec.validToolDefinition(tool)) {
+            throw invalidCompleteResult("tools/list", "tool inputSchema contains invalid x-mcp-header metadata");
         }
     }
 
