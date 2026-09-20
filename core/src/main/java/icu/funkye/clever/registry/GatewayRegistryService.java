@@ -3,6 +3,7 @@ package icu.funkye.clever.registry;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import icu.funkye.clever.mcp.McpServiceException;
 import icu.funkye.clever.upstream.McpUpstreamClient;
 import icu.funkye.clever.subscriptions.RegistryChangePublisher;
 import java.nio.charset.StandardCharsets;
@@ -133,6 +134,7 @@ public final class GatewayRegistryService {
             if (cursor != null) params.put("cursor", cursor);
             JsonNode result = upstream.invoke(
                     gateway, method, null, params, inbound, gateway.teamId());
+            requireShareableCatalogResult(gateway, method, result);
             JsonNode items = result.get(field);
             if (items == null || !items.isArray()) {
                 throw new IllegalArgumentException(method + " returned no " + field + " array");
@@ -148,6 +150,16 @@ public final class GatewayRegistryService {
             cursor = nextCursor;
         }
         throw new IllegalArgumentException(method + " exceeded the catalog pagination page limit");
+    }
+
+    static void requireShareableCatalogResult(
+            GatewayRecord gateway, String method, JsonNode result) throws McpServiceException {
+        if (!requiresCallerScopedAuthentication(gateway)) return;
+        if (result == null || !"public".equals(result.path("cacheScope").asText())) {
+            throw new McpServiceException(-32001,
+                    "Caller-scoped Gateway " + method
+                            + " must return cacheScope=public before Clever can persist a shared catalog snapshot");
+        }
     }
 
     /** Validates static egress/configuration boundaries without requiring an end-user credential. */
