@@ -33,6 +33,7 @@ import java.util.UUID;
 /** ContextForge-compatible CRUD for locally-authored REST Tools, Resources and Prompts. */
 public final class LocalCatalogManagementApi {
     private static final ObjectMapper JSON = new ObjectMapper();
+    private static final BoundedJsonSchemaValidator SCHEMA_VALIDATOR = new BoundedJsonSchemaValidator();
     private final LocalCatalogStore catalog;
     private final ServerStore servers;
     private final AuthService auth;
@@ -821,6 +822,18 @@ public final class LocalCatalogManagementApi {
             McpResultSemantics.validateToolDescriptor(descriptor);
         } catch (McpServiceException invalid) {
             throw new IllegalArgumentException("Invalid MCP Tool definition: " + invalid.getMessage(), invalid);
+        }
+
+        BoundedJsonSchemaValidator.Validation input = SCHEMA_VALIDATOR.validateSchema(descriptor.get("inputSchema"));
+        if (!input.valid()) {
+            throw new IllegalArgumentException("Invalid MCP Tool inputSchema: " + input.summary());
+        }
+        JsonNode outputSchema = descriptor.get("outputSchema");
+        if (outputSchema != null) {
+            BoundedJsonSchemaValidator.Validation output = SCHEMA_VALIDATOR.validateSchema(outputSchema);
+            if (!output.valid()) {
+                throw new IllegalArgumentException("Invalid MCP Tool outputSchema: " + output.summary());
+            }
         }
     }
 
