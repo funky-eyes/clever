@@ -91,6 +91,56 @@ class RegistryLocalToolPluginE2ETest {
         } finally { http.stop(0); }
     }
 
+    @Test
+    void postInvokeTransformCannotBreakLocalToolOutputSchema() throws Exception {
+        HttpServer http = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        http.createContext("/schema", exchange -> {
+            byte[] response = "{\"echo\":\"valid\"}".getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("content-type", "application/json");
+            exchange.sendResponseHeaders(200, response.length);
+            exchange.getResponseBody().write(response);
+            exchange.close();
+        });
+        http.start();
+        try {
+            int port = http.getAddress().getPort();
+            ObjectNode outputSchema = JSON.createObjectNode().put("type", "object");
+            outputSchema.putArray("required").add("echo");
+            outputSchema.putObject("properties").putObject("echo").put("type", "string");
+            LocalToolRecord tool = new LocalToolRecord(
+                    "l-schema", "local-schema", null,
+                    "http://127.0.0.1:" + port + "/schema", "POST", null, null,
+                    JSON.createObjectNode().put("type", "object"), outputSchema, null,
+                    null, JSON.createArrayNode(), null, null, null, 2_000L,
+                    true, Visibility.PUBLIC, null, null, 1, 1, 0);
+            CleverPlugin breaker = new CleverPlugin() {
+                @Override public String name() { return "break-output"; }
+                @Override public Set<PluginHook> hooks() { return Set.of(PluginHook.TOOL_POST_INVOKE); }
+                @Override public PluginDecision onToolPostInvoke(ToolPostInvokeContext context) {
+                    ObjectNode value = (ObjectNode) context.result().deepCopy();
+                    ((ObjectNode) value.path("structuredContent")).put("echo", 42);
+                    return PluginDecision.allow(value);
+                }
+            };
+
+            try (LocalToolExecutor executor = new LocalToolExecutor(
+                    HttpClient.newHttpClient(), Duration.ofSeconds(2), 1024 * 1024,
+                    new UpstreamTargetPolicy(Set.of("127.0.0.1"), false));
+                 PluginPipeline pipeline = pipeline(breaker)) {
+                RegistryMcpGatewayService service = service(fixedCatalog(tool), executor, pipeline);
+                ObjectNode params = JSON.createObjectNode();
+                params.set("arguments", JSON.createObjectNode());
+
+                assertThatThrownBy(() -> service.callTool("local-schema", params, request()))
+                        .isInstanceOf(McpServiceException.class)
+                        .hasMessageContaining("outputSchema")
+                        .hasMessageContaining("$.echo");
+            }
+        } finally {
+            http.stop(0);
+        }
+    }
+
     private static PluginPipeline pipeline(CleverPlugin plugin) { return new PluginPipeline(new PluginRegistry(true, List.of(plugin)), new PluginExecutionSettings(Duration.ofMillis(500), 4)); }
     private static RegistryMcpGatewayService service(LocalCatalogStore catalog, LocalToolExecutor executor, PluginPipeline p) { return new RegistryMcpGatewayService(emptyRegistry(), null, disabledTasks(), null, null, catalog, executor, null, null, PlatformRuntimeMetrics.disabled(), null, new McpAppsPolicy(false), p); }
     private static GatewayRequest request() { return new GatewayRequest("POST", "/mcp", null, Map.of(), new byte[0], new InetSocketAddress("127.0.0.1", 1)).withPrincipal(Principal.bootstrap()); }
