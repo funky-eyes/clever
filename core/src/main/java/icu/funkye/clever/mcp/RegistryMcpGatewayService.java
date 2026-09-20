@@ -427,6 +427,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
             A2AAgentRecord agent = a2a.get();
             ObjectNode definition = a2aToolJson(agent);
             validateToolCallForAudience(definition, arguments, request, audienceName);
+            validateGeneratedToolArguments(definition, arguments, "A2A");
             JsonNode rawAgentParams = arguments.get("params");
             ObjectNode agentParams = rawAgentParams != null && rawAgentParams.isObject()
                     ? (ObjectNode) rawAgentParams.deepCopy() : JSON.createObjectNode();
@@ -760,6 +761,16 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
             }
         }
         return result;
+    }
+
+    static void validateGeneratedToolArguments(
+            ObjectNode definition, JsonNode arguments, String provider) throws McpServiceException {
+        JsonNode schema = definition == null ? null : definition.get("inputSchema");
+        BoundedJsonSchemaValidator.Validation validation = LOCAL_SCHEMA_VALIDATOR.validate(schema, arguments);
+        if (!validation.valid()) {
+            throw new McpServiceException(-32602,
+                    provider + " tool arguments do not satisfy inputSchema: " + validation.summary());
+        }
     }
 
     static void validateLocalToolOutput(LocalToolRecord tool, JsonNode result) throws McpServiceException {
