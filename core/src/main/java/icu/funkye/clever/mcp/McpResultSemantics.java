@@ -2,6 +2,7 @@ package icu.funkye.clever.mcp;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import java.net.URI;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.Iterator;
@@ -228,7 +229,7 @@ public final class McpResultSemantics {
         if (content == null || !content.isObject()) {
             throw new McpServiceException(-32603, "MCP resource content must be an object");
         }
-        requireTextual(content, "uri", "MCP resource content");
+        requireUri(content, "uri", "MCP resource content");
         JsonNode mimeType = content.get("mimeType");
         if (mimeType != null && !mimeType.isTextual()) {
             throw new McpServiceException(-32603, "MCP resource content mimeType must be a string");
@@ -290,7 +291,7 @@ public final class McpResultSemantics {
                 requireTextual(content, "mimeType", context + " " + type.asText() + " block");
             }
             case "resource_link" -> {
-                requireTextual(content, "uri", context + " resource_link block");
+                requireUri(content, "uri", context + " resource_link block");
                 requireTextual(content, "name", context + " resource_link block");
                 requireOptionalTextual(content, "title", context + " resource_link block");
                 requireOptionalTextual(content, "description", context + " resource_link block");
@@ -317,6 +318,21 @@ public final class McpResultSemantics {
         JsonNode meta = object.get("_meta");
         if (meta != null && !McpMetadataSemantics.validMetaObject(meta)) {
             throw new McpServiceException(-32603, "MCP content _meta is invalid");
+        }
+    }
+
+    private static void requireUri(JsonNode object, String field, String context) throws McpServiceException {
+        JsonNode value = object.get(field);
+        if (value == null || !value.isTextual() || value.asText().isBlank()) {
+            throw new McpServiceException(-32603, context + " " + field + " must be a URI string");
+        }
+        try {
+            URI uri = new URI(value.asText());
+            if (!uri.isAbsolute()) {
+                throw new McpServiceException(-32603, context + " " + field + " must be an absolute URI");
+            }
+        } catch (java.net.URISyntaxException e) {
+            throw new McpServiceException(-32603, context + " " + field + " must be a valid URI");
         }
     }
 
