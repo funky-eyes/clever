@@ -123,7 +123,7 @@ class McpUpstreamClientTest {
             try {
                 traceparent.set(exchange.getRequestHeaders().getFirst("traceparent"));
                 tracestate.set(exchange.getRequestHeaders().getFirst("tracestate"));
-                byte[] response = "{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"result\":{\"resultType\":\"complete\",\"tools\":[]}}"
+                byte[] response = "{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"result\":{\"resultType\":\"complete\",\"tools\":[],\"ttlMs\":0,\"cacheScope\":\"private\"}}"
                         .getBytes(StandardCharsets.UTF_8);
                 exchange.getResponseHeaders().set("content-type", "application/json");
                 exchange.sendResponseHeaders(200, response.length);
