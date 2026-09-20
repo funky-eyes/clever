@@ -26,6 +26,14 @@ class McpResultSemanticsTest {
     }
 
     @Test
+    void inputRequiredResourceReadDoesNotRequireCompleteCacheHints() throws Exception {
+        ObjectNode result = stateOnly("opaque-state");
+
+        McpResultSemantics.validateCacheableResult("resources/read", result);
+        McpResultSemantics.validateInputRequiredResult("resources/read", result);
+    }
+
+    @Test
     void acceptsEmbeddedInputRequestsAndOpaqueStateWithoutInterpretingState() throws Exception {
         ObjectNode result = inputRequiredOnly();
         ObjectNode requests = result.putObject("inputRequests");
