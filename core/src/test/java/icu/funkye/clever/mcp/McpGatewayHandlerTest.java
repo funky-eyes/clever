@@ -383,13 +383,16 @@ class McpGatewayHandlerTest {
         ObjectNode badProgress = modernMeta();
         badProgress.putObject("progressToken");
 
+        ObjectNode fractionalProgress = modernMeta();
+        fractionalProgress.put("progressToken", 1.5);
+
         ObjectNode badLogLevel = modernMeta();
         badLogLevel.put("io.modelcontextprotocol/logLevel", "verbose");
 
         ObjectNode nullLogLevel = modernMeta();
         nullLogLevel.putNull("io.modelcontextprotocol/logLevel");
 
-        for (ObjectNode meta : List.of(badProgress, badLogLevel, nullLogLevel)) {
+        for (ObjectNode meta : List.of(badProgress, fractionalProgress, badLogLevel, nullLogLevel)) {
             GatewayResponse response = new McpGatewayHandler().handle(requestWithMeta("tools/list", meta));
             assertThat(response.status()).isEqualTo(400);
             assertThat(JSON.readTree(response.body()).path("error").path("code").asInt()).isEqualTo(-32602);
