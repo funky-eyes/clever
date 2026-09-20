@@ -106,8 +106,14 @@ class McpResultSemanticsTest {
                             .path("extensions").path("io.modelcontextprotocol/tasks").isObject()).isTrue();
                 });
 
-        capabilities.putObject("extensions").putObject("io.modelcontextprotocol/tasks");
+        ObjectNode taskCapability = capabilities.putObject("extensions")
+                .putObject("io.modelcontextprotocol/tasks");
         McpResultSemantics.requireResultCapabilities("tools/call", params, task);
+
+        taskCapability.put("unsupported", true);
+        assertThatThrownBy(() -> McpResultSemantics.requireResultCapabilities("tools/call", params, task))
+                .isInstanceOf(McpServiceException.class)
+                .satisfies(error -> assertThat(((McpServiceException) error).code()).isEqualTo(-32021));
     }
 
     @Test
