@@ -18,7 +18,9 @@ import icu.funkye.clever.routing.GatewayHandler;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.routing.Router;
+import icu.funkye.clever.servers.ServerRecord;
 import icu.funkye.clever.servers.ServerRegistryService;
+import icu.funkye.clever.servers.ServerStore;
 import icu.funkye.clever.subscriptions.RegistryChangePublisher;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import java.util.ArrayList;
@@ -38,6 +40,7 @@ public final class GrpcManagementApi {
     private static final long MAX_TIMEOUT_MS = 5L * 60 * 1000;
     private static final long MAX_MESSAGE_BYTES = 64L * 1024 * 1024;
     private final GrpcServiceStore store;
+    private final ServerStore servers;
     private final AuthService auth;
     private final IdentityStore identities;
     private final UpstreamTargetPolicy targetPolicy;
@@ -47,19 +50,27 @@ public final class GrpcManagementApi {
 
     public GrpcManagementApi(GrpcServiceStore store, AuthService auth, IdentityStore identities,
                              UpstreamTargetPolicy targetPolicy, AuditTrailService audit) {
-        this(store, auth, identities, targetPolicy, null, null, audit);
+        this(store, null, auth, identities, targetPolicy, null, null, audit);
     }
 
     public GrpcManagementApi(GrpcServiceStore store, AuthService auth, IdentityStore identities,
                              UpstreamTargetPolicy targetPolicy, GrpcReflectionService reflection,
                              AuditTrailService audit) {
-        this(store, auth, identities, targetPolicy, reflection, null, audit);
+        this(store, null, auth, identities, targetPolicy, reflection, null, audit);
     }
 
     public GrpcManagementApi(GrpcServiceStore store, AuthService auth, IdentityStore identities,
                              UpstreamTargetPolicy targetPolicy, GrpcReflectionService reflection,
                              RegistryChangePublisher changes, AuditTrailService audit) {
+        this(store, null, auth, identities, targetPolicy, reflection, changes, audit);
+    }
+
+    public GrpcManagementApi(GrpcServiceStore store, ServerStore servers,
+                             AuthService auth, IdentityStore identities,
+                             UpstreamTargetPolicy targetPolicy, GrpcReflectionService reflection,
+                             RegistryChangePublisher changes, AuditTrailService audit) {
         this.store = Objects.requireNonNull(store, "store");
+        this.servers = servers;
         this.auth = Objects.requireNonNull(auth, "auth");
         this.identities = Objects.requireNonNull(identities, "identities");
         this.targetPolicy = Objects.requireNonNull(targetPolicy, "targetPolicy");
@@ -221,6 +232,13 @@ public final class GrpcManagementApi {
         GrpcServiceRecord existing = findByIdOrName(request.pathParam("id"));
         if (existing == null || !PermissionPolicy.can(request.principal(), "grpc.delete", existing.visibility(), existing.teamId(), existing.ownerId())) {
             return error(404, "gRPC service not found");
+        }
+        if (servers != null) {
+            for (ServerRecord server : servers.list()) {
+                if (server.grpcServiceIds().contains(existing.id())) {
+                    return error(409, "gRPC service is associated with Virtual Server: " + server.id());
+                }
+            }
         }
         if (!store.delete(existing.id())) return error(404, "gRPC service not found");
         publishToolChange(existing);
