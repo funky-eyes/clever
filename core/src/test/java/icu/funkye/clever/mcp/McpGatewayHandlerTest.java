@@ -541,6 +541,70 @@ class McpGatewayHandlerTest {
     }
 
     @Test
+    void coreRequestsRequireIdAndRequestIdsMustBeIntegral() throws Exception {
+        ObjectNode missingId = JSON.createObjectNode();
+        missingId.put("jsonrpc", "2.0");
+        missingId.put("method", "tools/list");
+        missingId.putObject("params");
+
+        GatewayResponse missing = new McpGatewayHandler().handle(rawRequest("tools/list", missingId));
+        assertThat(missing.status()).isEqualTo(400);
+        assertThat(JSON.readTree(missing.body()).path("error").path("code").asInt()).isEqualTo(-32600);
+        assertThat(JSON.readTree(missing.body()).path("error").path("message").asText()).contains("requires a JSON-RPC id");
+
+        ObjectNode fractionalId = JSON.createObjectNode();
+        fractionalId.put("jsonrpc", "2.0");
+        fractionalId.put("id", 1.5);
+        fractionalId.put("method", "tools/list");
+        fractionalId.putObject("params");
+
+        GatewayResponse fractional = new McpGatewayHandler().handle(rawRequest("tools/list", fractionalId));
+        assertThat(fractional.status()).isEqualTo(400);
+        assertThat(JSON.readTree(fractional.body()).path("error").path("code").asInt()).isEqualTo(-32600);
+        assertThat(JSON.readTree(fractional.body()).path("error").path("message").asText())
+                .contains("string or integer");
+    }
+
+    @Test
+    void cancellationNotificationValidatesRequestIdReasonAndMeta() throws Exception {
+        ObjectNode valid = JSON.createObjectNode();
+        valid.put("jsonrpc", "2.0");
+        valid.put("method", "notifications/cancelled");
+        ObjectNode params = valid.putObject("params");
+        params.put("requestId", "req-1");
+        params.put("reason", "no longer needed");
+        params.putObject("_meta").put("io.modelcontextprotocol/subscriptionId", 7);
+
+        GatewayResponse accepted = new McpGatewayHandler().handle(rawRequest("notifications/cancelled", valid));
+        assertThat(accepted.status()).isEqualTo(202);
+
+        ObjectNode fractionalRequestId = valid.deepCopy();
+        ((ObjectNode) fractionalRequestId.path("params")).put("requestId", 1.5);
+        GatewayResponse badRequestId = new McpGatewayHandler().handle(
+                rawRequest("notifications/cancelled", fractionalRequestId));
+        assertThat(badRequestId.status()).isEqualTo(400);
+        assertThat(JSON.readTree(badRequestId.body()).path("error").path("message").asText())
+                .contains("requestId");
+
+        ObjectNode badReason = valid.deepCopy();
+        ((ObjectNode) badReason.path("params")).put("reason", 42);
+        GatewayResponse badReasonResponse = new McpGatewayHandler().handle(
+                rawRequest("notifications/cancelled", badReason));
+        assertThat(badReasonResponse.status()).isEqualTo(400);
+        assertThat(JSON.readTree(badReasonResponse.body()).path("error").path("message").asText())
+                .contains("reason");
+
+        ObjectNode badSubscriptionId = valid.deepCopy();
+        ((ObjectNode) badSubscriptionId.path("params").path("_meta"))
+                .put("io.modelcontextprotocol/subscriptionId", 2.5);
+        GatewayResponse badSubscription = new McpGatewayHandler().handle(
+                rawRequest("notifications/cancelled", badSubscriptionId));
+        assertThat(badSubscription.status()).isEqualTo(400);
+        assertThat(JSON.readTree(badSubscription.body()).path("error").path("message").asText())
+                .contains("subscriptionId");
+    }
+
+    @Test
     void unknownMethodUsesHttp404AndJsonRpcMethodNotFound() throws Exception {
         GatewayResponse response = new McpGatewayHandler().handle(request(
                 "clever/unknown", Map.of(), Map.of(), "2026-07-28"));
@@ -660,6 +724,16 @@ class McpGatewayHandlerTest {
         meta.put("io.modelcontextprotocol/protocolVersion", McpGatewayHandler.PROTOCOL_VERSION);
         meta.putObject("io.modelcontextprotocol/clientCapabilities");
         return meta;
+    }
+
+    private static GatewayRequest rawRequest(String method, ObjectNode rpc) {
+        return new GatewayRequest(
+                "POST",
+                "/mcp",
+                "",
+                baseHeaders(method),
+                rpc.toString().getBytes(StandardCharsets.UTF_8),
+                null);
     }
 
     private static GatewayRequest requestWithMeta(String method, ObjectNode meta) {
