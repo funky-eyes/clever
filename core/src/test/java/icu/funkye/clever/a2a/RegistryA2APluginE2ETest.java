@@ -80,6 +80,54 @@ class RegistryA2APluginE2ETest {
     }
 
     @Test
+    void a2aToolRejectsArgumentsThatViolateAdvertisedInputSchemaBeforeNetwork() throws Exception {
+        AtomicInteger network = new AtomicInteger();
+        HttpServer http = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        http.createContext("/a2a", exchange -> {
+            network.incrementAndGet();
+            exchange.sendResponseHeaders(500, -1);
+            exchange.close();
+        });
+        http.start();
+        try {
+            A2AAgentRecord agent = new A2AAgentRecord(
+                    "a1", "planner", "http://127.0.0.1:" + http.getAddress().getPort() + "/a2a",
+                    "jsonrpc", "1.0", null, List.of(), "none", null, List.of(), 2_000L,
+                    true, Visibility.PUBLIC, null, null, 1, 1, 0);
+            A2AExecutor executor = new A2AExecutor(
+                    HttpClient.newHttpClient(), Duration.ofSeconds(2), 64 * 1024,
+                    new UpstreamTargetPolicy(Set.of("127.0.0.1"), false));
+            try (PluginPipeline pipeline = PluginPipeline.disabled()) {
+                RegistryMcpGatewayService service = service(agent, executor, pipeline);
+
+                ObjectNode missingParams = JSON.createObjectNode();
+                missingParams.put("method", "SendMessage");
+                ObjectNode request = JSON.createObjectNode();
+                request.set("arguments", missingParams);
+                assertThatThrownBy(() -> service.callTool("a2a_planner", request, request()))
+                        .isInstanceOf(McpServiceException.class)
+                        .satisfies(error -> assertThat(((McpServiceException) error).code()).isEqualTo(-32602))
+                        .hasMessageContaining("inputSchema")
+                        .hasMessageContaining("required");
+
+                ObjectNode badMethod = JSON.createObjectNode();
+                badMethod.put("method", 42);
+                badMethod.putObject("params");
+                ObjectNode second = JSON.createObjectNode();
+                second.set("arguments", badMethod);
+                assertThatThrownBy(() -> service.callTool("a2a_planner", second, request()))
+                        .isInstanceOf(McpServiceException.class)
+                        .hasMessageContaining("inputSchema")
+                        .hasMessageContaining("type");
+
+                assertThat(network).hasValue(0);
+            }
+        } finally {
+            http.stop(0);
+        }
+    }
+
+    @Test
     void agentHooksTransformParamsRefilterHeadersAndPostFailureIsFailOpen() throws Exception {
         AtomicInteger network = new AtomicInteger();
         AtomicReference<JsonNode> receivedBody = new AtomicReference<>();
