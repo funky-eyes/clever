@@ -190,6 +190,22 @@ class McpGatewayHandlerTest {
     }
 
     @Test
+    void nonEmptyTasksExtensionCapabilityUsesInvalidParams() throws Exception {
+        ObjectNode meta = modernMeta();
+        ((ObjectNode) meta.get("io.modelcontextprotocol/clientCapabilities"))
+                .putObject("extensions")
+                .putObject("io.modelcontextprotocol/tasks")
+                .put("unsupported", true);
+
+        GatewayResponse response = new McpGatewayHandler().handle(requestWithMeta("tools/list", meta));
+
+        assertThat(response.status()).isEqualTo(400);
+        JsonNode body = JSON.readTree(response.body());
+        assertThat(body.path("error").path("code").asInt()).isEqualTo(-32602);
+        assertThat(body.path("error").path("message").asText()).contains("must be an empty object");
+    }
+
+    @Test
     void malformedKnownClientCapabilitiesUseInvalidParams() throws Exception {
         ObjectNode scalarRootMeta = modernMeta();
         ((ObjectNode) scalarRootMeta.get("io.modelcontextprotocol/clientCapabilities"))
