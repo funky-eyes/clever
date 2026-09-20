@@ -229,6 +229,29 @@ class McpUpstreamResponseStrictParsingTest {
     }
 
     @Test
+    void requestScopedSseRejectsResponsesForOtherIds() {
+        String foreign = "{\"jsonrpc\":\"2.0\",\"id\":\"foreign\","
+                + "\"result\":{\"resultType\":\"complete\",\"tools\":[],"
+                + "\"ttlMs\":0,\"cacheScope\":\"private\"}}";
+        String stream = "data: " + foreign + "\n\n" + "data: " + completeResponse() + "\n\n";
+
+        assertThatThrownBy(() -> invokeResponse("text/event-stream", stream))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("request-scoped SSE response id mismatch");
+    }
+
+    @Test
+    void requestScopedSseRejectsNumericResponseIdForStringRequestId() {
+        String foreign = "{\"jsonrpc\":\"2.0\",\"id\":1,"
+                + "\"result\":{\"resultType\":\"complete\",\"tools\":[],"
+                + "\"ttlMs\":0,\"cacheScope\":\"private\"}}";
+
+        assertThatThrownBy(() -> invokeResponse("text/event-stream", "data: " + foreign + "\n\n"))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("request-scoped SSE response id mismatch");
+    }
+
+    @Test
     void sseStreamRejectsMoreThanOneFinalResponseForTheRequest() {
         String first = completeResponse();
         String second = "{\"jsonrpc\":\"2.0\",\"id\":\"1\","
