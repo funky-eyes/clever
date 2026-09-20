@@ -144,7 +144,7 @@ class McpUpstreamResponseStrictParsingTest {
     @Test
     void arbitrarilyLargeNonNegativeIntegerTtlRemainsSchemaValid() throws Exception {
         String body = "{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"result\":"
-                + "{\"resultType\":\"complete\","
+                + "{\"resultType\":\"complete\",\"tools\":[],"
                 + "\"ttlMs\":123456789012345678901234567890,"
                 + "\"cacheScope\":\"private\"}}";
 
@@ -273,6 +273,6 @@ class McpUpstreamResponseStrictParsingTest {
 
     private static String completeResponse() {
         return "{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"result\":"
-                + "{\"resultType\":\"complete\",\"ttlMs\":0,\"cacheScope\":\"private\"}}";
+                + "{\"resultType\":\"complete\",\"tools\":[],\"ttlMs\":0,\"cacheScope\":\"private\"}}";
     }
 }
