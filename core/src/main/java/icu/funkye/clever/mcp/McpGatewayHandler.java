@@ -222,9 +222,17 @@ public final class McpGatewayHandler implements GatewayHandler {
     private static ObjectNode cacheableResult(JsonNode id, JsonNode value) {
         ObjectNode response = result(id, value);
         JsonNode result = response.get("result");
-        if (result instanceof ObjectNode object) {
-            if (!object.has("ttlMs")) object.put("ttlMs", CACHE_TTL_MS);
-            if (!object.has("cacheScope")) object.put("cacheScope", "private");
+        if (result instanceof ObjectNode object
+                && "complete".equals(object.path("resultType").asText())) {
+            JsonNode ttlMs = object.get("ttlMs");
+            if (ttlMs == null || !ttlMs.isIntegralNumber() || ttlMs.bigIntegerValue().signum() < 0) {
+                object.put("ttlMs", CACHE_TTL_MS);
+            }
+            JsonNode cacheScope = object.get("cacheScope");
+            if (cacheScope == null || !cacheScope.isTextual()
+                    || !("private".equals(cacheScope.asText()) || "public".equals(cacheScope.asText()))) {
+                object.put("cacheScope", "private");
+            }
         }
         return response;
     }
