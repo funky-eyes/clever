@@ -23,9 +23,11 @@ class McpMrtrRetryValidationTest {
                 .put("action", "accept")
                 .putObject("content")
                 .put("answer", "yes");
-        inputResponses.putObject("sample")
-                .put("model", "model-1")
-                .put("stopReason", "endTurn");
+        ObjectNode sample = inputResponses.putObject("sample");
+        sample.put("model", "model-1");
+        sample.put("role", "assistant");
+        sample.putObject("content").put("type", "text").put("text", "sampled");
+        sample.put("stopReason", "endTurn");
         inputResponses.putObject("roots")
                 .putArray("roots")
                 .addObject()
@@ -77,8 +79,15 @@ class McpMrtrRetryValidationTest {
         ObjectNode scalarResponse = baseParams("tasks/update", "task-1");
         scalarResponse.putObject("inputResponses").put("answer", "invalid");
 
+        ObjectNode unknownObjectResponse = baseParams("tasks/update", "task-1");
+        unknownObjectResponse.putObject("inputResponses")
+                .putObject("answer")
+                .put("vendorField", "not-an-input-response");
+
         assertProtocolInvalid(request("tasks/update", "task-1", withState), "Invalid tasks/update params");
         assertProtocolInvalid(request("tasks/update", "task-1", scalarResponse), "Invalid tasks/update params");
+        assertProtocolInvalid(request("tasks/update", "task-1", unknownObjectResponse),
+                "must match an MCP input response result");
     }
 
     @Test
@@ -100,10 +109,16 @@ class McpMrtrRetryValidationTest {
         ObjectNode scalarEntry = baseParams("tools/call", "helper");
         scalarEntry.putObject("inputResponses").put("answer", "not-a-bare-response");
 
+        ObjectNode invalidBareResult = baseParams("tools/call", "helper");
+        invalidBareResult.putObject("inputResponses")
+                .putObject("answer")
+                .put("model", "missing-role-and-content");
+
         for (GatewayRequest malformed : List.of(
                 request("tools/call", "helper", numericState),
                 request("tools/call", "helper", arrayResponses),
-                request("tools/call", "helper", scalarEntry))) {
+                request("tools/call", "helper", scalarEntry),
+                request("tools/call", "helper", invalidBareResult))) {
             assertProtocolInvalid(malformed, "Invalid MRTR retry params");
         }
     }
