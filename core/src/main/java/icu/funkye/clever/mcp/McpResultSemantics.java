@@ -367,8 +367,8 @@ public final class McpResultSemantics {
         requireOptionalTextual(resource, "description", "MCP resource");
         requireOptionalTextual(resource, "mimeType", "MCP resource");
         JsonNode size = resource.get("size");
-        if (size != null && (!size.isIntegralNumber() || size.bigIntegerValue().signum() < 0)) {
-            throw invalidCompleteResult(method, "resource size must be a non-negative integer");
+        if (size != null && !size.isNumber()) {
+            throw invalidCompleteResult(method, "resource size must be a number");
         }
         validateAnnotations(resource.get("annotations"), "MCP resource annotations");
         validateIcons(resource, "MCP resource");
@@ -476,9 +476,9 @@ public final class McpResultSemantics {
                 requireOptionalTextual(content, "mimeType", context + " resource_link block");
                 validateIcons(content, context + " resource_link block");
                 JsonNode size = content.get("size");
-                if (size != null && (!size.isIntegralNumber() || size.bigIntegerValue().signum() < 0)) {
+                if (size != null && !size.isNumber()) {
                     throw new McpServiceException(-32603,
-                            context + " resource_link block size must be a non-negative integer");
+                            context + " resource_link block size must be a number");
                 }
             }
             case "resource" -> {
