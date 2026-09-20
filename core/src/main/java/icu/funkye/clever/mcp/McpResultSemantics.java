@@ -964,10 +964,18 @@ public final class McpResultSemantics {
             throw inputRequestError(taskContext,
                     "sampling/createMessage tool inputSchema must have root type=object");
         }
+        requireEmbeddedOptionalString(inputSchema, "$schema", taskContext,
+                "sampling/createMessage tool inputSchema");
+        requireEmbeddedOptionalString(tool, "title", taskContext, "sampling/createMessage tool");
+        requireEmbeddedOptionalString(tool, "description", taskContext, "sampling/createMessage tool");
         JsonNode outputSchema = tool.get("outputSchema");
-        if (outputSchema != null && !outputSchema.isObject()) {
-            throw inputRequestError(taskContext,
-                    "sampling/createMessage tool outputSchema must be an object");
+        if (outputSchema != null) {
+            if (!outputSchema.isObject()) {
+                throw inputRequestError(taskContext,
+                        "sampling/createMessage tool outputSchema must be an object");
+            }
+            requireEmbeddedOptionalString(outputSchema, "$schema", taskContext,
+                    "sampling/createMessage tool outputSchema");
         }
         try {
             validateToolAnnotations(tool.get("annotations"));
