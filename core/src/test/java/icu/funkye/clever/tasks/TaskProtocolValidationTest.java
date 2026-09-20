@@ -70,6 +70,21 @@ class TaskProtocolValidationTest {
     }
 
     @Test
+    void taskTimingFieldsMustStayWithinMcpSafeIntegerRange() {
+        ObjectNode tooLargeTtl = task("working");
+        tooLargeTtl.put("ttlMs", 9_007_199_254_740_992L);
+        assertThatThrownBy(() -> TaskProxyService.validateTaskShape(tooLargeTtl, true))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("safe integer");
+
+        ObjectNode tooLargePoll = task("working");
+        tooLargePoll.put("pollIntervalMs", 9_007_199_254_740_992L);
+        assertThatThrownBy(() -> TaskProxyService.validateTaskShape(tooLargePoll, true))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("safe integer");
+    }
+
+    @Test
     void nullableTtlAndOptionalPollIntervalAreValid() throws Exception {
         ObjectNode working = task("working");
         working.putNull("ttlMs");
