@@ -70,6 +70,27 @@ class McpUpstreamGovernanceOutcomeTest {
     }
 
     @Test
+    void http200TaskWithoutNegotiatedCapabilityCountsAsCircuitFailure() throws Exception {
+        RecordingStore store = new RecordingStore();
+        try (Harness harness = harness(store, request -> response(request,
+                "\"result\":{\"resultType\":\"task\",\"taskId\":\"task-1\","
+                        + "\"status\":\"working\",\"createdAt\":\"2026-09-20T00:00:00Z\","
+                        + "\"lastUpdatedAt\":\"2026-09-20T00:00:01Z\",\"ttlMs\":60000}"))) {
+            JsonNode params = JSON.createObjectNode()
+                    .put("name", "helper")
+                    .set("arguments", JSON.createObjectNode());
+            assertThatThrownBy(() -> harness.client().invoke(
+                    harness.gateway(), "tools/call", "helper", params, null))
+                    .isInstanceOfSatisfying(McpServiceException.class, failure -> {
+                        assertThat(failure.code()).isEqualTo(-32021);
+                        assertThat(failure.data().path("requiredCapabilities")
+                                .path("extensions").path("io.modelcontextprotocol/tasks").isObject()).isTrue();
+                    });
+        }
+        assertThat(store.outcomes).containsExactly(false);
+    }
+
+    @Test
     void http200ValidCompleteResponseCountsAsCircuitSuccess() throws Exception {
         RecordingStore store = new RecordingStore();
         try (Harness harness = harness(store, request -> response(request,
