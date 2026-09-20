@@ -232,6 +232,41 @@ class McpGatewayHandlerTest {
     }
 
     @Test
+    void clientInfoUsesFullImplementationWireShape() throws Exception {
+        ObjectNode validMeta = modernMeta();
+        ObjectNode valid = validMeta.putObject("io.modelcontextprotocol/clientInfo");
+        valid.put("name", "client");
+        valid.put("version", "1.0");
+        valid.put("websiteUrl", "https://example.test/client");
+        valid.putArray("icons").addObject()
+                .put("src", "data:image/png;base64,AQID")
+                .put("theme", "dark");
+        GatewayResponse validResponse = new McpGatewayHandler().handle(requestWithMeta("tools/list", validMeta));
+        assertThat(validResponse.status()).isEqualTo(200);
+
+        ObjectNode badWebsiteMeta = modernMeta();
+        badWebsiteMeta.putObject("io.modelcontextprotocol/clientInfo")
+                .put("name", "client")
+                .put("version", "1.0")
+                .put("websiteUrl", "relative/client");
+
+        ObjectNode badIconMeta = modernMeta();
+        ObjectNode badIconClient = badIconMeta.putObject("io.modelcontextprotocol/clientInfo");
+        badIconClient.put("name", "client");
+        badIconClient.put("version", "1.0");
+        badIconClient.putArray("icons").addObject()
+                .put("src", "https://example.test/icon.png")
+                .put("theme", "auto");
+
+        for (ObjectNode meta : List.of(badWebsiteMeta, badIconMeta)) {
+            GatewayResponse response = new McpGatewayHandler().handle(requestWithMeta("tools/list", meta));
+            assertThat(response.status()).isEqualTo(400);
+            assertThat(JSON.readTree(response.body()).path("error").path("code").asInt())
+                    .isEqualTo(-32602);
+        }
+    }
+
+    @Test
     void inputRequiredMissingClientCapabilityUsesHttp400() throws Exception {
         ObjectNode inputRequired = JSON.createObjectNode().put("resultType", "input_required");
         ObjectNode elicitationParams = inputRequired.putObject("inputRequests")
