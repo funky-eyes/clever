@@ -153,6 +153,22 @@ class McpUpstreamResponseStrictParsingTest {
     }
 
     @Test
+    void completeListResultRequiresToolsArrayAndStringCursor() {
+        for (String result : List.of(
+                "{\"resultType\":\"complete\",\"ttlMs\":0,\"cacheScope\":\"private\"}",
+                "{\"resultType\":\"complete\",\"tools\":{},\"ttlMs\":0,\"cacheScope\":\"private\"}",
+                "{\"resultType\":\"complete\",\"tools\":[],\"nextCursor\":42,"
+                        + "\"ttlMs\":0,\"cacheScope\":\"private\"}")) {
+            String body = "{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"result\":" + result + "}";
+
+            assertThatThrownBy(() -> invokeResponse("application/json", body))
+                    .as(result)
+                    .isInstanceOf(McpServiceException.class)
+                    .hasMessageContaining("invalid tools/list result");
+        }
+    }
+
+    @Test
     void malformedResultMetadataIsRejected() {
         for (String result : List.of(
                 "{\"resultType\":\"complete\",\"_meta\":\"invalid\"}",
