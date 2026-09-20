@@ -115,10 +115,36 @@ public final class TaskProxyService {
      * Clever task envelope, so synchronous tool results cannot be accidentally deleted.
      */
     public boolean discardBoundTaskIfPresent(JsonNode result) throws Exception {
+        return discardBoundTaskIfPresent(result, null);
+    }
+
+    public boolean discardBoundTaskIfPresent(JsonNode result, GatewayRequest request) throws Exception {
         if (result == null || !"task".equals(result.path("resultType").asText())) return false;
         JsonNode id = result.get("taskId");
         if (id == null || !id.isTextual() || id.asText().isBlank()) return false;
-        return tasks.delete(id.asText());
+        String cleverTaskId = id.asText();
+        TaskBinding binding = tasks.get(cleverTaskId).orElse(null);
+        if (binding != null && request != null && TaskBinding.PROVIDER_MCP_GATEWAY.equals(binding.providerType())) {
+            cancelUpstreamBestEffort(binding, request);
+        }
+        return tasks.delete(cleverTaskId);
+    }
+
+    private void cancelUpstreamBestEffort(TaskBinding binding, GatewayRequest request) {
+        if (upstream == null || registry == null || binding == null || request == null) return;
+        try {
+            ObjectNode params = JSON.createObjectNode();
+            params.put("taskId", binding.upstreamTaskId());
+            JsonNode originalParams = requestParams(request);
+            JsonNode meta = originalParams.get("_meta");
+            if (meta != null && meta.isObject()) params.set("_meta", meta.deepCopy());
+            JsonNode result = upstream.invoke(requireGateway(binding.gatewayId()), "tasks/cancel",
+                    binding.upstreamTaskId(), params, request);
+            requireCompleteAck(result, "tasks/cancel");
+        } catch (Exception ignored) {
+            // The client will never receive this task handle after policy rejection. Cancellation is best-effort;
+            // local routing state must still be deleted so a failed upstream cancel cannot resurrect the task.
+        }
     }
 
     public JsonNode get(JsonNode params, GatewayRequest request, String serverId) throws Exception {
