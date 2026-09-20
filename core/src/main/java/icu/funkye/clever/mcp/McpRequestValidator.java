@@ -371,9 +371,9 @@ final class McpRequestValidator {
         }
 
         JsonNode progressToken = meta.get("progressToken");
-        if (progressToken != null && !(progressToken.isTextual() || progressToken.isNumber())) {
+        if (progressToken != null && !validRequestId(progressToken)) {
             throw new McpProtocolException(400, -32602,
-                    "_meta.progressToken must be a string or number", id);
+                    "_meta.progressToken must be a string or integer", id);
         }
 
         JsonNode logLevel = meta.get("io.modelcontextprotocol/logLevel");
