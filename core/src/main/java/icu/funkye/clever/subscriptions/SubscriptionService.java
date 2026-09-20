@@ -186,20 +186,24 @@ public final class SubscriptionService implements AutoCloseable {
         LinkedHashSet<String> taskIds = new LinkedHashSet<>();
         JsonNode requestedTasks = notifications.get("taskIds");
         if (requestedTasks != null && !requestedTasks.isNull()) {
-            if (!tasks.available()) {
-                throw new McpServiceException(-32602,
-                        "taskIds subscriptions are unavailable until CLEVER_ENCRYPTION_KEY is configured");
+            if (!requestedTasks.isArray()) {
+                throw new McpServiceException(-32602, "taskIds must be an array of strings");
             }
-            TaskCapability.require(params);
-            if (!requestedTasks.isArray()) throw new McpServiceException(-32602, "taskIds must be an array of strings");
-            for (JsonNode item : requestedTasks) {
-                if (!item.isTextual() || item.asText().isBlank()) {
-                    throw new McpServiceException(-32602, "taskIds must contain non-empty strings");
+            if (!requestedTasks.isEmpty()) {
+                if (!tasks.available()) {
+                    throw new McpServiceException(-32602,
+                            "taskIds subscriptions are unavailable until CLEVER_ENCRYPTION_KEY is configured");
                 }
-                String id = item.asText();
-                ObjectNode taskParams = taskParams(id, params.path("_meta"));
-                taskProxy.requireAuthorized(taskParams, request, server == null ? null : server.id());
-                taskIds.add(id);
+                TaskCapability.require(params);
+                for (JsonNode item : requestedTasks) {
+                    if (!item.isTextual() || item.asText().isBlank()) {
+                        throw new McpServiceException(-32602, "taskIds must contain non-empty strings");
+                    }
+                    String id = item.asText();
+                    ObjectNode taskParams = taskParams(id, params.path("_meta"));
+                    taskProxy.requireAuthorized(taskParams, request, server == null ? null : server.id());
+                    taskIds.add(id);
+                }
             }
         }
         return new SubscriptionFilter(tools, prompts, resources, resourceSubscriptions, taskIds);
