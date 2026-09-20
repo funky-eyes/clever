@@ -753,7 +753,12 @@ public final class McpResultSemantics {
             String method, JsonNode params, boolean taskContext) throws McpServiceException {
         switch (method) {
             case "roots/list" -> {
-                // The request has no required params. Preserve any object-valued extension params.
+                // The request has no required params. Preserve extension params, but any declared _meta
+                // still uses the shared MCP metadata key grammar.
+                JsonNode meta = params == null ? null : params.get("_meta");
+                if (meta != null && !McpMetadataSemantics.validMetaObject(meta)) {
+                    throw inputRequestError(taskContext, "roots/list params._meta is invalid");
+                }
             }
             case "sampling/createMessage" -> validateSamplingRequest(params, taskContext);
             case "elicitation/create" -> validateElicitationRequest(params, taskContext);
