@@ -258,6 +258,30 @@ class McpGatewayHandlerTest {
     }
 
     @Test
+    void malformedLocalResultMetaIsRejectedBeforeServerInfoStamp() throws Exception {
+        ObjectNode scalarMeta = JSON.createObjectNode().put("resultType", "complete");
+        scalarMeta.put("_meta", "invalid");
+
+        ObjectNode invalidKey = JSON.createObjectNode().put("resultType", "complete");
+        invalidKey.putObject("_meta").put("bad//key", true);
+
+        for (ObjectNode result : List.of(scalarMeta, invalidKey)) {
+            McpGatewayHandler handler = new McpGatewayHandler(toolResultService(result));
+
+            GatewayResponse response = handler.handle(request(
+                    "tools/call",
+                    Map.of("name", "helper", "arguments", Map.of()),
+                    Map.of("mcp-name", List.of("helper")),
+                    "2026-07-28"));
+
+            JsonNode body = JSON.readTree(response.body());
+            assertThat(response.status()).isEqualTo(200);
+            assertThat(body.path("error").path("code").asInt()).isEqualTo(-32603);
+            assertThat(body.path("error").path("message").asText()).contains("result _meta");
+        }
+    }
+
+    @Test
     void explicitNullClientInfoUsesInvalidParams() throws Exception {
         ObjectNode meta = modernMeta();
         meta.putNull("io.modelcontextprotocol/clientInfo");
