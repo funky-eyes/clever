@@ -31,6 +31,14 @@ public final class McpResultSemantics {
         if (!McpMetadataSemantics.validMetaObject(meta)) {
             throw new McpServiceException(-32603, "MCP result _meta is invalid");
         }
+        JsonNode serverInfo = meta.get("io.modelcontextprotocol/serverInfo");
+        if (serverInfo != null
+                && (!serverInfo.isObject()
+                || !serverInfo.path("name").isTextual()
+                || !serverInfo.path("version").isTextual())) {
+            throw new McpServiceException(-32603,
+                    "MCP result _meta.io.modelcontextprotocol/serverInfo must contain string name and version");
+        }
     }
 
     /** Enforce MCP 2026-07-28 cache hint shape for cacheable methods. */
