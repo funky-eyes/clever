@@ -193,6 +193,10 @@ public final class McpResultSemantics {
             throw new McpServiceException(-32603, "Task statusMessage must be a string");
         }
 
+        // CreateTaskResult contains only the base Task shape. Status-specific payloads are required by
+        // DetailedTask on tasks/get / notifications/tasks, not by the initial task handle.
+        if (createResult) return;
+
         switch (statusNode.asText()) {
             case "input_required" -> validateTaskInputRequests(task.get("inputRequests"));
             case "completed" -> {
