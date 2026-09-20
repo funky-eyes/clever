@@ -111,6 +111,50 @@ class McpResultSemanticsTest {
     }
 
     @Test
+    void validatesCoreContentBlockAndResourceUnionShapes() throws Exception {
+        ObjectNode resourceRead = JSON.createObjectNode().put("resultType", "complete");
+        resourceRead.putArray("contents").addObject()
+                .put("uri", "demo://resource")
+                .put("text", "hello")
+                .put("blob", "aGVsbG8=");
+        McpResultSemantics.validateMethodResultShape("resources/read", resourceRead);
+
+        ObjectNode relativeResource = JSON.createObjectNode().put("resultType", "complete");
+        relativeResource.putArray("contents").addObject().put("uri", "relative/path").put("text", "bad");
+        assertThatThrownBy(() -> McpResultSemantics.validateMethodResultShape("resources/read", relativeResource))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("absolute URI");
+
+        ObjectNode tool = JSON.createObjectNode().put("resultType", "complete");
+        tool.putArray("content").addObject().put("type", "text").put("text", "ok");
+        tool.put("isError", false);
+        McpResultSemantics.validateMethodResultShape("tools/call", tool);
+
+        ObjectNode badImage = JSON.createObjectNode().put("resultType", "complete");
+        badImage.putArray("content").addObject().put("type", "image").put("data", "AQID");
+        assertThatThrownBy(() -> McpResultSemantics.validateMethodResultShape("tools/call", badImage))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("mimeType");
+
+        ObjectNode unknownContent = JSON.createObjectNode().put("resultType", "complete");
+        unknownContent.putArray("content").addObject().put("type", "future-unknown");
+        assertThatThrownBy(() -> McpResultSemantics.validateMethodResultShape("tools/call", unknownContent))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("unsupported type");
+
+        ObjectNode prompt = JSON.createObjectNode().put("resultType", "complete");
+        ObjectNode message = prompt.putArray("messages").addObject();
+        message.put("role", "assistant");
+        message.putObject("content").put("type", "text").put("text", "hello");
+        McpResultSemantics.validateMethodResultShape("prompts/get", prompt);
+
+        message.put("role", "system");
+        assertThatThrownBy(() -> McpResultSemantics.validateMethodResultShape("prompts/get", prompt))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("role");
+    }
+
+    @Test
     void acceptsEmbeddedInputRequestsAndOpaqueStateWithoutInterpretingState() throws Exception {
         ObjectNode result = inputRequiredOnly();
         ObjectNode requests = result.putObject("inputRequests");
