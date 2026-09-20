@@ -382,7 +382,11 @@ public final class McpUpstreamClient {
             McpResultSemantics.validateInputRequiredResult(method, result);
             return;
         }
-        if (!("complete".equals(resultType) || ("task".equals(resultType) && "tools/call".equals(method)))) {
+        if ("complete".equals(resultType)) {
+            McpResultSemantics.validateCompleteResultShape(method, result);
+            return;
+        }
+        if (!("task".equals(resultType) && "tools/call".equals(method))) {
             throw new McpServiceException(-32603, "Upstream returned invalid resultType for " + method);
         }
     }
