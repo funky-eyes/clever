@@ -51,6 +51,8 @@ class McpAppsUnlistedResourceUpstreamRoutingTest {
                 response.set("id", request.get("id").deepCopy());
                 ObjectNode result = response.putObject("result");
                 result.put("resultType", "complete");
+                result.put("ttlMs", 0);
+                result.put("cacheScope", "private");
                 ObjectNode content = result.putArray("contents").addObject();
                 content.put("uri", URI);
                 content.put("mimeType", McpAppsPolicy.RESOURCE_MIME_TYPE);
