@@ -215,6 +215,7 @@ public final class McpGatewayHandler implements GatewayHandler {
     private static JsonNode protocolResult(String method, JsonNode params, JsonNode value)
             throws McpServiceException {
         McpResultSemantics.validateResultMeta(value);
+        McpResultSemantics.validateCompleteResultShape(method, value);
         McpResultSemantics.requireInputRequestCapabilities(method, params, value);
         return value;
     }
