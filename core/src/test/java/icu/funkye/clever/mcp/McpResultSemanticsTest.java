@@ -499,6 +499,25 @@ class McpResultSemanticsTest {
     }
 
     @Test
+    void embeddedRootsMetadataUsesSharedMetaGrammar() throws Exception {
+        ObjectNode valid = inputRequiredOnly();
+        valid.putObject("inputRequests")
+                .putObject("roots")
+                .put("method", "roots/list")
+                .putObject("params")
+                .putObject("_meta")
+                .put("com.example/trace", "ok");
+        McpResultSemantics.validateInputRequiredResult("tools/call", valid);
+
+        ObjectNode invalid = valid.deepCopy();
+        ((ObjectNode) invalid.path("inputRequests").path("roots").path("params").path("_meta"))
+                .put("bad//key", true);
+        assertThatThrownBy(() -> McpResultSemantics.validateInputRequiredResult("tools/call", invalid))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("roots/list params._meta");
+    }
+
+    @Test
     void acceptsValidUrlElicitationAndSamplingOptions() throws Exception {
         ObjectNode result = inputRequiredOnly();
         ObjectNode requests = result.putObject("inputRequests");
