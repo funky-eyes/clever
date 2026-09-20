@@ -109,8 +109,6 @@ class PluginPipelinePromptResourceTest {
             ObjectNode missingUri = resourceResult(JSON.createObjectNode().put("text", "hello"));
             ObjectNode blankUri = resourceResult(JSON.createObjectNode().put("uri", " ").put("text", "hello"));
             ObjectNode missingPayload = resourceResult(JSON.createObjectNode().put("uri", "demo://r"));
-            ObjectNode duplicatePayload = resourceResult(JSON.createObjectNode()
-                    .put("uri", "demo://r").put("text", "hello").put("blob", "aGVsbG8="));
             ObjectNode wrongTextContent = JSON.createObjectNode().put("uri", "demo://r");
             wrongTextContent.set("text", JSON.createObjectNode());
             ObjectNode wrongText = resourceResult(wrongTextContent);
@@ -121,7 +119,7 @@ class PluginPipelinePromptResourceTest {
                     .put("uri", "demo://r").put("text", "hello").put("mimeType", 1));
 
             for (ObjectNode malformed : List.of(nonObject, missingUri, blankUri, missingPayload,
-                    duplicatePayload, wrongText, wrongBlob, wrongMime)) {
+                    wrongText, wrongBlob, wrongMime)) {
                 assertThatThrownBy(() -> p.afterResource("demo://r", malformed, null, "s", "model"))
                         .as(malformed.toString())
                         .isInstanceOf(IllegalArgumentException.class);
@@ -129,15 +127,18 @@ class PluginPipelinePromptResourceTest {
         }
     }
 
-    @Test void disabledPipelineAcceptsWellFormedTextAndBlobContents() throws Exception {
+    @Test void disabledPipelineAcceptsWellFormedTextBlobAndUnionContents() throws Exception {
         try (PluginPipeline p = PluginPipeline.disabled()) {
             ObjectNode text = resourceResult(JSON.createObjectNode()
                     .put("uri", "demo://text").put("mimeType", "text/plain").put("text", "hello"));
             ObjectNode blob = resourceResult(JSON.createObjectNode()
                     .put("uri", "demo://blob").put("mimeType", "application/octet-stream").put("blob", "AQID"));
+            ObjectNode both = resourceResult(JSON.createObjectNode()
+                    .put("uri", "demo://both").put("text", "hello").put("blob", "aGVsbG8="));
 
             assertThat(p.afterResource("demo://text", text, null, "s", "model")).isEqualTo(text);
             assertThat(p.afterResource("demo://blob", blob, null, "s", "model")).isEqualTo(blob);
+            assertThat(p.afterResource("demo://both", both, null, "s", "model")).isEqualTo(both);
         }
     }
 
@@ -147,7 +148,7 @@ class PluginPipelinePromptResourceTest {
             public Set<PluginHook> hooks(){return Set.of(PluginHook.RESOURCE_POST_FETCH);}
             public PluginDecision onResourcePostFetch(ResourcePostFetchContext c){
                 ObjectNode v=(ObjectNode)c.content().deepCopy();
-                v.put("blob","aGVsbG8=");
+                v.put("text", 42);
                 return PluginDecision.allow(v);
             }
         };
@@ -155,7 +156,7 @@ class PluginPipelinePromptResourceTest {
             ObjectNode result=resourceResult(JSON.createObjectNode().put("uri","demo://r").put("text","hello"));
             assertThatThrownBy(() -> p.afterResource("demo://r", result, null, "s", "model"))
                     .isInstanceOf(IllegalArgumentException.class)
-                    .hasMessageContaining("exactly one");
+                    .hasMessageContaining("text must be a string");
         }
     }
 
