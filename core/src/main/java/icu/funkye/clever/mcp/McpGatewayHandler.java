@@ -132,6 +132,11 @@ public final class McpGatewayHandler implements GatewayHandler {
             }
         }
 
+        if (!methodAdvertised(method, service.capabilities(request))) {
+            return observed(method, "client_error", started, GatewayResponse.json(404,
+                    rpcError(envelope.id(), -32601, "Method not found: " + method).toString()));
+        }
+
         try {
             ObjectNode response = switch (method) {
                 case "server/discover" -> discover(envelope.id(), request);
@@ -173,6 +178,26 @@ public final class McpGatewayHandler implements GatewayHandler {
             return observed(method, "internal_error", started,
                     GatewayResponse.json(200, rpcError(envelope.id(), -32603, "Gateway execution failed").toString()));
         }
+    }
+
+    static boolean methodAdvertised(String method, JsonNode capabilities) {
+        if (method == null) return false;
+        if ("server/discover".equals(method) || "subscriptions/listen".equals(method)) return true;
+        if (method.startsWith("tools/")) {
+            return capabilities != null && capabilities.path("tools").isObject();
+        }
+        if (method.startsWith("resources/")) {
+            return capabilities != null && capabilities.path("resources").isObject();
+        }
+        if (method.startsWith("prompts/")) {
+            return capabilities != null && capabilities.path("prompts").isObject();
+        }
+        if (method.startsWith("tasks/")) {
+            JsonNode tasks = capabilities == null ? null
+                    : capabilities.path("extensions").path(TaskCapability.EXTENSION_ID);
+            return tasks != null && tasks.isObject() && tasks.isEmpty();
+        }
+        return true;
     }
 
     private GatewayResponse observed(String method, String outcome, long started, GatewayResponse response) {
