@@ -493,7 +493,7 @@ public final class McpResultSemantics {
         }
     }
 
-    private static void validateImplementation(JsonNode value, String context)
+    public static void validateImplementation(JsonNode value, String context)
             throws McpServiceException {
         if (value == null || !value.isObject()) {
             throw new McpServiceException(-32603, context + " must be an object");
