@@ -136,6 +136,21 @@ class McpResultSemanticsTest {
                 .isInstanceOf(McpServiceException.class)
                 .hasMessageContaining("mimeType");
 
+        ObjectNode resourceLink = JSON.createObjectNode().put("resultType", "complete");
+        resourceLink.putArray("content").addObject()
+                .put("type", "resource_link")
+                .put("uri", "demo://linked")
+                .put("name", "linked")
+                .put("size", -1);
+        McpResultSemantics.validateMethodResultShape("tools/call", resourceLink);
+
+        ObjectNode fractionalLinkSize = resourceLink.deepCopy();
+        ((ObjectNode) fractionalLinkSize.path("content").get(0)).put("size", 0.5);
+        assertThatThrownBy(() -> McpResultSemantics.validateMethodResultShape(
+                "tools/call", fractionalLinkSize))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("size must be an integer");
+
         ObjectNode unknownContent = JSON.createObjectNode().put("resultType", "complete");
         unknownContent.putArray("content").addObject().put("type", "future-unknown");
         assertThatThrownBy(() -> McpResultSemantics.validateMethodResultShape("tools/call", unknownContent))
@@ -308,13 +323,27 @@ class McpResultSemanticsTest {
                 .isInstanceOf(McpServiceException.class)
                 .hasMessageContaining("inputSchema");
 
+        ObjectNode badOutputDialect = tools.deepCopy();
+        ((ObjectNode) badOutputDialect.path("tools").get(0)).putObject("outputSchema").put("$schema", 42);
+        assertThatThrownBy(() -> McpResultSemantics.validateMethodResultShape("tools/list", badOutputDialect))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("outputSchema")
+                .hasMessageContaining("$schema");
+
         ObjectNode resources = JSON.createObjectNode().put("resultType", "complete");
         resources.putArray("resources").addObject()
                 .put("uri", "demo://resource")
                 .put("name", "resource")
-                .put("size", -0.5);
-        // MCP schema declares size as number only; sign/integrality are not hard constraints.
+                .put("size", -1);
+        // The wire schema requires an integer but does not impose a minimum.
         McpResultSemantics.validateMethodResultShape("resources/list", resources);
+
+        ObjectNode fractionalResourceSize = resources.deepCopy();
+        ((ObjectNode) fractionalResourceSize.path("resources").get(0)).put("size", 0.5);
+        assertThatThrownBy(() -> McpResultSemantics.validateMethodResultShape(
+                "resources/list", fractionalResourceSize))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("size must be an integer");
 
         ObjectNode missingResourceName = JSON.createObjectNode().put("resultType", "complete");
         missingResourceName.putArray("resources").addObject().put("uri", "demo://resource");
