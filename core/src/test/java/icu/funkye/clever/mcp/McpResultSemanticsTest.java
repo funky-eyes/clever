@@ -155,6 +155,53 @@ class McpResultSemanticsTest {
     }
 
     @Test
+    void validatesListDescriptorRequiredFieldsWithoutOverEnforcingShouldRules() throws Exception {
+        ObjectNode tools = JSON.createObjectNode().put("resultType", "complete");
+        ObjectNode tool = tools.putArray("tools").addObject();
+        tool.put("name", "name with spaces remains schema-valid");
+        tool.putObject("inputSchema").put("type", "object");
+        McpResultSemantics.validateMethodResultShape("tools/list", tools);
+
+        ObjectNode badTool = JSON.createObjectNode().put("resultType", "complete");
+        badTool.putArray("tools").addObject().put("name", "missing-schema");
+        assertThatThrownBy(() -> McpResultSemantics.validateMethodResultShape("tools/list", badTool))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("inputSchema");
+
+        ObjectNode resources = JSON.createObjectNode().put("resultType", "complete");
+        resources.putArray("resources").addObject()
+                .put("uri", "demo://resource")
+                .put("name", "resource");
+        McpResultSemantics.validateMethodResultShape("resources/list", resources);
+
+        ObjectNode missingResourceName = JSON.createObjectNode().put("resultType", "complete");
+        missingResourceName.putArray("resources").addObject().put("uri", "demo://resource");
+        assertThatThrownBy(() -> McpResultSemantics.validateMethodResultShape(
+                "resources/list", missingResourceName))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("name");
+
+        ObjectNode templates = JSON.createObjectNode().put("resultType", "complete");
+        templates.putArray("resourceTemplates").addObject()
+                .put("uriTemplate", "demo://resource/{id}")
+                .put("name", "template");
+        McpResultSemantics.validateMethodResultShape("resources/templates/list", templates);
+
+        ObjectNode prompts = JSON.createObjectNode().put("resultType", "complete");
+        ObjectNode prompt = prompts.putArray("prompts").addObject().put("name", "prompt");
+        prompt.putArray("arguments").addObject()
+                .put("name", "city")
+                .put("description", "City")
+                .put("required", true);
+        McpResultSemantics.validateMethodResultShape("prompts/list", prompts);
+
+        prompt.withArray("arguments").addObject().put("name", "bad").put("required", "yes");
+        assertThatThrownBy(() -> McpResultSemantics.validateMethodResultShape("prompts/list", prompts))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("required");
+    }
+
+    @Test
     void acceptsEmbeddedInputRequestsAndOpaqueStateWithoutInterpretingState() throws Exception {
         ObjectNode result = inputRequiredOnly();
         ObjectNode requests = result.putObject("inputRequests");
