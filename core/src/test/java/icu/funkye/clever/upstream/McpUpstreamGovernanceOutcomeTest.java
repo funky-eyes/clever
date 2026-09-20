@@ -134,6 +134,21 @@ class McpUpstreamGovernanceOutcomeTest {
     }
 
     @Test
+    void http200MalformedDiscoverCapabilitiesCountAsCircuitFailure() throws Exception {
+        RecordingStore store = new RecordingStore();
+        try (Harness harness = harness(store, request -> response(request,
+                "\"result\":{\"resultType\":\"complete\","
+                        + "\"supportedVersions\":[\"2026-07-28\"],"
+                        + "\"capabilities\":{\"tools\":{\"listChanged\":\"yes\"}},"
+                        + "\"ttlMs\":0,\"cacheScope\":\"private\"}"))) {
+            assertThatThrownBy(() -> harness.client().invoke(harness.gateway(), "server/discover"))
+                    .isInstanceOf(McpServiceException.class)
+                    .hasMessageContaining("listChanged");
+        }
+        assertThat(store.outcomes).containsExactly(false);
+    }
+
+    @Test
     void http200ValidCompleteResponseCountsAsCircuitSuccess() throws Exception {
         RecordingStore store = new RecordingStore();
         try (Harness harness = harness(store, request -> response(request,
