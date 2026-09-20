@@ -84,6 +84,33 @@ class McpResultSemanticsTest {
     }
 
     @Test
+    void taskResultRequiresPerRequestTasksCapability() throws Exception {
+        ObjectNode task = JSON.createObjectNode();
+        task.put("resultType", "task");
+        task.put("taskId", "task-1");
+        task.put("status", "working");
+        task.put("createdAt", "2026-09-20T00:00:00Z");
+        task.put("lastUpdatedAt", "2026-09-20T00:00:01Z");
+        task.put("ttlMs", 60_000);
+
+        ObjectNode params = JSON.createObjectNode();
+        ObjectNode capabilities = params.putObject("_meta")
+                .putObject("io.modelcontextprotocol/clientCapabilities");
+
+        assertThatThrownBy(() -> McpResultSemantics.requireResultCapabilities("tools/call", params, task))
+                .isInstanceOf(McpServiceException.class)
+                .satisfies(error -> {
+                    McpServiceException protocol = (McpServiceException) error;
+                    assertThat(protocol.code()).isEqualTo(-32021);
+                    assertThat(protocol.data().path("requiredCapabilities")
+                            .path("extensions").path("io.modelcontextprotocol/tasks").isObject()).isTrue();
+                });
+
+        capabilities.putObject("extensions").putObject("io.modelcontextprotocol/tasks");
+        McpResultSemantics.requireResultCapabilities("tools/call", params, task);
+    }
+
+    @Test
     void acceptsEmbeddedInputRequestsAndOpaqueStateWithoutInterpretingState() throws Exception {
         ObjectNode result = inputRequiredOnly();
         ObjectNode requests = result.putObject("inputRequests");
