@@ -186,7 +186,8 @@ public final class LocalToolExecutor implements AutoCloseable {
         ObjectNode text = content.addObject();
         text.put("type", "text");
         text.put("text", renderText(selected, body));
-        if (selected != null && !selected.isMissingNode() && !selected.isNull()) {
+        if (selected != null && !selected.isMissingNode()
+                && (!selected.isNull() || (tool.outputSchema() != null && !tool.outputSchema().isNull()))) {
             result.set("structuredContent", selected.deepCopy());
         }
         result.put("isError", !success);
