@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.HttpMediaTypes;
+import icu.funkye.clever.tasks.TaskCapability;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -97,6 +98,7 @@ final class McpRequestValidator {
             validateRequestMetadataHeaders(request, params, method, id);
             validatePerRequestMeta(params, id);
             validateMethodParams(method, params, id);
+            validateRequiredClientCapabilities(method, params, id);
             validateMultiRoundTripRetry(method, params, id);
         }
 
@@ -242,6 +244,24 @@ final class McpRequestValidator {
                 throw new McpProtocolException(400, -32602,
                         displayName + " must contain strings", id);
             }
+        }
+    }
+
+    private static void validateRequiredClientCapabilities(
+            String method, JsonNode params, JsonNode id) throws McpProtocolException {
+        boolean requiresTasks = "tasks/get".equals(method)
+                || "tasks/update".equals(method)
+                || "tasks/cancel".equals(method);
+        if ("subscriptions/listen".equals(method)) {
+            JsonNode taskIds = params.path("notifications").get("taskIds");
+            requiresTasks = taskIds != null && taskIds.isArray() && !taskIds.isEmpty();
+        }
+        if (!requiresTasks) return;
+        try {
+            TaskCapability.require(params);
+        } catch (McpServiceException e) {
+            throw new McpProtocolException(
+                    400, e.code(), e.getMessage(), id, e.data());
         }
     }
 
