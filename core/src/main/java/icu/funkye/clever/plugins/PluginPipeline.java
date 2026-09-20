@@ -391,31 +391,10 @@ public final class PluginPipeline implements AutoCloseable {
     }
 
     private static void validateResourceContents(ArrayNode contents) {
-        for (JsonNode content : contents) {
-            if (content == null || !content.isObject()) {
-                throw new IllegalArgumentException("resource result.contents entries must be JSON objects");
-            }
-            JsonNode contentUri = content.get("uri");
-            if (contentUri == null || !contentUri.isTextual() || contentUri.asText().isBlank()) {
-                throw new IllegalArgumentException("resource content.uri must be a non-blank string");
-            }
-            JsonNode text = content.get("text");
-            JsonNode blob = content.get("blob");
-            boolean hasText = text != null && !text.isNull();
-            boolean hasBlob = blob != null && !blob.isNull();
-            if (hasText == hasBlob) {
-                throw new IllegalArgumentException("resource content must contain exactly one of text or blob");
-            }
-            if (hasText && !text.isTextual()) {
-                throw new IllegalArgumentException("resource content.text must be a string");
-            }
-            if (hasBlob && !blob.isTextual()) {
-                throw new IllegalArgumentException("resource content.blob must be a string");
-            }
-            JsonNode mimeType = content.get("mimeType");
-            if (mimeType != null && !mimeType.isTextual()) {
-                throw new IllegalArgumentException("resource content.mimeType must be a string when present");
-            }
+        try {
+            McpResultSemantics.validateResourceContents(contents);
+        } catch (icu.funkye.clever.mcp.McpServiceException e) {
+            throw new IllegalArgumentException(e.getMessage(), e);
         }
     }
 
