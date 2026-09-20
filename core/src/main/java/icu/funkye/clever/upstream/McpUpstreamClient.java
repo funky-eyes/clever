@@ -375,6 +375,7 @@ public final class McpUpstreamClient {
         if (result == null || !result.isObject() || !result.path("resultType").isTextual()) {
             throw new McpServiceException(-32603, "Upstream MCP 2026-07-28 result has no resultType");
         }
+        McpResultSemantics.validateResultMeta(result);
         String resultType = result.path("resultType").asText();
         if ("input_required".equals(resultType)) {
             McpResultSemantics.validateInputRequiredResult(method, result);
