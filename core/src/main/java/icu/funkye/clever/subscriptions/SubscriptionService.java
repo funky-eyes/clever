@@ -287,16 +287,17 @@ public final class SubscriptionService implements AutoCloseable {
         return server;
     }
 
-    private boolean matches(NotificationEvent event, SubscriptionFilter filter, Principal principal, String serverId) {
+    static boolean matches(NotificationEvent event, SubscriptionFilter filter, Principal principal, String serverId) {
         if (event.subjectId() != null && !Objects.equals(event.subjectId(), principal.subject())) return false;
         if (!PermissionPolicy.can(principal, event.requiredPermission(), event.visibility(), event.teamId(), event.ownerId())) {
             return false;
         }
         if (serverId != null) {
             if (!event.serverIds().contains(serverId)) return false;
-        } else if (event.gatewayId() == null && !event.serverIds().isEmpty()
+        } else if (event.gatewayId() == null && event.entityId() == null && !event.serverIds().isEmpty()
                 && isListChange(event.type())) {
-            // Association-only changes belong to a Virtual Server view, not the global registry view.
+            // Only association/scope-only events are Virtual-Server-local. An entity change may affect both
+            // the global catalog and every associated Virtual Server, so it must remain visible globally too.
             return false;
         }
         return switch (event.type()) {
