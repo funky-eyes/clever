@@ -21,6 +21,18 @@ class TaskCapabilityTest {
     }
 
     @Test
+    void nonEmptyTasksCapabilityIsNotAValidDeclaration() throws Exception {
+        JsonNode params = JSON.readTree("""
+                {"_meta":{"io.modelcontextprotocol/clientCapabilities":{"extensions":{"io.modelcontextprotocol/tasks":{"unsupported":true}}}}}
+                """);
+
+        assertThat(TaskCapability.declared(params)).isFalse();
+        assertThatThrownBy(() -> TaskCapability.require(params))
+                .isInstanceOf(McpServiceException.class)
+                .satisfies(error -> assertThat(((McpServiceException) error).code()).isEqualTo(-32021));
+    }
+
+    @Test
     void nullExtensionValueIsNotADeclaration() throws Exception {
         JsonNode params = JSON.readTree("""
                 {"_meta":{"io.modelcontextprotocol/clientCapabilities":{"extensions":{"io.modelcontextprotocol/tasks":null}}}}
