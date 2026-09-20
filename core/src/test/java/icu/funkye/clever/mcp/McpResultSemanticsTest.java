@@ -143,10 +143,17 @@ class McpResultSemanticsTest {
                 .hasMessageContaining("unsupported type");
 
         ObjectNode prompt = JSON.createObjectNode().put("resultType", "complete");
+        prompt.put("description", "Prompt description");
         ObjectNode message = prompt.putArray("messages").addObject();
         message.put("role", "assistant");
         message.putObject("content").put("type", "text").put("text", "hello");
         McpResultSemantics.validateMethodResultShape("prompts/get", prompt);
+
+        ObjectNode badDescription = prompt.deepCopy();
+        badDescription.put("description", 42);
+        assertThatThrownBy(() -> McpResultSemantics.validateMethodResultShape("prompts/get", badDescription))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("description");
 
         message.put("role", "system");
         assertThatThrownBy(() -> McpResultSemantics.validateMethodResultShape("prompts/get", prompt))
