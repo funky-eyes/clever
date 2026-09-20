@@ -248,6 +248,13 @@ public final class McpResultSemantics {
 
         validateCapabilityMap(capabilities, "experimental", false);
         validateCapabilityMap(capabilities, "extensions", true);
+        JsonNode extensions = capabilities.get("extensions");
+        JsonNode tasks = extensions != null && extensions.isObject()
+                ? extensions.get(TASKS_EXTENSION_ID) : null;
+        if (tasks != null && (!tasks.isObject() || !tasks.isEmpty())) {
+            throw invalidCompleteResult("server/discover",
+                    "capabilities.extensions." + TASKS_EXTENSION_ID + " must be an empty object");
+        }
     }
 
     private static void validateCapabilityObject(JsonNode capabilities, String field, String method)
