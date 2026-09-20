@@ -396,6 +396,20 @@ class McpGatewayHandlerTest {
     }
 
     @Test
+    void malformedLocalListDescriptorIsRejectedAtFinalMcpBoundary() throws Exception {
+        ArrayNode tools = JSON.createArrayNode().add("not-a-tool");
+        McpGatewayHandler handler = new McpGatewayHandler(toolListService(tools));
+
+        GatewayResponse response = handler.handle(request(
+                "tools/list", Map.of(), Map.of(), "2026-07-28"));
+
+        JsonNode body = JSON.readTree(response.body());
+        assertThat(response.status()).isEqualTo(200);
+        assertThat(body.path("error").path("code").asInt()).isEqualTo(-32603);
+        assertThat(body.path("error").path("message").asText()).contains("tools entries");
+    }
+
+    @Test
     void unknownMethodUsesHttp404AndJsonRpcMethodNotFound() throws Exception {
         GatewayResponse response = new McpGatewayHandler().handle(request(
                 "clever/unknown", Map.of(), Map.of(), "2026-07-28"));
@@ -465,14 +479,23 @@ class McpGatewayHandlerTest {
         return testService(null, null, result);
     }
 
+    private static McpGatewayService toolListService(ArrayNode result) {
+        return testService(null, null, null, result);
+    }
+
     private static McpGatewayService testService(
             McpServiceException listFailure, JsonNode toolResult, JsonNode resourceResult) {
+        return testService(listFailure, toolResult, resourceResult, null);
+    }
+
+    private static McpGatewayService testService(
+            McpServiceException listFailure, JsonNode toolResult, JsonNode resourceResult, ArrayNode toolListResult) {
         McpGatewayService delegate = McpGatewayService.empty(JSON);
         return new McpGatewayService() {
             @Override public ObjectNode capabilities() { return delegate.capabilities(); }
             @Override public ArrayNode listTools(GatewayRequest request) throws Exception {
                 if (listFailure != null) throw listFailure;
-                return delegate.listTools(request);
+                return toolListResult == null ? delegate.listTools(request) : toolListResult.deepCopy();
             }
             @Override public ArrayNode listResources(GatewayRequest request) throws Exception {
                 return delegate.listResources(request);
