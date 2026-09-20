@@ -624,6 +624,32 @@ class McpGatewayHandlerTest {
     }
 
     @Test
+    void methodsBehindUnadvertisedCapabilitiesUseMethodNotFound() throws Exception {
+        ObjectNode none = JSON.createObjectNode();
+        assertThat(McpGatewayHandler.methodAdvertised("tools/list", none)).isFalse();
+        assertThat(McpGatewayHandler.methodAdvertised("resources/read", none)).isFalse();
+        assertThat(McpGatewayHandler.methodAdvertised("prompts/get", none)).isFalse();
+        assertThat(McpGatewayHandler.methodAdvertised("tasks/get", none)).isFalse();
+
+        ObjectNode advertised = JSON.createObjectNode();
+        advertised.putObject("tools");
+        advertised.putObject("resources");
+        advertised.putObject("prompts");
+        advertised.putObject("extensions").putObject(TaskCapability.EXTENSION_ID);
+        assertThat(McpGatewayHandler.methodAdvertised("tools/call", advertised)).isTrue();
+        assertThat(McpGatewayHandler.methodAdvertised("resources/templates/list", advertised)).isTrue();
+        assertThat(McpGatewayHandler.methodAdvertised("prompts/list", advertised)).isTrue();
+        assertThat(McpGatewayHandler.methodAdvertised("tasks/cancel", advertised)).isTrue();
+
+        McpGatewayService hidden = withCapabilities(testService(null, null, null), JSON.createObjectNode());
+        GatewayResponse response = new McpGatewayHandler(hidden).handle(request(
+                "tools/list", Map.of(), Map.of(), "2026-07-28"));
+
+        assertThat(response.status()).isEqualTo(404);
+        assertThat(JSON.readTree(response.body()).path("error").path("code").asInt()).isEqualTo(-32601);
+    }
+
+    @Test
     void unknownMethodUsesHttp404AndJsonRpcMethodNotFound() throws Exception {
         GatewayResponse response = new McpGatewayHandler().handle(request(
                 "clever/unknown", Map.of(), Map.of(), "2026-07-28"));
@@ -722,6 +748,43 @@ class McpGatewayHandlerTest {
             }
             @Override public JsonNode readResource(String uri, JsonNode params, GatewayRequest request) throws Exception {
                 return resourceResult == null ? delegate.readResource(uri, params, request) : resourceResult.deepCopy();
+            }
+            @Override public JsonNode getPrompt(String name, JsonNode params, GatewayRequest request) throws Exception {
+                return delegate.getPrompt(name, params, request);
+            }
+            @Override public JsonNode getTask(JsonNode params, GatewayRequest request) throws Exception {
+                return delegate.getTask(params, request);
+            }
+            @Override public JsonNode updateTask(JsonNode params, GatewayRequest request) throws Exception {
+                return delegate.updateTask(params, request);
+            }
+            @Override public JsonNode cancelTask(JsonNode params, GatewayRequest request) throws Exception {
+                return delegate.cancelTask(params, request);
+            }
+        };
+    }
+
+    private static McpGatewayService withCapabilities(McpGatewayService delegate, ObjectNode capabilities) {
+        return new McpGatewayService() {
+            @Override public ObjectNode capabilities() { return capabilities.deepCopy(); }
+            @Override public ObjectNode capabilities(GatewayRequest request) { return capabilities.deepCopy(); }
+            @Override public ArrayNode listTools(GatewayRequest request) throws Exception {
+                return delegate.listTools(request);
+            }
+            @Override public ArrayNode listResources(GatewayRequest request) throws Exception {
+                return delegate.listResources(request);
+            }
+            @Override public ArrayNode listResourceTemplates(GatewayRequest request) throws Exception {
+                return delegate.listResourceTemplates(request);
+            }
+            @Override public ArrayNode listPrompts(GatewayRequest request) throws Exception {
+                return delegate.listPrompts(request);
+            }
+            @Override public JsonNode callTool(String name, JsonNode params, GatewayRequest request) throws Exception {
+                return delegate.callTool(name, params, request);
+            }
+            @Override public JsonNode readResource(String uri, JsonNode params, GatewayRequest request) throws Exception {
+                return delegate.readResource(uri, params, request);
             }
             @Override public JsonNode getPrompt(String name, JsonNode params, GatewayRequest request) throws Exception {
                 return delegate.getPrompt(name, params, request);
