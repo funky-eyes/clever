@@ -62,6 +62,10 @@ class TaskProtocolValidationTest {
         failed.putObject("error").put("code", -32603).put("message", "boom");
         TaskProxyService.validateTaskShape(failed, true);
 
+        ObjectNode wideCode = task("failed");
+        wideCode.putObject("error").put("code", 2_147_483_648L).put("message", "vendor error");
+        TaskProxyService.validateTaskShape(wideCode, true);
+
         ObjectNode badFailed = task("failed");
         badFailed.putObject("error").put("code", "bad").put("message", "boom");
         assertThatThrownBy(() -> TaskProxyService.validateTaskShape(badFailed, true))
