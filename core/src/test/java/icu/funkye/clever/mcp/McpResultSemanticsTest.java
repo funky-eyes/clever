@@ -252,10 +252,17 @@ class McpResultSemanticsTest {
     @Test
     void resultServerInfoMustMatchImplementationShapeWhenPresent() throws Exception {
         ObjectNode valid = JSON.createObjectNode().put("resultType", "complete");
-        valid.putObject("_meta")
-                .putObject("io.modelcontextprotocol/serverInfo")
-                .put("name", "server")
-                .put("version", "1.0");
+        ObjectNode serverInfo = valid.putObject("_meta")
+                .putObject("io.modelcontextprotocol/serverInfo");
+        serverInfo.put("name", "server");
+        serverInfo.put("title", "Display Server");
+        serverInfo.put("version", "1.0");
+        serverInfo.put("description", "Test implementation");
+        serverInfo.put("websiteUrl", "https://example.test/");
+        serverInfo.putArray("icons").addObject()
+                .put("src", "https://example.test/icon.png")
+                .put("mimeType", "image/png")
+                .put("theme", "light");
         McpResultSemantics.validateResultMeta(valid);
 
         ObjectNode scalar = JSON.createObjectNode().put("resultType", "complete");
@@ -270,7 +277,14 @@ class McpResultSemanticsTest {
                 .put("name", "server");
         assertThatThrownBy(() -> McpResultSemantics.validateResultMeta(missingVersion))
                 .isInstanceOf(McpServiceException.class)
-                .hasMessageContaining("name and version");
+                .hasMessageContaining("version must be a string");
+
+        ObjectNode badWebsite = valid.deepCopy();
+        ((ObjectNode) badWebsite.path("_meta").path("io.modelcontextprotocol/serverInfo"))
+                .put("websiteUrl", "relative/site");
+        assertThatThrownBy(() -> McpResultSemantics.validateResultMeta(badWebsite))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("absolute URI");
     }
 
     @Test
@@ -290,7 +304,9 @@ class McpResultSemanticsTest {
         ObjectNode resources = JSON.createObjectNode().put("resultType", "complete");
         resources.putArray("resources").addObject()
                 .put("uri", "demo://resource")
-                .put("name", "resource");
+                .put("name", "resource")
+                .put("size", -0.5);
+        // MCP schema declares size as number only; sign/integrality are not hard constraints.
         McpResultSemantics.validateMethodResultShape("resources/list", resources);
 
         ObjectNode missingResourceName = JSON.createObjectNode().put("resultType", "complete");
