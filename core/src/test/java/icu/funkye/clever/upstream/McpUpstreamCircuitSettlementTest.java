@@ -49,7 +49,7 @@ class McpUpstreamCircuitSettlementTest {
             }
             JsonNode request = JSON.readTree(exchange.getRequestBody());
             json(exchange, 200, response(request,
-                    "\"result\":{\"resultType\":\"complete\",\"tools\":[]}"));
+                    "\"result\":{\"resultType\":\"complete\",\"tools\":[],\"ttlMs\":0,\"cacheScope\":\"private\"}"));
         })) {
             JsonNode result = harness.client().invoke(harness.gateway(), "tools/list", harness.inbound());
             assertThat(result.path("resultType").asText()).isEqualTo("complete");
