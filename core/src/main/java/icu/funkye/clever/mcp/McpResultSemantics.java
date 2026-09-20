@@ -1441,12 +1441,8 @@ public final class McpResultSemantics {
     }
 
     private static boolean validFileUri(String value) {
-        if (!validAbsoluteUri(value)) return false;
-        try {
-            return "file".equalsIgnoreCase(new URI(value).getScheme());
-        } catch (java.net.URISyntaxException impossibleAfterValidation) {
-            return false;
-        }
+        return validAbsoluteUri(value)
+                && value.regionMatches(true, 0, "file://", 0, "file://".length());
     }
 
     private static boolean validAbsoluteUri(String value) {
