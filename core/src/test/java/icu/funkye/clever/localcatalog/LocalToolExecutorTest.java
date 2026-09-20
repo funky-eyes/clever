@@ -577,6 +577,38 @@ class LocalToolExecutorTest {
 
 
     @Test
+    void emitsExplicitNullStructuredContentWhenOutputSchemaAcceptsNull() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/schema-null", exchange -> {
+            byte[] response = "null".getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, response.length);
+            exchange.getResponseBody().write(response);
+            exchange.close();
+        });
+        server.start();
+        try {
+            int port = server.getAddress().getPort();
+            var schema = JSON.createObjectNode().put("type", "null");
+            LocalToolRecord tool = withOutputSchema(tool(
+                    "http://127.0.0.1:" + port + "/schema-null",
+                    "http://127.0.0.1:" + port, "/schema-null",
+                    JSON.createObjectNode(), JSON.createObjectNode(),
+                    JSON.createArrayNode().add("127.0.0.1:" + port),
+                    JSON.createArrayNode(), JSON.createArrayNode()), schema);
+
+            var result = executor().execute(tool, JSON.createObjectNode());
+
+            assertThat(result.path("isError").asBoolean()).isFalse();
+            assertThat(result.has("structuredContent")).isTrue();
+            assertThat(result.get("structuredContent").isNull()).isTrue();
+            assertThat(result.path("_meta").path("outputSchemaValid").asBoolean()).isTrue();
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
     void appliesJqResponseFilterAsContextForgeCompatibleOutputList() throws Exception {
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/jq", exchange -> {
