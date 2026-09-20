@@ -396,6 +396,24 @@ class McpGatewayHandlerTest {
     }
 
     @Test
+    void internalProviderCompleteResultIsNormalizedBeforeStrictWireValidation() throws Exception {
+        ObjectNode value = JSON.createObjectNode();
+        value.putArray("content").addObject().put("type", "text").put("text", "ok");
+        McpGatewayHandler handler = new McpGatewayHandler(toolResultService(value));
+
+        GatewayResponse response = handler.handle(request(
+                "tools/call",
+                Map.of("name", "helper", "arguments", Map.of()),
+                Map.of("mcp-name", List.of("helper")),
+                "2026-07-28"));
+
+        JsonNode result = JSON.readTree(response.body()).path("result");
+        assertThat(response.status()).isEqualTo(200);
+        assertThat(result.path("resultType").asText()).isEqualTo("complete");
+        assertThat(result.path("content").path(0).path("text").asText()).isEqualTo("ok");
+    }
+
+    @Test
     void malformedLocalListDescriptorIsRejectedAtFinalMcpBoundary() throws Exception {
         ArrayNode tools = JSON.createArrayNode().add("not-a-tool");
         McpGatewayHandler handler = new McpGatewayHandler(toolListService(tools));
