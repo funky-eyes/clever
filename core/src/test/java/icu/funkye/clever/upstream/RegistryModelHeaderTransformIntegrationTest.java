@@ -172,7 +172,7 @@ class RegistryModelHeaderTransformIntegrationTest {
         server.createContext("/mcp", exchange -> {
             try {
                 observer.observe(exchange);
-                byte[] response = "{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"result\":{\"resultType\":\"complete\"}}"
+                byte[] response = "{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"result\":{\"resultType\":\"complete\",\"content\":[]}}"
                         .getBytes(StandardCharsets.UTF_8);
                 exchange.getResponseHeaders().set("content-type", "application/json");
                 exchange.sendResponseHeaders(200, response.length);
