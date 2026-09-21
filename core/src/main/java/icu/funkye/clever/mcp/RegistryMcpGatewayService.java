@@ -338,7 +338,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
                 .filter(value -> PermissionPolicy.can(request.principal(), "tools.execute", value.visibility(), value.teamId(), value.ownerId()))
                 .filter(value -> audience != ToolAudience.APP
                         || PermissionPolicy.can(request.principal(), "tools.read", value.visibility(), value.teamId(), value.ownerId()))
-                .filter(value -> audienceVisible(audience, McpAppsMetadataNormalizer.normalize(null, value.meta())))
+                .filter(value -> audienceVisible(audience, federatedExtensionMetadata(value)))
                 .toList();
         Optional<LocalToolRecord> local = localCatalog == null ? Optional.empty() : localCatalog.findToolByName(name)
                 .filter(LocalToolRecord::enabled)
@@ -652,7 +652,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
             if (!inServer(tool.id(), EntityKind.TOOL)) continue;
             if (!PermissionPolicy.can(request.principal(), "resources.read",
                     tool.visibility(), tool.teamId(), tool.ownerId())) continue;
-            ObjectNode extensionMetadata = McpAppsMetadataNormalizer.normalize(null, tool.meta());
+            ObjectNode extensionMetadata = federatedExtensionMetadata(tool);
             try {
                 mcpApps.validateToolExtensionMetadata(extensionMetadata);
             } catch (IllegalArgumentException malformed) {
@@ -1019,6 +1019,12 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         if (resource.description() != null) node.put("description", resource.description()); if (resource.mimeType() != null) node.put("mimeType", resource.mimeType());
         setExtensionMetadata(node, resource.extensionMetadata(), null);
         return node;
+    }
+
+    private static ObjectNode federatedExtensionMetadata(ToolRecord tool) {
+        JsonNode existing = tool != null && tool.descriptor() instanceof ObjectNode object
+                ? object.get("extensionMetadata") : null;
+        return McpAppsMetadataNormalizer.normalize(existing, tool == null ? null : tool.meta());
     }
 
     private static ObjectNode descriptorBase(JsonNode descriptor) {
