@@ -39,6 +39,8 @@ class JdbcSchemaMigratorTest {
         migrator.migrate();
         migrator.migrate();
         assertPortableHashColumns(ds);
+        assertCatalogDescriptorColumns(ds);
+        assertFederatedCatalogJsonColumnsExceedMysqlTextLimit(ds);
         assertProviderNeutralServerAssociation(ds);
         assertAuditArchiveReceiptSchema(ds);
         assertProviderAwareTaskBinding(ds);
@@ -95,6 +97,24 @@ class JdbcSchemaMigratorTest {
             for (String table : java.util.List.of("clever_tool", "clever_resource", "clever_prompt")) {
                 try (ResultSet rs = s.executeQuery("SELECT descriptor_json FROM " + table + " WHERE 1=0")) {
                     assertThat(rs.getMetaData().getColumnCount()).isEqualTo(1);
+                }
+            }
+        }
+    }
+
+    private static void assertFederatedCatalogJsonColumnsExceedMysqlTextLimit(DataSource ds) throws Exception {
+        try (Connection c = ds.getConnection()) {
+            for (String[] target : java.util.List.of(
+                    new String[] {"clever_tool", "input_schema"},
+                    new String[] {"clever_tool", "descriptor_json"},
+                    new String[] {"clever_resource", "descriptor_json"},
+                    new String[] {"clever_prompt", "arguments_json"},
+                    new String[] {"clever_prompt", "descriptor_json"})) {
+                try (ResultSet rs = c.getMetaData().getColumns(
+                        c.getCatalog(), null, target[0], target[1])) {
+                    assertThat(rs.next()).as(target[0] + "." + target[1] + " metadata").isTrue();
+                    assertThat(rs.getLong("COLUMN_SIZE")).as(target[0] + "." + target[1] + " capacity")
+                            .isGreaterThan(65_535L);
                 }
             }
         }
