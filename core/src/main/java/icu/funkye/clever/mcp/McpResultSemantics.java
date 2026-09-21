@@ -1156,21 +1156,6 @@ public final class McpResultSemantics {
         // not a reason to reject the object.
     }
 
-    private static void validateTitledEnumEntries(
-            JsonNode values, boolean taskContext, String prefix) throws McpServiceException {
-        if (!values.isArray()) {
-            throw inputRequestError(taskContext, prefix + " must be an array");
-        }
-        for (JsonNode option : values) {
-            if (option == null || !option.isObject()
-                    || !option.path("const").isTextual()
-                    || !option.path("title").isTextual()) {
-                throw inputRequestError(taskContext,
-                        prefix + " entries must contain string const and title");
-            }
-        }
-    }
-
     private static boolean isStringArray(JsonNode values) {
         if (values == null || !values.isArray()) return false;
         for (JsonNode value : values) {
