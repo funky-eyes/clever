@@ -508,6 +508,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         }
         ObjectNode metadata = rawMetadata != null && rawMetadata.isObject()
                 ? (ObjectNode) rawMetadata.deepCopy() : JSON.createObjectNode();
+        ObjectNode originalMetadata = metadata.deepCopy();
         ResourceFetchInput input;
         try {
             input = plugins.beforeResource(uri, metadata, request.principal(), serverScopeId(), audience);
@@ -534,8 +535,14 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
                     ? readLocalResource(effective.local())
                     : upstream.invoke(gateway(effective.federated().gatewayId()), "resources/read", input.uri(), forwarded, request);
         }
+        JsonNode upstreamOrLocal = result == null ? null : result.deepCopy();
         try {
-            return plugins.afterResource(input.uri(), result, request.principal(), serverScopeId(), audience);
+            JsonNode finalResult = plugins.afterResource(
+                    input.uri(), result, request.principal(), serverScopeId(), audience);
+            boolean requestTransformed = !input.uri().equals(uri) || !input.metadata().equals(originalMetadata);
+            boolean resultTransformed = !java.util.Objects.equals(upstreamOrLocal, finalResult);
+            return privateCacheIfTransformed(
+                    finalResult, requestTransformed || resultTransformed || "app".equals(audience));
         } catch (PluginExecutionException e) {
             throw pluginFailure(e);
         }
@@ -577,6 +584,17 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         } catch (PluginExecutionException e) {
             throw pluginFailure(e);
         }
+    }
+
+    static JsonNode privateCacheIfTransformed(JsonNode result, boolean transformed) {
+        if (!transformed || !(result instanceof ObjectNode object)
+                || !"complete".equals(object.path("resultType").asText("complete"))
+                || !"public".equals(object.path("cacheScope").asText())) {
+            return result;
+        }
+        ObjectNode copy = object.deepCopy();
+        copy.put("cacheScope", "private");
+        return copy;
     }
 
     private AppResourceRoute resolveAppResource(String uri, GatewayRequest request) throws Exception {
