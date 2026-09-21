@@ -45,6 +45,73 @@ class McpAppsAudienceIntegrationTest {
     }
 
     @Test
+    void descriptorExtensionMetadataControlsFederatedListAndCallAudienceConsistently() throws Exception {
+        ObjectNode descriptor = JSON.createObjectNode();
+        descriptor.put("name", "descriptorApp");
+        descriptor.putObject("inputSchema").put("type", "object");
+        ObjectNode ui = descriptor.putObject("extensionMetadata")
+                .putObject(McpAppsPolicy.EXTENSION_ID);
+        ui.putArray("visibility").add("app");
+        ui.put("resourceUri", "ui://widgets/descriptor-app");
+
+        ToolRecord tool = new ToolRecord(
+                "td1", "g1", "descriptorApp", null,
+                JSON.createObjectNode().put("type", "object"), null, null, null, descriptor,
+                true, Visibility.PRIVATE, null, "bootstrap", 1, 1, 0);
+
+        CleverPlugin blocker = new CleverPlugin() {
+            @Override public String name() { return "descriptor-metadata-blocker"; }
+            @Override public Set<PluginHook> hooks() { return Set.of(PluginHook.TOOL_PRE_INVOKE); }
+            @Override public PluginDecision onToolPreInvoke(ToolPreInvokeContext context) {
+                return PluginDecision.deny("blocked by descriptor metadata test");
+            }
+        };
+        try (PluginPipeline pipeline = new PluginPipeline(new PluginRegistry(true, List.of(blocker)),
+                new PluginExecutionSettings(Duration.ofMillis(200), 4))) {
+            RegistryMcpGatewayService service = new RegistryMcpGatewayService(
+                    new FixedRegistry(tool), null, disabledTasks(), null, null,
+                    null, null, null, null, PlatformRuntimeMetrics.disabled(), null,
+                    new McpAppsPolicy(true), pipeline);
+            GatewayRequest request = request(Principal.bootstrap());
+
+            assertThat(service.listTools(request)).isEmpty();
+            assertThat(service.listAppTools(request)).extracting(node -> node.path("name").asText())
+                    .containsExactly("descriptorApp");
+
+            ObjectNode params = JSON.createObjectNode();
+            params.set("arguments", JSON.createObjectNode());
+            assertThatThrownBy(() -> service.callTool("descriptorApp", params, request))
+                    .isInstanceOf(McpServiceException.class)
+                    .hasMessageContaining("Unknown tool");
+            assertThatThrownBy(() -> service.callAppTool("descriptorApp", params, request))
+                    .isInstanceOf(McpServiceException.class)
+                    .hasMessage("blocked by descriptor metadata test");
+        }
+    }
+
+    @Test
+    void descriptorExtensionMetadataParticipatesInUnlistedAppResourceLinkage() throws Exception {
+        ObjectNode descriptor = JSON.createObjectNode();
+        descriptor.put("name", "uiProvider");
+        descriptor.putObject("inputSchema").put("type", "object");
+        ObjectNode ui = descriptor.putObject("extensionMetadata")
+                .putObject(McpAppsPolicy.EXTENSION_ID);
+        ui.putArray("visibility").add("app");
+        ui.put("resourceUri", "ui://widgets/descriptor-only");
+
+        ToolRecord tool = new ToolRecord(
+                "td2", "g1", "uiProvider", null,
+                JSON.createObjectNode().put("type", "object"), null, null, null, descriptor,
+                true, Visibility.PRIVATE, null, "bootstrap", 1, 1, 0);
+        RegistryMcpGatewayService service = new RegistryMcpGatewayService(
+                new FixedRegistry(tool), null, disabledTasks(), null, null,
+                null, null, null, null, PlatformRuntimeMetrics.disabled(), null, new McpAppsPolicy(true));
+
+        service.validateAppResourceAccess(
+                "ui://widgets/descriptor-only", request(Principal.bootstrap()));
+    }
+
+    @Test
     void enforcingPipelineBlocksResolvedFederatedToolBeforeUpstreamAndPreservesAudience() throws Exception {
         ObjectNode modelMeta = (ObjectNode) JSON.readTree("{\"ui\":{\"visibility\":[\"model\"]}}");
         ToolRecord modelTool = new ToolRecord("t1", "g1", "modelTool", null,
