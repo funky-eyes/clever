@@ -7,6 +7,7 @@ import icu.funkye.clever.auth.PermissionPolicy;
 import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.mcp.McpResultSemantics;
 import icu.funkye.clever.mcp.McpServiceException;
+import icu.funkye.clever.localcatalog.BoundedJsonSchemaValidator;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.registry.GatewayRecord;
 import icu.funkye.clever.registry.RegistryStore;
@@ -26,6 +27,7 @@ import java.util.UUID;
  */
 public final class TaskProxyService {
     private static final ObjectMapper JSON = new ObjectMapper();
+    private static final BoundedJsonSchemaValidator SCHEMA_VALIDATOR = new BoundedJsonSchemaValidator();
     private final RegistryStore registry;
     private final TaskStore tasks;
     private final McpUpstreamClient upstream;
@@ -130,6 +132,38 @@ public final class TaskProxyService {
         return tasks.delete(cleverTaskId);
     }
 
+    void validateCompletedToolOutput(TaskBinding binding, JsonNode task) throws Exception {
+        if (binding == null || task == null || !"completed".equals(task.path("status").asText())) return;
+        if (!"tools/call".equals(binding.sourceMethod()) || binding.toolId() == null) return;
+        ToolRecord tool = registry.getTool(binding.toolId())
+                .orElseThrow(() -> new McpServiceException(-32602, "Task source Tool no longer exists"));
+        JsonNode schema = tool.outputSchema();
+        if (schema == null || schema.isNull()) return;
+
+        JsonNode toolResult = task.get("result");
+        if (toolResult == null || !toolResult.isObject()) {
+            throw new McpServiceException(-32603, "Completed Tool task result must be an object");
+        }
+        if (toolResult.path("isError").asBoolean(false)) return;
+
+        BoundedJsonSchemaValidator.Validation schemaSupport = SCHEMA_VALIDATOR.validateSchema(schema);
+        if (!schemaSupport.valid()) {
+            // The upstream owns this result and Clever has not transformed it. Do not reject protocol-valid
+            // JSON Schema features outside the bounded Native-Image-safe validator's supported assertion subset.
+            return;
+        }
+        JsonNode structured = toolResult.get("structuredContent");
+        if (structured == null) {
+            throw new McpServiceException(-32603,
+                    "Completed Tool task with outputSchema must contain structuredContent");
+        }
+        BoundedJsonSchemaValidator.Validation validation = SCHEMA_VALIDATOR.validate(schema, structured);
+        if (!validation.valid()) {
+            throw new McpServiceException(-32603,
+                    "Completed Tool task result violates outputSchema: " + validation.summary());
+        }
+    }
+
     private void cancelUpstreamBestEffort(TaskBinding binding, GatewayRequest request) {
         if (upstream == null || registry == null || binding == null || request == null) return;
         try {
@@ -156,6 +190,7 @@ public final class TaskProxyService {
             JsonNode result = upstream.invoke(requireGateway(binding.gatewayId()), "tasks/get",
                     binding.upstreamTaskId(), forwarded, request);
             ObjectNode task = requireTaskResult(result, binding);
+            validateCompletedToolOutput(binding, task);
             Long expiresAt = expiry(binding.createdAt(), task.get("ttlMs"));
             Long pollIntervalMs = pollInterval(task.get("pollIntervalMs"));
             tasks.updateRuntimeHints(binding.id(), expiresAt, pollIntervalMs, System.currentTimeMillis());
