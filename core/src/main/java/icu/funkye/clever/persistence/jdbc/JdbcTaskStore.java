@@ -38,10 +38,10 @@ public final class JdbcTaskStore implements TaskStore {
         String sql = """
                 INSERT INTO clever_provider_task_binding
                 (id,provider_type,provider_id,provider_task_id_enc,creator_subject,creator_workload_id,
-                 source_method,source_name,source_entity_id,required_permission,visibility,team_id,owner_id,server_id,
+                 source_method,source_name,source_entity_id,source_entity_version,required_permission,visibility,team_id,owner_id,server_id,
                  created_at,expires_at,updated_at,poll_interval_ms,next_poll_at,status_fingerprint,poll_lease_owner,
                  poll_lease_until)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 """;
         try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
             int i = 1;
@@ -54,6 +54,7 @@ public final class JdbcTaskStore implements TaskStore {
             ps.setString(i++, value.sourceMethod());
             nullable(ps, i++, value.sourceName());
             nullable(ps, i++, value.sourceEntityId());
+            nullableLong(ps, i++, value.sourceEntityVersion());
             ps.setString(i++, value.requiredPermission());
             ps.setString(i++, value.visibility().wireValue());
             nullable(ps, i++, value.teamId());
@@ -260,6 +261,7 @@ public final class JdbcTaskStore implements TaskStore {
                 secretCipher.decrypt(rs.getString("provider_task_id_enc")),
                 rs.getString("creator_subject"), rs.getString("creator_workload_id"),
                 rs.getString("source_method"), rs.getString("source_name"), rs.getString("source_entity_id"),
+                nullableLong(rs, "source_entity_version"),
                 rs.getString("required_permission"), Visibility.parse(rs.getString("visibility")),
                 rs.getString("team_id"), rs.getString("owner_id"), rs.getString("server_id"),
                 rs.getLong("created_at"), nullableLong(rs, "expires_at"), rs.getLong("updated_at"),
@@ -274,6 +276,7 @@ public final class JdbcTaskStore implements TaskStore {
                 secretCipher.decrypt(rs.getString("upstream_task_id_enc")),
                 rs.getString("creator_subject"), rs.getString("creator_workload_id"),
                 rs.getString("source_method"), rs.getString("source_name"), rs.getString("source_entity_id"),
+                nullableLong(rs, "source_entity_version"),
                 rs.getString("required_permission"), Visibility.parse(rs.getString("visibility")),
                 rs.getString("team_id"), rs.getString("owner_id"), rs.getString("server_id"),
                 rs.getLong("created_at"), nullableLong(rs, "expires_at"), rs.getLong("updated_at"),
