@@ -7,6 +7,10 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.mcp.McpServiceException;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
+import icu.funkye.clever.auth.Principal;
+import icu.funkye.clever.registry.Visibility;
+import icu.funkye.clever.routing.GatewayRequest;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
@@ -33,6 +37,38 @@ class TaskProxyServiceBindingCleanupTest {
     }
 
     @Test
+    void expiredTaskIsOnlyDeletedAfterCallerAuthorization() throws Exception {
+        long expiredAt = System.currentTimeMillis() - 1_000L;
+        TaskBinding binding = new TaskBinding(
+                "task-1", TaskBinding.PROVIDER_MCP_GATEWAY, "g1", "upstream-1",
+                "bootstrap", null, "tools/call", "tool", null, "tools.execute",
+                Visibility.PUBLIC, null, null, null,
+                expiredAt - 60_000L, expiredAt, expiredAt - 60_000L,
+                null, null, null, null, null);
+        RecordingTaskStore store = new RecordingTaskStore(binding);
+        TaskProxyService service = new TaskProxyService(null, store, null);
+        ObjectNode params = JSON.createObjectNode().put("taskId", binding.id());
+
+        GatewayRequest unauthorized = request(Principal.anonymous());
+        assertThatThrownBy(() -> service.requireAuthorized(params, unauthorized, null))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessage("Task not found");
+        assertThat(store.deleteCalls).hasValue(0);
+
+        GatewayRequest owner = request(Principal.bootstrap());
+        assertThatThrownBy(() -> service.requireAuthorized(params, owner, null))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessage("Task has expired");
+        assertThat(store.deleteCalls).hasValue(1);
+        assertThat(store.deletedId).isEqualTo(binding.id());
+    }
+
+    private static GatewayRequest request(Principal principal) {
+        return new GatewayRequest("POST", "/mcp", null, Map.of(), new byte[0], null)
+                .withPrincipal(principal);
+    }
+
+    @Test
     void missingTaskCapabilityIsRecordedAsClientError() {
         RecordingTaskStore store = new RecordingTaskStore();
         PlatformRuntimeMetrics metrics = new PlatformRuntimeMetrics();
@@ -48,9 +84,21 @@ class TaskProxyServiceBindingCleanupTest {
 
     private static final class RecordingTaskStore implements TaskStore {
         private final AtomicInteger deleteCalls = new AtomicInteger();
+        private final TaskBinding binding;
         private String deletedId;
+
+        private RecordingTaskStore() {
+            this(null);
+        }
+
+        private RecordingTaskStore(TaskBinding binding) {
+            this.binding = binding;
+        }
+
         @Override public TaskBinding create(TaskBinding binding) { return binding; }
-        @Override public Optional<TaskBinding> get(String id) { return Optional.empty(); }
+        @Override public Optional<TaskBinding> get(String id) {
+            return binding != null && binding.id().equals(id) ? Optional.of(binding) : Optional.empty();
+        }
         @Override public boolean delete(String id) { deleteCalls.incrementAndGet(); deletedId = id; return true; }
         @Override public boolean acquirePollLease(String id, String owner, long leaseUntil, long now) { return false; }
         @Override public void updateRuntimeHints(String id, Long expiresAt, Long pollIntervalMs, long now) {}
