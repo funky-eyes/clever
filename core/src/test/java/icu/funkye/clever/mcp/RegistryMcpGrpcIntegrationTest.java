@@ -66,6 +66,22 @@ class RegistryMcpGrpcIntegrationTest {
     }
 
     @Test
+    void rejectsGrpcStructuredContentThatViolatesAdvertisedOutputSchema() throws Exception {
+        Fixture fixture = fixture((service, snapshot, method, arguments) ->
+                JSON.createObjectNode().put("status", 42));
+        RegistryMcpGatewayService gateway = service(fixture.provider());
+        String name = gateway.listTools(request()).get(0).path("name").asText();
+        ObjectNode params = JSON.createObjectNode();
+        params.put("name", name);
+        params.set("arguments", JSON.createObjectNode().put("service", "payments"));
+
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> gateway.callTool(name, params, request()))
+                .isInstanceOf(McpServiceException.class)
+                .satisfies(error -> assertThat(((McpServiceException) error).code()).isEqualTo(-32603))
+                .hasMessageContaining("gRPC Tool result violates outputSchema");
+    }
+
+    @Test
     void pluginPipelineTransformsGrpcArgumentsAndResultAndDenyStopsInvoker() throws Exception {
         AtomicInteger calls = new AtomicInteger();
         AtomicReference<JsonNode> received = new AtomicReference<>();
