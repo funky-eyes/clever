@@ -105,9 +105,9 @@ public final class JdbcSchemaMigrator {
                                     "clever_task_binding", false, "expires_at", "id");
                         }),
                         new JdbcMigration(11, "complete federated MCP catalog descriptors", connection -> {
-                            ensureColumn(connection, "clever_tool", "descriptor_json", "TEXT");
-                            ensureColumn(connection, "clever_resource", "descriptor_json", "TEXT");
-                            ensureColumn(connection, "clever_prompt", "descriptor_json", "TEXT");
+                            ensureColumn(connection, "clever_tool", "descriptor_json", dialect.largeTextType());
+                            ensureColumn(connection, "clever_resource", "descriptor_json", dialect.largeTextType());
+                            ensureColumn(connection, "clever_prompt", "descriptor_json", dialect.largeTextType());
                         }));
             }
         };
@@ -341,7 +341,7 @@ public final class JdbcSchemaMigrator {
                   version BIGINT NOT NULL
                 )
                 """);
-        sql.add("""
+        sql.add(("""
                 CREATE TABLE IF NOT EXISTS clever_tool (
                   id VARCHAR(36) PRIMARY KEY,
                   gateway_id VARCHAR(36) NOT NULL,
@@ -352,7 +352,7 @@ public final class JdbcSchemaMigrator {
                   output_schema TEXT,
                   annotations TEXT,
                   meta TEXT,
-                  descriptor_json TEXT,
+                  descriptor_json %s,
                   enabled BOOLEAN NOT NULL,
                   visibility VARCHAR(16) NOT NULL,
                   team_id VARCHAR(64),
@@ -362,8 +362,8 @@ public final class JdbcSchemaMigrator {
                   version BIGINT NOT NULL,
                   FOREIGN KEY(gateway_id) REFERENCES clever_gateway(id) ON DELETE CASCADE
                 )
-                """);
-        sql.add("""
+                """).formatted(dialect.largeTextType()));
+        sql.add(("""
                 CREATE TABLE IF NOT EXISTS clever_resource (
                   id VARCHAR(36) PRIMARY KEY,
                   gateway_id VARCHAR(36) NOT NULL,
@@ -373,7 +373,7 @@ public final class JdbcSchemaMigrator {
                   description TEXT,
                   mime_type VARCHAR(255),
                   meta TEXT,
-                  descriptor_json TEXT,
+                  descriptor_json %s,
                   enabled BOOLEAN NOT NULL,
                   visibility VARCHAR(16) NOT NULL,
                   team_id VARCHAR(64),
@@ -383,8 +383,8 @@ public final class JdbcSchemaMigrator {
                   version BIGINT NOT NULL,
                   FOREIGN KEY(gateway_id) REFERENCES clever_gateway(id) ON DELETE CASCADE
                 )
-                """);
-        sql.add("""
+                """).formatted(dialect.largeTextType()));
+        sql.add(("""
                 CREATE TABLE IF NOT EXISTS clever_prompt (
                   id VARCHAR(36) PRIMARY KEY,
                   gateway_id VARCHAR(36) NOT NULL,
@@ -393,7 +393,7 @@ public final class JdbcSchemaMigrator {
                   description TEXT,
                   arguments_json TEXT NOT NULL,
                   meta TEXT,
-                  descriptor_json TEXT,
+                  descriptor_json %s,
                   enabled BOOLEAN NOT NULL,
                   visibility VARCHAR(16) NOT NULL,
                   team_id VARCHAR(64),
@@ -403,7 +403,7 @@ public final class JdbcSchemaMigrator {
                   version BIGINT NOT NULL,
                   FOREIGN KEY(gateway_id) REFERENCES clever_gateway(id) ON DELETE CASCADE
                 )
-                """);
+                """).formatted(dialect.largeTextType()));
         sql.add("""
                 CREATE TABLE IF NOT EXISTS clever_server (
                   id VARCHAR(36) PRIMARY KEY,
