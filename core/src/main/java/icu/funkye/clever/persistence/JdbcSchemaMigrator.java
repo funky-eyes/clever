@@ -110,7 +110,11 @@ public final class JdbcSchemaMigrator {
                             ensureColumn(connection, "clever_prompt", "descriptor_json", dialect.largeTextType());
                         }),
                         new JdbcMigration(12, "MySQL federated MCP catalog large JSON payloads",
-                                JdbcSchemaMigrator.this::widenFederatedCatalogJsonColumns));
+                                JdbcSchemaMigrator.this::widenFederatedCatalogJsonColumns),
+                        new JdbcMigration(13, "pin asynchronous task source entity versions", connection -> {
+                            ensureColumn(connection, "clever_task_binding", "source_entity_version", "BIGINT");
+                            ensureColumn(connection, "clever_provider_task_binding", "source_entity_version", "BIGINT");
+                        }));
             }
         };
     }
@@ -547,6 +551,7 @@ public final class JdbcSchemaMigrator {
                   source_method VARCHAR(128) NOT NULL,
                   source_name VARCHAR(512),
                   source_entity_id VARCHAR(36),
+                  source_entity_version BIGINT,
                   required_permission VARCHAR(128) NOT NULL,
                   visibility VARCHAR(16) NOT NULL,
                   team_id VARCHAR(64),
@@ -663,6 +668,7 @@ public final class JdbcSchemaMigrator {
                   source_method VARCHAR(128) NOT NULL,
                   source_name VARCHAR(1024),
                   source_entity_id VARCHAR(128),
+                  source_entity_version BIGINT,
                   required_permission VARCHAR(128) NOT NULL,
                   visibility VARCHAR(16) NOT NULL,
                   team_id VARCHAR(64),
