@@ -103,18 +103,18 @@ class JdbcSchemaMigratorTest {
     }
 
     private static void assertFederatedCatalogJsonColumnsExceedMysqlTextLimit(DataSource ds) throws Exception {
-        try (Connection c = ds.getConnection()) {
+        try (Connection c = ds.getConnection(); Statement s = c.createStatement()) {
             for (String[] target : java.util.List.of(
                     new String[] {"clever_tool", "input_schema"},
                     new String[] {"clever_tool", "descriptor_json"},
                     new String[] {"clever_resource", "descriptor_json"},
                     new String[] {"clever_prompt", "arguments_json"},
                     new String[] {"clever_prompt", "descriptor_json"})) {
-                try (ResultSet rs = c.getMetaData().getColumns(
-                        c.getCatalog(), null, target[0], target[1])) {
-                    assertThat(rs.next()).as(target[0] + "." + target[1] + " metadata").isTrue();
-                    assertThat(rs.getLong("COLUMN_SIZE")).as(target[0] + "." + target[1] + " capacity")
-                            .isGreaterThan(65_535L);
+                try (ResultSet rs = s.executeQuery(
+                        "SELECT " + target[1] + " FROM " + target[0] + " WHERE 1=0")) {
+                    assertThat(rs.getMetaData().getColumnDisplaySize(1))
+                            .as(target[0] + "." + target[1] + " capacity")
+                            .isGreaterThan(65_535);
                 }
             }
         }
