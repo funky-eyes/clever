@@ -66,6 +66,38 @@ class RegistryMcpGrpcIntegrationTest {
     }
 
     @Test
+    void rejectsPluginMutatedGrpcArgumentsThatViolateAdvertisedInputSchemaBeforeInvoke() throws Exception {
+        AtomicInteger calls = new AtomicInteger();
+        Fixture fixture = fixture((service, snapshot, method, arguments) -> {
+            calls.incrementAndGet();
+            return JSON.createObjectNode().put("status", "SERVING");
+        });
+        String name = service(fixture.provider()).listTools(request()).get(0).path("name").asText();
+        CleverPlugin transformer = new CleverPlugin() {
+            @Override public String name() { return "invalid-grpc-transform"; }
+            @Override public Set<PluginHook> hooks() { return Set.of(PluginHook.TOOL_PRE_INVOKE); }
+            @Override public PluginDecision onToolPreInvoke(ToolPreInvokeContext context) {
+                ObjectNode value = (ObjectNode) context.arguments().deepCopy();
+                value.put("service", 42);
+                return PluginDecision.allow(value);
+            }
+        };
+        try (PluginPipeline pipeline = new PluginPipeline(new PluginRegistry(true, List.of(transformer)),
+                new PluginExecutionSettings(Duration.ofMillis(500), 4))) {
+            RegistryMcpGatewayService gateway = service(fixture.provider(), null, pipeline);
+            ObjectNode params = JSON.createObjectNode();
+            params.put("name", name);
+            params.set("arguments", JSON.createObjectNode().put("service", "payments"));
+
+            org.assertj.core.api.Assertions.assertThatThrownBy(() -> gateway.callTool(name, params, request()))
+                    .isInstanceOf(McpServiceException.class)
+                    .satisfies(error -> assertThat(((McpServiceException) error).code()).isEqualTo(-32602))
+                    .hasMessageContaining("gRPC tool arguments do not satisfy inputSchema");
+            assertThat(calls).hasValue(0);
+        }
+    }
+
+    @Test
     void rejectsGrpcStructuredContentThatViolatesAdvertisedOutputSchema() throws Exception {
         Fixture fixture = fixture((service, snapshot, method, arguments) ->
                 JSON.createObjectNode().put("status", 42));
