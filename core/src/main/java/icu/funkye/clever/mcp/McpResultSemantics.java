@@ -1150,18 +1150,19 @@ public final class McpResultSemantics {
         }
         JsonNode values = items.get("enum");
         JsonNode titled = items.get("anyOf");
-        if (values == null && titled == null) {
+        boolean untitledBranch = values != null && "string".equals(items.path("type").asText());
+        boolean titledBranch = titled != null;
+        if (!untitledBranch && !titledBranch) {
             throw inputRequestError(taskContext,
-                    prefix + " items must contain enum or anyOf");
+                    prefix + " items must match enum/type=string or titled anyOf");
         }
-        if (values != null) {
-            if (!"string".equals(items.path("type").asText())) {
-                throw inputRequestError(taskContext,
-                        prefix + " enum items.type must be string");
-            }
+        // PrimitiveSchemaDefinition is an anyOf, and schema objects remain open to extension fields.
+        // Validate only the branch(es) that can satisfy the released union; an unrelated extra "enum"
+        // field must not make an otherwise valid titled-anyOf branch invalid.
+        if (untitledBranch) {
             validateStringArrayField(values, taskContext, prefix + " items.enum");
         }
-        if (titled != null) {
+        if (titledBranch) {
             validateTitledEnumEntries(titled, taskContext, prefix + " items.anyOf");
         }
     }
