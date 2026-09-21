@@ -97,7 +97,13 @@ public final class JdbcSchemaMigrator {
                                 JdbcSchemaMigrator.this::createAppBridgeSessionTable),
                         new JdbcMigration(9, "MCP Apps AppBridge expiry index", connection ->
                                 ensureIndex(connection, "idx_clever_appbridge_expiry",
-                                        "clever_appbridge_session", false, "expires_at")));
+                                        "clever_appbridge_session", false, "expires_at")),
+                        new JdbcMigration(10, "expired Task cleanup indexes", connection -> {
+                            ensureIndex(connection, "idx_clever_provider_task_expiry",
+                                    "clever_provider_task_binding", false, "expires_at", "id");
+                            ensureIndex(connection, "idx_clever_task_expiry",
+                                    "clever_task_binding", false, "expires_at", "id");
+                        }));
             }
         };
     }
