@@ -51,6 +51,47 @@ class SubscriptionEventRoutingTest {
     }
 
     @Test
+    void inactiveTaskIdsStopReceivingJournalEventsWithoutAffectingOtherSubscriptions() {
+        SubscriptionFilter mixed = new SubscriptionFilter(
+                true, false, false, List.of(), Set.of("task-1", "task-2"));
+        NotificationEvent taskUpdate = new NotificationEvent(
+                3L,
+                NotificationEventType.TASK_UPDATED,
+                "tools.execute",
+                Visibility.PUBLIC,
+                null,
+                null,
+                null,
+                "gateway-1",
+                "task-1",
+                null,
+                Set.of(),
+                null,
+                3L);
+        NotificationEvent toolChange = new NotificationEvent(
+                4L,
+                NotificationEventType.TOOLS_LIST_CHANGED,
+                "tools.read",
+                Visibility.PUBLIC,
+                null,
+                null,
+                null,
+                "gateway-1",
+                "tool-1",
+                null,
+                Set.of(),
+                null,
+                4L);
+
+        assertThat(SubscriptionService.matches(
+                taskUpdate, mixed, PRINCIPAL, null, Set.of("task-2"))).isFalse();
+        assertThat(SubscriptionService.matches(
+                taskUpdate, mixed, PRINCIPAL, null, Set.of("task-1", "task-2"))).isTrue();
+        assertThat(SubscriptionService.matches(
+                toolChange, mixed, PRINCIPAL, null, Set.of("task-2"))).isTrue();
+    }
+
+    @Test
     void associationOnlyChangesRemainVirtualServerLocal() {
         NotificationEvent associationChange = new NotificationEvent(
                 2L,
