@@ -291,10 +291,6 @@ public final class TaskProxyService {
             // endpoint or a different Virtual Server, where a different association boundary would apply.
             throw new McpServiceException(-32602, "Task not found");
         }
-        if (binding.expiresAt() != null && System.currentTimeMillis() >= binding.expiresAt()) {
-            tasks.delete(binding.id());
-            throw new McpServiceException(-32602, "Task has expired");
-        }
         Principal principal = request.principal();
         if (binding.creatorSubject() != null && !binding.creatorSubject().equals(principal.subject())) {
             throw new McpServiceException(-32602, "Task not found");
@@ -330,6 +326,14 @@ public final class TaskProxyService {
             if (current != null && !server.toolIds().contains(current.id())) {
                 throw new McpServiceException(-32602, "Task not found");
             }
+        }
+
+        // Expiry is task state, not authorization. Check it only after every ownership/ACL/scope
+        // boundary so an unauthorized caller cannot distinguish an expired task from an unknown task
+        // or trigger deletion of another caller's routing state.
+        if (binding.expiresAt() != null && System.currentTimeMillis() >= binding.expiresAt()) {
+            tasks.delete(binding.id());
+            throw new McpServiceException(-32602, "Task has expired");
         }
         return binding;
     }
