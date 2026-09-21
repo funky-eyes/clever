@@ -164,7 +164,12 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         if (serverScope == null || !serverScope.toolIds().isEmpty() || !serverScope.a2aAgentIds().isEmpty()
                 || !serverScope.grpcServiceIds().isEmpty()) {
             capabilities.putObject("tools").put("listChanged", true);
-            if (tasksAvailable) capabilities.putObject("extensions").putObject("io.modelcontextprotocol/tasks");
+        }
+        // Tasks are a server-level lifecycle capability, not a property of the current tools catalog.
+        // Keep it advertised even after the last Tool is removed so clients can still get/update/cancel
+        // tasks that were created while that Tool was available.
+        if (tasksAvailable) {
+            capabilities.withObject("extensions").putObject(TaskCapability.EXTENSION_ID);
         }
         boolean resourceListChanges = serverScope == null || !serverScope.resourceIds().isEmpty();
         if (resourceListChanges || (mcpApps.enabled() && !serverScope.toolIds().isEmpty())) {
