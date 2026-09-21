@@ -165,6 +165,8 @@ class JdbcSchemaMigratorTest {
             assertThat(rs.getInt(1)).isEqualTo(10);
             assertThat(rs.next()).isTrue();
             assertThat(rs.getInt(1)).isEqualTo(11);
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getInt(1)).isEqualTo(12);
             assertThat(rs.next()).isFalse();
         }
     }
@@ -274,6 +276,18 @@ class JdbcSchemaMigratorTest {
         assertThat(StandardDatabaseDialect.MYSQL.largeTextType()).isEqualTo("LONGTEXT");
         assertThat(StandardDatabaseDialect.POSTGRESQL.largeTextType()).isEqualTo("TEXT");
         assertThat(StandardDatabaseDialect.H2.largeTextType()).isEqualTo("CLOB");
+    }
+
+    @Test
+    void federatedCatalogJsonPayloadColumnsUseDialectLargeTextType() {
+        for (StandardDatabaseDialect dialect : StandardDatabaseDialect.values()) {
+            String large = dialect.largeTextType();
+            String catalogDdl = String.join("\n", new JdbcSchemaMigrator(null, dialect).tableDdls());
+            for (String column : java.util.List.of(
+                    "input_schema", "output_schema", "annotations", "meta", "descriptor_json", "arguments_json")) {
+                assertThat(catalogDdl).contains(column + " " + large);
+            }
+        }
     }
 
     @Test
