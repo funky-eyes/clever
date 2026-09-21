@@ -399,7 +399,9 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         try {
             JsonNode finalResult = plugins.afterTool(
                     name, arguments, result, request.principal(), serverScopeId(), audienceName, activeTeamId);
-            if (local.isPresent()) {
+            if (grpc.isPresent()) {
+                validateGeneratedToolOutput(grpc.get().method().outputSchema(), finalResult, "gRPC");
+            } else if (local.isPresent()) {
                 validateLocalToolOutput(local.get(), finalResult);
             } else if (!federated.isEmpty()) {
                 validateFederatedToolOutput(federated.getFirst(), result, finalResult);
@@ -867,16 +869,25 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
 
     static void validateLocalToolOutput(LocalToolRecord tool, JsonNode result) throws McpServiceException {
         JsonNode schema = tool == null ? null : tool.outputSchema();
+        validateGeneratedToolOutput(schema, result, "Local");
+    }
+
+    static void validateGeneratedToolOutput(JsonNode schema, JsonNode result, String provider)
+            throws McpServiceException {
         if (schema == null || schema.isNull()) return;
-        if (result == null || !result.isObject() || !result.has("structuredContent")) {
+        if (result == null || !result.isObject()) {
+            throw new McpServiceException(-32603, provider + " Tool result must be an object");
+        }
+        if (result.path("isError").asBoolean(false)) return;
+        if (!result.has("structuredContent")) {
             throw new McpServiceException(-32603,
-                    "Local Tool result with outputSchema must contain structuredContent");
+                    provider + " Tool result with outputSchema must contain structuredContent");
         }
         BoundedJsonSchemaValidator.Validation validation =
                 LOCAL_SCHEMA_VALIDATOR.validate(schema, result.get("structuredContent"));
         if (!validation.valid()) {
             throw new McpServiceException(-32603,
-                    "Local Tool result violates outputSchema: " + validation.summary());
+                    provider + " Tool result violates outputSchema: " + validation.summary());
         }
     }
 
