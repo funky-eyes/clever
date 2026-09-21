@@ -187,6 +187,8 @@ class JdbcSchemaMigratorTest {
             assertThat(rs.getInt(1)).isEqualTo(11);
             assertThat(rs.next()).isTrue();
             assertThat(rs.getInt(1)).isEqualTo(12);
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getInt(1)).isEqualTo(13);
             assertThat(rs.next()).isFalse();
         }
     }
@@ -221,8 +223,9 @@ class JdbcSchemaMigratorTest {
 
     private static void assertProviderAwareTaskBinding(DataSource ds) throws Exception {
         try (Connection c = ds.getConnection(); Statement s = c.createStatement();
-             ResultSet rs = s.executeQuery("SELECT provider_type FROM clever_task_binding WHERE 1=0")) {
-            assertThat(rs.getMetaData().getColumnCount()).isEqualTo(1);
+             ResultSet rs = s.executeQuery(
+                     "SELECT provider_type,source_entity_version FROM clever_task_binding WHERE 1=0")) {
+            assertThat(rs.getMetaData().getColumnCount()).isEqualTo(2);
         }
     }
 
