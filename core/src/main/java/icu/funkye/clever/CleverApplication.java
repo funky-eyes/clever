@@ -112,6 +112,8 @@ import icu.funkye.clever.search.SearchApi;
 import icu.funkye.clever.security.SecretMaintenance;
 import icu.funkye.clever.security.SecretMaintenanceApi;
 import icu.funkye.clever.server.CleverServer;
+import icu.funkye.clever.tasks.TaskCleanupService;
+import icu.funkye.clever.tasks.TaskCleanupSettings;
 import icu.funkye.clever.tasks.TaskStore;
 import icu.funkye.clever.subscriptions.NotificationJournal;
 import icu.funkye.clever.subscriptions.RegistryChangePublisher;
@@ -141,6 +143,7 @@ public final class CleverApplication {
         GrpcServiceStore grpcServices = stores.find(GrpcServiceStore.class).orElse(null);
         ServerRegistryService serverRegistry = new ServerRegistryService(serverStore, store, localCatalog, a2aAgents, grpcServices);
         TaskStore taskStore = stores.require(TaskStore.class);
+        TaskCleanupService taskCleanup = new TaskCleanupService(taskStore, TaskCleanupSettings.fromSystem());
         NotificationJournal notificationJournal = stores.require(NotificationJournal.class);
         RegistryChangePublisher registryChanges = new RegistryChangePublisher(notificationJournal, store, serverStore);
         ApiTokenStore tokenStore = stores.require(ApiTokenStore.class);
@@ -297,6 +300,7 @@ public final class CleverApplication {
         CleverServer server = new CleverServer(config, router, platformMetrics);
         Runtime.getRuntime().addShutdownHook(Thread.ofPlatform().name("clever-shutdown").unstarted(() -> {
             subscriptions.close();
+            taskCleanup.close();
             auditRetention.close();
             appBridgeCleanup.close();
             if (localToolExecutor != null) localToolExecutor.close();
@@ -307,6 +311,7 @@ public final class CleverApplication {
         }));
         try {
             server.start();
+            taskCleanup.start();
             auditRetention.start();
             appBridgeCleanup.start();
             LOG.info("Clever started: tcpPort={}, http3Port={}, workerThreads={}, protocol={}, storage={}/{}, management={}",
@@ -316,6 +321,7 @@ public final class CleverApplication {
             server.await();
         } catch (Throwable t) {
             subscriptions.close();
+            taskCleanup.close();
             auditRetention.close();
             appBridgeCleanup.close();
             if (localToolExecutor != null) localToolExecutor.close();
