@@ -103,6 +103,11 @@ public final class JdbcSchemaMigrator {
                                     "clever_provider_task_binding", false, "expires_at", "id");
                             ensureIndex(connection, "idx_clever_task_expiry",
                                     "clever_task_binding", false, "expires_at", "id");
+                        }),
+                        new JdbcMigration(11, "complete federated MCP catalog descriptors", connection -> {
+                            ensureColumn(connection, "clever_tool", "descriptor_json", "TEXT");
+                            ensureColumn(connection, "clever_resource", "descriptor_json", "TEXT");
+                            ensureColumn(connection, "clever_prompt", "descriptor_json", "TEXT");
                         }));
             }
         };
@@ -347,6 +352,7 @@ public final class JdbcSchemaMigrator {
                   output_schema TEXT,
                   annotations TEXT,
                   meta TEXT,
+                  descriptor_json TEXT,
                   enabled BOOLEAN NOT NULL,
                   visibility VARCHAR(16) NOT NULL,
                   team_id VARCHAR(64),
@@ -367,6 +373,7 @@ public final class JdbcSchemaMigrator {
                   description TEXT,
                   mime_type VARCHAR(255),
                   meta TEXT,
+                  descriptor_json TEXT,
                   enabled BOOLEAN NOT NULL,
                   visibility VARCHAR(16) NOT NULL,
                   team_id VARCHAR(64),
@@ -386,6 +393,7 @@ public final class JdbcSchemaMigrator {
                   description TEXT,
                   arguments_json TEXT NOT NULL,
                   meta TEXT,
+                  descriptor_json TEXT,
                   enabled BOOLEAN NOT NULL,
                   visibility VARCHAR(16) NOT NULL,
                   team_id VARCHAR(64),
