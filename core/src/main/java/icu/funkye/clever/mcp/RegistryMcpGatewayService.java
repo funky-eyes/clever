@@ -490,6 +490,23 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         return McpHeaderCodec.prepareModelToolCall(definition, arguments, request);
     }
 
+    private static void validateResourcePluginMetadata(JsonNode original, JsonNode transformed)
+            throws McpServiceException {
+        if (!McpMetadataSemantics.validMetaObject(transformed)) {
+            throw new McpServiceException(-32602, "Resource plugin produced invalid MCP _meta");
+        }
+        java.util.LinkedHashSet<String> keys = new java.util.LinkedHashSet<>();
+        original.fieldNames().forEachRemaining(keys::add);
+        transformed.fieldNames().forEachRemaining(keys::add);
+        for (String key : keys) {
+            if (McpMetadataSemantics.protocolReservedKey(key)
+                    && !java.util.Objects.equals(original.get(key), transformed.get(key))) {
+                throw new McpServiceException(-32602,
+                        "Resource plugin must not modify MCP-reserved _meta key: " + key);
+            }
+        }
+    }
+
     @Override
     public JsonNode readResource(String uri, JsonNode params, GatewayRequest request) throws Exception {
         return readResourceForAudience(uri, params, request, "model");
@@ -519,6 +536,8 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         } catch (PluginExecutionException e) {
             throw pluginFailure(e);
         }
+
+        validateResourcePluginMetadata(originalMetadata, input.metadata());
 
         if ("app".equals(audience) && !input.uri().equals(uri)) {
             // The View/app session is authorized for the exact resource URI that minted it. Rebinding a read here
