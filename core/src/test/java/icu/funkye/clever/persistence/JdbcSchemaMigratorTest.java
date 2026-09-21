@@ -277,6 +277,18 @@ class JdbcSchemaMigratorTest {
     }
 
     @Test
+    void federatedDescriptorColumnsUseDialectLargeTextType() {
+        for (StandardDatabaseDialect dialect : StandardDatabaseDialect.values()) {
+            JdbcSchemaMigrator migrator = new JdbcSchemaMigrator(null, dialect);
+            long descriptorTables = migrator.tableDdls().stream()
+                    .filter(ddl -> ddl.contains("descriptor_json"))
+                    .peek(ddl -> assertThat(ddl).contains("descriptor_json " + dialect.largeTextType()))
+                    .count();
+            assertThat(descriptorTables).isEqualTo(3);
+        }
+    }
+
+    @Test
     void baseTableDdlsDoNotDeclareDuplicateColumns() {
         for (StandardDatabaseDialect dialect : StandardDatabaseDialect.values()) {
             JdbcSchemaMigrator migrator = new JdbcSchemaMigrator(null, dialect);
