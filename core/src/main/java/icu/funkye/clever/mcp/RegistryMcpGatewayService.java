@@ -568,11 +568,16 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
             throw new McpServiceException(-32602, "Prompt arguments must be an object");
         }
         JsonNode arguments = rawArguments != null && rawArguments.isObject() ? rawArguments : JSON.createObjectNode();
+        JsonNode promptArguments = local.isPresent() ? local.get().arguments() : federated.getFirst().arguments();
+        validatePromptInvocationArguments(arguments, promptArguments, -32602,
+                "Prompt arguments do not satisfy the advertised prompt definition");
         try {
             arguments = plugins.beforePrompt(name, arguments, request.principal(), serverScopeId(), "model");
         } catch (PluginExecutionException e) {
             throw pluginFailure(e);
         }
+        validatePromptInvocationArguments(arguments, promptArguments, -32603,
+                "Prompt plugin produced arguments that violate the advertised prompt definition");
         ObjectNode forwarded = params != null && params.isObject() ? (ObjectNode) params.deepCopy() : JSON.createObjectNode();
         forwarded.put("name", name);
         forwarded.set("arguments", arguments.deepCopy());
@@ -583,6 +588,31 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
             return plugins.afterPrompt(name, arguments, result, request.principal(), serverScopeId(), "model");
         } catch (PluginExecutionException e) {
             throw pluginFailure(e);
+        }
+    }
+
+    static void validatePromptInvocationArguments(
+            JsonNode arguments, JsonNode promptArguments, int errorCode, String prefix) throws McpServiceException {
+        if (arguments == null || !arguments.isObject()) {
+            throw new McpServiceException(errorCode, prefix + ": arguments must be an object");
+        }
+        Iterator<Map.Entry<String, JsonNode>> values = arguments.fields();
+        while (values.hasNext()) {
+            Map.Entry<String, JsonNode> entry = values.next();
+            if (!entry.getValue().isTextual()) {
+                throw new McpServiceException(
+                        errorCode, prefix + ": argument " + entry.getKey() + " must be a string");
+            }
+        }
+        if (promptArguments == null || !promptArguments.isArray()) return;
+        for (JsonNode definition : promptArguments) {
+            if (definition == null || !definition.isObject()
+                    || !definition.path("required").asBoolean(false)) continue;
+            String requiredName = definition.path("name").asText("");
+            if (!requiredName.isEmpty() && !arguments.has(requiredName)) {
+                throw new McpServiceException(
+                        errorCode, prefix + ": missing required argument " + requiredName);
+            }
         }
     }
 
