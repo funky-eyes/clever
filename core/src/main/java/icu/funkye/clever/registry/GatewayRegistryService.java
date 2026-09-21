@@ -253,6 +253,7 @@ public final class GatewayRegistryService {
                 && Objects.equals(old.outputSchema(), value.outputSchema())
                 && Objects.equals(old.annotations(), value.annotations())
                 && Objects.equals(old.meta(), value.meta())
+                && Objects.equals(old.descriptor(), value.descriptor())
                 && old.enabled() == value.enabled()
                 && old.visibility() == value.visibility()
                 && Objects.equals(old.teamId(), value.teamId())
@@ -265,6 +266,7 @@ public final class GatewayRegistryService {
                 && Objects.equals(old.description(), value.description())
                 && Objects.equals(old.mimeType(), value.mimeType())
                 && Objects.equals(old.meta(), value.meta())
+                && Objects.equals(old.descriptor(), value.descriptor())
                 && old.enabled() == value.enabled()
                 && old.visibility() == value.visibility()
                 && Objects.equals(old.teamId(), value.teamId())
@@ -276,6 +278,7 @@ public final class GatewayRegistryService {
                 && Objects.equals(old.description(), value.description())
                 && Objects.equals(old.arguments(), value.arguments())
                 && Objects.equals(old.meta(), value.meta())
+                && Objects.equals(old.descriptor(), value.descriptor())
                 && old.enabled() == value.enabled()
                 && old.visibility() == value.visibility()
                 && Objects.equals(old.teamId(), value.teamId())
@@ -323,7 +326,7 @@ public final class GatewayRegistryService {
             }
             result.add(new ToolRecord(stableId(gateway.id(), "tool", name), gateway.id(), name,
                     text(item, "description"), inputSchema.deepCopy(), copy(item.get("outputSchema")),
-                    copy(item.get("annotations")), copy(item.get("_meta")), true,
+                    copy(item.get("annotations")), copy(item.get("_meta")), item.deepCopy(), true,
                     childVisibility(gateway), gateway.teamId(), gateway.ownerId(), now, now, 0));
         }
         return List.copyOf(result);
@@ -338,8 +341,7 @@ public final class GatewayRegistryService {
             String uri = requiredText(item, "uri");
             if (!uris.add(uri)) throw new IllegalArgumentException("Duplicate upstream resource URI: " + uri);
             result.add(new ResourceRecord(stableId(gateway.id(), "resource", uri), gateway.id(), uri,
-                    text(item, "name"), text(item, "description"), text(item, "mimeType"), copy(item.get("_meta")),
-                    true, childVisibility(gateway), gateway.teamId(), gateway.ownerId(), now, now, 0));
+                    text(item, "name"), text(item, "description"), text(item, "mimeType"), copy(item.get("_meta")), item.deepCopy(), true, childVisibility(gateway), gateway.teamId(), gateway.ownerId(), now, now, 0));
         }
         return List.copyOf(result);
     }
@@ -355,7 +357,7 @@ public final class GatewayRegistryService {
             JsonNode arguments = item.get("arguments");
             if (arguments == null || !arguments.isArray()) arguments = new ArrayNode(com.fasterxml.jackson.databind.node.JsonNodeFactory.instance);
             result.add(new PromptRecord(stableId(gateway.id(), "prompt", name), gateway.id(), name,
-                    text(item, "description"), arguments.deepCopy(), copy(item.get("_meta")), true,
+                    text(item, "description"), arguments.deepCopy(), copy(item.get("_meta")), item.deepCopy(), true,
                     childVisibility(gateway), gateway.teamId(), gateway.ownerId(), now, now, 0));
         }
         return List.copyOf(result);
