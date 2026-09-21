@@ -29,7 +29,49 @@ class RegistryMcpTaskCapabilityLifecycleTest {
         assertThat(capabilities.path("extensions").path(TaskCapability.EXTENSION_ID).isObject()).isTrue();
         assertThat(capabilities.path("extensions").path(TaskCapability.EXTENSION_ID).isEmpty()).isTrue();
         assertThat(McpGatewayHandler.methodAdvertised("tasks/get", capabilities)).isTrue();
+        assertThat(McpGatewayHandler.methodAdvertised("tasks/update", capabilities)).isTrue();
         assertThat(McpGatewayHandler.methodAdvertised("tasks/cancel", capabilities)).isTrue();
+    }
+
+    @Test
+    void tasksCapabilityDisappearsWhenTaskPersistenceIsUnavailable() {
+        ServerRecord emptyServer = new ServerRecord(
+                "s1", "server", null, null, List.of(), true, Visibility.PUBLIC, null, null,
+                Set.of(), Set.of(), Set.of(), Set.of(), Set.of(), 1L, 1L, 0L);
+
+        TaskStore unavailable = availableTaskStore();
+        TaskStore disabled = new TaskStore() {
+            @Override public boolean available() { return false; }
+            @Override public TaskBinding create(TaskBinding binding) { return unavailable.create(binding); }
+            @Override public Optional<TaskBinding> get(String id) throws Exception { return unavailable.get(id); }
+            @Override public boolean delete(String id) throws Exception { return unavailable.delete(id); }
+            @Override public boolean acquirePollLease(String id, String owner, long leaseUntil, long now) throws Exception {
+                return unavailable.acquirePollLease(id, owner, leaseUntil, now);
+            }
+            @Override public void updateRuntimeHints(String id, Long expiresAt, Long pollIntervalMs, long now)
+                    throws Exception {
+                unavailable.updateRuntimeHints(id, expiresAt, pollIntervalMs, now);
+            }
+            @Override public void completePoll(String id, String owner, Long pollIntervalMs, Long nextPollAt, long now)
+                    throws Exception {
+                unavailable.completePoll(id, owner, pollIntervalMs, nextPollAt, now);
+            }
+            @Override public void failPoll(String id, String owner, Long nextPollAt, long now) throws Exception {
+                unavailable.failPoll(id, owner, nextPollAt, now);
+            }
+            @Override public void updateStatusFingerprint(String id, String fingerprint, long now) throws Exception {
+                unavailable.updateStatusFingerprint(id, fingerprint, now);
+            }
+        };
+
+        RegistryMcpGatewayService service =
+                new RegistryMcpGatewayService(null, null, disabled, null, emptyServer);
+        var capabilities = service.capabilities();
+
+        assertThat(capabilities.path("extensions").has(TaskCapability.EXTENSION_ID)).isFalse();
+        assertThat(McpGatewayHandler.methodAdvertised("tasks/get", capabilities)).isFalse();
+        assertThat(McpGatewayHandler.methodAdvertised("tasks/update", capabilities)).isFalse();
+        assertThat(McpGatewayHandler.methodAdvertised("tasks/cancel", capabilities)).isFalse();
     }
 
     private static TaskStore availableTaskStore() {
