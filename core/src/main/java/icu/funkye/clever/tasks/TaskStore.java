@@ -10,6 +10,12 @@ public interface TaskStore {
     Optional<TaskBinding> get(String id) throws Exception;
     boolean delete(String id) throws Exception;
 
+    /**
+     * Delete at most {@code limit} task bindings whose finite TTL has elapsed.
+     * Implementations must leave unlimited tasks ({@code expiresAt == null}) untouched.
+     */
+    default int deleteExpired(long now, int limit) throws Exception { return 0; }
+
     /** Claim an in-flight poll lease only when the task is due. Expired leases can be stolen by another replica. */
     boolean acquirePollLease(String id, String owner, long leaseUntil, long now) throws Exception;
 
