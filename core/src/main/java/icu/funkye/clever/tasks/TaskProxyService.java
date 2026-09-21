@@ -134,8 +134,8 @@ public final class TaskProxyService {
 
     void validateCompletedToolOutput(TaskBinding binding, JsonNode task) throws Exception {
         if (binding == null || task == null || !"completed".equals(task.path("status").asText())) return;
-        if (!"tools/call".equals(binding.sourceMethod()) || binding.toolId() == null) return;
-        ToolRecord tool = registry.getTool(binding.toolId())
+        if (!"tools/call".equals(binding.sourceMethod()) || binding.sourceEntityId() == null) return;
+        ToolRecord tool = registry.getTool(binding.sourceEntityId())
                 .orElseThrow(() -> new McpServiceException(-32602, "Task source Tool no longer exists"));
         JsonNode schema = tool.outputSchema();
         if (schema == null || schema.isNull()) return;
