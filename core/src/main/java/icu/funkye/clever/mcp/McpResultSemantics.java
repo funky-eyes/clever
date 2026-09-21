@@ -1373,6 +1373,42 @@ public final class McpResultSemantics {
         }
     }
 
+    /**
+     * Keep only responses for input requests that are still outstanding and bind each response shape to the
+     * method that originally issued the request. Unknown/already-satisfied keys are ignored per Tasks semantics.
+     */
+    public static ObjectNode filterTaskInputResponses(JsonNode inputRequests, JsonNode inputResponses)
+            throws McpServiceException {
+        if (inputResponses == null || !inputResponses.isObject()) {
+            throw invalidTaskUpdate("inputResponses must be an object");
+        }
+        ObjectNode filtered = com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode();
+        if (inputRequests == null || !inputRequests.isObject()) return filtered;
+
+        Iterator<Map.Entry<String, JsonNode>> fields = inputResponses.fields();
+        while (fields.hasNext()) {
+            Map.Entry<String, JsonNode> entry = fields.next();
+            JsonNode request = inputRequests.get(entry.getKey());
+            if (request == null || !request.isObject()) continue;
+
+            String method = request.path("method").isTextual() ? request.path("method").asText() : "";
+            JsonNode response = entry.getValue();
+            boolean matches = switch (method) {
+                case "elicitation/create" -> matchesElicitResult(response);
+                case "roots/list" -> matchesRootsResult(response);
+                case "sampling/createMessage" -> matchesCreateMessageResult(response);
+                default -> throw new McpServiceException(
+                        -32603, "Upstream task has unsupported inputRequest method " + method);
+            };
+            if (!matches) {
+                throw invalidTaskUpdate(
+                        "inputResponses." + entry.getKey() + " does not match outstanding " + method + " request");
+            }
+            filtered.set(entry.getKey(), response.deepCopy());
+        }
+        return filtered;
+    }
+
     private static void validateInputResponses(JsonNode inputResponses, boolean taskUpdate)
             throws McpServiceException {
         if (!inputResponses.isObject()) {
