@@ -20,7 +20,9 @@ import org.slf4j.LoggerFactory;
 /** Registers and refreshes MCP backends while keeping authorization policy local to Clever. */
 public final class GatewayRegistryService {
     private static final Logger LOG = LoggerFactory.getLogger(GatewayRegistryService.class);
-    private static final int MAX_CATALOG_PAGES = 10_000;
+    private static final int MAX_CATALOG_PAGES = 1_024;
+    private static final int MAX_CATALOG_ITEMS = 100_000;
+    private static final int CATALOG_AGGREGATE_RESPONSE_MULTIPLIER = 4;
     private final RegistryStore store;
     private final McpUpstreamClient upstream;
     private final RegistryChangePublisher changes;
@@ -129,7 +131,11 @@ public final class GatewayRegistryService {
         ArrayNode merged = com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.arrayNode();
         Set<String> seenCursors = new HashSet<>();
         String cursor = null;
-        for (int page = 1; page <= MAX_CATALOG_PAGES; page++) {
+        CatalogBudget budget = new CatalogBudget(0, 0, 0);
+        long maxAggregateBytes = Math.max(
+                upstream.maxResponseBytes(),
+                (long) upstream.maxResponseBytes() * CATALOG_AGGREGATE_RESPONSE_MULTIPLIER);
+        while (true) {
             ObjectNode params = com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode();
             if (cursor != null) params.put("cursor", cursor);
             JsonNode result = upstream.invoke(
@@ -139,6 +145,9 @@ public final class GatewayRegistryService {
             if (items == null || !items.isArray()) {
                 throw new IllegalArgumentException(method + " returned no " + field + " array");
             }
+            budget = addCatalogPage(
+                    method, budget, result, items.size(),
+                    MAX_CATALOG_PAGES, MAX_CATALOG_ITEMS, maxAggregateBytes);
             for (JsonNode item : items) merged.add(item.deepCopy());
 
             JsonNode next = result.get("nextCursor");
@@ -149,8 +158,25 @@ public final class GatewayRegistryService {
             }
             cursor = nextCursor;
         }
-        throw new IllegalArgumentException(method + " exceeded the catalog pagination page limit");
     }
+
+    static CatalogBudget addCatalogPage(
+            String method, CatalogBudget current, JsonNode result, int pageItems,
+            int maxPages, int maxItems, long maxBytes) {
+        if (current.pages() >= maxPages) {
+            throw new IllegalArgumentException(method + " exceeded the catalog pagination page limit");
+        }
+        if (pageItems < 0 || current.items() > maxItems - pageItems) {
+            throw new IllegalArgumentException(method + " exceeded the catalog item limit");
+        }
+        long pageBytes = result.toString().getBytes(StandardCharsets.UTF_8).length;
+        if (pageBytes > maxBytes || current.bytes() > maxBytes - pageBytes) {
+            throw new IllegalArgumentException(method + " exceeded the catalog aggregate byte limit");
+        }
+        return new CatalogBudget(current.pages() + 1, current.items() + pageItems, current.bytes() + pageBytes);
+    }
+
+    record CatalogBudget(int pages, int items, long bytes) {}
 
     static void requireShareableCatalogResult(
             GatewayRecord gateway, String method, JsonNode result) throws McpServiceException {
