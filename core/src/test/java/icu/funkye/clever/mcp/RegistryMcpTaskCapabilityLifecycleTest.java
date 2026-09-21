@@ -39,29 +39,16 @@ class RegistryMcpTaskCapabilityLifecycleTest {
                 "s1", "server", null, null, List.of(), true, Visibility.PUBLIC, null, null,
                 Set.of(), Set.of(), Set.of(), Set.of(), Set.of(), 1L, 1L, 0L);
 
-        TaskStore unavailable = availableTaskStore();
         TaskStore disabled = new TaskStore() {
             @Override public boolean available() { return false; }
-            @Override public TaskBinding create(TaskBinding binding) { return unavailable.create(binding); }
-            @Override public Optional<TaskBinding> get(String id) throws Exception { return unavailable.get(id); }
-            @Override public boolean delete(String id) throws Exception { return unavailable.delete(id); }
-            @Override public boolean acquirePollLease(String id, String owner, long leaseUntil, long now) throws Exception {
-                return unavailable.acquirePollLease(id, owner, leaseUntil, now);
-            }
-            @Override public void updateRuntimeHints(String id, Long expiresAt, Long pollIntervalMs, long now)
-                    throws Exception {
-                unavailable.updateRuntimeHints(id, expiresAt, pollIntervalMs, now);
-            }
-            @Override public void completePoll(String id, String owner, Long pollIntervalMs, Long nextPollAt, long now)
-                    throws Exception {
-                unavailable.completePoll(id, owner, pollIntervalMs, nextPollAt, now);
-            }
-            @Override public void failPoll(String id, String owner, Long nextPollAt, long now) throws Exception {
-                unavailable.failPoll(id, owner, nextPollAt, now);
-            }
-            @Override public void updateStatusFingerprint(String id, String fingerprint, long now) throws Exception {
-                unavailable.updateStatusFingerprint(id, fingerprint, now);
-            }
+            @Override public TaskBinding create(TaskBinding binding) { throw new UnsupportedOperationException(); }
+            @Override public Optional<TaskBinding> get(String id) { return Optional.empty(); }
+            @Override public boolean delete(String id) { return false; }
+            @Override public boolean acquirePollLease(String id, String owner, long leaseUntil, long now) { return false; }
+            @Override public void updateRuntimeHints(String id, Long expiresAt, Long pollIntervalMs, long now) { }
+            @Override public void completePoll(String id, String owner, Long pollIntervalMs, Long nextPollAt, long now) { }
+            @Override public void failPoll(String id, String owner, Long nextPollAt, long now) { }
+            @Override public void updateStatusFingerprint(String id, String fingerprint, long now) { }
         };
 
         RegistryMcpGatewayService service =
