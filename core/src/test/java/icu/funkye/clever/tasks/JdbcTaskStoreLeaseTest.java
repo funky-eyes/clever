@@ -79,13 +79,14 @@ class JdbcTaskStoreLeaseTest {
         assertThat(existing.creatorWorkloadId()).isNull();
 
         TaskBinding grpc = new TaskBinding("task-2", TaskBinding.PROVIDER_GRPC, "grpc-service-1", "stream-1",
-                "user-1", "agent-a", "tools/call", "streaming-demo", "grpc-service-1", "grpc.invoke",
+                "user-1", "agent-a", "tools/call", "streaming-demo", "grpc-service-1", 7L, "grpc.invoke",
                 Visibility.PRIVATE, null, "user-1", null, 100, null, 100, null, null, null, null, null);
         TaskBinding persistedGrpc = store.create(grpc);
         assertThat(persistedGrpc.providerType()).isEqualTo(TaskBinding.PROVIDER_GRPC);
         assertThat(persistedGrpc.providerId()).isEqualTo("grpc-service-1");
         assertThat(persistedGrpc.providerTaskId()).isEqualTo("stream-1");
         assertThat(persistedGrpc.creatorWorkloadId()).isEqualTo("agent-a");
+        assertThat(persistedGrpc.sourceEntityVersion()).isEqualTo(7L);
 
         insertLegacyTask("legacy-task", "legacy-gateway", "legacy-upstream");
         TaskBinding legacy = store.get("legacy-task").orElseThrow();
