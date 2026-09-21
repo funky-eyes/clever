@@ -890,12 +890,14 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
     }
 
     private static ObjectNode toolJson(ToolRecord tool) {
-        ObjectNode node = JSON.createObjectNode(); node.put("name", tool.name());
-        if (tool.description() != null) node.put("description", tool.description()); node.set("inputSchema", tool.inputSchema());
-        if (tool.outputSchema() != null) node.set("outputSchema", tool.outputSchema());
-        if (tool.annotations() != null) node.set("annotations", tool.annotations());
-        if (tool.meta() != null) node.set("_meta", tool.meta());
-        setExtensionMetadata(node, null, tool.meta());
+        ObjectNode node = descriptorBase(tool.descriptor());
+        node.put("name", tool.name());
+        putOrRemoveText(node, "description", tool.description());
+        node.set("inputSchema", tool.inputSchema().deepCopy());
+        setOrRemove(node, "outputSchema", tool.outputSchema());
+        setOrRemove(node, "annotations", tool.annotations());
+        setOrRemove(node, "_meta", tool.meta());
+        setExtensionMetadata(node, node.get("extensionMetadata"), tool.meta());
         return node;
     }
 
@@ -1000,12 +1002,13 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
     }
 
     private static ObjectNode resourceJson(ResourceRecord resource) {
-        ObjectNode node = JSON.createObjectNode();
+        ObjectNode node = descriptorBase(resource.descriptor());
         node.put("uri", resource.uri());
         node.put("name", resource.name() == null ? resource.uri() : resource.name());
-        if (resource.description() != null) node.put("description", resource.description()); if (resource.mimeType() != null) node.put("mimeType", resource.mimeType());
-        if (resource.meta() != null) node.set("_meta", resource.meta());
-        setExtensionMetadata(node, null, resource.meta());
+        putOrRemoveText(node, "description", resource.description());
+        putOrRemoveText(node, "mimeType", resource.mimeType());
+        setOrRemove(node, "_meta", resource.meta());
+        setExtensionMetadata(node, node.get("extensionMetadata"), resource.meta());
         return node;
     }
 
@@ -1018,19 +1021,35 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         return node;
     }
 
+    private static ObjectNode descriptorBase(JsonNode descriptor) {
+        return descriptor instanceof ObjectNode object ? object.deepCopy() : JSON.createObjectNode();
+    }
+
+    private static void setOrRemove(ObjectNode object, String field, JsonNode value) {
+        if (value == null || value.isNull() || value.isMissingNode()) object.remove(field);
+        else object.set(field, value.deepCopy());
+    }
+
+    private static void putOrRemoveText(ObjectNode object, String field, String value) {
+        if (value == null) object.remove(field);
+        else object.put(field, value);
+    }
+
     private static void setExtensionMetadata(ObjectNode descriptor, JsonNode existing, JsonNode meta) {
         ObjectNode normalized = McpAppsMetadataNormalizer.normalize(existing, meta);
         if (!normalized.isEmpty()) descriptor.set("extensionMetadata", normalized);
     }
 
     private static ObjectNode promptJson(PromptRecord prompt) {
-        ObjectNode node = JSON.createObjectNode();
+        ObjectNode node = descriptorBase(prompt.descriptor());
         node.put("name", prompt.name());
-        if (prompt.description() != null) node.put("description", prompt.description());
+        putOrRemoveText(node, "description", prompt.description());
         if (prompt.arguments() != null && prompt.arguments().isArray()) {
-            node.set("arguments", prompt.arguments());
+            node.set("arguments", prompt.arguments().deepCopy());
+        } else {
+            node.remove("arguments");
         }
-        if (prompt.meta() != null) node.set("_meta", prompt.meta());
+        setOrRemove(node, "_meta", prompt.meta());
         return node;
     }
 
