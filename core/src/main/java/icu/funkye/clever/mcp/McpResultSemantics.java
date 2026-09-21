@@ -1126,15 +1126,9 @@ public final class McpResultSemantics {
         if (defaultValue != null && !defaultValue.isTextual()) {
             throw inputRequestError(taskContext, prefix + " default must be a string");
         }
-        validateStringArrayField(schema.get("enum"), taskContext, prefix + " enum");
-        validateStringArrayField(schema.get("enumNames"), taskContext, prefix + " enumNames");
-        JsonNode oneOf = schema.get("oneOf");
-        if (oneOf != null) {
-            validateTitledEnumEntries(oneOf, taskContext, prefix + " oneOf");
-        }
-        if (schema.has("enumNames") && !schema.path("enum").isArray()) {
-            throw inputRequestError(taskContext, prefix + " enumNames requires enum");
-        }
+        // PrimitiveSchemaDefinition is anyOf and the ordinary StringSchema branch is open to extension fields.
+        // enum/enumNames/oneOf therefore cannot be treated as mandatory enum-branch syntax merely because they
+        // are present: a type=string object can validly match StringSchema while carrying those extra fields.
     }
 
     private static void validateElicitationArraySchema(
