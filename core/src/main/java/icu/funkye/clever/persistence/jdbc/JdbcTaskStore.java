@@ -105,6 +105,49 @@ public final class JdbcTaskStore implements TaskStore {
         return deleted > 0;
     }
 
+    @Override
+    public int deleteExpired(long now, int limit) throws Exception {
+        if (limit <= 0) throw new IllegalArgumentException("Task cleanup limit must be positive");
+        int deleted = deleteExpiredFrom(PROVIDER_TABLE, now, limit);
+        if (deleted < limit) {
+            deleted += deleteExpiredFrom(LEGACY_TABLE, now, limit - deleted);
+        }
+        return deleted;
+    }
+
+    private int deleteExpiredFrom(String table, long now, int limit) throws Exception {
+        if (limit <= 0) return 0;
+        java.util.ArrayList<String> ids = new java.util.ArrayList<>(Math.min(limit, 1024));
+        try (Connection c = dataSource.getConnection();
+             PreparedStatement ps = c.prepareStatement(
+                     "SELECT id FROM " + table
+                             + " WHERE expires_at IS NOT NULL AND expires_at<=? ORDER BY expires_at,id LIMIT ?")) {
+            ps.setLong(1, now);
+            ps.setInt(2, limit);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) ids.add(rs.getString(1));
+            }
+        }
+        if (ids.isEmpty()) return 0;
+
+        int deleted = 0;
+        // Re-check expiry in the DELETE so a concurrent tasks/get that extended the TTL wins over cleanup.
+        try (Connection c = dataSource.getConnection();
+             PreparedStatement ps = c.prepareStatement(
+                     "DELETE FROM " + table + " WHERE id=? AND expires_at IS NOT NULL AND expires_at<=?")) {
+            for (String id : ids) {
+                ps.setString(1, id);
+                ps.setLong(2, now);
+                ps.addBatch();
+            }
+            for (int count : ps.executeBatch()) {
+                if (count > 0) deleted += count;
+                else if (count == java.sql.Statement.SUCCESS_NO_INFO) deleted++;
+            }
+        }
+        return Math.min(deleted, limit);
+    }
+
     private int deleteFrom(String table, String id) throws Exception {
         try (Connection c = dataSource.getConnection();
              PreparedStatement ps = c.prepareStatement("DELETE FROM " + table + " WHERE id=?")) {
