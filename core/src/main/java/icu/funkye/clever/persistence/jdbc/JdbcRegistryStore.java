@@ -323,14 +323,14 @@ public final class JdbcRegistryStore implements RegistryStore {
         Map<String, ToolRecord> existing = loadTools(c, gatewayId);
         Set<String> incoming = new HashSet<>();
         String update = """
-                UPDATE clever_tool SET name=?,name_hash=?,description=?,input_schema=?,output_schema=?,annotations=?,meta=?,enabled=?,
+                UPDATE clever_tool SET name=?,name_hash=?,description=?,input_schema=?,output_schema=?,annotations=?,meta=?,descriptor_json=?,enabled=?,
                   visibility=?,team_id=?,owner_id=?,updated_at=?,version=version+1
                 WHERE id=? AND gateway_id=?
                 """;
         String insert = """
                 INSERT INTO clever_tool
-                (id,gateway_id,name,name_hash,description,input_schema,output_schema,annotations,meta,enabled,visibility,
-                 team_id,owner_id,created_at,updated_at,version) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                (id,gateway_id,name,name_hash,description,input_schema,output_schema,annotations,meta,descriptor_json,enabled,visibility,
+                 team_id,owner_id,created_at,updated_at,version) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 """;
         try (PreparedStatement up = c.prepareStatement(update); PreparedStatement in = c.prepareStatement(insert)) {
             for (ToolRecord r : tools) {
@@ -346,7 +346,8 @@ public final class JdbcRegistryStore implements RegistryStore {
                 up.setString(i++, r.name()); up.setString(i++, StableKeyHash.sha256(r.name()));
                 setNullable(up, i++, r.description()); up.setString(i++, json(r.inputSchema()));
                 setNullable(up, i++, jsonNullable(r.outputSchema())); setNullable(up, i++, jsonNullable(r.annotations()));
-                setNullable(up, i++, jsonNullable(r.meta())); up.setBoolean(i++, r.enabled());
+                setNullable(up, i++, jsonNullable(r.meta())); setNullable(up, i++, jsonNullable(r.descriptor()));
+                up.setBoolean(i++, r.enabled());
                 up.setString(i++, r.visibility().wireValue()); setNullable(up, i++, r.teamId()); setNullable(up, i++, r.ownerId());
                 up.setLong(i++, r.updatedAt()); up.setString(i++, r.id()); up.setString(i, gatewayId);
                 if (up.executeUpdate() != 1) throw new IllegalStateException("Tool disappeared during snapshot sync: " + r.id());
@@ -359,13 +360,13 @@ public final class JdbcRegistryStore implements RegistryStore {
         Map<String, ResourceRecord> existing = loadResources(c, gatewayId);
         Set<String> incoming = new HashSet<>();
         String update = """
-                UPDATE clever_resource SET uri=?,uri_hash=?,name=?,description=?,mime_type=?,meta=?,enabled=?,visibility=?,team_id=?,
+                UPDATE clever_resource SET uri=?,uri_hash=?,name=?,description=?,mime_type=?,meta=?,descriptor_json=?,enabled=?,visibility=?,team_id=?,
                   owner_id=?,updated_at=?,version=version+1 WHERE id=? AND gateway_id=?
                 """;
         String insert = """
                 INSERT INTO clever_resource
-                (id,gateway_id,uri,uri_hash,name,description,mime_type,meta,enabled,visibility,team_id,owner_id,created_at,updated_at,version)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                (id,gateway_id,uri,uri_hash,name,description,mime_type,meta,descriptor_json,enabled,visibility,team_id,owner_id,created_at,updated_at,version)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 """;
         try (PreparedStatement up = c.prepareStatement(update); PreparedStatement in = c.prepareStatement(insert)) {
             for (ResourceRecord r : resources) {
@@ -380,7 +381,8 @@ public final class JdbcRegistryStore implements RegistryStore {
                 int i = 1;
                 up.setString(i++, r.uri()); up.setString(i++, StableKeyHash.sha256(r.uri()));
                 setNullable(up, i++, r.name()); setNullable(up, i++, r.description());
-                setNullable(up, i++, r.mimeType()); setNullable(up, i++, jsonNullable(r.meta())); up.setBoolean(i++, r.enabled());
+                setNullable(up, i++, r.mimeType()); setNullable(up, i++, jsonNullable(r.meta()));
+                setNullable(up, i++, jsonNullable(r.descriptor())); up.setBoolean(i++, r.enabled());
                 up.setString(i++, r.visibility().wireValue()); setNullable(up, i++, r.teamId()); setNullable(up, i++, r.ownerId());
                 up.setLong(i++, r.updatedAt()); up.setString(i++, r.id()); up.setString(i, gatewayId);
                 if (up.executeUpdate() != 1) throw new IllegalStateException("Resource disappeared during snapshot sync: " + r.id());
@@ -393,13 +395,13 @@ public final class JdbcRegistryStore implements RegistryStore {
         Map<String, PromptRecord> existing = loadPrompts(c, gatewayId);
         Set<String> incoming = new HashSet<>();
         String update = """
-                UPDATE clever_prompt SET name=?,name_hash=?,description=?,arguments_json=?,meta=?,enabled=?,visibility=?,team_id=?,owner_id=?,
+                UPDATE clever_prompt SET name=?,name_hash=?,description=?,arguments_json=?,meta=?,descriptor_json=?,enabled=?,visibility=?,team_id=?,owner_id=?,
                   updated_at=?,version=version+1 WHERE id=? AND gateway_id=?
                 """;
         String insert = """
                 INSERT INTO clever_prompt
-                (id,gateway_id,name,name_hash,description,arguments_json,meta,enabled,visibility,team_id,owner_id,created_at,updated_at,version)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                (id,gateway_id,name,name_hash,description,arguments_json,meta,descriptor_json,enabled,visibility,team_id,owner_id,created_at,updated_at,version)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 """;
         try (PreparedStatement up = c.prepareStatement(update); PreparedStatement in = c.prepareStatement(insert)) {
             for (PromptRecord r : prompts) {
@@ -414,7 +416,8 @@ public final class JdbcRegistryStore implements RegistryStore {
                 int i = 1;
                 up.setString(i++, r.name()); up.setString(i++, StableKeyHash.sha256(r.name()));
                 setNullable(up, i++, r.description()); up.setString(i++, json(r.arguments()));
-                setNullable(up, i++, jsonNullable(r.meta())); up.setBoolean(i++, r.enabled());
+                setNullable(up, i++, jsonNullable(r.meta())); setNullable(up, i++, jsonNullable(r.descriptor()));
+                up.setBoolean(i++, r.enabled());
                 up.setString(i++, r.visibility().wireValue()); setNullable(up, i++, r.teamId()); setNullable(up, i++, r.ownerId());
                 up.setLong(i++, r.updatedAt()); up.setString(i++, r.id()); up.setString(i, gatewayId);
                 if (up.executeUpdate() != 1) throw new IllegalStateException("Prompt disappeared during snapshot sync: " + r.id());
@@ -473,6 +476,7 @@ public final class JdbcRegistryStore implements RegistryStore {
                 && Objects.equals(left.outputSchema(), right.outputSchema())
                 && Objects.equals(left.annotations(), right.annotations())
                 && Objects.equals(left.meta(), right.meta())
+                && Objects.equals(left.descriptor(), right.descriptor())
                 && left.enabled() == right.enabled()
                 && left.visibility() == right.visibility()
                 && Objects.equals(left.teamId(), right.teamId())
@@ -486,6 +490,7 @@ public final class JdbcRegistryStore implements RegistryStore {
                 && Objects.equals(left.description(), right.description())
                 && Objects.equals(left.mimeType(), right.mimeType())
                 && Objects.equals(left.meta(), right.meta())
+                && Objects.equals(left.descriptor(), right.descriptor())
                 && left.enabled() == right.enabled()
                 && left.visibility() == right.visibility()
                 && Objects.equals(left.teamId(), right.teamId())
@@ -498,6 +503,7 @@ public final class JdbcRegistryStore implements RegistryStore {
                 && Objects.equals(left.description(), right.description())
                 && Objects.equals(left.arguments(), right.arguments())
                 && Objects.equals(left.meta(), right.meta())
+                && Objects.equals(left.descriptor(), right.descriptor())
                 && left.enabled() == right.enabled()
                 && left.visibility() == right.visibility()
                 && Objects.equals(left.teamId(), right.teamId())
@@ -525,7 +531,8 @@ public final class JdbcRegistryStore implements RegistryStore {
         ps.setString(i++, StableKeyHash.sha256(r.name()));
         setNullable(ps, i++, r.description()); ps.setString(i++, json(r.inputSchema()));
         setNullable(ps, i++, jsonNullable(r.outputSchema())); setNullable(ps, i++, jsonNullable(r.annotations()));
-        setNullable(ps, i++, jsonNullable(r.meta())); ps.setBoolean(i++, r.enabled());
+        setNullable(ps, i++, jsonNullable(r.meta())); setNullable(ps, i++, jsonNullable(r.descriptor()));
+        ps.setBoolean(i++, r.enabled());
         ps.setString(i++, r.visibility().wireValue()); setNullable(ps, i++, r.teamId()); setNullable(ps, i++, r.ownerId());
         ps.setLong(i++, r.createdAt()); ps.setLong(i++, r.updatedAt()); ps.setLong(i, r.version()); ps.executeUpdate();
     }
@@ -535,7 +542,8 @@ public final class JdbcRegistryStore implements RegistryStore {
         ps.setString(i++, r.id()); ps.setString(i++, r.gatewayId()); ps.setString(i++, r.uri());
         ps.setString(i++, StableKeyHash.sha256(r.uri()));
         setNullable(ps, i++, r.name()); setNullable(ps, i++, r.description()); setNullable(ps, i++, r.mimeType());
-        setNullable(ps, i++, jsonNullable(r.meta())); ps.setBoolean(i++, r.enabled());
+        setNullable(ps, i++, jsonNullable(r.meta())); setNullable(ps, i++, jsonNullable(r.descriptor()));
+        ps.setBoolean(i++, r.enabled());
         ps.setString(i++, r.visibility().wireValue()); setNullable(ps, i++, r.teamId()); setNullable(ps, i++, r.ownerId());
         ps.setLong(i++, r.createdAt()); ps.setLong(i++, r.updatedAt()); ps.setLong(i, r.version()); ps.executeUpdate();
     }
@@ -545,7 +553,7 @@ public final class JdbcRegistryStore implements RegistryStore {
         ps.setString(i++, r.id()); ps.setString(i++, r.gatewayId()); ps.setString(i++, r.name());
         ps.setString(i++, StableKeyHash.sha256(r.name()));
         setNullable(ps, i++, r.description()); ps.setString(i++, json(r.arguments())); setNullable(ps, i++, jsonNullable(r.meta()));
-        ps.setBoolean(i++, r.enabled()); ps.setString(i++, r.visibility().wireValue()); setNullable(ps, i++, r.teamId());
+        setNullable(ps, i++, jsonNullable(r.descriptor())); ps.setBoolean(i++, r.enabled()); ps.setString(i++, r.visibility().wireValue()); setNullable(ps, i++, r.teamId());
         setNullable(ps, i++, r.ownerId()); ps.setLong(i++, r.createdAt()); ps.setLong(i++, r.updatedAt()); ps.setLong(i, r.version());
         ps.executeUpdate();
     }
@@ -587,7 +595,8 @@ public final class JdbcRegistryStore implements RegistryStore {
         return new ToolRecord(
                 rs.getString("id"), rs.getString("gateway_id"), rs.getString("name"),
                 rs.getString("description"), parse(rs.getString("input_schema")), parseNullable(rs.getString("output_schema")),
-                parseNullable(rs.getString("annotations")), parseNullable(rs.getString("meta")), rs.getBoolean("enabled"),
+                parseNullable(rs.getString("annotations")), parseNullable(rs.getString("meta")),
+                parseNullable(rs.getString("descriptor_json")), rs.getBoolean("enabled"),
                 Visibility.parse(rs.getString("visibility")), rs.getString("team_id"), rs.getString("owner_id"),
                 rs.getLong("created_at"), rs.getLong("updated_at"), rs.getLong("version"));
     }
@@ -596,14 +605,16 @@ public final class JdbcRegistryStore implements RegistryStore {
         return new ResourceRecord(
                 rs.getString("id"), rs.getString("gateway_id"), rs.getString("uri"), rs.getString("name"),
                 rs.getString("description"), rs.getString("mime_type"), parseNullable(rs.getString("meta")),
-                rs.getBoolean("enabled"), Visibility.parse(rs.getString("visibility")), rs.getString("team_id"),
+                parseNullable(rs.getString("descriptor_json")), rs.getBoolean("enabled"),
+                Visibility.parse(rs.getString("visibility")), rs.getString("team_id"),
                 rs.getString("owner_id"), rs.getLong("created_at"), rs.getLong("updated_at"), rs.getLong("version"));
     }
 
     private static PromptRecord readPrompt(ResultSet rs) throws Exception {
         return new PromptRecord(
                 rs.getString("id"), rs.getString("gateway_id"), rs.getString("name"), rs.getString("description"),
-                parse(rs.getString("arguments_json")), parseNullable(rs.getString("meta")), rs.getBoolean("enabled"),
+                parse(rs.getString("arguments_json")), parseNullable(rs.getString("meta")),
+                parseNullable(rs.getString("descriptor_json")), rs.getBoolean("enabled"),
                 Visibility.parse(rs.getString("visibility")), rs.getString("team_id"), rs.getString("owner_id"),
                 rs.getLong("created_at"), rs.getLong("updated_at"), rs.getLong("version"));
     }
