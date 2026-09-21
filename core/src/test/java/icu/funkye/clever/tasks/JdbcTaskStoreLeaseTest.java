@@ -14,6 +14,7 @@ import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
+import java.sql.SQLFeatureNotSupportedException;
 import java.sql.Statement;
 import java.util.Base64;
 import java.util.Optional;
@@ -284,7 +285,7 @@ class JdbcTaskStoreLeaseTest {
         }
 
         @Override
-        public Logger getParentLogger() {
+        public Logger getParentLogger() throws SQLFeatureNotSupportedException {
             return delegate.getParentLogger();
         }
 
