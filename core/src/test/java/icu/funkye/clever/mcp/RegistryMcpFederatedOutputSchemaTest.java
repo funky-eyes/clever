@@ -7,6 +7,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import icu.funkye.clever.localcatalog.LocalToolRecord;
 import icu.funkye.clever.registry.ToolRecord;
 import icu.funkye.clever.registry.Visibility;
 import org.junit.jupiter.api.Test;
@@ -51,6 +52,25 @@ class RegistryMcpFederatedOutputSchemaTest {
                 .isInstanceOf(McpServiceException.class)
                 .hasMessageContaining("Plugin transformed")
                 .hasMessageContaining("outputSchema");
+    }
+
+    @Test
+    void localToolExecutionErrorSkipsSuccessOutputSchemaValidation() throws Exception {
+        JsonNode outputSchema = JSON.readTree("""
+                {"type":"object","required":["id"],"properties":{"id":{"type":"integer"}}}
+                """);
+        LocalToolRecord tool = new LocalToolRecord(
+                "local-1", "local", null, "https://example.test", "POST", null,
+                JSON.createObjectNode(), JSON.createObjectNode().put("type", "object"), outputSchema, null,
+                null, JSON.createArrayNode(), "none", null, null, 1_000L,
+                true, Visibility.PUBLIC, null, null, 1L, 1L, 0L);
+        ObjectNode error = JSON.createObjectNode();
+        error.put("resultType", "complete");
+        error.putArray("content").addObject().put("type", "text").put("text", "business error");
+        error.put("isError", true);
+
+        assertThatCode(() -> RegistryMcpGatewayService.validateLocalToolOutput(tool, error))
+                .doesNotThrowAnyException();
     }
 
     @Test
