@@ -711,6 +711,20 @@ class McpResultSemanticsTest {
 
         McpResultSemantics.validateInputRequiredResult("tools/call", result);
 
+        ObjectNode titledMultiWithExtensionEnum = result.deepCopy();
+        ObjectNode extendedTags = (ObjectNode) titledMultiWithExtensionEnum.path("inputRequests").path("form")
+                .path("params").path("requestedSchema").path("properties").path("tags");
+        ObjectNode extendedItems = (ObjectNode) extendedTags.get("items");
+        extendedItems.remove("type");
+        extendedItems.remove("enum");
+        extendedItems.putArray("anyOf")
+                .addObject().put("const", "a").put("title", "A");
+        extendedItems.withArray("anyOf")
+                .addObject().put("const", "b").put("title", "B");
+        // Schema objects are open. This extra enum field does not invalidate the titled-anyOf union branch.
+        extendedItems.putArray("enum").add("extension-metadata");
+        McpResultSemantics.validateInputRequiredResult("tools/call", titledMultiWithExtensionEnum);
+
         ObjectNode fractionalMinLength = result.deepCopy();
         ((ObjectNode) fractionalMinLength.path("inputRequests").path("form").path("params")
                 .path("requestedSchema").path("properties").path("email"))
