@@ -38,6 +38,7 @@ import icu.funkye.clever.tasks.TaskCapability;
 import icu.funkye.clever.tasks.TaskProxyService;
 import icu.funkye.clever.tasks.TaskStore;
 import icu.funkye.clever.upstream.McpUpstreamClient;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
