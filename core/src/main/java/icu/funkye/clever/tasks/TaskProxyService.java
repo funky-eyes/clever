@@ -212,10 +212,25 @@ public final class TaskProxyService {
         try {
             TaskCapability.require(params);
             TaskBinding binding = requireAuthorized(params, request, serverId);
-            if (!params.path("inputResponses").isObject()) {
+            JsonNode inputResponses = params.get("inputResponses");
+            if (inputResponses == null || !inputResponses.isObject()) {
                 throw new McpServiceException(-32602, "tasks/update requires object inputResponses");
             }
+
+            ObjectNode probe = JSON.createObjectNode();
+            probe.put("taskId", binding.id());
+            JsonNode meta = params.get("_meta");
+            if (meta != null && meta.isObject()) probe.set("_meta", meta.deepCopy());
+            JsonNode current = get(probe, request, serverId);
+            ObjectNode filtered = McpResultSemantics.filterTaskInputResponses(
+                    current.get("inputRequests"), inputResponses);
+            if (filtered.isEmpty()) {
+                metrics.observeTask("update", "success", started);
+                return JSON.createObjectNode();
+            }
+
             ObjectNode forwarded = rewriteTaskId(params, binding.upstreamTaskId());
+            forwarded.set("inputResponses", filtered);
             JsonNode result = upstream.invoke(requireGateway(binding.gatewayId()), "tasks/update",
                     binding.upstreamTaskId(), forwarded, request);
             requireCompleteAck(result, "tasks/update");
