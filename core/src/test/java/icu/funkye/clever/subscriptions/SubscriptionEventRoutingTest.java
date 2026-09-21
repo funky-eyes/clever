@@ -2,6 +2,9 @@ package icu.funkye.clever.subscriptions;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.servers.ServerRecord;
@@ -10,6 +13,7 @@ import java.util.Set;
 import org.junit.jupiter.api.Test;
 
 class SubscriptionEventRoutingTest {
+    private static final ObjectMapper JSON = new ObjectMapper();
     private static final Principal PRINCIPAL = Principal.bootstrap();
     private static final SubscriptionFilter TOOLS =
             new SubscriptionFilter(true, false, false, List.of(), Set.of());
@@ -92,6 +96,68 @@ class SubscriptionEventRoutingTest {
     }
 
     @Test
+    void completedTaskNotificationPreservesDetailedTaskAndReplacesEnvelopeMetadata() {
+        ObjectNode payload = JSON.createObjectNode();
+        payload.put("resultType", "complete");
+        payload.put("taskId", "clever-task-1");
+        payload.put("status", "completed");
+        payload.put("createdAt", "2026-09-21T00:00:00Z");
+        payload.put("lastUpdatedAt", "2026-09-21T00:00:01Z");
+        payload.put("ttlMs", 60_000L);
+        payload.put("pollIntervalMs", 1_000L);
+        ObjectNode result = payload.putObject("result");
+        result.putArray("content").addObject().put("type", "text").put("text", "done");
+        result.putObject("structuredContent").put("answer", 42);
+        ObjectNode meta = payload.putObject("_meta");
+        meta.put("vendor", "keep");
+        meta.putObject("io.modelcontextprotocol/serverInfo").put("name", "upstream").put("version", "1.0");
+
+        ObjectNode message = SubscriptionService.notification(taskEvent(payload), JSON.textNode("sub-1"));
+        JsonNode params = message.path("params");
+
+        assertThat(message.path("method").asText()).isEqualTo("notifications/tasks");
+        assertThat(params.has("resultType")).isFalse();
+        assertThat(params.path("taskId").asText()).isEqualTo("clever-task-1");
+        assertThat(params.path("status").asText()).isEqualTo("completed");
+        assertThat(params.path("ttlMs").asLong()).isEqualTo(60_000L);
+        assertThat(params.path("pollIntervalMs").asLong()).isEqualTo(1_000L);
+        assertThat(params.path("result").path("structuredContent").path("answer").asInt()).isEqualTo(42);
+        assertThat(params.path("_meta").path("vendor").asText()).isEqualTo("keep");
+        assertThat(params.path("_meta").has("io.modelcontextprotocol/serverInfo")).isFalse();
+        assertThat(params.path("_meta").path(SubscriptionService.SUBSCRIPTION_ID_META_KEY).asText())
+                .isEqualTo("sub-1");
+
+        // Notification rendering must not mutate the journal snapshot shared with other subscribers.
+        assertThat(payload.path("resultType").asText()).isEqualTo("complete");
+        assertThat(payload.path("_meta").has("io.modelcontextprotocol/serverInfo")).isTrue();
+    }
+
+    @Test
+    void failedAndInputRequiredTaskNotificationsKeepStatusSpecificPayloads() {
+        ObjectNode failed = baseTask("failed");
+        failed.putObject("error").put("code", -32603).put("message", "boom");
+        JsonNode failedParams = SubscriptionService.notification(taskEvent(failed), JSON.textNode("sub-failed"))
+                .path("params");
+        assertThat(failedParams.path("error").path("code").asInt()).isEqualTo(-32603);
+        assertThat(failedParams.path("error").path("message").asText()).isEqualTo("boom");
+
+        ObjectNode inputRequired = baseTask("input_required");
+        inputRequired.put("pollIntervalMs", 750L);
+        inputRequired.putObject("inputRequests")
+                .putObject("confirm")
+                .put("method", "elicitation/create")
+                .putObject("params")
+                .put("message", "Continue?");
+        JsonNode inputParams = SubscriptionService.notification(
+                taskEvent(inputRequired), JSON.textNode("sub-input")).path("params");
+        assertThat(inputParams.path("inputRequests").path("confirm").path("method").asText())
+                .isEqualTo("elicitation/create");
+        assertThat(inputParams.path("pollIntervalMs").asLong()).isEqualTo(750L);
+        assertThat(inputParams.path("_meta").path(SubscriptionService.SUBSCRIPTION_ID_META_KEY).asText())
+                .isEqualTo("sub-input");
+    }
+
+    @Test
     void associationOnlyChangesRemainVirtualServerLocal() {
         NotificationEvent associationChange = new NotificationEvent(
                 2L,
@@ -111,6 +177,34 @@ class SubscriptionEventRoutingTest {
         assertThat(SubscriptionService.matches(associationChange, TOOLS, PRINCIPAL, null)).isFalse();
         assertThat(SubscriptionService.matches(associationChange, TOOLS, PRINCIPAL, "server-1")).isTrue();
     }
+    private static NotificationEvent taskEvent(ObjectNode payload) {
+        return new NotificationEvent(
+                10L,
+                NotificationEventType.TASK_UPDATED,
+                "tools.execute",
+                Visibility.PUBLIC,
+                null,
+                null,
+                null,
+                "gateway-1",
+                payload.path("taskId").asText(),
+                null,
+                Set.of(),
+                payload,
+                10L);
+    }
+
+    private static ObjectNode baseTask(String status) {
+        ObjectNode task = JSON.createObjectNode();
+        task.put("resultType", "complete");
+        task.put("taskId", "clever-task-1");
+        task.put("status", status);
+        task.put("createdAt", "2026-09-21T00:00:00Z");
+        task.put("lastUpdatedAt", "2026-09-21T00:00:01Z");
+        task.putNull("ttlMs");
+        return task;
+    }
+
     private static ServerRecord server(
             String id, Set<String> toolIds, Set<String> a2aIds, Set<String> grpcIds) {
         return new ServerRecord(
