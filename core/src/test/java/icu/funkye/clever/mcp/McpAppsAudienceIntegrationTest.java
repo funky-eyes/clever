@@ -75,8 +75,9 @@ class McpAppsAudienceIntegrationTest {
             GatewayRequest request = request(Principal.bootstrap());
 
             assertThat(service.listTools(request)).isEmpty();
-            assertThat(service.listAppTools(request)).extracting(node -> node.path("name").asText())
-                    .containsExactly("descriptorApp");
+            ArrayNode appTools = service.listAppTools(request);
+            assertThat(appTools).hasSize(1);
+            assertThat(appTools.get(0).path("name").asText()).isEqualTo("descriptorApp");
 
             ObjectNode params = JSON.createObjectNode();
             params.set("arguments", JSON.createObjectNode());
