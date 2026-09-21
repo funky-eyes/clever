@@ -115,6 +115,23 @@ class JdbcTaskStoreLeaseTest {
     }
 
     @Test
+    void deleteExpiredRemovesOnlyElapsedFiniteTtlBindings() throws Exception {
+        store.create(new TaskBinding(
+                "expired-provider", "gateway-1", "upstream-expired", "user-1",
+                "tools/call", "demo", "tool-1", "tools.execute", Visibility.PUBLIC,
+                null, null, null, 100L, 150L, 100L, null, null, null, null, null));
+        store.create(new TaskBinding(
+                "live-provider", "gateway-1", "upstream-live", "user-1",
+                "tools/call", "demo", "tool-1", "tools.execute", Visibility.PUBLIC,
+                null, null, null, 100L, 500L, 100L, null, null, null, null, null));
+
+        assertThat(store.deleteExpired(200L, 1)).isEqualTo(1);
+        assertThat(store.get("expired-provider")).isEmpty();
+        assertThat(store.get("live-provider")).isPresent();
+        assertThat(store.get("task-1")).isPresent(); // unlimited ttl remains durable
+    }
+
+    @Test
     void failedPollReleasesOnlyOwnedLeaseAndSchedulesRetry() throws Exception {
         assertThat(store.acquirePollLease("task-1", "replica-a", 5_000, 100)).isTrue();
 
