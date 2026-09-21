@@ -76,6 +76,7 @@ public final class GatewayRegistryService {
 
         JsonNode discovery = upstream.invoke(gateway, "server/discover", inbound);
         verifyDiscovery(discovery);
+        requireShareableCatalogResult(gateway, "server/discover", discovery);
         JsonNode capabilities = discovery.path("capabilities");
         if (!capabilities.isObject()) throw new IllegalArgumentException("server/discover has no capabilities object");
         ArrayNode toolsItems = capability(capabilities, "tools")
