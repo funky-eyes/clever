@@ -76,7 +76,19 @@ class TaskProtocolValidationTest {
     }
 
     @Test
-    void taskTimingFieldsMustStayWithinMcpSafeIntegerRange() {
+    void taskTimingFieldsMustBeNonNegativeMcpSafeIntegers() {
+        ObjectNode negativeTtl = task("working");
+        negativeTtl.put("ttlMs", -1);
+        assertThatThrownBy(() -> TaskProxyService.validateTaskShape(negativeTtl, true))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("non-negative safe integer");
+
+        ObjectNode negativePoll = task("working");
+        negativePoll.put("pollIntervalMs", -1);
+        assertThatThrownBy(() -> TaskProxyService.validateTaskShape(negativePoll, true))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("non-negative safe integer");
+
         ObjectNode tooLargeTtl = task("working");
         tooLargeTtl.put("ttlMs", 9_007_199_254_740_992L);
         assertThatThrownBy(() -> TaskProxyService.validateTaskShape(tooLargeTtl, true))
