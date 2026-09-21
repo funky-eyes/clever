@@ -1144,21 +1144,16 @@ public final class McpResultSemantics {
         }
         JsonNode values = items.get("enum");
         JsonNode titled = items.get("anyOf");
-        boolean untitledBranch = values != null && "string".equals(items.path("type").asText());
-        boolean titledBranch = titled != null;
+        boolean untitledBranch = "string".equals(items.path("type").asText())
+                && isStringArray(values);
+        boolean titledBranch = isTitledEnumEntries(titled);
         if (!untitledBranch && !titledBranch) {
             throw inputRequestError(taskContext,
                     prefix + " items must match enum/type=string or titled anyOf");
         }
-        // PrimitiveSchemaDefinition is an anyOf, and schema objects remain open to extension fields.
-        // Validate only the branch(es) that can satisfy the released union; an unrelated extra "enum"
-        // field must not make an otherwise valid titled-anyOf branch invalid.
-        if (untitledBranch) {
-            validateStringArrayField(values, taskContext, prefix + " items.enum");
-        }
-        if (titledBranch) {
-            validateTitledEnumEntries(titled, taskContext, prefix + " items.anyOf");
-        }
+        // PrimitiveSchemaDefinition is an anyOf and schema objects remain open to extension fields.
+        // Once one branch is valid, malformed fields belonging only to another branch are extension data,
+        // not a reason to reject the object.
     }
 
     private static void validateTitledEnumEntries(
@@ -1174,6 +1169,26 @@ public final class McpResultSemantics {
                         prefix + " entries must contain string const and title");
             }
         }
+    }
+
+    private static boolean isStringArray(JsonNode values) {
+        if (values == null || !values.isArray()) return false;
+        for (JsonNode value : values) {
+            if (!value.isTextual()) return false;
+        }
+        return true;
+    }
+
+    private static boolean isTitledEnumEntries(JsonNode values) {
+        if (values == null || !values.isArray()) return false;
+        for (JsonNode option : values) {
+            if (option == null || !option.isObject()
+                    || !option.path("const").isTextual()
+                    || !option.path("title").isTextual()) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static void validateStringArrayField(
