@@ -112,7 +112,7 @@ class SubscriptionEventRoutingTest {
         meta.put("vendor", "keep");
         meta.putObject("io.modelcontextprotocol/serverInfo").put("name", "upstream").put("version", "1.0");
 
-        ObjectNode message = SubscriptionService.notification(taskEvent(payload), JSON.textNode("sub-1"));
+        ObjectNode message = SubscriptionService.notification(taskEvent(payload), JSON.getNodeFactory().textNode("sub-1"));
         JsonNode params = message.path("params");
 
         assertThat(message.path("method").asText()).isEqualTo("notifications/tasks");
@@ -136,7 +136,7 @@ class SubscriptionEventRoutingTest {
     void failedAndInputRequiredTaskNotificationsKeepStatusSpecificPayloads() {
         ObjectNode failed = baseTask("failed");
         failed.putObject("error").put("code", -32603).put("message", "boom");
-        JsonNode failedParams = SubscriptionService.notification(taskEvent(failed), JSON.textNode("sub-failed"))
+        JsonNode failedParams = SubscriptionService.notification(taskEvent(failed), JSON.getNodeFactory().textNode("sub-failed"))
                 .path("params");
         assertThat(failedParams.path("error").path("code").asInt()).isEqualTo(-32603);
         assertThat(failedParams.path("error").path("message").asText()).isEqualTo("boom");
@@ -149,7 +149,7 @@ class SubscriptionEventRoutingTest {
                 .putObject("params")
                 .put("message", "Continue?");
         JsonNode inputParams = SubscriptionService.notification(
-                taskEvent(inputRequired), JSON.textNode("sub-input")).path("params");
+                taskEvent(inputRequired), JSON.getNodeFactory().textNode("sub-input")).path("params");
         assertThat(inputParams.path("inputRequests").path("confirm").path("method").asText())
                 .isEqualTo("elicitation/create");
         assertThat(inputParams.path("pollIntervalMs").asLong()).isEqualTo(750L);
