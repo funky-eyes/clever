@@ -15,7 +15,7 @@ import org.junit.jupiter.api.Test;
 class RegistryMcpTaskCapabilityLifecycleTest {
 
     @Test
-    void tasksRemainAdvertisedAfterLastToolIsRemovedFromVirtualServer() {
+    void tasksCapabilityIsIndependentOfCurrentToolCatalog() {
         ServerRecord emptyServer = new ServerRecord(
                 "s1", "server", null, null, List.of(), true, Visibility.PUBLIC, null, null,
                 Set.of(), Set.of(), Set.of(), Set.of(), Set.of(), 1L, 1L, 0L);
