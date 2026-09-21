@@ -2,6 +2,7 @@ package icu.funkye.clever.mcp;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import icu.funkye.clever.routing.GatewayRequest;
+import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
@@ -310,7 +311,9 @@ public final class McpHeaderCodec {
                     throw new McpServiceException(-32602, "MCP header integer exceeds JavaScript safe integer range");
                 }
                 try {
-                    yield expected.equals(new BigInteger(actual));
+                    // SEP-2243 recommends numeric comparison for integer parameter headers
+                    // (for example, body 42 and header "42.0" are equivalent).
+                    yield new BigDecimal(expected).compareTo(new BigDecimal(actual)) == 0;
                 } catch (NumberFormatException e) {
                     yield false;
                 }
