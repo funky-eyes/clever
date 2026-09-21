@@ -7,12 +7,21 @@ import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.security.SecretCipher;
+import java.io.PrintWriter;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
+import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.Base64;
 import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
+import java.util.logging.Logger;
+import javax.sql.DataSource;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -175,4 +184,119 @@ class JdbcTaskStoreLeaseTest {
         assertThat(terminal.pollLeaseUntil()).isNull();
         assertThat(terminal.providerTaskId()).isEqualTo("upstream-1");
     }
+
+    @Test
+    void cleanupRechecksExpiryAfterCandidateSelection() throws Exception {
+        store.updateRuntimeHints("task-1", 150L, 500L, 110L);
+        BlockingDeleteDataSource blocking = new BlockingDeleteDataSource(dataSource);
+        JdbcTaskStore cleanupStore = new JdbcTaskStore(blocking, cipher);
+        FutureTask<Integer> cleanup = new FutureTask<>(() -> cleanupStore.deleteExpired(200L, 1));
+        Thread cleanupThread = new Thread(cleanup, "task-cleanup-race-test");
+        cleanupThread.start();
+
+        try {
+            assertThat(blocking.awaitDeletePrepared()).isTrue();
+            // Simulate a concurrent tasks/get learning a newer TTL after cleanup selected the row.
+            store.updateRuntimeHints("task-1", 500L, 500L, 201L);
+        } finally {
+            blocking.allowDelete();
+        }
+
+        assertThat(cleanup.get(5, TimeUnit.SECONDS)).isZero();
+        cleanupThread.join(5_000L);
+        TaskBinding retained = store.get("task-1").orElseThrow();
+        assertThat(retained.expiresAt()).isEqualTo(500L);
+    }
+    private static final class BlockingDeleteDataSource implements DataSource {
+        private static final String CLEANUP_DELETE =
+                "DELETE FROM clever_provider_task_binding WHERE id=? AND expires_at IS NOT NULL AND expires_at<=?";
+
+        private final DataSource delegate;
+        private final CountDownLatch deletePrepared = new CountDownLatch(1);
+        private final CountDownLatch allowDelete = new CountDownLatch(1);
+
+        private BlockingDeleteDataSource(DataSource delegate) {
+            this.delegate = delegate;
+        }
+
+        boolean awaitDeletePrepared() throws InterruptedException {
+            return deletePrepared.await(5, TimeUnit.SECONDS);
+        }
+
+        void allowDelete() {
+            allowDelete.countDown();
+        }
+
+        @Override
+        public Connection getConnection() throws SQLException {
+            return wrap(delegate.getConnection());
+        }
+
+        @Override
+        public Connection getConnection(String username, String password) throws SQLException {
+            return wrap(delegate.getConnection(username, password));
+        }
+
+        private Connection wrap(Connection connection) {
+            return (Connection) Proxy.newProxyInstance(
+                    JdbcTaskStoreLeaseTest.class.getClassLoader(),
+                    new Class<?>[] {Connection.class},
+                    (proxy, method, args) -> {
+                        if ("prepareStatement".equals(method.getName())
+                                && args != null && args.length > 0
+                                && CLEANUP_DELETE.equals(args[0])) {
+                            deletePrepared.countDown();
+                            try {
+                                if (!allowDelete.await(5, TimeUnit.SECONDS)) {
+                                    throw new SQLException("Timed out waiting to release cleanup DELETE");
+                                }
+                            } catch (InterruptedException e) {
+                                Thread.currentThread().interrupt();
+                                throw new SQLException("Interrupted while waiting to release cleanup DELETE", e);
+                            }
+                        }
+                        try {
+                            return method.invoke(connection, args);
+                        } catch (InvocationTargetException e) {
+                            throw e.getCause();
+                        }
+                    });
+        }
+
+        @Override
+        public PrintWriter getLogWriter() throws SQLException {
+            return delegate.getLogWriter();
+        }
+
+        @Override
+        public void setLogWriter(PrintWriter out) throws SQLException {
+            delegate.setLogWriter(out);
+        }
+
+        @Override
+        public void setLoginTimeout(int seconds) throws SQLException {
+            delegate.setLoginTimeout(seconds);
+        }
+
+        @Override
+        public int getLoginTimeout() throws SQLException {
+            return delegate.getLoginTimeout();
+        }
+
+        @Override
+        public Logger getParentLogger() {
+            return delegate.getParentLogger();
+        }
+
+        @Override
+        public <T> T unwrap(Class<T> iface) throws SQLException {
+            return delegate.unwrap(iface);
+        }
+
+        @Override
+        public boolean isWrapperFor(Class<?> iface) throws SQLException {
+            return delegate.isWrapperFor(iface);
+        }
+    }
+
 }
