@@ -25,7 +25,7 @@ class TaskProxyServiceOutputSchemaTest {
                 """);
         ToolRecord tool = tool(outputSchema);
         TaskProxyService service = new TaskProxyService(registry(tool), null, null);
-        TaskBinding binding = binding();
+        TaskBinding binding = binding(0L);
 
         ObjectNode valid = completed(JSON.createObjectNode().put("id", 7), false);
         assertThatCode(() -> service.validateCompletedToolOutput(binding, valid))
@@ -37,6 +37,27 @@ class TaskProxyServiceOutputSchemaTest {
                 .satisfies(error -> assertThat(((McpServiceException) error).code()).isEqualTo(-32603))
                 .hasMessageContaining("outputSchema")
                 .hasMessageContaining("minimum");
+    }
+
+    @Test
+    void refreshedToolSchemaDoesNotRetroactivelyInvalidateOlderTaskContract() throws Exception {
+        JsonNode currentSchema = JSON.readTree("""
+                {"type":"object","required":["newField"],"properties":{"newField":{"type":"string"}}}
+                """);
+        ToolRecord refreshed = new ToolRecord(
+                "tool-1", "g1", "tool", null,
+                JSON.createObjectNode().put("type", "object"), currentSchema,
+                null, null, true, Visibility.PUBLIC, null, null,
+                1L, 2L, 2L);
+        TaskProxyService service = new TaskProxyService(registry(refreshed), null, null);
+        ObjectNode oldTaskResult = completed(JSON.createObjectNode().put("id", 7), false);
+
+        assertThatCode(() -> service.validateCompletedToolOutput(binding(1L), oldTaskResult))
+                .doesNotThrowAnyException();
+
+        assertThatThrownBy(() -> service.validateCompletedToolOutput(binding(2L), oldTaskResult))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("outputSchema");
     }
 
     @Test
@@ -106,10 +127,10 @@ class TaskProxyServiceOutputSchemaTest {
                 1L, 1L, 0L);
     }
 
-    private static TaskBinding binding() {
+    private static TaskBinding binding(Long sourceVersion) {
         return new TaskBinding(
                 "task-1", TaskBinding.PROVIDER_MCP_GATEWAY, "g1", "upstream-1",
-                "alice", null, "tools/call", "tool", "tool-1", "tools.execute",
+                "alice", null, "tools/call", "tool", "tool-1", sourceVersion, "tools.execute",
                 Visibility.PUBLIC, null, null, null,
                 1L, null, 1L, null, null, null, null, null);
     }
