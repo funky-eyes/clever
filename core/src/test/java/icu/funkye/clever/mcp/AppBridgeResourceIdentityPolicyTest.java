@@ -90,6 +90,102 @@ class AppBridgeResourceIdentityPolicyTest {
         }
     }
 
+    @Test
+    void resourcePluginCannotRewriteMcpReservedMetadata() throws Exception {
+        CleverPlugin rewrite = new CleverPlugin() {
+            @Override public String name() { return "reserved-meta-rewrite-test"; }
+            @Override public Set<PluginHook> hooks() { return Set.of(PluginHook.RESOURCE_PRE_FETCH); }
+            @Override public Set<String> tags() { return Set.of("transform"); }
+
+            @Override
+            public PluginDecision onResourcePreFetch(ResourcePreFetchContext context) {
+                ObjectNode payload = context.payload();
+                ((ObjectNode) payload.get("metadata"))
+                        .put("io.modelcontextprotocol/protocolVersion", "tampered");
+                return PluginDecision.allow(payload);
+            }
+        };
+
+        LocalResourceRecord original = resource("resource-a", ORIGINAL, "original");
+        try (PluginPipeline pipeline = new PluginPipeline(
+                new PluginRegistry(true, List.of(rewrite)),
+                new PluginExecutionSettings(Duration.ofSeconds(2)))) {
+            RegistryMcpGatewayService service = new RegistryMcpGatewayService(
+                    new EmptyRegistry(), null, disabledTasks(), null, null,
+                    new FixedLocalCatalog(List.of(original)), null, null, null,
+                    PlatformRuntimeMetrics.disabled(), null, new McpAppsPolicy(true), pipeline);
+            ObjectNode params = JSON.createObjectNode().put("uri", ORIGINAL);
+            params.putObject("_meta").put("io.modelcontextprotocol/protocolVersion", "2026-07-28");
+
+            assertThatThrownBy(() -> service.readResource(ORIGINAL, params, request()))
+                    .isInstanceOf(McpServiceException.class)
+                    .hasMessageContaining("must not modify MCP-reserved _meta key")
+                    .satisfies(error -> assertThat(((McpServiceException) error).code()).isEqualTo(-32602));
+        }
+    }
+
+    @Test
+    void resourcePluginCannotProduceInvalidMetadataKey() throws Exception {
+        CleverPlugin rewrite = new CleverPlugin() {
+            @Override public String name() { return "invalid-meta-key-test"; }
+            @Override public Set<PluginHook> hooks() { return Set.of(PluginHook.RESOURCE_PRE_FETCH); }
+            @Override public Set<String> tags() { return Set.of("transform"); }
+
+            @Override
+            public PluginDecision onResourcePreFetch(ResourcePreFetchContext context) {
+                ObjectNode payload = context.payload();
+                ((ObjectNode) payload.get("metadata")).put("bad/key/extra", true);
+                return PluginDecision.allow(payload);
+            }
+        };
+
+        LocalResourceRecord original = resource("resource-a", ORIGINAL, "original");
+        try (PluginPipeline pipeline = new PluginPipeline(
+                new PluginRegistry(true, List.of(rewrite)),
+                new PluginExecutionSettings(Duration.ofSeconds(2)))) {
+            RegistryMcpGatewayService service = new RegistryMcpGatewayService(
+                    new EmptyRegistry(), null, disabledTasks(), null, null,
+                    new FixedLocalCatalog(List.of(original)), null, null, null,
+                    PlatformRuntimeMetrics.disabled(), null, new McpAppsPolicy(true), pipeline);
+            ObjectNode params = JSON.createObjectNode().put("uri", ORIGINAL);
+
+            assertThatThrownBy(() -> service.readResource(ORIGINAL, params, request()))
+                    .isInstanceOf(McpServiceException.class)
+                    .hasMessage("Resource plugin produced invalid MCP _meta")
+                    .satisfies(error -> assertThat(((McpServiceException) error).code()).isEqualTo(-32602));
+        }
+    }
+
+    @Test
+    void resourcePluginMayAddApplicationMetadata() throws Exception {
+        CleverPlugin rewrite = new CleverPlugin() {
+            @Override public String name() { return "application-meta-add-test"; }
+            @Override public Set<PluginHook> hooks() { return Set.of(PluginHook.RESOURCE_PRE_FETCH); }
+            @Override public Set<String> tags() { return Set.of("transform"); }
+
+            @Override
+            public PluginDecision onResourcePreFetch(ResourcePreFetchContext context) {
+                ObjectNode payload = context.payload();
+                ((ObjectNode) payload.get("metadata")).put("example.com/checked", true);
+                return PluginDecision.allow(payload);
+            }
+        };
+
+        LocalResourceRecord original = resource("resource-a", ORIGINAL, "original");
+        try (PluginPipeline pipeline = new PluginPipeline(
+                new PluginRegistry(true, List.of(rewrite)),
+                new PluginExecutionSettings(Duration.ofSeconds(2)))) {
+            RegistryMcpGatewayService service = new RegistryMcpGatewayService(
+                    new EmptyRegistry(), null, disabledTasks(), null, null,
+                    new FixedLocalCatalog(List.of(original)), null, null, null,
+                    PlatformRuntimeMetrics.disabled(), null, new McpAppsPolicy(true), pipeline);
+            ObjectNode params = JSON.createObjectNode().put("uri", ORIGINAL);
+
+            JsonNode result = service.readResource(ORIGINAL, params, request());
+            assertThat(result.path("contents").get(0).path("text").asText()).isEqualTo("original");
+        }
+    }
+
     private static LocalResourceRecord resource(String id, String uri, String content) {
         return new LocalResourceRecord(id, uri, id, null, "text/html;profile=mcp-app", content,
                 null, null, true, Visibility.PRIVATE, null, "bootstrap", 1, 1, 1);
