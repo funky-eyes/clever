@@ -63,6 +63,7 @@ class McpAppsJdbcRegistryLookupTest {
                       description CLOB NULL,
                       mime_type VARCHAR(255) NULL,
                       meta CLOB NULL,
+                      descriptor_json CLOB NULL,
                       enabled BOOLEAN NOT NULL,
                       visibility VARCHAR(16) NOT NULL,
                       team_id VARCHAR(64) NULL,
