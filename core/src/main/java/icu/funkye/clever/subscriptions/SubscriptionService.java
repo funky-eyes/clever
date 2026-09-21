@@ -359,7 +359,7 @@ public final class SubscriptionService implements AutoCloseable {
         return message;
     }
 
-    private static ObjectNode notification(NotificationEvent event, JsonNode requestId) {
+    static ObjectNode notification(NotificationEvent event, JsonNode requestId) {
         ObjectNode message = JSON.createObjectNode();
         message.put("jsonrpc", "2.0");
         message.put("method", event.type().method());
