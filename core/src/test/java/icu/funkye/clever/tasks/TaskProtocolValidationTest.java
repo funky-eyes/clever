@@ -28,49 +28,57 @@ class TaskProtocolValidationTest {
     }
 
     @Test
-    void statusSpecificPayloadsAreRequired() throws Exception {
-        assertThatThrownBy(() -> TaskProxyService.validateTaskShape(task("input_required"), true))
+    void createTaskResultUsesBaseTaskShapeWithoutDetailedPayloads() throws Exception {
+        TaskProxyService.validateTaskShape(task("input_required"), true);
+        TaskProxyService.validateTaskShape(task("completed"), true);
+        TaskProxyService.validateTaskShape(task("failed"), true);
+        TaskProxyService.validateTaskShape(task("cancelled"), true);
+    }
+
+    @Test
+    void detailedTaskRequiresStatusSpecificPayloads() {
+        assertThatThrownBy(() -> TaskProxyService.validateTaskShape(detailedTask("input_required"), false))
                 .isInstanceOf(McpServiceException.class)
                 .hasMessageContaining("inputRequests");
-        assertThatThrownBy(() -> TaskProxyService.validateTaskShape(task("completed"), true))
+        assertThatThrownBy(() -> TaskProxyService.validateTaskShape(detailedTask("completed"), false))
                 .isInstanceOf(McpServiceException.class)
                 .hasMessageContaining("result");
-        assertThatThrownBy(() -> TaskProxyService.validateTaskShape(task("failed"), true))
+        assertThatThrownBy(() -> TaskProxyService.validateTaskShape(detailedTask("failed"), false))
                 .isInstanceOf(McpServiceException.class)
                 .hasMessageContaining("error");
     }
 
     @Test
     void terminalPayloadsFollowUnderlyingToolAndJsonRpcShapes() throws Exception {
-        ObjectNode completed = task("completed");
+        ObjectNode completed = detailedTask("completed");
         completed.putObject("result").putArray("content");
-        TaskProxyService.validateTaskShape(completed, true);
+        TaskProxyService.validateTaskShape(completed, false);
 
-        ObjectNode badCompleted = task("completed");
+        ObjectNode badCompleted = detailedTask("completed");
         badCompleted.putObject("result").put("content", "not-an-array");
-        assertThatThrownBy(() -> TaskProxyService.validateTaskShape(badCompleted, true))
+        assertThatThrownBy(() -> TaskProxyService.validateTaskShape(badCompleted, false))
                 .isInstanceOf(McpServiceException.class)
                 .hasMessageContaining("content array");
 
-        ObjectNode badCompletedErrorFlag = task("completed");
+        ObjectNode badCompletedErrorFlag = detailedTask("completed");
         ObjectNode completedResult = badCompletedErrorFlag.putObject("result");
         completedResult.putArray("content");
         completedResult.put("isError", "false");
-        assertThatThrownBy(() -> TaskProxyService.validateTaskShape(badCompletedErrorFlag, true))
+        assertThatThrownBy(() -> TaskProxyService.validateTaskShape(badCompletedErrorFlag, false))
                 .isInstanceOf(McpServiceException.class)
                 .hasMessageContaining("isError");
 
-        ObjectNode failed = task("failed");
+        ObjectNode failed = detailedTask("failed");
         failed.putObject("error").put("code", -32603).put("message", "boom");
-        TaskProxyService.validateTaskShape(failed, true);
+        TaskProxyService.validateTaskShape(failed, false);
 
-        ObjectNode wideCode = task("failed");
+        ObjectNode wideCode = detailedTask("failed");
         wideCode.putObject("error").put("code", 2_147_483_648L).put("message", "vendor error");
-        TaskProxyService.validateTaskShape(wideCode, true);
+        TaskProxyService.validateTaskShape(wideCode, false);
 
-        ObjectNode badFailed = task("failed");
+        ObjectNode badFailed = detailedTask("failed");
         badFailed.putObject("error").put("code", "bad").put("message", "boom");
-        assertThatThrownBy(() -> TaskProxyService.validateTaskShape(badFailed, true))
+        assertThatThrownBy(() -> TaskProxyService.validateTaskShape(badFailed, false))
                 .isInstanceOf(McpServiceException.class)
                 .hasMessageContaining("JSON-RPC error");
     }
@@ -122,19 +130,19 @@ class TaskProtocolValidationTest {
 
     @Test
     void inputRequiredTaskValidatesEmbeddedRequestShape() {
-        ObjectNode unsupportedMethod = task("input_required");
+        ObjectNode unsupportedMethod = detailedTask("input_required");
         unsupportedMethod.putObject("inputRequests")
                 .putObject("request-1")
                 .put("method", "tools/call")
                 .putObject("params");
 
-        ObjectNode scalarRequest = task("input_required");
+        ObjectNode scalarRequest = detailedTask("input_required");
         scalarRequest.putObject("inputRequests").put("request-1", "bad");
 
-        assertThatThrownBy(() -> TaskProxyService.validateTaskShape(unsupportedMethod, true))
+        assertThatThrownBy(() -> TaskProxyService.validateTaskShape(unsupportedMethod, false))
                 .isInstanceOf(McpServiceException.class)
                 .hasMessageContaining("unsupported request method");
-        assertThatThrownBy(() -> TaskProxyService.validateTaskShape(scalarRequest, true))
+        assertThatThrownBy(() -> TaskProxyService.validateTaskShape(scalarRequest, false))
                 .isInstanceOf(McpServiceException.class)
                 .hasMessageContaining("request objects");
     }
@@ -178,6 +186,12 @@ class TaskProtocolValidationTest {
         assertThatThrownBy(() -> TaskProxyService.validateTaskShape(nullStatusMessage, true))
                 .isInstanceOf(McpServiceException.class)
                 .hasMessageContaining("statusMessage");
+    }
+
+    private static ObjectNode detailedTask(String status) {
+        ObjectNode task = task(status);
+        task.put("resultType", "complete");
+        return task;
     }
 
     private static ObjectNode task(String status) {
