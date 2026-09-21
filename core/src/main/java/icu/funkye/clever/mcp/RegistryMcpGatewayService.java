@@ -166,9 +166,8 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
                 || !serverScope.grpcServiceIds().isEmpty()) {
             capabilities.putObject("tools").put("listChanged", true);
         }
-        // Tasks are a server-level lifecycle capability, not a property of the current tools catalog.
-        // Keep it advertised even after the last Tool is removed so clients can still get/update/cancel
-        // tasks that were created while that Tool was available.
+        // Tasks are a server-level protocol capability, not a property of the current tools catalog.
+        // Actual task operations still re-authorize the bound Tool and Virtual Server on every request.
         if (tasksAvailable) {
             capabilities.withObject("extensions").putObject(TaskCapability.EXTENSION_ID);
         }
