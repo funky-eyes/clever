@@ -85,6 +85,7 @@ public final class TaskProxyService {
                     "tools/call",
                     tool.name(),
                     tool.id(),
+                    tool.version(),
                     "tools.execute",
                     tool.visibility(),
                     tool.teamId(),
@@ -137,6 +138,11 @@ public final class TaskProxyService {
         if (!"tools/call".equals(binding.sourceMethod()) || binding.sourceEntityId() == null) return;
         ToolRecord tool = registry.getTool(binding.sourceEntityId())
                 .orElseThrow(() -> new McpServiceException(-32602, "Task source Tool no longer exists"));
+        // The task must be checked against the Tool contract that was advertised when it was created.
+        // Clever intentionally does not copy potentially large outputSchema JSON into every task row, so a
+        // catalog version drift disables this additional schema check instead of applying a newer contract
+        // retroactively to an older task. Protocol shape and authorization checks still apply independently.
+        if (binding.sourceEntityVersion() == null || binding.sourceEntityVersion() != tool.version()) return;
         JsonNode schema = tool.outputSchema();
         if (schema == null || schema.isNull()) return;
 
