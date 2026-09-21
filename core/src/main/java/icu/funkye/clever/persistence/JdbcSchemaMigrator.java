@@ -108,7 +108,9 @@ public final class JdbcSchemaMigrator {
                             ensureColumn(connection, "clever_tool", "descriptor_json", dialect.largeTextType());
                             ensureColumn(connection, "clever_resource", "descriptor_json", dialect.largeTextType());
                             ensureColumn(connection, "clever_prompt", "descriptor_json", dialect.largeTextType());
-                        }));
+                        }),
+                        new JdbcMigration(12, "MySQL federated MCP catalog large JSON payloads",
+                                JdbcSchemaMigrator.this::widenFederatedCatalogJsonColumns));
             }
         };
     }
@@ -348,10 +350,10 @@ public final class JdbcSchemaMigrator {
                   name VARCHAR(512) NOT NULL,
                   name_hash CHAR(64) NOT NULL,
                   description TEXT,
-                  input_schema TEXT NOT NULL,
-                  output_schema TEXT,
-                  annotations TEXT,
-                  meta TEXT,
+                  input_schema %s NOT NULL,
+                  output_schema %s,
+                  annotations %s,
+                  meta %s,
                   descriptor_json %s,
                   enabled BOOLEAN NOT NULL,
                   visibility VARCHAR(16) NOT NULL,
@@ -362,7 +364,8 @@ public final class JdbcSchemaMigrator {
                   version BIGINT NOT NULL,
                   FOREIGN KEY(gateway_id) REFERENCES clever_gateway(id) ON DELETE CASCADE
                 )
-                """).formatted(dialect.largeTextType()));
+                """).formatted(dialect.largeTextType(), dialect.largeTextType(), dialect.largeTextType(),
+                        dialect.largeTextType(), dialect.largeTextType()));
         sql.add(("""
                 CREATE TABLE IF NOT EXISTS clever_resource (
                   id VARCHAR(36) PRIMARY KEY,
@@ -372,7 +375,7 @@ public final class JdbcSchemaMigrator {
                   name VARCHAR(512),
                   description TEXT,
                   mime_type VARCHAR(255),
-                  meta TEXT,
+                  meta %s,
                   descriptor_json %s,
                   enabled BOOLEAN NOT NULL,
                   visibility VARCHAR(16) NOT NULL,
@@ -383,7 +386,7 @@ public final class JdbcSchemaMigrator {
                   version BIGINT NOT NULL,
                   FOREIGN KEY(gateway_id) REFERENCES clever_gateway(id) ON DELETE CASCADE
                 )
-                """).formatted(dialect.largeTextType()));
+                """).formatted(dialect.largeTextType(), dialect.largeTextType()));
         sql.add(("""
                 CREATE TABLE IF NOT EXISTS clever_prompt (
                   id VARCHAR(36) PRIMARY KEY,
@@ -391,8 +394,8 @@ public final class JdbcSchemaMigrator {
                   name VARCHAR(512) NOT NULL,
                   name_hash CHAR(64) NOT NULL,
                   description TEXT,
-                  arguments_json TEXT NOT NULL,
-                  meta TEXT,
+                  arguments_json %s NOT NULL,
+                  meta %s,
                   descriptor_json %s,
                   enabled BOOLEAN NOT NULL,
                   visibility VARCHAR(16) NOT NULL,
@@ -403,7 +406,7 @@ public final class JdbcSchemaMigrator {
                   version BIGINT NOT NULL,
                   FOREIGN KEY(gateway_id) REFERENCES clever_gateway(id) ON DELETE CASCADE
                 )
-                """).formatted(dialect.largeTextType()));
+                """).formatted(dialect.largeTextType(), dialect.largeTextType(), dialect.largeTextType()));
         sql.add("""
                 CREATE TABLE IF NOT EXISTS clever_server (
                   id VARCHAR(36) PRIMARY KEY,
@@ -623,6 +626,30 @@ public final class JdbcSchemaMigrator {
                 )
                 """).formatted(dialect.generatedBigintPrimaryKey()));
         return List.copyOf(sql);
+    }
+
+    private void widenFederatedCatalogJsonColumns(Connection connection) throws SQLException {
+        // PostgreSQL TEXT is already an unbounded large-value type for Clever's bounded payload sizes.
+        // H2's TEXT is also large enough for development/test use. MySQL TEXT is limited to 64 KiB, while
+        // CLEVER_UPSTREAM_MAX_RESPONSE_BYTES defaults to 16 MiB, so the federated JSON columns must be LONGTEXT.
+        if (!"mysql".equalsIgnoreCase(dialect.id())) return;
+        String large = dialect.largeTextType();
+        alterMysqlColumn(connection, "clever_tool", "input_schema", large, false);
+        alterMysqlColumn(connection, "clever_tool", "output_schema", large, true);
+        alterMysqlColumn(connection, "clever_tool", "annotations", large, true);
+        alterMysqlColumn(connection, "clever_tool", "meta", large, true);
+        alterMysqlColumn(connection, "clever_tool", "descriptor_json", large, true);
+        alterMysqlColumn(connection, "clever_resource", "meta", large, true);
+        alterMysqlColumn(connection, "clever_resource", "descriptor_json", large, true);
+        alterMysqlColumn(connection, "clever_prompt", "arguments_json", large, false);
+        alterMysqlColumn(connection, "clever_prompt", "meta", large, true);
+        alterMysqlColumn(connection, "clever_prompt", "descriptor_json", large, true);
+    }
+
+    private static void alterMysqlColumn(
+            Connection connection, String table, String column, String type, boolean nullable) throws SQLException {
+        execute(connection, "ALTER TABLE " + table + " MODIFY COLUMN " + column + " " + type
+                + (nullable ? "" : " NOT NULL"));
     }
 
     private void createProviderTaskBindingTable(Connection connection) throws SQLException {
