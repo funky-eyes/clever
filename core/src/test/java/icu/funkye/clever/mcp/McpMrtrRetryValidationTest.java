@@ -84,23 +84,30 @@ class McpMrtrRetryValidationTest {
     }
 
     @Test
-    void taskUpdateRejectsMrtrRequestStateAndMalformedBareResponses() {
+    void taskUpdateRejectsMrtrRequestStateButDefersEntryValidationUntilOutstandingKeysAreKnown() throws Exception {
         ObjectNode withState = baseParams("tasks/update", "task-1");
         withState.putObject("inputResponses").putObject("answer").put("action", "accept");
         withState.put("requestState", "mrtr-state");
 
-        ObjectNode scalarResponse = baseParams("tasks/update", "task-1");
-        scalarResponse.putObject("inputResponses").put("answer", "invalid");
+        ObjectNode nonObjectResponses = baseParams("tasks/update", "task-1");
+        nonObjectResponses.putArray("inputResponses").add("invalid");
 
-        ObjectNode unknownObjectResponse = baseParams("tasks/update", "task-1");
-        unknownObjectResponse.putObject("inputResponses")
-                .putObject("answer")
+        ObjectNode staleScalarResponse = baseParams("tasks/update", "task-1");
+        staleScalarResponse.putObject("inputResponses").put("already-answered", "ignored");
+
+        ObjectNode staleUnknownObjectResponse = baseParams("tasks/update", "task-1");
+        staleUnknownObjectResponse.putObject("inputResponses")
+                .putObject("already-answered")
                 .put("vendorField", "not-an-input-response");
 
         assertProtocolInvalid(request("tasks/update", "task-1", withState), "Invalid tasks/update params");
-        assertProtocolInvalid(request("tasks/update", "task-1", scalarResponse), "Invalid tasks/update params");
-        assertProtocolInvalid(request("tasks/update", "task-1", unknownObjectResponse),
-                "must match an MCP input response result");
+        assertProtocolInvalid(request("tasks/update", "task-1", nonObjectResponses), "inputResponses must be an object");
+
+        assertThat(validator().validate(request("tasks/update", "task-1", staleScalarResponse))
+                .params().path("inputResponses").path("already-answered").asText()).isEqualTo("ignored");
+        assertThat(validator().validate(request("tasks/update", "task-1", staleUnknownObjectResponse))
+                .params().path("inputResponses").path("already-answered").path("vendorField").asText())
+                .isEqualTo("not-an-input-response");
     }
 
     @Test
