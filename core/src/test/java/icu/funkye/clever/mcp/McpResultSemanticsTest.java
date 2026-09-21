@@ -753,13 +753,13 @@ class McpResultSemanticsTest {
                 .isInstanceOf(McpServiceException.class)
                 .hasMessageContaining("type must be string, number, integer, boolean, or array enum");
 
-        ObjectNode badEnum = result.deepCopy();
-        ((ObjectNode) badEnum.path("inputRequests").path("form").path("params")
+        ObjectNode openStringSchema = result.deepCopy();
+        ((ObjectNode) openStringSchema.path("inputRequests").path("form").path("params")
                 .path("requestedSchema").path("properties").path("color")
                 .path("oneOf").get(0)).put("const", 1);
-        assertThatThrownBy(() -> McpResultSemantics.validateInputRequiredResult("tools/call", badEnum))
-                .isInstanceOf(McpServiceException.class)
-                .hasMessageContaining("const and title");
+        // Ordinary StringSchema is an overlapping open branch of PrimitiveSchemaDefinition.anyOf, so malformed
+        // extension-shaped oneOf metadata cannot invalidate an otherwise valid type=string schema.
+        McpResultSemantics.validateInputRequiredResult("tools/call", openStringSchema);
 
         ObjectNode relativeUrl = inputRequiredOnly();
         ObjectNode url = relativeUrl.putObject("inputRequests").putObject("url")
