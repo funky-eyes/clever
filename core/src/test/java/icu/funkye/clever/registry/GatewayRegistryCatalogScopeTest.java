@@ -30,6 +30,21 @@ class GatewayRegistryCatalogScopeTest {
     }
 
     @Test
+    void callerScopedDiscoveryMustBePublicBeforeItCanDriveSharedSnapshotShape() {
+        GatewayRecord callerScoped = gateway("oauth", JSON.createObjectNode().put("grant_type", "authorization_code"));
+
+        assertThatThrownBy(() -> GatewayRegistryService.requireShareableCatalogResult(
+                callerScoped, "server/discover", page("private")))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("server/discover")
+                .hasMessageContaining("cacheScope=public");
+
+        assertThatCode(() -> GatewayRegistryService.requireShareableCatalogResult(
+                callerScoped, "server/discover", page("public")))
+                .doesNotThrowAnyException();
+    }
+
+    @Test
     void staticGatewayMayPersistItsSingleAuthorizationContext() {
         GatewayRecord open = gateway("open", null);
 
