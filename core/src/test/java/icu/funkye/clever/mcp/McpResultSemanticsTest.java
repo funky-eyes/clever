@@ -725,6 +725,13 @@ class McpResultSemanticsTest {
         extendedItems.putArray("enum").add("extension-metadata");
         McpResultSemantics.validateInputRequiredResult("tools/call", titledMultiWithExtensionEnum);
 
+        ObjectNode untitledMultiWithMalformedExtensionAnyOf = result.deepCopy();
+        ObjectNode untitledItems = (ObjectNode) untitledMultiWithMalformedExtensionAnyOf.path("inputRequests")
+                .path("form").path("params").path("requestedSchema").path("properties").path("tags").path("items");
+        untitledItems.putArray("anyOf").addObject().put("const", 1);
+        McpResultSemantics.validateInputRequiredResult(
+                "tools/call", untitledMultiWithMalformedExtensionAnyOf);
+
         ObjectNode fractionalMinLength = result.deepCopy();
         ((ObjectNode) fractionalMinLength.path("inputRequests").path("form").path("params")
                 .path("requestedSchema").path("properties").path("email"))
