@@ -399,7 +399,11 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         try {
             JsonNode finalResult = plugins.afterTool(
                     name, arguments, result, request.principal(), serverScopeId(), audienceName, activeTeamId);
-            if (local.isPresent()) validateLocalToolOutput(local.get(), finalResult);
+            if (local.isPresent()) {
+                validateLocalToolOutput(local.get(), finalResult);
+            } else if (!federated.isEmpty()) {
+                validateFederatedToolOutput(federated.getFirst(), result, finalResult);
+            }
             return finalResult;
         } catch (PluginExecutionException e) {
             try {
@@ -776,6 +780,40 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         if (!validation.valid()) {
             throw new McpServiceException(-32602,
                     provider + " tool arguments do not satisfy inputSchema: " + validation.summary());
+        }
+    }
+
+    static void validateFederatedToolOutput(
+            ToolRecord tool, JsonNode upstreamResult, JsonNode finalResult) throws McpServiceException {
+        JsonNode schema = tool == null ? null : tool.outputSchema();
+        if (schema == null || schema.isNull()) return;
+        if (finalResult == null || !finalResult.isObject()) {
+            throw new McpServiceException(-32603, "Federated Tool result must be an object");
+        }
+        String resultType = finalResult.path("resultType").asText("complete");
+        if (!"complete".equals(resultType) || finalResult.path("isError").asBoolean(false)) return;
+
+        JsonNode structured = finalResult.get("structuredContent");
+        if (structured == null) {
+            throw new McpServiceException(-32603,
+                    "Federated Tool result with outputSchema must contain structuredContent");
+        }
+
+        BoundedJsonSchemaValidator.Validation schemaSupport = LOCAL_SCHEMA_VALIDATOR.validateSchema(schema);
+        if (!schemaSupport.valid()) {
+            JsonNode original = upstreamResult == null ? null : upstreamResult.get("structuredContent");
+            if (!java.util.Objects.equals(original, structured)) {
+                throw new McpServiceException(-32603,
+                        "Plugin transformed federated structuredContent but Clever cannot safely validate the "
+                                + "declared outputSchema: " + schemaSupport.summary());
+            }
+            return;
+        }
+
+        BoundedJsonSchemaValidator.Validation validation = LOCAL_SCHEMA_VALIDATOR.validate(schema, structured);
+        if (!validation.valid()) {
+            throw new McpServiceException(-32603,
+                    "Federated Tool result violates outputSchema: " + validation.summary());
         }
     }
 
