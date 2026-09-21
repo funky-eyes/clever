@@ -22,6 +22,7 @@ class JdbcSchemaMigratorTest {
         migrator.migrate();
         migrator.migrate();
         assertPortableHashColumns(ds);
+        assertCatalogDescriptorColumns(ds);
         assertProviderNeutralServerAssociation(ds);
         assertAuditArchiveReceiptSchema(ds);
         assertProviderAwareTaskBinding(ds);
@@ -89,6 +90,16 @@ class JdbcSchemaMigratorTest {
         }
     }
 
+    private static void assertCatalogDescriptorColumns(DataSource ds) throws Exception {
+        try (Connection c = ds.getConnection(); Statement s = c.createStatement()) {
+            for (String table : java.util.List.of("clever_tool", "clever_resource", "clever_prompt")) {
+                try (ResultSet rs = s.executeQuery("SELECT descriptor_json FROM " + table + " WHERE 1=0")) {
+                    assertThat(rs.getMetaData().getColumnCount()).isEqualTo(1);
+                }
+            }
+        }
+    }
+
     private static void assertPortableHashColumns(DataSource ds) throws Exception {
         try (Connection c = ds.getConnection(); Statement s = c.createStatement()) {
             try (ResultSet rs = s.executeQuery("SELECT uri_hash FROM clever_resource WHERE 1=0")) {
@@ -152,6 +163,8 @@ class JdbcSchemaMigratorTest {
             assertThat(rs.getInt(1)).isEqualTo(9);
             assertThat(rs.next()).isTrue();
             assertThat(rs.getInt(1)).isEqualTo(10);
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getInt(1)).isEqualTo(11);
             assertThat(rs.next()).isFalse();
         }
     }
