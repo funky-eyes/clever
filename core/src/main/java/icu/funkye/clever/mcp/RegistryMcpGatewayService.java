@@ -424,6 +424,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         if (grpc.isPresent()) {
             ObjectNode definition = grpcTools.toolJson(grpc.get());
             validateToolCallForAudience(definition, arguments, request, audienceName);
+            validateGeneratedToolArguments(definition, arguments, "gRPC");
             try {
                 return grpcToolResult(grpcTools.invoke(grpc.get(), arguments));
             } catch (GrpcInvocationException failure) {
