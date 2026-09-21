@@ -169,12 +169,12 @@ public final class McpUpstreamClient {
         this.tracer = java.util.Objects.requireNonNull(tracer, "tracer");
     }
 
-    /** Validates static Gateway/IdP egress boundaries without performing caller-scoped authentication. */
     /** Single-response byte budget used by higher-level bounded aggregation. */
     public int maxResponseBytes() {
         return maxResponseBytes;
     }
 
+    /** Validates static Gateway/IdP egress boundaries without performing caller-scoped authentication. */
     public void validateConfiguration(GatewayRecord gateway) throws Exception {
         if (gateway == null) throw new IllegalArgumentException("Gateway is required");
         targetPolicy.validate(gateway.url());
