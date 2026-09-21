@@ -1357,7 +1357,13 @@ public final class McpResultSemantics {
             if (inputResponses == null) {
                 throw invalidTaskUpdate("inputResponses is required");
             }
-            validateInputResponses(inputResponses, true);
+            if (!inputResponses.isObject()) {
+                throw invalidTaskUpdate("inputResponses must be an object");
+            }
+            // The outstanding request set is task state and is only available after authorization + tasks/get.
+            // Do not validate entry result unions here: SEP-2663 says unknown/already-satisfied keys should be
+            // ignored. TaskProxyService filters those keys first, then validates responses for still-outstanding
+            // requests against the method that originally issued each request.
             return;
         }
         if (inputResponses == null && requestState == null) return;
