@@ -22,6 +22,63 @@ class TaskStatusFingerprintTest {
     }
 
     @Test
+    void nestedMetadataRemainsPartOfTaskState() throws Exception {
+        JsonNode a = JSON.readTree("""
+                {
+                  "taskId":"t1",
+                  "status":"input_required",
+                  "_meta":{"trace":"transport-a"},
+                  "inputRequests":{
+                    "confirm":{
+                      "method":"elicitation/create",
+                      "params":{
+                        "message":"continue?",
+                        "_meta":{"challenge":"one"}
+                      }
+                    }
+                  }
+                }
+                """);
+        JsonNode sameStateDifferentEnvelope = JSON.readTree("""
+                {
+                  "taskId":"t1",
+                  "status":"input_required",
+                  "_meta":{"trace":"transport-b"},
+                  "inputRequests":{
+                    "confirm":{
+                      "method":"elicitation/create",
+                      "params":{
+                        "message":"continue?",
+                        "_meta":{"challenge":"one"}
+                      }
+                    }
+                  }
+                }
+                """);
+        JsonNode changedNestedMetadata = JSON.readTree("""
+                {
+                  "taskId":"t1",
+                  "status":"input_required",
+                  "_meta":{"trace":"transport-b"},
+                  "inputRequests":{
+                    "confirm":{
+                      "method":"elicitation/create",
+                      "params":{
+                        "message":"continue?",
+                        "_meta":{"challenge":"two"}
+                      }
+                    }
+                  }
+                }
+                """);
+
+        assertThat(TaskStatusFingerprint.of(a))
+                .isEqualTo(TaskStatusFingerprint.of(sameStateDifferentEnvelope));
+        assertThat(TaskStatusFingerprint.of(a))
+                .isNotEqualTo(TaskStatusFingerprint.of(changedNestedMetadata));
+    }
+
+    @Test
     void terminalStateAndStatusChangesAreVisible() throws Exception {
         JsonNode working = JSON.readTree("{\"taskId\":\"t1\",\"status\":\"working\"}");
         JsonNode completed = JSON.readTree("{\"taskId\":\"t1\",\"status\":\"completed\"}");
