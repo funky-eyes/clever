@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sun.net.httpserver.HttpServer;
+import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.oauth.GatewayOAuthStore;
 import icu.funkye.clever.registry.GatewayRecord;
 import icu.funkye.clever.registry.RegistryStore;
@@ -19,6 +20,7 @@ import java.net.InetSocketAddress;
 import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -109,6 +111,93 @@ class TaskCleanupUpstreamCancelTest {
             assertThat(clientCapabilities.get().path("extensions")
                     .has("io.modelcontextprotocol/tasks")).isTrue();
             assertThat(tasks.deletedId).isEqualTo("clever-1");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void clientCancelKeepsBindingUntilUpstreamReportsTerminalState() throws Exception {
+        AtomicReference<String> cancelTaskId = new AtomicReference<>();
+        AtomicReference<String> cancelMcpName = new AtomicReference<>();
+        AtomicReference<String> getTaskId = new AtomicReference<>();
+
+        long createdAt = System.currentTimeMillis();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/mcp", exchange -> {
+            try {
+                JsonNode request = JSON.readTree(exchange.getRequestBody());
+                String method = request.path("method").asText();
+                String taskId = request.path("params").path("taskId").asText();
+
+                ObjectNode response = JSON.createObjectNode();
+                response.put("jsonrpc", "2.0");
+                response.set("id", request.path("id").deepCopy());
+                ObjectNode result = response.putObject("result");
+                result.put("resultType", "complete");
+                if ("tasks/cancel".equals(method)) {
+                    cancelTaskId.set(taskId);
+                    cancelMcpName.set(exchange.getRequestHeaders().getFirst("Mcp-Name"));
+                } else if ("tasks/get".equals(method)) {
+                    getTaskId.set(taskId);
+                    result.put("taskId", "upstream-1");
+                    result.put("status", "cancelled");
+                    result.put("createdAt", Instant.ofEpochMilli(createdAt).toString());
+                    result.put("lastUpdatedAt", Instant.ofEpochMilli(createdAt + 1L).toString());
+                    result.putNull("ttlMs");
+                }
+
+                byte[] bytes = response.toString().getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("content-type", "application/json");
+                exchange.sendResponseHeaders(200, bytes.length);
+                exchange.getResponseBody().write(bytes);
+            } finally {
+                exchange.close();
+            }
+        });
+        server.start();
+        try {
+            HttpClient http = HttpClient.newHttpClient();
+            UpstreamTargetPolicy policy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
+            GatewayOAuthTokenProvider oauth = new GatewayOAuthTokenProvider(
+                    http, Duration.ofSeconds(5), 64 * 1024, 0, policy);
+            McpUpstreamClient upstream = new McpUpstreamClient(
+                    http, Duration.ofSeconds(5), 64 * 1024, policy, oauth);
+
+            GatewayRecord gateway = new GatewayRecord(
+                    "g1", "gateway", "http://127.0.0.1:" + server.getAddress().getPort() + "/mcp",
+                    "streamable-http", "open", null, true, Visibility.PUBLIC, null, null,
+                    Map.of(), List.of(), 1L, 1L, 1L, 0, 0, 0);
+            RegistryStore registry = registry(gateway);
+            TaskBinding binding = new TaskBinding(
+                    "clever-1", TaskBinding.PROVIDER_MCP_GATEWAY, "g1", "upstream-1",
+                    null, null, "tools/call", "helper", null, null, "tools.execute",
+                    Visibility.PUBLIC, null, null, null,
+                    createdAt, null, createdAt, null, null, "A:seed", null, null);
+            RecordingTaskStore tasks = new RecordingTaskStore(binding);
+            TaskProxyService service = new TaskProxyService(registry, tasks, upstream);
+
+            ObjectNode taskParams = JSON.createObjectNode().put("taskId", "clever-1");
+            taskParams.putObject("_meta")
+                    .putObject("io.modelcontextprotocol/clientCapabilities")
+                    .putObject("extensions")
+                    .putObject("io.modelcontextprotocol/tasks");
+            GatewayRequest incoming = new GatewayRequest(
+                    "POST", "/mcp", null, Map.of(), new byte[0], null)
+                    .withPrincipal(Principal.bootstrap());
+
+            JsonNode cancelAck = service.cancel(taskParams, incoming);
+            assertThat(cancelAck.path("resultType").asText()).isEqualTo("complete");
+            assertThat(cancelTaskId.get()).isEqualTo("upstream-1");
+            assertThat(cancelMcpName.get()).isEqualTo("upstream-1");
+            assertThat(tasks.deletedId).isNull();
+            assertThat(tasks.get("clever-1")).isPresent();
+
+            JsonNode terminal = service.get(taskParams, incoming);
+            assertThat(getTaskId.get()).isEqualTo("upstream-1");
+            assertThat(terminal.path("taskId").asText()).isEqualTo("clever-1");
+            assertThat(terminal.path("status").asText()).isEqualTo("cancelled");
+            assertThat(tasks.deletedId).isNull();
         } finally {
             server.stop(0);
         }
