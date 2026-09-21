@@ -73,6 +73,10 @@ class McpHeaderCodecTest {
                 """);
         McpHeaderCodec.validateToolCall(tool, JSON.readTree("{\"sequence\":42}"),
                 request(Map.of("mcp-param-sequence", List.of("042"))));
+        McpHeaderCodec.validateToolCall(tool, JSON.readTree("{\"sequence\":42}"),
+                request(Map.of("mcp-param-sequence", List.of("42.0"))));
+        McpHeaderCodec.validateToolCall(tool, JSON.readTree("{\"sequence\":42}"),
+                request(Map.of("mcp-param-sequence", List.of("4.2e1"))));
 
         assertThatThrownBy(() -> McpHeaderCodec.validateToolCall(
                 tool, JSON.readTree("{\"sequence\":9007199254740992}"),
