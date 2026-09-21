@@ -16,7 +16,7 @@ public final class TaskStatusFingerprint {
         String prefix = terminal(task.path("status").asText()) ? "T:" : "A:";
         try {
             byte[] digest = MessageDigest.getInstance("SHA-256")
-                    .digest(canonical(task).getBytes(StandardCharsets.UTF_8));
+                    .digest(canonical(task, true).getBytes(StandardCharsets.UTF_8));
             return prefix + HexFormat.of().formatHex(digest);
         } catch (Exception e) {
             throw new IllegalStateException("Unable to fingerprint task state", e);
@@ -27,7 +27,7 @@ public final class TaskStatusFingerprint {
         return "completed".equals(status) || "failed".equals(status) || "cancelled".equals(status);
     }
 
-    private static String canonical(JsonNode node) {
+    private static String canonical(JsonNode node, boolean taskRoot) {
         if (node == null || node.isNull()) return "null";
         if (node.isObject()) {
             List<String> names = new ArrayList<>();
@@ -36,10 +36,12 @@ public final class TaskStatusFingerprint {
             StringBuilder out = new StringBuilder("{");
             boolean first = true;
             for (String name : names) {
-                if ("resultType".equals(name) || "_meta".equals(name)) continue;
+                // resultType and Result._meta describe the transport envelope of the task snapshot itself.
+                // Nested fields with the same names belong to the underlying result/input request and are task state.
+                if (taskRoot && ("resultType".equals(name) || "_meta".equals(name))) continue;
                 if (!first) out.append(',');
                 first = false;
-                out.append(quote(name)).append(':').append(canonical(node.get(name)));
+                out.append(quote(name)).append(':').append(canonical(node.get(name), false));
             }
             return out.append('}').toString();
         }
@@ -47,7 +49,7 @@ public final class TaskStatusFingerprint {
             StringBuilder out = new StringBuilder("[");
             for (int i = 0; i < node.size(); i++) {
                 if (i != 0) out.append(',');
-                out.append(canonical(node.get(i)));
+                out.append(canonical(node.get(i), false));
             }
             return out.append(']').toString();
         }
