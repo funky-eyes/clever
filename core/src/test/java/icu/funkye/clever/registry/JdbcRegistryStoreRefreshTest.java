@@ -70,6 +70,59 @@ class JdbcRegistryStoreRefreshTest {
     }
 
     @Test
+    void completeFederatedDescriptorsRoundTripAndDescriptorOnlyChangesUpdateInPlace() throws Exception {
+        GatewayRecord gateway = gateway();
+        store.createGateway(gateway);
+
+        var toolDescriptor = JSON.createObjectNode()
+                .put("name", "demo")
+                .put("title", "Display title");
+        toolDescriptor.putObject("inputSchema").put("type", "object");
+        toolDescriptor.putArray("icons").addObject().put("src", "data:image/png;base64,AQID");
+
+        var resourceDescriptor = JSON.createObjectNode()
+                .put("uri", "demo://one")
+                .put("name", "one")
+                .put("title", "Resource title")
+                .put("size", 123);
+        resourceDescriptor.putObject("annotations").put("priority", 0.7);
+
+        var promptDescriptor = JSON.createObjectNode()
+                .put("name", "hello")
+                .put("title", "Prompt title");
+        promptDescriptor.putArray("arguments");
+
+        ToolRecord tool = new ToolRecord(
+                "tool-descriptor", gateway.id(), "demo", "demo",
+                JSON.createObjectNode().put("type", "object"), null, null, null, toolDescriptor,
+                true, Visibility.PUBLIC, null, null, 100, 100, 1);
+        ResourceRecord resource = new ResourceRecord(
+                "resource-descriptor", gateway.id(), "demo://one", "one", null, null,
+                null, resourceDescriptor, true, Visibility.PUBLIC, null, null, 100, 100, 1);
+        PromptRecord prompt = new PromptRecord(
+                "prompt-descriptor", gateway.id(), "hello", null, JSON.createArrayNode(),
+                null, promptDescriptor, true, Visibility.PUBLIC, null, null, 100, 100, 1);
+
+        store.replaceSnapshot(gateway.id(), List.of(tool), List.of(resource), List.of(prompt));
+
+        assertThat(store.getTool(tool.id()).orElseThrow().descriptor()).isEqualTo(toolDescriptor);
+        assertThat(store.getResource(resource.id()).orElseThrow().descriptor()).isEqualTo(resourceDescriptor);
+        assertThat(store.getPrompt(prompt.id()).orElseThrow().descriptor()).isEqualTo(promptDescriptor);
+
+        var changedDescriptor = toolDescriptor.deepCopy().put("title", "Changed title");
+        ToolRecord descriptorOnlyChange = new ToolRecord(
+                tool.id(), gateway.id(), tool.name(), tool.description(), tool.inputSchema(),
+                tool.outputSchema(), tool.annotations(), tool.meta(), changedDescriptor,
+                true, Visibility.PUBLIC, null, null, 100, 250, 1);
+        store.replaceSnapshot(gateway.id(), List.of(descriptorOnlyChange), List.of(resource), List.of(prompt));
+
+        ToolRecord persisted = store.getTool(tool.id()).orElseThrow();
+        assertThat(persisted.descriptor().path("title").asText()).isEqualTo("Changed title");
+        assertThat(persisted.version()).isEqualTo(2);
+        assertThat(persisted.updatedAt()).isEqualTo(250);
+    }
+
+    @Test
     void authorizationCodeGatewayCreationDefersAnonymousDiscoveryUntilUserConsent() throws Exception {
         var oauth = JSON.createObjectNode();
         oauth.put("grant_type", "authorization_code");
