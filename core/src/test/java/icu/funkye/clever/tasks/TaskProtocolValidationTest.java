@@ -1,9 +1,11 @@
 package icu.funkye.clever.tasks;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import icu.funkye.clever.mcp.McpResultSemantics;
 import icu.funkye.clever.mcp.McpServiceException;
 import org.junit.jupiter.api.Test;
 
@@ -123,6 +125,32 @@ class TaskProtocolValidationTest {
         assertThatThrownBy(() -> TaskProxyService.validateTaskShape(scalarRequest, true))
                 .isInstanceOf(McpServiceException.class)
                 .hasMessageContaining("request objects");
+    }
+
+    @Test
+    void taskInputResponsesMustMatchTheirOutstandingRequestMethod() throws Exception {
+        ObjectNode requests = JSON.createObjectNode();
+        requests.putObject("ask")
+                .put("method", "elicitation/create")
+                .putObject("params")
+                .put("message", "Continue?")
+                .putObject("requestedSchema")
+                .put("type", "object")
+                .putObject("properties");
+
+        ObjectNode responses = JSON.createObjectNode();
+        responses.putObject("ask").putArray("roots");
+        responses.putObject("stale").put("action", "accept");
+
+        assertThatThrownBy(() -> McpResultSemantics.filterTaskInputResponses(requests, responses))
+                .isInstanceOf(McpServiceException.class)
+                .satisfies(error -> assertThat(((McpServiceException) error).code()).isEqualTo(-32602))
+                .hasMessageContaining("elicitation/create");
+
+        ((ObjectNode) responses.get("ask")).removeAll().put("action", "accept");
+        ObjectNode filtered = McpResultSemantics.filterTaskInputResponses(requests, responses);
+        assertThat(filtered.fieldNames()).toIterable().containsExactly("ask");
+        assertThat(filtered.has("stale")).isFalse();
     }
 
     @Test
