@@ -128,6 +128,7 @@ public final class SubscriptionService implements AutoCloseable {
             throws Exception {
         sink.write(sse(acknowledgement));
         long cursor = initialCursor;
+        LinkedHashSet<String> activeTaskIds = new LinkedHashSet<>(filter.taskIds());
         long started = System.currentTimeMillis();
         long deadline = saturatingAdd(started, config.subscriptionMaxLifetime().toMillis());
         long nextHeartbeat = saturatingAdd(started, config.subscriptionHeartbeatInterval().toMillis());
@@ -142,12 +143,12 @@ public final class SubscriptionService implements AutoCloseable {
 
             GatewayRequest currentRequest = reauthenticate(originalRequest, initialPrincipal);
             requireServerScope(currentRequest.principal(), serverId);
-            pollTasks(filter.taskIds(), requestMeta, currentRequest, serverId, leaseOwner, now);
+            pollTasks(activeTaskIds, requestMeta, currentRequest, serverId, leaseOwner, now);
 
             List<NotificationEvent> events = journal.readAfter(cursor, JOURNAL_BATCH);
             for (NotificationEvent event : events) {
                 cursor = Math.max(cursor, event.sequence());
-                if (matches(event, filter, currentRequest.principal(), serverId)) {
+                if (matches(event, filter, currentRequest.principal(), serverId, activeTaskIds)) {
                     sink.write(sse(notification(event, requestId)));
                     metrics.subscriptionEventDelivered();
                 }
@@ -211,17 +212,28 @@ public final class SubscriptionService implements AutoCloseable {
 
     private void pollTasks(Set<String> taskIds, JsonNode requestMeta, GatewayRequest request, String serverId,
                            String leaseOwner, long now) throws Exception {
-        for (String taskId : taskIds) {
-            TaskBinding before = tasks.get(taskId)
-                    .orElseThrow(() -> new McpServiceException(-32602, "Task not found"));
-            // Reauthorization happens even when another replica currently owns the poll lease.
+        for (String taskId : List.copyOf(taskIds)) {
             ObjectNode params = taskParams(taskId, requestMeta);
-            taskProxy.requireAuthorized(params, request, serverId);
+            TaskBinding before;
+            try {
+                before = tasks.get(taskId)
+                        .orElseThrow(() -> new McpServiceException(-32602, "Task not found"));
+                // Reauthorization happens even when another replica currently owns the poll lease.
+                taskProxy.requireAuthorized(params, request, serverId);
+            } catch (McpServiceException invalidTask) {
+                if (invalidTask.code() == -32602) {
+                    taskIds.remove(taskId);
+                    continue;
+                }
+                throw invalidTask;
+            }
+
             long requestLease = saturatingAdd(config.upstreamRequestTimeout().toMillis(), 5_000L);
             long leaseDuration = Math.max(config.taskPollLease().toMillis(), requestLease);
             if (!tasks.acquirePollLease(taskId, leaseOwner, saturatingAdd(now, leaseDuration), now)) {
                 continue;
             }
+
             long pollStarted = metrics.startTimer();
             try {
                 JsonNode current = taskProxy.get(params, request, serverId);
@@ -257,6 +269,18 @@ public final class SubscriptionService implements AutoCloseable {
                 } catch (Exception releaseFailure) {
                     pollFailure.addSuppressed(releaseFailure);
                 }
+
+                if (pollFailure instanceof McpServiceException service) {
+                    if (service.code() == -32602) {
+                        taskIds.remove(taskId);
+                        continue;
+                    }
+                    if (service.code() == -32001 || service.code() == -32603) {
+                        // This task already has a durable retry backoff. Do not let one upstream/malformed task
+                        // terminate unrelated task and catalog notifications on the same subscriptions/listen stream.
+                        continue;
+                    }
+                }
                 throw pollFailure;
             }
         }
@@ -288,6 +312,11 @@ public final class SubscriptionService implements AutoCloseable {
     }
 
     static boolean matches(NotificationEvent event, SubscriptionFilter filter, Principal principal, String serverId) {
+        return matches(event, filter, principal, serverId, filter.taskIds());
+    }
+
+    static boolean matches(NotificationEvent event, SubscriptionFilter filter, Principal principal, String serverId,
+                           Set<String> activeTaskIds) {
         if (event.subjectId() != null && !Objects.equals(event.subjectId(), principal.subject())) return false;
         if (!PermissionPolicy.can(principal, event.requiredPermission(), event.visibility(), event.teamId(), event.ownerId())) {
             return false;
@@ -305,7 +334,7 @@ public final class SubscriptionService implements AutoCloseable {
             case PROMPTS_LIST_CHANGED -> filter.promptsListChanged();
             case RESOURCES_LIST_CHANGED -> filter.resourcesListChanged();
             case RESOURCE_UPDATED -> filter.resourceSubscriptions().contains(event.entityKey());
-            case TASK_UPDATED -> filter.taskIds().contains(event.entityId());
+            case TASK_UPDATED -> activeTaskIds.contains(event.entityId());
         };
     }
 
