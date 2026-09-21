@@ -54,9 +54,9 @@ class TaskProxyServiceOutputSchemaTest {
 
     @Test
     void toolLevelErrorIsStillACompletedTaskEvenWhenOutputSchemaWouldNotMatch() {
-        ToolRecord tool = tool(JSON.createObjectNode()
-                .put("type", "object")
-                .putArray("required").add("id"));
+        ObjectNode outputSchema = JSON.createObjectNode().put("type", "object");
+        outputSchema.putArray("required").add("id");
+        ToolRecord tool = tool(outputSchema);
         TaskProxyService service = new TaskProxyService(registry(tool), null, null);
         ObjectNode task = completed(JSON.createObjectNode().put("error", "bad input"), true);
 
