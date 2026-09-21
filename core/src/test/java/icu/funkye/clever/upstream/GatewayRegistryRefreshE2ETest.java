@@ -50,6 +50,15 @@ class GatewayRegistryRefreshE2ETest {
             assertThat(store.listTools(true)).extracting(ToolRecord::name).containsExactly("weather");
             assertThat(store.listResources(true)).extracting(ResourceRecord::uri).containsExactly("demo://one");
             assertThat(store.listPrompts(true)).extracting(PromptRecord::name).containsExactly("hello");
+            assertThat(store.listTools(true).getFirst().descriptor().path("title").asText())
+                    .isEqualTo("Weather display");
+            assertThat(store.listTools(true).getFirst().descriptor().path("icons").get(0).path("theme").asText())
+                    .isEqualTo("dark");
+            assertThat(store.listResources(true).getFirst().descriptor().path("size").asInt()).isEqualTo(1234);
+            assertThat(store.listResources(true).getFirst().descriptor().path("annotations").path("priority").asDouble())
+                    .isEqualTo(0.8);
+            assertThat(store.listPrompts(true).getFirst().descriptor().path("title").asText())
+                    .isEqualTo("Greeting display");
 
             malformedTools.set(true);
             assertThatThrownBy(() -> registry.refreshCatalog("g1", null))
@@ -185,19 +194,32 @@ class GatewayRegistryRefreshE2ETest {
                         var tools = result.putArray("tools");
                         String name = mode == PaginationMode.TWO_PAGES && secondPage ? "forecast" : "weather";
                         ObjectNode tool = tools.addObject().put("name", name).put("description", "Weather");
+                        tool.put("title", "Weather display");
+                        tool.putArray("icons").addObject()
+                                .put("src", "data:image/png;base64,AQID")
+                                .put("theme", "dark");
+                        tool.putObject("x-vendor").put("preserve", true);
                         if (!malformedTools.get()) tool.putObject("inputSchema").put("type", "object");
                         appendCursor(result, mode, secondPage);
                     }
                     case "resources/list" -> {
-                        result.putArray("resources").addObject()
+                        ObjectNode resource = result.putArray("resources").addObject()
                                 .put("uri", mode == PaginationMode.TWO_PAGES && secondPage ? "demo://two" : "demo://one")
-                                .put("name", mode == PaginationMode.TWO_PAGES && secondPage ? "two" : "one");
+                                .put("name", mode == PaginationMode.TWO_PAGES && secondPage ? "two" : "one")
+                                .put("title", "Resource display")
+                                .put("size", 1234);
+                        resource.putObject("annotations").put("priority", 0.8);
+                        resource.putArray("icons").addObject().put("src", "data:image/png;base64,AQID");
                         appendCursor(result, mode, secondPage);
                     }
                     case "prompts/list" -> {
-                        result.putArray("prompts").addObject()
+                        ObjectNode prompt = result.putArray("prompts").addObject()
                                 .put("name", mode == PaginationMode.TWO_PAGES && secondPage ? "goodbye" : "hello")
-                                .putArray("arguments");
+                                .put("title", "Greeting display");
+                        prompt.putArray("arguments");
+                        prompt.putArray("icons").addObject()
+                                .put("src", "data:image/png;base64,AQID")
+                                .put("theme", "light");
                         appendCursor(result, mode, secondPage);
                     }
                     default -> throw new IllegalArgumentException("unexpected method " + method);
