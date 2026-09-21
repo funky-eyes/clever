@@ -26,6 +26,7 @@ class JdbcSchemaMigratorTest {
         assertAuditArchiveReceiptSchema(ds);
         assertProviderAwareTaskBinding(ds);
         assertProviderNeutralTaskBinding(ds);
+        assertTaskExpiryIndexes(ds);
         assertPasswordResetSchema(ds);
         assertMigrationHistory(ds);
     }
@@ -41,6 +42,7 @@ class JdbcSchemaMigratorTest {
         assertAuditArchiveReceiptSchema(ds);
         assertProviderAwareTaskBinding(ds);
         assertProviderNeutralTaskBinding(ds);
+        assertTaskExpiryIndexes(ds);
         assertPasswordResetSchema(ds);
         assertMigrationHistory(ds);
     }
@@ -148,8 +150,30 @@ class JdbcSchemaMigratorTest {
             assertThat(rs.getInt(1)).isEqualTo(8);
             assertThat(rs.next()).isTrue();
             assertThat(rs.getInt(1)).isEqualTo(9);
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getInt(1)).isEqualTo(10);
             assertThat(rs.next()).isFalse();
         }
+    }
+
+    private static void assertTaskExpiryIndexes(DataSource ds) throws Exception {
+        assertIndex(ds, "clever_provider_task_binding", "idx_clever_provider_task_expiry");
+        assertIndex(ds, "clever_task_binding", "idx_clever_task_expiry");
+    }
+
+    private static void assertIndex(DataSource ds, String table, String expectedIndex) throws Exception {
+        boolean found = false;
+        try (Connection c = ds.getConnection();
+             ResultSet rs = c.getMetaData().getIndexInfo(null, null, table, false, false)) {
+            while (rs.next()) {
+                String name = rs.getString("INDEX_NAME");
+                if (name != null && expectedIndex.equalsIgnoreCase(name)) {
+                    found = true;
+                    break;
+                }
+            }
+        }
+        assertThat(found).as("index %s on %s", expectedIndex, table).isTrue();
     }
 
     private static void assertProviderNeutralTaskBinding(DataSource ds) throws Exception {
