@@ -38,7 +38,7 @@ jobs:
       - name: Run registry snapshot consistency regressions
         run: >-
           mvn -B -ntp -pl core
-          -Dtest='DisabledGatewayExactResolutionTest,GatewayRegistryCatalogScopeTest,GatewayRegistryPaginationBudgetTest,GatewayRegistryRefreshE2ETest,JdbcRegistryStoreRefreshTest,JdbcServerStoreDeleteVersionTest'
+          -Dtest='DisabledGatewayExactResolutionTest,GatewayRegistryCatalogScopeTest,GatewayRegistryPaginationBudgetTest,GatewayRegistryRefreshE2ETest,JdbcRegistryStoreRefreshTest,JdbcServerStoreDeleteVersionTest,JdbcLocalCatalogDeleteVersionTest'
           test
 
       - name: Run MCP Tasks lifecycle regressions
