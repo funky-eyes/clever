@@ -2,23 +2,35 @@ package icu.funkye.clever.registry;
 
 import icu.funkye.clever.persistence.jdbc.JdbcRegistryStore;
 import icu.funkye.clever.config.CleverConfig;
+import icu.funkye.clever.upstream.GatewayOAuthTokenProvider;
 import icu.funkye.clever.upstream.McpUpstreamClient;
+import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
+import com.sun.net.httpserver.HttpServer;
+import icu.funkye.clever.mcp.McpServiceException;
 import icu.funkye.clever.persistence.JdbcSchemaMigrator;
 import icu.funkye.clever.persistence.StandardDatabaseDialect;
 import icu.funkye.clever.security.SecretCipher;
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.Statement;
+import java.net.InetSocketAddress;
+import java.net.http.HttpClient;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -207,6 +219,77 @@ class JdbcRegistryStoreRefreshTest {
     }
 
     @Test
+    void createRefreshFailureDoesNotRollbackConcurrentGatewayUpdate() throws Exception {
+        CountDownLatch discoveryStarted = new CountDownLatch(1);
+        CountDownLatch releaseDiscovery = new CountDownLatch(1);
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/mcp", exchange -> {
+            try {
+                exchange.getRequestBody().readAllBytes();
+                discoveryStarted.countDown();
+                if (!releaseDiscovery.await(5, TimeUnit.SECONDS)) {
+                    exchange.sendResponseHeaders(500, -1);
+                    return;
+                }
+                byte[] payload = "{\"not\":\"json-rpc\"}".getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("content-type", "application/json");
+                exchange.sendResponseHeaders(200, payload.length);
+                exchange.getResponseBody().write(payload);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                try { exchange.sendResponseHeaders(500, -1); } catch (Exception ignored) { }
+            } finally {
+                exchange.close();
+            }
+        });
+        server.start();
+
+        AtomicReference<Throwable> createFailure = new AtomicReference<>();
+        try {
+            GatewayRecord candidate = new GatewayRecord(
+                    "concurrent-create", "concurrent-create",
+                    "http://127.0.0.1:" + server.getAddress().getPort() + "/mcp",
+                    "STREAMABLEHTTP", "open", null, true,
+                    Visibility.PUBLIC, null, null, Map.of(), List.of(),
+                    10, 10, 0, 0, 0, 0);
+            GatewayRegistryService registry = new GatewayRegistryService(store, loopbackClient());
+
+            Thread creator = Thread.ofPlatform().start(() -> {
+                try {
+                    registry.createAndRefresh(candidate);
+                } catch (Throwable failure) {
+                    createFailure.set(failure);
+                }
+            });
+
+            assertThat(discoveryStarted.await(5, TimeUnit.SECONDS)).isTrue();
+
+            GatewayRecord created = store.getGateway(candidate.id()).orElseThrow();
+            GatewayRecord concurrentUpdate = new GatewayRecord(
+                    created.id(), "concurrent-update-won", created.url(),
+                    created.transport(), created.authType(), created.oauthConfig(), created.enabled(),
+                    created.visibility(), created.teamId(), created.ownerId(),
+                    created.addHeaders(), created.removeHeaders(),
+                    created.createdAt(), 20, created.version(),
+                    created.toolCount(), created.promptCount(), created.resourceCount());
+            GatewayRecord updated = store.updateGateway(concurrentUpdate);
+            assertThat(updated.version()).isGreaterThan(created.version());
+
+            releaseDiscovery.countDown();
+            creator.join(5_000L);
+            assertThat(creator.isAlive()).isFalse();
+            assertThat(createFailure.get()).isInstanceOf(McpServiceException.class);
+
+            GatewayRecord persisted = store.getGateway(candidate.id()).orElseThrow();
+            assertThat(persisted.name()).isEqualTo("concurrent-update-won");
+            assertThat(persisted.version()).isEqualTo(updated.version());
+        } finally {
+            releaseDiscovery.countDown();
+            server.stop(0);
+        }
+    }
+
+    @Test
     void staleCreateRollbackCannotDeleteConcurrentlyUpdatedGateway() throws Exception {
         GatewayRecord gateway = gateway();
         GatewayRecord created = store.createGateway(gateway);
@@ -296,6 +379,14 @@ class JdbcRegistryStoreRefreshTest {
             rs.next();
             return rs.getInt(1);
         }
+    }
+
+    private static McpUpstreamClient loopbackClient() {
+        UpstreamTargetPolicy policy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
+        HttpClient http = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build();
+        GatewayOAuthTokenProvider oauth = new GatewayOAuthTokenProvider(
+                http, Duration.ofSeconds(2), 1_048_576, 0, policy);
+        return new McpUpstreamClient(http, Duration.ofSeconds(2), 1_048_576, policy, oauth);
     }
 
     private static GatewayRecord gateway() {
