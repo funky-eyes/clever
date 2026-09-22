@@ -38,7 +38,7 @@ jobs:
       - name: Run MCP Tasks lifecycle regressions
         run: >-
           mvn -B -ntp -pl core
-          -Dtest='JdbcTaskStoreLeaseTest,RegistryMcpTaskCapabilityLifecycleTest,SubscriptionEventRoutingTest,TaskCleanupServiceTest,TaskCleanupUpstreamCancelTest,TaskProxyServiceOutputSchemaTest,TaskStatusFingerprintTest'
+          -Dtest='JdbcTaskStoreLeaseTest,RegistryMcpTaskCapabilityLifecycleTest,RegistryMcpTaskPostProcessingCleanupTest,SubscriptionEventRoutingTest,TaskCleanupServiceTest,TaskCleanupUpstreamCancelTest,TaskProxyServiceOutputSchemaTest,TaskStatusFingerprintTest'
           test
 
       - name: Run full JVM suite
