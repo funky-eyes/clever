@@ -59,6 +59,52 @@ class DisabledGatewayExactResolutionTest {
     }
 
     @Test
+    void parentGatewayScopeRemainsAuthoritativeWhenPersistedChildrenAreTooPermissive() throws Exception {
+        GatewayRecord privateGateway = new GatewayRecord(
+                "g-private", "g-private", "http://example.test/mcp", "streamable-http", "open", null, true,
+                Visibility.PRIVATE, null, "gateway-owner", Map.of(), List.of(), 1, 1, 0, 0, 0, 0);
+        ToolRecord leakedTool = new ToolRecord(
+                "tool-public", privateGateway.id(), "public-child-tool", null,
+                JSON.createObjectNode().put("type", "object"), null, null, JSON.createObjectNode(), true,
+                Visibility.PUBLIC, null, null, 1, 1, 0);
+        ResourceRecord leakedResource = new ResourceRecord(
+                "resource-public", privateGateway.id(), "demo://public-child", "public-child-resource",
+                null, "text/plain", JSON.createObjectNode(), true,
+                Visibility.PUBLIC, null, null, 1, 1, 0);
+        PromptRecord leakedPrompt = new PromptRecord(
+                "prompt-public", privateGateway.id(), "public-child-prompt", null,
+                JSON.createArrayNode(), JSON.createObjectNode(), true,
+                Visibility.PUBLIC, null, null, 1, 1, 0);
+
+        RegistryMcpGatewayService service = new RegistryMcpGatewayService(
+                new FixedRegistry(
+                        List.of(privateGateway),
+                        List.of(leakedTool),
+                        List.of(leakedResource),
+                        List.of(leakedPrompt)),
+                null, disabledTasks());
+        Principal nonOwner = new Principal(
+                "other-user", CredentialType.SESSION, Set.of("*"), Set.of("some-team"), false);
+        GatewayRequest request = request(nonOwner);
+
+        assertThat(service.listTools(request)).isEmpty();
+        assertThat(service.listResources(request)).isEmpty();
+        assertThat(service.listPrompts(request)).isEmpty();
+
+        ObjectNode toolParams = JSON.createObjectNode();
+        toolParams.putObject("arguments");
+        assertThatThrownBy(() -> service.callTool(leakedTool.name(), toolParams, request))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("Unknown tool");
+        assertThatThrownBy(() -> service.readResource(leakedResource.uri(), JSON.createObjectNode(), request))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("Unknown resource");
+        assertThatThrownBy(() -> service.getPrompt(leakedPrompt.name(), JSON.createObjectNode(), request))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("Unknown prompt");
+    }
+
+    @Test
     void inactiveFederatedEntitiesAreHiddenAndUnknown() throws Exception {
         ToolRecord tool = new ToolRecord("tool-off", "g-on", "inactive-tool", null,
                 JSON.createObjectNode().put("type", "object"), null, null, JSON.createObjectNode(), false,
