@@ -364,7 +364,7 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
             ScopeVersion current,
             Visibility targetVisibility,
             String targetTeamId,
-            String targetOwnerId) throws SQLException {
+            String targetOwnerId) throws Exception {
         if (current.visibility() == targetVisibility
                 && Objects.equals(current.teamId(), targetTeamId)
                 && Objects.equals(current.ownerId(), targetOwnerId)) {
@@ -405,21 +405,11 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
             String serverOwnerId,
             Visibility childVisibility,
             String childTeamId,
-            String childOwnerId) throws SQLException {
-        final SQLException[] failure = new SQLException[1];
-        boolean contained = ServerAssociationPolicy.audienceContained(
+            String childOwnerId) throws Exception {
+        return ServerAssociationPolicy.audienceContained(
                 serverVisibility, serverTeamId, serverOwnerId,
                 childVisibility, childTeamId, childOwnerId,
-                (teamId, userId) -> {
-                    try {
-                        return lockTeamMembership(c, teamId, userId);
-                    } catch (SQLException e) {
-                        failure[0] = e;
-                        return false;
-                    }
-                });
-        if (failure[0] != null) throw failure[0];
-        return contained;
+                (teamId, userId) -> lockTeamMembership(c, teamId, userId));
     }
 
     private static boolean lockTeamMembership(Connection c, String teamId, String userId) throws SQLException {
