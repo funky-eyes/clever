@@ -62,6 +62,7 @@ public final class JdbcServerStore implements ServerStore {
             try (PreparedStatement ps = c.prepareStatement(sql)) {
                 bindCreate(ps, server);
                 ps.executeUpdate();
+                lockCatalogAssociations(c, server);
                 replaceAssociations(c, server);
                 c.commit();
             } catch (Exception e) {
@@ -99,6 +100,7 @@ public final class JdbcServerStore implements ServerStore {
                 if (ps.executeUpdate() != 1) {
                     throw new OptimisticLockException("Server was modified concurrently or does not exist: " + server.id());
                 }
+                lockCatalogAssociations(c, server);
                 replaceAssociations(c, server);
                 c.commit();
             } catch (Exception e) {
@@ -167,6 +169,44 @@ public final class JdbcServerStore implements ServerStore {
         ps.setLong(i++, s.createdAt());
         ps.setLong(i++, s.updatedAt());
         ps.setLong(i, s.version());
+    }
+
+    /**
+     * Revalidate protocol-entity providers at the persistence boundary and hold their row locks until
+     * the Server association transaction commits. Local catalog deletion takes the same row lock before
+     * checking clever_server_entity, so an association cannot be created from a stale pre-delete snapshot.
+     */
+    private static void lockCatalogAssociations(Connection c, ServerRecord server) throws Exception {
+        lockProviderEntities(c, "tool", server.toolIds(), "clever_tool", "clever_local_tool");
+        lockProviderEntities(c, "resource", server.resourceIds(), "clever_resource", "clever_local_resource");
+        lockProviderEntities(c, "prompt", server.promptIds(), "clever_prompt", "clever_local_prompt");
+    }
+
+    private static void lockProviderEntities(
+            Connection c, String type, Set<String> ids, String federatedTable, String localTable) throws Exception {
+        List<String> ordered = new ArrayList<>(ids);
+        ordered.sort(String::compareTo);
+        for (String id : ordered) {
+            int providers = 0;
+            if (lockEntityRow(c, federatedTable, id)) providers++;
+            if (lockEntityRow(c, localTable, id)) providers++;
+            if (providers != 1) {
+                throw new OptimisticLockException(providers == 0
+                        ? "Associated " + type + " disappeared before Server persistence: " + id
+                        : "Associated " + type + " provider changed concurrently: " + id);
+            }
+        }
+    }
+
+    private static boolean lockEntityRow(Connection c, String table, String id) throws SQLException {
+        // table is selected only from internal constants above.
+        try (PreparedStatement ps = c.prepareStatement(
+                "SELECT id FROM " + table + " WHERE id=? FOR UPDATE")) {
+            ps.setString(1, id);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next();
+            }
+        }
     }
 
     private static void replaceAssociations(Connection c, ServerRecord server) throws Exception {
