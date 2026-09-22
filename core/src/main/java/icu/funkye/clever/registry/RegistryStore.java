@@ -13,6 +13,23 @@ public interface RegistryStore {
     void replaceSnapshot(String gatewayId, List<ToolRecord> tools,
                          List<ResourceRecord> resources, List<PromptRecord> prompts) throws Exception;
 
+    /**
+     * Replace one Gateway's catalog only while the Gateway configuration is still the version used to fetch it.
+     * Persistent stores should override this with an atomic check + snapshot write in one transaction.
+     */
+    default void replaceSnapshotIfGatewayVersion(
+            String gatewayId, long expectedGatewayVersion,
+            List<ToolRecord> tools, List<ResourceRecord> resources, List<PromptRecord> prompts) throws Exception {
+        GatewayRecord current = getGateway(gatewayId)
+                .orElseThrow(() -> new OptimisticLockException(
+                        "Gateway disappeared during catalog refresh: " + gatewayId));
+        if (current.version() != expectedGatewayVersion) {
+            throw new OptimisticLockException(
+                    "Gateway changed during catalog refresh: " + gatewayId);
+        }
+        replaceSnapshot(gatewayId, tools, resources, prompts);
+    }
+
     List<ToolRecord> listTools() throws Exception;
     List<ToolRecord> listTools(boolean includeInactive) throws Exception;
     Optional<ToolRecord> getTool(String id) throws Exception;
