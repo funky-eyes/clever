@@ -4,6 +4,7 @@ import icu.funkye.clever.persistence.jdbc.JdbcRegistryStore;
 import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.upstream.McpUpstreamClient;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.zaxxer.hikari.HikariConfig;
@@ -203,6 +204,42 @@ class JdbcRegistryStoreRefreshTest {
         assertThat(child.ownerId()).isEqualTo("owner-1");
         assertThat(child.version()).isEqualTo(2);
         assertThat(child.updatedAt()).isEqualTo(500);
+    }
+
+    @Test
+    void staleRefreshCannotRestoreChildScopeAfterGatewayAuthorizationChange() throws Exception {
+        GatewayRecord gateway = gateway();
+        store.createGateway(gateway);
+        ToolRecord original = tool("Original description", 100, 100, 1);
+        store.replaceSnapshotIfGatewayVersion(
+                gateway.id(), gateway.version(), List.of(original), List.of(), List.of());
+
+        GatewayRecord beforeScopeChange = store.getGateway(gateway.id()).orElseThrow();
+        GatewayRecord privateGateway = new GatewayRecord(
+                beforeScopeChange.id(), beforeScopeChange.name(), beforeScopeChange.url(),
+                beforeScopeChange.transport(), beforeScopeChange.authType(), beforeScopeChange.oauthConfig(),
+                beforeScopeChange.enabled(), Visibility.PRIVATE, null, "owner-1",
+                beforeScopeChange.addHeaders(), beforeScopeChange.removeHeaders(),
+                beforeScopeChange.createdAt(), 500, beforeScopeChange.version(),
+                beforeScopeChange.toolCount(), beforeScopeChange.promptCount(), beforeScopeChange.resourceCount());
+        GatewayRecord updatedGateway = store.updateGateway(privateGateway);
+        assertThat(updatedGateway.version()).isGreaterThan(beforeScopeChange.version());
+
+        ToolRecord stalePublic = new ToolRecord(
+                original.id(), original.gatewayId(), original.name(), "stale refresh",
+                original.inputSchema(), original.outputSchema(), original.annotations(), original.meta(),
+                true, Visibility.PUBLIC, null, null,
+                original.createdAt(), 700, original.version());
+
+        assertThatThrownBy(() -> store.replaceSnapshotIfGatewayVersion(
+                gateway.id(), beforeScopeChange.version(), List.of(stalePublic), List.of(), List.of()))
+                .isInstanceOf(OptimisticLockException.class)
+                .hasMessageContaining("changed during catalog refresh");
+
+        ToolRecord persisted = store.getTool(original.id()).orElseThrow();
+        assertThat(persisted.visibility()).isEqualTo(Visibility.PRIVATE);
+        assertThat(persisted.ownerId()).isEqualTo("owner-1");
+        assertThat(persisted.description()).isEqualTo("Original description");
     }
 
     @Test
