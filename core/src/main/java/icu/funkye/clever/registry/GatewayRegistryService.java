@@ -113,7 +113,8 @@ public final class GatewayRegistryService {
         Set<String> promptServers = changes == null ? Set.of()
                 : changes.serverIdsForPrompts(unionIds(oldPrompts.stream().map(PromptRecord::id).toList(), prompts.stream().map(PromptRecord::id).toList()));
 
-        store.replaceSnapshot(gateway.id(), tools, resources, prompts);
+        store.replaceSnapshotIfGatewayVersion(
+                gateway.id(), gateway.version(), tools, resources, prompts);
         GatewayRecord refreshed = store.getGateway(gateway.id()).orElseThrow();
         if (changes != null) {
             if (toolsChanged) publishBestEffort("tools", () -> changes.toolsChanged(refreshed, toolServers));
