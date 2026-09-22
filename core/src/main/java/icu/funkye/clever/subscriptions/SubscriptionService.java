@@ -154,9 +154,14 @@ public final class SubscriptionService implements AutoCloseable {
                         sink.write(sse(notification(event, requestId, requestMeta)));
                         metrics.subscriptionEventDelivered();
                     } catch (McpServiceException invalidEvent) {
-                        // Durable journal rows are not trusted protocol output. A malformed/stale Task event, or one
-                        // requiring client capabilities this subscription did not declare, must not poison the stream
-                        // or cross the task identity boundary. Advance the cursor and continue with unrelated events.
+                        // Durable journal rows are not trusted protocol output. A malformed/stale Task event must not
+                        // poison the stream or cross the task identity boundary. A per-subscriber capability mismatch
+                        // is different: this stream's capabilities are immutable, so the Task can never become
+                        // deliverable here. Retire it now to prevent later polling from manufacturing repeated local
+                        // failures or shared upstream/governance side effects.
+                        if (retireTaskAfterInvalidNotification(event, invalidEvent)) {
+                            activeTaskIds.remove(event.entityId());
+                        }
                     }
                 }
             }
@@ -301,6 +306,14 @@ public final class SubscriptionService implements AutoCloseable {
                 throw pollFailure;
             }
         }
+    }
+
+    static boolean retireTaskAfterInvalidNotification(NotificationEvent event, Throwable failure) {
+        return event != null
+                && event.type() == NotificationEventType.TASK_UPDATED
+                && event.entityId() != null
+                && !event.entityId().isBlank()
+                && taskSubscriptionCapabilityMismatch(failure);
     }
 
     static boolean retiresTaskSubscription(Throwable failure) {
