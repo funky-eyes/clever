@@ -1,0 +1,254 @@
+package icu.funkye.clever.persistence.jdbc;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.zaxxer.hikari.HikariConfig;
+import com.zaxxer.hikari.HikariDataSource;
+import icu.funkye.clever.localcatalog.LocalPromptRecord;
+import icu.funkye.clever.localcatalog.LocalResourceRecord;
+import icu.funkye.clever.localcatalog.LocalToolRecord;
+import icu.funkye.clever.persistence.JdbcSchemaMigrator;
+import icu.funkye.clever.persistence.StandardDatabaseDialect;
+import icu.funkye.clever.registry.OptimisticLockException;
+import icu.funkye.clever.registry.Visibility;
+import icu.funkye.clever.security.SecretCipher;
+import icu.funkye.clever.servers.ServerRecord;
+import java.io.PrintWriter;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.SQLException;
+import java.util.List;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.logging.Logger;
+import javax.sql.DataSource;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+class JdbcServerAssociationFenceTest {
+    private HikariDataSource dataSource;
+    private JdbcLocalCatalogStore localStore;
+
+    @BeforeEach
+    void setUp() throws Exception {
+        HikariConfig config = new HikariConfig();
+        config.setJdbcUrl("jdbc:h2:mem:server-association-fence;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE");
+        config.setUsername("sa");
+        config.setPassword("");
+        config.setMaximumPoolSize(6);
+        dataSource = new HikariDataSource(config);
+        new JdbcSchemaMigrator(dataSource, StandardDatabaseDialect.POSTGRESQL).migrate();
+        localStore = new JdbcLocalCatalogStore(dataSource, SecretCipher.fromBase64(Optional.empty()));
+    }
+
+    @AfterEach
+    void tearDown() {
+        if (dataSource != null) dataSource.close();
+    }
+
+    @Test
+    void concurrentServerAssociationWinsBeforeLocalDeleteCanObserveUnreferencedState() throws Exception {
+        LocalToolRecord tool = localStore.createTool(tool(UUID.randomUUID().toString(), "race-tool"));
+
+        CountDownLatch associationWriteReached = new CountDownLatch(1);
+        CountDownLatch allowAssociationWrite = new CountDownLatch(1);
+        CountDownLatch deleteLockAttempted = new CountDownLatch(1);
+
+        DataSource serverDataSource = intercept(dataSource, (sql, method) -> {
+            if (method.equals("executeBatch") && sql.contains("INSERT INTO clever_server_entity")) {
+                associationWriteReached.countDown();
+                if (!allowAssociationWrite.await(5, TimeUnit.SECONDS)) {
+                    throw new IllegalStateException("Timed out waiting to release Server association write");
+                }
+            }
+        });
+        DataSource deleteDataSource = intercept(dataSource, (sql, method) -> {
+            if (method.equals("executeQuery")
+                    && sql.contains("SELECT version FROM clever_local_tool WHERE id=? FOR UPDATE")) {
+                deleteLockAttempted.countDown();
+            }
+        });
+
+        JdbcServerStore serverStore = new JdbcServerStore(serverDataSource);
+        JdbcLocalCatalogStore deletingStore =
+                new JdbcLocalCatalogStore(deleteDataSource, SecretCipher.fromBase64(Optional.empty()));
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            Future<ServerRecord> create = executor.submit(() ->
+                    serverStore.create(server(UUID.randomUUID().toString(), Set.of(tool.id()), Set.of(), Set.of())));
+
+            assertThat(associationWriteReached.await(5, TimeUnit.SECONDS)).isTrue();
+
+            Future<Boolean> delete =
+                    executor.submit(() -> deletingStore.deleteToolIfVersion(tool.id(), tool.version()));
+
+            assertThat(deleteLockAttempted.await(5, TimeUnit.SECONDS)).isTrue();
+            assertThat(delete.isDone())
+                    .as("DELETE must wait for the Server transaction holding the local Tool row lock")
+                    .isFalse();
+
+            allowAssociationWrite.countDown();
+
+            ServerRecord created = create.get(5, TimeUnit.SECONDS);
+            assertThat(created.toolIds()).containsExactly(tool.id());
+
+            assertThatThrownBy(() -> delete.get(5, TimeUnit.SECONDS))
+                    .isInstanceOf(ExecutionException.class)
+                    .hasCauseInstanceOf(IllegalStateException.class)
+                    .hasRootCauseMessage("Tool is associated with a Virtual Server");
+            assertThat(localStore.getTool(tool.id())).isPresent();
+        } finally {
+            allowAssociationWrite.countDown();
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    void storeBoundaryRejectsAssociationWhoseProviderDisappearedAfterValidation() throws Exception {
+        JdbcServerStore serverStore = new JdbcServerStore(dataSource);
+        String serverId = UUID.randomUUID().toString();
+        String missingToolId = UUID.randomUUID().toString();
+
+        assertThatThrownBy(() ->
+                serverStore.create(server(serverId, Set.of(missingToolId), Set.of(), Set.of())))
+                .isInstanceOf(OptimisticLockException.class)
+                .hasMessageContaining("Associated tool disappeared before Server persistence");
+
+        assertThat(serverStore.get(serverId)).isEmpty();
+    }
+
+    @Test
+    void referencedLocalResourcesAndPromptsAreProtectedAtStoreBoundary() throws Exception {
+        LocalResourceRecord resource =
+                localStore.createResource(resource(UUID.randomUUID().toString(), "resource"));
+        LocalPromptRecord prompt =
+                localStore.createPrompt(prompt(UUID.randomUUID().toString(), "prompt"));
+        JdbcServerStore serverStore = new JdbcServerStore(dataSource);
+        serverStore.create(server(
+                UUID.randomUUID().toString(), Set.of(), Set.of(resource.id()), Set.of(prompt.id())));
+
+        assertThatThrownBy(() -> localStore.deleteResourceIfVersion(resource.id(), resource.version()))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("Resource is associated with a Virtual Server");
+        assertThatThrownBy(() -> localStore.deletePromptIfVersion(prompt.id(), prompt.version()))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("Prompt is associated with a Virtual Server");
+
+        assertThat(localStore.getResource(resource.id())).isPresent();
+        assertThat(localStore.getPrompt(prompt.id())).isPresent();
+    }
+
+    private static LocalToolRecord tool(String id, String name) {
+        return new LocalToolRecord(
+                id, name, null, "https://example.com/" + name, "GET", null,
+                null, null, null, null, null, null, "open", null, null, null,
+                true, Visibility.PUBLIC, null, null, 1L, 1L, 0L);
+    }
+
+    private static LocalResourceRecord resource(String id, String name) {
+        return new LocalResourceRecord(
+                id, "https://example.com/" + name, name, null, "text/plain", name,
+                null, true, Visibility.PUBLIC, null, null, 1L, 1L, 0L);
+    }
+
+    private static LocalPromptRecord prompt(String id, String name) {
+        return new LocalPromptRecord(
+                id, name, null, null, "Prompt " + name, null, null,
+                true, Visibility.PUBLIC, null, null, 1L, 1L, 0L);
+    }
+
+    private static ServerRecord server(
+            String id, Set<String> tools, Set<String> resources, Set<String> prompts) {
+        return new ServerRecord(
+                id, "server-" + id.substring(0, 8), null, null, List.of(), true,
+                Visibility.PUBLIC, null, null, tools, resources, prompts, Set.of(), Set.of(),
+                1L, 1L, 0L);
+    }
+
+    private static DataSource intercept(DataSource delegate, SqlInterceptor interceptor) {
+        return new InterceptingDataSource(delegate, interceptor);
+    }
+
+    private static Connection wrapConnection(Connection delegate, SqlInterceptor interceptor) {
+        return (Connection) Proxy.newProxyInstance(
+                Connection.class.getClassLoader(),
+                new Class<?>[] {Connection.class},
+                (proxy, method, args) -> {
+                    Object value = invoke(method, delegate, args);
+                    if ("prepareStatement".equals(method.getName())
+                            && args != null
+                            && args.length > 0
+                            && args[0] instanceof String sql
+                            && value instanceof PreparedStatement statement) {
+                        return wrapStatement(statement, sql, interceptor);
+                    }
+                    return value;
+                });
+    }
+
+    private static PreparedStatement wrapStatement(
+            PreparedStatement delegate, String sql, SqlInterceptor interceptor) {
+        return (PreparedStatement) Proxy.newProxyInstance(
+                PreparedStatement.class.getClassLoader(),
+                new Class<?>[] {PreparedStatement.class},
+                (proxy, method, args) -> {
+                    if ("executeBatch".equals(method.getName()) || "executeQuery".equals(method.getName())) {
+                        interceptor.before(sql, method.getName());
+                    }
+                    return invoke(method, delegate, args);
+                });
+    }
+
+    private static Object invoke(Method method, Object target, Object[] args) throws Throwable {
+        try {
+            return method.invoke(target, args);
+        } catch (InvocationTargetException e) {
+            throw e.getCause();
+        }
+    }
+
+    @FunctionalInterface
+    private interface SqlInterceptor {
+        void before(String sql, String method) throws Exception;
+    }
+
+    private static final class InterceptingDataSource implements DataSource {
+        private final DataSource delegate;
+        private final SqlInterceptor interceptor;
+
+        private InterceptingDataSource(DataSource delegate, SqlInterceptor interceptor) {
+            this.delegate = delegate;
+            this.interceptor = interceptor;
+        }
+
+        @Override
+        public Connection getConnection() throws SQLException {
+            return wrapConnection(delegate.getConnection(), interceptor);
+        }
+
+        @Override
+        public Connection getConnection(String username, String password) throws SQLException {
+            return wrapConnection(delegate.getConnection(username, password), interceptor);
+        }
+
+        @Override public PrintWriter getLogWriter() throws SQLException { return delegate.getLogWriter(); }
+        @Override public void setLogWriter(PrintWriter out) throws SQLException { delegate.setLogWriter(out); }
+        @Override public void setLoginTimeout(int seconds) throws SQLException { delegate.setLoginTimeout(seconds); }
+        @Override public int getLoginTimeout() throws SQLException { return delegate.getLoginTimeout(); }
+        @Override public Logger getParentLogger() { return Logger.getLogger("global"); }
+        @Override public <T> T unwrap(Class<T> iface) throws SQLException { return delegate.unwrap(iface); }
+        @Override public boolean isWrapperFor(Class<?> iface) throws SQLException { return delegate.isWrapperFor(iface); }
+    }
+}
