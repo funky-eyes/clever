@@ -1,6 +1,7 @@
 package icu.funkye.clever.subscriptions;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -112,7 +113,8 @@ class SubscriptionEventRoutingTest {
         meta.put("vendor", "keep");
         meta.putObject("io.modelcontextprotocol/serverInfo").put("name", "upstream").put("version", "1.0");
 
-        ObjectNode message = SubscriptionService.notification(taskEvent(payload), JSON.getNodeFactory().textNode("sub-1"));
+        ObjectNode message = SubscriptionService.notification(
+                taskEvent(payload), JSON.getNodeFactory().textNode("sub-1"), taskRequestMeta(false));
         JsonNode params = message.path("params");
 
         assertThat(message.path("method").asText()).isEqualTo("notifications/tasks");
@@ -136,25 +138,79 @@ class SubscriptionEventRoutingTest {
     void failedAndInputRequiredTaskNotificationsKeepStatusSpecificPayloads() {
         ObjectNode failed = baseTask("failed");
         failed.putObject("error").put("code", -32603).put("message", "boom");
-        JsonNode failedParams = SubscriptionService.notification(taskEvent(failed), JSON.getNodeFactory().textNode("sub-failed"))
+        JsonNode failedParams = SubscriptionService.notification(
+                taskEvent(failed), JSON.getNodeFactory().textNode("sub-failed"), taskRequestMeta(false))
                 .path("params");
         assertThat(failedParams.path("error").path("code").asInt()).isEqualTo(-32603);
         assertThat(failedParams.path("error").path("message").asText()).isEqualTo("boom");
 
         ObjectNode inputRequired = baseTask("input_required");
         inputRequired.put("pollIntervalMs", 750L);
-        inputRequired.putObject("inputRequests")
+        ObjectNode elicitationParams = inputRequired.putObject("inputRequests")
                 .putObject("confirm")
                 .put("method", "elicitation/create")
-                .putObject("params")
-                .put("message", "Continue?");
+                .putObject("params");
+        elicitationParams.put("message", "Continue?");
+        elicitationParams.putObject("requestedSchema")
+                .put("type", "object")
+                .putObject("properties");
         JsonNode inputParams = SubscriptionService.notification(
-                taskEvent(inputRequired), JSON.getNodeFactory().textNode("sub-input")).path("params");
+                taskEvent(inputRequired), JSON.getNodeFactory().textNode("sub-input"), taskRequestMeta(true))
+                .path("params");
         assertThat(inputParams.path("inputRequests").path("confirm").path("method").asText())
                 .isEqualTo("elicitation/create");
         assertThat(inputParams.path("pollIntervalMs").asLong()).isEqualTo(750L);
         assertThat(inputParams.path("_meta").path(SubscriptionService.SUBSCRIPTION_ID_META_KEY).asText())
                 .isEqualTo("sub-input");
+    }
+
+    @Test
+    void taskNotificationRejectsDurableIdentityMismatch() {
+        ObjectNode payload = baseTask("working");
+        NotificationEvent mismatched = new NotificationEvent(
+                11L,
+                NotificationEventType.TASK_UPDATED,
+                "tools.execute",
+                Visibility.PUBLIC,
+                null,
+                null,
+                null,
+                "gateway-1",
+                "different-task-id",
+                null,
+                Set.of(),
+                payload,
+                11L);
+
+        assertThatThrownBy(() -> SubscriptionService.notification(
+                mismatched, JSON.getNodeFactory().textNode("sub-mismatch"), taskRequestMeta(false)))
+                .isInstanceOf(icu.funkye.clever.mcp.McpServiceException.class)
+                .hasMessageContaining("identity mismatch");
+    }
+
+    @Test
+    void taskNotificationRechecksInputRequestCapabilitiesPerSubscriber() throws Exception {
+        ObjectNode inputRequired = baseTask("input_required");
+        ObjectNode elicitationParams = inputRequired.putObject("inputRequests")
+                .putObject("confirm")
+                .put("method", "elicitation/create")
+                .putObject("params");
+        elicitationParams.put("message", "Continue?");
+        elicitationParams.putObject("requestedSchema")
+                .put("type", "object")
+                .putObject("properties");
+
+        NotificationEvent event = taskEvent(inputRequired);
+        assertThatThrownBy(() -> SubscriptionService.notification(
+                event, JSON.getNodeFactory().textNode("sub-tasks-only"), taskRequestMeta(false)))
+                .isInstanceOf(icu.funkye.clever.mcp.McpServiceException.class)
+                .satisfies(error -> assertThat(((icu.funkye.clever.mcp.McpServiceException) error).code())
+                        .isEqualTo(-32021));
+
+        JsonNode allowed = SubscriptionService.notification(
+                event, JSON.getNodeFactory().textNode("sub-elicitation"), taskRequestMeta(true));
+        assertThat(allowed.path("params").path("inputRequests").path("confirm").path("method").asText())
+                .isEqualTo("elicitation/create");
     }
 
     @Test
@@ -177,6 +233,14 @@ class SubscriptionEventRoutingTest {
         assertThat(SubscriptionService.matches(associationChange, TOOLS, PRINCIPAL, null)).isFalse();
         assertThat(SubscriptionService.matches(associationChange, TOOLS, PRINCIPAL, "server-1")).isTrue();
     }
+    private static ObjectNode taskRequestMeta(boolean elicitation) {
+        ObjectNode meta = JSON.createObjectNode();
+        ObjectNode capabilities = meta.putObject("io.modelcontextprotocol/clientCapabilities");
+        capabilities.putObject("extensions").putObject("io.modelcontextprotocol/tasks");
+        if (elicitation) capabilities.putObject("elicitation").putObject("form");
+        return meta;
+    }
+
     private static NotificationEvent taskEvent(ObjectNode payload) {
         return new NotificationEvent(
                 10L,
