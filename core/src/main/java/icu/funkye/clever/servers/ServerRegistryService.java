@@ -15,7 +15,9 @@ import icu.funkye.clever.registry.RegistryStore;
 import icu.funkye.clever.registry.ResourceRecord;
 import icu.funkye.clever.registry.ToolRecord;
 import icu.funkye.clever.registry.Visibility;
+import java.util.ArrayList;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 
@@ -56,8 +58,8 @@ public final class ServerRegistryService {
     }
 
     public ServerRecord create(ServerRecord candidate, Principal caller) throws Exception {
-        validate(candidate, caller, "servers.create");
-        return servers.create(candidate);
+        List<ServerAssociationSnapshot> snapshots = validate(candidate, caller, "servers.create");
+        return servers.create(candidate, snapshots);
     }
 
     public ServerRecord update(ServerRecord candidate, Principal caller) throws Exception {
@@ -68,25 +70,30 @@ public final class ServerRegistryService {
         PermissionPolicy.requireForTarget(caller, "servers.update", existing.visibility(),
                 existing.teamId(), existing.ownerId());
 
-        validate(candidate, caller, "servers.update");
-        return servers.update(candidate);
+        List<ServerAssociationSnapshot> snapshots = validate(candidate, caller, "servers.update");
+        return servers.update(candidate, snapshots);
     }
 
-    private void validate(ServerRecord server, Principal caller, String permission) throws Exception {
+    private List<ServerAssociationSnapshot> validate(
+            ServerRecord server, Principal caller, String permission) throws Exception {
         validateScope(server.visibility(), server.teamId(), server.ownerId());
         validateUniqueName(server);
         PermissionPolicy.requireForTarget(caller, permission, server.visibility(), server.teamId(), server.ownerId());
+        ArrayList<ServerAssociationSnapshot> snapshots = new ArrayList<>();
         for (String id : server.toolIds()) {
             ScopedEntity child = toolScope(id).orElseThrow(() -> new IllegalArgumentException("Unknown tool id: " + id));
             validateChild(server, caller, "tools.read", child, "tool", id);
+            snapshots.add(child.snapshot());
         }
         for (String id : server.resourceIds()) {
             ScopedEntity child = resourceScope(id).orElseThrow(() -> new IllegalArgumentException("Unknown resource id: " + id));
             validateChild(server, caller, "resources.read", child, "resource", id);
+            snapshots.add(child.snapshot());
         }
         for (String id : server.promptIds()) {
             ScopedEntity child = promptScope(id).orElseThrow(() -> new IllegalArgumentException("Unknown prompt id: " + id));
             validateChild(server, caller, "prompts.read", child, "prompt", id);
+            snapshots.add(child.snapshot());
         }
         for (String id : server.a2aAgentIds()) {
             ScopedEntity child = a2aScope(id).orElseThrow(() -> new IllegalArgumentException("Unknown A2A agent id: " + id));
@@ -96,6 +103,7 @@ public final class ServerRegistryService {
             ScopedEntity child = grpcScope(id).orElseThrow(() -> new IllegalArgumentException("Unknown gRPC service id: " + id));
             validateChild(server, caller, "grpc.read", child, "gRPC service", id);
         }
+        return List.copyOf(snapshots);
     }
 
     private void validateUniqueName(ServerRecord candidate) throws Exception {
@@ -154,9 +162,17 @@ public final class ServerRegistryService {
         rejectAmbiguousProviderId("tool", id, federated.isPresent(), local.isPresent());
         if (federated.isPresent()) {
             ToolRecord value = federated.get();
-            return Optional.of(new ScopedEntity(value.visibility(), value.teamId(), value.ownerId()));
+            return Optional.of(new ScopedEntity(
+                    value.visibility(), value.teamId(), value.ownerId(),
+                    snapshot(ServerAssociationSnapshot.EntityType.TOOL, id,
+                            ServerAssociationSnapshot.Provider.FEDERATED, value.version(),
+                            value.visibility(), value.teamId(), value.ownerId())));
         }
-        return local.map(value -> new ScopedEntity(value.visibility(), value.teamId(), value.ownerId()));
+        return local.map(value -> new ScopedEntity(
+                value.visibility(), value.teamId(), value.ownerId(),
+                snapshot(ServerAssociationSnapshot.EntityType.TOOL, id,
+                        ServerAssociationSnapshot.Provider.LOCAL, value.version(),
+                        value.visibility(), value.teamId(), value.ownerId())));
     }
 
     private Optional<ScopedEntity> resourceScope(String id) throws Exception {
@@ -165,9 +181,17 @@ public final class ServerRegistryService {
         rejectAmbiguousProviderId("resource", id, federated.isPresent(), local.isPresent());
         if (federated.isPresent()) {
             ResourceRecord value = federated.get();
-            return Optional.of(new ScopedEntity(value.visibility(), value.teamId(), value.ownerId()));
+            return Optional.of(new ScopedEntity(
+                    value.visibility(), value.teamId(), value.ownerId(),
+                    snapshot(ServerAssociationSnapshot.EntityType.RESOURCE, id,
+                            ServerAssociationSnapshot.Provider.FEDERATED, value.version(),
+                            value.visibility(), value.teamId(), value.ownerId())));
         }
-        return local.map(value -> new ScopedEntity(value.visibility(), value.teamId(), value.ownerId()));
+        return local.map(value -> new ScopedEntity(
+                value.visibility(), value.teamId(), value.ownerId(),
+                snapshot(ServerAssociationSnapshot.EntityType.RESOURCE, id,
+                        ServerAssociationSnapshot.Provider.LOCAL, value.version(),
+                        value.visibility(), value.teamId(), value.ownerId())));
     }
 
     private Optional<ScopedEntity> promptScope(String id) throws Exception {
@@ -176,22 +200,30 @@ public final class ServerRegistryService {
         rejectAmbiguousProviderId("prompt", id, federated.isPresent(), local.isPresent());
         if (federated.isPresent()) {
             PromptRecord value = federated.get();
-            return Optional.of(new ScopedEntity(value.visibility(), value.teamId(), value.ownerId()));
+            return Optional.of(new ScopedEntity(
+                    value.visibility(), value.teamId(), value.ownerId(),
+                    snapshot(ServerAssociationSnapshot.EntityType.PROMPT, id,
+                            ServerAssociationSnapshot.Provider.FEDERATED, value.version(),
+                            value.visibility(), value.teamId(), value.ownerId())));
         }
-        return local.map(value -> new ScopedEntity(value.visibility(), value.teamId(), value.ownerId()));
+        return local.map(value -> new ScopedEntity(
+                value.visibility(), value.teamId(), value.ownerId(),
+                snapshot(ServerAssociationSnapshot.EntityType.PROMPT, id,
+                        ServerAssociationSnapshot.Provider.LOCAL, value.version(),
+                        value.visibility(), value.teamId(), value.ownerId())));
     }
 
 
     private Optional<ScopedEntity> a2aScope(String id) throws Exception {
         if (a2aAgents == null) return Optional.empty();
         Optional<A2AAgentRecord> agent = a2aAgents.get(id);
-        return agent.map(value -> new ScopedEntity(value.visibility(), value.teamId(), value.ownerId()));
+        return agent.map(value -> new ScopedEntity(value.visibility(), value.teamId(), value.ownerId(), null));
     }
 
     private Optional<ScopedEntity> grpcScope(String id) throws Exception {
         if (grpcServices == null) return Optional.empty();
         Optional<GrpcServiceRecord> service = grpcServices.get(id);
-        return service.map(value -> new ScopedEntity(value.visibility(), value.teamId(), value.ownerId()));
+        return service.map(value -> new ScopedEntity(value.visibility(), value.teamId(), value.ownerId(), null));
     }
 
     private static void rejectAmbiguousProviderId(String type, String id, boolean federated, boolean local) {
@@ -242,6 +274,21 @@ public final class ServerRegistryService {
         return Set.copyOf(result);
     }
 
+    private static ServerAssociationSnapshot snapshot(
+            ServerAssociationSnapshot.EntityType type,
+            String id,
+            ServerAssociationSnapshot.Provider provider,
+            long version,
+            Visibility visibility,
+            String teamId,
+            String ownerId) {
+        return new ServerAssociationSnapshot(type, id, provider, version, visibility, teamId, ownerId);
+    }
+
     private enum EntityKind { TOOL, RESOURCE, PROMPT, A2A, GRPC }
-    private record ScopedEntity(Visibility visibility, String teamId, String ownerId) {}
+    private record ScopedEntity(
+            Visibility visibility,
+            String teamId,
+            String ownerId,
+            ServerAssociationSnapshot snapshot) {}
 }
