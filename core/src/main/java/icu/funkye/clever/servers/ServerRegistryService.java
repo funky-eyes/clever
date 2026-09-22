@@ -233,7 +233,7 @@ public final class ServerRegistryService {
     }
 
     private static void validateChild(ServerRecord server, Principal caller, String permission,
-                                      ScopedEntity child, String type, String id) {
+                                      ScopedEntity child, String type, String id) throws Exception {
         if (!PermissionPolicy.can(caller, permission, child.visibility(), child.teamId(), child.ownerId())) {
             throw new IllegalArgumentException("Cannot associate inaccessible " + type + ": " + id);
         }
