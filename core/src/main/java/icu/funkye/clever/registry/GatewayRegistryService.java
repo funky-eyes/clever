@@ -49,7 +49,9 @@ public final class GatewayRegistryService {
             refresh(created.id(), null);
             return store.getGateway(created.id()).orElseThrow();
         } catch (Exception e) {
-            store.deleteGateway(created.id());
+            // Roll back only the exact row created by this call. A concurrent administrator may have updated the
+            // Gateway while discovery was in flight; never let a failed stale refresh delete that newer mutation.
+            store.deleteGatewayIfVersion(created.id(), created.version());
             throw e;
         }
     }
