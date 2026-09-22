@@ -95,23 +95,17 @@ public final class JdbcRegistryStore implements RegistryStore {
         try (Connection c = dataSource.getConnection()) {
             boolean previousAutoCommit = c.getAutoCommit();
             c.setAutoCommit(false);
-            String oldUrl = null;
-            String oldAuthType = null;
-            JsonNode oldOauthConfig = null;
             String oldVisibility = null;
             String oldTeamId = null;
             String oldOwnerId = null;
             try (PreparedStatement old = c.prepareStatement(
-                    "SELECT url,auth_type,oauth_config_enc,visibility,team_id,owner_id FROM clever_gateway WHERE id=?")) {
+                    "SELECT visibility,team_id,owner_id FROM clever_gateway WHERE id=?")) {
                 old.setString(1, gateway.id());
                 try (ResultSet rs = old.executeQuery()) {
                     if (rs.next()) {
-                        oldUrl = rs.getString(1);
-                        oldAuthType = rs.getString(2);
-                        oldOauthConfig = decryptedJson(rs.getString(3));
-                        oldVisibility = rs.getString(4);
-                        oldTeamId = rs.getString(5);
-                        oldOwnerId = rs.getString(6);
+                        oldVisibility = rs.getString(1);
+                        oldTeamId = rs.getString(2);
+                        oldOwnerId = rs.getString(3);
                     }
                 }
             }
@@ -133,21 +127,6 @@ public final class JdbcRegistryStore implements RegistryStore {
                 ps.setLong(i, gateway.version());
                 if (ps.executeUpdate() != 1) throw new OptimisticLockException(
                         "Gateway was modified concurrently or does not exist: " + gateway.id());
-
-                boolean oauthTrustChanged = !Objects.equals(oldUrl, gateway.url())
-                        || !Objects.equals(oldAuthType, gateway.authType())
-                        || !Objects.equals(oldOauthConfig, gateway.oauthConfig());
-                if (oauthTrustChanged) {
-                    // Authorization-code credentials are issued under the Gateway's resource/client trust context.
-                    // Invalidate them in the same transaction as the Gateway mutation so no request can observe the
-                    // new URL/client configuration while still loading a token minted for the previous one. OAuth
-                    // state is already gateway-version fenced; token-exchange cache keys fingerprint configuration.
-                    try (PreparedStatement revoke = c.prepareStatement(
-                            "DELETE FROM clever_oauth_token WHERE gateway_id=?")) {
-                        revoke.setString(1, gateway.id());
-                        revoke.executeUpdate();
-                    }
-                }
 
                 // Children inherit only the Gateway authorization boundary. Updating unrelated Gateway
                 // configuration must not churn child versions/timestamps. When the boundary really changes,
