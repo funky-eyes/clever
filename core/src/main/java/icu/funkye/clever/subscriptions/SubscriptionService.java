@@ -9,6 +9,7 @@ import icu.funkye.clever.auth.AuthenticationException;
 import icu.funkye.clever.auth.PermissionPolicy;
 import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.config.CleverConfig;
+import icu.funkye.clever.mcp.McpResultSemantics;
 import icu.funkye.clever.mcp.McpServiceException;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.registry.RegistryStore;
@@ -149,8 +150,14 @@ public final class SubscriptionService implements AutoCloseable {
             for (NotificationEvent event : events) {
                 cursor = Math.max(cursor, event.sequence());
                 if (matches(event, filter, currentRequest.principal(), serverId, activeTaskIds)) {
-                    sink.write(sse(notification(event, requestId)));
-                    metrics.subscriptionEventDelivered();
+                    try {
+                        sink.write(sse(notification(event, requestId, requestMeta)));
+                        metrics.subscriptionEventDelivered();
+                    } catch (McpServiceException invalidEvent) {
+                        // Durable journal rows are not trusted protocol output. A malformed/stale Task event, or one
+                        // requiring client capabilities this subscription did not declare, must not poison the stream
+                        // or cross the task identity boundary. Advance the cursor and continue with unrelated events.
+                    }
                 }
             }
 
@@ -359,16 +366,31 @@ public final class SubscriptionService implements AutoCloseable {
         return message;
     }
 
-    static ObjectNode notification(NotificationEvent event, JsonNode requestId) {
+    static ObjectNode notification(NotificationEvent event, JsonNode requestId, JsonNode requestMeta)
+            throws McpServiceException {
         ObjectNode message = JSON.createObjectNode();
         message.put("jsonrpc", "2.0");
         message.put("method", event.type().method());
         ObjectNode params;
-        if (event.type() == NotificationEventType.TASK_UPDATED && event.payload() != null && event.payload().isObject()) {
-            params = ((ObjectNode) event.payload()).deepCopy();
+        if (event.type() == NotificationEventType.TASK_UPDATED) {
+            JsonNode payload = event.payload();
+            if (!(payload instanceof ObjectNode object)) {
+                throw new McpServiceException(-32603, "Durable Task notification payload must be an object");
+            }
+            McpResultSemantics.validateResultMeta(payload);
+            McpResultSemantics.validateTaskState(payload, false);
+            if (event.entityId() == null || !event.entityId().equals(payload.path("taskId").asText())) {
+                throw new McpServiceException(-32603, "Durable Task notification identity mismatch");
+            }
+            ObjectNode subscriberParams = JSON.createObjectNode();
+            subscriberParams.set("_meta",
+                    requestMeta != null && requestMeta.isObject() ? requestMeta.deepCopy() : JSON.createObjectNode());
+            McpResultSemantics.requireResultCapabilities("tasks/get", subscriberParams, payload);
+
+            params = object.deepCopy();
             params.remove("resultType");
             JsonNode existingMeta = params.get("_meta");
-            ObjectNode meta = existingMeta instanceof ObjectNode object ? object : params.putObject("_meta");
+            ObjectNode meta = existingMeta instanceof ObjectNode metaObject ? metaObject : params.putObject("_meta");
             meta.remove("io.modelcontextprotocol/serverInfo");
             meta.set(SUBSCRIPTION_ID_META_KEY, requestId.deepCopy());
         } else {
