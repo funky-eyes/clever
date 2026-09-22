@@ -6,10 +6,14 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import icu.funkye.clever.auth.CredentialType;
 import icu.funkye.clever.auth.Principal;
+import icu.funkye.clever.auth.WorkloadIdentity;
+import icu.funkye.clever.auth.WorkloadKind;
 import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.servers.ServerRecord;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
 
@@ -18,6 +22,26 @@ class SubscriptionEventRoutingTest {
     private static final Principal PRINCIPAL = Principal.bootstrap();
     private static final SubscriptionFilter TOOLS =
             new SubscriptionFilter(true, false, false, List.of(), Set.of());
+
+    @Test
+    void workloadServerRevocationIsRecheckedWithoutChangingWorkloadIdentity() {
+        Principal initiallyAllowed = workloadPrincipal("alice", "workload-a", Set.of("server-1"));
+        Principal sameWorkloadRevoked = workloadPrincipal("alice", "workload-a", Set.of());
+
+        assertThat(SubscriptionService.sameSubscriptionIdentity(initiallyAllowed, sameWorkloadRevoked)).isTrue();
+        assertThat(SubscriptionService.workloadAllowsServer(initiallyAllowed, "server-1")).isTrue();
+        assertThat(SubscriptionService.workloadAllowsServer(sameWorkloadRevoked, "server-1")).isFalse();
+    }
+
+    @Test
+    void subscriptionIdentityCannotSwitchWorkloadsUnderSameHumanSubject() {
+        Principal workloadA = workloadPrincipal("alice", "workload-a", Set.of("server-1"));
+        Principal workloadB = workloadPrincipal("alice", "workload-b", Set.of("server-1"));
+
+        assertThat(SubscriptionService.sameSubscriptionIdentity(workloadA, workloadB)).isFalse();
+        assertThat(SubscriptionService.sameSubscriptionIdentity(PRINCIPAL, PRINCIPAL)).isTrue();
+        assertThat(SubscriptionService.workloadAllowsServer(PRINCIPAL, "server-1")).isTrue();
+    }
 
     @Test
     void entityChangesReachGlobalAndAssociatedServerViews() {
@@ -279,6 +303,19 @@ class SubscriptionEventRoutingTest {
         assertThat(SubscriptionService.matches(associationChange, TOOLS, PRINCIPAL, null)).isFalse();
         assertThat(SubscriptionService.matches(associationChange, TOOLS, PRINCIPAL, "server-1")).isTrue();
     }
+    private static Principal workloadPrincipal(
+            String subject, String workloadId, Set<String> serverIds) {
+        return new Principal(
+                subject,
+                CredentialType.SESSION,
+                Set.of("*"),
+                Map.of(),
+                null,
+                true,
+                null,
+                new WorkloadIdentity(workloadId, WorkloadKind.AGENT, workloadId, serverIds));
+    }
+
     private static ObjectNode taskRequestMeta(boolean elicitation) {
         ObjectNode meta = JSON.createObjectNode();
         ObjectNode capabilities = meta.putObject("io.modelcontextprotocol/clientCapabilities");
