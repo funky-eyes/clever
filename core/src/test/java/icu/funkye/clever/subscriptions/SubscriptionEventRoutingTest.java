@@ -217,8 +217,12 @@ class SubscriptionEventRoutingTest {
     void taskPollCapabilityMismatchRetiresOnlyThatTaskSubscription() {
         assertThat(SubscriptionService.retiresTaskSubscription(
                 new icu.funkye.clever.mcp.McpServiceException(-32602, "Task not found"))).isTrue();
-        assertThat(SubscriptionService.retiresTaskSubscription(
-                new icu.funkye.clever.mcp.McpServiceException(-32021, "missing capability"))).isTrue();
+        icu.funkye.clever.mcp.McpServiceException capabilityMismatch =
+                new icu.funkye.clever.mcp.McpServiceException(-32021, "missing capability");
+        assertThat(SubscriptionService.retiresTaskSubscription(capabilityMismatch)).isTrue();
+        assertThat(SubscriptionService.taskSubscriptionCapabilityMismatch(capabilityMismatch)).isTrue();
+        assertThat(SubscriptionService.taskSubscriptionCapabilityMismatch(
+                new icu.funkye.clever.mcp.McpServiceException(-32602, "Task not found"))).isFalse();
         assertThat(SubscriptionService.retiresTaskSubscription(
                 new icu.funkye.clever.mcp.McpServiceException(-32603, "malformed upstream task"))).isFalse();
         assertThat(SubscriptionService.retiresTaskSubscription(
