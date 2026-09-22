@@ -10,6 +10,16 @@ public interface RegistryStore {
     GatewayRecord updateGateway(GatewayRecord gateway) throws Exception;
     boolean deleteGateway(String id) throws Exception;
 
+    /**
+     * Delete a Gateway only if it is still the version owned by the caller's mutation.
+     * Persistent stores should override this with one atomic conditional DELETE.
+     */
+    default boolean deleteGatewayIfVersion(String id, long expectedVersion) throws Exception {
+        Optional<GatewayRecord> current = getGateway(id);
+        if (current.isEmpty() || current.get().version() != expectedVersion) return false;
+        return deleteGateway(id);
+    }
+
     void replaceSnapshot(String gatewayId, List<ToolRecord> tools,
                          List<ResourceRecord> resources, List<PromptRecord> prompts) throws Exception;
 
