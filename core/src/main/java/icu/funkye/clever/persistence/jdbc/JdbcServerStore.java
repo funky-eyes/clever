@@ -1,5 +1,6 @@
 package icu.funkye.clever.persistence.jdbc;
 
+import icu.funkye.clever.servers.ServerAssociationSnapshot;
 import icu.funkye.clever.servers.ServerRecord;
 import icu.funkye.clever.servers.ServerStore;
 import com.fasterxml.jackson.core.type.TypeReference;
@@ -12,8 +13,10 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Types;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import javax.sql.DataSource;
@@ -51,6 +54,17 @@ public final class JdbcServerStore implements ServerStore {
 
     @Override
     public ServerRecord create(ServerRecord server) throws Exception {
+        return createInternal(server, List.of());
+    }
+
+    @Override
+    public ServerRecord create(
+            ServerRecord server, List<ServerAssociationSnapshot> associationSnapshots) throws Exception {
+        return createInternal(server, associationSnapshots);
+    }
+
+    private ServerRecord createInternal(
+            ServerRecord server, List<ServerAssociationSnapshot> associationSnapshots) throws Exception {
         String sql = """
                 INSERT INTO clever_server
                 (id,name,description,icon,tags_json,enabled,visibility,team_id,owner_id,created_at,updated_at,version)
@@ -62,7 +76,7 @@ public final class JdbcServerStore implements ServerStore {
             try (PreparedStatement ps = c.prepareStatement(sql)) {
                 bindCreate(ps, server);
                 ps.executeUpdate();
-                lockCatalogAssociations(c, server);
+                lockCatalogAssociations(c, server, associationSnapshots);
                 replaceAssociations(c, server);
                 c.commit();
             } catch (Exception e) {
@@ -77,6 +91,17 @@ public final class JdbcServerStore implements ServerStore {
 
     @Override
     public ServerRecord update(ServerRecord server) throws Exception {
+        return updateInternal(server, List.of());
+    }
+
+    @Override
+    public ServerRecord update(
+            ServerRecord server, List<ServerAssociationSnapshot> associationSnapshots) throws Exception {
+        return updateInternal(server, associationSnapshots);
+    }
+
+    private ServerRecord updateInternal(
+            ServerRecord server, List<ServerAssociationSnapshot> associationSnapshots) throws Exception {
         String sql = """
                 UPDATE clever_server SET name=?,description=?,icon=?,tags_json=?,enabled=?,visibility=?,team_id=?,owner_id=?,
                   updated_at=?,version=version+1 WHERE id=? AND version=?
@@ -100,7 +125,7 @@ public final class JdbcServerStore implements ServerStore {
                 if (ps.executeUpdate() != 1) {
                     throw new OptimisticLockException("Server was modified concurrently or does not exist: " + server.id());
                 }
-                lockCatalogAssociations(c, server);
+                lockCatalogAssociations(c, server, associationSnapshots);
                 replaceAssociations(c, server);
                 c.commit();
             } catch (Exception e) {
@@ -173,13 +198,99 @@ public final class JdbcServerStore implements ServerStore {
 
     /**
      * Revalidate protocol-entity providers at the persistence boundary and hold their row locks until
-     * the Server association transaction commits. Local catalog deletion takes the same row lock before
-     * checking clever_server_entity, so an association cannot be created from a stale pre-delete snapshot.
+     * the Server association transaction commits. When ServerRegistryService supplied authorization
+     * snapshots, the locked rows must still be the exact provider/version/scope that passed policy checks.
      */
-    private static void lockCatalogAssociations(Connection c, ServerRecord server) throws Exception {
-        lockProviderEntities(c, "tool", server.toolIds(), "clever_tool", "clever_local_tool");
-        lockProviderEntities(c, "resource", server.resourceIds(), "clever_resource", "clever_local_resource");
-        lockProviderEntities(c, "prompt", server.promptIds(), "clever_prompt", "clever_local_prompt");
+    private static void lockCatalogAssociations(
+            Connection c, ServerRecord server, List<ServerAssociationSnapshot> snapshots) throws Exception {
+        if (snapshots == null || snapshots.isEmpty()) {
+            // Compatibility path for direct store callers. Service-managed mutations always provide snapshots.
+            lockProviderEntities(c, "tool", server.toolIds(), "clever_tool", "clever_local_tool");
+            lockProviderEntities(c, "resource", server.resourceIds(), "clever_resource", "clever_local_resource");
+            lockProviderEntities(c, "prompt", server.promptIds(), "clever_prompt", "clever_local_prompt");
+            return;
+        }
+
+        validateSnapshotCoverage(server, snapshots);
+        List<ServerAssociationSnapshot> ordered = new ArrayList<>(snapshots);
+        ordered.sort(java.util.Comparator
+                .comparing((ServerAssociationSnapshot value) -> value.entityType().name())
+                .thenComparing(ServerAssociationSnapshot::entityId));
+        for (ServerAssociationSnapshot snapshot : ordered) {
+            lockAuthorizationSnapshot(c, snapshot);
+        }
+    }
+
+    private static void validateSnapshotCoverage(
+            ServerRecord server, List<ServerAssociationSnapshot> snapshots) throws OptimisticLockException {
+        Set<String> expected = new HashSet<>();
+        server.toolIds().forEach(id -> expected.add(snapshotKey(ServerAssociationSnapshot.EntityType.TOOL, id)));
+        server.resourceIds().forEach(id -> expected.add(snapshotKey(ServerAssociationSnapshot.EntityType.RESOURCE, id)));
+        server.promptIds().forEach(id -> expected.add(snapshotKey(ServerAssociationSnapshot.EntityType.PROMPT, id)));
+
+        Set<String> actual = new HashSet<>();
+        for (ServerAssociationSnapshot snapshot : snapshots) {
+            if (!actual.add(snapshotKey(snapshot.entityType(), snapshot.entityId()))) {
+                throw new OptimisticLockException(
+                        "Duplicate Server association authorization snapshot: " + snapshot.entityId());
+            }
+        }
+        if (!expected.equals(actual)) {
+            throw new OptimisticLockException("Server association authorization snapshot coverage changed before persistence");
+        }
+    }
+
+    private static String snapshotKey(ServerAssociationSnapshot.EntityType type, String id) {
+        return type.name() + ":" + id;
+    }
+
+    private static void lockAuthorizationSnapshot(
+            Connection c, ServerAssociationSnapshot expected) throws Exception {
+        String federatedTable;
+        String localTable;
+        String type;
+        switch (expected.entityType()) {
+            case TOOL -> {
+                federatedTable = "clever_tool";
+                localTable = "clever_local_tool";
+                type = "tool";
+            }
+            case RESOURCE -> {
+                federatedTable = "clever_resource";
+                localTable = "clever_local_resource";
+                type = "resource";
+            }
+            case PROMPT -> {
+                federatedTable = "clever_prompt";
+                localTable = "clever_local_prompt";
+                type = "prompt";
+            }
+            default -> throw new IllegalStateException("Unsupported association entity type: " + expected.entityType());
+        }
+
+        // Fixed table order prevents opposite-provider snapshots from acquiring row locks in different orders.
+        LockedEntity federated = lockEntityRow(c, federatedTable, expected.entityId());
+        LockedEntity local = lockEntityRow(c, localTable, expected.entityId());
+        int providers = (federated == null ? 0 : 1) + (local == null ? 0 : 1);
+        if (providers != 1) {
+            throw new OptimisticLockException(providers == 0
+                    ? "Associated " + type + " disappeared before Server persistence: " + expected.entityId()
+                    : "Associated " + type + " provider changed concurrently: " + expected.entityId());
+        }
+
+        ServerAssociationSnapshot.Provider actualProvider =
+                federated != null ? ServerAssociationSnapshot.Provider.FEDERATED
+                        : ServerAssociationSnapshot.Provider.LOCAL;
+        LockedEntity actual = federated != null ? federated : local;
+        if (actualProvider != expected.provider()
+                || actual.version() != expected.version()
+                || actual.visibility() != expected.visibility()
+                || !Objects.equals(actual.teamId(), expected.teamId())
+                || !Objects.equals(actual.ownerId(), expected.ownerId())) {
+            throw new OptimisticLockException(
+                    "Associated " + type + " authorization snapshot changed before Server persistence: "
+                            + expected.entityId());
+        }
     }
 
     private static void lockProviderEntities(
@@ -188,8 +299,8 @@ public final class JdbcServerStore implements ServerStore {
         ordered.sort(String::compareTo);
         for (String id : ordered) {
             int providers = 0;
-            if (lockEntityRow(c, federatedTable, id)) providers++;
-            if (lockEntityRow(c, localTable, id)) providers++;
+            if (lockEntityRow(c, federatedTable, id) != null) providers++;
+            if (lockEntityRow(c, localTable, id) != null) providers++;
             if (providers != 1) {
                 throw new OptimisticLockException(providers == 0
                         ? "Associated " + type + " disappeared before Server persistence: " + id
@@ -198,16 +309,23 @@ public final class JdbcServerStore implements ServerStore {
         }
     }
 
-    private static boolean lockEntityRow(Connection c, String table, String id) throws SQLException {
+    private static LockedEntity lockEntityRow(Connection c, String table, String id) throws SQLException {
         // table is selected only from internal constants above.
         try (PreparedStatement ps = c.prepareStatement(
-                "SELECT id FROM " + table + " WHERE id=? FOR UPDATE")) {
+                "SELECT version,visibility,team_id,owner_id FROM " + table + " WHERE id=? FOR UPDATE")) {
             ps.setString(1, id);
             try (ResultSet rs = ps.executeQuery()) {
-                return rs.next();
+                if (!rs.next()) return null;
+                return new LockedEntity(
+                        rs.getLong("version"),
+                        Visibility.parse(rs.getString("visibility")),
+                        rs.getString("team_id"),
+                        rs.getString("owner_id"));
             }
         }
     }
+
+    private record LockedEntity(long version, Visibility visibility, String teamId, String ownerId) {}
 
     private static void replaceAssociations(Connection c, ServerRecord server) throws Exception {
         try (PreparedStatement delete = c.prepareStatement(
