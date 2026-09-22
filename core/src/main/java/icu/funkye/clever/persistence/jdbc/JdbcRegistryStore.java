@@ -170,14 +170,49 @@ public final class JdbcRegistryStore implements RegistryStore {
     @Override
     public void replaceSnapshot(String gatewayId, List<ToolRecord> tools,
                                 List<ResourceRecord> resources, List<PromptRecord> prompts) throws Exception {
+        replaceSnapshotTransaction(gatewayId, null, tools, resources, prompts);
+    }
+
+    @Override
+    public void replaceSnapshotIfGatewayVersion(
+            String gatewayId, long expectedGatewayVersion,
+            List<ToolRecord> tools, List<ResourceRecord> resources, List<PromptRecord> prompts) throws Exception {
+        replaceSnapshotTransaction(gatewayId, expectedGatewayVersion, tools, resources, prompts);
+    }
+
+    private void replaceSnapshotTransaction(
+            String gatewayId, Long expectedGatewayVersion,
+            List<ToolRecord> tools, List<ResourceRecord> resources, List<PromptRecord> prompts) throws Exception {
         // Stable-ID synchronization is deliberate. Virtual Server association tables reference child IDs;
         // deleting every child before re-inserting the same IDs would trigger ON DELETE CASCADE and silently
         // destroy those associations. Update existing rows in place, insert newly discovered rows, and delete
         // only records that actually disappeared upstream.
+        //
+        // When a refresh supplies the Gateway version it fetched against, lock the parent row before touching
+        // children. This serializes snapshot replacement with Gateway update/delete and prevents a slow refresh
+        // from restoring stale PUBLIC/TEAM/PRIVATE inheritance or catalog data after the Gateway changed.
         try (Connection c = dataSource.getConnection()) {
             boolean previousAutoCommit = c.getAutoCommit();
             c.setAutoCommit(false);
             try {
+                if (expectedGatewayVersion != null) {
+                    long currentVersion;
+                    try (PreparedStatement lock = c.prepareStatement(
+                            "SELECT version FROM clever_gateway WHERE id=? FOR UPDATE")) {
+                        lock.setString(1, gatewayId);
+                        try (ResultSet rs = lock.executeQuery()) {
+                            if (!rs.next()) {
+                                throw new OptimisticLockException(
+                                        "Gateway disappeared during catalog refresh: " + gatewayId);
+                            }
+                            currentVersion = rs.getLong(1);
+                        }
+                    }
+                    if (currentVersion != expectedGatewayVersion.longValue()) {
+                        throw new OptimisticLockException(
+                                "Gateway changed during catalog refresh: " + gatewayId);
+                    }
+                }
                 syncTools(c, gatewayId, tools);
                 syncResources(c, gatewayId, resources);
                 syncPrompts(c, gatewayId, prompts);
