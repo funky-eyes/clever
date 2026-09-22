@@ -127,6 +127,24 @@ public final class JdbcServerStore implements ServerStore {
         }
     }
 
+    @Override
+    public boolean deleteIfVersion(String id, long expectedVersion) throws Exception {
+        try (Connection c = dataSource.getConnection();
+             PreparedStatement ps = c.prepareStatement(
+                     "DELETE FROM clever_server WHERE id=? AND version=?")) {
+            ps.setString(1, id);
+            ps.setLong(2, expectedVersion);
+            try {
+                return ps.executeUpdate() == 1;
+            } catch (SQLException e) {
+                if (isIntegrityConstraintViolation(e)) {
+                    throw new OptimisticLockException("Server is still referenced and cannot be deleted");
+                }
+                throw e;
+            }
+        }
+    }
+
     private static boolean isIntegrityConstraintViolation(SQLException error) {
         for (SQLException current = error; current != null; current = current.getNextException()) {
             String state = current.getSQLState();
