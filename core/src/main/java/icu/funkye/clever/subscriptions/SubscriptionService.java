@@ -272,7 +272,14 @@ public final class SubscriptionService implements AutoCloseable {
                         ? config.subscriptionPollInterval().toMillis()
                         : Math.max(before.pollIntervalMs(), config.subscriptionPollInterval().toMillis());
                 try {
-                    tasks.failPoll(taskId, leaseOwner, saturatingAdd(failedAt, retryDelay), failedAt);
+                    if (taskSubscriptionCapabilityMismatch(pollFailure)) {
+                        // The upstream Task is healthy; only this subscription lacks a capability required by its
+                        // current input request. Release the shared lease immediately so another subscriber/replica
+                        // with the required capability can observe and service the Task without inheriting backoff.
+                        tasks.completePoll(taskId, leaseOwner, before.pollIntervalMs(), failedAt, failedAt);
+                    } else {
+                        tasks.failPoll(taskId, leaseOwner, saturatingAdd(failedAt, retryDelay), failedAt);
+                    }
                 } catch (Exception releaseFailure) {
                     pollFailure.addSuppressed(releaseFailure);
                 }
@@ -298,8 +305,12 @@ public final class SubscriptionService implements AutoCloseable {
 
     static boolean retiresTaskSubscription(Throwable failure) {
         if (!(failure instanceof McpServiceException service)) return false;
-        return service.code() == -32602
-                || service.code() == McpResultSemantics.MISSING_REQUIRED_CLIENT_CAPABILITY;
+        return service.code() == -32602 || taskSubscriptionCapabilityMismatch(service);
+    }
+
+    static boolean taskSubscriptionCapabilityMismatch(Throwable failure) {
+        return failure instanceof McpServiceException service
+                && service.code() == McpResultSemantics.MISSING_REQUIRED_CLIENT_CAPABILITY;
     }
 
     private GatewayRequest reauthenticate(GatewayRequest request, Principal expected) throws IOException {
