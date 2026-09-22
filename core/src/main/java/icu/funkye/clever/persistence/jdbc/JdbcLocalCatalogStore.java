@@ -16,6 +16,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import javax.sql.DataSource;
 
@@ -80,7 +81,19 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
     @Override
     public LocalToolRecord updateTool(LocalToolRecord tool, long expectedVersion) throws Exception {
         try (Connection c = dataSource.getConnection()) {
-            updateTool(c, tool, expectedVersion);
+            boolean originalAutoCommit = c.getAutoCommit();
+            try {
+                if (originalAutoCommit) c.setAutoCommit(false);
+                updateTool(c, tool, expectedVersion);
+                c.commit();
+            } catch (Exception e) {
+                try { c.rollback(); } catch (SQLException rollback) { e.addSuppressed(rollback); }
+                throw e;
+            } finally {
+                if (originalAutoCommit) {
+                    try { c.setAutoCommit(true); } catch (SQLException ignored) { }
+                }
+            }
         }
         return getTool(tool.id()).orElseThrow();
     }
@@ -127,6 +140,11 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
     }
 
     private void updateTool(Connection c, LocalToolRecord tool, long expectedVersion) throws Exception {
+        ScopeVersion current = lockScopeVersion(c, "clever_local_tool", tool.id());
+        requireExpectedVersion("tool", tool.id(), expectedVersion, current);
+        validateAssociationScopeMutation(
+                c, "tool", "Tool", tool.id(), current,
+                tool.visibility(), tool.teamId(), tool.ownerId());
         try (PreparedStatement ps = c.prepareStatement(UPDATE_TOOL_SQL)) {
             int i = bindToolMutable(ps, tool, 1);
             ps.setLong(i++, tool.updatedAt());
@@ -193,15 +211,34 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
                 UPDATE clever_local_resource SET uri=?,uri_hash=?,name=?,description=?,mime_type=?,content=?,extension_metadata_json=?,tags_json=?,
                 enabled=?,visibility=?,team_id=?,owner_id=?,updated_at=?,version=version+1 WHERE id=? AND version=?
                 """;
-        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
-            int i = 1;
-            ps.setString(i++, resource.uri()); ps.setString(i++, StableKeyHash.sha256(resource.uri()));
-            ps.setString(i++, resource.name()); ps.setString(i++, resource.description()); ps.setString(i++, resource.mimeType());
-            ps.setString(i++, resource.content()); ps.setString(i++, json(resource.extensionMetadata()));
-            ps.setString(i++, resource.tags() == null ? "[]" : json(resource.tags())); ps.setBoolean(i++, resource.enabled());
-            ps.setString(i++, resource.visibility().wireValue()); ps.setString(i++, resource.teamId()); ps.setString(i++, resource.ownerId());
-            ps.setLong(i++, resource.updatedAt()); ps.setString(i++, resource.id()); ps.setLong(i, expectedVersion);
-            if (ps.executeUpdate() != 1) throw versionConflict("resource", resource.id(), expectedVersion);
+        try (Connection c = dataSource.getConnection()) {
+            boolean originalAutoCommit = c.getAutoCommit();
+            try {
+                if (originalAutoCommit) c.setAutoCommit(false);
+                ScopeVersion current = lockScopeVersion(c, "clever_local_resource", resource.id());
+                requireExpectedVersion("resource", resource.id(), expectedVersion, current);
+                validateAssociationScopeMutation(
+                        c, "resource", "Resource", resource.id(), current,
+                        resource.visibility(), resource.teamId(), resource.ownerId());
+                try (PreparedStatement ps = c.prepareStatement(sql)) {
+                    int i = 1;
+                    ps.setString(i++, resource.uri()); ps.setString(i++, StableKeyHash.sha256(resource.uri()));
+                    ps.setString(i++, resource.name()); ps.setString(i++, resource.description()); ps.setString(i++, resource.mimeType());
+                    ps.setString(i++, resource.content()); ps.setString(i++, json(resource.extensionMetadata()));
+                    ps.setString(i++, resource.tags() == null ? "[]" : json(resource.tags())); ps.setBoolean(i++, resource.enabled());
+                    ps.setString(i++, resource.visibility().wireValue()); ps.setString(i++, resource.teamId()); ps.setString(i++, resource.ownerId());
+                    ps.setLong(i++, resource.updatedAt()); ps.setString(i++, resource.id()); ps.setLong(i, expectedVersion);
+                    if (ps.executeUpdate() != 1) throw versionConflict("resource", resource.id(), expectedVersion);
+                }
+                c.commit();
+            } catch (Exception e) {
+                try { c.rollback(); } catch (SQLException rollback) { e.addSuppressed(rollback); }
+                throw e;
+            } finally {
+                if (originalAutoCommit) {
+                    try { c.setAutoCommit(true); } catch (SQLException ignored) { }
+                }
+            }
         }
         return getResource(resource.id()).orElseThrow();
     }
@@ -254,14 +291,33 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
                 UPDATE clever_local_prompt SET name=?,name_hash=?,display_name=?,description=?,template=?,arguments_json=?,
                 tags_json=?,enabled=?,visibility=?,team_id=?,owner_id=?,updated_at=?,version=version+1 WHERE id=? AND version=?
                 """;
-        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
-            int i = 1;
-            ps.setString(i++, prompt.name()); ps.setString(i++, StableKeyHash.sha256(prompt.name()));
-            ps.setString(i++, prompt.displayName()); ps.setString(i++, prompt.description()); ps.setString(i++, prompt.template());
-            ps.setString(i++, prompt.arguments() == null ? "[]" : json(prompt.arguments())); ps.setString(i++, prompt.tags() == null ? "[]" : json(prompt.tags())); ps.setBoolean(i++, prompt.enabled());
-            ps.setString(i++, prompt.visibility().wireValue()); ps.setString(i++, prompt.teamId()); ps.setString(i++, prompt.ownerId());
-            ps.setLong(i++, prompt.updatedAt()); ps.setString(i++, prompt.id()); ps.setLong(i, expectedVersion);
-            if (ps.executeUpdate() != 1) throw versionConflict("prompt", prompt.id(), expectedVersion);
+        try (Connection c = dataSource.getConnection()) {
+            boolean originalAutoCommit = c.getAutoCommit();
+            try {
+                if (originalAutoCommit) c.setAutoCommit(false);
+                ScopeVersion current = lockScopeVersion(c, "clever_local_prompt", prompt.id());
+                requireExpectedVersion("prompt", prompt.id(), expectedVersion, current);
+                validateAssociationScopeMutation(
+                        c, "prompt", "Prompt", prompt.id(), current,
+                        prompt.visibility(), prompt.teamId(), prompt.ownerId());
+                try (PreparedStatement ps = c.prepareStatement(sql)) {
+                    int i = 1;
+                    ps.setString(i++, prompt.name()); ps.setString(i++, StableKeyHash.sha256(prompt.name()));
+                    ps.setString(i++, prompt.displayName()); ps.setString(i++, prompt.description()); ps.setString(i++, prompt.template());
+                    ps.setString(i++, prompt.arguments() == null ? "[]" : json(prompt.arguments())); ps.setString(i++, prompt.tags() == null ? "[]" : json(prompt.tags())); ps.setBoolean(i++, prompt.enabled());
+                    ps.setString(i++, prompt.visibility().wireValue()); ps.setString(i++, prompt.teamId()); ps.setString(i++, prompt.ownerId());
+                    ps.setLong(i++, prompt.updatedAt()); ps.setString(i++, prompt.id()); ps.setLong(i, expectedVersion);
+                    if (ps.executeUpdate() != 1) throw versionConflict("prompt", prompt.id(), expectedVersion);
+                }
+                c.commit();
+            } catch (Exception e) {
+                try { c.rollback(); } catch (SQLException rollback) { e.addSuppressed(rollback); }
+                throw e;
+            } finally {
+                if (originalAutoCommit) {
+                    try { c.setAutoCommit(true); } catch (SQLException ignored) { }
+                }
+            }
         }
         return getPrompt(prompt.id()).orElseThrow();
     }
@@ -275,6 +331,108 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
     public boolean deletePromptIfVersion(String id, long expectedVersion) throws Exception {
         return deleteUnreferenced("clever_local_prompt", "prompt", "Prompt", id, expectedVersion);
     }
+
+    private static ScopeVersion lockScopeVersion(Connection c, String table, String id) throws SQLException {
+        // table is selected only from internal constants in this store.
+        try (PreparedStatement ps = c.prepareStatement(
+                "SELECT version,visibility,team_id,owner_id FROM " + table + " WHERE id=? FOR UPDATE")) {
+            ps.setString(1, id);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) return null;
+                return new ScopeVersion(
+                        rs.getLong("version"),
+                        Visibility.parse(rs.getString("visibility")),
+                        rs.getString("team_id"),
+                        rs.getString("owner_id"));
+            }
+        }
+    }
+
+    private static void requireExpectedVersion(
+            String type, String id, long expectedVersion, ScopeVersion current) {
+        if (current == null || current.version() != expectedVersion) {
+            throw versionConflict(type, id, expectedVersion);
+        }
+    }
+
+    private static void validateAssociationScopeMutation(
+            Connection c,
+            String entityType,
+            String displayType,
+            String entityId,
+            ScopeVersion current,
+            Visibility targetVisibility,
+            String targetTeamId,
+            String targetOwnerId) throws SQLException {
+        if (current.visibility() == targetVisibility
+                && Objects.equals(current.teamId(), targetTeamId)
+                && Objects.equals(current.ownerId(), targetOwnerId)) {
+            return;
+        }
+
+        try (PreparedStatement ps = c.prepareStatement("""
+                SELECT s.id,s.visibility,s.team_id,s.owner_id
+                FROM clever_server_entity e
+                JOIN clever_server s ON s.id=e.server_id
+                WHERE e.entity_type=? AND e.entity_id=?
+                ORDER BY s.id
+                """)) {
+            ps.setString(1, entityType);
+            ps.setString(2, entityId);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    String serverId = rs.getString("id");
+                    Visibility serverVisibility = Visibility.parse(rs.getString("visibility"));
+                    String serverTeamId = rs.getString("team_id");
+                    String serverOwnerId = rs.getString("owner_id");
+                    if (!audienceContainedAfterMutation(
+                            c, serverVisibility, serverTeamId, serverOwnerId,
+                            targetVisibility, targetTeamId, targetOwnerId)) {
+                        throw new IllegalStateException(
+                                displayType + " scope mutation would invalidate Virtual Server association: "
+                                        + serverId);
+                    }
+                }
+            }
+        }
+    }
+
+    private static boolean audienceContainedAfterMutation(
+            Connection c,
+            Visibility serverVisibility,
+            String serverTeamId,
+            String serverOwnerId,
+            Visibility childVisibility,
+            String childTeamId,
+            String childOwnerId) throws SQLException {
+        return switch (serverVisibility) {
+            case PUBLIC -> childVisibility == Visibility.PUBLIC;
+            case TEAM -> childVisibility == Visibility.PUBLIC
+                    || (childVisibility == Visibility.TEAM
+                        && serverTeamId != null
+                        && serverTeamId.equals(childTeamId));
+            case PRIVATE -> switch (childVisibility) {
+                case PUBLIC -> true;
+                case PRIVATE -> serverOwnerId != null && serverOwnerId.equals(childOwnerId);
+                case TEAM -> serverOwnerId != null
+                        && childTeamId != null
+                        && lockTeamMembership(c, childTeamId, serverOwnerId);
+            };
+        };
+    }
+
+    private static boolean lockTeamMembership(Connection c, String teamId, String userId) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement(
+                "SELECT 1 FROM clever_team_member WHERE team_id=? AND user_id=? FOR UPDATE")) {
+            ps.setString(1, teamId);
+            ps.setString(2, userId);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next();
+            }
+        }
+    }
+
+    private record ScopeVersion(long version, Visibility visibility, String teamId, String ownerId) {}
 
     private Optional<LocalToolRecord> oneTool(String sql, String argument, String exactName) throws Exception {
         try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
