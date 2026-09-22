@@ -10,6 +10,7 @@ import icu.funkye.clever.localcatalog.LocalToolRecord;
 import icu.funkye.clever.persistence.StableKeyHash;
 import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.security.SecretCipher;
+import icu.funkye.clever.servers.ServerAssociationPolicy;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -405,20 +406,20 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
             Visibility childVisibility,
             String childTeamId,
             String childOwnerId) throws SQLException {
-        return switch (serverVisibility) {
-            case PUBLIC -> childVisibility == Visibility.PUBLIC;
-            case TEAM -> childVisibility == Visibility.PUBLIC
-                    || (childVisibility == Visibility.TEAM
-                        && serverTeamId != null
-                        && serverTeamId.equals(childTeamId));
-            case PRIVATE -> switch (childVisibility) {
-                case PUBLIC -> true;
-                case PRIVATE -> serverOwnerId != null && serverOwnerId.equals(childOwnerId);
-                case TEAM -> serverOwnerId != null
-                        && childTeamId != null
-                        && lockTeamMembership(c, childTeamId, serverOwnerId);
-            };
-        };
+        final SQLException[] failure = new SQLException[1];
+        boolean contained = ServerAssociationPolicy.audienceContained(
+                serverVisibility, serverTeamId, serverOwnerId,
+                childVisibility, childTeamId, childOwnerId,
+                (teamId, userId) -> {
+                    try {
+                        return lockTeamMembership(c, teamId, userId);
+                    } catch (SQLException e) {
+                        failure[0] = e;
+                        return false;
+                    }
+                });
+        if (failure[0] != null) throw failure[0];
+        return contained;
     }
 
     private static boolean lockTeamMembership(Connection c, String teamId, String userId) throws SQLException {
