@@ -237,26 +237,15 @@ public final class ServerRegistryService {
         if (!PermissionPolicy.can(caller, permission, child.visibility(), child.teamId(), child.ownerId())) {
             throw new IllegalArgumentException("Cannot associate inaccessible " + type + ": " + id);
         }
-        if (!audienceContained(server, caller, child.visibility(), child.teamId(), child.ownerId())) {
+        boolean contained = ServerAssociationPolicy.audienceContained(
+                server.visibility(), server.teamId(), server.ownerId(),
+                child.visibility(), child.teamId(), child.ownerId(),
+                (teamId, userId) -> userId.equals(caller.subject())
+                        && caller.teams() != null
+                        && caller.teams().contains(teamId));
+        if (!contained) {
             throw new IllegalArgumentException("Server visibility would broaden associated " + type + ": " + id);
         }
-    }
-
-    /** Returns true when every subject that can see the Server can also see the child. */
-    private static boolean audienceContained(ServerRecord server, Principal caller,
-                                             Visibility child, String childTeamId, String childOwnerId) {
-        return switch (server.visibility()) {
-            case PUBLIC -> child == Visibility.PUBLIC;
-            case TEAM -> child == Visibility.PUBLIC
-                    || (child == Visibility.TEAM && server.teamId() != null && server.teamId().equals(childTeamId));
-            case PRIVATE -> switch (child) {
-                case PUBLIC -> true;
-                case PRIVATE -> server.ownerId() != null && server.ownerId().equals(childOwnerId);
-                case TEAM -> server.ownerId() != null
-                        && server.ownerId().equals(caller.subject())
-                        && caller.teams() != null && caller.teams().contains(childTeamId);
-            };
-        };
     }
 
     public static void validateScope(Visibility visibility, String teamId, String ownerId) {
