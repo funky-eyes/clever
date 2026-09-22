@@ -305,6 +305,17 @@ public final class TaskProxyService {
             throw new McpServiceException(-32602, "Task not found");
         }
 
+        if (registry == null) {
+            throw new McpServiceException(-32602, "Task not found");
+        }
+        GatewayRecord currentGateway = registry.getGateway(binding.gatewayId())
+                .orElseThrow(() -> new McpServiceException(-32602, "Task not found"));
+        if (!currentGateway.enabled()
+                || !PermissionPolicy.can(principal, binding.requiredPermission(),
+                currentGateway.visibility(), currentGateway.teamId(), currentGateway.ownerId())) {
+            throw new McpServiceException(-32602, "Task not found");
+        }
+
         ToolRecord current = null;
         if (binding.sourceEntityId() != null) {
             current = registry.getTool(binding.sourceEntityId())
@@ -319,7 +330,10 @@ public final class TaskProxyService {
             if (servers == null) throw new McpServiceException(-32602, "Task not found");
             ServerRecord server = servers.get(binding.serverId())
                     .orElseThrow(() -> new McpServiceException(-32602, "Task not found"));
-            if (!server.enabled() || !PermissionPolicy.can(principal, "servers.use", server.visibility(),
+            if (!server.enabled()
+                    || (principal.workloadIdentity() != null
+                    && !principal.workloadIdentity().allowsServer(server.id()))
+                    || !PermissionPolicy.can(principal, "servers.use", server.visibility(),
                     server.teamId(), server.ownerId())) {
                 throw new McpServiceException(-32602, "Task not found");
             }
