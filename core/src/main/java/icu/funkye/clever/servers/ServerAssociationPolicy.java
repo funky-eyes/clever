@@ -1,7 +1,6 @@
 package icu.funkye.clever.servers;
 
 import icu.funkye.clever.registry.Visibility;
-import java.util.function.BiPredicate;
 
 /** Shared audience-containment rule for Virtual Server child associations. */
 public final class ServerAssociationPolicy {
@@ -19,7 +18,7 @@ public final class ServerAssociationPolicy {
             Visibility childVisibility,
             String childTeamId,
             String childOwnerId,
-            BiPredicate<String, String> teamMembership) {
+            TeamMembership teamMembership) throws Exception {
         return switch (serverVisibility) {
             case PUBLIC -> childVisibility == Visibility.PUBLIC;
             case TEAM -> childVisibility == Visibility.PUBLIC
@@ -32,8 +31,13 @@ public final class ServerAssociationPolicy {
                 case TEAM -> serverOwnerId != null
                         && childTeamId != null
                         && teamMembership != null
-                        && teamMembership.test(childTeamId, serverOwnerId);
+                        && teamMembership.contains(childTeamId, serverOwnerId);
             };
         };
+    }
+
+    @FunctionalInterface
+    public interface TeamMembership {
+        boolean contains(String teamId, String userId) throws Exception;
     }
 }
