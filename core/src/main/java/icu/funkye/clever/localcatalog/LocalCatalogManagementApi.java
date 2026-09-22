@@ -245,7 +245,13 @@ public final class LocalCatalogManagementApi {
         if (existing == null) return error(404, "Tool not found");
         PermissionPolicy.requireForTarget(request.principal(), "tools.delete", existing.visibility(), existing.teamId(), existing.ownerId());
         if (associated(EntityKind.TOOL, existing.id())) return error(409, "Tool is associated with a Virtual Server");
-        catalog.deleteTool(existing.id());
+        if (!catalog.deleteToolIfVersion(existing.id(), existing.version())) {
+            if (catalog.getTool(existing.id()).isPresent()) {
+                throw new IllegalStateException(
+                        "Tool was modified concurrently before delete: " + existing.id());
+            }
+            return error(404, "Tool not found");
+        }
         publishTool(existing);
         return GatewayResponse.empty(204);
     }
@@ -720,7 +726,15 @@ public final class LocalCatalogManagementApi {
         if (existing == null) return error(404, "Resource not found");
         PermissionPolicy.requireForTarget(request.principal(), "resources.delete", existing.visibility(), existing.teamId(), existing.ownerId());
         if (associated(EntityKind.RESOURCE, existing.id())) return error(409, "Resource is associated with a Virtual Server");
-        catalog.deleteResource(existing.id()); publishResource(existing); return GatewayResponse.empty(204);
+        if (!catalog.deleteResourceIfVersion(existing.id(), existing.version())) {
+            if (catalog.getResource(existing.id()).isPresent()) {
+                throw new IllegalStateException(
+                        "Resource was modified concurrently before delete: " + existing.id());
+            }
+            return error(404, "Resource not found");
+        }
+        publishResource(existing);
+        return GatewayResponse.empty(204);
     }
 
     private GatewayResponse createPrompt(GatewayRequest request) throws Exception {
@@ -774,7 +788,15 @@ public final class LocalCatalogManagementApi {
         if (existing == null) return error(404, "Prompt not found");
         PermissionPolicy.requireForTarget(request.principal(), "prompts.delete", existing.visibility(), existing.teamId(), existing.ownerId());
         if (associated(EntityKind.PROMPT, existing.id())) return error(409, "Prompt is associated with a Virtual Server");
-        catalog.deletePrompt(existing.id()); publishPrompt(existing); return GatewayResponse.empty(204);
+        if (!catalog.deletePromptIfVersion(existing.id(), existing.version())) {
+            if (catalog.getPrompt(existing.id()).isPresent()) {
+                throw new IllegalStateException(
+                        "Prompt was modified concurrently before delete: " + existing.id());
+            }
+            return error(404, "Prompt not found");
+        }
+        publishPrompt(existing);
+        return GatewayResponse.empty(204);
     }
 
     private boolean associated(EntityKind type, String id) throws Exception {
