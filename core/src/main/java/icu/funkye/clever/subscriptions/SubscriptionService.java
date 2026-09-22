@@ -265,7 +265,7 @@ public final class SubscriptionService implements AutoCloseable {
                         ? null : saturatingAdd(completedAt, delay);
                 tasks.completePoll(taskId, leaseOwner, pollIntervalMs, nextPollAt, completedAt);
             } catch (Exception | Error pollFailure) {
-                metrics.observeTask("poll", pollFailure instanceof McpServiceException service && service.code() == -32602
+                metrics.observeTask("poll", retiresTaskSubscription(pollFailure)
                         ? "client_error" : "upstream_error", pollStarted);
                 long failedAt = System.currentTimeMillis();
                 long retryDelay = before.pollIntervalMs() == null
@@ -278,7 +278,10 @@ public final class SubscriptionService implements AutoCloseable {
                 }
 
                 if (pollFailure instanceof McpServiceException service) {
-                    if (service.code() == -32602) {
+                    if (retiresTaskSubscription(service)) {
+                        // Authorization/not-found and per-request capability mismatches cannot recover within this
+                        // subscription: its identity and declared capabilities are fixed for the stream lifetime.
+                        // Retire only this Task so unrelated catalog/task notifications continue flowing.
                         taskIds.remove(taskId);
                         continue;
                     }
@@ -291,6 +294,12 @@ public final class SubscriptionService implements AutoCloseable {
                 throw pollFailure;
             }
         }
+    }
+
+    static boolean retiresTaskSubscription(Throwable failure) {
+        if (!(failure instanceof McpServiceException service)) return false;
+        return service.code() == -32602
+                || service.code() == McpResultSemantics.MISSING_REQUIRED_CLIENT_CAPABILITY;
     }
 
     private GatewayRequest reauthenticate(GatewayRequest request, Principal expected) throws IOException {
