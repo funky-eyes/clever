@@ -97,7 +97,7 @@ class SubscriptionEventRoutingTest {
     }
 
     @Test
-    void completedTaskNotificationPreservesDetailedTaskAndReplacesEnvelopeMetadata() {
+    void completedTaskNotificationPreservesDetailedTaskAndReplacesEnvelopeMetadata() throws Exception {
         ObjectNode payload = JSON.createObjectNode();
         payload.put("resultType", "complete");
         payload.put("taskId", "clever-task-1");
@@ -135,7 +135,7 @@ class SubscriptionEventRoutingTest {
     }
 
     @Test
-    void failedAndInputRequiredTaskNotificationsKeepStatusSpecificPayloads() {
+    void failedAndInputRequiredTaskNotificationsKeepStatusSpecificPayloads() throws Exception {
         ObjectNode failed = baseTask("failed");
         failed.putObject("error").put("code", -32603).put("message", "boom");
         JsonNode failedParams = SubscriptionService.notification(
@@ -211,6 +211,18 @@ class SubscriptionEventRoutingTest {
                 event, JSON.getNodeFactory().textNode("sub-elicitation"), taskRequestMeta(true));
         assertThat(allowed.path("params").path("inputRequests").path("confirm").path("method").asText())
                 .isEqualTo("elicitation/create");
+    }
+
+    @Test
+    void taskPollCapabilityMismatchRetiresOnlyThatTaskSubscription() {
+        assertThat(SubscriptionService.retiresTaskSubscription(
+                new icu.funkye.clever.mcp.McpServiceException(-32602, "Task not found"))).isTrue();
+        assertThat(SubscriptionService.retiresTaskSubscription(
+                new icu.funkye.clever.mcp.McpServiceException(-32021, "missing capability"))).isTrue();
+        assertThat(SubscriptionService.retiresTaskSubscription(
+                new icu.funkye.clever.mcp.McpServiceException(-32603, "malformed upstream task"))).isFalse();
+        assertThat(SubscriptionService.retiresTaskSubscription(
+                new icu.funkye.clever.mcp.McpServiceException(-32001, "upstream unavailable"))).isFalse();
     }
 
     @Test
