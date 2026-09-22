@@ -148,6 +148,11 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
     @Override public boolean deleteTool(String id) throws Exception { return delete("clever_local_tool", id); }
 
     @Override
+    public boolean deleteToolIfVersion(String id, long expectedVersion) throws Exception {
+        return deleteIfVersion("clever_local_tool", id, expectedVersion);
+    }
+
+    @Override
     public List<LocalResourceRecord> listResources(boolean includeInactive) throws Exception {
         String sql = "SELECT * FROM clever_local_resource" + (includeInactive ? "" : " WHERE enabled=TRUE") + " ORDER BY uri_hash,id";
         try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(sql); ResultSet rs = ps.executeQuery()) {
@@ -201,6 +206,11 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
     @Override public boolean deleteResource(String id) throws Exception { return delete("clever_local_resource", id); }
 
     @Override
+    public boolean deleteResourceIfVersion(String id, long expectedVersion) throws Exception {
+        return deleteIfVersion("clever_local_resource", id, expectedVersion);
+    }
+
+    @Override
     public List<LocalPromptRecord> listPrompts(boolean includeInactive) throws Exception {
         String sql = "SELECT * FROM clever_local_prompt" + (includeInactive ? "" : " WHERE enabled=TRUE") + " ORDER BY name,id";
         try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(sql); ResultSet rs = ps.executeQuery()) {
@@ -252,6 +262,11 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
 
     @Override public boolean deletePrompt(String id) throws Exception { return delete("clever_local_prompt", id); }
 
+    @Override
+    public boolean deletePromptIfVersion(String id, long expectedVersion) throws Exception {
+        return deleteIfVersion("clever_local_prompt", id, expectedVersion);
+    }
+
     private Optional<LocalToolRecord> oneTool(String sql, String argument, String exactName) throws Exception {
         try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
             ps.setString(1, argument);
@@ -289,6 +304,17 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
         // table is an internal constant selected by callers above, never user input.
         try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement("DELETE FROM " + table + " WHERE id=?")) {
             ps.setString(1, id);
+            return ps.executeUpdate() == 1;
+        }
+    }
+
+    private boolean deleteIfVersion(String table, String id, long expectedVersion) throws SQLException {
+        // table is an internal constant selected by callers above, never user input.
+        try (Connection c = dataSource.getConnection();
+             PreparedStatement ps = c.prepareStatement(
+                     "DELETE FROM " + table + " WHERE id=? AND version=?")) {
+            ps.setString(1, id);
+            ps.setLong(2, expectedVersion);
             return ps.executeUpdate() == 1;
         }
     }
