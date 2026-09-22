@@ -168,6 +168,17 @@ public final class JdbcRegistryStore implements RegistryStore {
     }
 
     @Override
+    public boolean deleteGatewayIfVersion(String id, long expectedVersion) throws Exception {
+        try (Connection c = dataSource.getConnection();
+             PreparedStatement ps = c.prepareStatement(
+                     "DELETE FROM clever_gateway WHERE id=? AND version=?")) {
+            ps.setString(1, id);
+            ps.setLong(2, expectedVersion);
+            return ps.executeUpdate() == 1;
+        }
+    }
+
+    @Override
     public void replaceSnapshot(String gatewayId, List<ToolRecord> tools,
                                 List<ResourceRecord> resources, List<PromptRecord> prompts) throws Exception {
         replaceSnapshotTransaction(gatewayId, null, tools, resources, prompts);
