@@ -35,6 +35,12 @@ jobs:
           -Dtest='AppBridge*Test,McpApps*Test,McpBatchRejectionTest,McpGatewayHandlerTest,McpHeaderCodec*Test,McpMediaTypeHeaderSemanticsTest,McpMrtrRetryValidationTest,McpResultSemanticsTest,McpUpstream*Test,PluginPipelinePromptResourceTest,RegistryModelHeaderTransformIntegrationTest,AuditedAppBridgeScopedMcpServiceTest,GatewayGovernanceCredentialHeaderTest,HttpMediaTypesTest,HttpSecurityGuardAppBridgeTest,HttpSecurityGuardHostTest,HttpSecurityGuardOriginSchemeTest,Http3RequestDispatcherHeaderTest,HttpRequestDispatcherSchemeTest,NettyRequestAdapterTest,RequestPathSemanticsTest,RequestTargetParserTest,RouterMcpIntegrityHeaderTest,RouterSecurityHeaderTest,ExternalMcpPluginHeaderSanitizationTest,JdbcAppBridgeSessionStoreTest,TaskCapabilityTest,TaskProtocolValidationTest,TaskProxyServiceBindingCleanupTest'
           test
 
+      - name: Run registry snapshot consistency regressions
+        run: >-
+          mvn -B -ntp -pl core
+          -Dtest='GatewayRegistryCatalogScopeTest,GatewayRegistryPaginationBudgetTest,GatewayRegistryRefreshE2ETest,JdbcRegistryStoreRefreshTest'
+          test
+
       - name: Run MCP Tasks lifecycle regressions
         run: >-
           mvn -B -ntp -pl core
