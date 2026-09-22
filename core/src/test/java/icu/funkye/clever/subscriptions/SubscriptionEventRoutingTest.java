@@ -214,6 +214,36 @@ class SubscriptionEventRoutingTest {
     }
 
     @Test
+    void durableTaskCapabilityMismatchRetiresOnlyThatTaskWhileMalformedRowsDoNot() {
+        ObjectNode payload = baseTask("working");
+        NotificationEvent taskEvent = taskEvent(payload);
+        icu.funkye.clever.mcp.McpServiceException capabilityMismatch =
+                new icu.funkye.clever.mcp.McpServiceException(-32021, "missing capability");
+
+        assertThat(SubscriptionService.retireTaskAfterInvalidNotification(
+                taskEvent, capabilityMismatch)).isTrue();
+        assertThat(SubscriptionService.retireTaskAfterInvalidNotification(
+                taskEvent, new icu.funkye.clever.mcp.McpServiceException(-32603, "malformed row"))).isFalse();
+
+        NotificationEvent listChange = new NotificationEvent(
+                12L,
+                NotificationEventType.TOOLS_LIST_CHANGED,
+                "tools.read",
+                Visibility.PUBLIC,
+                null,
+                null,
+                null,
+                "gateway-1",
+                "tool-1",
+                null,
+                Set.of(),
+                null,
+                12L);
+        assertThat(SubscriptionService.retireTaskAfterInvalidNotification(
+                listChange, capabilityMismatch)).isFalse();
+    }
+
+    @Test
     void taskPollCapabilityMismatchRetiresOnlyThatTaskSubscription() {
         assertThat(SubscriptionService.retiresTaskSubscription(
                 new icu.funkye.clever.mcp.McpServiceException(-32602, "Task not found"))).isTrue();
