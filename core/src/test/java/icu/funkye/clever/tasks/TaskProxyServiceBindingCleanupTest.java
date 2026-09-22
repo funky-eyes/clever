@@ -7,11 +7,22 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.mcp.McpServiceException;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
+import icu.funkye.clever.auth.CredentialType;
 import icu.funkye.clever.auth.Principal;
+import icu.funkye.clever.auth.WorkloadIdentity;
+import icu.funkye.clever.auth.WorkloadKind;
+import icu.funkye.clever.registry.GatewayRecord;
+import icu.funkye.clever.registry.RegistryStore;
+import icu.funkye.clever.registry.ToolRecord;
 import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.routing.GatewayRequest;
+import icu.funkye.clever.servers.ServerRecord;
+import icu.funkye.clever.servers.ServerStore;
+import java.lang.reflect.Proxy;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 
@@ -46,7 +57,8 @@ class TaskProxyServiceBindingCleanupTest {
                 expiredAt - 60_000L, expiredAt, expiredAt - 60_000L,
                 null, null, null, null, null);
         RecordingTaskStore store = new RecordingTaskStore(binding);
-        TaskProxyService service = new TaskProxyService(null, store, null);
+        TaskProxyService service = new TaskProxyService(
+                registry(publicGateway(), null), store, null);
         ObjectNode params = JSON.createObjectNode().put("taskId", binding.id());
 
         GatewayRequest unauthorized = request(Principal.anonymous());
@@ -61,6 +73,62 @@ class TaskProxyServiceBindingCleanupTest {
                 .hasMessage("Task has expired");
         assertThat(store.deleteCalls).hasValue(1);
         assertThat(store.deletedId).isEqualTo(binding.id());
+    }
+
+    @Test
+    void currentParentGatewayScopeCannotBeBypassedByPermissiveTaskBindingOrToolRow() throws Exception {
+        GatewayRecord privateGateway = new GatewayRecord(
+                "g1", "gateway", "http://example.test/mcp", "streamable-http", "open", null, true,
+                Visibility.PRIVATE, null, "gateway-owner", Map.of(), List.of(), 1, 1, 0, 0, 0, 0);
+        ToolRecord publicTool = new ToolRecord(
+                "tool-1", "g1", "tool", null, JSON.createObjectNode().put("type", "object"),
+                null, null, null, true, Visibility.PUBLIC, null, null, 1, 1, 1);
+        TaskBinding binding = new TaskBinding(
+                "task-parent", TaskBinding.PROVIDER_MCP_GATEWAY, "g1", "upstream-parent",
+                "other-user", null, "tools/call", "tool", publicTool.id(), publicTool.version(),
+                "tools.execute", Visibility.PUBLIC, null, null, null,
+                1L, null, 1L, null, null, null, null, null);
+        RecordingTaskStore store = new RecordingTaskStore(binding);
+        TaskProxyService service = new TaskProxyService(
+                registry(privateGateway, publicTool), store, null);
+        Principal nonOwner = new Principal(
+                "other-user", CredentialType.SESSION, Set.of("*"), Set.of("some-team"), false);
+
+        assertThatThrownBy(() -> service.requireAuthorized(
+                JSON.createObjectNode().put("taskId", binding.id()), request(nonOwner), null))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessage("Task not found");
+        assertThat(store.deleteCalls).hasValue(0);
+    }
+
+    @Test
+    void serverScopedTaskRechecksCurrentWorkloadServerAllowlist() throws Exception {
+        GatewayRecord gateway = publicGateway();
+        ToolRecord tool = new ToolRecord(
+                "tool-1", gateway.id(), "tool", null, JSON.createObjectNode().put("type", "object"),
+                null, null, null, true, Visibility.PUBLIC, null, null, 1, 1, 1);
+        ServerRecord server = new ServerRecord(
+                "server-1", "server", null, null, List.of(), true,
+                Visibility.PUBLIC, null, null,
+                Set.of(tool.id()), Set.of(), Set.of(), Set.of(), Set.of(),
+                1L, 1L, 1L);
+        TaskBinding binding = new TaskBinding(
+                "task-workload", TaskBinding.PROVIDER_MCP_GATEWAY, gateway.id(), "upstream-workload",
+                "alice", "workload-a", "tools/call", "tool", tool.id(), tool.version(),
+                "tools.execute", Visibility.PUBLIC, null, null, server.id(),
+                1L, null, 1L, null, null, null, null, null);
+        RecordingTaskStore store = new RecordingTaskStore(binding);
+        TaskProxyService service = new TaskProxyService(
+                registry(gateway, tool), store, null, serverStore(server));
+        Principal revoked = new Principal(
+                "alice", CredentialType.SESSION, Set.of("*"), Map.of(), null, true, null,
+                new WorkloadIdentity("workload-a", WorkloadKind.AGENT, "agent", Set.of()));
+
+        assertThatThrownBy(() -> service.requireAuthorized(
+                JSON.createObjectNode().put("taskId", binding.id()), request(revoked), server.id()))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessage("Task not found");
+        assertThat(store.deleteCalls).hasValue(0);
     }
 
     private static GatewayRequest request(Principal principal) {
@@ -80,6 +148,35 @@ class TaskProxyServiceBindingCleanupTest {
 
         assertThat(metrics.prometheus()).contains(
                 "clever_task_operations_total{operation=\"get\",outcome=\"client_error\"} 1");
+    }
+
+    private static GatewayRecord publicGateway() {
+        return new GatewayRecord(
+                "g1", "gateway", "http://example.test/mcp", "streamable-http", "open", null, true,
+                Visibility.PUBLIC, null, null, Map.of(), List.of(), 1, 1, 0, 0, 0, 0);
+    }
+
+    private static RegistryStore registry(GatewayRecord gateway, ToolRecord tool) {
+        return (RegistryStore) Proxy.newProxyInstance(
+                RegistryStore.class.getClassLoader(),
+                new Class<?>[] {RegistryStore.class},
+                (proxy, method, args) -> switch (method.getName()) {
+                    case "getGateway" -> gateway.id().equals(args[0]) ? Optional.of(gateway) : Optional.empty();
+                    case "getTool" -> tool != null && tool.id().equals(args[0]) ? Optional.of(tool) : Optional.empty();
+                    default -> throw new UnsupportedOperationException(method.getName());
+                });
+    }
+
+    private static ServerStore serverStore(ServerRecord server) {
+        return (ServerStore) Proxy.newProxyInstance(
+                ServerStore.class.getClassLoader(),
+                new Class<?>[] {ServerStore.class},
+                (proxy, method, args) -> {
+                    if ("get".equals(method.getName())) {
+                        return server.id().equals(args[0]) ? Optional.of(server) : Optional.empty();
+                    }
+                    throw new UnsupportedOperationException(method.getName());
+                });
     }
 
     private static final class RecordingTaskStore implements TaskStore {
