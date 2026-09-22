@@ -207,7 +207,13 @@ public final class ManagementApi {
         if (existing == null || !visible(request.principal(), existing)) return error(404, "Gateway not found");
         if (!can(request.principal(), "gateways.delete", existing)) return error(403, "Missing permission for Gateway scope");
         RegistryChangePublisher.GatewayImpact impact = changes == null ? null : changes.captureGatewayImpact(existing.id());
-        if (!store.deleteGateway(existing.id())) return error(404, "Gateway not found");
+        if (!store.deleteGatewayIfVersion(existing.id(), existing.version())) {
+            if (store.getGateway(existing.id()).isPresent()) {
+                throw new OptimisticLockException(
+                        "Gateway was modified concurrently before delete: " + existing.id());
+            }
+            return error(404, "Gateway not found");
+        }
         if (impact != null) publishGatewayImpactBestEffort(existing, impact);
         return GatewayResponse.empty(204);
     }
