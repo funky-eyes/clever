@@ -406,14 +406,26 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
             } else if (!federated.isEmpty()) {
                 validateFederatedToolOutput(federated.getFirst(), result, finalResult);
             }
+            // A federated CreateTaskResult is durably bound before post-invoke policy so plugins only ever see the
+            // Clever-owned opaque task id. Validate the complete wire-visible result before returning from the
+            // service; otherwise the outer handler could reject a malformed plugin transform after persistence,
+            // leaving a task binding that the client never successfully received.
+            McpResultSemantics.validateResultMeta(finalResult);
+            McpResultSemantics.validateMethodResultShape("tools/call", finalResult);
             return finalResult;
-        } catch (PluginExecutionException e) {
+        } catch (Exception | Error failure) {
             try {
                 tasks.discardBoundTaskIfPresent(result, request);
             } catch (Exception cleanupFailure) {
-                throw new McpServiceException(-32603, "Plugin policy cleanup failed");
+                failure.addSuppressed(cleanupFailure);
             }
-            throw pluginFailure(e);
+            if (failure instanceof PluginExecutionException pluginFailure) {
+                throw pluginFailure(pluginFailure);
+            }
+            if (failure instanceof Exception exception) {
+                throw exception;
+            }
+            throw failure;
         }
     }
 
