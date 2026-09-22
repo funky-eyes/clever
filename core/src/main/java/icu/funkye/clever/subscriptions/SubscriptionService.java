@@ -334,8 +334,7 @@ public final class SubscriptionService implements AutoCloseable {
             throw new IOException("subscription authentication expired", e);
         }
         if (authRequired && !current.authenticated()) throw new IOException("subscription authentication expired");
-        if (!Objects.equals(expected.subject(), current.subject())
-                || expected.credentialType() != current.credentialType()) {
+        if (!sameSubscriptionIdentity(expected, current)) {
             throw new IOException("subscription identity changed");
         }
         return request.withPrincipal(current);
@@ -344,11 +343,30 @@ public final class SubscriptionService implements AutoCloseable {
     private ServerRecord requireServerScope(Principal principal, String serverId) throws Exception {
         if (serverId == null) return null;
         ServerRecord server = servers.get(serverId).orElseThrow(() -> new IOException("Virtual Server no longer exists"));
-        if (!server.enabled() || !PermissionPolicy.can(principal, "servers.use", server.visibility(),
+        if (!server.enabled()
+                || !workloadAllowsServer(principal, server.id())
+                || !PermissionPolicy.can(principal, "servers.use", server.visibility(),
                 server.teamId(), server.ownerId())) {
             throw new IOException("Virtual Server authorization no longer valid");
         }
         return server;
+    }
+
+    static boolean sameSubscriptionIdentity(Principal expected, Principal current) {
+        if (expected == null || current == null) return expected == current;
+        return Objects.equals(expected.subject(), current.subject())
+                && expected.credentialType() == current.credentialType()
+                && Objects.equals(workloadId(expected), workloadId(current));
+    }
+
+    static boolean workloadAllowsServer(Principal principal, String serverId) {
+        return principal == null || principal.workloadIdentity() == null
+                || principal.workloadIdentity().allowsServer(serverId);
+    }
+
+    private static String workloadId(Principal principal) {
+        return principal == null || principal.workloadIdentity() == null
+                ? null : principal.workloadIdentity().id();
     }
 
     static boolean matches(NotificationEvent event, SubscriptionFilter filter, Principal principal, String serverId) {
