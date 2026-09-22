@@ -280,7 +280,13 @@ public final class ServerManagementApi {
         if (workloads != null && workloads.referencesServer(existing.id())) {
             return error(409, "Server is referenced by a Workload; remove the Workload Server assignment before deletion");
         }
-        if (!store.delete(existing.id())) return error(404, "Server not found");
+        if (!store.deleteIfVersion(existing.id(), existing.version())) {
+            if (store.get(existing.id()).isPresent()) {
+                throw new OptimisticLockException(
+                        "Server was modified concurrently before delete: " + existing.id());
+            }
+            return error(404, "Server not found");
+        }
         ObjectNode result = JSON.createObjectNode();
         result.put("message", "Server deleted successfully");
         return GatewayResponse.json(200, result.toString());
