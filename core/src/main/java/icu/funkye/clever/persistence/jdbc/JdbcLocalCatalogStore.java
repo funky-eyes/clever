@@ -145,11 +145,14 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
         }
     }
 
-    @Override public boolean deleteTool(String id) throws Exception { return delete("clever_local_tool", id); }
+    @Override
+    public boolean deleteTool(String id) throws Exception {
+        return deleteUnreferenced("clever_local_tool", "tool", "Tool", id, null);
+    }
 
     @Override
     public boolean deleteToolIfVersion(String id, long expectedVersion) throws Exception {
-        return deleteIfVersion("clever_local_tool", id, expectedVersion);
+        return deleteUnreferenced("clever_local_tool", "tool", "Tool", id, expectedVersion);
     }
 
     @Override
@@ -203,11 +206,14 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
         return getResource(resource.id()).orElseThrow();
     }
 
-    @Override public boolean deleteResource(String id) throws Exception { return delete("clever_local_resource", id); }
+    @Override
+    public boolean deleteResource(String id) throws Exception {
+        return deleteUnreferenced("clever_local_resource", "resource", "Resource", id, null);
+    }
 
     @Override
     public boolean deleteResourceIfVersion(String id, long expectedVersion) throws Exception {
-        return deleteIfVersion("clever_local_resource", id, expectedVersion);
+        return deleteUnreferenced("clever_local_resource", "resource", "Resource", id, expectedVersion);
     }
 
     @Override
@@ -260,11 +266,14 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
         return getPrompt(prompt.id()).orElseThrow();
     }
 
-    @Override public boolean deletePrompt(String id) throws Exception { return delete("clever_local_prompt", id); }
+    @Override
+    public boolean deletePrompt(String id) throws Exception {
+        return deleteUnreferenced("clever_local_prompt", "prompt", "Prompt", id, null);
+    }
 
     @Override
     public boolean deletePromptIfVersion(String id, long expectedVersion) throws Exception {
-        return deleteIfVersion("clever_local_prompt", id, expectedVersion);
+        return deleteUnreferenced("clever_local_prompt", "prompt", "Prompt", id, expectedVersion);
     }
 
     private Optional<LocalToolRecord> oneTool(String sql, String argument, String exactName) throws Exception {
@@ -300,22 +309,60 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
         }
     }
 
-    private boolean delete(String table, String id) throws SQLException {
-        // table is an internal constant selected by callers above, never user input.
-        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement("DELETE FROM " + table + " WHERE id=?")) {
-            ps.setString(1, id);
-            return ps.executeUpdate() == 1;
+    private boolean deleteUnreferenced(
+            String table, String entityType, String displayType, String id, Long expectedVersion) throws Exception {
+        // table/entityType are internal constants selected by callers above, never user input.
+        try (Connection c = dataSource.getConnection()) {
+            boolean originalAutoCommit = c.getAutoCommit();
+            try {
+                if (originalAutoCommit) c.setAutoCommit(false);
+                Long currentVersion = lockCurrentVersion(c, table, id);
+                if (currentVersion == null || (expectedVersion != null && currentVersion.longValue() != expectedVersion)) {
+                    c.rollback();
+                    return false;
+                }
+                if (hasServerAssociation(c, entityType, id)) {
+                    throw new IllegalStateException(displayType + " is associated with a Virtual Server");
+                }
+                String sql = expectedVersion == null
+                        ? "DELETE FROM " + table + " WHERE id=?"
+                        : "DELETE FROM " + table + " WHERE id=? AND version=?";
+                try (PreparedStatement ps = c.prepareStatement(sql)) {
+                    ps.setString(1, id);
+                    if (expectedVersion != null) ps.setLong(2, expectedVersion);
+                    boolean deleted = ps.executeUpdate() == 1;
+                    if (deleted) c.commit(); else c.rollback();
+                    return deleted;
+                }
+            } catch (Exception e) {
+                try { c.rollback(); } catch (SQLException rollback) { e.addSuppressed(rollback); }
+                throw e;
+            } finally {
+                if (originalAutoCommit) {
+                    try { c.setAutoCommit(true); } catch (SQLException ignored) { }
+                }
+            }
         }
     }
 
-    private boolean deleteIfVersion(String table, String id, long expectedVersion) throws SQLException {
-        // table is an internal constant selected by callers above, never user input.
-        try (Connection c = dataSource.getConnection();
-             PreparedStatement ps = c.prepareStatement(
-                     "DELETE FROM " + table + " WHERE id=? AND version=?")) {
+    private static Long lockCurrentVersion(Connection c, String table, String id) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement(
+                "SELECT version FROM " + table + " WHERE id=? FOR UPDATE")) {
             ps.setString(1, id);
-            ps.setLong(2, expectedVersion);
-            return ps.executeUpdate() == 1;
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? rs.getLong(1) : null;
+            }
+        }
+    }
+
+    private static boolean hasServerAssociation(Connection c, String entityType, String id) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement(
+                "SELECT 1 FROM clever_server_entity WHERE entity_type=? AND entity_id=?")) {
+            ps.setString(1, entityType);
+            ps.setString(2, id);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next();
+            }
         }
     }
 
