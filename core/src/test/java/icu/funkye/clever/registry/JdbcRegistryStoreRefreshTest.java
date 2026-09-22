@@ -207,6 +207,28 @@ class JdbcRegistryStoreRefreshTest {
     }
 
     @Test
+    void staleCreateRollbackCannotDeleteConcurrentlyUpdatedGateway() throws Exception {
+        GatewayRecord gateway = gateway();
+        GatewayRecord created = store.createGateway(gateway);
+
+        GatewayRecord changed = new GatewayRecord(
+                created.id(), created.name(), "https://new.example.test/mcp",
+                created.transport(), created.authType(), created.oauthConfig(), created.enabled(),
+                created.visibility(), created.teamId(), created.ownerId(),
+                created.addHeaders(), created.removeHeaders(),
+                created.createdAt(), 200, created.version(),
+                created.toolCount(), created.promptCount(), created.resourceCount());
+        GatewayRecord updated = store.updateGateway(changed);
+        assertThat(updated.version()).isGreaterThan(created.version());
+
+        assertThat(store.deleteGatewayIfVersion(created.id(), created.version())).isFalse();
+
+        GatewayRecord persisted = store.getGateway(created.id()).orElseThrow();
+        assertThat(persisted.version()).isEqualTo(updated.version());
+        assertThat(persisted.url()).isEqualTo("https://new.example.test/mcp");
+    }
+
+    @Test
     void staleRefreshCannotRestoreChildScopeAfterGatewayAuthorizationChange() throws Exception {
         GatewayRecord gateway = gateway();
         store.createGateway(gateway);
