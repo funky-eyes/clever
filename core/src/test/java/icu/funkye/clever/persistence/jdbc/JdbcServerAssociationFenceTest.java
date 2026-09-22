@@ -13,6 +13,7 @@ import icu.funkye.clever.persistence.StandardDatabaseDialect;
 import icu.funkye.clever.registry.OptimisticLockException;
 import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.security.SecretCipher;
+import icu.funkye.clever.servers.ServerAssociationSnapshot;
 import icu.funkye.clever.servers.ServerRecord;
 import java.io.PrintWriter;
 import java.lang.reflect.InvocationTargetException;
@@ -127,6 +128,47 @@ class JdbcServerAssociationFenceTest {
                 .hasMessageContaining("Associated tool disappeared before Server persistence");
 
         assertThat(serverStore.get(serverId)).isEmpty();
+    }
+
+    @Test
+    void staleAuthorizationSnapshotCannotPersistAssociationAfterLocalToolScopeMutation() throws Exception {
+        LocalToolRecord authorized = localStore.createTool(tool(UUID.randomUUID().toString(), "scope-race"));
+        ServerAssociationSnapshot snapshot = new ServerAssociationSnapshot(
+                ServerAssociationSnapshot.EntityType.TOOL,
+                authorized.id(),
+                ServerAssociationSnapshot.Provider.LOCAL,
+                authorized.version(),
+                authorized.visibility(),
+                authorized.teamId(),
+                authorized.ownerId());
+
+        LocalToolRecord privateMutation = new LocalToolRecord(
+                authorized.id(), authorized.name(), authorized.displayName(), authorized.url(),
+                authorized.requestType(), authorized.description(), authorized.headers(),
+                authorized.inputSchema(), authorized.outputSchema(), authorized.annotations(),
+                authorized.extensionMetadata(), authorized.jsonPathFilter(), authorized.tags(),
+                authorized.authType(), authorized.authConfig(), authorized.rateLimit(), authorized.timeoutMs(),
+                authorized.baseUrl(), authorized.pathTemplate(), authorized.queryMapping(),
+                authorized.headerMapping(), authorized.cookieMapping(), authorized.bodyMode(),
+                authorized.bodyArgument(), authorized.bodyContentType(), authorized.exposePassthrough(),
+                authorized.allowlist(), authorized.pluginChainPre(), authorized.pluginChainPost(),
+                authorized.enabled(), Visibility.PRIVATE, null, "owner-b",
+                authorized.createdAt(), 2L, authorized.version());
+        LocalToolRecord mutated = localStore.updateTool(privateMutation, authorized.version());
+
+        JdbcServerStore serverStore = new JdbcServerStore(dataSource);
+        String serverId = UUID.randomUUID().toString();
+
+        assertThatThrownBy(() ->
+                serverStore.create(
+                        server(serverId, Set.of(authorized.id()), Set.of(), Set.of()),
+                        List.of(snapshot)))
+                .isInstanceOf(OptimisticLockException.class)
+                .hasMessageContaining("authorization snapshot changed before Server persistence");
+
+        assertThat(serverStore.get(serverId)).isEmpty();
+        assertThat(localStore.getTool(authorized.id()).orElseThrow().version()).isEqualTo(mutated.version());
+        assertThat(localStore.getTool(authorized.id()).orElseThrow().visibility()).isEqualTo(Visibility.PRIVATE);
     }
 
     @Test
