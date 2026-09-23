@@ -1,0 +1,39 @@
+package icu.funkye.clever.subscriptions;
+
+import java.time.Duration;
+
+/** Bounded scheduling policy for durable notification outbox promotion. */
+public record NotificationOutboxDispatcherSettings(
+        Duration interval,
+        int batchSize,
+        int maxBatchesPerRun) {
+
+    public NotificationOutboxDispatcherSettings {
+        if (interval == null || interval.isNegative() || interval.isZero()) {
+            throw new IllegalArgumentException("notification outbox dispatch interval must be positive");
+        }
+        if (batchSize <= 0 || batchSize > 10_000) {
+            throw new IllegalArgumentException("notification outbox dispatch batch size must be in [1,10000]");
+        }
+        if (maxBatchesPerRun <= 0 || maxBatchesPerRun > 1_000) {
+            throw new IllegalArgumentException("notification outbox max batches per run must be in [1,1000]");
+        }
+    }
+
+    public static NotificationOutboxDispatcherSettings fromSystem() {
+        return new NotificationOutboxDispatcherSettings(
+                Duration.ofMillis(intValue("CLEVER_NOTIFICATION_OUTBOX_DISPATCH_INTERVAL_MS", 1_000)),
+                intValue("CLEVER_NOTIFICATION_OUTBOX_BATCH_SIZE", 256),
+                intValue("CLEVER_NOTIFICATION_OUTBOX_MAX_BATCHES_PER_RUN", 8));
+    }
+
+    private static int intValue(String key, int fallback) {
+        String raw = System.getenv(key);
+        if (raw == null || raw.isBlank()) return fallback;
+        try {
+            return Integer.parseInt(raw.trim());
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException(key + " must be an integer", e);
+        }
+    }
+}

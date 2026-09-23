@@ -116,6 +116,8 @@ import icu.funkye.clever.tasks.TaskCleanupService;
 import icu.funkye.clever.tasks.TaskCleanupSettings;
 import icu.funkye.clever.tasks.TaskStore;
 import icu.funkye.clever.subscriptions.NotificationJournal;
+import icu.funkye.clever.subscriptions.NotificationOutboxDispatcher;
+import icu.funkye.clever.subscriptions.NotificationOutboxDispatcherSettings;
 import icu.funkye.clever.subscriptions.RegistryChangePublisher;
 import icu.funkye.clever.subscriptions.SubscriptionService;
 import icu.funkye.clever.upstream.GatewayOAuthTokenProvider;
@@ -145,6 +147,8 @@ public final class CleverApplication {
         TaskStore taskStore = stores.require(TaskStore.class);
         TaskCleanupService taskCleanup = new TaskCleanupService(taskStore, TaskCleanupSettings.fromSystem());
         NotificationJournal notificationJournal = stores.require(NotificationJournal.class);
+        NotificationOutboxDispatcher notificationOutboxDispatcher = new NotificationOutboxDispatcher(
+                notificationJournal, NotificationOutboxDispatcherSettings.fromSystem());
         RegistryChangePublisher registryChanges = new RegistryChangePublisher(notificationJournal, store, serverStore);
         ApiTokenStore tokenStore = stores.require(ApiTokenStore.class);
         WorkloadStore workloadStore = stores.require(WorkloadStore.class);
@@ -299,6 +303,7 @@ public final class CleverApplication {
 
         CleverServer server = new CleverServer(config, router, platformMetrics);
         Runtime.getRuntime().addShutdownHook(Thread.ofPlatform().name("clever-shutdown").unstarted(() -> {
+            notificationOutboxDispatcher.close();
             subscriptions.close();
             taskCleanup.close();
             auditRetention.close();
@@ -311,6 +316,7 @@ public final class CleverApplication {
         }));
         try {
             server.start();
+            notificationOutboxDispatcher.start();
             taskCleanup.start();
             auditRetention.start();
             appBridgeCleanup.start();
@@ -320,6 +326,7 @@ public final class CleverApplication {
                     config.managementBootstrapToken().isPresent() ? "bootstrap-token" : "disabled");
             server.await();
         } catch (Throwable t) {
+            notificationOutboxDispatcher.close();
             subscriptions.close();
             taskCleanup.close();
             auditRetention.close();

@@ -1,0 +1,76 @@
+package icu.funkye.clever.subscriptions;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import java.time.Duration;
+import java.util.ArrayDeque;
+import java.util.List;
+import java.util.Queue;
+import org.junit.jupiter.api.Test;
+
+class NotificationOutboxDispatcherTest {
+    @Test
+    void drainsUntilPartialBatchThenStops() throws Exception {
+        RecordingJournal journal = new RecordingJournal(3, 3, 1, 3);
+        NotificationOutboxDispatcher dispatcher = new NotificationOutboxDispatcher(
+                journal, new NotificationOutboxDispatcherSettings(Duration.ofSeconds(1), 3, 8));
+
+        assertThat(dispatcher.runOnce()).isEqualTo(7);
+        assertThat(journal.dispatchCalls).isEqualTo(3);
+        dispatcher.close();
+    }
+
+    @Test
+    void fullBacklogIsBoundedPerRun() throws Exception {
+        RecordingJournal journal = new RecordingJournal(4, 4, 4, 4, 4);
+        NotificationOutboxDispatcher dispatcher = new NotificationOutboxDispatcher(
+                journal, new NotificationOutboxDispatcherSettings(Duration.ofSeconds(1), 4, 3));
+
+        assertThat(dispatcher.runOnce()).isEqualTo(12);
+        assertThat(journal.dispatchCalls).isEqualTo(3);
+        dispatcher.close();
+    }
+
+    @Test
+    void rejectsInvalidJournalDispatchCounts() {
+        RecordingJournal journal = new RecordingJournal(5);
+        NotificationOutboxDispatcher dispatcher = new NotificationOutboxDispatcher(
+                journal, new NotificationOutboxDispatcherSettings(Duration.ofSeconds(1), 4, 1));
+
+        assertThatThrownBy(dispatcher::runOnce)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("invalid dispatch count");
+        dispatcher.close();
+    }
+
+    @Test
+    void settingsFailClosedOnUnboundedOrNonPositiveValues() {
+        assertThatThrownBy(() -> new NotificationOutboxDispatcherSettings(Duration.ZERO, 1, 1))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new NotificationOutboxDispatcherSettings(Duration.ofSeconds(1), 0, 1))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new NotificationOutboxDispatcherSettings(Duration.ofSeconds(1), 1, 0))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    private static final class RecordingJournal implements NotificationJournal {
+        private final Queue<Integer> counts = new ArrayDeque<>();
+        private int dispatchCalls;
+
+        private RecordingJournal(Integer... counts) {
+            this.counts.addAll(List.of(counts));
+        }
+
+        @Override
+        public int dispatchPending(int limit) {
+            dispatchCalls++;
+            return counts.isEmpty() ? 0 : counts.remove();
+        }
+
+        @Override public long publish(NotificationEventDraft event) { return 0L; }
+        @Override public List<NotificationEvent> readAfter(long sequence, int limit) { return List.of(); }
+        @Override public long latestSequence() { return 0L; }
+        @Override public int deleteOlderThan(long createdAtExclusive) { return 0; }
+    }
+}
