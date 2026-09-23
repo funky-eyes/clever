@@ -5,7 +5,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
+import icu.funkye.clever.a2a.A2AAgentRecord;
 import icu.funkye.clever.auth.IdentityConflictException;
+import icu.funkye.clever.grpc.GrpcServiceRecord;
 import icu.funkye.clever.localcatalog.LocalPromptRecord;
 import icu.funkye.clever.localcatalog.LocalResourceRecord;
 import icu.funkye.clever.localcatalog.LocalToolRecord;
@@ -342,6 +344,195 @@ class JdbcServerAssociationFenceTest {
     }
 
     @Test
+    void staleA2AAndGrpcAuthorizationSnapshotsCannotPersistServerAssociations() throws Exception {
+        JdbcA2AAgentStore a2aStore =
+                new JdbcA2AAgentStore(dataSource, SecretCipher.fromBase64(Optional.empty()));
+        JdbcGrpcServiceStore grpcStore =
+                new JdbcGrpcServiceStore(dataSource, SecretCipher.fromBase64(Optional.empty()));
+
+        A2AAgentRecord a2a = a2aStore.create(a2aAgent(
+                UUID.randomUUID().toString(), "stale-a2a", Visibility.PUBLIC, null, null, 0L));
+        GrpcServiceRecord grpc = grpcStore.create(grpcService(
+                UUID.randomUUID().toString(), "stale-grpc", Visibility.PUBLIC, null, null, 0L));
+
+        ServerAssociationSnapshot a2aSnapshot = new ServerAssociationSnapshot(
+                ServerAssociationSnapshot.EntityType.A2A,
+                a2a.id(),
+                ServerAssociationSnapshot.Provider.A2A,
+                a2a.version(),
+                a2a.visibility(),
+                a2a.teamId(),
+                a2a.ownerId());
+        ServerAssociationSnapshot grpcSnapshot = new ServerAssociationSnapshot(
+                ServerAssociationSnapshot.EntityType.GRPC,
+                grpc.id(),
+                ServerAssociationSnapshot.Provider.GRPC,
+                grpc.version(),
+                grpc.visibility(),
+                grpc.teamId(),
+                grpc.ownerId());
+
+        A2AAgentRecord a2aPrivate = new A2AAgentRecord(
+                a2a.id(), a2a.name(), a2a.endpointUrl(), a2a.agentType(), a2a.protocolVersion(),
+                a2a.description(), a2a.passthroughHeaders(), a2a.authType(), a2a.authConfig(),
+                a2a.tags(), a2a.timeoutMs(), a2a.enabled(), Visibility.PRIVATE, null, "owner-b",
+                a2a.createdAt(), 3L, a2a.version());
+        GrpcServiceRecord grpcPrivate = new GrpcServiceRecord(
+                grpc.id(), grpc.name(), grpc.target(), grpc.description(), grpc.reflectionEnabled(),
+                grpc.tlsEnabled(), grpc.tlsCertPath(), grpc.tlsKeyPath(), grpc.grpcMetadata(),
+                grpc.tags(), grpc.timeoutMs(), grpc.maxMessageBytes(), grpc.enabled(),
+                Visibility.PRIVATE, null, "owner-b", grpc.createdAt(), 3L, grpc.version());
+
+        assertThat(a2aStore.update(a2aPrivate, a2a.version()).version()).isGreaterThan(a2a.version());
+        assertThat(grpcStore.update(grpcPrivate, grpc.version()).version()).isGreaterThan(grpc.version());
+
+        JdbcServerStore serverStore = new JdbcServerStore(dataSource);
+
+        String a2aServerId = UUID.randomUUID().toString();
+        assertThatThrownBy(() ->
+                serverStore.create(
+                        privateServer(
+                                a2aServerId, "owner-a",
+                                Set.of(), Set.of(), Set.of(), Set.of(a2a.id()), Set.of()),
+                        List.of(a2aSnapshot)))
+                .isInstanceOf(OptimisticLockException.class)
+                .hasMessageContaining("A2A agent authorization snapshot changed before Server persistence");
+        assertThat(serverStore.get(a2aServerId)).isEmpty();
+
+        String grpcServerId = UUID.randomUUID().toString();
+        assertThatThrownBy(() ->
+                serverStore.create(
+                        privateServer(
+                                grpcServerId, "owner-a",
+                                Set.of(), Set.of(), Set.of(), Set.of(), Set.of(grpc.id())),
+                        List.of(grpcSnapshot)))
+                .isInstanceOf(OptimisticLockException.class)
+                .hasMessageContaining("gRPC service authorization snapshot changed before Server persistence");
+        assertThat(serverStore.get(grpcServerId)).isEmpty();
+    }
+
+    @Test
+    void privateServerTeamA2AAndGrpcAssociationsRequireOwnerMembership() throws Exception {
+        String userId = UUID.randomUUID().toString();
+        String teamId = UUID.randomUUID().toString();
+        insertUser(userId, "a2a-grpc-owner");
+        insertTeam(teamId, "team-a2a-grpc");
+
+        JdbcA2AAgentStore a2aStore =
+                new JdbcA2AAgentStore(dataSource, SecretCipher.fromBase64(Optional.empty()));
+        JdbcGrpcServiceStore grpcStore =
+                new JdbcGrpcServiceStore(dataSource, SecretCipher.fromBase64(Optional.empty()));
+
+        A2AAgentRecord a2a = a2aStore.create(a2aAgent(
+                UUID.randomUUID().toString(), "team-a2a", Visibility.TEAM, teamId, null, 0L));
+        GrpcServiceRecord grpc = grpcStore.create(grpcService(
+                UUID.randomUUID().toString(), "team-grpc", Visibility.TEAM, teamId, null, 0L));
+
+        JdbcServerStore serverStore = new JdbcServerStore(dataSource);
+        String a2aServerId = UUID.randomUUID().toString();
+        assertThatThrownBy(() ->
+                serverStore.create(
+                        privateServer(
+                                a2aServerId, userId,
+                                Set.of(), Set.of(), Set.of(), Set.of(a2a.id()), Set.of()),
+                        List.of(new ServerAssociationSnapshot(
+                                ServerAssociationSnapshot.EntityType.A2A,
+                                a2a.id(),
+                                ServerAssociationSnapshot.Provider.A2A,
+                                a2a.version(),
+                                a2a.visibility(),
+                                a2a.teamId(),
+                                a2a.ownerId()))))
+                .isInstanceOf(OptimisticLockException.class)
+                .hasMessageContaining("Private Server owner is no longer a member of associated child team");
+        assertThat(serverStore.get(a2aServerId)).isEmpty();
+
+        String grpcServerId = UUID.randomUUID().toString();
+        assertThatThrownBy(() ->
+                serverStore.create(
+                        privateServer(
+                                grpcServerId, userId,
+                                Set.of(), Set.of(), Set.of(), Set.of(), Set.of(grpc.id())),
+                        List.of(new ServerAssociationSnapshot(
+                                ServerAssociationSnapshot.EntityType.GRPC,
+                                grpc.id(),
+                                ServerAssociationSnapshot.Provider.GRPC,
+                                grpc.version(),
+                                grpc.visibility(),
+                                grpc.teamId(),
+                                grpc.ownerId()))))
+                .isInstanceOf(OptimisticLockException.class)
+                .hasMessageContaining("Private Server owner is no longer a member of associated child team");
+        assertThat(serverStore.get(grpcServerId)).isEmpty();
+    }
+
+    @Test
+    void teamMembershipRemovalRejectsA2AAndGrpcPrivateServerDependencies() throws Exception {
+        JdbcA2AAgentStore a2aStore =
+                new JdbcA2AAgentStore(dataSource, SecretCipher.fromBase64(Optional.empty()));
+        JdbcGrpcServiceStore grpcStore =
+                new JdbcGrpcServiceStore(dataSource, SecretCipher.fromBase64(Optional.empty()));
+        JdbcServerStore serverStore = new JdbcServerStore(dataSource);
+        JdbcIdentityStore identities = new JdbcIdentityStore(dataSource);
+
+        String a2aUser = UUID.randomUUID().toString();
+        String a2aTeam = UUID.randomUUID().toString();
+        insertUser(a2aUser, "a2a-member-owner");
+        insertTeam(a2aTeam, "team-a2a-dependency");
+        insertTeamMember(a2aTeam, a2aUser);
+        A2AAgentRecord a2a = a2aStore.create(a2aAgent(
+                UUID.randomUUID().toString(), "member-a2a", Visibility.TEAM, a2aTeam, null, 0L));
+        String a2aServerId = UUID.randomUUID().toString();
+        serverStore.create(
+                privateServer(
+                        a2aServerId, a2aUser,
+                        Set.of(), Set.of(), Set.of(), Set.of(a2a.id()), Set.of()),
+                List.of(new ServerAssociationSnapshot(
+                        ServerAssociationSnapshot.EntityType.A2A,
+                        a2a.id(),
+                        ServerAssociationSnapshot.Provider.A2A,
+                        a2a.version(),
+                        a2a.visibility(),
+                        a2a.teamId(),
+                        a2a.ownerId())));
+
+        assertThatThrownBy(() -> identities.removeTeamMember(a2aTeam, a2aUser))
+                .isInstanceOf(IdentityConflictException.class)
+                .hasMessageContaining("server=" + a2aServerId)
+                .hasMessageContaining("entity_type=a2a")
+                .hasMessageContaining("entity_id=" + a2a.id());
+        assertThat(membershipExists(a2aTeam, a2aUser)).isTrue();
+
+        String grpcUser = UUID.randomUUID().toString();
+        String grpcTeam = UUID.randomUUID().toString();
+        insertUser(grpcUser, "grpc-member-owner");
+        insertTeam(grpcTeam, "team-grpc-dependency");
+        insertTeamMember(grpcTeam, grpcUser);
+        GrpcServiceRecord grpc = grpcStore.create(grpcService(
+                UUID.randomUUID().toString(), "member-grpc", Visibility.TEAM, grpcTeam, null, 0L));
+        String grpcServerId = UUID.randomUUID().toString();
+        serverStore.create(
+                privateServer(
+                        grpcServerId, grpcUser,
+                        Set.of(), Set.of(), Set.of(), Set.of(), Set.of(grpc.id())),
+                List.of(new ServerAssociationSnapshot(
+                        ServerAssociationSnapshot.EntityType.GRPC,
+                        grpc.id(),
+                        ServerAssociationSnapshot.Provider.GRPC,
+                        grpc.version(),
+                        grpc.visibility(),
+                        grpc.teamId(),
+                        grpc.ownerId())));
+
+        assertThatThrownBy(() -> identities.removeTeamMember(grpcTeam, grpcUser))
+                .isInstanceOf(IdentityConflictException.class)
+                .hasMessageContaining("server=" + grpcServerId)
+                .hasMessageContaining("entity_type=grpc")
+                .hasMessageContaining("entity_id=" + grpc.id());
+        assertThat(membershipExists(grpcTeam, grpcUser)).isTrue();
+    }
+
+    @Test
     void referencedLocalResourcesAndPromptsAreProtectedAtStoreBoundary() throws Exception {
         LocalResourceRecord resource =
                 localStore.createResource(resource(UUID.randomUUID().toString(), "resource"));
@@ -504,10 +695,47 @@ class JdbcServerAssociationFenceTest {
 
     private static ServerRecord privateServer(
             String id, String ownerId, Set<String> tools, Set<String> resources, Set<String> prompts) {
+        return privateServer(id, ownerId, tools, resources, prompts, Set.of(), Set.of());
+    }
+
+    private static ServerRecord privateServer(
+            String id,
+            String ownerId,
+            Set<String> tools,
+            Set<String> resources,
+            Set<String> prompts,
+            Set<String> a2aAgents,
+            Set<String> grpcServices) {
         return new ServerRecord(
                 id, "server-" + id.substring(0, 8), null, null, List.of(), true,
-                Visibility.PRIVATE, null, ownerId, tools, resources, prompts, Set.of(), Set.of(),
+                Visibility.PRIVATE, null, ownerId, tools, resources, prompts, a2aAgents, grpcServices,
                 1L, 1L, 0L);
+    }
+
+    private static A2AAgentRecord a2aAgent(
+            String id,
+            String name,
+            Visibility visibility,
+            String teamId,
+            String ownerId,
+            long version) {
+        return new A2AAgentRecord(
+                id, name, "https://example.com/a2a/" + name, "jsonrpc", "1.0", null,
+                List.of(), "open", null, List.of(), null, true,
+                visibility, teamId, ownerId, 1L, 1L, version);
+    }
+
+    private static GrpcServiceRecord grpcService(
+            String id,
+            String name,
+            Visibility visibility,
+            String teamId,
+            String ownerId,
+            long version) {
+        return new GrpcServiceRecord(
+                id, name, "dns:///" + name + ".example.com:443", null,
+                true, false, null, null, null, List.of(), 1000L, 1024L, true,
+                visibility, teamId, ownerId, 1L, 1L, version);
     }
 
     private static LocalToolRecord tool(String id, String name) {
