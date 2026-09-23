@@ -30,11 +30,15 @@ public record ServerAssociationSnapshot(
     public enum EntityType {
         TOOL,
         RESOURCE,
-        PROMPT
+        PROMPT,
+        A2A,
+        GRPC
     }
 
     public enum Provider {
         FEDERATED,
-        LOCAL
+        LOCAL,
+        A2A,
+        GRPC
     }
 }
