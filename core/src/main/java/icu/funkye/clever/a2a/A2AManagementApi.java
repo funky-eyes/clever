@@ -183,10 +183,9 @@ public final class A2AManagementApi {
         if (existing == null || !PermissionPolicy.can(request.principal(), "a2a.delete", existing.visibility(), existing.teamId(), existing.ownerId())) {
             return error(404, "A2A agent not found");
         }
-        for (ServerRecord server : servers.list()) {
-            if (server.a2aAgentIds().contains(existing.id())) return error(409, "A2A agent is associated with Virtual Server: " + server.id());
+        if (!store.deleteIfVersion(existing.id(), existing.version())) {
+            return error(404, "A2A agent not found");
         }
-        if (!store.delete(existing.id())) return error(404, "A2A agent not found");
         publishAgent(existing);
         return GatewayResponse.json(200, JSON.createObjectNode().put("message", "A2A agent deleted successfully").toString());
     }
