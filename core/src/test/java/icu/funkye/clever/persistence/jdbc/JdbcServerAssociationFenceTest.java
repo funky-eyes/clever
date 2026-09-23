@@ -13,7 +13,9 @@ import icu.funkye.clever.localcatalog.LocalResourceRecord;
 import icu.funkye.clever.localcatalog.LocalToolRecord;
 import icu.funkye.clever.persistence.JdbcSchemaMigrator;
 import icu.funkye.clever.persistence.StandardDatabaseDialect;
+import icu.funkye.clever.registry.GatewayRecord;
 import icu.funkye.clever.registry.OptimisticLockException;
+import icu.funkye.clever.registry.ToolRecord;
 import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.security.SecretCipher;
 import icu.funkye.clever.servers.ServerAssociationSnapshot;
@@ -113,6 +115,75 @@ class JdbcServerAssociationFenceTest {
                     .hasCauseInstanceOf(IllegalStateException.class)
                     .hasRootCauseMessage("Tool is associated with a Virtual Server");
             assertThat(localStore.getTool(tool.id())).isPresent();
+        } finally {
+            allowAssociationWrite.countDown();
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    void concurrentServerAssociationWinsBeforeFederatedRefreshCanRemoveTool() throws Exception {
+        SecretCipher cipher = SecretCipher.fromBase64(Optional.empty());
+        JdbcRegistryStore registry = new JdbcRegistryStore(dataSource, cipher);
+        GatewayRecord gateway = new GatewayRecord(
+                "gateway-race", "gateway-race", "https://example.com/mcp", "STREAMABLEHTTP",
+                "open", null, true, Visibility.PUBLIC, null, null, java.util.Map.of(), List.of(),
+                1L, 1L, 0L, 0, 0, 0);
+        registry.createGateway(gateway);
+        ToolRecord tool = new ToolRecord(
+                "federated-race-tool", gateway.id(), "race-tool", null,
+                new com.fasterxml.jackson.databind.ObjectMapper().createObjectNode().put("type", "object"),
+                null, null, null, true, Visibility.PUBLIC, null, null, 1L, 1L, 0L);
+        registry.replaceSnapshot(gateway.id(), List.of(tool), List.of(), List.of());
+
+        CountDownLatch associationWriteReached = new CountDownLatch(1);
+        CountDownLatch allowAssociationWrite = new CountDownLatch(1);
+        CountDownLatch refreshLockAttempted = new CountDownLatch(1);
+
+        DataSource serverDataSource = intercept(dataSource, (sql, method) -> {
+            if (method.equals("executeBatch") && sql.contains("INSERT INTO clever_server_entity")) {
+                associationWriteReached.countDown();
+                if (!allowAssociationWrite.await(5, TimeUnit.SECONDS)) {
+                    throw new IllegalStateException("Timed out waiting to release federated Server association write");
+                }
+            }
+        });
+        DataSource refreshDataSource = intercept(dataSource, (sql, method) -> {
+            if (method.equals("executeQuery")
+                    && sql.contains("SELECT * FROM clever_tool WHERE gateway_id=? ORDER BY id FOR UPDATE")) {
+                refreshLockAttempted.countDown();
+            }
+        });
+
+        JdbcServerStore serverStore = new JdbcServerStore(serverDataSource);
+        JdbcRegistryStore refreshingStore = new JdbcRegistryStore(refreshDataSource, cipher);
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        String serverId = UUID.randomUUID().toString();
+        try {
+            Future<ServerRecord> create = executor.submit(() ->
+                    serverStore.create(server(serverId, Set.of(tool.id()), Set.of(), Set.of())));
+
+            assertThat(associationWriteReached.await(5, TimeUnit.SECONDS)).isTrue();
+
+            Future<?> refresh = executor.submit(() -> {
+                refreshingStore.replaceSnapshot(gateway.id(), List.of(), List.of(), List.of());
+                return null;
+            });
+
+            assertThat(refreshLockAttempted.await(5, TimeUnit.SECONDS)).isTrue();
+            assertThat(refresh.isDone())
+                    .as("federated refresh must wait for Server transaction holding the Tool row lock")
+                    .isFalse();
+
+            allowAssociationWrite.countDown();
+
+            assertThat(create.get(5, TimeUnit.SECONDS).toolIds()).containsExactly(tool.id());
+            refresh.get(5, TimeUnit.SECONDS);
+
+            ToolRecord tombstone = registry.getTool(tool.id()).orElseThrow();
+            assertThat(tombstone.enabled()).isFalse();
+            assertThat(tombstone.version()).isEqualTo(tool.version() + 1);
+            assertThat(serverStore.get(serverId).orElseThrow().toolIds()).containsExactly(tool.id());
         } finally {
             allowAssociationWrite.countDown();
             executor.shutdownNow();
