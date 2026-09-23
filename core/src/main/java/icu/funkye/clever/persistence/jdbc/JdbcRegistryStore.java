@@ -472,9 +472,15 @@ public final class JdbcRegistryStore implements RegistryStore {
         deleteMissing(c, "clever_prompt", "prompt", gatewayId, incoming);
     }
 
+    /**
+     * Snapshot synchronization locks existing federated children in deterministic entity-type/id order.
+     * JdbcServerStore acquires the same child row locks before writing associations, so refresh/update/delete
+     * and Server association mutations cannot observe or create half-applied catalog state.
+     */
     private static Map<String, ToolRecord> loadTools(Connection c, String gatewayId) throws Exception {
         Map<String, ToolRecord> result = new HashMap<>();
-        try (PreparedStatement ps = c.prepareStatement("SELECT * FROM clever_tool WHERE gateway_id=?")) {
+        try (PreparedStatement ps = c.prepareStatement(
+                "SELECT * FROM clever_tool WHERE gateway_id=? ORDER BY id FOR UPDATE")) {
             ps.setString(1, gatewayId);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
@@ -488,7 +494,8 @@ public final class JdbcRegistryStore implements RegistryStore {
 
     private static Map<String, ResourceRecord> loadResources(Connection c, String gatewayId) throws Exception {
         Map<String, ResourceRecord> result = new HashMap<>();
-        try (PreparedStatement ps = c.prepareStatement("SELECT * FROM clever_resource WHERE gateway_id=?")) {
+        try (PreparedStatement ps = c.prepareStatement(
+                "SELECT * FROM clever_resource WHERE gateway_id=? ORDER BY id FOR UPDATE")) {
             ps.setString(1, gatewayId);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
@@ -502,7 +509,8 @@ public final class JdbcRegistryStore implements RegistryStore {
 
     private static Map<String, PromptRecord> loadPrompts(Connection c, String gatewayId) throws Exception {
         Map<String, PromptRecord> result = new HashMap<>();
-        try (PreparedStatement ps = c.prepareStatement("SELECT * FROM clever_prompt WHERE gateway_id=?")) {
+        try (PreparedStatement ps = c.prepareStatement(
+                "SELECT * FROM clever_prompt WHERE gateway_id=? ORDER BY id FOR UPDATE")) {
             ps.setString(1, gatewayId);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
