@@ -122,6 +122,80 @@ class JdbcServerAssociationFenceTest {
     }
 
     @Test
+    void serverAssociationLocksFederatedChildrenInGlobalTypeOrder() throws Exception {
+        SecretCipher cipher = SecretCipher.fromBase64(Optional.empty());
+        JdbcRegistryStore registry = new JdbcRegistryStore(dataSource, cipher);
+        GatewayRecord gateway = new GatewayRecord(
+                "gateway-lock-order", "gateway-lock-order", "https://example.com/mcp", "STREAMABLEHTTP",
+                "open", null, true, Visibility.PUBLIC, null, null, java.util.Map.of(), List.of(),
+                1L, 1L, 0L, 0, 0, 0);
+        registry.createGateway(gateway);
+
+        ToolRecord tool = new ToolRecord(
+                "lock-order-tool", gateway.id(), "lock-order-tool", null,
+                new com.fasterxml.jackson.databind.ObjectMapper().createObjectNode().put("type", "object"),
+                null, null, null, true, Visibility.PUBLIC, null, null, 1L, 1L, 0L);
+        icu.funkye.clever.registry.ResourceRecord resource =
+                new icu.funkye.clever.registry.ResourceRecord(
+                        "lock-order-resource", gateway.id(), "demo://lock-order", "lock-order-resource",
+                        null, "text/plain", null, null, true,
+                        Visibility.PUBLIC, null, null, 1L, 1L, 0L);
+        icu.funkye.clever.registry.PromptRecord prompt =
+                new icu.funkye.clever.registry.PromptRecord(
+                        "lock-order-prompt", gateway.id(), "lock-order-prompt", null,
+                        new com.fasterxml.jackson.databind.ObjectMapper().createArrayNode(), null, null,
+                        true, Visibility.PUBLIC, null, null, 1L, 1L, 0L);
+        registry.replaceSnapshot(
+                gateway.id(), List.of(tool), List.of(resource), List.of(prompt));
+
+        java.util.concurrent.CopyOnWriteArrayList<String> lockedTables =
+                new java.util.concurrent.CopyOnWriteArrayList<>();
+        DataSource orderedDataSource = intercept(dataSource, (sql, method) -> {
+            if (!method.equals("executeQuery") || !sql.contains(" WHERE id=? FOR UPDATE")) return;
+            if (sql.contains("FROM clever_tool ")) lockedTables.add("tool");
+            else if (sql.contains("FROM clever_resource ")) lockedTables.add("resource");
+            else if (sql.contains("FROM clever_prompt ")) lockedTables.add("prompt");
+        });
+
+        JdbcServerStore serverStore = new JdbcServerStore(orderedDataSource);
+        List<ServerAssociationSnapshot> reverseSnapshots = List.of(
+                new ServerAssociationSnapshot(
+                        ServerAssociationSnapshot.EntityType.PROMPT,
+                        prompt.id(),
+                        ServerAssociationSnapshot.Provider.FEDERATED,
+                        prompt.version(),
+                        prompt.visibility(),
+                        prompt.teamId(),
+                        prompt.ownerId()),
+                new ServerAssociationSnapshot(
+                        ServerAssociationSnapshot.EntityType.RESOURCE,
+                        resource.id(),
+                        ServerAssociationSnapshot.Provider.FEDERATED,
+                        resource.version(),
+                        resource.visibility(),
+                        resource.teamId(),
+                        resource.ownerId()),
+                new ServerAssociationSnapshot(
+                        ServerAssociationSnapshot.EntityType.TOOL,
+                        tool.id(),
+                        ServerAssociationSnapshot.Provider.FEDERATED,
+                        tool.version(),
+                        tool.visibility(),
+                        tool.teamId(),
+                        tool.ownerId()));
+
+        serverStore.create(
+                server(
+                        UUID.randomUUID().toString(),
+                        Set.of(tool.id()),
+                        Set.of(resource.id()),
+                        Set.of(prompt.id())),
+                reverseSnapshots);
+
+        assertThat(lockedTables).containsExactly("tool", "resource", "prompt");
+    }
+
+    @Test
     void concurrentServerAssociationWinsBeforeGatewayDelete() throws Exception {
         SecretCipher cipher = SecretCipher.fromBase64(Optional.empty());
         JdbcRegistryStore registry = new JdbcRegistryStore(dataSource, cipher);
