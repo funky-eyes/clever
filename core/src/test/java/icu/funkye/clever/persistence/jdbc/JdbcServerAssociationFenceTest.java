@@ -122,6 +122,105 @@ class JdbcServerAssociationFenceTest {
     }
 
     @Test
+    void concurrentServerAssociationWinsBeforeGatewayDelete() throws Exception {
+        SecretCipher cipher = SecretCipher.fromBase64(Optional.empty());
+        JdbcRegistryStore registry = new JdbcRegistryStore(dataSource, cipher);
+        GatewayRecord gateway = new GatewayRecord(
+                "gateway-delete-race", "gateway-delete-race", "https://example.com/mcp", "STREAMABLEHTTP",
+                "open", null, true, Visibility.PUBLIC, null, null, java.util.Map.of(), List.of(),
+                1L, 1L, 0L, 0, 0, 0);
+        registry.createGateway(gateway);
+        ToolRecord tool = new ToolRecord(
+                "gateway-delete-race-tool", gateway.id(), "gateway-delete-race-tool", null,
+                new com.fasterxml.jackson.databind.ObjectMapper().createObjectNode().put("type", "object"),
+                null, null, null, true, Visibility.PUBLIC, null, null, 1L, 1L, 0L);
+        registry.replaceSnapshot(gateway.id(), List.of(tool), List.of(), List.of());
+
+        CountDownLatch associationWriteReached = new CountDownLatch(1);
+        CountDownLatch allowAssociationWrite = new CountDownLatch(1);
+        CountDownLatch deleteChildLockAttempted = new CountDownLatch(1);
+
+        DataSource serverDataSource = intercept(dataSource, (sql, method) -> {
+            if (method.equals("executeBatch") && sql.contains("INSERT INTO clever_server_entity")) {
+                associationWriteReached.countDown();
+                if (!allowAssociationWrite.await(5, TimeUnit.SECONDS)) {
+                    throw new IllegalStateException("Timed out waiting to release Gateway delete race association");
+                }
+            }
+        });
+        DataSource deleteDataSource = intercept(dataSource, (sql, method) -> {
+            if (method.equals("executeQuery")
+                    && sql.contains("SELECT id FROM clever_tool WHERE gateway_id=? ORDER BY id FOR UPDATE")) {
+                deleteChildLockAttempted.countDown();
+            }
+        });
+
+        JdbcServerStore serverStore = new JdbcServerStore(serverDataSource);
+        JdbcRegistryStore deletingStore = new JdbcRegistryStore(deleteDataSource, cipher);
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        String serverId = UUID.randomUUID().toString();
+        try {
+            Future<ServerRecord> create = executor.submit(() ->
+                    serverStore.create(server(serverId, Set.of(tool.id()), Set.of(), Set.of())));
+
+            assertThat(associationWriteReached.await(5, TimeUnit.SECONDS)).isTrue();
+
+            Future<Boolean> delete = executor.submit(() ->
+                    deletingStore.deleteGatewayIfVersion(gateway.id(), gateway.version()));
+
+            assertThat(deleteChildLockAttempted.await(5, TimeUnit.SECONDS)).isTrue();
+            assertThat(delete.isDone())
+                    .as("Gateway DELETE must wait for the Server transaction holding the Tool row lock")
+                    .isFalse();
+
+            allowAssociationWrite.countDown();
+
+            assertThat(create.get(5, TimeUnit.SECONDS).toolIds()).containsExactly(tool.id());
+            assertThatThrownBy(() -> delete.get(5, TimeUnit.SECONDS))
+                    .isInstanceOf(ExecutionException.class)
+                    .hasCauseInstanceOf(OptimisticLockException.class)
+                    .hasRootCauseMessage(
+                            "Gateway cannot be deleted while Virtual Server references tool: gateway="
+                                    + gateway.id() + ", entity_id=" + tool.id() + ", server=" + serverId);
+
+            assertThat(registry.getGateway(gateway.id())).isPresent();
+            assertThat(registry.getTool(tool.id())).isPresent();
+            assertThat(serverStore.get(serverId).orElseThrow().toolIds()).containsExactly(tool.id());
+        } finally {
+            allowAssociationWrite.countDown();
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    void gatewayDeleteWinningBeforeServerAssociationLeavesNoDanglingReference() throws Exception {
+        SecretCipher cipher = SecretCipher.fromBase64(Optional.empty());
+        JdbcRegistryStore registry = new JdbcRegistryStore(dataSource, cipher);
+        GatewayRecord gateway = new GatewayRecord(
+                "gateway-delete-first", "gateway-delete-first", "https://example.com/mcp", "STREAMABLEHTTP",
+                "open", null, true, Visibility.PUBLIC, null, null, java.util.Map.of(), List.of(),
+                1L, 1L, 0L, 0, 0, 0);
+        registry.createGateway(gateway);
+        ToolRecord tool = new ToolRecord(
+                "gateway-delete-first-tool", gateway.id(), "gateway-delete-first-tool", null,
+                new com.fasterxml.jackson.databind.ObjectMapper().createObjectNode().put("type", "object"),
+                null, null, null, true, Visibility.PUBLIC, null, null, 1L, 1L, 0L);
+        registry.replaceSnapshot(gateway.id(), List.of(tool), List.of(), List.of());
+
+        assertThat(registry.deleteGatewayIfVersion(gateway.id(), gateway.version())).isTrue();
+        assertThat(registry.getGateway(gateway.id())).isEmpty();
+        assertThat(registry.getTool(tool.id())).isEmpty();
+
+        JdbcServerStore serverStore = new JdbcServerStore(dataSource);
+        String serverId = UUID.randomUUID().toString();
+        assertThatThrownBy(() ->
+                serverStore.create(server(serverId, Set.of(tool.id()), Set.of(), Set.of())))
+                .isInstanceOf(OptimisticLockException.class)
+                .hasMessageContaining("Associated tool disappeared before Server persistence");
+        assertThat(serverStore.get(serverId)).isEmpty();
+    }
+
+    @Test
     void concurrentServerAssociationWinsBeforeFederatedRefreshCanRemoveTool() throws Exception {
         SecretCipher cipher = SecretCipher.fromBase64(Optional.empty());
         JdbcRegistryStore registry = new JdbcRegistryStore(dataSource, cipher);
