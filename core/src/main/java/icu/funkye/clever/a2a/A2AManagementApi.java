@@ -18,7 +18,6 @@ import icu.funkye.clever.routing.GatewayHandler;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.routing.Router;
-import icu.funkye.clever.servers.ServerRecord;
 import icu.funkye.clever.servers.ServerRegistryService;
 import icu.funkye.clever.servers.ServerStore;
 import icu.funkye.clever.subscriptions.RegistryChangePublisher;
@@ -37,7 +36,6 @@ import java.util.UUID;
 public final class A2AManagementApi {
     private static final ObjectMapper JSON = new ObjectMapper();
     private final A2AAgentStore store;
-    private final ServerStore servers;
     private final AuthService auth;
     private final IdentityStore identities;
     private final A2AExecutor executor;
@@ -59,7 +57,6 @@ public final class A2AManagementApi {
                             A2AExecutor executor, UpstreamTargetPolicy targetPolicy, RegistryChangePublisher changes,
                             AuditTrailService audit) {
         this.store = store;
-        this.servers = servers;
         this.auth = auth;
         this.identities = identities;
         this.executor = executor;
