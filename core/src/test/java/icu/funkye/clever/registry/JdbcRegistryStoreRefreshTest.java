@@ -310,6 +310,68 @@ class JdbcRegistryStoreRefreshTest {
     }
 
     @Test
+    void gatewayVisibilityMutationQueuesOldAndNewScopesAtomically() throws Exception {
+        GatewayRecord gateway = gateway();
+        store.createGateway(gateway);
+        ToolRecord original = tool("scope-change", 100, 100, 1);
+        store.replaceSnapshot(gateway.id(), List.of(original), List.of(), List.of());
+
+        GatewayRecord persisted = store.getGateway(gateway.id()).orElseThrow();
+        GatewayRecord narrowed = new GatewayRecord(
+                persisted.id(), persisted.name(), persisted.url(), persisted.transport(),
+                persisted.authType(), persisted.oauthConfig(), persisted.enabled(),
+                Visibility.PRIVATE, null, "owner-1",
+                persisted.addHeaders(), persisted.removeHeaders(),
+                persisted.createdAt(), 500, persisted.version(),
+                persisted.toolCount(), persisted.promptCount(), persisted.resourceCount());
+
+        GatewayRecord updated = store.updateGatewayAndEnqueueNotifications(narrowed);
+        assertThat(updated.visibility()).isEqualTo(Visibility.PRIVATE);
+        assertThat(store.getTool(original.id()).orElseThrow().visibility()).isEqualTo(Visibility.PRIVATE);
+
+        try (Connection c = dataSource.getConnection(); Statement s = c.createStatement();
+             ResultSet rs = s.executeQuery(
+                     "SELECT event_type,visibility,owner_id FROM clever_notification_outbox ORDER BY id")) {
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getString("event_type")).isEqualTo("TOOLS_LIST_CHANGED");
+            assertThat(rs.getString("visibility")).isEqualToIgnoringCase("PUBLIC");
+            assertThat(rs.getString("owner_id")).isNull();
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getString("event_type")).isEqualTo("TOOLS_LIST_CHANGED");
+            assertThat(rs.getString("visibility")).isEqualToIgnoringCase("PRIVATE");
+            assertThat(rs.getString("owner_id")).isEqualTo("owner-1");
+            assertThat(rs.next()).isFalse();
+        }
+    }
+
+    @Test
+    void gatewayUpdateOutboxFailureRollsBackGatewayAndChildMutation() throws Exception {
+        GatewayRecord gateway = gateway();
+        store.createGateway(gateway);
+        ToolRecord original = tool("scope-rollback", 100, 100, 1);
+        store.replaceSnapshot(gateway.id(), List.of(original), List.of(), List.of());
+
+        GatewayRecord persisted = store.getGateway(gateway.id()).orElseThrow();
+        GatewayRecord disabled = new GatewayRecord(
+                persisted.id(), persisted.name(), persisted.url(), persisted.transport(),
+                persisted.authType(), persisted.oauthConfig(), false,
+                persisted.visibility(), persisted.teamId(), persisted.ownerId(),
+                persisted.addHeaders(), persisted.removeHeaders(),
+                persisted.createdAt(), 500, persisted.version(),
+                persisted.toolCount(), persisted.promptCount(), persisted.resourceCount());
+        try (Connection c = dataSource.getConnection(); Statement s = c.createStatement()) {
+            s.execute("DROP TABLE clever_notification_outbox");
+        }
+
+        assertThatThrownBy(() -> store.updateGatewayAndEnqueueNotifications(disabled))
+                .isInstanceOf(Exception.class);
+        GatewayRecord unchanged = store.getGateway(gateway.id()).orElseThrow();
+        assertThat(unchanged.enabled()).isTrue();
+        assertThat(unchanged.version()).isEqualTo(persisted.version());
+        assertThat(store.getTool(original.id()).orElseThrow().version()).isEqualTo(original.version());
+    }
+
+    @Test
     void gatewayScopeMutationRejectsExistingVirtualServerAudienceViolationAtomically() throws Exception {
         GatewayRecord gateway = gateway();
         store.createGateway(gateway);
@@ -470,6 +532,57 @@ class JdbcRegistryStoreRefreshTest {
         assertThat(store.getResource(resource.id())).isEmpty();
         assertThat(store.getPrompt(prompt.id())).isEmpty();
         assertThat(serverAssociationCount()).isZero();
+    }
+
+    @Test
+    void managementGatewayDeleteQueuesThreeRemovalInvalidationsAtomically() throws Exception {
+        GatewayRecord gateway = gateway();
+        store.createGateway(gateway);
+        GatewayRecord persisted = store.getGateway(gateway.id()).orElseThrow();
+
+        assertThat(store.deleteGatewayIfVersionAndEnqueueNotifications(persisted)).isTrue();
+        assertThat(store.getGateway(gateway.id())).isEmpty();
+
+        try (Connection c = dataSource.getConnection(); Statement s = c.createStatement();
+             ResultSet rs = s.executeQuery(
+                     "SELECT event_type,server_ids_json FROM clever_notification_outbox ORDER BY id")) {
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getString("event_type")).isEqualTo("TOOLS_LIST_CHANGED");
+            assertThat(rs.getString("server_ids_json")).isEqualTo("[]");
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getString("event_type")).isEqualTo("RESOURCES_LIST_CHANGED");
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getString("event_type")).isEqualTo("PROMPTS_LIST_CHANGED");
+            assertThat(rs.next()).isFalse();
+        }
+    }
+
+    @Test
+    void internalGatewayRollbackDeleteDoesNotQueueRemovalInvalidations() throws Exception {
+        GatewayRecord gateway = gateway();
+        store.createGateway(gateway);
+        GatewayRecord persisted = store.getGateway(gateway.id()).orElseThrow();
+
+        assertThat(store.deleteGatewayIfVersion(persisted.id(), persisted.version())).isTrue();
+        try (Connection c = dataSource.getConnection(); Statement s = c.createStatement();
+             ResultSet rs = s.executeQuery("SELECT COUNT(*) FROM clever_notification_outbox")) {
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getInt(1)).isZero();
+        }
+    }
+
+    @Test
+    void gatewayDeleteOutboxFailureRollsBackDelete() throws Exception {
+        GatewayRecord gateway = gateway();
+        store.createGateway(gateway);
+        GatewayRecord persisted = store.getGateway(gateway.id()).orElseThrow();
+        try (Connection c = dataSource.getConnection(); Statement s = c.createStatement()) {
+            s.execute("DROP TABLE clever_notification_outbox");
+        }
+
+        assertThatThrownBy(() -> store.deleteGatewayIfVersionAndEnqueueNotifications(persisted))
+                .isInstanceOf(Exception.class);
+        assertThat(store.getGateway(gateway.id())).isPresent();
     }
 
     @Test

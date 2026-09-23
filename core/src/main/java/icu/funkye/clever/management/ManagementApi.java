@@ -192,8 +192,11 @@ public final class ManagementApi {
                 || !java.util.Objects.equals(existing.ownerId(), update.ownerId());
         boolean listVisibilityChanged = existing.enabled() != update.enabled() || scopeChanged;
         registry.validateConfiguration(update);
-        GatewayRecord updated = store.updateGateway(update);
-        RegistryChangePublisher.GatewayImpact impact = listVisibilityChanged
+        boolean transactionalNotifications = changes != null && store.supportsTransactionalNotificationOutbox();
+        GatewayRecord updated = transactionalNotifications
+                ? store.updateGatewayAndEnqueueNotifications(update)
+                : store.updateGateway(update);
+        RegistryChangePublisher.GatewayImpact impact = !transactionalNotifications && listVisibilityChanged
                 ? captureGatewayImpactBestEffort(updated.id()) : null;
         if (impact != null) {
             if (scopeChanged) publishGatewayImpactBestEffort(existing, impact);
@@ -206,14 +209,18 @@ public final class ManagementApi {
         GatewayRecord existing = store.getGateway(request.pathParam("id")).orElse(null);
         if (existing == null || !visible(request.principal(), existing)) return error(404, "Gateway not found");
         if (!can(request.principal(), "gateways.delete", existing)) return error(403, "Missing permission for Gateway scope");
-        if (!store.deleteGatewayIfVersion(existing.id(), existing.version())) {
+        boolean transactionalNotifications = changes != null && store.supportsTransactionalNotificationOutbox();
+        boolean deleted = transactionalNotifications
+                ? store.deleteGatewayIfVersionAndEnqueueNotifications(existing)
+                : store.deleteGatewayIfVersion(existing.id(), existing.version());
+        if (!deleted) {
             if (store.getGateway(existing.id()).isPresent()) {
                 throw new OptimisticLockException(
                         "Gateway was modified concurrently before delete: " + existing.id());
             }
             return error(404, "Gateway not found");
         }
-        publishGatewayRemovalBestEffort(existing);
+        if (!transactionalNotifications) publishGatewayRemovalBestEffort(existing);
         return GatewayResponse.empty(204);
     }
 

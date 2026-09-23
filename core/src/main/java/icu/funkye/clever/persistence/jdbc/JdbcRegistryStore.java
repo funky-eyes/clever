@@ -88,6 +88,21 @@ public final class JdbcRegistryStore implements RegistryStore {
 
     @Override
     public GatewayRecord updateGateway(GatewayRecord gateway) throws Exception {
+        return updateGatewayTransaction(gateway, false);
+    }
+
+    @Override
+    public GatewayRecord updateGatewayAndEnqueueNotifications(GatewayRecord gateway) throws Exception {
+        return updateGatewayTransaction(gateway, true);
+    }
+
+    @Override
+    public boolean supportsTransactionalNotificationOutbox() {
+        return true;
+    }
+
+    private GatewayRecord updateGatewayTransaction(GatewayRecord gateway, boolean enqueueNotifications)
+            throws Exception {
         String sql = """
                 UPDATE clever_gateway SET
                   name=?,url=?,transport=?,auth_type=?,oauth_config_enc=?,enabled=?,visibility=?,team_id=?,owner_id=?,add_headers_enc=?,
@@ -105,6 +120,8 @@ public final class JdbcRegistryStore implements RegistryStore {
                     throw new OptimisticLockException(
                             "Gateway was modified concurrently or does not exist: " + gateway.id());
                 }
+
+                boolean currentEnabled = currentGatewayEnabled(c, gateway.id());
 
                 // Children inherit the Gateway authorization boundary. Scope mutation must therefore fence the
                 // same child rows used by Virtual Server association persistence before validating the target
@@ -167,6 +184,10 @@ public final class JdbcRegistryStore implements RegistryStore {
                         }
                     }
                 }
+                boolean listVisibilityChanged = currentEnabled != gateway.enabled() || authorizationBoundaryChanged;
+                if (enqueueNotifications && listVisibilityChanged) {
+                    enqueueGatewayUpdateInvalidations(c, gateway, current, authorizationBoundaryChanged);
+                }
                 c.commit();
             } catch (Exception e) {
                 try { c.rollback(); } catch (SQLException rollback) { e.addSuppressed(rollback); }
@@ -180,25 +201,31 @@ public final class JdbcRegistryStore implements RegistryStore {
 
     @Override
     public boolean deleteGateway(String id) throws Exception {
-        return deleteGatewayTransaction(id, null);
+        return deleteGatewayTransaction(id, null, false);
     }
 
     @Override
     public boolean deleteGatewayIfVersion(String id, long expectedVersion) throws Exception {
-        return deleteGatewayTransaction(id, expectedVersion);
+        return deleteGatewayTransaction(id, expectedVersion, false);
     }
 
-    private boolean deleteGatewayTransaction(String id, Long expectedVersion) throws Exception {
+    @Override
+    public boolean deleteGatewayIfVersionAndEnqueueNotifications(GatewayRecord gateway) throws Exception {
+        return deleteGatewayTransaction(gateway.id(), gateway.version(), true);
+    }
+
+    private boolean deleteGatewayTransaction(String id, Long expectedVersion, boolean enqueueNotifications)
+            throws Exception {
         try (Connection c = dataSource.getConnection()) {
             boolean previousAutoCommit = c.getAutoCommit();
             c.setAutoCommit(false);
             try {
-                Long currentVersion = lockGatewayVersion(c, id);
-                if (currentVersion == null) {
+                GatewayNotificationState current = lockGatewayNotificationState(c, id);
+                if (current == null) {
                     c.rollback();
                     return false;
                 }
-                if (expectedVersion != null && currentVersion.longValue() != expectedVersion.longValue()) {
+                if (expectedVersion != null && current.version() != expectedVersion.longValue()) {
                     c.rollback();
                     return false;
                 }
@@ -217,12 +244,23 @@ public final class JdbcRegistryStore implements RegistryStore {
                 try (PreparedStatement ps = c.prepareStatement(
                         "DELETE FROM clever_gateway WHERE id=? AND version=?")) {
                     ps.setString(1, id);
-                    ps.setLong(2, currentVersion);
+                    ps.setLong(2, current.version());
                     deleted = ps.executeUpdate();
                 }
                 if (deleted != 1) {
                     throw new OptimisticLockException(
                             "Gateway changed concurrently before delete: " + id);
+                }
+                if (enqueueNotifications) {
+                    long now = System.currentTimeMillis();
+                    for (NotificationEventType type : List.of(
+                            NotificationEventType.TOOLS_LIST_CHANGED,
+                            NotificationEventType.RESOURCES_LIST_CHANGED,
+                            NotificationEventType.PROMPTS_LIST_CHANGED)) {
+                        JdbcNotificationJournal.enqueueOutbox(c, secretCipher,
+                                listChangeDraft(type, id, current.visibility(), current.teamId(), current.ownerId(),
+                                        Set.of(), now));
+                    }
                 }
                 c.commit();
                 return true;
@@ -231,6 +269,31 @@ public final class JdbcRegistryStore implements RegistryStore {
                 throw e;
             } finally {
                 c.setAutoCommit(previousAutoCommit);
+            }
+        }
+    }
+
+    private static boolean currentGatewayEnabled(Connection c, String gatewayId) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement(
+                "SELECT enabled FROM clever_gateway WHERE id=?")) {
+            ps.setString(1, gatewayId);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) throw new IllegalStateException("Gateway disappeared while locked: " + gatewayId);
+                return rs.getBoolean(1);
+            }
+        }
+    }
+
+    private static GatewayNotificationState lockGatewayNotificationState(Connection c, String gatewayId)
+            throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement(
+                "SELECT version,visibility,team_id,owner_id FROM clever_gateway WHERE id=? FOR UPDATE")) {
+            ps.setString(1, gatewayId);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) return null;
+                return new GatewayNotificationState(
+                        rs.getLong("version"), Visibility.parse(rs.getString("visibility")),
+                        rs.getString("team_id"), rs.getString("owner_id"));
             }
         }
     }
@@ -351,6 +414,61 @@ public final class JdbcRegistryStore implements RegistryStore {
         }
     }
 
+    private void enqueueGatewayUpdateInvalidations(
+            Connection c, GatewayRecord gateway, JdbcServerAssociationScopeGuard.ScopeVersion previous,
+            boolean authorizationBoundaryChanged) throws Exception {
+        long now = System.currentTimeMillis();
+        enqueueGatewayUpdateKind(c, gateway, previous, authorizationBoundaryChanged,
+                NotificationEventType.TOOLS_LIST_CHANGED, "clever_tool", "tool", now);
+        enqueueGatewayUpdateKind(c, gateway, previous, authorizationBoundaryChanged,
+                NotificationEventType.RESOURCES_LIST_CHANGED, "clever_resource", "resource", now);
+        enqueueGatewayUpdateKind(c, gateway, previous, authorizationBoundaryChanged,
+                NotificationEventType.PROMPTS_LIST_CHANGED, "clever_prompt", "prompt", now);
+    }
+
+    private void enqueueGatewayUpdateKind(
+            Connection c, GatewayRecord gateway, JdbcServerAssociationScopeGuard.ScopeVersion previous,
+            boolean authorizationBoundaryChanged, NotificationEventType type,
+            String table, String entityType, long now) throws Exception {
+        GatewayChildImpact impact = activeGatewayChildImpact(c, gateway.id(), table, entityType);
+        if (!impact.present()) return;
+        if (authorizationBoundaryChanged) {
+            JdbcNotificationJournal.enqueueOutbox(c, secretCipher,
+                    listChangeDraft(type, gateway.id(), previous.visibility(), previous.teamId(), previous.ownerId(),
+                            impact.serverIds(), now));
+        }
+        JdbcNotificationJournal.enqueueOutbox(c, secretCipher,
+                listChangeDraft(type, gateway.id(), gateway.visibility(), gateway.teamId(), gateway.ownerId(),
+                        impact.serverIds(), now));
+    }
+
+    private static GatewayChildImpact activeGatewayChildImpact(
+            Connection c, String gatewayId, String table, String entityType) throws SQLException {
+        boolean present;
+        try (PreparedStatement ps = c.prepareStatement(
+                "SELECT 1 FROM " + table + " WHERE gateway_id=? AND enabled=TRUE")) {
+            ps.setString(1, gatewayId);
+            ps.setMaxRows(1);
+            try (ResultSet rs = ps.executeQuery()) {
+                present = rs.next();
+            }
+        }
+        if (!present) return new GatewayChildImpact(false, Set.of());
+
+        java.util.LinkedHashSet<String> serverIds = new java.util.LinkedHashSet<>();
+        String sql = "SELECT DISTINCT se.server_id FROM clever_server_entity se JOIN " + table
+                + " child ON child.id=se.entity_id"
+                + " WHERE se.entity_type=? AND child.gateway_id=? AND child.enabled=TRUE ORDER BY se.server_id";
+        try (PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setString(1, entityType);
+            ps.setString(2, gatewayId);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) serverIds.add(rs.getString(1));
+            }
+        }
+        return new GatewayChildImpact(true, Set.copyOf(serverIds));
+    }
+
     private void enqueueSnapshotInvalidations(
             Connection c, GatewayRecord gateway,
             boolean toolsChanged, boolean resourcesChanged, boolean promptsChanged) throws Exception {
@@ -374,9 +492,16 @@ public final class JdbcRegistryStore implements RegistryStore {
 
     private static NotificationEventDraft listChangeDraft(
             NotificationEventType type, GatewayRecord gateway, Set<String> serverIds, long now) {
+        return listChangeDraft(type, gateway.id(), gateway.visibility(), gateway.teamId(), gateway.ownerId(),
+                serverIds, now);
+    }
+
+    private static NotificationEventDraft listChangeDraft(
+            NotificationEventType type, String gatewayId, Visibility visibility, String teamId, String ownerId,
+            Set<String> serverIds, long now) {
         return new NotificationEventDraft(
-                type, type.defaultPermission(), gateway.visibility(), gateway.teamId(), gateway.ownerId(),
-                null, gateway.id(), null, null, serverIds, null, now);
+                type, type.defaultPermission(), visibility, teamId, ownerId,
+                null, gatewayId, null, null, serverIds, null, now);
     }
 
     private static Set<String> associatedServerIds(Connection c, String gatewayId, String entityType)
@@ -903,4 +1028,9 @@ public final class JdbcRegistryStore implements RegistryStore {
     private static void setNullable(PreparedStatement ps, int index, String value) throws SQLException {
         if (value == null) ps.setNull(index, Types.VARCHAR); else ps.setString(index, value);
     }
+    private record GatewayChildImpact(boolean present, Set<String> serverIds) {}
+
+    private record GatewayNotificationState(
+            long version, Visibility visibility, String teamId, String ownerId) {}
+
 }

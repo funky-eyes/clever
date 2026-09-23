@@ -8,6 +8,15 @@ public interface RegistryStore {
     Optional<GatewayRecord> getGateway(String id) throws Exception;
     GatewayRecord createGateway(GatewayRecord gateway) throws Exception;
     GatewayRecord updateGateway(GatewayRecord gateway) throws Exception;
+
+    /**
+     * Update a Gateway and durably enqueue any protocol-visible catalog invalidations in the same transaction.
+     * Stores without transactional notification support may delegate to {@link #updateGateway(GatewayRecord)}.
+     */
+    default GatewayRecord updateGatewayAndEnqueueNotifications(GatewayRecord gateway) throws Exception {
+        return updateGateway(gateway);
+    }
+
     boolean deleteGateway(String id) throws Exception;
 
     /**
@@ -19,6 +28,18 @@ public interface RegistryStore {
         if (current.isEmpty() || current.get().version() != expectedVersion) return false;
         return deleteGateway(id);
     }
+
+    /**
+     * Delete the exact Gateway version and enqueue catalog-removal invalidations atomically.
+     * This is deliberately separate from {@link #deleteGatewayIfVersion(String, long)} because the latter is also
+     * used for internal rollback of failed creates, where no externally visible removal notification should exist.
+     */
+    default boolean deleteGatewayIfVersionAndEnqueueNotifications(GatewayRecord gateway) throws Exception {
+        return deleteGatewayIfVersion(gateway.id(), gateway.version());
+    }
+
+    /** Whether the specialized mutation methods above durably enqueue notifications before commit. */
+    default boolean supportsTransactionalNotificationOutbox() { return false; }
 
     void replaceSnapshot(String gatewayId, List<ToolRecord> tools,
                          List<ResourceRecord> resources, List<PromptRecord> prompts) throws Exception;
