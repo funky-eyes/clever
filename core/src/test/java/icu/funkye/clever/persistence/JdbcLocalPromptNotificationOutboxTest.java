@@ -68,12 +68,12 @@ class JdbcLocalPromptNotificationOutboxTest {
                              + "FROM clever_notification_outbox ORDER BY id")) {
             assertThat(rs.next()).isTrue();
             assertThat(rs.getString("visibility")).isEqualToIgnoringCase("PUBLIC");
-            assertThat(cipher.decrypt(rs.getString("entity_key_enc"))).isEqualTo("before");
+            assertThat(rs.getString("entity_key_enc")).isNull();
             assertThat(rs.getString("server_ids_json")).contains("server-1");
             assertThat(rs.next()).isTrue();
             assertThat(rs.getString("visibility")).isEqualToIgnoringCase("PRIVATE");
             assertThat(rs.getString("owner_id")).isEqualTo("owner-1");
-            assertThat(cipher.decrypt(rs.getString("entity_key_enc"))).isEqualTo("after");
+            assertThat(rs.getString("entity_key_enc")).isNull();
             assertThat(rs.getString("server_ids_json")).contains("server-1");
             assertThat(rs.next()).isFalse();
         }
@@ -134,7 +134,8 @@ class JdbcLocalPromptNotificationOutboxTest {
             if (ownerId == null) assertThat(rs.getString("owner_id")).isNull();
             else assertThat(rs.getString("owner_id")).isEqualTo(ownerId);
             assertThat(rs.getString("entity_id")).isEqualTo(entityId);
-            assertThat(cipher.decrypt(rs.getString("entity_key_enc"))).isEqualTo(entityKey);
+            assertThat(entityKey).isNotBlank();
+            assertThat(rs.getString("entity_key_enc")).isNull();
             assertThat(rs.getString("server_ids_json")).isEqualTo(serverIds);
             assertThat(rs.next()).isFalse();
         }

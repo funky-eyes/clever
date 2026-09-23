@@ -70,10 +70,12 @@ class JdbcLocalToolNotificationOutboxTest {
             assertThat(rs.next()).isTrue();
             assertThat(rs.getString("visibility")).isEqualToIgnoringCase("PUBLIC");
             assertThat(rs.getString("owner_id")).isNull();
+            assertThat(rs.getString("entity_key_enc")).isNull();
             assertThat(rs.getString("server_ids_json")).contains("server-1");
             assertThat(rs.next()).isTrue();
             assertThat(rs.getString("visibility")).isEqualToIgnoringCase("PRIVATE");
             assertThat(rs.getString("owner_id")).isEqualTo("owner-1");
+            assertThat(rs.getString("entity_key_enc")).isNull();
             assertThat(rs.getString("server_ids_json")).contains("server-1");
             assertThat(rs.next()).isFalse();
         }
@@ -145,9 +147,8 @@ class JdbcLocalToolNotificationOutboxTest {
             if (ownerId == null) assertThat(rs.getString("owner_id")).isNull();
             else assertThat(rs.getString("owner_id")).isEqualTo(ownerId);
             assertThat(rs.getString("entity_id")).isEqualTo(entityId);
-            String encryptedKey = rs.getString("entity_key_enc");
-            assertThat(encryptedKey).isNotBlank().doesNotContain(entityKey);
-            assertThat(cipher.decrypt(encryptedKey)).isEqualTo(entityKey);
+            assertThat(entityKey).isNotBlank();
+            assertThat(rs.getString("entity_key_enc")).isNull();
             assertThat(rs.getString("server_ids_json")).isEqualTo(serverIds);
             assertThat(rs.next()).isFalse();
         }
