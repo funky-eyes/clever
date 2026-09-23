@@ -292,6 +292,11 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
     }
 
     @Override
+    public boolean supportsTransactionalResourceNotifications() {
+        return secretCipher.configured();
+    }
+
+    @Override
     public LocalResourceRecord createResource(LocalResourceRecord resource) throws Exception {
         String sql = """
                 INSERT INTO clever_local_resource
@@ -306,7 +311,47 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
     }
 
     @Override
+    public LocalResourceRecord createResourceAndEnqueueNotification(LocalResourceRecord resource) throws Exception {
+        String sql = """
+                INSERT INTO clever_local_resource
+                (id,uri,uri_hash,name,description,mime_type,content,extension_metadata_json,tags_json,enabled,visibility,team_id,owner_id,
+                 created_at,updated_at,version) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                """;
+        try (Connection c = dataSource.getConnection()) {
+            boolean originalAutoCommit = c.getAutoCommit();
+            try {
+                if (originalAutoCommit) c.setAutoCommit(false);
+                try (PreparedStatement ps = c.prepareStatement(sql)) {
+                    bindResource(ps, resource, 1);
+                    ps.executeUpdate();
+                }
+                enqueueResourceInvalidation(c, resource, associatedServerIds(c, "resource", resource.id()));
+                c.commit();
+            } catch (Exception e) {
+                try { c.rollback(); } catch (SQLException rollback) { e.addSuppressed(rollback); }
+                throw e;
+            } finally {
+                if (originalAutoCommit) {
+                    try { c.setAutoCommit(true); } catch (SQLException ignored) { }
+                }
+            }
+        }
+        return getResource(resource.id()).orElseThrow();
+    }
+
+    @Override
     public LocalResourceRecord updateResource(LocalResourceRecord resource, long expectedVersion) throws Exception {
+        return updateResourceInternal(resource, expectedVersion, false);
+    }
+
+    @Override
+    public LocalResourceRecord updateResourceAndEnqueueNotification(
+            LocalResourceRecord resource, long expectedVersion) throws Exception {
+        return updateResourceInternal(resource, expectedVersion, true);
+    }
+
+    private LocalResourceRecord updateResourceInternal(
+            LocalResourceRecord resource, long expectedVersion, boolean enqueueNotification) throws Exception {
         String sql = """
                 UPDATE clever_local_resource SET uri=?,uri_hash=?,name=?,description=?,mime_type=?,content=?,extension_metadata_json=?,tags_json=?,
                 enabled=?,visibility=?,team_id=?,owner_id=?,updated_at=?,version=version+1 WHERE id=? AND version=?
@@ -315,7 +360,10 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
             boolean originalAutoCommit = c.getAutoCommit();
             try {
                 if (originalAutoCommit) c.setAutoCommit(false);
-                ScopeVersion current = lockScopeVersion(c, "clever_local_resource", resource.id());
+                LocalResourceRecord previous = enqueueNotification ? lockResource(c, resource.id()) : null;
+                ScopeVersion current = previous == null
+                        ? lockScopeVersion(c, "clever_local_resource", resource.id())
+                        : new ScopeVersion(previous.version(), previous.visibility(), previous.teamId(), previous.ownerId());
                 requireExpectedVersion("resource", resource.id(), expectedVersion, current);
                 validateAssociationScopeMutation(
                         c, "resource", "Resource", resource.id(), current,
@@ -329,6 +377,11 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
                     ps.setString(i++, resource.visibility().wireValue()); ps.setString(i++, resource.teamId()); ps.setString(i++, resource.ownerId());
                     ps.setLong(i++, resource.updatedAt()); ps.setString(i++, resource.id()); ps.setLong(i, expectedVersion);
                     if (ps.executeUpdate() != 1) throw versionConflict("resource", resource.id(), expectedVersion);
+                }
+                if (enqueueNotification) {
+                    Set<String> serverIds = associatedServerIds(c, "resource", resource.id());
+                    if (scopeChanged(previous, resource)) enqueueResourceInvalidation(c, previous, serverIds);
+                    enqueueResourceInvalidation(c, resource, serverIds);
                 }
                 c.commit();
             } catch (Exception e) {
@@ -351,6 +404,43 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
     @Override
     public boolean deleteResourceIfVersion(String id, long expectedVersion) throws Exception {
         return deleteUnreferenced("clever_local_resource", "resource", "Resource", id, expectedVersion);
+    }
+
+    @Override
+    public boolean deleteResourceIfVersionAndEnqueueNotification(LocalResourceRecord resource) throws Exception {
+        try (Connection c = dataSource.getConnection()) {
+            boolean originalAutoCommit = c.getAutoCommit();
+            try {
+                if (originalAutoCommit) c.setAutoCommit(false);
+                LocalResourceRecord current = lockResource(c, resource.id());
+                if (current == null || current.version() != resource.version()) {
+                    c.rollback();
+                    return false;
+                }
+                if (hasServerAssociation(c, "resource", resource.id())) {
+                    throw new IllegalStateException("Resource is associated with a Virtual Server");
+                }
+                try (PreparedStatement ps = c.prepareStatement(
+                        "DELETE FROM clever_local_resource WHERE id=? AND version=?")) {
+                    ps.setString(1, resource.id());
+                    ps.setLong(2, resource.version());
+                    if (ps.executeUpdate() != 1) {
+                        c.rollback();
+                        return false;
+                    }
+                }
+                enqueueResourceInvalidation(c, current, Set.of());
+                c.commit();
+                return true;
+            } catch (Exception e) {
+                try { c.rollback(); } catch (SQLException rollback) { e.addSuppressed(rollback); }
+                throw e;
+            } finally {
+                if (originalAutoCommit) {
+                    try { c.setAutoCommit(true); } catch (SQLException ignored) { }
+                }
+            }
+        }
     }
 
     @Override
@@ -528,6 +618,22 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
                 || !Objects.equals(before.ownerId(), after.ownerId());
     }
 
+    private static boolean scopeChanged(LocalResourceRecord before, LocalResourceRecord after) {
+        return before.visibility() != after.visibility()
+                || !Objects.equals(before.teamId(), after.teamId())
+                || !Objects.equals(before.ownerId(), after.ownerId());
+    }
+
+    private static LocalResourceRecord lockResource(Connection c, String id) throws Exception {
+        try (PreparedStatement ps = c.prepareStatement(
+                "SELECT * FROM clever_local_resource WHERE id=? FOR UPDATE")) {
+            ps.setString(1, id);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? readResource(rs) : null;
+            }
+        }
+    }
+
     private LocalToolRecord lockTool(Connection c, String id) throws Exception {
         try (PreparedStatement ps = c.prepareStatement(
                 "SELECT * FROM clever_local_tool WHERE id=? FOR UPDATE")) {
@@ -559,6 +665,15 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
                 NotificationEventType.TOOLS_LIST_CHANGED.defaultPermission(),
                 tool.visibility(), tool.teamId(), tool.ownerId(),
                 null, null, tool.id(), tool.name(), serverIds, null, System.currentTimeMillis()));
+    }
+
+    private void enqueueResourceInvalidation(
+            Connection c, LocalResourceRecord resource, Set<String> serverIds) throws Exception {
+        JdbcNotificationJournal.enqueueOutbox(c, secretCipher, new NotificationEventDraft(
+                NotificationEventType.RESOURCES_LIST_CHANGED,
+                NotificationEventType.RESOURCES_LIST_CHANGED.defaultPermission(),
+                resource.visibility(), resource.teamId(), resource.ownerId(),
+                null, null, resource.id(), resource.uri(), serverIds, null, System.currentTimeMillis()));
     }
 
     private record ScopeVersion(long version, Visibility visibility, String teamId, String ownerId) {}

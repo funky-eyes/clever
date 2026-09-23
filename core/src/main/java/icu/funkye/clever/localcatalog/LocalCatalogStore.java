@@ -47,7 +47,20 @@ public interface LocalCatalogStore {
     Optional<LocalResourceRecord> getResource(String id) throws Exception;
     Optional<LocalResourceRecord> findResourceByUri(String uri) throws Exception;
     LocalResourceRecord createResource(LocalResourceRecord resource) throws Exception;
+
+    /** Create one Resource and durably enqueue its catalog invalidation in the same transaction when supported. */
+    default LocalResourceRecord createResourceAndEnqueueNotification(LocalResourceRecord resource) throws Exception {
+        return createResource(resource);
+    }
+
     LocalResourceRecord updateResource(LocalResourceRecord resource, long expectedVersion) throws Exception;
+
+    /** Update one Resource and durably enqueue its catalog invalidation in the same transaction when supported. */
+    default LocalResourceRecord updateResourceAndEnqueueNotification(
+            LocalResourceRecord resource, long expectedVersion) throws Exception {
+        return updateResource(resource, expectedVersion);
+    }
+
     boolean deleteResource(String id) throws Exception;
 
     /** Delete only the exact local Resource version authorized by the caller. */
@@ -56,6 +69,12 @@ public interface LocalCatalogStore {
         if (current.isEmpty() || current.get().version() != expectedVersion) return false;
         return deleteResource(id);
     }
+
+    default boolean deleteResourceIfVersionAndEnqueueNotification(LocalResourceRecord resource) throws Exception {
+        return deleteResourceIfVersion(resource.id(), resource.version());
+    }
+
+    default boolean supportsTransactionalResourceNotifications() { return false; }
 
     List<LocalPromptRecord> listPrompts(boolean includeInactive) throws Exception;
     Optional<LocalPromptRecord> getPrompt(String id) throws Exception;

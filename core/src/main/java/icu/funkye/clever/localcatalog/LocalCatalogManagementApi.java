@@ -690,8 +690,11 @@ public final class LocalCatalogManagementApi {
                 bool(body, "enabled", bool(body, "is_active", true)),
                 scope.visibility(), scope.teamId(), scope.ownerId(), now, now, 0L);
         validateMcpResourceRecord(candidate);
-        LocalResourceRecord created = catalog.createResource(candidate);
-        publishResource(created);
+        boolean transactionalNotification = changes != null && catalog.supportsTransactionalResourceNotifications();
+        LocalResourceRecord created = transactionalNotification
+                ? catalog.createResourceAndEnqueueNotification(candidate)
+                : catalog.createResource(candidate);
+        if (!transactionalNotification) publishResource(created);
         return GatewayResponse.json(201, resourceJson(created, false).toString());
     }
 
@@ -726,8 +729,11 @@ public final class LocalCatalogManagementApi {
                 body.has("enabled") ? bool(body, "enabled", existing.enabled()) : bool(body, "is_active", existing.enabled()),
                 scope.visibility(), scope.teamId(), scope.ownerId(), existing.createdAt(), System.currentTimeMillis(), existing.version());
         validateMcpResourceRecord(update);
-        LocalResourceRecord written = catalog.updateResource(update, existing.version());
-        publishResourceUpdate(existing, written);
+        boolean transactionalNotification = changes != null && catalog.supportsTransactionalResourceNotifications();
+        LocalResourceRecord written = transactionalNotification
+                ? catalog.updateResourceAndEnqueueNotification(update, existing.version())
+                : catalog.updateResource(update, existing.version());
+        if (!transactionalNotification) publishResourceUpdate(existing, written);
         return GatewayResponse.json(200, resourceJson(written, false).toString());
     }
 
@@ -736,14 +742,18 @@ public final class LocalCatalogManagementApi {
         if (existing == null) return error(404, "Resource not found");
         PermissionPolicy.requireForTarget(request.principal(), "resources.delete", existing.visibility(), existing.teamId(), existing.ownerId());
         if (associated(EntityKind.RESOURCE, existing.id())) return error(409, "Resource is associated with a Virtual Server");
-        if (!catalog.deleteResourceIfVersion(existing.id(), existing.version())) {
+        boolean transactionalNotification = changes != null && catalog.supportsTransactionalResourceNotifications();
+        boolean deleted = transactionalNotification
+                ? catalog.deleteResourceIfVersionAndEnqueueNotification(existing)
+                : catalog.deleteResourceIfVersion(existing.id(), existing.version());
+        if (!deleted) {
             if (catalog.getResource(existing.id()).isPresent()) {
                 throw new IllegalStateException(
                         "Resource was modified concurrently before delete: " + existing.id());
             }
             return error(404, "Resource not found");
         }
-        publishResource(existing);
+        if (!transactionalNotification) publishResource(existing);
         return GatewayResponse.empty(204);
     }
 
