@@ -120,6 +120,82 @@ class JdbcServerAssociationFenceTest {
     }
 
     @Test
+    void concurrentServerAssociationWinsBeforeA2AAndGrpcDelete() throws Exception {
+        assertConcurrentA2ADeleteBlockedByServerAssociation();
+        assertConcurrentGrpcDeleteBlockedByServerAssociation();
+    }
+
+    @Test
+    void staleAuthorizedVersionCannotDeleteNewerA2AOrGrpcState() throws Exception {
+        JdbcA2AAgentStore a2aStore =
+                new JdbcA2AAgentStore(dataSource, SecretCipher.fromBase64(Optional.empty()));
+        JdbcGrpcServiceStore grpcStore =
+                new JdbcGrpcServiceStore(dataSource, SecretCipher.fromBase64(Optional.empty()));
+
+        A2AAgentRecord a2a = a2aStore.create(a2aAgent(
+                UUID.randomUUID().toString(), "delete-version-a2a",
+                Visibility.PUBLIC, null, null, 0L));
+        A2AAgentRecord a2aV2 = a2aStore.update(new A2AAgentRecord(
+                a2a.id(), a2a.name() + "-v2", a2a.endpointUrl(), a2a.agentType(), a2a.protocolVersion(),
+                a2a.description(), a2a.passthroughHeaders(), a2a.authType(), a2a.authConfig(),
+                a2a.tags(), a2a.timeoutMs(), a2a.enabled(), a2a.visibility(), a2a.teamId(), a2a.ownerId(),
+                a2a.createdAt(), 2L, a2a.version()), a2a.version());
+
+        assertThatThrownBy(() -> a2aStore.deleteIfVersion(a2a.id(), a2a.version()))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("A2A agent version conflict before delete");
+        assertThat(a2aStore.get(a2a.id()).orElseThrow().version()).isEqualTo(a2aV2.version());
+
+        GrpcServiceRecord grpc = grpcStore.create(grpcService(
+                UUID.randomUUID().toString(), "delete-version-grpc",
+                Visibility.PUBLIC, null, null, 0L));
+        GrpcServiceRecord grpcV2 = grpcStore.update(new GrpcServiceRecord(
+                grpc.id(), grpc.name() + "-v2", grpc.target(), grpc.description(), grpc.reflectionEnabled(),
+                grpc.tlsEnabled(), grpc.tlsCertPath(), grpc.tlsKeyPath(), grpc.grpcMetadata(),
+                grpc.tags(), grpc.timeoutMs(), grpc.maxMessageBytes(), grpc.enabled(),
+                grpc.visibility(), grpc.teamId(), grpc.ownerId(), grpc.createdAt(), 2L, grpc.version()),
+                grpc.version());
+
+        assertThatThrownBy(() -> grpcStore.deleteIfVersion(grpc.id(), grpc.version()))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("gRPC service version conflict before delete");
+        assertThat(grpcStore.get(grpc.id()).orElseThrow().version()).isEqualTo(grpcV2.version());
+    }
+
+    @Test
+    void deleteWinningBeforeServerAssociationLeavesNoDanglingA2AOrGrpcReference() throws Exception {
+        JdbcA2AAgentStore a2aStore =
+                new JdbcA2AAgentStore(dataSource, SecretCipher.fromBase64(Optional.empty()));
+        JdbcGrpcServiceStore grpcStore =
+                new JdbcGrpcServiceStore(dataSource, SecretCipher.fromBase64(Optional.empty()));
+        JdbcServerStore serverStore = new JdbcServerStore(dataSource);
+
+        A2AAgentRecord a2a = a2aStore.create(a2aAgent(
+                UUID.randomUUID().toString(), "delete-first-a2a",
+                Visibility.PUBLIC, null, null, 0L));
+        assertThat(a2aStore.deleteIfVersion(a2a.id(), a2a.version())).isTrue();
+
+        String a2aServerId = UUID.randomUUID().toString();
+        assertThatThrownBy(() -> serverStore.create(server(
+                a2aServerId, Set.of(), Set.of(), Set.of(), Set.of(a2a.id()), Set.of())))
+                .isInstanceOf(OptimisticLockException.class)
+                .hasMessageContaining("Associated A2A agent disappeared before Server persistence");
+        assertThat(serverStore.get(a2aServerId)).isEmpty();
+
+        GrpcServiceRecord grpc = grpcStore.create(grpcService(
+                UUID.randomUUID().toString(), "delete-first-grpc",
+                Visibility.PUBLIC, null, null, 0L));
+        assertThat(grpcStore.deleteIfVersion(grpc.id(), grpc.version())).isTrue();
+
+        String grpcServerId = UUID.randomUUID().toString();
+        assertThatThrownBy(() -> serverStore.create(server(
+                grpcServerId, Set.of(), Set.of(), Set.of(), Set.of(), Set.of(grpc.id()))))
+                .isInstanceOf(OptimisticLockException.class)
+                .hasMessageContaining("Associated gRPC service disappeared before Server persistence");
+        assertThat(serverStore.get(grpcServerId)).isEmpty();
+    }
+
+    @Test
     void storeBoundaryRejectsAssociationWhoseProviderDisappearedAfterValidation() throws Exception {
         JdbcServerStore serverStore = new JdbcServerStore(dataSource);
         String serverId = UUID.randomUUID().toString();
@@ -553,6 +629,124 @@ class JdbcServerAssociationFenceTest {
         assertThat(localStore.getPrompt(prompt.id())).isPresent();
     }
 
+    private void assertConcurrentA2ADeleteBlockedByServerAssociation() throws Exception {
+        JdbcA2AAgentStore a2aStore =
+                new JdbcA2AAgentStore(dataSource, SecretCipher.fromBase64(Optional.empty()));
+        A2AAgentRecord a2a = a2aStore.create(a2aAgent(
+                UUID.randomUUID().toString(), "delete-race-a2a",
+                Visibility.PUBLIC, null, null, 0L));
+
+        CountDownLatch associationWriteReached = new CountDownLatch(1);
+        CountDownLatch allowAssociationWrite = new CountDownLatch(1);
+        CountDownLatch deleteLockAttempted = new CountDownLatch(1);
+
+        DataSource serverDataSource = intercept(dataSource, (sql, method) -> {
+            if (method.equals("executeBatch") && sql.contains("INSERT INTO clever_server_entity")) {
+                associationWriteReached.countDown();
+                if (!allowAssociationWrite.await(5, TimeUnit.SECONDS)) {
+                    throw new IllegalStateException("Timed out waiting to release A2A Server association write");
+                }
+            }
+        });
+        DataSource deleteDataSource = intercept(dataSource, (sql, method) -> {
+            if (method.equals("executeQuery")
+                    && sql.contains("FROM clever_a2a_agent WHERE id=? FOR UPDATE")) {
+                deleteLockAttempted.countDown();
+            }
+        });
+
+        JdbcServerStore serverStore = new JdbcServerStore(serverDataSource);
+        JdbcA2AAgentStore deletingStore =
+                new JdbcA2AAgentStore(deleteDataSource, SecretCipher.fromBase64(Optional.empty()));
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        String serverId = UUID.randomUUID().toString();
+        try {
+            Future<ServerRecord> create = executor.submit(() -> serverStore.create(server(
+                    serverId, Set.of(), Set.of(), Set.of(), Set.of(a2a.id()), Set.of())));
+
+            assertThat(associationWriteReached.await(5, TimeUnit.SECONDS)).isTrue();
+
+            Future<Boolean> delete =
+                    executor.submit(() -> deletingStore.deleteIfVersion(a2a.id(), a2a.version()));
+
+            assertThat(deleteLockAttempted.await(5, TimeUnit.SECONDS)).isTrue();
+            assertThat(delete.isDone())
+                    .as("A2A DELETE must wait for the Server transaction holding the agent row lock")
+                    .isFalse();
+
+            allowAssociationWrite.countDown();
+
+            assertThat(create.get(5, TimeUnit.SECONDS).a2aAgentIds()).containsExactly(a2a.id());
+            assertThatThrownBy(() -> delete.get(5, TimeUnit.SECONDS))
+                    .isInstanceOf(ExecutionException.class)
+                    .hasCauseInstanceOf(IllegalStateException.class)
+                    .hasRootCauseMessage("A2A agent is associated with Virtual Server: " + serverId);
+            assertThat(a2aStore.get(a2a.id())).isPresent();
+        } finally {
+            allowAssociationWrite.countDown();
+            executor.shutdownNow();
+        }
+    }
+
+    private void assertConcurrentGrpcDeleteBlockedByServerAssociation() throws Exception {
+        JdbcGrpcServiceStore grpcStore =
+                new JdbcGrpcServiceStore(dataSource, SecretCipher.fromBase64(Optional.empty()));
+        GrpcServiceRecord grpc = grpcStore.create(grpcService(
+                UUID.randomUUID().toString(), "delete-race-grpc",
+                Visibility.PUBLIC, null, null, 0L));
+
+        CountDownLatch associationWriteReached = new CountDownLatch(1);
+        CountDownLatch allowAssociationWrite = new CountDownLatch(1);
+        CountDownLatch deleteLockAttempted = new CountDownLatch(1);
+
+        DataSource serverDataSource = intercept(dataSource, (sql, method) -> {
+            if (method.equals("executeBatch") && sql.contains("INSERT INTO clever_server_entity")) {
+                associationWriteReached.countDown();
+                if (!allowAssociationWrite.await(5, TimeUnit.SECONDS)) {
+                    throw new IllegalStateException("Timed out waiting to release gRPC Server association write");
+                }
+            }
+        });
+        DataSource deleteDataSource = intercept(dataSource, (sql, method) -> {
+            if (method.equals("executeQuery")
+                    && sql.contains("FROM clever_grpc_service WHERE id=? FOR UPDATE")) {
+                deleteLockAttempted.countDown();
+            }
+        });
+
+        JdbcServerStore serverStore = new JdbcServerStore(serverDataSource);
+        JdbcGrpcServiceStore deletingStore =
+                new JdbcGrpcServiceStore(deleteDataSource, SecretCipher.fromBase64(Optional.empty()));
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        String serverId = UUID.randomUUID().toString();
+        try {
+            Future<ServerRecord> create = executor.submit(() -> serverStore.create(server(
+                    serverId, Set.of(), Set.of(), Set.of(), Set.of(), Set.of(grpc.id()))));
+
+            assertThat(associationWriteReached.await(5, TimeUnit.SECONDS)).isTrue();
+
+            Future<Boolean> delete =
+                    executor.submit(() -> deletingStore.deleteIfVersion(grpc.id(), grpc.version()));
+
+            assertThat(deleteLockAttempted.await(5, TimeUnit.SECONDS)).isTrue();
+            assertThat(delete.isDone())
+                    .as("gRPC DELETE must wait for the Server transaction holding the service row lock")
+                    .isFalse();
+
+            allowAssociationWrite.countDown();
+
+            assertThat(create.get(5, TimeUnit.SECONDS).grpcServiceIds()).containsExactly(grpc.id());
+            assertThatThrownBy(() -> delete.get(5, TimeUnit.SECONDS))
+                    .isInstanceOf(ExecutionException.class)
+                    .hasCauseInstanceOf(IllegalStateException.class)
+                    .hasRootCauseMessage("gRPC service is associated with Virtual Server: " + serverId);
+            assertThat(grpcStore.get(grpc.id())).isPresent();
+        } finally {
+            allowAssociationWrite.countDown();
+            executor.shutdownNow();
+        }
+    }
+
     private void insertUser(String id, String username) throws Exception {
         try (Connection c = dataSource.getConnection();
              PreparedStatement ps = c.prepareStatement("""
@@ -759,9 +953,19 @@ class JdbcServerAssociationFenceTest {
 
     private static ServerRecord server(
             String id, Set<String> tools, Set<String> resources, Set<String> prompts) {
+        return server(id, tools, resources, prompts, Set.of(), Set.of());
+    }
+
+    private static ServerRecord server(
+            String id,
+            Set<String> tools,
+            Set<String> resources,
+            Set<String> prompts,
+            Set<String> a2aAgents,
+            Set<String> grpcServices) {
         return new ServerRecord(
                 id, "server-" + id.substring(0, 8), null, null, List.of(), true,
-                Visibility.PUBLIC, null, null, tools, resources, prompts, Set.of(), Set.of(),
+                Visibility.PUBLIC, null, null, tools, resources, prompts, a2aAgents, grpcServices,
                 1L, 1L, 0L);
     }
 
