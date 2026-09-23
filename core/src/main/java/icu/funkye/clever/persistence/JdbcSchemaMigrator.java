@@ -128,6 +128,16 @@ public final class JdbcSchemaMigrator {
                             }
                             ensureIndex(connection, "idx_clever_notification_published",
                                     "clever_notification_event", false, "published_at");
+                        }),
+                        new JdbcMigration(17, "defer poison notification outbox rows", connection -> {
+                            ensureColumn(connection, "clever_notification_outbox", "dispatch_attempts",
+                                    "INTEGER NOT NULL DEFAULT 0");
+                            ensureColumn(connection, "clever_notification_outbox", "next_attempt_at",
+                                    "BIGINT NOT NULL DEFAULT 0");
+                            ensureColumn(connection, "clever_notification_outbox", "last_error",
+                                    "VARCHAR(1024)");
+                            ensureIndex(connection, "idx_clever_notification_outbox_due",
+                                    "clever_notification_outbox", false, "next_attempt_at", "id");
                         }));
             }
         };
@@ -304,7 +314,10 @@ public final class JdbcSchemaMigrator {
                   entity_key_enc TEXT,
                   server_ids_json TEXT NOT NULL,
                   payload_enc TEXT,
-                  created_at BIGINT NOT NULL
+                  created_at BIGINT NOT NULL,
+                  dispatch_attempts INTEGER NOT NULL DEFAULT 0,
+                  next_attempt_at BIGINT NOT NULL DEFAULT 0,
+                  last_error VARCHAR(1024)
                 )
                 """).formatted(dialect.generatedBigintPrimaryKey()));
     }

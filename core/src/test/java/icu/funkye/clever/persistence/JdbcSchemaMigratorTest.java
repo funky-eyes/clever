@@ -201,6 +201,8 @@ class JdbcSchemaMigratorTest {
             assertThat(rs.getInt(1)).isEqualTo(15);
             assertThat(rs.next()).isTrue();
             assertThat(rs.getInt(1)).isEqualTo(16);
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getInt(1)).isEqualTo(17);
             assertThat(rs.next()).isFalse();
         }
     }
@@ -216,7 +218,9 @@ class JdbcSchemaMigratorTest {
                     "id", "event_type", "required_permission", "visibility",
                     "server_ids_json", "created_at");
             assertThat(columns).doesNotContain("published_at");
+            assertThat(columns).contains("dispatch_attempts", "next_attempt_at", "last_error");
         }
+        assertIndex(ds, "clever_notification_outbox", "idx_clever_notification_outbox_due");
     }
 
     private static void assertNotificationJournalRetentionClock(DataSource ds) throws Exception {

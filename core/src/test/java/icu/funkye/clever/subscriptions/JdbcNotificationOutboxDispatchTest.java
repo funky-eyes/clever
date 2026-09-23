@@ -111,6 +111,45 @@ class JdbcNotificationOutboxDispatchTest {
     }
 
     @Test
+    void poisonRowIsDeferredWithoutBlockingHealthyRows() throws Exception {
+        try (Connection c = dataSource.getConnection();
+             PreparedStatement ps = c.prepareStatement("""
+                     INSERT INTO clever_notification_outbox
+                     (event_type,required_permission,visibility,gateway_id,server_ids_json,created_at)
+                     VALUES (?,?,?,?,?,?)
+                     """)) {
+            ps.setString(1, "UNKNOWN_EVENT");
+            ps.setString(2, NotificationEventType.TOOLS_LIST_CHANGED.defaultPermission());
+            ps.setString(3, "public");
+            ps.setString(4, "gateway-poison");
+            ps.setString(5, "[]");
+            ps.setLong(6, System.currentTimeMillis());
+            assertThat(ps.executeUpdate()).isEqualTo(1);
+        }
+        insertOutbox("gateway-healthy");
+        long before = System.currentTimeMillis();
+
+        assertThat(first.dispatchPending(10)).isEqualTo(1);
+        assertThat(first.readAfter(0, 10))
+                .extracting(NotificationEvent::gatewayId)
+                .containsExactly("gateway-healthy");
+
+        try (Connection c = dataSource.getConnection(); Statement s = c.createStatement();
+             ResultSet rs = s.executeQuery(
+                     "SELECT dispatch_attempts,next_attempt_at,last_error "
+                             + "FROM clever_notification_outbox WHERE gateway_id='gateway-poison'")) {
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getInt("dispatch_attempts")).isEqualTo(1);
+            assertThat(rs.getLong("next_attempt_at")).isGreaterThan(before);
+            assertThat(rs.getString("last_error")).contains("UNKNOWN_EVENT");
+            assertThat(rs.next()).isFalse();
+        }
+
+        assertThat(first.dispatchPending(10)).isZero();
+        assertThat(outboxCount()).isEqualTo(1);
+    }
+
+    @Test
     void journalInsertFailureRollsBackOutboxDelete() throws Exception {
         insertOutbox("gateway-rollback");
         try (Connection c = dataSource.getConnection(); Statement s = c.createStatement()) {

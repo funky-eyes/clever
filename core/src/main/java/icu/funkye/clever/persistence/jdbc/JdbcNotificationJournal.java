@@ -18,10 +18,15 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 import javax.sql.DataSource;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /** JDBC-backed ordered event journal suitable for multi-replica notification fan-out. */
 public final class JdbcNotificationJournal implements NotificationJournal {
+    private static final Logger LOG = LoggerFactory.getLogger(JdbcNotificationJournal.class);
     private static final ObjectMapper JSON = new ObjectMapper();
+    private static final long POISON_RETRY_BASE_MILLIS = 5_000L;
+    private static final long POISON_RETRY_MAX_MILLIS = 60_000L;
     private final DataSource dataSource;
     private final SecretCipher secretCipher;
 
@@ -76,35 +81,41 @@ public final class JdbcNotificationJournal implements NotificationJournal {
     @Override
     public int dispatchPending(int limit) throws Exception {
         if (limit <= 0) return 0;
+        long now = System.currentTimeMillis();
         try (Connection c = dataSource.getConnection()) {
             boolean previousAutoCommit = c.getAutoCommit();
             c.setAutoCommit(false);
             try {
-                // Avoid taking the global publication fence on every idle scheduler tick. Missing a row that commits
-                // immediately after this probe is harmless: it remains durable and the next dispatch cycle observes it.
-                if (!hasPendingOutbox(c)) {
+                // Avoid taking the global publication fence on every idle scheduler tick. Deferred poison rows are
+                // deliberately excluded until their retry time, allowing later healthy rows to make progress.
+                if (!hasPendingOutbox(c, now)) {
                     c.commit();
                     return 0;
                 }
                 lockPublishFence(c);
-                List<OutboxEntry> pending = readOutboxForUpdate(c, limit);
-                if (pending.isEmpty()) {
+                OutboxBatch batch = readOutboxForUpdate(c, limit, now);
+                if (batch.entries().isEmpty() && batch.failures().isEmpty()) {
                     c.commit();
                     return 0;
                 }
+
+                deferOutboxFailures(c, batch.failures(), now);
+
+                int dispatched = 0;
                 try (PreparedStatement delete = c.prepareStatement(
                         "DELETE FROM clever_notification_outbox WHERE id=?")) {
-                    for (OutboxEntry entry : pending) {
+                    for (OutboxEntry entry : batch.entries()) {
                         insertEvent(c, secretCipher, entry.event());
                         delete.setLong(1, entry.id());
                         if (delete.executeUpdate() != 1) {
                             throw new IllegalStateException(
                                     "notification outbox row disappeared while dispatching: " + entry.id());
                         }
+                        dispatched++;
                     }
                 }
                 c.commit();
-                return pending.size();
+                return dispatched;
             } catch (Exception e) {
                 c.rollback();
                 throw e;
@@ -114,9 +125,10 @@ public final class JdbcNotificationJournal implements NotificationJournal {
         }
     }
 
-    private static boolean hasPendingOutbox(Connection c) throws Exception {
+    private static boolean hasPendingOutbox(Connection c, long now) throws Exception {
         try (PreparedStatement ps = c.prepareStatement(
-                "SELECT 1 FROM clever_notification_outbox")) {
+                "SELECT 1 FROM clever_notification_outbox WHERE next_attempt_at<=?")) {
+            ps.setLong(1, now);
             ps.setMaxRows(1);
             try (ResultSet rs = ps.executeQuery()) {
                 return rs.next();
@@ -136,18 +148,66 @@ public final class JdbcNotificationJournal implements NotificationJournal {
         }
     }
 
-    private List<OutboxEntry> readOutboxForUpdate(Connection c, int limit) throws Exception {
-        List<OutboxEntry> result = new ArrayList<>(Math.min(limit, 256));
+    private OutboxBatch readOutboxForUpdate(Connection c, int limit, long now) throws Exception {
+        List<OutboxEntry> entries = new ArrayList<>(Math.min(limit, 256));
+        List<OutboxFailure> failures = new ArrayList<>();
         try (PreparedStatement ps = c.prepareStatement(
-                "SELECT * FROM clever_notification_outbox ORDER BY id FOR UPDATE")) {
+                "SELECT * FROM clever_notification_outbox "
+                        + "WHERE next_attempt_at<=? ORDER BY id FOR UPDATE")) {
+            ps.setLong(1, now);
             ps.setMaxRows(limit);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
-                    result.add(new OutboxEntry(rs.getLong("id"), readDraft(rs)));
+                    long id = rs.getLong("id");
+                    int attempts = rs.getInt("dispatch_attempts");
+                    try {
+                        entries.add(new OutboxEntry(id, readDraft(rs)));
+                    } catch (Exception invalid) {
+                        failures.add(new OutboxFailure(id, attempts, summarizeFailure(invalid)));
+                    }
                 }
             }
         }
-        return List.copyOf(result);
+        return new OutboxBatch(List.copyOf(entries), List.copyOf(failures));
+    }
+
+    private static void deferOutboxFailures(Connection c, List<OutboxFailure> failures, long now) throws Exception {
+        if (failures.isEmpty()) return;
+        try (PreparedStatement ps = c.prepareStatement(
+                "UPDATE clever_notification_outbox "
+                        + "SET dispatch_attempts=?,next_attempt_at=?,last_error=? WHERE id=?")) {
+            for (OutboxFailure failure : failures) {
+                int attempts = failure.attempts() == Integer.MAX_VALUE
+                        ? Integer.MAX_VALUE : failure.attempts() + 1;
+                long retryAt = saturatingAdd(now, retryDelayMillis(attempts));
+                ps.setInt(1, attempts);
+                ps.setLong(2, retryAt);
+                ps.setString(3, failure.message());
+                ps.setLong(4, failure.id());
+                if (ps.executeUpdate() != 1) {
+                    throw new IllegalStateException(
+                            "notification outbox poison row disappeared while deferring: " + failure.id());
+                }
+                LOG.warn("Deferred unreadable notification outbox row {} for retry attempt {}: {}",
+                        failure.id(), attempts, failure.message());
+            }
+        }
+    }
+
+    private static long retryDelayMillis(int attempts) {
+        int exponent = Math.min(Math.max(attempts - 1, 0), 4);
+        return Math.min(POISON_RETRY_MAX_MILLIS, POISON_RETRY_BASE_MILLIS << exponent);
+    }
+
+    private static long saturatingAdd(long left, long right) {
+        return right > 0 && left > Long.MAX_VALUE - right ? Long.MAX_VALUE : left + right;
+    }
+
+    private static String summarizeFailure(Exception failure) {
+        String type = failure.getClass().getSimpleName();
+        String message = failure.getMessage();
+        String value = message == null || message.isBlank() ? type : type + ": " + message;
+        return value.length() <= 1024 ? value : value.substring(0, 1024);
     }
 
     private NotificationEventDraft readDraft(ResultSet rs) throws Exception {
@@ -341,4 +401,9 @@ public final class JdbcNotificationJournal implements NotificationJournal {
     }
 
     private record OutboxEntry(long id, NotificationEventDraft event) {}
+
+    private record OutboxFailure(long id, int attempts, String message) {}
+
+    private record OutboxBatch(List<OutboxEntry> entries, List<OutboxFailure> failures) {}
 }
+
