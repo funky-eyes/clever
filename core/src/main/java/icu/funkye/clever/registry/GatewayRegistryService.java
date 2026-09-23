@@ -126,17 +126,17 @@ public final class GatewayRegistryService {
         // persistence serializes on the same Gateway/child locks; a pre-commit capture could miss a Server that
         // committed immediately before this refresh and then fail to invalidate its now-changed scoped catalog.
         Set<String> toolServers = changes == null || !toolsChanged ? Set.of()
-                : changes.serverIdsForTools(unionIds(
+                : captureServerIdsBestEffort("tools", () -> changes.serverIdsForTools(unionIds(
                         oldTools.stream().map(ToolRecord::id).toList(),
-                        tools.stream().map(ToolRecord::id).toList()));
+                        tools.stream().map(ToolRecord::id).toList())));
         Set<String> resourceServers = changes == null || !resourcesChanged ? Set.of()
-                : changes.serverIdsForResources(unionIds(
+                : captureServerIdsBestEffort("resources", () -> changes.serverIdsForResources(unionIds(
                         oldResources.stream().map(ResourceRecord::id).toList(),
-                        resources.stream().map(ResourceRecord::id).toList()));
+                        resources.stream().map(ResourceRecord::id).toList())));
         Set<String> promptServers = changes == null || !promptsChanged ? Set.of()
-                : changes.serverIdsForPrompts(unionIds(
+                : captureServerIdsBestEffort("prompts", () -> changes.serverIdsForPrompts(unionIds(
                         oldPrompts.stream().map(PromptRecord::id).toList(),
-                        prompts.stream().map(PromptRecord::id).toList()));
+                        prompts.stream().map(PromptRecord::id).toList())));
         if (changes != null) {
             if (toolsChanged) publishBestEffort("tools", () -> changes.toolsChanged(refreshed, toolServers));
             if (resourcesChanged) publishBestEffort("resources", () -> changes.resourcesChanged(refreshed, resourceServers));
@@ -307,6 +307,17 @@ public final class GatewayRegistryService {
                 && Objects.equals(old.ownerId(), value.ownerId());
     }
 
+    private static Set<String> captureServerIdsBestEffort(String kind, CheckedServerIds action) {
+        try {
+            return Set.copyOf(action.get());
+        } catch (Exception e) {
+            // The catalog mutation is already committed. Association-impact lookup is notification-only and
+            // must not turn a successful refresh into a false failure response.
+            LOG.warn("Registry refresh committed but {} Server impact capture failed", kind, e);
+            return Set.of();
+        }
+    }
+
     private static void publishBestEffort(String kind, CheckedAction action) {
         try {
             action.run();
@@ -316,6 +327,9 @@ public final class GatewayRegistryService {
             LOG.warn("Registry refresh committed but {} list_changed publication failed", kind, e);
         }
     }
+
+    @FunctionalInterface
+    private interface CheckedServerIds { Set<String> get() throws Exception; }
 
     @FunctionalInterface
     private interface CheckedAction { void run() throws Exception; }
