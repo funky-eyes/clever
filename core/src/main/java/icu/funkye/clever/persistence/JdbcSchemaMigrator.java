@@ -114,7 +114,9 @@ public final class JdbcSchemaMigrator {
                         new JdbcMigration(13, "pin asynchronous task source entity versions", connection -> {
                             ensureColumn(connection, "clever_task_binding", "source_entity_version", "BIGINT");
                             ensureColumn(connection, "clever_provider_task_binding", "source_entity_version", "BIGINT");
-                        }));
+                        }),
+                        new JdbcMigration(14, "serialize notification journal publication",
+                                JdbcSchemaMigrator.this::createNotificationPublishFenceTable));
             }
         };
     }
@@ -252,6 +254,26 @@ public final class JdbcSchemaMigrator {
                 if (savepoint != null) connection.rollback(savepoint);
                 if (!alreadyExists.getAsBoolean()) throw e;
             }
+        }
+    }
+
+    private static void createNotificationPublishFenceTable(Connection connection) throws SQLException {
+        execute(connection, """
+                CREATE TABLE IF NOT EXISTS clever_notification_publish_fence (
+                  id INTEGER PRIMARY KEY
+                )
+                """);
+        insertHistoryRow(connection,
+                "INSERT INTO clever_notification_publish_fence(id) VALUES (?)",
+                ps -> ps.setInt(1, 1),
+                () -> notificationPublishFenceExists(connection));
+    }
+
+    private static boolean notificationPublishFenceExists(Connection connection) throws SQLException {
+        try (PreparedStatement ps = connection.prepareStatement(
+                "SELECT id FROM clever_notification_publish_fence WHERE id=1");
+             ResultSet rs = ps.executeQuery()) {
+            return rs.next();
         }
     }
 
