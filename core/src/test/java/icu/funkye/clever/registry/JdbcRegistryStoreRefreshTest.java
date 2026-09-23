@@ -381,6 +381,55 @@ class JdbcRegistryStoreRefreshTest {
     }
 
     @Test
+    void gatewayDeleteRejectsReferencedFederatedChildrenWithoutCascade() throws Exception {
+        GatewayRecord gateway = gateway();
+        store.createGateway(gateway);
+
+        ToolRecord tool = tool("Gateway delete tool", 100, 100, 1);
+        ResourceRecord resource = resource("gateway-delete-resource", "demo://gateway-delete", 100, 100, 1);
+        PromptRecord prompt = prompt("gateway-delete-prompt", "gateway-delete", 100, 100, 1);
+        store.replaceSnapshot(
+                gateway.id(), List.of(tool), List.of(resource), List.of(prompt));
+        createServerAssociations(tool.id(), resource.id(), prompt.id());
+
+        GatewayRecord persistedGateway = store.getGateway(gateway.id()).orElseThrow();
+        assertThatThrownBy(() ->
+                store.deleteGatewayIfVersion(persistedGateway.id(), persistedGateway.version()))
+                .isInstanceOf(OptimisticLockException.class)
+                .hasMessageContaining("Gateway cannot be deleted while Virtual Server references");
+
+        assertThat(store.getGateway(gateway.id())).isPresent();
+        assertThat(store.getTool(tool.id())).isPresent();
+        assertThat(store.getResource(resource.id())).isPresent();
+        assertThat(store.getPrompt(prompt.id())).isPresent();
+        assertThat(serverAssociationCount()).isEqualTo(3);
+    }
+
+    @Test
+    void gatewayDeleteCascadesFederatedChildrenAfterAssociationsAreRemoved() throws Exception {
+        GatewayRecord gateway = gateway();
+        store.createGateway(gateway);
+
+        ToolRecord tool = tool("Gateway cascade tool", 100, 100, 1);
+        ResourceRecord resource = resource("gateway-cascade-resource", "demo://gateway-cascade", 100, 100, 1);
+        PromptRecord prompt = prompt("gateway-cascade-prompt", "gateway-cascade", 100, 100, 1);
+        store.replaceSnapshot(
+                gateway.id(), List.of(tool), List.of(resource), List.of(prompt));
+        createServerAssociations(tool.id(), resource.id(), prompt.id());
+        removeServerAssociations();
+
+        GatewayRecord persistedGateway = store.getGateway(gateway.id()).orElseThrow();
+        assertThat(store.deleteGatewayIfVersion(
+                persistedGateway.id(), persistedGateway.version())).isTrue();
+
+        assertThat(store.getGateway(gateway.id())).isEmpty();
+        assertThat(store.getTool(tool.id())).isEmpty();
+        assertThat(store.getResource(resource.id())).isEmpty();
+        assertThat(store.getPrompt(prompt.id())).isEmpty();
+        assertThat(serverAssociationCount()).isZero();
+    }
+
+    @Test
     void staleCreateRollbackCannotDeleteConcurrentlyUpdatedGateway() throws Exception {
         GatewayRecord gateway = gateway();
         GatewayRecord created = store.createGateway(gateway);
