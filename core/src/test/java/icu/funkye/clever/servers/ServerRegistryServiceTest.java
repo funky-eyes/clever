@@ -10,6 +10,7 @@ import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.grpc.GrpcDiscoverySnapshot;
 import icu.funkye.clever.grpc.GrpcServiceRecord;
 import icu.funkye.clever.grpc.GrpcServiceStore;
+import icu.funkye.clever.registry.GatewayRecord;
 import icu.funkye.clever.registry.PromptRecord;
 import icu.funkye.clever.registry.RegistryStore;
 import icu.funkye.clever.registry.ResourceRecord;
@@ -46,7 +47,8 @@ class ServerRegistryServiceTest {
                         tool.version(),
                         tool.visibility(),
                         tool.teamId(),
-                        tool.ownerId()));
+                        tool.ownerId(),
+                        tool.gatewayId()));
     }
 
     @Test
@@ -94,6 +96,27 @@ class ServerRegistryServiceTest {
                         grpc.visibility(),
                         grpc.teamId(),
                         grpc.ownerId()));
+    }
+
+    @Test
+    void createRejectsFederatedAssociationFromDisabledGateway() {
+        ToolRecord tool = new ToolRecord(
+                "tool-disabled-gateway", "gateway-off", "disabled-gateway-tool", null, null, null, null, null,
+                true, Visibility.PUBLIC, null, "owner-a", 1L, 2L, 8L);
+        InMemoryServerStore servers = new InMemoryServerStore(null);
+        ServerRegistryService service = new ServerRegistryService(
+                servers, new EmptyRegistryStore(tool, false));
+
+        ServerRecord candidate = new ServerRecord(
+                "server-disabled-gateway", "server-disabled-gateway", null, null, List.of(), true,
+                Visibility.PUBLIC, null, "owner-a",
+                Set.of(tool.id()), Set.of(), Set.of(),
+                1L, 2L, 0L);
+
+        assertThatThrownBy(() -> service.create(candidate, Principal.bootstrap()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Unknown tool id: " + tool.id());
+        assertThat(servers.get(candidate.id())).isEmpty();
     }
 
     @Test
@@ -216,17 +239,27 @@ class ServerRegistryServiceTest {
 
     private static final class EmptyRegistryStore implements RegistryStore {
         private final ToolRecord tool;
+        private final boolean gatewayEnabled;
 
         private EmptyRegistryStore() {
-            this(null);
+            this(null, true);
         }
 
         private EmptyRegistryStore(ToolRecord tool) {
-            this.tool = tool;
+            this(tool, true);
         }
 
-        @Override public List<icu.funkye.clever.registry.GatewayRecord> listGateways() { return List.of(); }
-        @Override public Optional<icu.funkye.clever.registry.GatewayRecord> getGateway(String id) { return Optional.empty(); }
+        private EmptyRegistryStore(ToolRecord tool, boolean gatewayEnabled) {
+            this.tool = tool;
+            this.gatewayEnabled = gatewayEnabled;
+        }
+
+        @Override public List<GatewayRecord> listGateways() {
+            return tool == null ? List.of() : List.of(gateway(tool.gatewayId()));
+        }
+        @Override public Optional<GatewayRecord> getGateway(String id) {
+            return tool != null && tool.gatewayId().equals(id) ? Optional.of(gateway(id)) : Optional.empty();
+        }
         @Override public icu.funkye.clever.registry.GatewayRecord createGateway(icu.funkye.clever.registry.GatewayRecord gateway) { throw new UnsupportedOperationException(); }
         @Override public icu.funkye.clever.registry.GatewayRecord updateGateway(icu.funkye.clever.registry.GatewayRecord gateway) { throw new UnsupportedOperationException(); }
         @Override public boolean deleteGateway(String id) { return false; }
@@ -245,5 +278,12 @@ class ServerRegistryServiceTest {
         @Override public List<ToolRecord> findToolsByName(String name) { return List.of(); }
         @Override public List<ResourceRecord> findResourcesByUri(String uri) { return List.of(); }
         @Override public List<PromptRecord> findPromptsByName(String name) { return List.of(); }
+
+        private GatewayRecord gateway(String id) {
+            return new GatewayRecord(
+                    id, id, "https://example.com/mcp", "streamable_http", "open", null,
+                    gatewayEnabled, Visibility.PUBLIC, null, "owner-a", Map.of(), List.of(),
+                    1L, 1L, 0L, 0, 0, 0);
+        }
     }
 }
