@@ -38,25 +38,59 @@ public final class JdbcNotificationJournal implements NotificationJournal {
                  entity_key_enc,server_ids_json,payload_enc,created_at)
                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
                 """;
-        try (Connection c = dataSource.getConnection();
-             PreparedStatement ps = c.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)) {
-            int i = 1;
-            ps.setString(i++, value.type().name());
-            ps.setString(i++, value.requiredPermission());
-            ps.setString(i++, value.visibility().wireValue());
-            nullable(ps, i++, value.teamId());
-            nullable(ps, i++, value.ownerId());
-            nullable(ps, i++, value.subjectId());
-            nullable(ps, i++, value.gatewayId());
-            nullable(ps, i++, value.entityId());
-            nullable(ps, i++, encryptNullable(value.entityKey()));
-            ps.setString(i++, JSON.writeValueAsString(value.serverIds()));
-            nullable(ps, i++, value.payload() == null ? null : secretCipher.encrypt(JSON.writeValueAsString(value.payload())));
-            ps.setLong(i, value.createdAt());
-            if (ps.executeUpdate() != 1) throw new IllegalStateException("notification event insert did not affect one row");
-            try (ResultSet keys = ps.getGeneratedKeys()) {
-                if (!keys.next()) throw new IllegalStateException("database did not return notification sequence");
-                return keys.getLong(1);
+        try (Connection c = dataSource.getConnection()) {
+            boolean previousAutoCommit = c.getAutoCommit();
+            c.setAutoCommit(false);
+            try {
+                lockPublishFence(c);
+                long sequence;
+                try (PreparedStatement ps = c.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)) {
+                    int i = 1;
+                    ps.setString(i++, value.type().name());
+                    ps.setString(i++, value.requiredPermission());
+                    ps.setString(i++, value.visibility().wireValue());
+                    nullable(ps, i++, value.teamId());
+                    nullable(ps, i++, value.ownerId());
+                    nullable(ps, i++, value.subjectId());
+                    nullable(ps, i++, value.gatewayId());
+                    nullable(ps, i++, value.entityId());
+                    nullable(ps, i++, encryptNullable(value.entityKey()));
+                    ps.setString(i++, JSON.writeValueAsString(value.serverIds()));
+                    nullable(ps, i++, value.payload() == null
+                            ? null : secretCipher.encrypt(JSON.writeValueAsString(value.payload())));
+                    ps.setLong(i, value.createdAt());
+                    if (ps.executeUpdate() != 1) {
+                        throw new IllegalStateException("notification event insert did not affect one row");
+                    }
+                    try (ResultSet keys = ps.getGeneratedKeys()) {
+                        if (!keys.next()) {
+                            throw new IllegalStateException("database did not return notification sequence");
+                        }
+                        sequence = keys.getLong(1);
+                    }
+                }
+                c.commit();
+                return sequence;
+            } catch (Exception e) {
+                c.rollback();
+                throw e;
+            } finally {
+                c.setAutoCommit(previousAutoCommit);
+            }
+        }
+    }
+
+    /**
+     * Serialize sequence allocation through one database row. Identity/sequence values are allocated before commit
+     * on PostgreSQL/MySQL/H2, so concurrent publishers can otherwise commit sequence N+1 before N. A reader that
+     * advances its cursor to N+1 would then permanently skip the later-committed N row.
+     */
+    private static void lockPublishFence(Connection c) throws Exception {
+        try (PreparedStatement ps = c.prepareStatement(
+                "SELECT id FROM clever_notification_publish_fence WHERE id=1 FOR UPDATE");
+             ResultSet rs = ps.executeQuery()) {
+            if (!rs.next()) {
+                throw new IllegalStateException("notification publish fence row is missing");
             }
         }
     }
