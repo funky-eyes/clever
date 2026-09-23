@@ -77,13 +77,39 @@ public final class JdbcGrpcServiceStore implements GrpcServiceStore {
                 tls_cert_path=?,tls_key_path=?,grpc_metadata_enc=?,tags_json=?,timeout_ms=?,max_message_bytes=?,enabled=?,
                 visibility=?,team_id=?,owner_id=?,updated_at=?,version=version+1 WHERE id=? AND version=?
                 """;
-        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
-            int i = bindMutable(ps, service, 1);
-            ps.setLong(i++, service.updatedAt());
-            ps.setString(i++, service.id());
-            ps.setLong(i, expectedVersion);
-            if (ps.executeUpdate() != 1) throw new IllegalStateException(
-                    "gRPC service version conflict or missing entity: id=" + service.id() + ", expectedVersion=" + expectedVersion);
+        try (Connection c = dataSource.getConnection()) {
+            boolean auto = c.getAutoCommit();
+            c.setAutoCommit(false);
+            try {
+                JdbcServerAssociationScopeGuard.ScopeVersion current =
+                        JdbcServerAssociationScopeGuard.lockScopeVersion(c, "clever_grpc_service", service.id());
+                if (current == null || current.version() != expectedVersion) {
+                    throw new IllegalStateException(
+                            "gRPC service version conflict or missing entity: id=" + service.id()
+                                    + ", expectedVersion=" + expectedVersion);
+                }
+                JdbcServerAssociationScopeGuard.validateScopeMutation(
+                        c, "grpc", "gRPC service", service.id(), current,
+                        service.visibility(), service.teamId(), service.ownerId());
+
+                try (PreparedStatement ps = c.prepareStatement(sql)) {
+                    int i = bindMutable(ps, service, 1);
+                    ps.setLong(i++, service.updatedAt());
+                    ps.setString(i++, service.id());
+                    ps.setLong(i, expectedVersion);
+                    if (ps.executeUpdate() != 1) {
+                        throw new IllegalStateException(
+                                "gRPC service version conflict or missing entity: id=" + service.id()
+                                        + ", expectedVersion=" + expectedVersion);
+                    }
+                }
+                c.commit();
+            } catch (Exception e) {
+                try { c.rollback(); } catch (Exception rollback) { e.addSuppressed(rollback); }
+                throw e;
+            } finally {
+                c.setAutoCommit(auto);
+            }
         }
         return get(service.id()).orElseThrow();
     }
