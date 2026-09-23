@@ -141,6 +141,25 @@ class ServerRegistryServiceTest {
     }
 
     @Test
+    void disabledGatewayHidesExistingFederatedAssociationFromVisibleProjection() throws Exception {
+        ToolRecord tool = new ToolRecord(
+                "tool-existing-disabled-gateway", "gateway-off-existing", "existing-disabled-gateway-tool",
+                null, null, null, null, null,
+                true, Visibility.PUBLIC, null, "owner-a", 1L, 2L, 8L);
+        ServerRecord existing = new ServerRecord(
+                "server-existing-disabled-gateway", "server-existing-disabled-gateway",
+                null, null, List.of(), true,
+                Visibility.PUBLIC, null, "owner-a",
+                Set.of(tool.id()), Set.of(), Set.of(),
+                1L, 2L, 0L);
+        ServerRegistryService service = new ServerRegistryService(
+                new InMemoryServerStore(existing),
+                new EmptyRegistryStore(tool, false));
+
+        assertThat(service.visibleToolIds(existing, Principal.bootstrap())).isEmpty();
+    }
+
+    @Test
     void updateAuthorizesAgainstPersistedScopeBeforeCandidateScope() {
         ServerRecord persisted = server("server-1", Visibility.TEAM, "team-a", "owner-a", 7);
         ServerRecord attackerSupplied = server("server-1", Visibility.TEAM, "team-b", "attacker", 7);
