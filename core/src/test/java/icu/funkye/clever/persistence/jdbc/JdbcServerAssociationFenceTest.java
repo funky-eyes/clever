@@ -206,6 +206,35 @@ class JdbcServerAssociationFenceTest {
     }
 
     @Test
+    void removedMembershipInvalidatesPreviouslyAuthorizedPrivateServerAssociation() throws Exception {
+        String userId = UUID.randomUUID().toString();
+        String teamId = UUID.randomUUID().toString();
+        insertUser(userId, "removed-owner");
+        insertTeam(teamId, "team-removed");
+        insertTeamMember(teamId, userId);
+
+        LocalToolRecord tool = localStore.createTool(teamTool(
+                UUID.randomUUID().toString(), "removed-membership-tool", teamId));
+        ServerAssociationSnapshot snapshot = localSnapshot(
+                ServerAssociationSnapshot.EntityType.TOOL, tool.id(), tool.version(), teamId);
+
+        JdbcIdentityStore identities = new JdbcIdentityStore(dataSource);
+        assertThat(identities.removeTeamMember(teamId, userId)).isTrue();
+        assertThat(membershipExists(teamId, userId)).isFalse();
+
+        JdbcServerStore serverStore = new JdbcServerStore(dataSource);
+        String serverId = UUID.randomUUID().toString();
+        assertThatThrownBy(() ->
+                serverStore.create(
+                        privateServer(serverId, userId, Set.of(tool.id()), Set.of(), Set.of()),
+                        List.of(snapshot)))
+                .isInstanceOf(OptimisticLockException.class)
+                .hasMessageContaining("Private Server owner is no longer a member of associated child team");
+
+        assertThat(serverStore.get(serverId)).isEmpty();
+    }
+
+    @Test
     void concurrentPrivateServerAssociationWinsBeforeTeamMembershipRemoval() throws Exception {
         String userId = UUID.randomUUID().toString();
         String teamId = UUID.randomUUID().toString();
