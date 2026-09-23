@@ -14,5 +14,17 @@ public interface NotificationJournal {
 
     List<NotificationEvent> readAfter(long sequence, int limit) throws Exception;
     long latestSequence() throws Exception;
-    int deleteOlderThan(long createdAtExclusive) throws Exception;
+
+    /**
+     * Delete journal rows whose journal-publication retention clock is older than the cutoff.
+     */
+    int deleteOlderThan(long publishedAtExclusive) throws Exception;
+
+    /**
+     * Bounded retention variant used by background maintenance. Non-JDBC implementations may retain their
+     * existing unbounded behavior.
+     */
+    default int deleteOlderThan(long publishedAtExclusive, int limit) throws Exception {
+        return deleteOlderThan(publishedAtExclusive);
+    }
 }

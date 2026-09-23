@@ -35,7 +35,6 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicLong;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -57,7 +56,6 @@ public final class SubscriptionService implements AutoCloseable {
     private final PlatformRuntimeMetrics metrics;
     private final AtomicInteger active = new AtomicInteger();
     private final AtomicBoolean closing = new AtomicBoolean();
-    private final AtomicLong nextJournalCleanupAt = new AtomicLong();
 
     public SubscriptionService(AuthService auth, boolean authRequired, RegistryStore registry, ServerStore servers,
                                TaskStore tasks, McpUpstreamClient upstream, NotificationJournal journal,
@@ -177,7 +175,6 @@ public final class SubscriptionService implements AutoCloseable {
                 metrics.subscriptionHeartbeat();
                 nextHeartbeat = saturatingAdd(now, config.subscriptionHeartbeatInterval().toMillis());
             }
-            cleanupJournalBestEffort(now);
             if (events.size() < JOURNAL_BATCH) {
                 Thread.sleep(config.subscriptionPollInterval().toMillis());
             }
@@ -194,20 +191,7 @@ public final class SubscriptionService implements AutoCloseable {
         }
     }
 
-    private void cleanupJournalBestEffort(long now) {
-        long scheduled = nextJournalCleanupAt.get();
-        if (now < scheduled) return;
-        long interval = Math.min(60_000L, config.notificationJournalRetention().toMillis());
-        long next = saturatingAdd(now, interval);
-        if (!nextJournalCleanupAt.compareAndSet(scheduled, next)) return;
-        try {
-            journal.deleteOlderThan(now - config.notificationJournalRetention().toMillis());
-        } catch (Exception e) {
-            // Retention is maintenance only. A temporary cleanup failure must not terminate an otherwise healthy
-            // subscription stream; the shared service-level gate retries on a later interval.
-            LOG.warn("Notification journal retention cleanup failed", e);
-        }
-    }
+
 
     private SubscriptionFilter validateAndAuthorizeFilter(JsonNode params, GatewayRequest request, ServerRecord server)
             throws Exception {

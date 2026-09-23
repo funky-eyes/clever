@@ -229,6 +229,48 @@ public final class JdbcNotificationJournal implements NotificationJournal {
         }
     }
 
+    @Override
+    public int deleteOlderThan(long publishedAtExclusive, int limit) throws Exception {
+        if (limit <= 0) return 0;
+        try (Connection c = dataSource.getConnection()) {
+            boolean previousAutoCommit = c.getAutoCommit();
+            c.setAutoCommit(false);
+            try {
+                ArrayList<Long> sequences = new ArrayList<>(Math.min(limit, 512));
+                try (PreparedStatement select = c.prepareStatement(
+                        "SELECT sequence FROM clever_notification_event "
+                                + "WHERE published_at<? ORDER BY sequence")) {
+                    select.setLong(1, publishedAtExclusive);
+                    select.setMaxRows(limit);
+                    try (ResultSet rs = select.executeQuery()) {
+                        while (rs.next()) sequences.add(rs.getLong(1));
+                    }
+                }
+                if (sequences.isEmpty()) {
+                    c.commit();
+                    return 0;
+                }
+
+                int deleted = 0;
+                try (PreparedStatement remove = c.prepareStatement(
+                        "DELETE FROM clever_notification_event WHERE sequence=? AND published_at<?")) {
+                    for (Long sequence : sequences) {
+                        remove.setLong(1, sequence);
+                        remove.setLong(2, publishedAtExclusive);
+                        deleted += remove.executeUpdate();
+                    }
+                }
+                c.commit();
+                return deleted;
+            } catch (Exception e) {
+                c.rollback();
+                throw e;
+            } finally {
+                c.setAutoCommit(previousAutoCommit);
+            }
+        }
+    }
+
     private NotificationEvent read(ResultSet rs) throws Exception {
         String payloadEnc = rs.getString("payload_enc");
         JsonNode payload = payloadEnc == null ? null : JSON.readTree(secretCipher.decrypt(payloadEnc));
