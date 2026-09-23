@@ -136,6 +136,11 @@ public final class JdbcSchemaMigrator {
                                     "BIGINT NOT NULL DEFAULT 0");
                             ensureColumn(connection, "clever_notification_outbox", "last_error",
                                     "VARCHAR(1024)");
+                            try (PreparedStatement ps = connection.prepareStatement(
+                                    "UPDATE clever_notification_outbox "
+                                            + "SET next_attempt_at=created_at WHERE next_attempt_at=0")) {
+                                ps.executeUpdate();
+                            }
                             ensureIndex(connection, "idx_clever_notification_outbox_due",
                                     "clever_notification_outbox", false, "next_attempt_at", "id");
                         }));

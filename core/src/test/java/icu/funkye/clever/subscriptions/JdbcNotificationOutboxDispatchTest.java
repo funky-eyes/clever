@@ -115,15 +115,17 @@ class JdbcNotificationOutboxDispatchTest {
         try (Connection c = dataSource.getConnection();
              PreparedStatement ps = c.prepareStatement("""
                      INSERT INTO clever_notification_outbox
-                     (event_type,required_permission,visibility,gateway_id,server_ids_json,created_at)
-                     VALUES (?,?,?,?,?,?)
+                     (event_type,required_permission,visibility,gateway_id,server_ids_json,created_at,next_attempt_at)
+                     VALUES (?,?,?,?,?,?,?)
                      """)) {
             ps.setString(1, "UNKNOWN_EVENT");
             ps.setString(2, NotificationEventType.TOOLS_LIST_CHANGED.defaultPermission());
             ps.setString(3, "public");
             ps.setString(4, "gateway-poison");
             ps.setString(5, "[]");
-            ps.setLong(6, System.currentTimeMillis());
+            long now = System.currentTimeMillis();
+            ps.setLong(6, now);
+            ps.setLong(7, now);
             assertThat(ps.executeUpdate()).isEqualTo(1);
         }
         insertOutbox("gateway-healthy");
@@ -168,8 +170,8 @@ class JdbcNotificationOutboxDispatchTest {
         try (Connection c = dataSource.getConnection();
              PreparedStatement ps = c.prepareStatement("""
                      INSERT INTO clever_notification_outbox
-                     (event_type,required_permission,visibility,gateway_id,server_ids_json,created_at)
-                     VALUES (?,?,?,?,?,?)
+                     (event_type,required_permission,visibility,gateway_id,server_ids_json,created_at,next_attempt_at)
+                     VALUES (?,?,?,?,?,?,?)
                      """)) {
             ps.setString(1, NotificationEventType.TOOLS_LIST_CHANGED.name());
             ps.setString(2, NotificationEventType.TOOLS_LIST_CHANGED.defaultPermission());
@@ -177,6 +179,7 @@ class JdbcNotificationOutboxDispatchTest {
             ps.setString(4, gatewayId);
             ps.setString(5, "[]");
             ps.setLong(6, createdAt);
+            ps.setLong(7, createdAt);
             assertThat(ps.executeUpdate()).isEqualTo(1);
         }
     }

@@ -62,11 +62,12 @@ public final class JdbcNotificationJournal implements NotificationJournal {
         String sql = """
                 INSERT INTO clever_notification_outbox
                 (event_type,required_permission,visibility,team_id,owner_id,subject_id,gateway_id,entity_id,
-                 entity_key_enc,server_ids_json,payload_enc,created_at)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+                 entity_key_enc,server_ids_json,payload_enc,created_at,next_attempt_at)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
                 """;
         try (PreparedStatement ps = c.prepareStatement(sql)) {
             bindDraft(ps, secretCipher, value);
+            ps.setLong(13, value.createdAt());
             if (ps.executeUpdate() != 1) {
                 throw new IllegalStateException("notification outbox insert did not affect one row");
             }
@@ -127,7 +128,8 @@ public final class JdbcNotificationJournal implements NotificationJournal {
 
     private static boolean hasPendingOutbox(Connection c, long now) throws Exception {
         try (PreparedStatement ps = c.prepareStatement(
-                "SELECT 1 FROM clever_notification_outbox WHERE next_attempt_at<=?")) {
+                "SELECT 1 FROM clever_notification_outbox "
+                        + "WHERE next_attempt_at<=? ORDER BY next_attempt_at,id")) {
             ps.setLong(1, now);
             ps.setMaxRows(1);
             try (ResultSet rs = ps.executeQuery()) {
@@ -160,7 +162,7 @@ public final class JdbcNotificationJournal implements NotificationJournal {
         List<OutboxFailure> failures = new ArrayList<>();
         try (PreparedStatement ps = c.prepareStatement(
                 "SELECT * FROM clever_notification_outbox "
-                        + "WHERE next_attempt_at<=? ORDER BY id FOR UPDATE")) {
+                        + "WHERE next_attempt_at<=? ORDER BY next_attempt_at,id FOR UPDATE")) {
             ps.setLong(1, now);
             ps.setMaxRows(limit);
             try (ResultSet rs = ps.executeQuery()) {

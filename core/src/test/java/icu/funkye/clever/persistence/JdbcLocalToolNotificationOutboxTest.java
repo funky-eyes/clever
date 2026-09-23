@@ -139,7 +139,8 @@ class JdbcLocalToolNotificationOutboxTest {
             String visibility, String ownerId, String entityId, String entityKey, String serverIds) throws Exception {
         try (Connection c = dataSource.getConnection(); Statement s = c.createStatement();
              ResultSet rs = s.executeQuery(
-                     "SELECT event_type,visibility,owner_id,entity_id,entity_key_enc,server_ids_json "
+                     "SELECT event_type,visibility,owner_id,entity_id,entity_key_enc,server_ids_json,"
+                             + "created_at,next_attempt_at "
                              + "FROM clever_notification_outbox ORDER BY id")) {
             assertThat(rs.next()).isTrue();
             assertThat(rs.getString("event_type")).isEqualTo("TOOLS_LIST_CHANGED");
@@ -150,6 +151,7 @@ class JdbcLocalToolNotificationOutboxTest {
             assertThat(entityKey).isNotBlank();
             assertThat(rs.getString("entity_key_enc")).isNull();
             assertThat(rs.getString("server_ids_json")).isEqualTo(serverIds);
+            assertThat(rs.getLong("next_attempt_at")).isEqualTo(rs.getLong("created_at"));
             assertThat(rs.next()).isFalse();
         }
     }
