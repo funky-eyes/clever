@@ -399,7 +399,7 @@ public final class JdbcRegistryStore implements RegistryStore {
                 if (up.executeUpdate() != 1) throw new IllegalStateException("Tool disappeared during snapshot sync: " + r.id());
             }
         }
-        deleteMissing(c, "clever_tool", gatewayId, incoming);
+        deleteMissing(c, "clever_tool", "tool", gatewayId, incoming);
     }
 
     private static void syncResources(Connection c, String gatewayId, List<ResourceRecord> resources) throws Exception {
@@ -434,7 +434,7 @@ public final class JdbcRegistryStore implements RegistryStore {
                 if (up.executeUpdate() != 1) throw new IllegalStateException("Resource disappeared during snapshot sync: " + r.id());
             }
         }
-        deleteMissing(c, "clever_resource", gatewayId, incoming);
+        deleteMissing(c, "clever_resource", "resource", gatewayId, incoming);
     }
 
     private static void syncPrompts(Connection c, String gatewayId, List<PromptRecord> prompts) throws Exception {
@@ -469,7 +469,7 @@ public final class JdbcRegistryStore implements RegistryStore {
                 if (up.executeUpdate() != 1) throw new IllegalStateException("Prompt disappeared during snapshot sync: " + r.id());
             }
         }
-        deleteMissing(c, "clever_prompt", gatewayId, incoming);
+        deleteMissing(c, "clever_prompt", "prompt", gatewayId, incoming);
     }
 
     private static Map<String, ToolRecord> loadTools(Connection c, String gatewayId) throws Exception {
@@ -556,18 +556,65 @@ public final class JdbcRegistryStore implements RegistryStore {
                 && Objects.equals(left.ownerId(), right.ownerId());
     }
 
-    private static void deleteMissing(Connection c, String table, String gatewayId, java.util.Set<String> incoming) throws SQLException {
-        java.util.ArrayList<String> existing = new java.util.ArrayList<>();
-        try (PreparedStatement ps = c.prepareStatement("SELECT id FROM " + table + " WHERE gateway_id=?")) {
+    private static void deleteMissing(
+            Connection c,
+            String table,
+            String entityType,
+            String gatewayId,
+            java.util.Set<String> incoming) throws SQLException {
+        // Missing upstream children must serialize with Virtual Server association creation on the same
+        // child row. Referenced children become disabled tombstones instead of dangling associations;
+        // unreferenced children are physically removed.
+        record ExistingChild(String id, boolean enabled) {}
+        java.util.ArrayList<ExistingChild> existing = new java.util.ArrayList<>();
+        try (PreparedStatement ps = c.prepareStatement(
+                "SELECT id,enabled FROM " + table + " WHERE gateway_id=? ORDER BY id FOR UPDATE")) {
             ps.setString(1, gatewayId);
-            try (ResultSet rs = ps.executeQuery()) { while (rs.next()) existing.add(rs.getString(1)); }
-        }
-        try (PreparedStatement ps = c.prepareStatement("DELETE FROM " + table + " WHERE gateway_id=? AND id=?")) {
-            for (String id : existing) {
-                if (incoming.contains(id)) continue;
-                ps.setString(1, gatewayId); ps.setString(2, id); ps.addBatch();
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) existing.add(new ExistingChild(rs.getString("id"), rs.getBoolean("enabled")));
             }
-            ps.executeBatch();
+        }
+
+        long now = System.currentTimeMillis();
+        try (PreparedStatement associated = c.prepareStatement(
+                     "SELECT 1 FROM clever_server_entity WHERE entity_type=? AND entity_id=?");
+             PreparedStatement tombstone = c.prepareStatement(
+                     "UPDATE " + table + " SET enabled=FALSE,updated_at=?,version=version+1 "
+                             + "WHERE gateway_id=? AND id=? AND enabled=TRUE");
+             PreparedStatement delete = c.prepareStatement(
+                     "DELETE FROM " + table + " WHERE gateway_id=? AND id=?")) {
+            for (ExistingChild child : existing) {
+                if (incoming.contains(child.id())) continue;
+
+                associated.setString(1, entityType);
+                associated.setString(2, child.id());
+                boolean referenced;
+                try (ResultSet rs = associated.executeQuery()) {
+                    referenced = rs.next();
+                }
+
+                if (referenced) {
+                    if (child.enabled()) {
+                        tombstone.setLong(1, now);
+                        tombstone.setString(2, gatewayId);
+                        tombstone.setString(3, child.id());
+                        if (tombstone.executeUpdate() != 1) {
+                            throw new SQLException(
+                                    "Federated child changed while tombstoning missing snapshot entity: "
+                                            + child.id());
+                        }
+                    }
+                    continue;
+                }
+
+                delete.setString(1, gatewayId);
+                delete.setString(2, child.id());
+                if (delete.executeUpdate() != 1) {
+                    throw new SQLException(
+                            "Federated child changed while deleting missing snapshot entity: "
+                                    + child.id());
+                }
+            }
         }
     }
 
