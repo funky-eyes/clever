@@ -95,49 +95,67 @@ public final class JdbcRegistryStore implements RegistryStore {
         try (Connection c = dataSource.getConnection()) {
             boolean previousAutoCommit = c.getAutoCommit();
             c.setAutoCommit(false);
-            String oldVisibility = null;
-            String oldTeamId = null;
-            String oldOwnerId = null;
-            try (PreparedStatement old = c.prepareStatement(
-                    "SELECT visibility,team_id,owner_id FROM clever_gateway WHERE id=?")) {
-                old.setString(1, gateway.id());
-                try (ResultSet rs = old.executeQuery()) {
-                    if (rs.next()) {
-                        oldVisibility = rs.getString(1);
-                        oldTeamId = rs.getString(2);
-                        oldOwnerId = rs.getString(3);
+            try {
+                JdbcServerAssociationScopeGuard.ScopeVersion current =
+                        JdbcServerAssociationScopeGuard.lockScopeVersion(
+                                c, "clever_gateway", gateway.id());
+                if (current == null || current.version() != gateway.version()) {
+                    throw new OptimisticLockException(
+                            "Gateway was modified concurrently or does not exist: " + gateway.id());
+                }
+
+                // Children inherit the Gateway authorization boundary. Scope mutation must therefore fence the
+                // same child rows used by Virtual Server association persistence before validating the target
+                // audience. Keep the global lock order aligned with refresh/delete/Server association paths:
+                // Gateway -> TOOL -> RESOURCE -> PROMPT.
+                boolean authorizationBoundaryChanged =
+                        current.visibility() != gateway.visibility()
+                                || !Objects.equals(current.teamId(), gateway.teamId())
+                                || !Objects.equals(current.ownerId(), gateway.ownerId());
+                if (authorizationBoundaryChanged) {
+                    lockGatewayChildIds(c, "clever_tool", gateway.id());
+                    lockGatewayChildIds(c, "clever_resource", gateway.id());
+                    lockGatewayChildIds(c, "clever_prompt", gateway.id());
+
+                    JdbcServerAssociationScopeGuard.validateGatewayChildScopeMutation(
+                            c, gateway.id(), "clever_tool", "tool",
+                            gateway.visibility(), gateway.teamId(), gateway.ownerId());
+                    JdbcServerAssociationScopeGuard.validateGatewayChildScopeMutation(
+                            c, gateway.id(), "clever_resource", "resource",
+                            gateway.visibility(), gateway.teamId(), gateway.ownerId());
+                    JdbcServerAssociationScopeGuard.validateGatewayChildScopeMutation(
+                            c, gateway.id(), "clever_prompt", "prompt",
+                            gateway.visibility(), gateway.teamId(), gateway.ownerId());
+                }
+
+                try (PreparedStatement ps = c.prepareStatement(sql)) {
+                    int i = 1;
+                    ps.setString(i++, gateway.name());
+                    ps.setString(i++, gateway.url());
+                    ps.setString(i++, gateway.transport());
+                    ps.setString(i++, gateway.authType());
+                    ps.setString(i++, encryptedJson(gateway.oauthConfig()));
+                    ps.setBoolean(i++, gateway.enabled());
+                    ps.setString(i++, gateway.visibility().wireValue());
+                    setNullable(ps, i++, gateway.teamId());
+                    setNullable(ps, i++, gateway.ownerId());
+                    ps.setString(i++, encryptedHeaders(gateway.addHeaders()));
+                    ps.setString(i++, JSON.writeValueAsString(gateway.removeHeaders()));
+                    ps.setLong(i++, gateway.updatedAt());
+                    ps.setString(i++, gateway.id());
+                    ps.setLong(i, gateway.version());
+                    if (ps.executeUpdate() != 1) {
+                        throw new OptimisticLockException(
+                                "Gateway was modified concurrently or does not exist: " + gateway.id());
                     }
                 }
-            }
-            try (PreparedStatement ps = c.prepareStatement(sql)) {
-                int i = 1;
-                ps.setString(i++, gateway.name());
-                ps.setString(i++, gateway.url());
-                ps.setString(i++, gateway.transport());
-                ps.setString(i++, gateway.authType());
-                ps.setString(i++, encryptedJson(gateway.oauthConfig()));
-                ps.setBoolean(i++, gateway.enabled());
-                ps.setString(i++, gateway.visibility().wireValue());
-                setNullable(ps, i++, gateway.teamId());
-                setNullable(ps, i++, gateway.ownerId());
-                ps.setString(i++, encryptedHeaders(gateway.addHeaders()));
-                ps.setString(i++, JSON.writeValueAsString(gateway.removeHeaders()));
-                ps.setLong(i++, gateway.updatedAt());
-                ps.setString(i++, gateway.id());
-                ps.setLong(i, gateway.version());
-                if (ps.executeUpdate() != 1) throw new OptimisticLockException(
-                        "Gateway was modified concurrently or does not exist: " + gateway.id());
 
-                // Children inherit only the Gateway authorization boundary. Updating unrelated Gateway
-                // configuration must not churn child versions/timestamps. When the boundary really changes,
-                // retarget children in the same transaction so public->private/team cannot leave stale rows.
-                boolean authorizationBoundaryChanged = !Objects.equals(oldVisibility, gateway.visibility().wireValue())
-                        || !Objects.equals(oldTeamId, gateway.teamId())
-                        || !Objects.equals(oldOwnerId, gateway.ownerId());
                 if (authorizationBoundaryChanged) {
                     for (String table : List.of("clever_tool", "clever_resource", "clever_prompt")) {
                         try (PreparedStatement child = c.prepareStatement(
-                                "UPDATE " + table + " SET visibility=?,team_id=?,owner_id=?,updated_at=?,version=version+1 WHERE gateway_id=?")) {
+                                "UPDATE " + table
+                                        + " SET visibility=?,team_id=?,owner_id=?,updated_at=?,version=version+1"
+                                        + " WHERE gateway_id=?")) {
                             child.setString(1, gateway.visibility().wireValue());
                             setNullable(child, 2, gateway.teamId());
                             setNullable(child, 3, gateway.ownerId());
@@ -149,7 +167,7 @@ public final class JdbcRegistryStore implements RegistryStore {
                 }
                 c.commit();
             } catch (Exception e) {
-                c.rollback();
+                try { c.rollback(); } catch (SQLException rollback) { e.addSuppressed(rollback); }
                 throw e;
             } finally {
                 c.setAutoCommit(previousAutoCommit);
