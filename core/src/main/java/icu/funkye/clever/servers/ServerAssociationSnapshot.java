@@ -26,8 +26,8 @@ public record ServerAssociationSnapshot(
         Objects.requireNonNull(visibility, "visibility");
         if (entityId.isBlank()) throw new IllegalArgumentException("entityId must not be blank");
         if (version < 0) throw new IllegalArgumentException("version must not be negative");
-        if (provider == Provider.FEDERATED && (gatewayId == null || gatewayId.isBlank())) {
-            throw new IllegalArgumentException("gatewayId is required for federated association snapshots");
+        if (gatewayId != null && gatewayId.isBlank()) {
+            throw new IllegalArgumentException("gatewayId must not be blank");
         }
     }
 
