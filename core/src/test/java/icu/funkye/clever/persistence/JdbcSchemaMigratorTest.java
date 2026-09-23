@@ -29,6 +29,7 @@ class JdbcSchemaMigratorTest {
         assertProviderNeutralTaskBinding(ds);
         assertTaskExpiryIndexes(ds);
         assertPasswordResetSchema(ds);
+        assertNotificationPublishFence(ds);
         assertMigrationHistory(ds);
     }
 
@@ -189,7 +190,18 @@ class JdbcSchemaMigratorTest {
             assertThat(rs.getInt(1)).isEqualTo(12);
             assertThat(rs.next()).isTrue();
             assertThat(rs.getInt(1)).isEqualTo(13);
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getInt(1)).isEqualTo(14);
             assertThat(rs.next()).isFalse();
+        }
+    }
+
+    private static void assertNotificationPublishFence(DataSource ds) throws Exception {
+        try (Connection c = ds.getConnection(); Statement s = c.createStatement();
+             ResultSet rs = s.executeQuery(
+                     "SELECT COUNT(*) FROM clever_notification_publish_fence WHERE id=1")) {
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getInt(1)).isEqualTo(1);
         }
     }
 
