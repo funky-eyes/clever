@@ -7,6 +7,9 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import icu.funkye.clever.registry.OptimisticLockException;
 import icu.funkye.clever.registry.Visibility;
+import icu.funkye.clever.security.SecretCipher;
+import icu.funkye.clever.subscriptions.NotificationEventDraft;
+import icu.funkye.clever.subscriptions.NotificationEventType;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -25,9 +28,24 @@ public final class JdbcServerStore implements ServerStore {
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final TypeReference<List<String>> STRING_LIST = new TypeReference<>() {};
     private final DataSource dataSource;
+    private final SecretCipher notificationSecretCipher;
 
+    /**
+     * Compatibility constructor for isolated stores/tests that do not install the core notification schema.
+     * Production wiring supplies the shared SecretCipher and enables transactional outbox publication.
+     */
     public JdbcServerStore(DataSource dataSource) {
+        this(dataSource, null);
+    }
+
+    public JdbcServerStore(DataSource dataSource, SecretCipher notificationSecretCipher) {
         this.dataSource = dataSource;
+        this.notificationSecretCipher = notificationSecretCipher;
+    }
+
+    @Override
+    public boolean supportsTransactionalNotificationOutbox() {
+        return notificationSecretCipher != null;
     }
 
     @Override
@@ -110,6 +128,12 @@ public final class JdbcServerStore implements ServerStore {
             boolean ac = c.getAutoCommit();
             c.setAutoCommit(false);
             try (PreparedStatement ps = c.prepareStatement(sql)) {
+                ServerRecord previous = lockServer(c, server.id());
+                if (previous == null || previous.version() != server.version()) {
+                    throw new OptimisticLockException(
+                            "Server was modified concurrently or does not exist: " + server.id());
+                }
+
                 int i = 1;
                 ps.setString(i++, server.name());
                 nullable(ps, i++, server.description());
@@ -123,10 +147,12 @@ public final class JdbcServerStore implements ServerStore {
                 ps.setString(i++, server.id());
                 ps.setLong(i, server.version());
                 if (ps.executeUpdate() != 1) {
-                    throw new OptimisticLockException("Server was modified concurrently or does not exist: " + server.id());
+                    throw new OptimisticLockException(
+                            "Server was modified concurrently or does not exist: " + server.id());
                 }
                 lockCatalogAssociations(c, server, associationSnapshots);
                 replaceAssociations(c, server);
+                if (notificationSecretCipher != null) enqueueServerInvalidations(c, previous, server);
                 c.commit();
             } catch (Exception e) {
                 c.rollback();
@@ -471,6 +497,67 @@ public final class JdbcServerStore implements ServerStore {
             String teamId,
             String ownerId,
             String gatewayId) {}
+
+    private static ServerRecord lockServer(Connection c, String id) throws Exception {
+        String name;
+        String description;
+        String icon;
+        List<String> tags;
+        boolean enabled;
+        Visibility visibility;
+        String teamId;
+        String ownerId;
+        long createdAt;
+        long updatedAt;
+        long version;
+        try (PreparedStatement ps = c.prepareStatement(
+                "SELECT * FROM clever_server WHERE id=? FOR UPDATE")) {
+            ps.setString(1, id);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) return null;
+                name = rs.getString("name");
+                description = rs.getString("description");
+                icon = rs.getString("icon");
+                tags = JSON.readValue(rs.getString("tags_json"), STRING_LIST);
+                enabled = rs.getBoolean("enabled");
+                visibility = Visibility.parse(rs.getString("visibility"));
+                teamId = rs.getString("team_id");
+                ownerId = rs.getString("owner_id");
+                createdAt = rs.getLong("created_at");
+                updatedAt = rs.getLong("updated_at");
+                version = rs.getLong("version");
+            }
+        }
+        return new ServerRecord(
+                id, name, description, icon, tags, enabled, visibility, teamId, ownerId,
+                associations(c, id, "tool"), associations(c, id, "resource"), associations(c, id, "prompt"),
+                associations(c, id, "a2a"), associations(c, id, "grpc"),
+                createdAt, updatedAt, version);
+    }
+
+    private void enqueueServerInvalidations(Connection c, ServerRecord before, ServerRecord after) throws Exception {
+        boolean scopeChanged = before.enabled() != after.enabled()
+                || before.visibility() != after.visibility()
+                || !Objects.equals(before.teamId(), after.teamId())
+                || !Objects.equals(before.ownerId(), after.ownerId());
+        boolean toolsChanged = scopeChanged
+                || !before.toolIds().equals(after.toolIds())
+                || !before.a2aAgentIds().equals(after.a2aAgentIds())
+                || !before.grpcServiceIds().equals(after.grpcServiceIds());
+        boolean resourcesChanged = scopeChanged || !before.resourceIds().equals(after.resourceIds());
+        boolean promptsChanged = scopeChanged || !before.promptIds().equals(after.promptIds());
+        long now = System.currentTimeMillis();
+        if (toolsChanged) enqueueServerInvalidation(c, NotificationEventType.TOOLS_LIST_CHANGED, after, now);
+        if (resourcesChanged) enqueueServerInvalidation(c, NotificationEventType.RESOURCES_LIST_CHANGED, after, now);
+        if (promptsChanged) enqueueServerInvalidation(c, NotificationEventType.PROMPTS_LIST_CHANGED, after, now);
+    }
+
+    private void enqueueServerInvalidation(
+            Connection c, NotificationEventType type, ServerRecord server, long now) throws Exception {
+        JdbcNotificationJournal.enqueueOutbox(c, notificationSecretCipher, new NotificationEventDraft(
+                type, type.defaultPermission(), server.visibility(), server.teamId(), server.ownerId(),
+                null, null, null, null, Set.of(server.id()), null, now));
+    }
 
     private static void replaceAssociations(Connection c, ServerRecord server) throws Exception {
         try (PreparedStatement delete = c.prepareStatement(

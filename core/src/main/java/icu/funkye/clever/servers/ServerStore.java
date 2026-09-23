@@ -27,6 +27,12 @@ public interface ServerStore {
         return update(server);
     }
 
+    /**
+     * Whether Server updates enqueue protocol-visible invalidations transactionally before commit.
+     * Management uses this only to suppress the legacy post-commit best-effort publisher.
+     */
+    default boolean supportsTransactionalNotificationOutbox() { return false; }
+
     boolean delete(String id) throws Exception;
 
     /** Delete only the exact Server version authorized by the caller. */

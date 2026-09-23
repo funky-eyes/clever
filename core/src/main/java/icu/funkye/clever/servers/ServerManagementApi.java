@@ -225,7 +225,7 @@ public final class ServerManagementApi {
                 System.currentTimeMillis(),
                 existing.version());
         ServerRecord updated = registry.update(candidate, request.principal());
-        if (changes != null) {
+        if (changes != null && !store.supportsTransactionalNotificationOutbox()) {
             boolean scopeChanged = serverScopeChanged(existing, updated);
             if (toolsViewChanged(existing, updated)) {
                 publishServerChangeBestEffort(() -> changes.serverToolsChanged(updated));

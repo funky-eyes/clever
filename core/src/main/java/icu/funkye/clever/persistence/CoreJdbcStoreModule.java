@@ -26,7 +26,7 @@ public final class CoreJdbcStoreModule implements JdbcStoreModule {
     @Override
     public void register(StoreRegistry.Builder stores, JdbcStoreContext context) {
         stores.add(RegistryStore.class, new JdbcRegistryStore(context.dataSource(), context.secretCipher()))
-                .add(ServerStore.class, new JdbcServerStore(context.dataSource()))
+                .add(ServerStore.class, new JdbcServerStore(context.dataSource(), context.secretCipher()))
                 .add(TaskStore.class, new JdbcTaskStore(context.dataSource(), context.secretCipher()))
                 .add(NotificationJournal.class, new JdbcNotificationJournal(context.dataSource(), context.secretCipher()))
                 .add(ApiTokenStore.class, new JdbcApiTokenStore(context.dataSource()))
