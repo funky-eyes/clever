@@ -7,6 +7,8 @@ import icu.funkye.clever.registry.RegistryStore;
 import icu.funkye.clever.registry.ResourceRecord;
 import icu.funkye.clever.registry.ToolRecord;
 import icu.funkye.clever.registry.Visibility;
+import icu.funkye.clever.subscriptions.NotificationEventDraft;
+import icu.funkye.clever.subscriptions.NotificationEventType;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -283,19 +285,33 @@ public final class JdbcRegistryStore implements RegistryStore {
     @Override
     public void replaceSnapshot(String gatewayId, List<ToolRecord> tools,
                                 List<ResourceRecord> resources, List<PromptRecord> prompts) throws Exception {
-        replaceSnapshotTransaction(gatewayId, null, tools, resources, prompts);
+        replaceSnapshotTransaction(gatewayId, null, tools, resources, prompts,
+                null, false, false, false);
     }
 
     @Override
     public void replaceSnapshotIfGatewayVersion(
             String gatewayId, long expectedGatewayVersion,
             List<ToolRecord> tools, List<ResourceRecord> resources, List<PromptRecord> prompts) throws Exception {
-        replaceSnapshotTransaction(gatewayId, expectedGatewayVersion, tools, resources, prompts);
+        replaceSnapshotTransaction(gatewayId, expectedGatewayVersion, tools, resources, prompts,
+                null, false, false, false);
+    }
+
+    @Override
+    public boolean replaceSnapshotIfGatewayVersionAndEnqueueNotifications(
+            GatewayRecord gateway, long expectedGatewayVersion,
+            List<ToolRecord> tools, List<ResourceRecord> resources, List<PromptRecord> prompts,
+            boolean toolsChanged, boolean resourcesChanged, boolean promptsChanged) throws Exception {
+        replaceSnapshotTransaction(gateway.id(), expectedGatewayVersion, tools, resources, prompts,
+                gateway, toolsChanged, resourcesChanged, promptsChanged);
+        return true;
     }
 
     private void replaceSnapshotTransaction(
             String gatewayId, Long expectedGatewayVersion,
-            List<ToolRecord> tools, List<ResourceRecord> resources, List<PromptRecord> prompts) throws Exception {
+            List<ToolRecord> tools, List<ResourceRecord> resources, List<PromptRecord> prompts,
+            GatewayRecord notificationGateway,
+            boolean toolsChanged, boolean resourcesChanged, boolean promptsChanged) throws Exception {
         // Stable-ID synchronization is deliberate. Virtual Server association tables reference child IDs;
         // deleting every child before re-inserting the same IDs would trigger ON DELETE CASCADE and silently
         // destroy those associations. Update existing rows in place, insert newly discovered rows, and delete
@@ -321,6 +337,10 @@ public final class JdbcRegistryStore implements RegistryStore {
                 syncTools(c, gatewayId, tools);
                 syncResources(c, gatewayId, resources);
                 syncPrompts(c, gatewayId, prompts);
+                if (notificationGateway != null) {
+                    enqueueSnapshotInvalidations(
+                            c, notificationGateway, toolsChanged, resourcesChanged, promptsChanged);
+                }
                 c.commit();
             } catch (Exception e) {
                 c.rollback();
@@ -329,6 +349,55 @@ public final class JdbcRegistryStore implements RegistryStore {
                 c.setAutoCommit(previousAutoCommit);
             }
         }
+    }
+
+    private void enqueueSnapshotInvalidations(
+            Connection c, GatewayRecord gateway,
+            boolean toolsChanged, boolean resourcesChanged, boolean promptsChanged) throws Exception {
+        long now = System.currentTimeMillis();
+        if (toolsChanged) {
+            JdbcNotificationJournal.enqueueOutbox(c, secretCipher,
+                    listChangeDraft(NotificationEventType.TOOLS_LIST_CHANGED, gateway,
+                            associatedServerIds(c, gateway.id(), "tool"), now));
+        }
+        if (resourcesChanged) {
+            JdbcNotificationJournal.enqueueOutbox(c, secretCipher,
+                    listChangeDraft(NotificationEventType.RESOURCES_LIST_CHANGED, gateway,
+                            associatedServerIds(c, gateway.id(), "resource"), now));
+        }
+        if (promptsChanged) {
+            JdbcNotificationJournal.enqueueOutbox(c, secretCipher,
+                    listChangeDraft(NotificationEventType.PROMPTS_LIST_CHANGED, gateway,
+                            associatedServerIds(c, gateway.id(), "prompt"), now));
+        }
+    }
+
+    private static NotificationEventDraft listChangeDraft(
+            NotificationEventType type, GatewayRecord gateway, Set<String> serverIds, long now) {
+        return new NotificationEventDraft(
+                type, type.defaultPermission(), gateway.visibility(), gateway.teamId(), gateway.ownerId(),
+                null, gateway.id(), null, null, serverIds, null, now);
+    }
+
+    private static Set<String> associatedServerIds(Connection c, String gatewayId, String entityType)
+            throws SQLException {
+        String table = switch (entityType) {
+            case "tool" -> "clever_tool";
+            case "resource" -> "clever_resource";
+            case "prompt" -> "clever_prompt";
+            default -> throw new IllegalArgumentException("Unsupported federated entity type: " + entityType);
+        };
+        java.util.LinkedHashSet<String> result = new java.util.LinkedHashSet<>();
+        String sql = "SELECT DISTINCT se.server_id FROM clever_server_entity se JOIN " + table
+                + " child ON child.id=se.entity_id WHERE se.entity_type=? AND child.gateway_id=? ORDER BY se.server_id";
+        try (PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setString(1, entityType);
+            ps.setString(2, gatewayId);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) result.add(rs.getString(1));
+            }
+        }
+        return Set.copyOf(result);
     }
 
     @Override

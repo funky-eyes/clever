@@ -118,26 +118,32 @@ public final class GatewayRegistryService {
         boolean resourcesChanged = resourceDelta.changed();
         boolean promptsChanged = promptDelta.changed();
 
-        store.replaceSnapshotIfGatewayVersion(
-                gateway.id(), gateway.version(), tools, resources, prompts);
+        boolean notificationsQueued = false;
+        if (changes == null) {
+            store.replaceSnapshotIfGatewayVersion(
+                    gateway.id(), gateway.version(), tools, resources, prompts);
+        } else {
+            notificationsQueued = store.replaceSnapshotIfGatewayVersionAndEnqueueNotifications(
+                    gateway, gateway.version(), tools, resources, prompts,
+                    toolsChanged, resourcesChanged, promptsChanged);
+        }
         GatewayRecord refreshed = store.getGateway(gateway.id()).orElseThrow();
 
-        // Capture associated Virtual Servers only after the catalog mutation commits. Server association
-        // persistence serializes on the same Gateway/child locks; a pre-commit capture could miss a Server that
-        // committed immediately before this refresh and then fail to invalidate its now-changed scoped catalog.
-        Set<String> toolServers = changes == null || !toolsChanged ? Set.of()
-                : captureServerIdsBestEffort("tools", () -> changes.serverIdsForTools(unionIds(
-                        oldTools.stream().map(ToolRecord::id).toList(),
-                        tools.stream().map(ToolRecord::id).toList())));
-        Set<String> resourceServers = changes == null || !resourcesChanged ? Set.of()
-                : captureServerIdsBestEffort("resources", () -> changes.serverIdsForResources(unionIds(
-                        oldResources.stream().map(ResourceRecord::id).toList(),
-                        resources.stream().map(ResourceRecord::id).toList())));
-        Set<String> promptServers = changes == null || !promptsChanged ? Set.of()
-                : captureServerIdsBestEffort("prompts", () -> changes.serverIdsForPrompts(unionIds(
-                        oldPrompts.stream().map(PromptRecord::id).toList(),
-                        prompts.stream().map(PromptRecord::id).toList())));
-        if (changes != null) {
+        if (changes != null && !notificationsQueued) {
+            // Non-transactional stores retain the compatibility path. JDBC captures associations and outbox rows
+            // under the same Gateway/child locks as the snapshot mutation, eliminating the post-commit crash gap.
+            Set<String> toolServers = !toolsChanged ? Set.of()
+                    : captureServerIdsBestEffort("tools", () -> changes.serverIdsForTools(unionIds(
+                            oldTools.stream().map(ToolRecord::id).toList(),
+                            tools.stream().map(ToolRecord::id).toList())));
+            Set<String> resourceServers = !resourcesChanged ? Set.of()
+                    : captureServerIdsBestEffort("resources", () -> changes.serverIdsForResources(unionIds(
+                            oldResources.stream().map(ResourceRecord::id).toList(),
+                            resources.stream().map(ResourceRecord::id).toList())));
+            Set<String> promptServers = !promptsChanged ? Set.of()
+                    : captureServerIdsBestEffort("prompts", () -> changes.serverIdsForPrompts(unionIds(
+                            oldPrompts.stream().map(PromptRecord::id).toList(),
+                            prompts.stream().map(PromptRecord::id).toList())));
             if (toolsChanged) publishBestEffort("tools", () -> changes.toolsChanged(refreshed, toolServers));
             if (resourcesChanged) publishBestEffort("resources", () -> changes.resourcesChanged(refreshed, resourceServers));
             if (promptsChanged) publishBestEffort("prompts", () -> changes.promptsChanged(refreshed, promptServers));

@@ -40,6 +40,19 @@ public interface RegistryStore {
         replaceSnapshot(gatewayId, tools, resources, prompts);
     }
 
+    /**
+     * Replace a federated snapshot and, when supported by the store, durably enqueue its list-changed
+     * invalidations in the same transaction. Returning {@code true} means notification delivery no longer needs
+     * a post-commit best-effort publish path.
+     */
+    default boolean replaceSnapshotIfGatewayVersionAndEnqueueNotifications(
+            GatewayRecord gateway, long expectedGatewayVersion,
+            List<ToolRecord> tools, List<ResourceRecord> resources, List<PromptRecord> prompts,
+            boolean toolsChanged, boolean resourcesChanged, boolean promptsChanged) throws Exception {
+        replaceSnapshotIfGatewayVersion(gateway.id(), expectedGatewayVersion, tools, resources, prompts);
+        return false;
+    }
+
     List<ToolRecord> listTools() throws Exception;
     List<ToolRecord> listTools(boolean includeInactive) throws Exception;
     Optional<ToolRecord> getTool(String id) throws Exception;

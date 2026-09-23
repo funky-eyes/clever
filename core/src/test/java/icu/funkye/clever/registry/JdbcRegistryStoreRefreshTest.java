@@ -531,6 +531,56 @@ class JdbcRegistryStoreRefreshTest {
     }
 
     @Test
+    void refreshMutationAndNotificationOutboxCommitAtomically() throws Exception {
+        GatewayRecord gateway = gateway();
+        store.createGateway(gateway);
+        ToolRecord original = tool("Original description", 100, 100, 1);
+        store.replaceSnapshot(gateway.id(), List.of(original), List.of(), List.of());
+        createServerAssociation(original.id());
+
+        GatewayRecord persistedGateway = store.getGateway(gateway.id()).orElseThrow();
+        ToolRecord changed = tool("Changed description", 100, 250, 1);
+        assertThat(store.replaceSnapshotIfGatewayVersionAndEnqueueNotifications(
+                persistedGateway, persistedGateway.version(),
+                List.of(changed), List.of(), List.of(), true, false, false)).isTrue();
+
+        ToolRecord persisted = store.getTool(original.id()).orElseThrow();
+        assertThat(persisted.description()).isEqualTo("Changed description");
+        try (Connection c = dataSource.getConnection(); Statement s = c.createStatement();
+             ResultSet rs = s.executeQuery(
+                     "SELECT event_type,gateway_id,server_ids_json FROM clever_notification_outbox")) {
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getString("event_type")).isEqualTo("TOOLS_LIST_CHANGED");
+            assertThat(rs.getString("gateway_id")).isEqualTo(gateway.id());
+            assertThat(rs.getString("server_ids_json")).contains("server-1");
+            assertThat(rs.next()).isFalse();
+        }
+    }
+
+    @Test
+    void outboxInsertFailureRollsBackRefreshMutation() throws Exception {
+        GatewayRecord gateway = gateway();
+        store.createGateway(gateway);
+        ToolRecord original = tool("Original description", 100, 100, 1);
+        store.replaceSnapshot(gateway.id(), List.of(original), List.of(), List.of());
+        GatewayRecord persistedGateway = store.getGateway(gateway.id()).orElseThrow();
+
+        try (Connection c = dataSource.getConnection(); Statement s = c.createStatement()) {
+            s.execute("DROP TABLE clever_notification_outbox");
+        }
+
+        ToolRecord changed = tool("Must roll back", 100, 250, 1);
+        assertThatThrownBy(() -> store.replaceSnapshotIfGatewayVersionAndEnqueueNotifications(
+                persistedGateway, persistedGateway.version(),
+                List.of(changed), List.of(), List.of(), true, false, false))
+                .isInstanceOf(Exception.class);
+
+        ToolRecord persisted = store.getTool(original.id()).orElseThrow();
+        assertThat(persisted.description()).isEqualTo("Original description");
+        assertThat(persisted.version()).isEqualTo(original.version());
+    }
+
+    @Test
     void changedRefreshUpdatesInPlaceAndPreservesServerAssociation() throws Exception {
         GatewayRecord gateway = gateway();
         store.createGateway(gateway);
