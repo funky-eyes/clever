@@ -116,6 +116,18 @@ public final class RegistryChangePublisher {
         if (!impact.promptIds().isEmpty()) promptsChanged(gateway, impact.promptServerIds());
     }
 
+    /**
+     * A successful Gateway delete is serialized against refresh and Server association persistence, but child rows
+     * are gone by the time management code can observe the committed result. Publish a safe catalog-wide
+     * invalidation for all three federated list kinds so a refresh that committed immediately before the delete
+     * cannot leave subscribers with a stale final addition. Successful delete guarantees no Server associations.
+     */
+    public void publishGatewayRemoval(GatewayRecord gateway) throws Exception {
+        toolsChanged(gateway, Set.of());
+        resourcesChanged(gateway, Set.of());
+        promptsChanged(gateway, Set.of());
+    }
+
     /** Publish a change that exists only in one Virtual Server's association view. */
     public void serverToolsChanged(ServerRecord server) throws Exception {
         publishServer(NotificationEventType.TOOLS_LIST_CHANGED, server);
