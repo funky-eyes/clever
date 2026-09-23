@@ -12,6 +12,7 @@ import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.servers.ServerRecord;
 import icu.funkye.clever.servers.ServerStore;
 import java.lang.reflect.Proxy;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
@@ -152,6 +153,35 @@ class RegistryChangePublisherGrpcTest {
         assertThat(journal.event).isNull();
     }
 
+    @Test
+    void gatewayRemovalPublishesFinalInvalidationForEveryFederatedCatalogKind() throws Exception {
+        RecordingJournal journal = new RecordingJournal();
+        RegistryStore registry = proxy(RegistryStore.class,
+                (method, args) -> { throw new UnsupportedOperationException(method); });
+        ServerStore servers = proxy(ServerStore.class,
+                (method, args) -> { throw new UnsupportedOperationException(method); });
+        RegistryChangePublisher publisher = new RegistryChangePublisher(journal, registry, servers);
+        GatewayRecord gateway = new GatewayRecord(
+                "gateway-delete", "gateway-delete", "https://example.com/mcp",
+                "streamable_http", "open", null, true,
+                Visibility.TEAM, "team-a", null, java.util.Map.of(), List.of(),
+                1L, 1L, 0L, 0, 0, 0);
+
+        publisher.publishGatewayRemoval(gateway);
+
+        assertThat(journal.events).extracting(NotificationEventDraft::type)
+                .containsExactly(
+                        NotificationEventType.TOOLS_LIST_CHANGED,
+                        NotificationEventType.RESOURCES_LIST_CHANGED,
+                        NotificationEventType.PROMPTS_LIST_CHANGED);
+        assertThat(journal.events).allSatisfy(event -> {
+            assertThat(event.gatewayId()).isEqualTo(gateway.id());
+            assertThat(event.visibility()).isEqualTo(Visibility.TEAM);
+            assertThat(event.teamId()).isEqualTo("team-a");
+            assertThat(event.serverIds()).isEmpty();
+        });
+    }
+
     @SuppressWarnings("unchecked")
     private static <T> T proxy(Class<T> type, Invocation invocation) {
         return (T) Proxy.newProxyInstance(
@@ -166,12 +196,14 @@ class RegistryChangePublisherGrpcTest {
     }
 
     private static final class RecordingJournal implements NotificationJournal {
+        private final List<NotificationEventDraft> events = new ArrayList<>();
         private NotificationEventDraft event;
 
         @Override
         public long publish(NotificationEventDraft event) {
             this.event = event;
-            return 1L;
+            events.add(event);
+            return events.size();
         }
 
         @Override
