@@ -140,6 +140,19 @@ class JdbcRegistryStoreRefreshTest {
         assertThat(store.getPrompt(prompt.id()).orElseThrow().enabled()).isTrue();
         assertThat(store.getPrompt(prompt.id()).orElseThrow().version()).isEqualTo(tombstonedPrompt.version() + 1);
         assertThat(serverAssociationCount()).isEqualTo(3);
+
+        // If the upstream removes them again they become tombstones once more while referenced.
+        store.replaceSnapshot(gateway.id(), List.of(), List.of(), List.of());
+        assertThat(store.getTool(tool.id()).orElseThrow().enabled()).isFalse();
+        assertThat(store.getResource(resource.id()).orElseThrow().enabled()).isFalse();
+        assertThat(store.getPrompt(prompt.id()).orElseThrow().enabled()).isFalse();
+
+        removeServerAssociations();
+        store.replaceSnapshot(gateway.id(), List.of(), List.of(), List.of());
+
+        assertThat(store.getTool(tool.id())).isEmpty();
+        assertThat(store.getResource(resource.id())).isEmpty();
+        assertThat(store.getPrompt(prompt.id())).isEmpty();
     }
 
     @Test
@@ -482,6 +495,12 @@ class JdbcRegistryStoreRefreshTest {
                      "SELECT COUNT(*) FROM clever_server_entity WHERE server_id='server-1'")) {
             rs.next();
             return rs.getInt(1);
+        }
+    }
+
+    private void removeServerAssociations() throws Exception {
+        try (Connection c = dataSource.getConnection(); Statement s = c.createStatement()) {
+            s.executeUpdate("DELETE FROM clever_server_entity WHERE server_id='server-1'");
         }
     }
 
