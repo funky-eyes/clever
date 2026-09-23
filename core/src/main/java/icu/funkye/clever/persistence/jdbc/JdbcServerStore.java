@@ -214,6 +214,7 @@ public final class JdbcServerStore implements ServerStore {
         }
 
         validateSnapshotCoverage(server, snapshots);
+        lockFederatedGateways(c, snapshots);
         List<ServerAssociationSnapshot> ordered = new ArrayList<>(snapshots);
         ordered.sort(java.util.Comparator
                 .comparingInt((ServerAssociationSnapshot value) -> associationLockOrder(value.entityType()))
@@ -259,6 +260,30 @@ public final class JdbcServerStore implements ServerStore {
         return type.name() + ":" + id;
     }
 
+    private static void lockFederatedGateways(
+            Connection c, List<ServerAssociationSnapshot> snapshots) throws Exception {
+        Set<String> gatewayIds = new java.util.TreeSet<>();
+        for (ServerAssociationSnapshot snapshot : snapshots) {
+            if (snapshot.provider() == ServerAssociationSnapshot.Provider.FEDERATED
+                    && snapshot.gatewayId() != null) {
+                gatewayIds.add(snapshot.gatewayId());
+            }
+        }
+        for (String gatewayId : gatewayIds) {
+            try (PreparedStatement ps = c.prepareStatement(
+                    "SELECT enabled FROM clever_gateway WHERE id=? FOR UPDATE")) {
+                ps.setString(1, gatewayId);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (!rs.next() || !rs.getBoolean("enabled")) {
+                        throw new OptimisticLockException(
+                                "Associated federated gateway became unavailable before Server persistence: "
+                                        + gatewayId);
+                    }
+                }
+            }
+        }
+    }
+
     private static void lockAuthorizationSnapshot(
             Connection c, ServerAssociationSnapshot expected) throws Exception {
         switch (expected.entityType()) {
@@ -284,7 +309,7 @@ public final class JdbcServerStore implements ServerStore {
             String federatedTable,
             String localTable) throws Exception {
         // Fixed table order prevents opposite-provider snapshots from acquiring row locks in different orders.
-        LockedEntity federated = lockEntityRow(c, federatedTable, expected.entityId());
+        LockedEntity federated = lockFederatedEntityRow(c, federatedTable, expected.entityId());
         LockedEntity local = lockEntityRow(c, localTable, expected.entityId());
         int providers = (federated == null ? 0 : 1) + (local == null ? 0 : 1);
         if (providers != 1) {
@@ -320,10 +345,14 @@ public final class JdbcServerStore implements ServerStore {
             ServerAssociationSnapshot.Provider actualProvider,
             LockedEntity actual) throws OptimisticLockException {
         if (actualProvider != expected.provider()
+                || !actual.enabled()
                 || actual.version() != expected.version()
                 || actual.visibility() != expected.visibility()
                 || !Objects.equals(actual.teamId(), expected.teamId())
-                || !Objects.equals(actual.ownerId(), expected.ownerId())) {
+                || !Objects.equals(actual.ownerId(), expected.ownerId())
+                || (actualProvider == ServerAssociationSnapshot.Provider.FEDERATED
+                    && expected.gatewayId() != null
+                    && !Objects.equals(actual.gatewayId(), expected.gatewayId()))) {
             throw new OptimisticLockException(
                     "Associated " + type + " authorization snapshot changed before Server persistence: "
                             + expected.entityId());
@@ -375,7 +404,7 @@ public final class JdbcServerStore implements ServerStore {
         ordered.sort(String::compareTo);
         for (String id : ordered) {
             int providers = 0;
-            if (lockEntityRow(c, federatedTable, id) != null) providers++;
+            if (lockFederatedEntityRow(c, federatedTable, id) != null) providers++;
             if (lockEntityRow(c, localTable, id) != null) providers++;
             if (providers != 1) {
                 throw new OptimisticLockException(providers == 0
@@ -397,23 +426,51 @@ public final class JdbcServerStore implements ServerStore {
         }
     }
 
-    private static LockedEntity lockEntityRow(Connection c, String table, String id) throws SQLException {
+    private static LockedEntity lockFederatedEntityRow(
+            Connection c, String table, String id) throws SQLException {
         // table is selected only from internal constants above.
         try (PreparedStatement ps = c.prepareStatement(
-                "SELECT version,visibility,team_id,owner_id FROM " + table + " WHERE id=? FOR UPDATE")) {
+                "SELECT gateway_id,enabled,version,visibility,team_id,owner_id FROM "
+                        + table + " WHERE id=? FOR UPDATE")) {
             ps.setString(1, id);
             try (ResultSet rs = ps.executeQuery()) {
                 if (!rs.next()) return null;
                 return new LockedEntity(
+                        rs.getBoolean("enabled"),
                         rs.getLong("version"),
                         Visibility.parse(rs.getString("visibility")),
                         rs.getString("team_id"),
-                        rs.getString("owner_id"));
+                        rs.getString("owner_id"),
+                        rs.getString("gateway_id"));
             }
         }
     }
 
-    private record LockedEntity(long version, Visibility visibility, String teamId, String ownerId) {}
+    private static LockedEntity lockEntityRow(Connection c, String table, String id) throws SQLException {
+        // table is selected only from internal constants above.
+        try (PreparedStatement ps = c.prepareStatement(
+                "SELECT enabled,version,visibility,team_id,owner_id FROM " + table + " WHERE id=? FOR UPDATE")) {
+            ps.setString(1, id);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) return null;
+                return new LockedEntity(
+                        rs.getBoolean("enabled"),
+                        rs.getLong("version"),
+                        Visibility.parse(rs.getString("visibility")),
+                        rs.getString("team_id"),
+                        rs.getString("owner_id"),
+                        null);
+            }
+        }
+    }
+
+    private record LockedEntity(
+            boolean enabled,
+            long version,
+            Visibility visibility,
+            String teamId,
+            String ownerId,
+            String gatewayId) {}
 
     private static void replaceAssociations(Connection c, ServerRecord server) throws Exception {
         try (PreparedStatement delete = c.prepareStatement(
