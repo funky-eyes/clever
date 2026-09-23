@@ -2,6 +2,7 @@ package icu.funkye.clever.persistence.jdbc;
 
 import icu.funkye.clever.auth.AuthenticationException;
 import icu.funkye.clever.auth.CredentialType;
+import icu.funkye.clever.auth.IdentityConflictException;
 import icu.funkye.clever.auth.IdentityStore;
 import icu.funkye.clever.auth.MemberSeed;
 import icu.funkye.clever.auth.PendingExternalMemberSeed;
@@ -290,7 +291,7 @@ public final class JdbcIdentityStore implements IdentityStore {
             MembershipDependency dependency =
                     findPrivateServerTeamDependency(connection, teamId, userId).orElse(null);
             if (dependency != null) {
-                throw new IllegalStateException(
+                throw new IdentityConflictException(
                         "Team membership is required by private Virtual Server association: server="
                                 + dependency.serverId() + ", entity_type=" + dependency.entityType()
                                 + ", entity_id=" + dependency.entityId());
