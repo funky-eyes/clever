@@ -208,6 +208,8 @@ public final class JdbcServerStore implements ServerStore {
             lockProviderEntities(c, "tool", server.toolIds(), "clever_tool", "clever_local_tool");
             lockProviderEntities(c, "resource", server.resourceIds(), "clever_resource", "clever_local_resource");
             lockProviderEntities(c, "prompt", server.promptIds(), "clever_prompt", "clever_local_prompt");
+            lockSingleProviderEntities(c, "A2A agent", server.a2aAgentIds(), "clever_a2a_agent");
+            lockSingleProviderEntities(c, "gRPC service", server.grpcServiceIds(), "clever_grpc_service");
             return;
         }
 
@@ -228,6 +230,8 @@ public final class JdbcServerStore implements ServerStore {
         server.toolIds().forEach(id -> expected.add(snapshotKey(ServerAssociationSnapshot.EntityType.TOOL, id)));
         server.resourceIds().forEach(id -> expected.add(snapshotKey(ServerAssociationSnapshot.EntityType.RESOURCE, id)));
         server.promptIds().forEach(id -> expected.add(snapshotKey(ServerAssociationSnapshot.EntityType.PROMPT, id)));
+        server.a2aAgentIds().forEach(id -> expected.add(snapshotKey(ServerAssociationSnapshot.EntityType.A2A, id)));
+        server.grpcServiceIds().forEach(id -> expected.add(snapshotKey(ServerAssociationSnapshot.EntityType.GRPC, id)));
 
         Set<String> actual = new HashSet<>();
         for (ServerAssociationSnapshot snapshot : snapshots) {
@@ -247,28 +251,28 @@ public final class JdbcServerStore implements ServerStore {
 
     private static void lockAuthorizationSnapshot(
             Connection c, ServerAssociationSnapshot expected) throws Exception {
-        String federatedTable;
-        String localTable;
-        String type;
         switch (expected.entityType()) {
-            case TOOL -> {
-                federatedTable = "clever_tool";
-                localTable = "clever_local_tool";
-                type = "tool";
-            }
-            case RESOURCE -> {
-                federatedTable = "clever_resource";
-                localTable = "clever_local_resource";
-                type = "resource";
-            }
-            case PROMPT -> {
-                federatedTable = "clever_prompt";
-                localTable = "clever_local_prompt";
-                type = "prompt";
-            }
-            default -> throw new IllegalStateException("Unsupported association entity type: " + expected.entityType());
+            case TOOL -> lockDualProviderSnapshot(
+                    c, expected, "tool", "clever_tool", "clever_local_tool");
+            case RESOURCE -> lockDualProviderSnapshot(
+                    c, expected, "resource", "clever_resource", "clever_local_resource");
+            case PROMPT -> lockDualProviderSnapshot(
+                    c, expected, "prompt", "clever_prompt", "clever_local_prompt");
+            case A2A -> lockSingleProviderSnapshot(
+                    c, expected, "A2A agent", "clever_a2a_agent",
+                    ServerAssociationSnapshot.Provider.A2A);
+            case GRPC -> lockSingleProviderSnapshot(
+                    c, expected, "gRPC service", "clever_grpc_service",
+                    ServerAssociationSnapshot.Provider.GRPC);
         }
+    }
 
+    private static void lockDualProviderSnapshot(
+            Connection c,
+            ServerAssociationSnapshot expected,
+            String type,
+            String federatedTable,
+            String localTable) throws Exception {
         // Fixed table order prevents opposite-provider snapshots from acquiring row locks in different orders.
         LockedEntity federated = lockEntityRow(c, federatedTable, expected.entityId());
         LockedEntity local = lockEntityRow(c, localTable, expected.entityId());
@@ -282,7 +286,29 @@ public final class JdbcServerStore implements ServerStore {
         ServerAssociationSnapshot.Provider actualProvider =
                 federated != null ? ServerAssociationSnapshot.Provider.FEDERATED
                         : ServerAssociationSnapshot.Provider.LOCAL;
-        LockedEntity actual = federated != null ? federated : local;
+        verifyAuthorizationSnapshot(
+                expected, type, actualProvider, federated != null ? federated : local);
+    }
+
+    private static void lockSingleProviderSnapshot(
+            Connection c,
+            ServerAssociationSnapshot expected,
+            String type,
+            String table,
+            ServerAssociationSnapshot.Provider provider) throws Exception {
+        LockedEntity actual = lockEntityRow(c, table, expected.entityId());
+        if (actual == null) {
+            throw new OptimisticLockException(
+                    "Associated " + type + " disappeared before Server persistence: " + expected.entityId());
+        }
+        verifyAuthorizationSnapshot(expected, type, provider, actual);
+    }
+
+    private static void verifyAuthorizationSnapshot(
+            ServerAssociationSnapshot expected,
+            String type,
+            ServerAssociationSnapshot.Provider actualProvider,
+            LockedEntity actual) throws OptimisticLockException {
         if (actualProvider != expected.provider()
                 || actual.version() != expected.version()
                 || actual.visibility() != expected.visibility()
@@ -345,6 +371,18 @@ public final class JdbcServerStore implements ServerStore {
                 throw new OptimisticLockException(providers == 0
                         ? "Associated " + type + " disappeared before Server persistence: " + id
                         : "Associated " + type + " provider changed concurrently: " + id);
+            }
+        }
+    }
+
+    private static void lockSingleProviderEntities(
+            Connection c, String type, Set<String> ids, String table) throws Exception {
+        List<String> ordered = new ArrayList<>(ids);
+        ordered.sort(String::compareTo);
+        for (String id : ordered) {
+            if (lockEntityRow(c, table, id) == null) {
+                throw new OptimisticLockException(
+                        "Associated " + type + " disappeared before Server persistence: " + id);
             }
         }
     }
