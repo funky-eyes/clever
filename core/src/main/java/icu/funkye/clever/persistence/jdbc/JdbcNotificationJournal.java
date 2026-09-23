@@ -32,43 +32,12 @@ public final class JdbcNotificationJournal implements NotificationJournal {
 
     @Override
     public long publish(NotificationEventDraft value) throws Exception {
-        String sql = """
-                INSERT INTO clever_notification_event
-                (event_type,required_permission,visibility,team_id,owner_id,subject_id,gateway_id,entity_id,
-                 entity_key_enc,server_ids_json,payload_enc,created_at)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
-                """;
         try (Connection c = dataSource.getConnection()) {
             boolean previousAutoCommit = c.getAutoCommit();
             c.setAutoCommit(false);
             try {
                 lockPublishFence(c);
-                long sequence;
-                try (PreparedStatement ps = c.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)) {
-                    int i = 1;
-                    ps.setString(i++, value.type().name());
-                    ps.setString(i++, value.requiredPermission());
-                    ps.setString(i++, value.visibility().wireValue());
-                    nullable(ps, i++, value.teamId());
-                    nullable(ps, i++, value.ownerId());
-                    nullable(ps, i++, value.subjectId());
-                    nullable(ps, i++, value.gatewayId());
-                    nullable(ps, i++, value.entityId());
-                    nullable(ps, i++, encryptNullable(value.entityKey()));
-                    ps.setString(i++, JSON.writeValueAsString(value.serverIds()));
-                    nullable(ps, i++, value.payload() == null
-                            ? null : secretCipher.encrypt(JSON.writeValueAsString(value.payload())));
-                    ps.setLong(i, value.createdAt());
-                    if (ps.executeUpdate() != 1) {
-                        throw new IllegalStateException("notification event insert did not affect one row");
-                    }
-                    try (ResultSet keys = ps.getGeneratedKeys()) {
-                        if (!keys.next()) {
-                            throw new IllegalStateException("database did not return notification sequence");
-                        }
-                        sequence = keys.getLong(1);
-                    }
-                }
+                long sequence = insertEvent(c, secretCipher, value);
                 c.commit();
                 return sequence;
             } catch (Exception e) {
@@ -81,11 +50,142 @@ public final class JdbcNotificationJournal implements NotificationJournal {
     }
 
     /**
+     * Enqueue an event on the caller's transaction. The caller owns commit/rollback, allowing the business mutation
+     * and its durable invalidation to become visible atomically.
+     */
+    static void enqueueOutbox(Connection c, SecretCipher secretCipher, NotificationEventDraft value) throws Exception {
+        String sql = """
+                INSERT INTO clever_notification_outbox
+                (event_type,required_permission,visibility,team_id,owner_id,subject_id,gateway_id,entity_id,
+                 entity_key_enc,server_ids_json,payload_enc,created_at)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+                """;
+        try (PreparedStatement ps = c.prepareStatement(sql)) {
+            bindDraft(ps, secretCipher, value);
+            if (ps.executeUpdate() != 1) {
+                throw new IllegalStateException("notification outbox insert did not affect one row");
+            }
+        }
+    }
+
+    /**
+     * Atomically promote pending outbox rows into the ordered journal. The publish fence is held in the same
+     * transaction as row locking, journal inserts and outbox deletes, so concurrent replicas cannot duplicate a row
+     * and a crash cannot leave a deleted outbox row without its journal event.
+     */
+    @Override
+    public int dispatchPending(int limit) throws Exception {
+        if (limit <= 0) return 0;
+        try (Connection c = dataSource.getConnection()) {
+            boolean previousAutoCommit = c.getAutoCommit();
+            c.setAutoCommit(false);
+            try {
+                lockPublishFence(c);
+                List<OutboxEntry> pending = readOutboxForUpdate(c, limit);
+                if (pending.isEmpty()) {
+                    c.commit();
+                    return 0;
+                }
+                try (PreparedStatement delete = c.prepareStatement(
+                        "DELETE FROM clever_notification_outbox WHERE id=?")) {
+                    for (OutboxEntry entry : pending) {
+                        insertEvent(c, secretCipher, entry.event());
+                        delete.setLong(1, entry.id());
+                        if (delete.executeUpdate() != 1) {
+                            throw new IllegalStateException(
+                                    "notification outbox row disappeared while dispatching: " + entry.id());
+                        }
+                    }
+                }
+                c.commit();
+                return pending.size();
+            } catch (Exception e) {
+                c.rollback();
+                throw e;
+            } finally {
+                c.setAutoCommit(previousAutoCommit);
+            }
+        }
+    }
+
+    private List<OutboxEntry> readOutboxForUpdate(Connection c, int limit) throws Exception {
+        List<OutboxEntry> result = new ArrayList<>(Math.min(limit, 256));
+        try (PreparedStatement ps = c.prepareStatement(
+                "SELECT * FROM clever_notification_outbox ORDER BY id FOR UPDATE")) {
+            ps.setMaxRows(limit);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    result.add(new OutboxEntry(rs.getLong("id"), readDraft(rs)));
+                }
+            }
+        }
+        return List.copyOf(result);
+    }
+
+    private NotificationEventDraft readDraft(ResultSet rs) throws Exception {
+        String payloadEnc = rs.getString("payload_enc");
+        JsonNode payload = payloadEnc == null ? null : JSON.readTree(secretCipher.decrypt(payloadEnc));
+        return new NotificationEventDraft(
+                NotificationEventType.parse(rs.getString("event_type")),
+                rs.getString("required_permission"),
+                Visibility.parse(rs.getString("visibility")),
+                rs.getString("team_id"),
+                rs.getString("owner_id"),
+                rs.getString("subject_id"),
+                rs.getString("gateway_id"),
+                rs.getString("entity_id"),
+                decryptNullable(rs.getString("entity_key_enc")),
+                parseServerIds(rs.getString("server_ids_json")),
+                payload,
+                rs.getLong("created_at"));
+    }
+
+    private static long insertEvent(Connection c, SecretCipher secretCipher, NotificationEventDraft value)
+            throws Exception {
+        String sql = """
+                INSERT INTO clever_notification_event
+                (event_type,required_permission,visibility,team_id,owner_id,subject_id,gateway_id,entity_id,
+                 entity_key_enc,server_ids_json,payload_enc,created_at)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+                """;
+        try (PreparedStatement ps = c.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)) {
+            bindDraft(ps, secretCipher, value);
+            if (ps.executeUpdate() != 1) {
+                throw new IllegalStateException("notification event insert did not affect one row");
+            }
+            try (ResultSet keys = ps.getGeneratedKeys()) {
+                if (!keys.next()) {
+                    throw new IllegalStateException("database did not return notification sequence");
+                }
+                return keys.getLong(1);
+            }
+        }
+    }
+
+    private static void bindDraft(PreparedStatement ps, SecretCipher secretCipher, NotificationEventDraft value)
+            throws Exception {
+        int i = 1;
+        ps.setString(i++, value.type().name());
+        ps.setString(i++, value.requiredPermission());
+        ps.setString(i++, value.visibility().wireValue());
+        nullable(ps, i++, value.teamId());
+        nullable(ps, i++, value.ownerId());
+        nullable(ps, i++, value.subjectId());
+        nullable(ps, i++, value.gatewayId());
+        nullable(ps, i++, value.entityId());
+        nullable(ps, i++, encryptNullable(secretCipher, value.entityKey()));
+        ps.setString(i++, JSON.writeValueAsString(value.serverIds()));
+        nullable(ps, i++, value.payload() == null
+                ? null : secretCipher.encrypt(JSON.writeValueAsString(value.payload())));
+        ps.setLong(i, value.createdAt());
+    }
+
+    /**
      * Serialize sequence allocation through one database row. Identity/sequence values are allocated before commit
      * on PostgreSQL/MySQL/H2, so concurrent publishers can otherwise commit sequence N+1 before N. A reader that
      * advances its cursor to N+1 would then permanently skip the later-committed N row.
      */
-    private static void lockPublishFence(Connection c) throws Exception {
+    static void lockPublishFence(Connection c) throws Exception {
         try (PreparedStatement ps = c.prepareStatement(
                 "SELECT id FROM clever_notification_publish_fence WHERE id=1 FOR UPDATE");
              ResultSet rs = ps.executeQuery()) {
@@ -138,7 +238,7 @@ public final class JdbcNotificationJournal implements NotificationJournal {
                 parseServerIds(rs.getString("server_ids_json")), payload, rs.getLong("created_at"));
     }
 
-    private Set<String> parseServerIds(String json) throws Exception {
+    private static Set<String> parseServerIds(String json) throws Exception {
         if (json == null || json.isBlank()) return Set.of();
         JsonNode node = JSON.readTree(json);
         if (!node.isArray()) throw new IllegalStateException("invalid server_ids_json in notification journal");
@@ -147,7 +247,7 @@ public final class JdbcNotificationJournal implements NotificationJournal {
         return Set.copyOf(result);
     }
 
-    private String encryptNullable(String value) {
+    private static String encryptNullable(SecretCipher secretCipher, String value) {
         return value == null || value.isBlank() ? null : secretCipher.encrypt(value);
     }
 
@@ -158,4 +258,6 @@ public final class JdbcNotificationJournal implements NotificationJournal {
     private static void nullable(PreparedStatement ps, int index, String value) throws Exception {
         if (value == null) ps.setNull(index, Types.VARCHAR); else ps.setString(index, value);
     }
+
+    private record OutboxEntry(long id, NotificationEventDraft event) {}
 }

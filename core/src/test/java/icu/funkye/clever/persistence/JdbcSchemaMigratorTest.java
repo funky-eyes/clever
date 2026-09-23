@@ -30,6 +30,7 @@ class JdbcSchemaMigratorTest {
         assertTaskExpiryIndexes(ds);
         assertPasswordResetSchema(ds);
         assertNotificationPublishFence(ds);
+        assertNotificationOutbox(ds);
         assertMigrationHistory(ds);
     }
 
@@ -48,6 +49,8 @@ class JdbcSchemaMigratorTest {
         assertProviderNeutralTaskBinding(ds);
         assertTaskExpiryIndexes(ds);
         assertPasswordResetSchema(ds);
+        assertNotificationPublishFence(ds);
+        assertNotificationOutbox(ds);
         assertMigrationHistory(ds);
     }
 
@@ -192,7 +195,18 @@ class JdbcSchemaMigratorTest {
             assertThat(rs.getInt(1)).isEqualTo(13);
             assertThat(rs.next()).isTrue();
             assertThat(rs.getInt(1)).isEqualTo(14);
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getInt(1)).isEqualTo(15);
             assertThat(rs.next()).isFalse();
+        }
+    }
+
+    private static void assertNotificationOutbox(DataSource ds) throws Exception {
+        try (Connection c = ds.getConnection(); Statement s = c.createStatement();
+             ResultSet rs = s.executeQuery(
+                     "SELECT event_type,required_permission,visibility,server_ids_json,created_at "
+                             + "FROM clever_notification_outbox WHERE 1=0")) {
+            assertThat(rs.getMetaData().getColumnCount()).isEqualTo(5);
         }
     }
 

@@ -1,0 +1,112 @@
+package icu.funkye.clever.subscriptions;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.zaxxer.hikari.HikariConfig;
+import com.zaxxer.hikari.HikariDataSource;
+import icu.funkye.clever.persistence.JdbcSchemaMigrator;
+import icu.funkye.clever.persistence.StandardDatabaseDialect;
+import icu.funkye.clever.persistence.jdbc.JdbcNotificationJournal;
+import icu.funkye.clever.security.SecretCipher;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.Statement;
+import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+class JdbcNotificationOutboxDispatchTest {
+    private HikariDataSource dataSource;
+    private ExecutorService executor;
+    private JdbcNotificationJournal first;
+    private JdbcNotificationJournal second;
+
+    @BeforeEach
+    void setUp() throws Exception {
+        HikariConfig config = new HikariConfig();
+        config.setJdbcUrl("jdbc:h2:mem:notification-outbox;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE");
+        config.setUsername("sa");
+        config.setPassword("");
+        config.setMaximumPoolSize(4);
+        dataSource = new HikariDataSource(config);
+        new JdbcSchemaMigrator(dataSource, StandardDatabaseDialect.POSTGRESQL).migrate();
+        SecretCipher cipher = SecretCipher.fromBase64(Optional.empty());
+        first = new JdbcNotificationJournal(dataSource, cipher);
+        second = new JdbcNotificationJournal(dataSource, cipher);
+        executor = Executors.newFixedThreadPool(2);
+    }
+
+    @AfterEach
+    void tearDown() {
+        if (executor != null) executor.shutdownNow();
+        if (dataSource != null) dataSource.close();
+    }
+
+    @Test
+    void concurrentReplicasDispatchOneOutboxRowExactlyOnce() throws Exception {
+        insertOutbox("gateway-1");
+        CountDownLatch start = new CountDownLatch(1);
+
+        Future<Integer> one = executor.submit(() -> {
+            start.await();
+            return first.dispatchPending(10);
+        });
+        Future<Integer> two = executor.submit(() -> {
+            start.await();
+            return second.dispatchPending(10);
+        });
+        start.countDown();
+
+        assertThat(one.get(5, TimeUnit.SECONDS) + two.get(5, TimeUnit.SECONDS)).isEqualTo(1);
+        assertThat(outboxCount()).isZero();
+
+        var events = first.readAfter(0, 10);
+        assertThat(events).hasSize(1);
+        assertThat(events.getFirst().type()).isEqualTo(NotificationEventType.TOOLS_LIST_CHANGED);
+        assertThat(events.getFirst().gatewayId()).isEqualTo("gateway-1");
+    }
+
+    @Test
+    void journalInsertFailureRollsBackOutboxDelete() throws Exception {
+        insertOutbox("gateway-rollback");
+        try (Connection c = dataSource.getConnection(); Statement s = c.createStatement()) {
+            s.execute("DROP TABLE clever_notification_event");
+        }
+
+        assertThatThrownBy(() -> first.dispatchPending(10)).isInstanceOf(Exception.class);
+        assertThat(outboxCount()).isEqualTo(1);
+    }
+
+    private void insertOutbox(String gatewayId) throws Exception {
+        try (Connection c = dataSource.getConnection();
+             PreparedStatement ps = c.prepareStatement("""
+                     INSERT INTO clever_notification_outbox
+                     (event_type,required_permission,visibility,gateway_id,server_ids_json,created_at)
+                     VALUES (?,?,?,?,?,?)
+                     """)) {
+            ps.setString(1, NotificationEventType.TOOLS_LIST_CHANGED.name());
+            ps.setString(2, NotificationEventType.TOOLS_LIST_CHANGED.defaultPermission());
+            ps.setString(3, "public");
+            ps.setString(4, gatewayId);
+            ps.setString(5, "[]");
+            ps.setLong(6, System.currentTimeMillis());
+            assertThat(ps.executeUpdate()).isEqualTo(1);
+        }
+    }
+
+    private int outboxCount() throws Exception {
+        try (Connection c = dataSource.getConnection(); Statement s = c.createStatement();
+             ResultSet rs = s.executeQuery("SELECT COUNT(*) FROM clever_notification_outbox")) {
+            assertThat(rs.next()).isTrue();
+            return rs.getInt(1);
+        }
+    }
+}

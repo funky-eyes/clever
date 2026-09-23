@@ -116,7 +116,9 @@ public final class JdbcSchemaMigrator {
                             ensureColumn(connection, "clever_provider_task_binding", "source_entity_version", "BIGINT");
                         }),
                         new JdbcMigration(14, "serialize notification journal publication",
-                                JdbcSchemaMigrator.this::createNotificationPublishFenceTable));
+                                JdbcSchemaMigrator.this::createNotificationPublishFenceTable),
+                        new JdbcMigration(15, "transactional notification outbox",
+                                JdbcSchemaMigrator.this::createNotificationOutboxTable));
             }
         };
     }
@@ -275,6 +277,26 @@ public final class JdbcSchemaMigrator {
              ResultSet rs = ps.executeQuery()) {
             return rs.next();
         }
+    }
+
+    private void createNotificationOutboxTable(Connection connection) throws SQLException {
+        execute(connection, ("""
+                CREATE TABLE IF NOT EXISTS clever_notification_outbox (
+                  id %s,
+                  event_type VARCHAR(64) NOT NULL,
+                  required_permission VARCHAR(128) NOT NULL,
+                  visibility VARCHAR(16) NOT NULL,
+                  team_id VARCHAR(64),
+                  owner_id VARCHAR(64),
+                  subject_id VARCHAR(512),
+                  gateway_id VARCHAR(36),
+                  entity_id VARCHAR(64),
+                  entity_key_enc TEXT,
+                  server_ids_json TEXT NOT NULL,
+                  payload_enc TEXT,
+                  created_at BIGINT NOT NULL
+                )
+                """).formatted(dialect.generatedBigintPrimaryKey()));
     }
 
     private void createAppBridgeSessionTable(Connection connection) throws SQLException {
