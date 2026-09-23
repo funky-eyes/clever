@@ -111,9 +111,20 @@ public final class RegistryChangePublisher {
     }
 
     public void publishGatewayImpact(GatewayRecord gateway, GatewayImpact impact) throws Exception {
-        if (!impact.toolIds().isEmpty()) toolsChanged(gateway, impact.toolServerIds());
-        if (!impact.resourceIds().isEmpty()) resourcesChanged(gateway, impact.resourceServerIds());
-        if (!impact.promptIds().isEmpty()) promptsChanged(gateway, impact.promptServerIds());
+        Exception failure = null;
+        if (!impact.toolIds().isEmpty()) {
+            try { toolsChanged(gateway, impact.toolServerIds()); }
+            catch (Exception e) { failure = appendFailure(failure, e); }
+        }
+        if (!impact.resourceIds().isEmpty()) {
+            try { resourcesChanged(gateway, impact.resourceServerIds()); }
+            catch (Exception e) { failure = appendFailure(failure, e); }
+        }
+        if (!impact.promptIds().isEmpty()) {
+            try { promptsChanged(gateway, impact.promptServerIds()); }
+            catch (Exception e) { failure = appendFailure(failure, e); }
+        }
+        if (failure != null) throw failure;
     }
 
     /**
@@ -123,9 +134,20 @@ public final class RegistryChangePublisher {
      * cannot leave subscribers with a stale final addition. Successful delete guarantees no Server associations.
      */
     public void publishGatewayRemoval(GatewayRecord gateway) throws Exception {
-        toolsChanged(gateway, Set.of());
-        resourcesChanged(gateway, Set.of());
-        promptsChanged(gateway, Set.of());
+        Exception failure = null;
+        try { toolsChanged(gateway, Set.of()); }
+        catch (Exception e) { failure = appendFailure(failure, e); }
+        try { resourcesChanged(gateway, Set.of()); }
+        catch (Exception e) { failure = appendFailure(failure, e); }
+        try { promptsChanged(gateway, Set.of()); }
+        catch (Exception e) { failure = appendFailure(failure, e); }
+        if (failure != null) throw failure;
+    }
+
+    private static Exception appendFailure(Exception first, Exception next) {
+        if (first == null) return next;
+        first.addSuppressed(next);
+        return first;
     }
 
     /** Publish a change that exists only in one Virtual Server's association view. */
