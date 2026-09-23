@@ -42,7 +42,9 @@ public final class JdbcSecretReencryptionService implements SecretMaintenance {
             new SecretColumn("clever_provider_task_binding", List.of("id"), "provider_task_id_enc"),
             new SecretColumn("clever_task_binding", List.of("id"), "upstream_task_id_enc"),
             new SecretColumn("clever_notification_event", List.of("sequence"), "entity_key_enc"),
-            new SecretColumn("clever_notification_event", List.of("sequence"), "payload_enc")
+            new SecretColumn("clever_notification_event", List.of("sequence"), "payload_enc"),
+            new SecretColumn("clever_notification_outbox", List.of("id"), "entity_key_enc"),
+            new SecretColumn("clever_notification_outbox", List.of("id"), "payload_enc")
     );
 
     private final DataSource dataSource;

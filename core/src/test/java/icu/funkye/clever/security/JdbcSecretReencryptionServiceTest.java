@@ -79,6 +79,45 @@ final class JdbcSecretReencryptionServiceTest {
     }
 
     @Test
+    void rotatesPendingNotificationOutboxBeforeHistoricalKeyRetirement() throws Exception {
+        DataSource ds = dataSource("secret-outbox-rotation");
+        SecretCipher oldCipher = SecretCipher.forTest(OLD);
+        SecretCipher rotated = SecretCipher.forTest(NEW, OLD);
+        migrateAndInsertPrincipal(ds);
+
+        try (Connection c = ds.getConnection(); PreparedStatement ps = c.prepareStatement("""
+                INSERT INTO clever_notification_outbox
+                (event_type,required_permission,visibility,entity_id,entity_key_enc,server_ids_json,payload_enc,created_at)
+                VALUES ('TOOLS_LIST_CHANGED','tools.read','private','tool-1',?,'[]',?,1)
+                """)) {
+            ps.setString(1, oldCipher.encrypt("tool-name"));
+            ps.setString(2, oldCipher.encrypt("{\"changed\":true}"));
+            assertThat(ps.executeUpdate()).isEqualTo(1);
+        }
+
+        JdbcSecretReencryptionService service = new JdbcSecretReencryptionService(ds, rotated);
+        assertThat(service.inspect()).filteredOn(value -> value.staleCount() > 0)
+                .extracting(value -> value.table() + "." + value.column())
+                .containsExactlyInAnyOrder(
+                        "clever_notification_outbox.entity_key_enc",
+                        "clever_notification_outbox.payload_enc");
+        assertThat(service.staleSecretCount()).isEqualTo(2);
+
+        JdbcSecretReencryptionService.RotationReport report = service.reencryptBatch(100);
+        assertThat(report.staleBefore()).isEqualTo(2);
+        assertThat(report.reencrypted()).isEqualTo(2);
+        assertThat(report.staleAfter()).isZero();
+        assertThat(service.migrationComplete()).isTrue();
+
+        assertEncryptedValue(ds, rotated,
+                "SELECT entity_key_enc FROM clever_notification_outbox WHERE entity_id='tool-1'",
+                "tool-name");
+        assertEncryptedValue(ds, rotated,
+                "SELECT payload_enc FROM clever_notification_outbox WHERE entity_id='tool-1'",
+                "{\"changed\":true}");
+    }
+
+    @Test
     void undecryptableCiphertextRollsBackTheCurrentColumnBatch() throws Exception {
         DataSource ds = dataSource("secret-rollback");
         SecretCipher oldCipher = SecretCipher.forTest(OLD);
@@ -128,7 +167,7 @@ final class JdbcSecretReencryptionServiceTest {
         SecretMaintenance.WriteFenceResult wide = service.widenWriteFenceToConfiguredKeyring();
         assertThat(wide.mode()).isEqualTo("keyring");
         assertThat(wide.legacyV1Allowed()).isTrue();
-        assertThat(wide.protectedColumns()).isEqualTo(17);
+        assertThat(wide.protectedColumns()).isEqualTo(19);
         assertThat(wide.retirementReady()).isFalse();
         setGatewaySecret(ds, "gateway-1", oldCipher.encrypt("historical-v2"));
         setGatewaySecret(ds, "gateway-1", legacyV1(OLD, "historical-v1"));
@@ -138,7 +177,7 @@ final class JdbcSecretReencryptionServiceTest {
         assertThat(narrow.mode()).isEqualTo("current");
         assertThat(narrow.allowedKeyIds()).containsExactly(rotated.currentKeyId());
         assertThat(narrow.legacyV1Allowed()).isFalse();
-        assertThat(narrow.protectedColumns()).isEqualTo(17);
+        assertThat(narrow.protectedColumns()).isEqualTo(19);
         assertThat(narrow.retirementReady()).isTrue();
 
         assertThatThrownBy(() -> setGatewaySecret(ds, "gateway-1", oldCipher.encrypt("blocked-old-v2")))
