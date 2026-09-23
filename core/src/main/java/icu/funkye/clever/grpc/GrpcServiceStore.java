@@ -11,6 +11,14 @@ public interface GrpcServiceStore {
     GrpcServiceRecord create(GrpcServiceRecord service) throws Exception;
     GrpcServiceRecord update(GrpcServiceRecord service, long expectedVersion) throws Exception;
     boolean delete(String id) throws Exception;
+
+    /** Delete only the exact authorized version. JDBC implementations also fence Virtual Server associations. */
+    default boolean deleteIfVersion(String id, long expectedVersion) throws Exception {
+        Optional<GrpcServiceRecord> current = get(id);
+        if (current.isEmpty() || current.get().version() != expectedVersion) return false;
+        return delete(id);
+    }
+
     Optional<GrpcDiscoverySnapshot> discovery(String serviceId) throws Exception;
     GrpcDiscoverySnapshot saveDiscovery(GrpcDiscoverySnapshot snapshot) throws Exception;
 }
