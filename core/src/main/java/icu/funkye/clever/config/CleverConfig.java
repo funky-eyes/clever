@@ -158,8 +158,17 @@ public record CleverConfig(
         if (notificationJournalRetention.isNegative() || notificationJournalRetention.isZero()) {
             throw new IllegalArgumentException("notificationJournalRetention must be positive");
         }
+        validateSubscriptionJournalRetention(subscriptionMaxLifetime, notificationJournalRetention);
         if (taskPollLease.isNegative() || taskPollLease.isZero()) {
             throw new IllegalArgumentException("taskPollLease must be positive");
+        }
+    }
+
+    static void validateSubscriptionJournalRetention(
+            Duration subscriptionMaxLifetime, Duration notificationJournalRetention) {
+        if (notificationJournalRetention.compareTo(subscriptionMaxLifetime) < 0) {
+            throw new IllegalArgumentException(
+                    "notificationJournalRetention must be >= subscriptionMaxLifetime");
         }
     }
 
