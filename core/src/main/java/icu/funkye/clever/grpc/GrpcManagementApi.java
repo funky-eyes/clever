@@ -40,7 +40,6 @@ public final class GrpcManagementApi {
     private static final long MAX_TIMEOUT_MS = 5L * 60 * 1000;
     private static final long MAX_MESSAGE_BYTES = 64L * 1024 * 1024;
     private final GrpcServiceStore store;
-    private final ServerStore servers;
     private final AuthService auth;
     private final IdentityStore identities;
     private final UpstreamTargetPolicy targetPolicy;
@@ -70,7 +69,6 @@ public final class GrpcManagementApi {
                              UpstreamTargetPolicy targetPolicy, GrpcReflectionService reflection,
                              RegistryChangePublisher changes, AuditTrailService audit) {
         this.store = Objects.requireNonNull(store, "store");
-        this.servers = servers;
         this.auth = Objects.requireNonNull(auth, "auth");
         this.identities = Objects.requireNonNull(identities, "identities");
         this.targetPolicy = Objects.requireNonNull(targetPolicy, "targetPolicy");
