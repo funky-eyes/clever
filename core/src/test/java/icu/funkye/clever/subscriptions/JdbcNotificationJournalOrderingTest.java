@@ -107,6 +107,54 @@ class JdbcNotificationJournalOrderingTest {
     }
 
     @Test
+    void concurrentRetentionReplicasAdvanceWithoutSelectingSameRow() throws Exception {
+        JdbcNotificationJournal plain = new JdbcNotificationJournal(
+                dataSource, SecretCipher.fromBase64(Optional.empty()));
+        plain.publish(event("retention-1"));
+        plain.publish(event("retention-2"));
+        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(
+                "UPDATE clever_notification_event SET published_at=1")) {
+            assertThat(ps.executeUpdate()).isEqualTo(2);
+        }
+
+        CountDownLatch firstDeleteReached = new CountDownLatch(1);
+        CountDownLatch releaseFirstDelete = new CountDownLatch(1);
+        AtomicBoolean blockFirstDelete = new AtomicBoolean(true);
+        DataSource intercepted = intercept(dataSource, (sql, method) -> {
+            if ("executeUpdate".equals(method)
+                    && sql.contains("DELETE FROM clever_notification_event WHERE sequence=? AND published_at<?")
+                    && blockFirstDelete.compareAndSet(true, false)) {
+                firstDeleteReached.countDown();
+                if (!releaseFirstDelete.await(5, TimeUnit.SECONDS)) {
+                    throw new IllegalStateException("Timed out waiting to release first retention delete");
+                }
+            }
+        });
+        JdbcNotificationJournal firstReplica = new JdbcNotificationJournal(
+                intercepted, SecretCipher.fromBase64(Optional.empty()));
+        JdbcNotificationJournal secondReplica = new JdbcNotificationJournal(
+                dataSource, SecretCipher.fromBase64(Optional.empty()));
+
+        Future<Integer> first = executor.submit(() -> firstReplica.deleteOlderThan(2L, 1));
+        assertThat(firstDeleteReached.await(5, TimeUnit.SECONDS)).isTrue();
+
+        Future<Integer> second = executor.submit(() -> secondReplica.deleteOlderThan(2L, 1));
+        assertThatThrownBy(() -> second.get(150, TimeUnit.MILLISECONDS))
+                .isInstanceOf(TimeoutException.class);
+
+        releaseFirstDelete.countDown();
+
+        assertThat(first.get(5, TimeUnit.SECONDS)).isEqualTo(1);
+        assertThat(second.get(5, TimeUnit.SECONDS)).isEqualTo(1);
+        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(
+                "SELECT COUNT(*) FROM clever_notification_event WHERE published_at<2");
+             var rs = ps.executeQuery()) {
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getInt(1)).isZero();
+        }
+    }
+
+    @Test
     void listChangedDropsUnusedEntityKeyAndWorksWithoutEncryptionKey() throws Exception {
         JdbcNotificationJournal journal = new JdbcNotificationJournal(
                 dataSource, SecretCipher.fromBase64(Optional.empty()));
