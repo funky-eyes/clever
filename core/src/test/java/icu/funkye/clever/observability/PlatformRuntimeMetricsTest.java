@@ -33,7 +33,7 @@ class PlatformRuntimeMetricsTest {
         metrics.subscriptionClosed();
         metrics.notificationOutboxDispatched(7);
         metrics.notificationOutboxDispatchFailed();
-        metrics.notificationOutboxStatus(3, 1_000L, 6_000L);
+        metrics.notificationOutboxStatus(3, 1, 1_000L, 6_000L);
         metrics.telemetrySpanEnqueued();
         metrics.telemetrySpansExported(1);
         metrics.observeJdbcConnectionAcquire("success", metrics.startTimer());
@@ -68,6 +68,7 @@ class PlatformRuntimeMetricsTest {
         assertThat(text).contains("clever_notification_outbox_dispatched_total 7");
         assertThat(text).contains("clever_notification_outbox_dispatch_failures_total 1");
         assertThat(text).contains("clever_notification_outbox_pending 3");
+        assertThat(text).contains("clever_notification_outbox_deferred 1");
         assertThat(text).contains("clever_notification_outbox_oldest_age_seconds 5");
         assertThat(text).contains("clever_telemetry_spans_enqueued_total 1");
         assertThat(text).contains("clever_telemetry_spans_exported_total 1");

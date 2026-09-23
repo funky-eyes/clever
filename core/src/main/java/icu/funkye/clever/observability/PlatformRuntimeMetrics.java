@@ -73,6 +73,7 @@ public final class PlatformRuntimeMetrics {
     private final LongAdder notificationOutboxDispatched = new LongAdder();
     private final LongAdder notificationOutboxDispatchFailures = new LongAdder();
     private final AtomicLong notificationOutboxPending = new AtomicLong();
+    private final AtomicLong notificationOutboxDeferred = new AtomicLong();
     private final AtomicLong notificationOutboxOldestAgeMillis = new AtomicLong();
 
     private final LongAdder executorSubmitted = new LongAdder();
@@ -233,10 +234,12 @@ public final class PlatformRuntimeMetrics {
         if (enabled) notificationOutboxDispatchFailures.increment();
     }
 
-    public void notificationOutboxStatus(long pending, Long oldestCreatedAt, long sampledAt) {
+    public void notificationOutboxStatus(long pending, long deferred, Long oldestCreatedAt, long sampledAt) {
         if (!enabled) return;
-        notificationOutboxPending.set(Math.max(0L, pending));
-        long ageMillis = pending <= 0 || oldestCreatedAt == null
+        long normalizedPending = Math.max(0L, pending);
+        notificationOutboxPending.set(normalizedPending);
+        notificationOutboxDeferred.set(Math.max(0L, Math.min(normalizedPending, deferred)));
+        long ageMillis = normalizedPending <= 0 || oldestCreatedAt == null
                 ? 0L : Math.max(0L, sampledAt - oldestCreatedAt);
         notificationOutboxOldestAgeMillis.set(ageMillis);
     }
@@ -456,6 +459,9 @@ public final class PlatformRuntimeMetrics {
         scalarGauge(out, "clever_notification_outbox_pending",
                 "Durable notification outbox rows pending journal promotion.",
                 notificationOutboxPending.get());
+        scalarGauge(out, "clever_notification_outbox_deferred",
+                "Pending notification outbox rows currently deferred after a decode failure.",
+                notificationOutboxDeferred.get());
         scalarGauge(out, "clever_notification_outbox_oldest_age_seconds",
                 "Age in seconds of the oldest pending durable notification outbox row.",
                 notificationOutboxOldestAgeMillis.get() / 1000.0d);

@@ -14,7 +14,7 @@ public interface NotificationJournal {
 
     /** Snapshot used only for low-cardinality operational diagnostics. */
     default NotificationOutboxStatus outboxStatus() throws Exception {
-        return new NotificationOutboxStatus(0L, null);
+        return new NotificationOutboxStatus(0L, 0L, null);
     }
 
     List<NotificationEvent> readAfter(long sequence, int limit) throws Exception;
@@ -33,9 +33,12 @@ public interface NotificationJournal {
         return deleteOlderThan(publishedAtExclusive);
     }
 
-    record NotificationOutboxStatus(long pending, Long oldestCreatedAt) {
+    record NotificationOutboxStatus(long pending, long deferred, Long oldestCreatedAt) {
         public NotificationOutboxStatus {
             if (pending < 0) throw new IllegalArgumentException("pending must be non-negative");
+            if (deferred < 0 || deferred > pending) {
+                throw new IllegalArgumentException("deferred must be in [0,pending]");
+            }
             if (pending == 0) oldestCreatedAt = null;
         }
     }

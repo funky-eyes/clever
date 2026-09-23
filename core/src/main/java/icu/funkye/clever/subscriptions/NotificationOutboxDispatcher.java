@@ -82,7 +82,7 @@ public final class NotificationOutboxDispatcher implements AutoCloseable {
         try {
             NotificationJournal.NotificationOutboxStatus status = journal.outboxStatus();
             metrics.notificationOutboxStatus(
-                    status.pending(), status.oldestCreatedAt(), System.currentTimeMillis());
+                    status.pending(), status.deferred(), status.oldestCreatedAt(), System.currentTimeMillis());
         } catch (Exception e) {
             // Dispatch health already records failures. Keep the last good gauges rather than publishing false zeros.
             LOG.debug("Notification outbox status sampling failed", e);
