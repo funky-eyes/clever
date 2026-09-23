@@ -52,6 +52,7 @@ class JdbcSchemaMigratorTest {
         assertPasswordResetSchema(ds);
         assertNotificationPublishFence(ds);
         assertNotificationOutbox(ds);
+        assertNotificationJournalRetentionClock(ds);
         assertMigrationHistory(ds);
     }
 
