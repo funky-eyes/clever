@@ -72,13 +72,39 @@ public final class JdbcA2AAgentStore implements A2AAgentStore {
                 passthrough_headers_json=?,auth_type=?,auth_config_enc=?,tags_json=?,timeout_ms=?,enabled=?,visibility=?,
                 team_id=?,owner_id=?,updated_at=?,version=version+1 WHERE id=? AND version=?
                 """;
-        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
-            int i = bindMutable(ps, agent, 1);
-            ps.setLong(i++, agent.updatedAt());
-            ps.setString(i++, agent.id());
-            ps.setLong(i, expectedVersion);
-            if (ps.executeUpdate() != 1) throw new IllegalStateException(
-                    "A2A agent version conflict or missing entity: id=" + agent.id() + ", expectedVersion=" + expectedVersion);
+        try (Connection c = dataSource.getConnection()) {
+            boolean auto = c.getAutoCommit();
+            c.setAutoCommit(false);
+            try {
+                JdbcServerAssociationScopeGuard.ScopeVersion current =
+                        JdbcServerAssociationScopeGuard.lockScopeVersion(c, "clever_a2a_agent", agent.id());
+                if (current == null || current.version() != expectedVersion) {
+                    throw new IllegalStateException(
+                            "A2A agent version conflict or missing entity: id=" + agent.id()
+                                    + ", expectedVersion=" + expectedVersion);
+                }
+                JdbcServerAssociationScopeGuard.validateScopeMutation(
+                        c, "a2a", "A2A agent", agent.id(), current,
+                        agent.visibility(), agent.teamId(), agent.ownerId());
+
+                try (PreparedStatement ps = c.prepareStatement(sql)) {
+                    int i = bindMutable(ps, agent, 1);
+                    ps.setLong(i++, agent.updatedAt());
+                    ps.setString(i++, agent.id());
+                    ps.setLong(i, expectedVersion);
+                    if (ps.executeUpdate() != 1) {
+                        throw new IllegalStateException(
+                                "A2A agent version conflict or missing entity: id=" + agent.id()
+                                        + ", expectedVersion=" + expectedVersion);
+                    }
+                }
+                c.commit();
+            } catch (Exception e) {
+                try { c.rollback(); } catch (Exception rollback) { e.addSuppressed(rollback); }
+                throw e;
+            } finally {
+                c.setAutoCommit(auto);
+            }
         }
         return get(agent.id()).orElseThrow();
     }
