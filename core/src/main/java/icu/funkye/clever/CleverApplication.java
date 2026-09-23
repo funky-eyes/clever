@@ -149,7 +149,7 @@ public final class CleverApplication {
         TaskCleanupService taskCleanup = new TaskCleanupService(taskStore, TaskCleanupSettings.fromSystem());
         NotificationJournal notificationJournal = stores.require(NotificationJournal.class);
         NotificationOutboxDispatcher notificationOutboxDispatcher = new NotificationOutboxDispatcher(
-                notificationJournal, NotificationOutboxDispatcherSettings.fromSystem(), platformMetrics);
+                notificationJournal, NotificationOutboxDispatcherSettings.fromSystem());
         NotificationJournalRetentionService notificationJournalRetention =
                 new NotificationJournalRetentionService(
                         notificationJournal, config.notificationJournalRetention());

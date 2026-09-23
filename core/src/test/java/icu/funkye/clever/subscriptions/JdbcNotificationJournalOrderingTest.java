@@ -106,6 +106,40 @@ class JdbcNotificationJournalOrderingTest {
                 .containsExactly("first", "second");
     }
 
+    @Test
+    void listChangedDropsUnusedEntityKeyAndWorksWithoutEncryptionKey() throws Exception {
+        JdbcNotificationJournal journal = new JdbcNotificationJournal(
+                dataSource, SecretCipher.fromBase64(Optional.empty()));
+        NotificationEventDraft draft = new NotificationEventDraft(
+                NotificationEventType.TOOLS_LIST_CHANGED,
+                "tools.read",
+                Visibility.PUBLIC,
+                null,
+                null,
+                null,
+                null,
+                "tool-1",
+                "sensitive-tool-name",
+                Set.of(),
+                null,
+                System.currentTimeMillis());
+
+        long sequence = journal.publish(draft);
+
+        NotificationEvent persisted = journal.readAfter(sequence - 1, 10).getFirst();
+        assertThat(persisted.entityId()).isEqualTo("tool-1");
+        assertThat(persisted.entityKey()).isNull();
+        try (Connection c = dataSource.getConnection();
+             PreparedStatement ps = c.prepareStatement(
+                     "SELECT entity_key_enc FROM clever_notification_event WHERE sequence=?")) {
+            ps.setLong(1, sequence);
+            try (var rs = ps.executeQuery()) {
+                assertThat(rs.next()).isTrue();
+                assertThat(rs.getString(1)).isNull();
+            }
+        }
+    }
+
     private static NotificationEventDraft event(String id) {
         return new NotificationEventDraft(
                 NotificationEventType.TOOLS_LIST_CHANGED,

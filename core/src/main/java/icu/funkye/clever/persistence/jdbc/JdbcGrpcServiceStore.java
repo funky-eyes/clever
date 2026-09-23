@@ -39,7 +39,7 @@ public final class JdbcGrpcServiceStore implements GrpcServiceStore {
 
     @Override
     public boolean supportsTransactionalNotifications() {
-        return cipher.configured();
+        return true;
     }
 
     @Override

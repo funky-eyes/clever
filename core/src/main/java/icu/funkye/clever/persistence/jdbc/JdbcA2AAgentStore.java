@@ -35,7 +35,7 @@ public final class JdbcA2AAgentStore implements A2AAgentStore {
 
     @Override
     public boolean supportsTransactionalNotifications() {
-        return cipher.configured();
+        return true;
     }
 
     @Override

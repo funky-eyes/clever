@@ -3,7 +3,6 @@ package icu.funkye.clever.subscriptions;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.List;
@@ -46,24 +45,6 @@ class NotificationOutboxDispatcherTest {
     }
 
     @Test
-    void safeCyclePublishesDispatchAndBacklogMetrics() {
-        RecordingJournal journal = new RecordingJournal(2);
-        journal.status = new NotificationJournal.NotificationOutboxStatus(3, System.currentTimeMillis() - 5_000L);
-        PlatformRuntimeMetrics metrics = new PlatformRuntimeMetrics();
-        NotificationOutboxDispatcher dispatcher = new NotificationOutboxDispatcher(
-                journal, new NotificationOutboxDispatcherSettings(Duration.ofSeconds(1), 4, 1), metrics);
-
-        dispatcher.runSafely();
-
-        String text = metrics.prometheus();
-        assertThat(text).contains("clever_notification_outbox_dispatched_total 2");
-        assertThat(text).contains("clever_notification_outbox_dispatch_failures_total 0");
-        assertThat(text).contains("clever_notification_outbox_pending 3");
-        assertThat(text).contains("clever_notification_outbox_oldest_age_seconds ");
-        dispatcher.close();
-    }
-
-    @Test
     void settingsFailClosedOnUnboundedOrNonPositiveValues() {
         assertThatThrownBy(() -> new NotificationOutboxDispatcherSettings(Duration.ZERO, 1, 1))
                 .isInstanceOf(IllegalArgumentException.class);
@@ -76,8 +57,6 @@ class NotificationOutboxDispatcherTest {
     private static final class RecordingJournal implements NotificationJournal {
         private final Queue<Integer> counts = new ArrayDeque<>();
         private int dispatchCalls;
-        private NotificationJournal.NotificationOutboxStatus status =
-                new NotificationJournal.NotificationOutboxStatus(0, null);
 
         private RecordingJournal(Integer... counts) {
             this.counts.addAll(List.of(counts));
@@ -87,11 +66,6 @@ class NotificationOutboxDispatcherTest {
         public int dispatchPending(int limit) {
             dispatchCalls++;
             return counts.isEmpty() ? 0 : counts.remove();
-        }
-
-        @Override
-        public NotificationJournal.NotificationOutboxStatus outboxStatus() {
-            return status;
         }
 
         @Override public long publish(NotificationEventDraft event) { return 0L; }

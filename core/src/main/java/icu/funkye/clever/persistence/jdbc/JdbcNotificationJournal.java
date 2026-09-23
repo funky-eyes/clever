@@ -186,7 +186,10 @@ public final class JdbcNotificationJournal implements NotificationJournal {
         nullable(ps, i++, value.subjectId());
         nullable(ps, i++, value.gatewayId());
         nullable(ps, i++, value.entityId());
-        nullable(ps, i++, encryptNullable(secretCipher, value.entityKey()));
+        // list_changed notifications never consume entityKey. Persisting Tool names / Resource URIs / Prompt names
+        // here only creates an unnecessary encryption-key dependency for durable invalidation.
+        String persistedEntityKey = isListChange(value.type()) ? null : value.entityKey();
+        nullable(ps, i++, encryptNullable(secretCipher, persistedEntityKey));
         ps.setString(i++, JSON.writeValueAsString(value.serverIds()));
         nullable(ps, i++, value.payload() == null
                 ? null : secretCipher.encrypt(JSON.writeValueAsString(value.payload())));
@@ -292,6 +295,12 @@ public final class JdbcNotificationJournal implements NotificationJournal {
                 rs.getString("team_id"), rs.getString("owner_id"), rs.getString("subject_id"),
                 rs.getString("gateway_id"), rs.getString("entity_id"), decryptNullable(rs.getString("entity_key_enc")),
                 parseServerIds(rs.getString("server_ids_json")), payload, rs.getLong("created_at"));
+    }
+
+    private static boolean isListChange(NotificationEventType type) {
+        return type == NotificationEventType.TOOLS_LIST_CHANGED
+                || type == NotificationEventType.RESOURCES_LIST_CHANGED
+                || type == NotificationEventType.PROMPTS_LIST_CHANGED;
     }
 
     private static Set<String> parseServerIds(String json) throws Exception {

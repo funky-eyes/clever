@@ -16,12 +16,15 @@ import org.junit.jupiter.api.Test;
 
 class JdbcLocalToolNotificationCapabilityTest {
     @Test
-    void transactionalToolNotificationsRemainDisabledWithoutEncryptionKey() {
+    void listChangedTransactionalNotificationsDoNotRequireEncryptionKey() {
         JdbcLocalCatalogStore store = new JdbcLocalCatalogStore(
                 new DriverManagerDataSource("jdbc:h2:mem:unused"),
                 SecretCipher.fromBase64(Optional.empty()));
 
-        assertThat(store.supportsTransactionalToolNotifications()).isFalse();
+        assertThat(store.supportsTransactionalToolNotifications()).isTrue();
+        assertThat(store.supportsTransactionalBatchNotifications()).isTrue();
+        assertThat(store.supportsTransactionalResourceNotifications()).isTrue();
+        assertThat(store.supportsTransactionalPromptNotifications()).isTrue();
     }
 
     private record DriverManagerDataSource(String url) implements DataSource {

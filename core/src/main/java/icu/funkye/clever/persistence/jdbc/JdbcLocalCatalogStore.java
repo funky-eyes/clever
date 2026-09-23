@@ -77,9 +77,7 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
 
     @Override
     public boolean supportsTransactionalToolNotifications() {
-        // Local list_changed rows encrypt entity_key (the Tool name). Without a configured key, keep the legacy
-        // best-effort post-commit publisher so catalog writes do not suddenly depend on notification encryption.
-        return secretCipher.configured();
+        return true;
     }
 
     @Override
@@ -163,7 +161,7 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
 
     @Override
     public boolean supportsTransactionalBatchNotifications() {
-        return secretCipher.configured();
+        return true;
     }
 
     @Override
@@ -331,7 +329,7 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
 
     @Override
     public boolean supportsTransactionalResourceNotifications() {
-        return secretCipher.configured();
+        return true;
     }
 
     @Override
@@ -501,7 +499,7 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
 
     @Override
     public boolean supportsTransactionalPromptNotifications() {
-        return secretCipher.configured();
+        return true;
     }
 
     @Override

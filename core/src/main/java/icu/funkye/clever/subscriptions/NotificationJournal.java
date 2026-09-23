@@ -12,11 +12,6 @@ public interface NotificationJournal {
      */
     default int dispatchPending(int limit) throws Exception { return 0; }
 
-    /** Snapshot used only for low-cardinality operational diagnostics. */
-    default NotificationOutboxStatus outboxStatus() throws Exception {
-        return new NotificationOutboxStatus(0L, null);
-    }
-
     List<NotificationEvent> readAfter(long sequence, int limit) throws Exception;
     long latestSequence() throws Exception;
 
@@ -31,12 +26,5 @@ public interface NotificationJournal {
      */
     default int deleteOlderThan(long publishedAtExclusive, int limit) throws Exception {
         return deleteOlderThan(publishedAtExclusive);
-    }
-
-    record NotificationOutboxStatus(long pending, Long oldestCreatedAt) {
-        public NotificationOutboxStatus {
-            if (pending < 0) throw new IllegalArgumentException("pending must be non-negative");
-            if (pending == 0) oldestCreatedAt = null;
-        }
     }
 }
