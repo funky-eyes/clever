@@ -79,10 +79,10 @@ final class JdbcServerAssociationScopeGuard {
             String entityType,
             String displayType,
             String id,
-            long expectedVersion) throws Exception {
+            Long expectedVersion) throws Exception {
         ScopeVersion current = lockScopeVersion(connection, table, id);
         if (current == null) return null;
-        if (current.version() != expectedVersion) {
+        if (expectedVersion != null && current.version() != expectedVersion.longValue()) {
             throw new IllegalStateException(
                     displayType + " version conflict before delete: id=" + id
                             + ", expectedVersion=" + expectedVersion
