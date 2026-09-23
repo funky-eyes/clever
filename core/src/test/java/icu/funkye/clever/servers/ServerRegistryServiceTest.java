@@ -3,8 +3,13 @@ package icu.funkye.clever.servers;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import icu.funkye.clever.a2a.A2AAgentRecord;
+import icu.funkye.clever.a2a.A2AAgentStore;
 import icu.funkye.clever.auth.CredentialType;
 import icu.funkye.clever.auth.Principal;
+import icu.funkye.clever.grpc.GrpcDiscoverySnapshot;
+import icu.funkye.clever.grpc.GrpcServiceRecord;
+import icu.funkye.clever.grpc.GrpcServiceStore;
 import icu.funkye.clever.registry.PromptRecord;
 import icu.funkye.clever.registry.RegistryStore;
 import icu.funkye.clever.registry.ResourceRecord;
@@ -42,6 +47,53 @@ class ServerRegistryServiceTest {
                         tool.visibility(),
                         tool.teamId(),
                         tool.ownerId()));
+    }
+
+    @Test
+    void createCarriesAuthorizedA2AAndGrpcSnapshotsIntoStore() throws Exception {
+        A2AAgentRecord a2a = new A2AAgentRecord(
+                "a2a-1", "agent", "https://example.com/a2a", "jsonrpc", "1.0",
+                null, List.of(), "open", null, List.of(), null, true,
+                Visibility.PUBLIC, null, "owner-a", 1L, 2L, 5L);
+        GrpcServiceRecord grpc = new GrpcServiceRecord(
+                "grpc-1", "grpc", "dns:///grpc.example.com:443", null,
+                true, true, null, null, null, List.of(), 1000L, 1024L, true,
+                Visibility.PUBLIC, null, "owner-a", 1L, 2L, 9L);
+
+        InMemoryServerStore servers = new InMemoryServerStore(null);
+        ServerRegistryService service = new ServerRegistryService(
+                servers,
+                new EmptyRegistryStore(),
+                null,
+                new FixedA2AAgentStore(a2a),
+                new FixedGrpcServiceStore(grpc));
+
+        ServerRecord created = service.create(
+                new ServerRecord(
+                        "server-a2a-grpc", "server-a2a-grpc", null, null, List.of(), true,
+                        Visibility.PUBLIC, null, "owner-a",
+                        Set.of(), Set.of(), Set.of(), Set.of(a2a.id()), Set.of(grpc.id()),
+                        1L, 2L, 0L),
+                Principal.bootstrap());
+
+        assertThat(created.id()).isEqualTo("server-a2a-grpc");
+        assertThat(servers.associationSnapshots).containsExactlyInAnyOrder(
+                new ServerAssociationSnapshot(
+                        ServerAssociationSnapshot.EntityType.A2A,
+                        a2a.id(),
+                        ServerAssociationSnapshot.Provider.A2A,
+                        a2a.version(),
+                        a2a.visibility(),
+                        a2a.teamId(),
+                        a2a.ownerId()),
+                new ServerAssociationSnapshot(
+                        ServerAssociationSnapshot.EntityType.GRPC,
+                        grpc.id(),
+                        ServerAssociationSnapshot.Provider.GRPC,
+                        grpc.version(),
+                        grpc.visibility(),
+                        grpc.teamId(),
+                        grpc.ownerId()));
     }
 
     @Test
@@ -91,6 +143,54 @@ class ServerRegistryServiceTest {
             return update(server);
         }
         @Override public boolean delete(String id) { return false; }
+    }
+
+    private static final class FixedA2AAgentStore implements A2AAgentStore {
+        private final A2AAgentRecord value;
+
+        private FixedA2AAgentStore(A2AAgentRecord value) {
+            this.value = value;
+        }
+
+        @Override public List<A2AAgentRecord> list(boolean includeInactive) { return List.of(value); }
+        @Override public Optional<A2AAgentRecord> get(String id) {
+            return value.id().equals(id) ? Optional.of(value) : Optional.empty();
+        }
+        @Override public Optional<A2AAgentRecord> findByName(String name) {
+            return value.name().equals(name) ? Optional.of(value) : Optional.empty();
+        }
+        @Override public A2AAgentRecord create(A2AAgentRecord agent) { throw new UnsupportedOperationException(); }
+        @Override public A2AAgentRecord update(A2AAgentRecord agent, long expectedVersion) {
+            throw new UnsupportedOperationException();
+        }
+        @Override public boolean delete(String id) { return false; }
+    }
+
+    private static final class FixedGrpcServiceStore implements GrpcServiceStore {
+        private final GrpcServiceRecord value;
+
+        private FixedGrpcServiceStore(GrpcServiceRecord value) {
+            this.value = value;
+        }
+
+        @Override public List<GrpcServiceRecord> list(boolean includeInactive) { return List.of(value); }
+        @Override public Optional<GrpcServiceRecord> get(String id) {
+            return value.id().equals(id) ? Optional.of(value) : Optional.empty();
+        }
+        @Override public Optional<GrpcServiceRecord> findByName(String name) {
+            return value.name().equals(name) ? Optional.of(value) : Optional.empty();
+        }
+        @Override public GrpcServiceRecord create(GrpcServiceRecord service) {
+            throw new UnsupportedOperationException();
+        }
+        @Override public GrpcServiceRecord update(GrpcServiceRecord service, long expectedVersion) {
+            throw new UnsupportedOperationException();
+        }
+        @Override public boolean delete(String id) { return false; }
+        @Override public Optional<GrpcDiscoverySnapshot> discovery(String serviceId) { return Optional.empty(); }
+        @Override public GrpcDiscoverySnapshot saveDiscovery(GrpcDiscoverySnapshot snapshot) {
+            throw new UnsupportedOperationException();
+        }
     }
 
     private static final class EmptyRegistryStore implements RegistryStore {
