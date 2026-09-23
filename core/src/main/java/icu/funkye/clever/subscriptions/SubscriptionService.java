@@ -35,10 +35,14 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /** MCP 2026-07-28 subscriptions/listen served over one request-scoped SSE response stream. */
 public final class SubscriptionService implements AutoCloseable {
     public static final String SUBSCRIPTION_ID_META_KEY = "io.modelcontextprotocol/subscriptionId";
+    private static final Logger LOG = LoggerFactory.getLogger(SubscriptionService.class);
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final int JOURNAL_BATCH = 256;
 
@@ -53,6 +57,7 @@ public final class SubscriptionService implements AutoCloseable {
     private final PlatformRuntimeMetrics metrics;
     private final AtomicInteger active = new AtomicInteger();
     private final AtomicBoolean closing = new AtomicBoolean();
+    private final AtomicLong nextJournalCleanupAt = new AtomicLong();
 
     public SubscriptionService(AuthService auth, boolean authRequired, RegistryStore registry, ServerStore servers,
                                TaskStore tasks, McpUpstreamClient upstream, NotificationJournal journal,
@@ -133,7 +138,6 @@ public final class SubscriptionService implements AutoCloseable {
         long started = System.currentTimeMillis();
         long deadline = saturatingAdd(started, config.subscriptionMaxLifetime().toMillis());
         long nextHeartbeat = saturatingAdd(started, config.subscriptionHeartbeatInterval().toMillis());
-        long nextCleanup = saturatingAdd(started, Math.min(60_000L, config.notificationJournalRetention().toMillis()));
 
         while (sink.isOpen()) {
             long now = System.currentTimeMillis();
@@ -172,13 +176,25 @@ public final class SubscriptionService implements AutoCloseable {
                 metrics.subscriptionHeartbeat();
                 nextHeartbeat = saturatingAdd(now, config.subscriptionHeartbeatInterval().toMillis());
             }
-            if (now >= nextCleanup) {
-                journal.deleteOlderThan(now - config.notificationJournalRetention().toMillis());
-                nextCleanup = saturatingAdd(now, Math.min(60_000L, config.notificationJournalRetention().toMillis()));
-            }
+            cleanupJournalBestEffort(now);
             if (events.size() < JOURNAL_BATCH) {
                 Thread.sleep(config.subscriptionPollInterval().toMillis());
             }
+        }
+    }
+
+    private void cleanupJournalBestEffort(long now) {
+        long scheduled = nextJournalCleanupAt.get();
+        if (now < scheduled) return;
+        long interval = Math.min(60_000L, config.notificationJournalRetention().toMillis());
+        long next = saturatingAdd(now, interval);
+        if (!nextJournalCleanupAt.compareAndSet(scheduled, next)) return;
+        try {
+            journal.deleteOlderThan(now - config.notificationJournalRetention().toMillis());
+        } catch (Exception e) {
+            // Retention is maintenance only. A temporary cleanup failure must not terminate an otherwise healthy
+            // subscription stream; the shared service-level gate retries on a later interval.
+            LOG.warn("Notification journal retention cleanup failed", e);
         }
     }
 
