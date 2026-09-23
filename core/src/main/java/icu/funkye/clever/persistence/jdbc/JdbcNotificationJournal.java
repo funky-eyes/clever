@@ -80,6 +80,12 @@ public final class JdbcNotificationJournal implements NotificationJournal {
             boolean previousAutoCommit = c.getAutoCommit();
             c.setAutoCommit(false);
             try {
+                // Avoid taking the global publication fence on every idle scheduler tick. Missing a row that commits
+                // immediately after this probe is harmless: it remains durable and the next dispatch cycle observes it.
+                if (!hasPendingOutbox(c)) {
+                    c.commit();
+                    return 0;
+                }
                 lockPublishFence(c);
                 List<OutboxEntry> pending = readOutboxForUpdate(c, limit);
                 if (pending.isEmpty()) {
@@ -104,6 +110,16 @@ public final class JdbcNotificationJournal implements NotificationJournal {
                 throw e;
             } finally {
                 c.setAutoCommit(previousAutoCommit);
+            }
+        }
+    }
+
+    private static boolean hasPendingOutbox(Connection c) throws Exception {
+        try (PreparedStatement ps = c.prepareStatement(
+                "SELECT 1 FROM clever_notification_outbox")) {
+            ps.setMaxRows(1);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next();
             }
         }
     }

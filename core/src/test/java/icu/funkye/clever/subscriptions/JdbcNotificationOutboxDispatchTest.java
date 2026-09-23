@@ -75,6 +75,21 @@ class JdbcNotificationOutboxDispatchTest {
     }
 
     @Test
+    void emptyOutboxDoesNotAcquireGlobalPublishFence() throws Exception {
+        try (Connection c = dataSource.getConnection(); Statement s = c.createStatement()) {
+            assertThat(s.executeUpdate("DELETE FROM clever_notification_publish_fence WHERE id=1")).isEqualTo(1);
+        }
+
+        assertThat(first.dispatchPending(10)).isZero();
+
+        insertOutbox("gateway-needs-fence");
+        assertThatThrownBy(() -> first.dispatchPending(10))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("publish fence row is missing");
+        assertThat(outboxCount()).isEqualTo(1);
+    }
+
+    @Test
     void delayedOutboxPromotionStartsRetentionClockAtJournalPublication() throws Exception {
         long historicalCreatedAt = 1L;
         insertOutbox("gateway-delayed", historicalCreatedAt);
