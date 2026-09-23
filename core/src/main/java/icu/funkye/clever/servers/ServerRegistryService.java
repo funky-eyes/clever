@@ -98,10 +98,12 @@ public final class ServerRegistryService {
         for (String id : server.a2aAgentIds()) {
             ScopedEntity child = a2aScope(id).orElseThrow(() -> new IllegalArgumentException("Unknown A2A agent id: " + id));
             validateChild(server, caller, "a2a.read", child, "A2A agent", id);
+            snapshots.add(child.snapshot());
         }
         for (String id : server.grpcServiceIds()) {
             ScopedEntity child = grpcScope(id).orElseThrow(() -> new IllegalArgumentException("Unknown gRPC service id: " + id));
             validateChild(server, caller, "grpc.read", child, "gRPC service", id);
+            snapshots.add(child.snapshot());
         }
         return List.copyOf(snapshots);
     }
@@ -217,13 +219,21 @@ public final class ServerRegistryService {
     private Optional<ScopedEntity> a2aScope(String id) throws Exception {
         if (a2aAgents == null) return Optional.empty();
         Optional<A2AAgentRecord> agent = a2aAgents.get(id);
-        return agent.map(value -> new ScopedEntity(value.visibility(), value.teamId(), value.ownerId(), null));
+        return agent.map(value -> new ScopedEntity(
+                value.visibility(), value.teamId(), value.ownerId(),
+                snapshot(ServerAssociationSnapshot.EntityType.A2A, id,
+                        ServerAssociationSnapshot.Provider.A2A, value.version(),
+                        value.visibility(), value.teamId(), value.ownerId())));
     }
 
     private Optional<ScopedEntity> grpcScope(String id) throws Exception {
         if (grpcServices == null) return Optional.empty();
         Optional<GrpcServiceRecord> service = grpcServices.get(id);
-        return service.map(value -> new ScopedEntity(value.visibility(), value.teamId(), value.ownerId(), null));
+        return service.map(value -> new ScopedEntity(
+                value.visibility(), value.teamId(), value.ownerId(),
+                snapshot(ServerAssociationSnapshot.EntityType.GRPC, id,
+                        ServerAssociationSnapshot.Provider.GRPC, value.version(),
+                        value.visibility(), value.teamId(), value.ownerId())));
     }
 
     private static void rejectAmbiguousProviderId(String type, String id, boolean federated, boolean local) {
