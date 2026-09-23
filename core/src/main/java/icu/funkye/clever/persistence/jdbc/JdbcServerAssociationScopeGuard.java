@@ -1,5 +1,6 @@
 package icu.funkye.clever.persistence.jdbc;
 
+import icu.funkye.clever.registry.OptimisticLockException;
 import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.servers.ServerAssociationPolicy;
 import java.sql.Connection;
@@ -67,6 +68,49 @@ final class JdbcServerAssociationScopeGuard {
                         throw new IllegalStateException(
                                 displayType + " scope mutation would invalidate Virtual Server association: "
                                         + serverId);
+                    }
+                }
+            }
+        }
+    }
+
+    static void validateGatewayChildScopeMutation(
+            Connection connection,
+            String gatewayId,
+            String table,
+            String entityType,
+            Visibility targetVisibility,
+            String targetTeamId,
+            String targetOwnerId) throws Exception {
+        // table is selected only from internal constants in the Registry store.
+        try (PreparedStatement ps = connection.prepareStatement("""
+                SELECT e.entity_id,s.id,s.visibility,s.team_id,s.owner_id
+                FROM clever_server_entity e
+                JOIN clever_server s ON s.id=e.server_id
+                JOIN %s child ON child.id=e.entity_id
+                WHERE e.entity_type=? AND child.gateway_id=?
+                ORDER BY e.entity_id,s.id
+                """.formatted(table))) {
+            ps.setString(1, entityType);
+            ps.setString(2, gatewayId);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    String serverId = rs.getString("id");
+                    boolean contained = ServerAssociationPolicy.audienceContained(
+                            Visibility.parse(rs.getString("visibility")),
+                            rs.getString("team_id"),
+                            rs.getString("owner_id"),
+                            targetVisibility,
+                            targetTeamId,
+                            targetOwnerId,
+                            (teamId, userId) -> lockTeamMembership(connection, teamId, userId));
+                    if (!contained) {
+                        throw new OptimisticLockException(
+                                "Gateway scope mutation would invalidate Virtual Server association: gateway="
+                                        + gatewayId
+                                        + ", entity_type=" + entityType
+                                        + ", entity_id=" + rs.getString("entity_id")
+                                        + ", server=" + serverId);
                     }
                 }
             }
