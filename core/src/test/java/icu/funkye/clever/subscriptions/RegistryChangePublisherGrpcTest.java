@@ -3,7 +3,10 @@ package icu.funkye.clever.subscriptions;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import icu.funkye.clever.grpc.GrpcServiceRecord;
+import icu.funkye.clever.registry.PromptRecord;
 import icu.funkye.clever.registry.RegistryStore;
+import icu.funkye.clever.registry.ResourceRecord;
+import icu.funkye.clever.registry.ToolRecord;
 import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.servers.ServerRecord;
 import icu.funkye.clever.servers.ServerStore;
@@ -46,6 +49,61 @@ class RegistryChangePublisherGrpcTest {
         assertThat(event.entityId()).isEqualTo("grpc-1");
         assertThat(event.entityKey()).isEqualTo("orders");
         assertThat(event.serverIds()).containsExactly("server-1");
+    }
+
+    @Test
+    void gatewayImpactExcludesInactiveTombstonesAndTheirServerAssociations() throws Exception {
+        ToolRecord activeTool = new ToolRecord(
+                "tool-active", "gateway-1", "active", null, null, null, null, null,
+                true, Visibility.PUBLIC, null, null, 1L, 1L, 0L);
+        ToolRecord tombstoneTool = new ToolRecord(
+                "tool-tombstone", "gateway-1", "tombstone", null, null, null, null, null,
+                false, Visibility.PUBLIC, null, null, 1L, 1L, 1L);
+        ResourceRecord activeResource = new ResourceRecord(
+                "resource-active", "gateway-1", "demo://active", "active", null, null, null,
+                true, Visibility.PUBLIC, null, null, 1L, 1L, 0L);
+        ResourceRecord tombstoneResource = new ResourceRecord(
+                "resource-tombstone", "gateway-1", "demo://tombstone", "tombstone", null, null, null,
+                false, Visibility.PUBLIC, null, null, 1L, 1L, 1L);
+        PromptRecord activePrompt = new PromptRecord(
+                "prompt-active", "gateway-1", "active", null, null, null,
+                true, Visibility.PUBLIC, null, null, 1L, 1L, 0L);
+        PromptRecord tombstonePrompt = new PromptRecord(
+                "prompt-tombstone", "gateway-1", "tombstone", null, null, null,
+                false, Visibility.PUBLIC, null, null, 1L, 1L, 1L);
+
+        ServerRecord activeServer = new ServerRecord(
+                "server-active", "active", null, null, List.of(), true,
+                Visibility.PUBLIC, null, null,
+                Set.of(activeTool.id()), Set.of(activeResource.id()), Set.of(activePrompt.id()),
+                Set.of(), Set.of(), 1L, 1L, 0L);
+        ServerRecord tombstoneOnlyServer = new ServerRecord(
+                "server-tombstone", "tombstone", null, null, List.of(), true,
+                Visibility.PUBLIC, null, null,
+                Set.of(tombstoneTool.id()), Set.of(tombstoneResource.id()), Set.of(tombstonePrompt.id()),
+                Set.of(), Set.of(), 1L, 1L, 0L);
+
+        RegistryStore registry = proxy(RegistryStore.class, (method, args) -> switch (method) {
+            case "listTools" -> List.of(activeTool, tombstoneTool);
+            case "listResources" -> List.of(activeResource, tombstoneResource);
+            case "listPrompts" -> List.of(activePrompt, tombstonePrompt);
+            default -> throw new UnsupportedOperationException(method);
+        });
+        ServerStore servers = proxy(ServerStore.class, (method, args) -> {
+            if ("list".equals(method)) return List.of(activeServer, tombstoneOnlyServer);
+            throw new UnsupportedOperationException(method);
+        });
+
+        RegistryChangePublisher.GatewayImpact impact =
+                new RegistryChangePublisher(new RecordingJournal(), registry, servers)
+                        .captureGatewayImpact("gateway-1");
+
+        assertThat(impact.toolIds()).containsExactly(activeTool.id());
+        assertThat(impact.resourceIds()).containsExactly(activeResource.id());
+        assertThat(impact.promptIds()).containsExactly(activePrompt.id());
+        assertThat(impact.toolServerIds()).containsExactly(activeServer.id());
+        assertThat(impact.resourceServerIds()).containsExactly(activeServer.id());
+        assertThat(impact.promptServerIds()).containsExactly(activeServer.id());
     }
 
     @SuppressWarnings("unchecked")
