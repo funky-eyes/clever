@@ -191,10 +191,10 @@ public final class ManagementApi {
                 || !java.util.Objects.equals(existing.teamId(), update.teamId())
                 || !java.util.Objects.equals(existing.ownerId(), update.ownerId());
         boolean listVisibilityChanged = existing.enabled() != update.enabled() || scopeChanged;
-        RegistryChangePublisher.GatewayImpact impact = listVisibilityChanged && changes != null
-                ? changes.captureGatewayImpact(existing.id()) : null;
         registry.validateConfiguration(update);
         GatewayRecord updated = store.updateGateway(update);
+        RegistryChangePublisher.GatewayImpact impact = listVisibilityChanged
+                ? captureGatewayImpactBestEffort(updated.id()) : null;
         if (impact != null) {
             if (scopeChanged) publishGatewayImpactBestEffort(existing, impact);
             publishGatewayImpactBestEffort(updated, impact);
@@ -206,7 +206,6 @@ public final class ManagementApi {
         GatewayRecord existing = store.getGateway(request.pathParam("id")).orElse(null);
         if (existing == null || !visible(request.principal(), existing)) return error(404, "Gateway not found");
         if (!can(request.principal(), "gateways.delete", existing)) return error(403, "Missing permission for Gateway scope");
-        RegistryChangePublisher.GatewayImpact impact = changes == null ? null : changes.captureGatewayImpact(existing.id());
         if (!store.deleteGatewayIfVersion(existing.id(), existing.version())) {
             if (store.getGateway(existing.id()).isPresent()) {
                 throw new OptimisticLockException(
@@ -214,7 +213,7 @@ public final class ManagementApi {
             }
             return error(404, "Gateway not found");
         }
-        if (impact != null) publishGatewayImpactBestEffort(existing, impact);
+        publishGatewayRemovalBestEffort(existing);
         return GatewayResponse.empty(204);
     }
 
@@ -264,6 +263,16 @@ public final class ManagementApi {
         return body;
     }
 
+    private RegistryChangePublisher.GatewayImpact captureGatewayImpactBestEffort(String gatewayId) {
+        if (changes == null || gatewayId == null) return null;
+        try {
+            return changes.captureGatewayImpact(gatewayId);
+        } catch (Exception ignored) {
+            // The Gateway mutation is already committed; impact capture is notification best-effort only.
+            return null;
+        }
+    }
+
     private void publishGatewayImpactBestEffort(
             GatewayRecord gateway, RegistryChangePublisher.GatewayImpact impact) {
         if (changes == null || gateway == null || impact == null) return;
@@ -271,6 +280,15 @@ public final class ManagementApi {
             changes.publishGatewayImpact(gateway, impact);
         } catch (Exception ignored) {
             // The registry mutation is already committed; notification failure must not manufacture a false 5xx.
+        }
+    }
+
+    private void publishGatewayRemovalBestEffort(GatewayRecord gateway) {
+        if (changes == null || gateway == null) return;
+        try {
+            changes.publishGatewayRemoval(gateway);
+        } catch (Exception ignored) {
+            // The Gateway is already deleted; journal failure must not manufacture a false 5xx.
         }
     }
 
