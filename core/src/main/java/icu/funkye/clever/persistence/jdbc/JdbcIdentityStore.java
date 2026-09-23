@@ -285,6 +285,17 @@ public final class JdbcIdentityStore implements IdentityStore {
     public boolean removeTeamMember(String teamId, String userId) throws Exception {
         return inTransaction(connection -> {
             requireTeam(connection, teamId);
+            if (!lockMembership(connection, teamId, userId)) return false;
+
+            MembershipDependency dependency =
+                    findPrivateServerTeamDependency(connection, teamId, userId).orElse(null);
+            if (dependency != null) {
+                throw new IllegalStateException(
+                        "Team membership is required by private Virtual Server association: server="
+                                + dependency.serverId() + ", entity_type=" + dependency.entityType()
+                                + ", entity_id=" + dependency.entityId());
+            }
+
             try (PreparedStatement roles = connection.prepareStatement(
                     "DELETE FROM clever_user_role WHERE user_id=? AND scope_type=? AND scope_id=?")) {
                 roles.setString(1, userId); roles.setString(2, RoleCatalog.Scope.TEAM.name()); roles.setString(3, teamId);
@@ -738,6 +749,77 @@ public final class JdbcIdentityStore implements IdentityStore {
             try (ResultSet rs = ps.executeQuery()) { return rs.next() ? Optional.of(readTeam(rs)) : Optional.empty(); }
         }
     }
+
+    private static boolean lockMembership(Connection connection, String teamId, String userId)
+            throws SQLException {
+        try (PreparedStatement ps = connection.prepareStatement(
+                "SELECT 1 FROM clever_team_member WHERE team_id=? AND user_id=? FOR UPDATE")) {
+            ps.setString(1, teamId);
+            ps.setString(2, userId);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next();
+            }
+        }
+    }
+
+    private static Optional<MembershipDependency> findPrivateServerTeamDependency(
+            Connection connection, String teamId, String userId) throws SQLException {
+        MembershipDependency dependency;
+
+        dependency = findPrivateServerTeamDependency(
+                connection, teamId, userId, "tool", "clever_tool");
+        if (dependency != null) return Optional.of(dependency);
+        dependency = findPrivateServerTeamDependency(
+                connection, teamId, userId, "tool", "clever_local_tool");
+        if (dependency != null) return Optional.of(dependency);
+
+        dependency = findPrivateServerTeamDependency(
+                connection, teamId, userId, "resource", "clever_resource");
+        if (dependency != null) return Optional.of(dependency);
+        dependency = findPrivateServerTeamDependency(
+                connection, teamId, userId, "resource", "clever_local_resource");
+        if (dependency != null) return Optional.of(dependency);
+
+        dependency = findPrivateServerTeamDependency(
+                connection, teamId, userId, "prompt", "clever_prompt");
+        if (dependency != null) return Optional.of(dependency);
+        dependency = findPrivateServerTeamDependency(
+                connection, teamId, userId, "prompt", "clever_local_prompt");
+        return Optional.ofNullable(dependency);
+    }
+
+    private static MembershipDependency findPrivateServerTeamDependency(
+            Connection connection,
+            String teamId,
+            String userId,
+            String entityType,
+            String entityTable) throws SQLException {
+        // entityTable/entityType are fixed internal constants from the caller above.
+        String sql = """
+                SELECT s.id AS server_id,e.entity_id
+                FROM clever_server_entity e
+                JOIN clever_server s ON s.id=e.server_id
+                JOIN %s child ON child.id=e.entity_id
+                WHERE s.visibility='private'
+                  AND s.owner_id=?
+                  AND e.entity_type=?
+                  AND child.visibility='team'
+                  AND child.team_id=?
+                ORDER BY s.id,e.entity_id
+                """.formatted(entityTable);
+        try (PreparedStatement ps = connection.prepareStatement(sql)) {
+            ps.setString(1, userId);
+            ps.setString(2, entityType);
+            ps.setString(3, teamId);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) return null;
+                return new MembershipDependency(
+                        rs.getString("server_id"), entityType, rs.getString("entity_id"));
+            }
+        }
+    }
+
+    private record MembershipDependency(String serverId, String entityType, String entityId) {}
 
     private static Set<String> memberships(Connection connection, String userId) throws SQLException {
         HashSet<String> teams = new HashSet<>();
