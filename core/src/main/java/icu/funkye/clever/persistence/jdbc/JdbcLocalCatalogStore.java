@@ -162,20 +162,58 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
     }
 
     @Override
+    public boolean supportsTransactionalBatchNotifications() {
+        return secretCipher.configured();
+    }
+
+    @Override
     public List<LocalToolRecord> writeToolsAtomically(List<LocalCatalogBatchStore.ToolWrite> writes) throws Exception {
+        return writeToolsAtomicallyInternal(writes, false);
+    }
+
+    @Override
+    public List<LocalToolRecord> writeToolsAtomicallyAndEnqueueNotifications(
+            List<LocalCatalogBatchStore.ToolWrite> writes) throws Exception {
+        return writeToolsAtomicallyInternal(writes, true);
+    }
+
+    private List<LocalToolRecord> writeToolsAtomicallyInternal(
+            List<LocalCatalogBatchStore.ToolWrite> writes, boolean enqueueNotifications) throws Exception {
         if (writes == null || writes.isEmpty()) return List.of();
         try (Connection c = dataSource.getConnection()) {
             boolean originalAutoCommit = c.getAutoCommit();
             try {
                 if (originalAutoCommit) c.setAutoCommit(false);
+                ArrayList<LocalToolRecord> previous = new ArrayList<>(writes.size());
                 for (LocalCatalogBatchStore.ToolWrite write : writes) {
-                    if (write.create()) insertTool(c, write.value());
-                    else updateTool(c, write.value(), write.expectedVersion());
+                    if (write.create()) {
+                        previous.add(null);
+                        insertTool(c, write.value());
+                    } else {
+                        LocalToolRecord before = enqueueNotifications ? lockTool(c, write.value().id()) : null;
+                        if (before != null && before.version() != write.expectedVersion()) {
+                            throw versionConflict("tool", write.value().id(), write.expectedVersion());
+                        }
+                        previous.add(before);
+                        updateTool(c, write.value(), write.expectedVersion());
+                    }
                 }
                 ArrayList<LocalToolRecord> committed = new ArrayList<>(writes.size());
                 for (LocalCatalogBatchStore.ToolWrite write : writes) {
                     committed.add(toolById(c, write.value().id()).orElseThrow(() ->
                             new IllegalStateException("Tool disappeared inside atomic write: " + write.value().id())));
+                }
+                if (enqueueNotifications) {
+                    for (int i = 0; i < writes.size(); i++) {
+                        LocalCatalogBatchStore.ToolWrite write = writes.get(i);
+                        LocalToolRecord after = committed.get(i);
+                        Set<String> serverIds = associatedServerIds(c, "tool", after.id());
+                        LocalToolRecord before = previous.get(i);
+                        if (before != null && scopeChanged(before, after)) {
+                            enqueueToolInvalidation(c, before, serverIds);
+                        }
+                        enqueueToolInvalidation(c, after, serverIds);
+                    }
                 }
                 c.commit();
                 return List.copyOf(committed);

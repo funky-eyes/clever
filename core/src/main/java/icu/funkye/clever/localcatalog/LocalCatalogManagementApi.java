@@ -415,6 +415,7 @@ public final class LocalCatalogManagementApi {
         }
 
         boolean atomicApplied = dryRun || plans.size() <= 1;
+        boolean batchNotificationsQueued = false;
         java.util.List<LocalToolRecord> committed = null;
         if (!dryRun && plans.size() > 1 && catalog instanceof LocalCatalogBatchStore batchStore) {
             java.util.ArrayList<LocalCatalogBatchStore.ToolWrite> writes = new java.util.ArrayList<>(plans.size());
@@ -423,7 +424,11 @@ public final class LocalCatalogManagementApi {
                         ? LocalCatalogBatchStore.ToolWrite.create(plan.value())
                         : LocalCatalogBatchStore.ToolWrite.update(plan.value(), plan.expectedVersion()));
             }
-            committed = batchStore.writeToolsAtomically(java.util.List.copyOf(writes));
+            boolean transactionalBatch = changes != null && batchStore.supportsTransactionalBatchNotifications();
+            committed = transactionalBatch
+                    ? batchStore.writeToolsAtomicallyAndEnqueueNotifications(java.util.List.copyOf(writes))
+                    : batchStore.writeToolsAtomically(java.util.List.copyOf(writes));
+            batchNotificationsQueued = transactionalBatch;
             if (committed.size() != plans.size()) {
                 throw new IllegalStateException("Atomic LocalCatalogStore returned an unexpected Tool count");
             }
@@ -438,11 +443,27 @@ public final class LocalCatalogManagementApi {
             OpenApiImportPlan plan = plans.get(index);
             LocalToolRecord value = plan.value();
             if (!dryRun) {
-                if (committed != null) value = committed.get(index);
-                else if (plan.create()) value = catalog.createTool(value);
-                else value = catalog.updateTool(value, plan.expectedVersion());
-                if (plan.create()) publishTool(value);
-                else publishToolUpdate(plan.previous(), value);
+                boolean singleNotificationQueued = false;
+                if (committed != null) {
+                    value = committed.get(index);
+                    singleNotificationQueued = batchNotificationsQueued;
+                } else {
+                    boolean transactionalSingle = changes != null && catalog.supportsTransactionalToolNotifications();
+                    if (plan.create()) {
+                        value = transactionalSingle
+                                ? catalog.createToolAndEnqueueNotification(value)
+                                : catalog.createTool(value);
+                    } else {
+                        value = transactionalSingle
+                                ? catalog.updateToolAndEnqueueNotification(value, plan.expectedVersion())
+                                : catalog.updateTool(value, plan.expectedVersion());
+                    }
+                    singleNotificationQueued = transactionalSingle;
+                }
+                if (!singleNotificationQueued) {
+                    if (plan.create()) publishTool(value);
+                    else publishToolUpdate(plan.previous(), value);
+                }
             }
             if (plan.create()) {
                 created++;
