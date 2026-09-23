@@ -865,7 +865,6 @@ public final class JdbcSchemaMigrator {
         ensureIndex(connection, "idx_clever_audit_action", "clever_audit_trail", false, "action", "timestamp");
         ensureIndex(connection, "idx_clever_task_poll", "clever_task_binding", false, "next_poll_at", "poll_lease_until");
         ensureIndex(connection, "idx_clever_notification_created", "clever_notification_event", false, "created_at");
-        ensureIndex(connection, "idx_clever_notification_published", "clever_notification_event", false, "published_at");
         ensureIndex(connection, "idx_clever_notification_scope", "clever_notification_event", false,
                 "event_type", "visibility", "team_id");
     }
