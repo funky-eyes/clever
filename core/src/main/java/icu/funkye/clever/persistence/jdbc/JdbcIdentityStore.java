@@ -17,6 +17,7 @@ import icu.funkye.clever.persistence.StableKeyHash;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.sql.Connection;
+import java.sql.DatabaseMetaData;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -788,12 +789,17 @@ public final class JdbcIdentityStore implements IdentityStore {
                 connection, teamId, userId, "prompt", "clever_local_prompt");
         if (dependency != null) return Optional.of(dependency);
 
-        dependency = findPrivateServerTeamDependency(
-                connection, teamId, userId, "a2a", "clever_a2a_agent");
-        if (dependency != null) return Optional.of(dependency);
-        dependency = findPrivateServerTeamDependency(
-                connection, teamId, userId, "grpc", "clever_grpc_service");
-        return Optional.ofNullable(dependency);
+        if (tableExists(connection, "clever_a2a_agent")) {
+            dependency = findPrivateServerTeamDependency(
+                    connection, teamId, userId, "a2a", "clever_a2a_agent");
+            if (dependency != null) return Optional.of(dependency);
+        }
+        if (tableExists(connection, "clever_grpc_service")) {
+            dependency = findPrivateServerTeamDependency(
+                    connection, teamId, userId, "grpc", "clever_grpc_service");
+            if (dependency != null) return Optional.of(dependency);
+        }
+        return Optional.empty();
     }
 
     private static MembershipDependency findPrivateServerTeamDependency(
@@ -825,6 +831,16 @@ public final class JdbcIdentityStore implements IdentityStore {
                         rs.getString("server_id"), entityType, rs.getString("entity_id"));
             }
         }
+    }
+
+    private static boolean tableExists(Connection connection, String tableName) throws SQLException {
+        DatabaseMetaData metadata = connection.getMetaData();
+        try (ResultSet rs = metadata.getTables(null, null, "%", new String[] {"TABLE"})) {
+            while (rs.next()) {
+                if (tableName.equalsIgnoreCase(rs.getString("TABLE_NAME"))) return true;
+            }
+        }
+        return false;
     }
 
     private record MembershipDependency(String serverId, String entityType, String entityId) {}
