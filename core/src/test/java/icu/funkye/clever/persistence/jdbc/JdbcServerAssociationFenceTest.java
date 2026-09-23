@@ -278,6 +278,142 @@ class JdbcServerAssociationFenceTest {
     }
 
     @Test
+    void concurrentServerAssociationWinsBeforeGatewayDisable() throws Exception {
+        SecretCipher cipher = SecretCipher.fromBase64(Optional.empty());
+        JdbcRegistryStore registry = new JdbcRegistryStore(dataSource, cipher);
+        GatewayRecord gateway = new GatewayRecord(
+                "gateway-enabled-race", "gateway-enabled-race", "https://example.com/mcp", "STREAMABLEHTTP",
+                "open", null, true, Visibility.PUBLIC, null, null, java.util.Map.of(), List.of(),
+                1L, 1L, 0L, 0, 0, 0);
+        registry.createGateway(gateway);
+        ToolRecord candidate = new ToolRecord(
+                "gateway-enabled-race-tool", gateway.id(), "gateway-enabled-race-tool", null,
+                new com.fasterxml.jackson.databind.ObjectMapper().createObjectNode().put("type", "object"),
+                null, null, null, true, Visibility.PUBLIC, null, null, 1L, 1L, 0L);
+        registry.replaceSnapshot(gateway.id(), List.of(candidate), List.of(), List.of());
+        ToolRecord authorized = registry.getTool(candidate.id()).orElseThrow();
+
+        ServerAssociationSnapshot snapshot = new ServerAssociationSnapshot(
+                ServerAssociationSnapshot.EntityType.TOOL,
+                authorized.id(),
+                ServerAssociationSnapshot.Provider.FEDERATED,
+                authorized.version(),
+                authorized.visibility(),
+                authorized.teamId(),
+                authorized.ownerId(),
+                gateway.id());
+
+        CountDownLatch associationWriteReached = new CountDownLatch(1);
+        CountDownLatch allowAssociationWrite = new CountDownLatch(1);
+        CountDownLatch gatewayLockAttempted = new CountDownLatch(1);
+
+        DataSource serverDataSource = intercept(dataSource, (sql, method) -> {
+            if (method.equals("executeBatch") && sql.contains("INSERT INTO clever_server_entity")) {
+                associationWriteReached.countDown();
+                if (!allowAssociationWrite.await(5, TimeUnit.SECONDS)) {
+                    throw new IllegalStateException("Timed out waiting to release Gateway enabled race association");
+                }
+            }
+        });
+        DataSource updateDataSource = intercept(dataSource, (sql, method) -> {
+            if (method.equals("executeQuery")
+                    && sql.contains("FROM clever_gateway WHERE id=? FOR UPDATE")) {
+                gatewayLockAttempted.countDown();
+            }
+        });
+
+        JdbcServerStore serverStore = new JdbcServerStore(serverDataSource);
+        JdbcRegistryStore updatingStore = new JdbcRegistryStore(updateDataSource, cipher);
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        String serverId = UUID.randomUUID().toString();
+        try {
+            Future<ServerRecord> create = executor.submit(() ->
+                    serverStore.create(
+                            server(serverId, Set.of(authorized.id()), Set.of(), Set.of()),
+                            List.of(snapshot)));
+
+            assertThat(associationWriteReached.await(5, TimeUnit.SECONDS)).isTrue();
+
+            GatewayRecord persisted = registry.getGateway(gateway.id()).orElseThrow();
+            GatewayRecord disabled = new GatewayRecord(
+                    persisted.id(), persisted.name(), persisted.url(),
+                    persisted.transport(), persisted.authType(), persisted.oauthConfig(), false,
+                    persisted.visibility(), persisted.teamId(), persisted.ownerId(),
+                    persisted.addHeaders(), persisted.removeHeaders(),
+                    persisted.createdAt(), 2L, persisted.version(),
+                    persisted.toolCount(), persisted.promptCount(), persisted.resourceCount());
+
+            Future<GatewayRecord> update = executor.submit(() -> updatingStore.updateGateway(disabled));
+
+            assertThat(gatewayLockAttempted.await(5, TimeUnit.SECONDS)).isTrue();
+            assertThat(update.isDone())
+                    .as("Gateway disable must wait for the Server transaction holding the parent Gateway lock")
+                    .isFalse();
+
+            allowAssociationWrite.countDown();
+
+            assertThat(create.get(5, TimeUnit.SECONDS).toolIds()).containsExactly(authorized.id());
+            assertThat(update.get(5, TimeUnit.SECONDS).enabled()).isFalse();
+            assertThat(serverStore.get(serverId).orElseThrow().toolIds()).containsExactly(authorized.id());
+            assertThat(registry.getGateway(gateway.id()).orElseThrow().enabled()).isFalse();
+        } finally {
+            allowAssociationWrite.countDown();
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    void gatewayDisableWinningBeforeServerAssociationInvalidatesStaleAvailabilitySnapshot() throws Exception {
+        SecretCipher cipher = SecretCipher.fromBase64(Optional.empty());
+        JdbcRegistryStore registry = new JdbcRegistryStore(dataSource, cipher);
+        GatewayRecord gateway = new GatewayRecord(
+                "gateway-disabled-first", "gateway-disabled-first", "https://example.com/mcp", "STREAMABLEHTTP",
+                "open", null, true, Visibility.PUBLIC, null, null, java.util.Map.of(), List.of(),
+                1L, 1L, 0L, 0, 0, 0);
+        registry.createGateway(gateway);
+        ToolRecord candidate = new ToolRecord(
+                "gateway-disabled-first-tool", gateway.id(), "gateway-disabled-first-tool", null,
+                new com.fasterxml.jackson.databind.ObjectMapper().createObjectNode().put("type", "object"),
+                null, null, null, true, Visibility.PUBLIC, null, null, 1L, 1L, 0L);
+        registry.replaceSnapshot(gateway.id(), List.of(candidate), List.of(), List.of());
+        ToolRecord authorized = registry.getTool(candidate.id()).orElseThrow();
+
+        ServerAssociationSnapshot staleSnapshot = new ServerAssociationSnapshot(
+                ServerAssociationSnapshot.EntityType.TOOL,
+                authorized.id(),
+                ServerAssociationSnapshot.Provider.FEDERATED,
+                authorized.version(),
+                authorized.visibility(),
+                authorized.teamId(),
+                authorized.ownerId(),
+                gateway.id());
+
+        GatewayRecord persisted = registry.getGateway(gateway.id()).orElseThrow();
+        GatewayRecord disabled = new GatewayRecord(
+                persisted.id(), persisted.name(), persisted.url(),
+                persisted.transport(), persisted.authType(), persisted.oauthConfig(), false,
+                persisted.visibility(), persisted.teamId(), persisted.ownerId(),
+                persisted.addHeaders(), persisted.removeHeaders(),
+                persisted.createdAt(), 2L, persisted.version(),
+                persisted.toolCount(), persisted.promptCount(), persisted.resourceCount());
+        registry.updateGateway(disabled);
+
+        JdbcServerStore serverStore = new JdbcServerStore(dataSource);
+        String serverId = UUID.randomUUID().toString();
+        assertThatThrownBy(() ->
+                serverStore.create(
+                        server(serverId, Set.of(authorized.id()), Set.of(), Set.of()),
+                        List.of(staleSnapshot)))
+                .isInstanceOf(OptimisticLockException.class)
+                .hasMessageContaining(
+                        "Associated federated gateway became unavailable before Server persistence: " + gateway.id());
+
+        assertThat(serverStore.get(serverId)).isEmpty();
+        assertThat(registry.getTool(authorized.id()).orElseThrow().enabled()).isTrue();
+        assertThat(registry.getGateway(gateway.id()).orElseThrow().enabled()).isFalse();
+    }
+
+    @Test
     void gatewayScopeNarrowingWinningBeforeServerAssociationInvalidatesStaleSnapshot() throws Exception {
         SecretCipher cipher = SecretCipher.fromBase64(Optional.empty());
         JdbcRegistryStore registry = new JdbcRegistryStore(dataSource, cipher);
