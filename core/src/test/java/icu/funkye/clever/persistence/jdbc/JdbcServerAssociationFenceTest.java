@@ -172,6 +172,110 @@ class JdbcServerAssociationFenceTest {
     }
 
     @Test
+    void teamMembershipRemovalRejectsExistingPrivateServerTeamDependencies() throws Exception {
+        String userId = UUID.randomUUID().toString();
+        String teamId = UUID.randomUUID().toString();
+        insertUser(userId, "member-owner");
+        insertTeam(teamId, "team-existing");
+        insertTeamMember(teamId, userId);
+
+        LocalToolRecord tool = localStore.createTool(teamTool(
+                UUID.randomUUID().toString(), "team-tool", teamId));
+        LocalResourceRecord resource = localStore.createResource(teamResource(
+                UUID.randomUUID().toString(), "team-resource", teamId));
+        LocalPromptRecord prompt = localStore.createPrompt(teamPrompt(
+                UUID.randomUUID().toString(), "team-prompt", teamId));
+
+        List<ServerAssociationSnapshot> snapshots = List.of(
+                localSnapshot(ServerAssociationSnapshot.EntityType.TOOL, tool.id(), tool.version(), teamId),
+                localSnapshot(ServerAssociationSnapshot.EntityType.RESOURCE, resource.id(), resource.version(), teamId),
+                localSnapshot(ServerAssociationSnapshot.EntityType.PROMPT, prompt.id(), prompt.version(), teamId));
+
+        String serverId = UUID.randomUUID().toString();
+        JdbcServerStore serverStore = new JdbcServerStore(dataSource);
+        serverStore.create(privateServer(
+                serverId, userId, Set.of(tool.id()), Set.of(resource.id()), Set.of(prompt.id())), snapshots);
+
+        JdbcIdentityStore identities = new JdbcIdentityStore(dataSource);
+        assertThatThrownBy(() -> identities.removeTeamMember(teamId, userId))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("Team membership is required by private Virtual Server association")
+                .hasMessageContaining("server=" + serverId);
+
+        assertThat(membershipExists(teamId, userId)).isTrue();
+    }
+
+    @Test
+    void concurrentPrivateServerAssociationWinsBeforeTeamMembershipRemoval() throws Exception {
+        String userId = UUID.randomUUID().toString();
+        String teamId = UUID.randomUUID().toString();
+        insertUser(userId, "race-owner");
+        insertTeam(teamId, "team-race");
+        insertTeamMember(teamId, userId);
+
+        LocalToolRecord tool = localStore.createTool(teamTool(
+                UUID.randomUUID().toString(), "membership-race-tool", teamId));
+        List<ServerAssociationSnapshot> snapshots = List.of(
+                localSnapshot(ServerAssociationSnapshot.EntityType.TOOL, tool.id(), tool.version(), teamId));
+
+        CountDownLatch associationWriteReached = new CountDownLatch(1);
+        CountDownLatch allowAssociationWrite = new CountDownLatch(1);
+        CountDownLatch membershipRemovalLockAttempted = new CountDownLatch(1);
+
+        DataSource serverDataSource = intercept(dataSource, (sql, method) -> {
+            if (method.equals("executeBatch") && sql.contains("INSERT INTO clever_server_entity")) {
+                associationWriteReached.countDown();
+                if (!allowAssociationWrite.await(5, TimeUnit.SECONDS)) {
+                    throw new IllegalStateException("Timed out waiting to release Server association write");
+                }
+            }
+        });
+        DataSource identityDataSource = intercept(dataSource, (sql, method) -> {
+            if (method.equals("executeQuery")
+                    && sql.contains("SELECT 1 FROM clever_team_member WHERE team_id=? AND user_id=? FOR UPDATE")) {
+                membershipRemovalLockAttempted.countDown();
+            }
+        });
+
+        JdbcServerStore serverStore = new JdbcServerStore(serverDataSource);
+        JdbcIdentityStore identities = new JdbcIdentityStore(identityDataSource);
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        String serverId = UUID.randomUUID().toString();
+        try {
+            Future<ServerRecord> create = executor.submit(() ->
+                    serverStore.create(
+                            privateServer(serverId, userId, Set.of(tool.id()), Set.of(), Set.of()),
+                            snapshots));
+
+            assertThat(associationWriteReached.await(5, TimeUnit.SECONDS)).isTrue();
+
+            Future<Boolean> remove =
+                    executor.submit(() -> identities.removeTeamMember(teamId, userId));
+
+            assertThat(membershipRemovalLockAttempted.await(5, TimeUnit.SECONDS)).isTrue();
+            assertThat(remove.isDone())
+                    .as("membership removal must wait for the Server transaction holding the membership row lock")
+                    .isFalse();
+
+            allowAssociationWrite.countDown();
+
+            ServerRecord created = create.get(5, TimeUnit.SECONDS);
+            assertThat(created.toolIds()).containsExactly(tool.id());
+
+            assertThatThrownBy(() -> remove.get(5, TimeUnit.SECONDS))
+                    .isInstanceOf(ExecutionException.class)
+                    .hasCauseInstanceOf(IllegalStateException.class)
+                    .hasRootCauseMessage(
+                            "Team membership is required by private Virtual Server association: server="
+                                    + serverId + ", entity_type=tool, entity_id=" + tool.id());
+            assertThat(membershipExists(teamId, userId)).isTrue();
+        } finally {
+            allowAssociationWrite.countDown();
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
     void referencedLocalResourcesAndPromptsAreProtectedAtStoreBoundary() throws Exception {
         LocalResourceRecord resource =
                 localStore.createResource(resource(UUID.randomUUID().toString(), "resource"));
@@ -190,6 +294,100 @@ class JdbcServerAssociationFenceTest {
 
         assertThat(localStore.getResource(resource.id())).isPresent();
         assertThat(localStore.getPrompt(prompt.id())).isPresent();
+    }
+
+    private void insertUser(String id, String username) throws Exception {
+        try (Connection c = dataSource.getConnection();
+             PreparedStatement ps = c.prepareStatement("""
+                     INSERT INTO clever_user
+                     (id,username,email,display_name,password_hash,enabled,is_admin,created_at,updated_at,version)
+                     VALUES (?,?,?,?,?,?,?,?,?,?)
+                     """)) {
+            ps.setString(1, id);
+            ps.setString(2, username);
+            ps.setString(3, username + "@example.com");
+            ps.setString(4, username);
+            ps.setString(5, null);
+            ps.setBoolean(6, true);
+            ps.setBoolean(7, false);
+            ps.setLong(8, 1L);
+            ps.setLong(9, 1L);
+            ps.setLong(10, 0L);
+            ps.executeUpdate();
+        }
+    }
+
+    private void insertTeam(String id, String name) throws Exception {
+        try (Connection c = dataSource.getConnection();
+             PreparedStatement ps = c.prepareStatement("""
+                     INSERT INTO clever_team(id,name,description,created_at,updated_at,version)
+                     VALUES (?,?,?,?,?,?)
+                     """)) {
+            ps.setString(1, id);
+            ps.setString(2, name);
+            ps.setString(3, null);
+            ps.setLong(4, 1L);
+            ps.setLong(5, 1L);
+            ps.setLong(6, 0L);
+            ps.executeUpdate();
+        }
+    }
+
+    private void insertTeamMember(String teamId, String userId) throws Exception {
+        try (Connection c = dataSource.getConnection();
+             PreparedStatement ps = c.prepareStatement(
+                     "INSERT INTO clever_team_member(team_id,user_id,created_at) VALUES (?,?,?)")) {
+            ps.setString(1, teamId);
+            ps.setString(2, userId);
+            ps.setLong(3, 1L);
+            ps.executeUpdate();
+        }
+    }
+
+    private boolean membershipExists(String teamId, String userId) throws Exception {
+        try (Connection c = dataSource.getConnection();
+             PreparedStatement ps = c.prepareStatement(
+                     "SELECT 1 FROM clever_team_member WHERE team_id=? AND user_id=?")) {
+            ps.setString(1, teamId);
+            ps.setString(2, userId);
+            try (java.sql.ResultSet rs = ps.executeQuery()) {
+                return rs.next();
+            }
+        }
+    }
+
+    private static ServerAssociationSnapshot localSnapshot(
+            ServerAssociationSnapshot.EntityType type, String id, long version, String teamId) {
+        return new ServerAssociationSnapshot(
+                type, id, ServerAssociationSnapshot.Provider.LOCAL, version,
+                Visibility.TEAM, teamId, null);
+    }
+
+    private static LocalToolRecord teamTool(String id, String name, String teamId) {
+        return new LocalToolRecord(
+                id, name, null, "https://example.com/" + name, "GET", null,
+                null, null, null, null, null, null, "open", null, null, null,
+                true, Visibility.TEAM, teamId, null, 1L, 1L, 0L);
+    }
+
+    private static LocalResourceRecord teamResource(String id, String name, String teamId) {
+        return new LocalResourceRecord(
+                id, "https://example.com/" + name, name, null, "text/plain", name,
+                null, true, Visibility.TEAM, teamId, null, 1L, 1L, 0L);
+    }
+
+    private static LocalPromptRecord teamPrompt(String id, String name, String teamId) {
+        return new LocalPromptRecord(
+                id, name, null, null, "Prompt " + name, null, null,
+                true, Visibility.TEAM, teamId, null, 1L, 1L, 0L);
+    }
+
+    private static ServerRecord privateServer(
+            String id, String ownerId, Set<String> tools, Set<String> resources, Set<String> prompts) {
+        return new ServerRecord(
+                id, "server-" + id.substring(0, 8), null, null, List.of(), true,
+                Visibility.PRIVATE, null, ownerId, tools, resources, prompts, Set.of(), Set.of(),
+                1L, 1L, 0L);
     }
 
     private static LocalToolRecord tool(String id, String name) {
