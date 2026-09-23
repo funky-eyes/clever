@@ -206,6 +206,42 @@ class JdbcServerAssociationFenceTest {
     }
 
     @Test
+    void teamMembershipRemovalAlsoRejectsFederatedTeamChildDependency() throws Exception {
+        String userId = UUID.randomUUID().toString();
+        String teamId = UUID.randomUUID().toString();
+        insertUser(userId, "federated-owner");
+        insertTeam(teamId, "team-federated");
+        insertTeamMember(teamId, userId);
+
+        String toolId = UUID.randomUUID().toString();
+        insertFederatedTeamTool(toolId, "federated-team-tool", teamId);
+
+        ServerAssociationSnapshot snapshot = new ServerAssociationSnapshot(
+                ServerAssociationSnapshot.EntityType.TOOL,
+                toolId,
+                ServerAssociationSnapshot.Provider.FEDERATED,
+                0L,
+                Visibility.TEAM,
+                teamId,
+                null);
+
+        String serverId = UUID.randomUUID().toString();
+        JdbcServerStore serverStore = new JdbcServerStore(dataSource);
+        serverStore.create(
+                privateServer(serverId, userId, Set.of(toolId), Set.of(), Set.of()),
+                List.of(snapshot));
+
+        JdbcIdentityStore identities = new JdbcIdentityStore(dataSource);
+        assertThatThrownBy(() -> identities.removeTeamMember(teamId, userId))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("Team membership is required by private Virtual Server association")
+                .hasMessageContaining("entity_type=tool")
+                .hasMessageContaining("entity_id=" + toolId);
+
+        assertThat(membershipExists(teamId, userId)).isTrue();
+    }
+
+    @Test
     void removedMembershipInvalidatesPreviouslyAuthorizedPrivateServerAssociation() throws Exception {
         String userId = UUID.randomUUID().toString();
         String teamId = UUID.randomUUID().toString();
@@ -359,6 +395,60 @@ class JdbcServerAssociationFenceTest {
             ps.setLong(5, 1L);
             ps.setLong(6, 0L);
             ps.executeUpdate();
+        }
+    }
+
+    private void insertFederatedTeamTool(String toolId, String name, String teamId) throws Exception {
+        String gatewayId = UUID.randomUUID().toString();
+        try (Connection c = dataSource.getConnection()) {
+            try (PreparedStatement gateway = c.prepareStatement("""
+                    INSERT INTO clever_gateway
+                    (id,name,url,transport,auth_type,oauth_config_enc,enabled,visibility,team_id,owner_id,
+                     add_headers_enc,remove_headers_json,created_at,updated_at,version)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                    """)) {
+                gateway.setString(1, gatewayId);
+                gateway.setString(2, "gateway-" + gatewayId.substring(0, 8));
+                gateway.setString(3, "https://example.com/mcp");
+                gateway.setString(4, "streamable_http");
+                gateway.setString(5, "open");
+                gateway.setString(6, null);
+                gateway.setBoolean(7, true);
+                gateway.setString(8, "public");
+                gateway.setString(9, null);
+                gateway.setString(10, null);
+                gateway.setString(11, null);
+                gateway.setString(12, "[]");
+                gateway.setLong(13, 1L);
+                gateway.setLong(14, 1L);
+                gateway.setLong(15, 0L);
+                gateway.executeUpdate();
+            }
+            try (PreparedStatement tool = c.prepareStatement("""
+                    INSERT INTO clever_tool
+                    (id,gateway_id,name,name_hash,description,input_schema,output_schema,annotations,meta,
+                     descriptor_json,enabled,visibility,team_id,owner_id,created_at,updated_at,version)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                    """)) {
+                tool.setString(1, toolId);
+                tool.setString(2, gatewayId);
+                tool.setString(3, name);
+                tool.setString(4, icu.funkye.clever.persistence.StableKeyHash.sha256(name));
+                tool.setString(5, null);
+                tool.setString(6, "{}");
+                tool.setString(7, null);
+                tool.setString(8, null);
+                tool.setString(9, null);
+                tool.setString(10, null);
+                tool.setBoolean(11, true);
+                tool.setString(12, "team");
+                tool.setString(13, teamId);
+                tool.setString(14, null);
+                tool.setLong(15, 1L);
+                tool.setLong(16, 1L);
+                tool.setLong(17, 0L);
+                tool.executeUpdate();
+            }
         }
     }
 
