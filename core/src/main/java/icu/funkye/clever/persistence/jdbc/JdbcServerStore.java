@@ -219,6 +219,7 @@ public final class JdbcServerStore implements ServerStore {
         for (ServerAssociationSnapshot snapshot : ordered) {
             lockAuthorizationSnapshot(c, snapshot);
         }
+        lockRequiredTeamMemberships(c, server, ordered);
     }
 
     private static void validateSnapshotCoverage(
@@ -290,6 +291,45 @@ public final class JdbcServerStore implements ServerStore {
             throw new OptimisticLockException(
                     "Associated " + type + " authorization snapshot changed before Server persistence: "
                             + expected.entityId());
+        }
+    }
+
+    private static void lockRequiredTeamMemberships(
+            Connection c, ServerRecord server, List<ServerAssociationSnapshot> snapshots) throws Exception {
+        if (server.visibility() != Visibility.PRIVATE) return;
+        if (server.ownerId() == null || server.ownerId().isBlank()) {
+            throw new OptimisticLockException(
+                    "Private Server owner is missing before association persistence: " + server.id());
+        }
+
+        Set<String> requiredTeams = new java.util.TreeSet<>();
+        for (ServerAssociationSnapshot snapshot : snapshots) {
+            if (snapshot.visibility() == Visibility.TEAM) {
+                if (snapshot.teamId() == null || snapshot.teamId().isBlank()) {
+                    throw new OptimisticLockException(
+                            "Associated team-scoped entity lost team_id before Server persistence: "
+                                    + snapshot.entityId());
+                }
+                requiredTeams.add(snapshot.teamId());
+            }
+        }
+        for (String teamId : requiredTeams) {
+            if (!lockTeamMembership(c, teamId, server.ownerId())) {
+                throw new OptimisticLockException(
+                        "Private Server owner is no longer a member of associated child team: "
+                                + teamId);
+            }
+        }
+    }
+
+    private static boolean lockTeamMembership(Connection c, String teamId, String userId) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement(
+                "SELECT 1 FROM clever_team_member WHERE team_id=? AND user_id=? FOR UPDATE")) {
+            ps.setString(1, teamId);
+            ps.setString(2, userId);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next();
+            }
         }
     }
 
