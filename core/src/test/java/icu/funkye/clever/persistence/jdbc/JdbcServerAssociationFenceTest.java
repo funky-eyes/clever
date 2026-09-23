@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
+import icu.funkye.clever.auth.IdentityConflictException;
 import icu.funkye.clever.localcatalog.LocalPromptRecord;
 import icu.funkye.clever.localcatalog.LocalResourceRecord;
 import icu.funkye.clever.localcatalog.LocalToolRecord;
@@ -198,7 +199,7 @@ class JdbcServerAssociationFenceTest {
 
         JdbcIdentityStore identities = new JdbcIdentityStore(dataSource);
         assertThatThrownBy(() -> identities.removeTeamMember(teamId, userId))
-                .isInstanceOf(IllegalStateException.class)
+                .isInstanceOf(IdentityConflictException.class)
                 .hasMessageContaining("Team membership is required by private Virtual Server association")
                 .hasMessageContaining("server=" + serverId);
 
@@ -233,7 +234,7 @@ class JdbcServerAssociationFenceTest {
 
         JdbcIdentityStore identities = new JdbcIdentityStore(dataSource);
         assertThatThrownBy(() -> identities.removeTeamMember(teamId, userId))
-                .isInstanceOf(IllegalStateException.class)
+                .isInstanceOf(IdentityConflictException.class)
                 .hasMessageContaining("Team membership is required by private Virtual Server association")
                 .hasMessageContaining("entity_type=tool")
                 .hasMessageContaining("entity_id=" + toolId);
@@ -329,7 +330,7 @@ class JdbcServerAssociationFenceTest {
 
             assertThatThrownBy(() -> remove.get(5, TimeUnit.SECONDS))
                     .isInstanceOf(ExecutionException.class)
-                    .hasCauseInstanceOf(IllegalStateException.class)
+                    .hasCauseInstanceOf(IdentityConflictException.class)
                     .hasRootCauseMessage(
                             "Team membership is required by private Virtual Server association: server="
                                     + serverId + ", entity_type=tool, entity_id=" + tool.id());
