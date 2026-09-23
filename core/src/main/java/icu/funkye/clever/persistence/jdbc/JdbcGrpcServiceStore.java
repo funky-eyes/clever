@@ -114,23 +114,55 @@ public final class JdbcGrpcServiceStore implements GrpcServiceStore {
         return get(service.id()).orElseThrow();
     }
 
-    @Override public boolean delete(String id) throws Exception {
+    @Override
+    public boolean delete(String id) throws Exception {
+        return deleteInternal(id, null);
+    }
+
+    @Override
+    public boolean deleteIfVersion(String id, long expectedVersion) throws Exception {
+        return deleteInternal(id, expectedVersion);
+    }
+
+    private boolean deleteInternal(String id, Long expectedVersion) throws Exception {
         try (Connection c = dataSource.getConnection()) {
             boolean auto = c.getAutoCommit();
             c.setAutoCommit(false);
             try {
-                try (PreparedStatement ps = c.prepareStatement("DELETE FROM clever_grpc_discovery WHERE service_id=?")) {
-                    ps.setString(1, id); ps.executeUpdate();
+                JdbcServerAssociationScopeGuard.ScopeVersion current =
+                        JdbcServerAssociationScopeGuard.lockDeleteCandidate(
+                                c, "clever_grpc_service", "grpc", "gRPC service", id, expectedVersion);
+                if (current == null) {
+                    c.rollback();
+                    return false;
                 }
+                try (PreparedStatement ps = c.prepareStatement(
+                        "DELETE FROM clever_grpc_discovery WHERE service_id=?")) {
+                    ps.setString(1, id);
+                    ps.executeUpdate();
+                }
+                String sql = expectedVersion == null
+                        ? "DELETE FROM clever_grpc_service WHERE id=?"
+                        : "DELETE FROM clever_grpc_service WHERE id=? AND version=?";
                 int deleted;
-                try (PreparedStatement ps = c.prepareStatement("DELETE FROM clever_grpc_service WHERE id=?")) {
-                    ps.setString(1, id); deleted = ps.executeUpdate();
+                try (PreparedStatement ps = c.prepareStatement(sql)) {
+                    ps.setString(1, id);
+                    if (expectedVersion != null) ps.setLong(2, expectedVersion);
+                    deleted = ps.executeUpdate();
+                }
+                if (deleted != 1) {
+                    throw new IllegalStateException(
+                            "gRPC service version conflict before delete: id=" + id
+                                    + (expectedVersion == null ? "" : ", expectedVersion=" + expectedVersion));
                 }
                 c.commit();
-                return deleted == 1;
+                return true;
             } catch (Exception e) {
-                c.rollback(); throw e;
-            } finally { c.setAutoCommit(auto); }
+                try { c.rollback(); } catch (Exception rollback) { e.addSuppressed(rollback); }
+                throw e;
+            } finally {
+                c.setAutoCommit(auto);
+            }
         }
     }
 
