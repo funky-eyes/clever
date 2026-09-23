@@ -171,7 +171,7 @@ public final class ServerRegistryService {
                     value.visibility(), value.teamId(), value.ownerId(),
                     snapshot(ServerAssociationSnapshot.EntityType.TOOL, id,
                             ServerAssociationSnapshot.Provider.FEDERATED, value.version(),
-                            value.visibility(), value.teamId(), value.ownerId())));
+                            value.visibility(), value.teamId(), value.ownerId(), value.gatewayId())));
         }
         return local.map(value -> new ScopedEntity(
                 value.visibility(), value.teamId(), value.ownerId(),
@@ -192,7 +192,7 @@ public final class ServerRegistryService {
                     value.visibility(), value.teamId(), value.ownerId(),
                     snapshot(ServerAssociationSnapshot.EntityType.RESOURCE, id,
                             ServerAssociationSnapshot.Provider.FEDERATED, value.version(),
-                            value.visibility(), value.teamId(), value.ownerId())));
+                            value.visibility(), value.teamId(), value.ownerId(), value.gatewayId())));
         }
         return local.map(value -> new ScopedEntity(
                 value.visibility(), value.teamId(), value.ownerId(),
@@ -213,7 +213,7 @@ public final class ServerRegistryService {
                     value.visibility(), value.teamId(), value.ownerId(),
                     snapshot(ServerAssociationSnapshot.EntityType.PROMPT, id,
                             ServerAssociationSnapshot.Provider.FEDERATED, value.version(),
-                            value.visibility(), value.teamId(), value.ownerId())));
+                            value.visibility(), value.teamId(), value.ownerId(), value.gatewayId())));
         }
         return local.map(value -> new ScopedEntity(
                 value.visibility(), value.teamId(), value.ownerId(),
@@ -292,7 +292,20 @@ public final class ServerRegistryService {
             Visibility visibility,
             String teamId,
             String ownerId) {
-        return new ServerAssociationSnapshot(type, id, provider, version, visibility, teamId, ownerId);
+        return snapshot(type, id, provider, version, visibility, teamId, ownerId, null);
+    }
+
+    private static ServerAssociationSnapshot snapshot(
+            ServerAssociationSnapshot.EntityType type,
+            String id,
+            ServerAssociationSnapshot.Provider provider,
+            long version,
+            Visibility visibility,
+            String teamId,
+            String ownerId,
+            String gatewayId) {
+        return new ServerAssociationSnapshot(
+                type, id, provider, version, visibility, teamId, ownerId, gatewayId);
     }
 
     private enum EntityKind { TOOL, RESOURCE, PROMPT, A2A, GRPC }
