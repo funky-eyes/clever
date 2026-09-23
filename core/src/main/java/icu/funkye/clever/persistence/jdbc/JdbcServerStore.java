@@ -216,12 +216,22 @@ public final class JdbcServerStore implements ServerStore {
         validateSnapshotCoverage(server, snapshots);
         List<ServerAssociationSnapshot> ordered = new ArrayList<>(snapshots);
         ordered.sort(java.util.Comparator
-                .comparing((ServerAssociationSnapshot value) -> value.entityType().name())
+                .comparingInt((ServerAssociationSnapshot value) -> associationLockOrder(value.entityType()))
                 .thenComparing(ServerAssociationSnapshot::entityId));
         for (ServerAssociationSnapshot snapshot : ordered) {
             lockAuthorizationSnapshot(c, snapshot);
         }
         lockRequiredTeamMemberships(c, server, ordered);
+    }
+
+    private static int associationLockOrder(ServerAssociationSnapshot.EntityType type) {
+        return switch (type) {
+            case TOOL -> 0;
+            case RESOURCE -> 1;
+            case PROMPT -> 2;
+            case A2A -> 3;
+            case GRPC -> 4;
+        };
     }
 
     private static void validateSnapshotCoverage(
