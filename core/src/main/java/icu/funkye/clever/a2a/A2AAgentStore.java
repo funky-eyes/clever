@@ -15,7 +15,13 @@ public interface A2AAgentStore {
     /** Delete only the exact authorized version. JDBC implementations also fence Virtual Server associations. */
     default boolean deleteIfVersion(String id, long expectedVersion) throws Exception {
         Optional<A2AAgentRecord> current = get(id);
-        if (current.isEmpty() || current.get().version() != expectedVersion) return false;
+        if (current.isEmpty()) return false;
+        if (current.get().version() != expectedVersion) {
+            throw new IllegalStateException(
+                    "A2A agent version conflict before delete: id=" + id
+                            + ", expectedVersion=" + expectedVersion
+                            + ", actualVersion=" + current.get().version());
+        }
         return delete(id);
     }
 }
