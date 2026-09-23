@@ -117,16 +117,26 @@ public final class GatewayRegistryService {
         boolean toolsChanged = toolDelta.changed();
         boolean resourcesChanged = resourceDelta.changed();
         boolean promptsChanged = promptDelta.changed();
-        Set<String> toolServers = changes == null ? Set.of()
-                : changes.serverIdsForTools(unionIds(oldTools.stream().map(ToolRecord::id).toList(), tools.stream().map(ToolRecord::id).toList()));
-        Set<String> resourceServers = changes == null ? Set.of()
-                : changes.serverIdsForResources(unionIds(oldResources.stream().map(ResourceRecord::id).toList(), resources.stream().map(ResourceRecord::id).toList()));
-        Set<String> promptServers = changes == null ? Set.of()
-                : changes.serverIdsForPrompts(unionIds(oldPrompts.stream().map(PromptRecord::id).toList(), prompts.stream().map(PromptRecord::id).toList()));
 
         store.replaceSnapshotIfGatewayVersion(
                 gateway.id(), gateway.version(), tools, resources, prompts);
         GatewayRecord refreshed = store.getGateway(gateway.id()).orElseThrow();
+
+        // Capture associated Virtual Servers only after the catalog mutation commits. Server association
+        // persistence serializes on the same Gateway/child locks; a pre-commit capture could miss a Server that
+        // committed immediately before this refresh and then fail to invalidate its now-changed scoped catalog.
+        Set<String> toolServers = changes == null || !toolsChanged ? Set.of()
+                : changes.serverIdsForTools(unionIds(
+                        oldTools.stream().map(ToolRecord::id).toList(),
+                        tools.stream().map(ToolRecord::id).toList()));
+        Set<String> resourceServers = changes == null || !resourcesChanged ? Set.of()
+                : changes.serverIdsForResources(unionIds(
+                        oldResources.stream().map(ResourceRecord::id).toList(),
+                        resources.stream().map(ResourceRecord::id).toList()));
+        Set<String> promptServers = changes == null || !promptsChanged ? Set.of()
+                : changes.serverIdsForPrompts(unionIds(
+                        oldPrompts.stream().map(PromptRecord::id).toList(),
+                        prompts.stream().map(PromptRecord::id).toList()));
         if (changes != null) {
             if (toolsChanged) publishBestEffort("tools", () -> changes.toolsChanged(refreshed, toolServers));
             if (resourcesChanged) publishBestEffort("resources", () -> changes.resourcesChanged(refreshed, resourceServers));
