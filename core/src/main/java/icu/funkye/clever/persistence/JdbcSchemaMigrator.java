@@ -304,8 +304,7 @@ public final class JdbcSchemaMigrator {
                   entity_key_enc TEXT,
                   server_ids_json TEXT NOT NULL,
                   payload_enc TEXT,
-                  created_at BIGINT NOT NULL,
-                  published_at BIGINT NOT NULL
+                  created_at BIGINT NOT NULL
                 )
                 """).formatted(dialect.generatedBigintPrimaryKey()));
     }

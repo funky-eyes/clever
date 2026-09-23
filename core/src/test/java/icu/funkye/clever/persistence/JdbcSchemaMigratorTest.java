@@ -207,10 +207,15 @@ class JdbcSchemaMigratorTest {
 
     private static void assertNotificationOutbox(DataSource ds) throws Exception {
         try (Connection c = ds.getConnection(); Statement s = c.createStatement();
-             ResultSet rs = s.executeQuery(
-                     "SELECT event_type,required_permission,visibility,server_ids_json,created_at "
-                             + "FROM clever_notification_outbox WHERE 1=0")) {
-            assertThat(rs.getMetaData().getColumnCount()).isEqualTo(5);
+             ResultSet rs = s.executeQuery("SELECT * FROM clever_notification_outbox WHERE 1=0")) {
+            java.util.ArrayList<String> columns = new java.util.ArrayList<>();
+            for (int i = 1; i <= rs.getMetaData().getColumnCount(); i++) {
+                columns.add(rs.getMetaData().getColumnLabel(i).toLowerCase(java.util.Locale.ROOT));
+            }
+            assertThat(columns).contains(
+                    "id", "event_type", "required_permission", "visibility",
+                    "server_ids_json", "created_at");
+            assertThat(columns).doesNotContain("published_at");
         }
     }
 
