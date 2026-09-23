@@ -135,13 +135,17 @@ public final class A2AManagementApi {
         String agentType = text(body, "agent_type", "jsonrpc").toLowerCase(Locale.ROOT);
         if (!Set.of("jsonrpc", "generic").contains(agentType)) throw new IllegalArgumentException("Only jsonrpc/generic A2A agents are supported");
         long now = System.currentTimeMillis();
-        A2AAgentRecord created = store.create(new A2AAgentRecord(
+        A2AAgentRecord candidate = new A2AAgentRecord(
                 UUID.randomUUID().toString(), name, endpoint, agentType, text(body, "protocol_version", "1.0"),
                 nullable(body, "description"), strings(body.get("passthrough_headers"), "passthrough_headers"),
                 nullable(body, "auth_type"), authConfig(body), strings(body.get("tags"), "tags"),
                 positiveLong(body.get("timeout_ms")), bool(body, "enabled", bool(body, "is_active", true)),
-                scope.visibility(), scope.teamId(), scope.ownerId(), now, now, 0));
-        publishAgent(created);
+                scope.visibility(), scope.teamId(), scope.ownerId(), now, now, 0);
+        boolean transactionalNotification = changes != null && store.supportsTransactionalNotifications();
+        A2AAgentRecord created = transactionalNotification
+                ? store.createAndEnqueueNotification(candidate)
+                : store.create(candidate);
+        if (!transactionalNotification) publishAgent(created);
         return GatewayResponse.json(201, json(created).toString());
     }
 
@@ -161,7 +165,7 @@ public final class A2AManagementApi {
         String agentType = body.has("agent_type") ? required(body, "agent_type").toLowerCase(Locale.ROOT) : existing.agentType();
         if (!Set.of("jsonrpc", "generic").contains(agentType)) throw new IllegalArgumentException("Only jsonrpc/generic A2A agents are supported");
         JsonNode authConfig = body.has("auth_config") || body.has("auth_value") ? authConfig(body) : existing.authConfig();
-        A2AAgentRecord updated = store.update(new A2AAgentRecord(
+        A2AAgentRecord candidate = new A2AAgentRecord(
                 existing.id(), name, endpoint, agentType,
                 body.has("protocol_version") ? text(body, "protocol_version", "1.0") : existing.protocolVersion(),
                 body.has("description") ? nullable(body, "description") : existing.description(),
@@ -170,8 +174,12 @@ public final class A2AManagementApi {
                 body.has("tags") ? strings(body.get("tags"), "tags") : existing.tags(),
                 body.has("timeout_ms") ? positiveLong(body.get("timeout_ms")) : existing.timeoutMs(),
                 bool(body, "enabled", existing.enabled()), scope.visibility(), scope.teamId(), scope.ownerId(),
-                existing.createdAt(), System.currentTimeMillis(), existing.version()), existing.version());
-        publishAgentUpdate(existing, updated);
+                existing.createdAt(), System.currentTimeMillis(), existing.version());
+        boolean transactionalNotification = changes != null && store.supportsTransactionalNotifications();
+        A2AAgentRecord updated = transactionalNotification
+                ? store.updateAndEnqueueNotification(candidate, existing.version())
+                : store.update(candidate, existing.version());
+        if (!transactionalNotification) publishAgentUpdate(existing, updated);
         return GatewayResponse.json(200, json(updated).toString());
     }
 
@@ -180,10 +188,14 @@ public final class A2AManagementApi {
         if (existing == null || !PermissionPolicy.can(request.principal(), "a2a.delete", existing.visibility(), existing.teamId(), existing.ownerId())) {
             return error(404, "A2A agent not found");
         }
-        if (!store.deleteIfVersion(existing.id(), existing.version())) {
+        boolean transactionalNotification = changes != null && store.supportsTransactionalNotifications();
+        boolean deleted = transactionalNotification
+                ? store.deleteIfVersionAndEnqueueNotification(existing)
+                : store.deleteIfVersion(existing.id(), existing.version());
+        if (!deleted) {
             return error(404, "A2A agent not found");
         }
-        publishAgent(existing);
+        if (!transactionalNotification) publishAgent(existing);
         return GatewayResponse.json(200, JSON.createObjectNode().put("message", "A2A agent deleted successfully").toString());
     }
 
