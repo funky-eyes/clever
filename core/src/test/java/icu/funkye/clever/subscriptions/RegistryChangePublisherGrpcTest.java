@@ -3,6 +3,7 @@ package icu.funkye.clever.subscriptions;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import icu.funkye.clever.grpc.GrpcServiceRecord;
+import icu.funkye.clever.registry.GatewayRecord;
 import icu.funkye.clever.registry.PromptRecord;
 import icu.funkye.clever.registry.RegistryStore;
 import icu.funkye.clever.registry.ResourceRecord;
@@ -104,6 +105,51 @@ class RegistryChangePublisherGrpcTest {
         assertThat(impact.toolServerIds()).containsExactly(activeServer.id());
         assertThat(impact.resourceServerIds()).containsExactly(activeServer.id());
         assertThat(impact.promptServerIds()).containsExactly(activeServer.id());
+    }
+
+    @Test
+    void tombstoneOnlyGatewayImpactPublishesNoListChange() throws Exception {
+        ToolRecord tool = new ToolRecord(
+                "tool-tombstone-only", "gateway-tombstone", "tool", null, null, null, null, null,
+                false, Visibility.PUBLIC, null, null, 1L, 1L, 1L);
+        ResourceRecord resource = new ResourceRecord(
+                "resource-tombstone-only", "gateway-tombstone", "demo://tombstone", "resource",
+                null, null, null, false, Visibility.PUBLIC, null, null, 1L, 1L, 1L);
+        PromptRecord prompt = new PromptRecord(
+                "prompt-tombstone-only", "gateway-tombstone", "prompt", null, null, null,
+                false, Visibility.PUBLIC, null, null, 1L, 1L, 1L);
+        ServerRecord associated = new ServerRecord(
+                "server-tombstone-only", "server", null, null, List.of(), true,
+                Visibility.PUBLIC, null, null,
+                Set.of(tool.id()), Set.of(resource.id()), Set.of(prompt.id()),
+                Set.of(), Set.of(), 1L, 1L, 0L);
+
+        RegistryStore registry = proxy(RegistryStore.class, (method, args) -> switch (method) {
+            case "listTools" -> List.of(tool);
+            case "listResources" -> List.of(resource);
+            case "listPrompts" -> List.of(prompt);
+            default -> throw new UnsupportedOperationException(method);
+        });
+        ServerStore servers = proxy(ServerStore.class, (method, args) -> {
+            if ("list".equals(method)) return List.of(associated);
+            throw new UnsupportedOperationException(method);
+        });
+        RecordingJournal journal = new RecordingJournal();
+        RegistryChangePublisher publisher = new RegistryChangePublisher(journal, registry, servers);
+
+        RegistryChangePublisher.GatewayImpact impact = publisher.captureGatewayImpact("gateway-tombstone");
+        publisher.publishGatewayImpact(
+                new GatewayRecord(
+                        "gateway-tombstone", "gateway-tombstone", "https://example.com/mcp",
+                        "streamable_http", "open", null, true,
+                        Visibility.PUBLIC, null, null, java.util.Map.of(), List.of(),
+                        1L, 1L, 0L, 0, 0, 0),
+                impact);
+
+        assertThat(impact.toolIds()).isEmpty();
+        assertThat(impact.resourceIds()).isEmpty();
+        assertThat(impact.promptIds()).isEmpty();
+        assertThat(journal.event).isNull();
     }
 
     @SuppressWarnings("unchecked")
