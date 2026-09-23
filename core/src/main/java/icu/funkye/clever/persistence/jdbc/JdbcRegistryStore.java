@@ -160,21 +160,105 @@ public final class JdbcRegistryStore implements RegistryStore {
 
     @Override
     public boolean deleteGateway(String id) throws Exception {
-        try (Connection c = dataSource.getConnection();
-             PreparedStatement ps = c.prepareStatement("DELETE FROM clever_gateway WHERE id=?")) {
-            ps.setString(1, id);
-            return ps.executeUpdate() == 1;
-        }
+        return deleteGatewayTransaction(id, null);
     }
 
     @Override
     public boolean deleteGatewayIfVersion(String id, long expectedVersion) throws Exception {
-        try (Connection c = dataSource.getConnection();
-             PreparedStatement ps = c.prepareStatement(
-                     "DELETE FROM clever_gateway WHERE id=? AND version=?")) {
-            ps.setString(1, id);
-            ps.setLong(2, expectedVersion);
-            return ps.executeUpdate() == 1;
+        return deleteGatewayTransaction(id, expectedVersion);
+    }
+
+    private boolean deleteGatewayTransaction(String id, Long expectedVersion) throws Exception {
+        try (Connection c = dataSource.getConnection()) {
+            boolean previousAutoCommit = c.getAutoCommit();
+            c.setAutoCommit(false);
+            try {
+                Long currentVersion = lockGatewayVersion(c, id);
+                if (currentVersion == null) {
+                    c.rollback();
+                    return false;
+                }
+                if (expectedVersion != null && currentVersion.longValue() != expectedVersion.longValue()) {
+                    c.rollback();
+                    return false;
+                }
+
+                // Global child lock order: TOOL -> RESOURCE -> PROMPT. JdbcServerStore uses the same order
+                // before creating associations, so Gateway cascade deletion cannot race a new Server reference.
+                List<String> toolIds = lockGatewayChildIds(c, "clever_tool", id);
+                List<String> resourceIds = lockGatewayChildIds(c, "clever_resource", id);
+                List<String> promptIds = lockGatewayChildIds(c, "clever_prompt", id);
+
+                rejectGatewayDeleteAssociation(c, id, "tool", toolIds);
+                rejectGatewayDeleteAssociation(c, id, "resource", resourceIds);
+                rejectGatewayDeleteAssociation(c, id, "prompt", promptIds);
+
+                int deleted;
+                try (PreparedStatement ps = c.prepareStatement(
+                        "DELETE FROM clever_gateway WHERE id=? AND version=?")) {
+                    ps.setString(1, id);
+                    ps.setLong(2, currentVersion);
+                    deleted = ps.executeUpdate();
+                }
+                if (deleted != 1) {
+                    throw new OptimisticLockException(
+                            "Gateway changed concurrently before delete: " + id);
+                }
+                c.commit();
+                return true;
+            } catch (Exception e) {
+                try { c.rollback(); } catch (SQLException rollback) { e.addSuppressed(rollback); }
+                throw e;
+            } finally {
+                c.setAutoCommit(previousAutoCommit);
+            }
+        }
+    }
+
+    private static Long lockGatewayVersion(Connection c, String gatewayId) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement(
+                "SELECT version FROM clever_gateway WHERE id=? FOR UPDATE")) {
+            ps.setString(1, gatewayId);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? rs.getLong(1) : null;
+            }
+        }
+    }
+
+    private static List<String> lockGatewayChildIds(
+            Connection c, String table, String gatewayId) throws SQLException {
+        ArrayList<String> ids = new ArrayList<>();
+        // table is selected only from internal constants above.
+        try (PreparedStatement ps = c.prepareStatement(
+                "SELECT id FROM " + table + " WHERE gateway_id=? ORDER BY id FOR UPDATE")) {
+            ps.setString(1, gatewayId);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) ids.add(rs.getString(1));
+            }
+        }
+        return List.copyOf(ids);
+    }
+
+    private static void rejectGatewayDeleteAssociation(
+            Connection c, String gatewayId, String entityType, List<String> entityIds)
+            throws SQLException, OptimisticLockException {
+        if (entityIds.isEmpty()) return;
+        try (PreparedStatement ps = c.prepareStatement(
+                "SELECT server_id FROM clever_server_entity "
+                        + "WHERE entity_type=? AND entity_id=? ORDER BY server_id")) {
+            for (String entityId : entityIds) {
+                ps.setString(1, entityType);
+                ps.setString(2, entityId);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (rs.next()) {
+                        throw new OptimisticLockException(
+                                "Gateway cannot be deleted while Virtual Server references "
+                                        + entityType + ": gateway=" + gatewayId
+                                        + ", entity_id=" + entityId
+                                        + ", server=" + rs.getString(1));
+                    }
+                }
+            }
         }
     }
 
@@ -199,30 +283,22 @@ public final class JdbcRegistryStore implements RegistryStore {
         // destroy those associations. Update existing rows in place, insert newly discovered rows, and delete
         // only records that actually disappeared upstream.
         //
-        // When a refresh supplies the Gateway version it fetched against, lock the parent row before touching
-        // children. This serializes snapshot replacement with Gateway update/delete and prevents a slow refresh
-        // from restoring stale PUBLIC/TEAM/PRIVATE inheritance or catalog data after the Gateway changed.
+        // Always lock the parent Gateway before children. Versioned refreshes additionally verify the
+        // fetched Gateway version. This gives refresh and Gateway delete one lock order (Gateway -> children)
+        // while Server association mutations use only child locks, preventing stale restore and lock inversion.
         try (Connection c = dataSource.getConnection()) {
             boolean previousAutoCommit = c.getAutoCommit();
             c.setAutoCommit(false);
             try {
-                if (expectedGatewayVersion != null) {
-                    long currentVersion;
-                    try (PreparedStatement lock = c.prepareStatement(
-                            "SELECT version FROM clever_gateway WHERE id=? FOR UPDATE")) {
-                        lock.setString(1, gatewayId);
-                        try (ResultSet rs = lock.executeQuery()) {
-                            if (!rs.next()) {
-                                throw new OptimisticLockException(
-                                        "Gateway disappeared during catalog refresh: " + gatewayId);
-                            }
-                            currentVersion = rs.getLong(1);
-                        }
-                    }
-                    if (currentVersion != expectedGatewayVersion.longValue()) {
-                        throw new OptimisticLockException(
-                                "Gateway changed during catalog refresh: " + gatewayId);
-                    }
+                Long currentVersion = lockGatewayVersion(c, gatewayId);
+                if (currentVersion == null) {
+                    throw new OptimisticLockException(
+                            "Gateway disappeared during catalog refresh: " + gatewayId);
+                }
+                if (expectedGatewayVersion != null
+                        && currentVersion.longValue() != expectedGatewayVersion.longValue()) {
+                    throw new OptimisticLockException(
+                            "Gateway changed during catalog refresh: " + gatewayId);
                 }
                 syncTools(c, gatewayId, tools);
                 syncResources(c, gatewayId, resources);
