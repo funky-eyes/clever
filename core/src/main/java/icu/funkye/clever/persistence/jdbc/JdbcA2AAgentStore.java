@@ -109,10 +109,50 @@ public final class JdbcA2AAgentStore implements A2AAgentStore {
         return get(agent.id()).orElseThrow();
     }
 
-    @Override public boolean delete(String id) throws Exception {
-        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement("DELETE FROM clever_a2a_agent WHERE id=?")) {
-            ps.setString(1, id);
-            return ps.executeUpdate() == 1;
+    @Override
+    public boolean delete(String id) throws Exception {
+        return deleteInternal(id, null);
+    }
+
+    @Override
+    public boolean deleteIfVersion(String id, long expectedVersion) throws Exception {
+        return deleteInternal(id, expectedVersion);
+    }
+
+    private boolean deleteInternal(String id, Long expectedVersion) throws Exception {
+        try (Connection c = dataSource.getConnection()) {
+            boolean auto = c.getAutoCommit();
+            c.setAutoCommit(false);
+            try {
+                JdbcServerAssociationScopeGuard.ScopeVersion current =
+                        JdbcServerAssociationScopeGuard.lockDeleteCandidate(
+                                c, "clever_a2a_agent", "a2a", "A2A agent", id, expectedVersion);
+                if (current == null) {
+                    c.rollback();
+                    return false;
+                }
+                String sql = expectedVersion == null
+                        ? "DELETE FROM clever_a2a_agent WHERE id=?"
+                        : "DELETE FROM clever_a2a_agent WHERE id=? AND version=?";
+                int deleted;
+                try (PreparedStatement ps = c.prepareStatement(sql)) {
+                    ps.setString(1, id);
+                    if (expectedVersion != null) ps.setLong(2, expectedVersion);
+                    deleted = ps.executeUpdate();
+                }
+                if (deleted != 1) {
+                    throw new IllegalStateException(
+                            "A2A agent version conflict before delete: id=" + id
+                                    + (expectedVersion == null ? "" : ", expectedVersion=" + expectedVersion));
+                }
+                c.commit();
+                return true;
+            } catch (Exception e) {
+                try { c.rollback(); } catch (Exception rollback) { e.addSuppressed(rollback); }
+                throw e;
+            } finally {
+                c.setAutoCommit(auto);
+            }
         }
     }
 
