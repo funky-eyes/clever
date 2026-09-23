@@ -462,6 +462,11 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
     }
 
     @Override
+    public boolean supportsTransactionalPromptNotifications() {
+        return secretCipher.configured();
+    }
+
+    @Override
     public LocalPromptRecord createPrompt(LocalPromptRecord prompt) throws Exception {
         String sql = """
                 INSERT INTO clever_local_prompt
@@ -476,7 +481,47 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
     }
 
     @Override
+    public LocalPromptRecord createPromptAndEnqueueNotification(LocalPromptRecord prompt) throws Exception {
+        String sql = """
+                INSERT INTO clever_local_prompt
+                (id,name,name_hash,display_name,description,template,arguments_json,tags_json,enabled,visibility,
+                 team_id,owner_id,created_at,updated_at,version) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                """;
+        try (Connection c = dataSource.getConnection()) {
+            boolean originalAutoCommit = c.getAutoCommit();
+            try {
+                if (originalAutoCommit) c.setAutoCommit(false);
+                try (PreparedStatement ps = c.prepareStatement(sql)) {
+                    bindPrompt(ps, prompt, 1);
+                    ps.executeUpdate();
+                }
+                enqueuePromptInvalidation(c, prompt, associatedServerIds(c, "prompt", prompt.id()));
+                c.commit();
+            } catch (Exception e) {
+                try { c.rollback(); } catch (SQLException rollback) { e.addSuppressed(rollback); }
+                throw e;
+            } finally {
+                if (originalAutoCommit) {
+                    try { c.setAutoCommit(true); } catch (SQLException ignored) { }
+                }
+            }
+        }
+        return getPrompt(prompt.id()).orElseThrow();
+    }
+
+    @Override
     public LocalPromptRecord updatePrompt(LocalPromptRecord prompt, long expectedVersion) throws Exception {
+        return updatePromptInternal(prompt, expectedVersion, false);
+    }
+
+    @Override
+    public LocalPromptRecord updatePromptAndEnqueueNotification(LocalPromptRecord prompt, long expectedVersion)
+            throws Exception {
+        return updatePromptInternal(prompt, expectedVersion, true);
+    }
+
+    private LocalPromptRecord updatePromptInternal(
+            LocalPromptRecord prompt, long expectedVersion, boolean enqueueNotification) throws Exception {
         String sql = """
                 UPDATE clever_local_prompt SET name=?,name_hash=?,display_name=?,description=?,template=?,arguments_json=?,
                 tags_json=?,enabled=?,visibility=?,team_id=?,owner_id=?,updated_at=?,version=version+1 WHERE id=? AND version=?
@@ -485,7 +530,10 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
             boolean originalAutoCommit = c.getAutoCommit();
             try {
                 if (originalAutoCommit) c.setAutoCommit(false);
-                ScopeVersion current = lockScopeVersion(c, "clever_local_prompt", prompt.id());
+                LocalPromptRecord previous = enqueueNotification ? lockPrompt(c, prompt.id()) : null;
+                ScopeVersion current = previous == null
+                        ? lockScopeVersion(c, "clever_local_prompt", prompt.id())
+                        : new ScopeVersion(previous.version(), previous.visibility(), previous.teamId(), previous.ownerId());
                 requireExpectedVersion("prompt", prompt.id(), expectedVersion, current);
                 validateAssociationScopeMutation(
                         c, "prompt", "Prompt", prompt.id(), current,
@@ -498,6 +546,11 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
                     ps.setString(i++, prompt.visibility().wireValue()); ps.setString(i++, prompt.teamId()); ps.setString(i++, prompt.ownerId());
                     ps.setLong(i++, prompt.updatedAt()); ps.setString(i++, prompt.id()); ps.setLong(i, expectedVersion);
                     if (ps.executeUpdate() != 1) throw versionConflict("prompt", prompt.id(), expectedVersion);
+                }
+                if (enqueueNotification) {
+                    Set<String> serverIds = associatedServerIds(c, "prompt", prompt.id());
+                    if (scopeChanged(previous, prompt)) enqueuePromptInvalidation(c, previous, serverIds);
+                    enqueuePromptInvalidation(c, prompt, serverIds);
                 }
                 c.commit();
             } catch (Exception e) {
@@ -520,6 +573,43 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
     @Override
     public boolean deletePromptIfVersion(String id, long expectedVersion) throws Exception {
         return deleteUnreferenced("clever_local_prompt", "prompt", "Prompt", id, expectedVersion);
+    }
+
+    @Override
+    public boolean deletePromptIfVersionAndEnqueueNotification(LocalPromptRecord prompt) throws Exception {
+        try (Connection c = dataSource.getConnection()) {
+            boolean originalAutoCommit = c.getAutoCommit();
+            try {
+                if (originalAutoCommit) c.setAutoCommit(false);
+                LocalPromptRecord current = lockPrompt(c, prompt.id());
+                if (current == null || current.version() != prompt.version()) {
+                    c.rollback();
+                    return false;
+                }
+                if (hasServerAssociation(c, "prompt", prompt.id())) {
+                    throw new IllegalStateException("Prompt is associated with a Virtual Server");
+                }
+                try (PreparedStatement ps = c.prepareStatement(
+                        "DELETE FROM clever_local_prompt WHERE id=? AND version=?")) {
+                    ps.setString(1, prompt.id());
+                    ps.setLong(2, prompt.version());
+                    if (ps.executeUpdate() != 1) {
+                        c.rollback();
+                        return false;
+                    }
+                }
+                enqueuePromptInvalidation(c, current, Set.of());
+                c.commit();
+                return true;
+            } catch (Exception e) {
+                try { c.rollback(); } catch (SQLException rollback) { e.addSuppressed(rollback); }
+                throw e;
+            } finally {
+                if (originalAutoCommit) {
+                    try { c.setAutoCommit(true); } catch (SQLException ignored) { }
+                }
+            }
+        }
     }
 
     private static ScopeVersion lockScopeVersion(Connection c, String table, String id) throws SQLException {
@@ -624,6 +714,22 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
                 || !Objects.equals(before.ownerId(), after.ownerId());
     }
 
+    private static boolean scopeChanged(LocalPromptRecord before, LocalPromptRecord after) {
+        return before.visibility() != after.visibility()
+                || !Objects.equals(before.teamId(), after.teamId())
+                || !Objects.equals(before.ownerId(), after.ownerId());
+    }
+
+    private static LocalPromptRecord lockPrompt(Connection c, String id) throws Exception {
+        try (PreparedStatement ps = c.prepareStatement(
+                "SELECT * FROM clever_local_prompt WHERE id=? FOR UPDATE")) {
+            ps.setString(1, id);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? readPrompt(rs) : null;
+            }
+        }
+    }
+
     private static LocalResourceRecord lockResource(Connection c, String id) throws Exception {
         try (PreparedStatement ps = c.prepareStatement(
                 "SELECT * FROM clever_local_resource WHERE id=? FOR UPDATE")) {
@@ -674,6 +780,15 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
                 NotificationEventType.RESOURCES_LIST_CHANGED.defaultPermission(),
                 resource.visibility(), resource.teamId(), resource.ownerId(),
                 null, null, resource.id(), resource.uri(), serverIds, null, System.currentTimeMillis()));
+    }
+
+    private void enqueuePromptInvalidation(
+            Connection c, LocalPromptRecord prompt, Set<String> serverIds) throws Exception {
+        JdbcNotificationJournal.enqueueOutbox(c, secretCipher, new NotificationEventDraft(
+                NotificationEventType.PROMPTS_LIST_CHANGED,
+                NotificationEventType.PROMPTS_LIST_CHANGED.defaultPermission(),
+                prompt.visibility(), prompt.teamId(), prompt.ownerId(),
+                null, null, prompt.id(), prompt.name(), serverIds, null, System.currentTimeMillis()));
     }
 
     private record ScopeVersion(long version, Visibility visibility, String teamId, String ownerId) {}

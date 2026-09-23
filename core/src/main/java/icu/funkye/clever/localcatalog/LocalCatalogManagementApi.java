@@ -767,8 +767,11 @@ public final class LocalCatalogManagementApi {
                 arrayOrEmpty(body.get("tags")), bool(body, "enabled", bool(body, "is_active", true)),
                 scope.visibility(), scope.teamId(), scope.ownerId(), now, now, 0L);
         validateMcpPromptRecord(candidate);
-        LocalPromptRecord created = catalog.createPrompt(candidate);
-        publishPrompt(created);
+        boolean transactionalNotification = changes != null && catalog.supportsTransactionalPromptNotifications();
+        LocalPromptRecord created = transactionalNotification
+                ? catalog.createPromptAndEnqueueNotification(candidate)
+                : catalog.createPrompt(candidate);
+        if (!transactionalNotification) publishPrompt(created);
         return GatewayResponse.json(201, promptJson(created, false).toString());
     }
 
@@ -798,8 +801,11 @@ public final class LocalCatalogManagementApi {
                 body.has("enabled") ? bool(body, "enabled", existing.enabled()) : bool(body, "is_active", existing.enabled()),
                 scope.visibility(), scope.teamId(), scope.ownerId(), existing.createdAt(), System.currentTimeMillis(), existing.version());
         validateMcpPromptRecord(update);
-        LocalPromptRecord written = catalog.updatePrompt(update, existing.version());
-        publishPromptUpdate(existing, written);
+        boolean transactionalNotification = changes != null && catalog.supportsTransactionalPromptNotifications();
+        LocalPromptRecord written = transactionalNotification
+                ? catalog.updatePromptAndEnqueueNotification(update, existing.version())
+                : catalog.updatePrompt(update, existing.version());
+        if (!transactionalNotification) publishPromptUpdate(existing, written);
         return GatewayResponse.json(200, promptJson(written, false).toString());
     }
 
@@ -808,14 +814,18 @@ public final class LocalCatalogManagementApi {
         if (existing == null) return error(404, "Prompt not found");
         PermissionPolicy.requireForTarget(request.principal(), "prompts.delete", existing.visibility(), existing.teamId(), existing.ownerId());
         if (associated(EntityKind.PROMPT, existing.id())) return error(409, "Prompt is associated with a Virtual Server");
-        if (!catalog.deletePromptIfVersion(existing.id(), existing.version())) {
+        boolean transactionalNotification = changes != null && catalog.supportsTransactionalPromptNotifications();
+        boolean deleted = transactionalNotification
+                ? catalog.deletePromptIfVersionAndEnqueueNotification(existing)
+                : catalog.deletePromptIfVersion(existing.id(), existing.version());
+        if (!deleted) {
             if (catalog.getPrompt(existing.id()).isPresent()) {
                 throw new IllegalStateException(
                         "Prompt was modified concurrently before delete: " + existing.id());
             }
             return error(404, "Prompt not found");
         }
-        publishPrompt(existing);
+        if (!transactionalNotification) publishPrompt(existing);
         return GatewayResponse.empty(204);
     }
 

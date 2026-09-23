@@ -80,7 +80,20 @@ public interface LocalCatalogStore {
     Optional<LocalPromptRecord> getPrompt(String id) throws Exception;
     Optional<LocalPromptRecord> findPromptByName(String name) throws Exception;
     LocalPromptRecord createPrompt(LocalPromptRecord prompt) throws Exception;
+
+    /** Create one Prompt and durably enqueue its catalog invalidation in the same transaction when supported. */
+    default LocalPromptRecord createPromptAndEnqueueNotification(LocalPromptRecord prompt) throws Exception {
+        return createPrompt(prompt);
+    }
+
     LocalPromptRecord updatePrompt(LocalPromptRecord prompt, long expectedVersion) throws Exception;
+
+    /** Update one Prompt and durably enqueue its catalog invalidation in the same transaction when supported. */
+    default LocalPromptRecord updatePromptAndEnqueueNotification(
+            LocalPromptRecord prompt, long expectedVersion) throws Exception {
+        return updatePrompt(prompt, expectedVersion);
+    }
+
     boolean deletePrompt(String id) throws Exception;
 
     /** Delete only the exact local Prompt version authorized by the caller. */
@@ -89,4 +102,10 @@ public interface LocalCatalogStore {
         if (current.isEmpty() || current.get().version() != expectedVersion) return false;
         return deletePrompt(id);
     }
+
+    default boolean deletePromptIfVersionAndEnqueueNotification(LocalPromptRecord prompt) throws Exception {
+        return deletePromptIfVersion(prompt.id(), prompt.version());
+    }
+
+    default boolean supportsTransactionalPromptNotifications() { return false; }
 }
