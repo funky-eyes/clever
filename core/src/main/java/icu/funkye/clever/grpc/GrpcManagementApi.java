@@ -233,11 +233,9 @@ public final class GrpcManagementApi {
         if (existing == null || !PermissionPolicy.can(request.principal(), "grpc.delete", existing.visibility(), existing.teamId(), existing.ownerId())) {
             return error(404, "gRPC service not found");
         }
-        String associatedServerId = associatedServerId(servers, existing.id());
-        if (associatedServerId != null) {
-            return error(409, "gRPC service is associated with Virtual Server: " + associatedServerId);
+        if (!store.deleteIfVersion(existing.id(), existing.version())) {
+            return error(404, "gRPC service not found");
         }
-        if (!store.delete(existing.id())) return error(404, "gRPC service not found");
         publishToolChange(existing);
         return GatewayResponse.json(200, JSON.createObjectNode().put("message", "gRPC service deleted successfully").toString());
     }
