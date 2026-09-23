@@ -145,11 +145,12 @@ public final class JdbcNotificationJournal implements NotificationJournal {
         String sql = """
                 INSERT INTO clever_notification_event
                 (event_type,required_permission,visibility,team_id,owner_id,subject_id,gateway_id,entity_id,
-                 entity_key_enc,server_ids_json,payload_enc,created_at)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+                 entity_key_enc,server_ids_json,payload_enc,created_at,published_at)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
                 """;
         try (PreparedStatement ps = c.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)) {
             bindDraft(ps, secretCipher, value);
+            ps.setLong(13, System.currentTimeMillis());
             if (ps.executeUpdate() != 1) {
                 throw new IllegalStateException("notification event insert did not affect one row");
             }
@@ -219,10 +220,11 @@ public final class JdbcNotificationJournal implements NotificationJournal {
     }
 
     @Override
-    public int deleteOlderThan(long createdAtExclusive) throws Exception {
+    public int deleteOlderThan(long publishedAtExclusive) throws Exception {
         try (Connection c = dataSource.getConnection();
-             PreparedStatement ps = c.prepareStatement("DELETE FROM clever_notification_event WHERE created_at<?")) {
-            ps.setLong(1, createdAtExclusive);
+             PreparedStatement ps = c.prepareStatement(
+                     "DELETE FROM clever_notification_event WHERE published_at<?")) {
+            ps.setLong(1, publishedAtExclusive);
             return ps.executeUpdate();
         }
     }

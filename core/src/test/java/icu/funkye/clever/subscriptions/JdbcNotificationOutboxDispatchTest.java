@@ -75,6 +75,27 @@ class JdbcNotificationOutboxDispatchTest {
     }
 
     @Test
+    void delayedOutboxPromotionStartsRetentionClockAtJournalPublication() throws Exception {
+        long historicalCreatedAt = 1L;
+        insertOutbox("gateway-delayed", historicalCreatedAt);
+        long beforeDispatch = System.currentTimeMillis();
+
+        assertThat(first.dispatchPending(10)).isEqualTo(1);
+
+        try (Connection c = dataSource.getConnection(); Statement s = c.createStatement();
+             ResultSet rs = s.executeQuery(
+                     "SELECT created_at,published_at FROM clever_notification_event")) {
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getLong("created_at")).isEqualTo(historicalCreatedAt);
+            assertThat(rs.getLong("published_at")).isGreaterThanOrEqualTo(beforeDispatch);
+            assertThat(rs.next()).isFalse();
+        }
+
+        assertThat(first.deleteOlderThan(beforeDispatch - 1)).isZero();
+        assertThat(first.readAfter(0, 10)).hasSize(1);
+    }
+
+    @Test
     void journalInsertFailureRollsBackOutboxDelete() throws Exception {
         insertOutbox("gateway-rollback");
         try (Connection c = dataSource.getConnection(); Statement s = c.createStatement()) {
@@ -86,6 +107,10 @@ class JdbcNotificationOutboxDispatchTest {
     }
 
     private void insertOutbox(String gatewayId) throws Exception {
+        insertOutbox(gatewayId, System.currentTimeMillis());
+    }
+
+    private void insertOutbox(String gatewayId, long createdAt) throws Exception {
         try (Connection c = dataSource.getConnection();
              PreparedStatement ps = c.prepareStatement("""
                      INSERT INTO clever_notification_outbox
@@ -97,7 +122,7 @@ class JdbcNotificationOutboxDispatchTest {
             ps.setString(3, "public");
             ps.setString(4, gatewayId);
             ps.setString(5, "[]");
-            ps.setLong(6, System.currentTimeMillis());
+            ps.setLong(6, createdAt);
             assertThat(ps.executeUpdate()).isEqualTo(1);
         }
     }

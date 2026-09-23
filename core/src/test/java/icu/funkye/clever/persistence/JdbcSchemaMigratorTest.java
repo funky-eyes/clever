@@ -31,6 +31,7 @@ class JdbcSchemaMigratorTest {
         assertPasswordResetSchema(ds);
         assertNotificationPublishFence(ds);
         assertNotificationOutbox(ds);
+        assertNotificationJournalRetentionClock(ds);
         assertMigrationHistory(ds);
     }
 
@@ -197,6 +198,8 @@ class JdbcSchemaMigratorTest {
             assertThat(rs.getInt(1)).isEqualTo(14);
             assertThat(rs.next()).isTrue();
             assertThat(rs.getInt(1)).isEqualTo(15);
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getInt(1)).isEqualTo(16);
             assertThat(rs.next()).isFalse();
         }
     }
@@ -209,6 +212,16 @@ class JdbcSchemaMigratorTest {
             assertThat(rs.getMetaData().getColumnCount()).isEqualTo(5);
         }
     }
+
+    private static void assertNotificationJournalRetentionClock(DataSource ds) throws Exception {
+        try (Connection c = ds.getConnection(); Statement s = c.createStatement();
+             ResultSet rs = s.executeQuery(
+                     "SELECT created_at,published_at FROM clever_notification_event WHERE 1=0")) {
+            assertThat(rs.getMetaData().getColumnCount()).isEqualTo(2);
+        }
+        assertIndex(ds, "clever_notification_event", "idx_clever_notification_published");
+    }
+
 
     private static void assertNotificationPublishFence(DataSource ds) throws Exception {
         try (Connection c = ds.getConnection(); Statement s = c.createStatement();

@@ -118,7 +118,17 @@ public final class JdbcSchemaMigrator {
                         new JdbcMigration(14, "serialize notification journal publication",
                                 JdbcSchemaMigrator.this::createNotificationPublishFenceTable),
                         new JdbcMigration(15, "transactional notification outbox",
-                                JdbcSchemaMigrator.this::createNotificationOutboxTable));
+                                JdbcSchemaMigrator.this::createNotificationOutboxTable),
+                        new JdbcMigration(16, "journal retention tracks publication time", connection -> {
+                            ensureColumn(connection, "clever_notification_event", "published_at",
+                                    "BIGINT NOT NULL DEFAULT 0");
+                            try (PreparedStatement ps = connection.prepareStatement(
+                                    "UPDATE clever_notification_event SET published_at=created_at WHERE published_at=0")) {
+                                ps.executeUpdate();
+                            }
+                            ensureIndex(connection, "idx_clever_notification_published",
+                                    "clever_notification_event", false, "published_at");
+                        }));
             }
         };
     }
@@ -294,7 +304,8 @@ public final class JdbcSchemaMigrator {
                   entity_key_enc TEXT,
                   server_ids_json TEXT NOT NULL,
                   payload_enc TEXT,
-                  created_at BIGINT NOT NULL
+                  created_at BIGINT NOT NULL,
+                  published_at BIGINT NOT NULL
                 )
                 """).formatted(dialect.generatedBigintPrimaryKey()));
     }
@@ -854,6 +865,7 @@ public final class JdbcSchemaMigrator {
         ensureIndex(connection, "idx_clever_audit_action", "clever_audit_trail", false, "action", "timestamp");
         ensureIndex(connection, "idx_clever_task_poll", "clever_task_binding", false, "next_poll_at", "poll_lease_until");
         ensureIndex(connection, "idx_clever_notification_created", "clever_notification_event", false, "created_at");
+        ensureIndex(connection, "idx_clever_notification_published", "clever_notification_event", false, "published_at");
         ensureIndex(connection, "idx_clever_notification_scope", "clever_notification_event", false,
                 "event_type", "visibility", "team_id");
     }
