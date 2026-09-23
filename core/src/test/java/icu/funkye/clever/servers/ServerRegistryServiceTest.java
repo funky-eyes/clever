@@ -97,6 +97,27 @@ class ServerRegistryServiceTest {
     }
 
     @Test
+    void createRejectsDisabledFederatedTombstoneAssociation() {
+        ToolRecord tombstone = new ToolRecord(
+                "tool-disabled", "gateway-1", "disabled", null, null, null, null, null,
+                false, Visibility.PUBLIC, null, "owner-a", 1L, 2L, 8L);
+        InMemoryServerStore servers = new InMemoryServerStore(null);
+        ServerRegistryService service = new ServerRegistryService(
+                servers, new EmptyRegistryStore(tombstone));
+
+        ServerRecord candidate = new ServerRecord(
+                "server-disabled", "server-disabled", null, null, List.of(), true,
+                Visibility.PUBLIC, null, "owner-a",
+                Set.of(tombstone.id()), Set.of(), Set.of(),
+                1L, 2L, 0L);
+
+        assertThatThrownBy(() -> service.create(candidate, Principal.bootstrap()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Unknown tool id: " + tombstone.id());
+        assertThat(servers.get(candidate.id())).isEmpty();
+    }
+
+    @Test
     void updateAuthorizesAgainstPersistedScopeBeforeCandidateScope() {
         ServerRecord persisted = server("server-1", Visibility.TEAM, "team-a", "owner-a", 7);
         ServerRecord attackerSupplied = server("server-1", Visibility.TEAM, "team-b", "attacker", 7);
