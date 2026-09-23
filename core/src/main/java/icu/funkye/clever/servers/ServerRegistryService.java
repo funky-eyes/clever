@@ -159,7 +159,7 @@ public final class ServerRegistryService {
     }
 
     private Optional<ScopedEntity> toolScope(String id) throws Exception {
-        Optional<ToolRecord> federated = registry.getTool(id);
+        Optional<ToolRecord> federated = registry.getTool(id).filter(ToolRecord::enabled);
         Optional<LocalToolRecord> local = localCatalog == null ? Optional.empty() : localCatalog.getTool(id);
         rejectAmbiguousProviderId("tool", id, federated.isPresent(), local.isPresent());
         if (federated.isPresent()) {
@@ -178,7 +178,7 @@ public final class ServerRegistryService {
     }
 
     private Optional<ScopedEntity> resourceScope(String id) throws Exception {
-        Optional<ResourceRecord> federated = registry.getResource(id);
+        Optional<ResourceRecord> federated = registry.getResource(id).filter(ResourceRecord::enabled);
         Optional<LocalResourceRecord> local = localCatalog == null ? Optional.empty() : localCatalog.getResource(id);
         rejectAmbiguousProviderId("resource", id, federated.isPresent(), local.isPresent());
         if (federated.isPresent()) {
@@ -197,7 +197,7 @@ public final class ServerRegistryService {
     }
 
     private Optional<ScopedEntity> promptScope(String id) throws Exception {
-        Optional<PromptRecord> federated = registry.getPrompt(id);
+        Optional<PromptRecord> federated = registry.getPrompt(id).filter(PromptRecord::enabled);
         Optional<LocalPromptRecord> local = localCatalog == null ? Optional.empty() : localCatalog.getPrompt(id);
         rejectAmbiguousProviderId("prompt", id, federated.isPresent(), local.isPresent());
         if (federated.isPresent()) {
