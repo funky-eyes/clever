@@ -73,6 +73,41 @@ final class JdbcServerAssociationScopeGuard {
         }
     }
 
+    static ScopeVersion lockDeleteCandidate(
+            Connection connection,
+            String table,
+            String entityType,
+            String displayType,
+            String id,
+            long expectedVersion) throws Exception {
+        ScopeVersion current = lockScopeVersion(connection, table, id);
+        if (current == null) return null;
+        if (current.version() != expectedVersion) {
+            throw new IllegalStateException(
+                    displayType + " version conflict before delete: id=" + id
+                            + ", expectedVersion=" + expectedVersion
+                            + ", actualVersion=" + current.version());
+        }
+
+        try (PreparedStatement ps = connection.prepareStatement("""
+                SELECT s.id
+                FROM clever_server_entity e
+                JOIN clever_server s ON s.id=e.server_id
+                WHERE e.entity_type=? AND e.entity_id=?
+                ORDER BY s.id
+                """)) {
+            ps.setString(1, entityType);
+            ps.setString(2, id);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) {
+                    throw new IllegalStateException(
+                            displayType + " is associated with Virtual Server: " + rs.getString("id"));
+                }
+            }
+        }
+        return current;
+    }
+
     private static boolean lockTeamMembership(Connection connection, String teamId, String userId)
             throws SQLException {
         try (PreparedStatement ps = connection.prepareStatement(
