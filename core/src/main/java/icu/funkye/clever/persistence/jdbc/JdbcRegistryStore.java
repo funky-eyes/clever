@@ -302,8 +302,8 @@ public final class JdbcRegistryStore implements RegistryStore {
         // only records that actually disappeared upstream.
         //
         // Always lock the parent Gateway before children. Versioned refreshes additionally verify the
-        // fetched Gateway version. This gives refresh and Gateway delete one lock order (Gateway -> children)
-        // while Server association mutations use only child locks, preventing stale restore and lock inversion.
+        // fetched Gateway version. Refresh, Gateway mutation/delete, and federated Server association persistence
+        // all use the same Gateway -> TOOL -> RESOURCE -> PROMPT order, preventing stale restore and lock inversion.
         try (Connection c = dataSource.getConnection()) {
             boolean previousAutoCommit = c.getAutoCommit();
             c.setAutoCommit(false);
@@ -567,9 +567,10 @@ public final class JdbcRegistryStore implements RegistryStore {
     }
 
     /**
-     * Snapshot synchronization locks existing federated children in deterministic entity-type/id order.
-     * JdbcServerStore acquires the same child row locks before writing associations, so refresh/update/delete
-     * and Server association mutations cannot observe or create half-applied catalog state.
+     * Snapshot synchronization locks the parent Gateway first, then existing federated children in deterministic
+     * entity-type/id order. JdbcServerStore uses the same parent-before-child protocol before writing federated
+     * associations, so refresh/update/delete and Server association mutations cannot observe or create half-applied
+     * catalog state or introduce a lock-order inversion.
      */
     private static Map<String, ToolRecord> loadTools(Connection c, String gatewayId) throws Exception {
         Map<String, ToolRecord> result = new HashMap<>();
