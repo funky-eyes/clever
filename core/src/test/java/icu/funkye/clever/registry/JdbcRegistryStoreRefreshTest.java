@@ -310,6 +310,49 @@ class JdbcRegistryStoreRefreshTest {
     }
 
     @Test
+    void gatewayScopeMutationRejectsExistingVirtualServerAudienceViolationAtomically() throws Exception {
+        GatewayRecord gateway = gateway();
+        store.createGateway(gateway);
+
+        ToolRecord tool = tool("Gateway scope tool", 100, 100, 1);
+        ResourceRecord resource = resource("gateway-scope-resource", "demo://gateway-scope", 100, 100, 1);
+        PromptRecord prompt = prompt("gateway-scope-prompt", "gateway-scope", 100, 100, 1);
+        store.replaceSnapshot(
+                gateway.id(), List.of(tool), List.of(resource), List.of(prompt));
+        createServerAssociations(tool.id(), resource.id(), prompt.id());
+
+        GatewayRecord persisted = store.getGateway(gateway.id()).orElseThrow();
+        GatewayRecord narrowed = new GatewayRecord(
+                persisted.id(), persisted.name(), persisted.url(),
+                persisted.transport(), persisted.authType(), persisted.oauthConfig(), persisted.enabled(),
+                Visibility.PRIVATE, null, "owner-1",
+                persisted.addHeaders(), persisted.removeHeaders(),
+                persisted.createdAt(), 500, persisted.version(),
+                persisted.toolCount(), persisted.promptCount(), persisted.resourceCount());
+
+        assertThatThrownBy(() -> store.updateGateway(narrowed))
+                .isInstanceOf(OptimisticLockException.class)
+                .hasMessageContaining("Gateway scope mutation would invalidate Virtual Server association")
+                .hasMessageContaining("entity_type=tool")
+                .hasMessageContaining("server=server-1");
+
+        GatewayRecord unchangedGateway = store.getGateway(gateway.id()).orElseThrow();
+        assertThat(unchangedGateway.visibility()).isEqualTo(Visibility.PUBLIC);
+        assertThat(unchangedGateway.version()).isEqualTo(persisted.version());
+
+        ToolRecord unchangedTool = store.getTool(tool.id()).orElseThrow();
+        ResourceRecord unchangedResource = store.getResource(resource.id()).orElseThrow();
+        PromptRecord unchangedPrompt = store.getPrompt(prompt.id()).orElseThrow();
+        assertThat(unchangedTool.visibility()).isEqualTo(Visibility.PUBLIC);
+        assertThat(unchangedTool.version()).isEqualTo(tool.version());
+        assertThat(unchangedResource.visibility()).isEqualTo(Visibility.PUBLIC);
+        assertThat(unchangedResource.version()).isEqualTo(resource.version());
+        assertThat(unchangedPrompt.visibility()).isEqualTo(Visibility.PUBLIC);
+        assertThat(unchangedPrompt.version()).isEqualTo(prompt.version());
+        assertThat(serverAssociationCount()).isEqualTo(3);
+    }
+
+    @Test
     void createRefreshFailureDoesNotRollbackConcurrentGatewayUpdate() throws Exception {
         CountDownLatch discoveryStarted = new CountDownLatch(1);
         CountDownLatch releaseDiscovery = new CountDownLatch(1);
