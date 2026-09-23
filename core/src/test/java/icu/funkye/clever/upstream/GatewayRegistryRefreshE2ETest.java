@@ -24,6 +24,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -70,6 +71,49 @@ class GatewayRegistryRefreshE2ETest {
             assertThat(store.listTools(true)).extracting(ToolRecord::name).containsExactly("weather");
             assertThat(store.listResources(true)).extracting(ResourceRecord::uri).containsExactly("demo://one");
             assertThat(store.listPrompts(true)).extracting(PromptRecord::name).containsExactly("hello");
+        }
+    }
+
+    @Test
+    void inactiveTombstonesDoNotRepeatRemovalAndRecoveryIsVisibleAddition() throws Exception {
+        AtomicBoolean malformed = new AtomicBoolean();
+        AtomicReference<PaginationMode> pagination = new AtomicReference<>(PaginationMode.EMPTY);
+        try (CatalogServer server = new CatalogServer(malformed, pagination)) {
+            GatewayRecord gateway = openGateway("g-tombstone", server.url());
+            MemoryStore store = new MemoryStore(gateway);
+
+            String toolId = UUID.nameUUIDFromBytes(
+                    (gateway.id() + "\ntool\nweather").getBytes(StandardCharsets.UTF_8)).toString();
+            String resourceId = UUID.nameUUIDFromBytes(
+                    (gateway.id() + "\nresource\ndemo://one").getBytes(StandardCharsets.UTF_8)).toString();
+            String promptId = UUID.nameUUIDFromBytes(
+                    (gateway.id() + "\nprompt\nhello").getBytes(StandardCharsets.UTF_8)).toString();
+            store.tools = List.of(new ToolRecord(
+                    toolId, gateway.id(), "weather", "Weather",
+                    JSON.createObjectNode().put("type", "object"), null, null, null,
+                    false, Visibility.PUBLIC, null, null, 1L, 1L, 2L));
+            store.resources = List.of(new ResourceRecord(
+                    resourceId, gateway.id(), "demo://one", "one", null, null,
+                    null, false, Visibility.PUBLIC, null, null, 1L, 1L, 2L));
+            store.prompts = List.of(new PromptRecord(
+                    promptId, gateway.id(), "hello", null, JSON.createArrayNode(),
+                    null, false, Visibility.PUBLIC, null, null, 1L, 1L, 2L));
+
+            GatewayRegistryService registry = new GatewayRegistryService(store, client());
+
+            GatewayRegistryService.RefreshResult stable = registry.refreshCatalog(gateway.id(), null);
+            assertThat(stable.toolsAdded() + stable.toolsUpdated() + stable.toolsRemoved()
+                    + stable.resourcesAdded() + stable.resourcesUpdated() + stable.resourcesRemoved()
+                    + stable.promptsAdded() + stable.promptsUpdated() + stable.promptsRemoved()).isZero();
+
+            pagination.set(PaginationMode.NONE);
+            GatewayRegistryService.RefreshResult recovered = registry.refreshCatalog(gateway.id(), null);
+            assertThat(recovered.toolsAdded()).isEqualTo(1);
+            assertThat(recovered.resourcesAdded()).isEqualTo(1);
+            assertThat(recovered.promptsAdded()).isEqualTo(1);
+            assertThat(recovered.toolsUpdated() + recovered.toolsRemoved()
+                    + recovered.resourcesUpdated() + recovered.resourcesRemoved()
+                    + recovered.promptsUpdated() + recovered.promptsRemoved()).isZero();
         }
     }
 
@@ -146,7 +190,7 @@ class GatewayRegistryRefreshE2ETest {
         return new McpUpstreamClient(http, Duration.ofSeconds(2), 1_048_576, policy, oauth);
     }
 
-    private enum PaginationMode { NONE, TWO_PAGES, REPEAT_CURSOR }
+    private enum PaginationMode { NONE, TWO_PAGES, REPEAT_CURSOR, EMPTY }
 
     private static final class CatalogServer implements AutoCloseable {
         private final HttpServer server;
@@ -192,34 +236,42 @@ class GatewayRegistryRefreshE2ETest {
                     }
                     case "tools/list" -> {
                         var tools = result.putArray("tools");
-                        String name = mode == PaginationMode.TWO_PAGES && secondPage ? "forecast" : "weather";
-                        ObjectNode tool = tools.addObject().put("name", name).put("description", "Weather");
-                        tool.put("title", "Weather display");
-                        tool.putArray("icons").addObject()
-                                .put("src", "data:image/png;base64,AQID")
-                                .put("theme", "dark");
-                        tool.putObject("x-vendor").put("preserve", true);
-                        if (!malformedTools.get()) tool.putObject("inputSchema").put("type", "object");
+                        if (mode != PaginationMode.EMPTY) {
+                            String name = mode == PaginationMode.TWO_PAGES && secondPage ? "forecast" : "weather";
+                            ObjectNode tool = tools.addObject().put("name", name).put("description", "Weather");
+                            tool.put("title", "Weather display");
+                            tool.putArray("icons").addObject()
+                                    .put("src", "data:image/png;base64,AQID")
+                                    .put("theme", "dark");
+                            tool.putObject("x-vendor").put("preserve", true);
+                            if (!malformedTools.get()) tool.putObject("inputSchema").put("type", "object");
+                        }
                         appendCursor(result, mode, secondPage);
                     }
                     case "resources/list" -> {
-                        ObjectNode resource = result.putArray("resources").addObject()
-                                .put("uri", mode == PaginationMode.TWO_PAGES && secondPage ? "demo://two" : "demo://one")
-                                .put("name", mode == PaginationMode.TWO_PAGES && secondPage ? "two" : "one")
-                                .put("title", "Resource display")
-                                .put("size", 1234);
-                        resource.putObject("annotations").put("priority", 0.8);
-                        resource.putArray("icons").addObject().put("src", "data:image/png;base64,AQID");
+                        var resources = result.putArray("resources");
+                        if (mode != PaginationMode.EMPTY) {
+                            ObjectNode resource = resources.addObject()
+                                    .put("uri", mode == PaginationMode.TWO_PAGES && secondPage ? "demo://two" : "demo://one")
+                                    .put("name", mode == PaginationMode.TWO_PAGES && secondPage ? "two" : "one")
+                                    .put("title", "Resource display")
+                                    .put("size", 1234);
+                            resource.putObject("annotations").put("priority", 0.8);
+                            resource.putArray("icons").addObject().put("src", "data:image/png;base64,AQID");
+                        }
                         appendCursor(result, mode, secondPage);
                     }
                     case "prompts/list" -> {
-                        ObjectNode prompt = result.putArray("prompts").addObject()
-                                .put("name", mode == PaginationMode.TWO_PAGES && secondPage ? "goodbye" : "hello")
-                                .put("title", "Greeting display");
-                        prompt.putArray("arguments");
-                        prompt.putArray("icons").addObject()
-                                .put("src", "data:image/png;base64,AQID")
-                                .put("theme", "light");
+                        var prompts = result.putArray("prompts");
+                        if (mode != PaginationMode.EMPTY) {
+                            ObjectNode prompt = prompts.addObject()
+                                    .put("name", mode == PaginationMode.TWO_PAGES && secondPage ? "goodbye" : "hello")
+                                    .put("title", "Greeting display");
+                            prompt.putArray("arguments");
+                            prompt.putArray("icons").addObject()
+                                    .put("src", "data:image/png;base64,AQID")
+                                    .put("theme", "light");
+                        }
                         appendCursor(result, mode, secondPage);
                     }
                     default -> throw new IllegalArgumentException("unexpected method " + method);
