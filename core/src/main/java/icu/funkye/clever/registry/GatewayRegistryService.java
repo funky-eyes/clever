@@ -102,9 +102,18 @@ public final class GatewayRegistryService {
         List<ToolRecord> tools = parseTools(gateway, toolsItems, now);
         List<ResourceRecord> resources = parseResources(gateway, resourceItems, now);
         List<PromptRecord> prompts = parsePrompts(gateway, promptItems, now);
-        Delta toolDelta = delta(oldTools, tools, ToolRecord::id, GatewayRegistryService::sameToolRecord);
-        Delta resourceDelta = delta(oldResources, resources, ResourceRecord::id, GatewayRegistryService::sameResourceRecord);
-        Delta promptDelta = delta(oldPrompts, prompts, PromptRecord::id, GatewayRegistryService::samePromptRecord);
+        // Delta semantics follow the protocol-visible catalog, not persistence tombstones. A referenced child
+        // that disappeared upstream remains stored as enabled=false so its Virtual Server association stays stable;
+        // subsequent identical refreshes must not report/remove it again or emit repeated list_changed events.
+        Delta toolDelta = delta(
+                oldTools.stream().filter(ToolRecord::enabled).toList(),
+                tools, ToolRecord::id, GatewayRegistryService::sameToolRecord);
+        Delta resourceDelta = delta(
+                oldResources.stream().filter(ResourceRecord::enabled).toList(),
+                resources, ResourceRecord::id, GatewayRegistryService::sameResourceRecord);
+        Delta promptDelta = delta(
+                oldPrompts.stream().filter(PromptRecord::enabled).toList(),
+                prompts, PromptRecord::id, GatewayRegistryService::samePromptRecord);
         boolean toolsChanged = toolDelta.changed();
         boolean resourcesChanged = resourceDelta.changed();
         boolean promptsChanged = promptDelta.changed();
