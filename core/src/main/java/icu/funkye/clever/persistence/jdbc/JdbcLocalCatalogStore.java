@@ -10,15 +10,19 @@ import icu.funkye.clever.localcatalog.LocalToolRecord;
 import icu.funkye.clever.persistence.StableKeyHash;
 import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.security.SecretCipher;
+import icu.funkye.clever.subscriptions.NotificationEventDraft;
+import icu.funkye.clever.subscriptions.NotificationEventType;
 import icu.funkye.clever.servers.ServerAssociationPolicy;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import javax.sql.DataSource;
 
 /** Portable JDBC implementation of the locally-authored catalog. */
@@ -72,9 +76,35 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
     }
 
     @Override
+    public boolean supportsTransactionalToolNotifications() {
+        return true;
+    }
+
+    @Override
     public LocalToolRecord createTool(LocalToolRecord tool) throws Exception {
         try (Connection c = dataSource.getConnection()) {
             insertTool(c, tool);
+        }
+        return getTool(tool.id()).orElseThrow();
+    }
+
+    @Override
+    public LocalToolRecord createToolAndEnqueueNotification(LocalToolRecord tool) throws Exception {
+        try (Connection c = dataSource.getConnection()) {
+            boolean originalAutoCommit = c.getAutoCommit();
+            try {
+                if (originalAutoCommit) c.setAutoCommit(false);
+                insertTool(c, tool);
+                enqueueToolInvalidation(c, tool, associatedServerIds(c, "tool", tool.id()));
+                c.commit();
+            } catch (Exception e) {
+                try { c.rollback(); } catch (SQLException rollback) { e.addSuppressed(rollback); }
+                throw e;
+            } finally {
+                if (originalAutoCommit) {
+                    try { c.setAutoCommit(true); } catch (SQLException ignored) { }
+                }
+            }
         }
         return getTool(tool.id()).orElseThrow();
     }
@@ -86,6 +116,36 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
             try {
                 if (originalAutoCommit) c.setAutoCommit(false);
                 updateTool(c, tool, expectedVersion);
+                c.commit();
+            } catch (Exception e) {
+                try { c.rollback(); } catch (SQLException rollback) { e.addSuppressed(rollback); }
+                throw e;
+            } finally {
+                if (originalAutoCommit) {
+                    try { c.setAutoCommit(true); } catch (SQLException ignored) { }
+                }
+            }
+        }
+        return getTool(tool.id()).orElseThrow();
+    }
+
+    @Override
+    public LocalToolRecord updateToolAndEnqueueNotification(LocalToolRecord tool, long expectedVersion)
+            throws Exception {
+        try (Connection c = dataSource.getConnection()) {
+            boolean originalAutoCommit = c.getAutoCommit();
+            try {
+                if (originalAutoCommit) c.setAutoCommit(false);
+                LocalToolRecord previous = lockTool(c, tool.id());
+                if (previous == null || previous.version() != expectedVersion) {
+                    throw versionConflict("tool", tool.id(), expectedVersion);
+                }
+                updateTool(c, tool, expectedVersion);
+                Set<String> serverIds = associatedServerIds(c, "tool", tool.id());
+                if (scopeChanged(previous, tool)) {
+                    enqueueToolInvalidation(c, previous, serverIds);
+                }
+                enqueueToolInvalidation(c, tool, serverIds);
                 c.commit();
             } catch (Exception e) {
                 try { c.rollback(); } catch (SQLException rollback) { e.addSuppressed(rollback); }
@@ -172,6 +232,43 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
     @Override
     public boolean deleteToolIfVersion(String id, long expectedVersion) throws Exception {
         return deleteUnreferenced("clever_local_tool", "tool", "Tool", id, expectedVersion);
+    }
+
+    @Override
+    public boolean deleteToolIfVersionAndEnqueueNotification(LocalToolRecord tool) throws Exception {
+        try (Connection c = dataSource.getConnection()) {
+            boolean originalAutoCommit = c.getAutoCommit();
+            try {
+                if (originalAutoCommit) c.setAutoCommit(false);
+                LocalToolRecord current = lockTool(c, tool.id());
+                if (current == null || current.version() != tool.version()) {
+                    c.rollback();
+                    return false;
+                }
+                if (hasServerAssociation(c, "tool", tool.id())) {
+                    throw new IllegalStateException("Tool is associated with a Virtual Server");
+                }
+                try (PreparedStatement ps = c.prepareStatement(
+                        "DELETE FROM clever_local_tool WHERE id=? AND version=?")) {
+                    ps.setString(1, tool.id());
+                    ps.setLong(2, tool.version());
+                    if (ps.executeUpdate() != 1) {
+                        c.rollback();
+                        return false;
+                    }
+                }
+                enqueueToolInvalidation(c, current, Set.of());
+                c.commit();
+                return true;
+            } catch (Exception e) {
+                try { c.rollback(); } catch (SQLException rollback) { e.addSuppressed(rollback); }
+                throw e;
+            } finally {
+                if (originalAutoCommit) {
+                    try { c.setAutoCommit(true); } catch (SQLException ignored) { }
+                }
+            }
+        }
     }
 
     @Override
@@ -421,6 +518,45 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
                 return rs.next();
             }
         }
+    }
+
+    private static boolean scopeChanged(LocalToolRecord before, LocalToolRecord after) {
+        return before.visibility() != after.visibility()
+                || !Objects.equals(before.teamId(), after.teamId())
+                || !Objects.equals(before.ownerId(), after.ownerId());
+    }
+
+    private LocalToolRecord lockTool(Connection c, String id) throws Exception {
+        try (PreparedStatement ps = c.prepareStatement(
+                "SELECT * FROM clever_local_tool WHERE id=? FOR UPDATE")) {
+            ps.setString(1, id);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? readTool(rs) : null;
+            }
+        }
+    }
+
+    private static Set<String> associatedServerIds(Connection c, String entityType, String entityId)
+            throws SQLException {
+        LinkedHashSet<String> result = new LinkedHashSet<>();
+        try (PreparedStatement ps = c.prepareStatement(
+                "SELECT server_id FROM clever_server_entity "
+                        + "WHERE entity_type=? AND entity_id=? ORDER BY server_id")) {
+            ps.setString(1, entityType);
+            ps.setString(2, entityId);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) result.add(rs.getString(1));
+            }
+        }
+        return Set.copyOf(result);
+    }
+
+    private void enqueueToolInvalidation(Connection c, LocalToolRecord tool, Set<String> serverIds) throws Exception {
+        JdbcNotificationJournal.enqueueOutbox(c, secretCipher, new NotificationEventDraft(
+                NotificationEventType.TOOLS_LIST_CHANGED,
+                NotificationEventType.TOOLS_LIST_CHANGED.defaultPermission(),
+                tool.visibility(), tool.teamId(), tool.ownerId(),
+                null, null, tool.id(), tool.name(), serverIds, null, System.currentTimeMillis()));
     }
 
     private record ScopeVersion(long version, Visibility visibility, String teamId, String ownerId) {}

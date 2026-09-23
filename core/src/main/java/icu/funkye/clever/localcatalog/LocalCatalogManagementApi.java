@@ -165,8 +165,11 @@ public final class LocalCatalogManagementApi {
                 bool(body, "enabled", bool(body, "is_active", true)),
                 scope.visibility(), scope.teamId(), scope.ownerId(), now, now, 0L);
         validateMcpToolRecord(record);
-        LocalToolRecord created = catalog.createTool(record);
-        publishTool(created);
+        boolean transactionalNotification = changes != null && catalog.supportsTransactionalToolNotifications();
+        LocalToolRecord created = transactionalNotification
+                ? catalog.createToolAndEnqueueNotification(record)
+                : catalog.createTool(record);
+        if (!transactionalNotification) publishTool(created);
         return GatewayResponse.json(201, toolJson(created, false).toString());
     }
 
@@ -235,8 +238,11 @@ public final class LocalCatalogManagementApi {
                 body.has("enabled") ? bool(body, "enabled", existing.enabled()) : bool(body, "is_active", existing.enabled()),
                 scope.visibility(), scope.teamId(), scope.ownerId(), existing.createdAt(), System.currentTimeMillis(), existing.version());
         validateMcpToolRecord(update);
-        LocalToolRecord written = catalog.updateTool(update, existing.version());
-        publishToolUpdate(existing, written);
+        boolean transactionalNotification = changes != null && catalog.supportsTransactionalToolNotifications();
+        LocalToolRecord written = transactionalNotification
+                ? catalog.updateToolAndEnqueueNotification(update, existing.version())
+                : catalog.updateTool(update, existing.version());
+        if (!transactionalNotification) publishToolUpdate(existing, written);
         return GatewayResponse.json(200, toolJson(written, false).toString());
     }
 
@@ -245,14 +251,18 @@ public final class LocalCatalogManagementApi {
         if (existing == null) return error(404, "Tool not found");
         PermissionPolicy.requireForTarget(request.principal(), "tools.delete", existing.visibility(), existing.teamId(), existing.ownerId());
         if (associated(EntityKind.TOOL, existing.id())) return error(409, "Tool is associated with a Virtual Server");
-        if (!catalog.deleteToolIfVersion(existing.id(), existing.version())) {
+        boolean transactionalNotification = changes != null && catalog.supportsTransactionalToolNotifications();
+        boolean deleted = transactionalNotification
+                ? catalog.deleteToolIfVersionAndEnqueueNotification(existing)
+                : catalog.deleteToolIfVersion(existing.id(), existing.version());
+        if (!deleted) {
             if (catalog.getTool(existing.id()).isPresent()) {
                 throw new IllegalStateException(
                         "Tool was modified concurrently before delete: " + existing.id());
             }
             return error(404, "Tool not found");
         }
-        publishTool(existing);
+        if (!transactionalNotification) publishTool(existing);
         return GatewayResponse.empty(204);
     }
 

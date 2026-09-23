@@ -9,7 +9,20 @@ public interface LocalCatalogStore {
     Optional<LocalToolRecord> getTool(String id) throws Exception;
     Optional<LocalToolRecord> findToolByName(String name) throws Exception;
     LocalToolRecord createTool(LocalToolRecord tool) throws Exception;
+
+    /** Create one Tool and durably enqueue its catalog invalidation in the same transaction when supported. */
+    default LocalToolRecord createToolAndEnqueueNotification(LocalToolRecord tool) throws Exception {
+        return createTool(tool);
+    }
+
     LocalToolRecord updateTool(LocalToolRecord tool, long expectedVersion) throws Exception;
+
+    /** Update one Tool and durably enqueue its catalog invalidation in the same transaction when supported. */
+    default LocalToolRecord updateToolAndEnqueueNotification(LocalToolRecord tool, long expectedVersion)
+            throws Exception {
+        return updateTool(tool, expectedVersion);
+    }
+
     boolean deleteTool(String id) throws Exception;
 
     /** Delete only the exact local Tool version authorized by the caller. */
@@ -18,6 +31,17 @@ public interface LocalCatalogStore {
         if (current.isEmpty() || current.get().version() != expectedVersion) return false;
         return deleteTool(id);
     }
+
+    /**
+     * Delete the exact Tool version and durably enqueue its removal invalidation in the same transaction.
+     * The full record is supplied because the row no longer exists after a successful delete.
+     */
+    default boolean deleteToolIfVersionAndEnqueueNotification(LocalToolRecord tool) throws Exception {
+        return deleteToolIfVersion(tool.id(), tool.version());
+    }
+
+    /** Whether the specialized single-Tool methods above provide transactional notification durability. */
+    default boolean supportsTransactionalToolNotifications() { return false; }
 
     List<LocalResourceRecord> listResources(boolean includeInactive) throws Exception;
     Optional<LocalResourceRecord> getResource(String id) throws Exception;
