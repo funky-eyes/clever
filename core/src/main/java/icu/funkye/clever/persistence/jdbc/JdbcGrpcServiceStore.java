@@ -10,13 +10,18 @@ import icu.funkye.clever.grpc.GrpcServiceStore;
 import icu.funkye.clever.persistence.StableKeyHash;
 import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.security.SecretCipher;
+import icu.funkye.clever.subscriptions.NotificationEventDraft;
+import icu.funkye.clever.subscriptions.NotificationEventType;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import javax.sql.DataSource;
 
 /** MySQL/PostgreSQL/H2-portable gRPC registry; authentication metadata is encrypted at rest. */
@@ -30,6 +35,11 @@ public final class JdbcGrpcServiceStore implements GrpcServiceStore {
     public JdbcGrpcServiceStore(DataSource dataSource, SecretCipher cipher) {
         this.dataSource = dataSource;
         this.cipher = cipher;
+    }
+
+    @Override
+    public boolean supportsTransactionalNotifications() {
+        return cipher.configured();
     }
 
     @Override
@@ -52,6 +62,32 @@ public final class JdbcGrpcServiceStore implements GrpcServiceStore {
 
     @Override
     public GrpcServiceRecord create(GrpcServiceRecord service) throws Exception {
+        try (Connection c = dataSource.getConnection()) {
+            insertService(c, service);
+        }
+        return get(service.id()).orElseThrow();
+    }
+
+    @Override
+    public GrpcServiceRecord createAndEnqueueNotification(GrpcServiceRecord service) throws Exception {
+        try (Connection c = dataSource.getConnection()) {
+            boolean auto = c.getAutoCommit();
+            c.setAutoCommit(false);
+            try {
+                insertService(c, service);
+                enqueueServiceInvalidation(c, service, associatedServerIds(c, service.id()));
+                c.commit();
+            } catch (Exception e) {
+                try { c.rollback(); } catch (Exception rollback) { e.addSuppressed(rollback); }
+                throw e;
+            } finally {
+                c.setAutoCommit(auto);
+            }
+        }
+        return get(service.id()).orElseThrow();
+    }
+
+    private void insertService(Connection c, GrpcServiceRecord service) throws Exception {
         String sql = """
                 INSERT INTO clever_grpc_service
                 (id,name,name_hash,target,description,reflection_enabled,tls_enabled,tls_cert_path,tls_key_path,
@@ -59,7 +95,7 @@ public final class JdbcGrpcServiceStore implements GrpcServiceStore {
                  created_at,updated_at,version)
                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 """;
-        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
+        try (PreparedStatement ps = c.prepareStatement(sql)) {
             ps.setString(1, service.id());
             int i = bindMutable(ps, service, 2);
             ps.setLong(i++, service.createdAt());
@@ -67,11 +103,21 @@ public final class JdbcGrpcServiceStore implements GrpcServiceStore {
             ps.setLong(i, service.version());
             ps.executeUpdate();
         }
-        return get(service.id()).orElseThrow();
     }
 
     @Override
     public GrpcServiceRecord update(GrpcServiceRecord service, long expectedVersion) throws Exception {
+        return updateInternal(service, expectedVersion, false);
+    }
+
+    @Override
+    public GrpcServiceRecord updateAndEnqueueNotification(GrpcServiceRecord service, long expectedVersion)
+            throws Exception {
+        return updateInternal(service, expectedVersion, true);
+    }
+
+    private GrpcServiceRecord updateInternal(
+            GrpcServiceRecord service, long expectedVersion, boolean enqueueNotification) throws Exception {
         String sql = """
                 UPDATE clever_grpc_service SET name=?,name_hash=?,target=?,description=?,reflection_enabled=?,tls_enabled=?,
                 tls_cert_path=?,tls_key_path=?,grpc_metadata_enc=?,tags_json=?,timeout_ms=?,max_message_bytes=?,enabled=?,
@@ -81,8 +127,11 @@ public final class JdbcGrpcServiceStore implements GrpcServiceStore {
             boolean auto = c.getAutoCommit();
             c.setAutoCommit(false);
             try {
-                JdbcServerAssociationScopeGuard.ScopeVersion current =
-                        JdbcServerAssociationScopeGuard.lockScopeVersion(c, "clever_grpc_service", service.id());
+                GrpcServiceRecord previous = enqueueNotification ? lockService(c, service.id()) : null;
+                JdbcServerAssociationScopeGuard.ScopeVersion current = previous == null
+                        ? JdbcServerAssociationScopeGuard.lockScopeVersion(c, "clever_grpc_service", service.id())
+                        : new JdbcServerAssociationScopeGuard.ScopeVersion(
+                                previous.version(), previous.visibility(), previous.teamId(), previous.ownerId());
                 if (current == null || current.version() != expectedVersion) {
                     throw new IllegalStateException(
                             "gRPC service version conflict or missing entity: id=" + service.id()
@@ -103,6 +152,11 @@ public final class JdbcGrpcServiceStore implements GrpcServiceStore {
                                         + ", expectedVersion=" + expectedVersion);
                     }
                 }
+                if (enqueueNotification) {
+                    Set<String> serverIds = associatedServerIds(c, service.id());
+                    if (scopeChanged(previous, service)) enqueueServiceInvalidation(c, previous, serverIds);
+                    enqueueServiceInvalidation(c, service, serverIds);
+                }
                 c.commit();
             } catch (Exception e) {
                 try { c.rollback(); } catch (Exception rollback) { e.addSuppressed(rollback); }
@@ -116,15 +170,21 @@ public final class JdbcGrpcServiceStore implements GrpcServiceStore {
 
     @Override
     public boolean delete(String id) throws Exception {
-        return deleteInternal(id, null);
+        return deleteInternal(id, null, null);
     }
 
     @Override
     public boolean deleteIfVersion(String id, long expectedVersion) throws Exception {
-        return deleteInternal(id, expectedVersion);
+        return deleteInternal(id, expectedVersion, null);
     }
 
-    private boolean deleteInternal(String id, Long expectedVersion) throws Exception {
+    @Override
+    public boolean deleteIfVersionAndEnqueueNotification(GrpcServiceRecord service) throws Exception {
+        return deleteInternal(service.id(), service.version(), service);
+    }
+
+    private boolean deleteInternal(
+            String id, Long expectedVersion, GrpcServiceRecord notificationService) throws Exception {
         try (Connection c = dataSource.getConnection()) {
             boolean auto = c.getAutoCommit();
             c.setAutoCommit(false);
@@ -155,6 +215,9 @@ public final class JdbcGrpcServiceStore implements GrpcServiceStore {
                             "gRPC service version conflict before delete: id=" + id
                                     + (expectedVersion == null ? "" : ", expectedVersion=" + expectedVersion));
                 }
+                if (notificationService != null) {
+                    enqueueServiceInvalidation(c, notificationService, Set.of());
+                }
                 c.commit();
                 return true;
             } catch (Exception e) {
@@ -183,11 +246,36 @@ public final class JdbcGrpcServiceStore implements GrpcServiceStore {
 
     @Override
     public GrpcDiscoverySnapshot saveDiscovery(GrpcDiscoverySnapshot snapshot) throws Exception {
+        return saveDiscoveryInternal(snapshot, false);
+    }
+
+    @Override
+    public GrpcDiscoverySnapshot saveDiscoveryAndEnqueueNotification(GrpcDiscoverySnapshot snapshot)
+            throws Exception {
+        return saveDiscoveryInternal(snapshot, true);
+    }
+
+    private GrpcDiscoverySnapshot saveDiscoveryInternal(
+            GrpcDiscoverySnapshot snapshot, boolean enqueueNotification) throws Exception {
         try (Connection c = dataSource.getConnection()) {
             boolean auto = c.getAutoCommit();
             c.setAutoCommit(false);
             try {
-                assertConfigVersion(c, snapshot.serviceId(), snapshot.configVersion());
+                GrpcServiceRecord notificationService = null;
+                if (enqueueNotification) {
+                    notificationService = lockService(c, snapshot.serviceId());
+                    if (notificationService == null) {
+                        throw new IllegalStateException(
+                                "gRPC service no longer exists: " + snapshot.serviceId());
+                    }
+                    if (notificationService.version() != snapshot.configVersion()) {
+                        throw new IllegalStateException(
+                                "gRPC reflection result is stale for current service configuration");
+                    }
+                } else {
+                    assertConfigVersion(c, snapshot.serviceId(), snapshot.configVersion());
+                }
+
                 String methodsJson = JSON.writeValueAsString(snapshot.methods());
                 int updated;
                 try (PreparedStatement ps = c.prepareStatement("""
@@ -213,6 +301,10 @@ public final class JdbcGrpcServiceStore implements GrpcServiceStore {
                         ps.setLong(8, snapshot.lastReflection());
                         ps.executeUpdate();
                     }
+                }
+                if (enqueueNotification) {
+                    enqueueServiceInvalidation(
+                            c, notificationService, associatedServerIds(c, notificationService.id()));
                 }
                 c.commit();
             } catch (Exception e) {
@@ -244,6 +336,44 @@ public final class JdbcGrpcServiceStore implements GrpcServiceStore {
                 if (rs.getLong(1) != expected) throw new IllegalStateException("gRPC reflection result is stale for current service configuration");
             }
         }
+    }
+
+    private static boolean scopeChanged(GrpcServiceRecord before, GrpcServiceRecord after) {
+        return before.visibility() != after.visibility()
+                || !Objects.equals(before.teamId(), after.teamId())
+                || !Objects.equals(before.ownerId(), after.ownerId());
+    }
+
+    private GrpcServiceRecord lockService(Connection c, String id) throws Exception {
+        try (PreparedStatement ps = c.prepareStatement(
+                "SELECT * FROM clever_grpc_service WHERE id=? FOR UPDATE")) {
+            ps.setString(1, id);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? read(rs) : null;
+            }
+        }
+    }
+
+    private static Set<String> associatedServerIds(Connection c, String id) throws Exception {
+        LinkedHashSet<String> result = new LinkedHashSet<>();
+        try (PreparedStatement ps = c.prepareStatement(
+                "SELECT server_id FROM clever_server_entity "
+                        + "WHERE entity_type='grpc' AND entity_id=? ORDER BY server_id")) {
+            ps.setString(1, id);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) result.add(rs.getString(1));
+            }
+        }
+        return Set.copyOf(result);
+    }
+
+    private void enqueueServiceInvalidation(
+            Connection c, GrpcServiceRecord service, Set<String> serverIds) throws Exception {
+        JdbcNotificationJournal.enqueueOutbox(c, cipher, new NotificationEventDraft(
+                NotificationEventType.TOOLS_LIST_CHANGED,
+                NotificationEventType.TOOLS_LIST_CHANGED.defaultPermission(),
+                service.visibility(), service.teamId(), service.ownerId(),
+                null, null, service.id(), service.name(), serverIds, null, System.currentTimeMillis()));
     }
 
     private Optional<GrpcServiceRecord> one(String sql, String value, String exactName) throws Exception {

@@ -144,7 +144,7 @@ public final class GrpcManagementApi {
         GrpcTarget target = validateTarget(required(body, "target", 2048));
         Scope scope = scope(request.principal(), body, null, null, null, "grpc.create");
         long now = System.currentTimeMillis();
-        GrpcServiceRecord created = store.create(new GrpcServiceRecord(
+        GrpcServiceRecord candidate = new GrpcServiceRecord(
                 UUID.randomUUID().toString(), name, target.authority(), nullable(body, "description", 4096),
                 bool(body, "reflection_enabled", true), bool(body, "tls_enabled", false),
                 nullable(body, "tls_cert_path", 2048), nullable(body, "tls_key_path", 2048),
@@ -152,9 +152,13 @@ public final class GrpcManagementApi {
                 boundedLong(body.get("timeout_ms"), "timeout_ms", 1, MAX_TIMEOUT_MS, DEFAULT_TIMEOUT_MS),
                 boundedLong(body.get("max_message_bytes"), "max_message_bytes", 1, MAX_MESSAGE_BYTES, DEFAULT_MAX_MESSAGE_BYTES),
                 bool(body, "enabled", bool(body, "is_active", true)), scope.visibility(), scope.teamId(), scope.ownerId(),
-                now, now, 0L));
+                now, now, 0L);
+        boolean transactionalNotification = changes != null && store.supportsTransactionalNotifications();
+        GrpcServiceRecord created = transactionalNotification
+                ? store.createAndEnqueueNotification(candidate)
+                : store.create(candidate);
         refreshBestEffort(created);
-        publishToolChange(created);
+        if (!transactionalNotification) publishToolChange(created);
         return GatewayResponse.json(201, json(created).toString());
     }
 
@@ -175,7 +179,7 @@ public final class GrpcManagementApi {
         }
         String targetValue = body.has("target") ? required(body, "target", 2048) : existing.target();
         GrpcTarget target = validateTarget(targetValue);
-        GrpcServiceRecord updated = store.update(new GrpcServiceRecord(
+        GrpcServiceRecord candidate = new GrpcServiceRecord(
                 existing.id(), name, target.authority(),
                 body.has("description") ? nullable(body, "description", 4096) : existing.description(),
                 bool(body, "reflection_enabled", existing.reflectionEnabled()),
@@ -187,10 +191,16 @@ public final class GrpcManagementApi {
                 body.has("timeout_ms") ? boundedLong(body.get("timeout_ms"), "timeout_ms", 1, MAX_TIMEOUT_MS, null) : existing.timeoutMs(),
                 body.has("max_message_bytes") ? boundedLong(body.get("max_message_bytes"), "max_message_bytes", 1, MAX_MESSAGE_BYTES, null) : existing.maxMessageBytes(),
                 bool(body, "enabled", existing.enabled()), scope.visibility(), scope.teamId(), scope.ownerId(),
-                existing.createdAt(), System.currentTimeMillis(), existing.version()), existing.version());
+                existing.createdAt(), System.currentTimeMillis(), existing.version());
+        boolean transactionalNotification = changes != null && store.supportsTransactionalNotifications();
+        GrpcServiceRecord updated = transactionalNotification
+                ? store.updateAndEnqueueNotification(candidate, existing.version())
+                : store.update(candidate, existing.version());
         refreshBestEffort(updated);
-        if (scopeChanged(existing, updated)) publishToolChange(existing);
-        publishToolChange(updated);
+        if (!transactionalNotification) {
+            if (scopeChanged(existing, updated)) publishToolChange(existing);
+            publishToolChange(updated);
+        }
         return GatewayResponse.json(200, json(updated).toString());
     }
 
@@ -204,11 +214,11 @@ public final class GrpcManagementApi {
         if (reflection == null) return error(503, "gRPC reflection runtime is unavailable");
         try {
             GrpcDiscoverySnapshot snapshot = reflection.refresh(service);
-            publishToolChange(service);
+            if (!store.supportsTransactionalNotifications()) publishToolChange(service);
             return GatewayResponse.json(200, discoveryJson(service, snapshot).toString());
         } catch (GrpcReflectionException e) {
             // refresh() persists an unreachable snapshot best-effort, which can remove previously exposed MCP tools.
-            publishToolChange(service);
+            if (!store.supportsTransactionalNotifications()) publishToolChange(service);
             return error(502, "gRPC reflection failed");
         }
     }
@@ -231,10 +241,14 @@ public final class GrpcManagementApi {
         if (existing == null || !PermissionPolicy.can(request.principal(), "grpc.delete", existing.visibility(), existing.teamId(), existing.ownerId())) {
             return error(404, "gRPC service not found");
         }
-        if (!store.deleteIfVersion(existing.id(), existing.version())) {
+        boolean transactionalNotification = changes != null && store.supportsTransactionalNotifications();
+        boolean deleted = transactionalNotification
+                ? store.deleteIfVersionAndEnqueueNotification(existing)
+                : store.deleteIfVersion(existing.id(), existing.version());
+        if (!deleted) {
             return error(404, "gRPC service not found");
         }
-        publishToolChange(existing);
+        if (!transactionalNotification) publishToolChange(existing);
         return GatewayResponse.json(200, JSON.createObjectNode().put("message", "gRPC service deleted successfully").toString());
     }
 
