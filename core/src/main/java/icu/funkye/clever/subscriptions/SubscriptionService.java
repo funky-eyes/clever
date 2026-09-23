@@ -147,7 +147,6 @@ public final class SubscriptionService implements AutoCloseable {
             GatewayRequest currentRequest = reauthenticate(originalRequest, initialPrincipal);
             requireServerScope(currentRequest.principal(), serverId);
             pollTasks(activeTaskIds, requestMeta, currentRequest, serverId, leaseOwner, now);
-            dispatchOutboxBestEffort();
 
             List<NotificationEvent> events = journal.readAfter(cursor, JOURNAL_BATCH);
             for (NotificationEvent event : events) {
@@ -180,17 +179,6 @@ public final class SubscriptionService implements AutoCloseable {
             }
         }
     }
-
-    private void dispatchOutboxBestEffort() {
-        try {
-            journal.dispatchPending(JOURNAL_BATCH);
-        } catch (Exception e) {
-            // Outbox rows remain durable and are retried on the next poll. A transient dispatcher failure must not
-            // tear down an otherwise healthy SSE stream.
-            LOG.warn("Notification outbox dispatch failed", e);
-        }
-    }
-
 
 
     private SubscriptionFilter validateAndAuthorizeFilter(JsonNode params, GatewayRequest request, ServerRecord server)
