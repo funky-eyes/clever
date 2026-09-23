@@ -83,6 +83,84 @@ class JdbcRegistryStoreRefreshTest {
     }
 
     @Test
+    void missingReferencedFederatedChildrenBecomeStableTombstonesAndRecoverInPlace() throws Exception {
+        GatewayRecord gateway = gateway();
+        store.createGateway(gateway);
+
+        ToolRecord tool = tool("Referenced tool", 100, 100, 1);
+        ResourceRecord resource = resource("resource-1", "demo://one", 100, 100, 1);
+        PromptRecord prompt = prompt("prompt-1", "hello", 100, 100, 1);
+        store.replaceSnapshot(
+                gateway.id(), List.of(tool), List.of(resource), List.of(prompt));
+        createServerAssociations(tool.id(), resource.id(), prompt.id());
+
+        store.replaceSnapshot(gateway.id(), List.of(), List.of(), List.of());
+
+        ToolRecord tombstonedTool = store.getTool(tool.id()).orElseThrow();
+        ResourceRecord tombstonedResource = store.getResource(resource.id()).orElseThrow();
+        PromptRecord tombstonedPrompt = store.getPrompt(prompt.id()).orElseThrow();
+
+        assertThat(tombstonedTool.enabled()).isFalse();
+        assertThat(tombstonedTool.version()).isEqualTo(tool.version() + 1);
+        assertThat(tombstonedResource.enabled()).isFalse();
+        assertThat(tombstonedResource.version()).isEqualTo(resource.version() + 1);
+        assertThat(tombstonedPrompt.enabled()).isFalse();
+        assertThat(tombstonedPrompt.version()).isEqualTo(prompt.version() + 1);
+        assertThat(serverAssociationCount()).isEqualTo(3);
+
+        store.replaceSnapshot(gateway.id(), List.of(), List.of(), List.of());
+
+        assertThat(store.getTool(tool.id()).orElseThrow().version()).isEqualTo(tombstonedTool.version());
+        assertThat(store.getResource(resource.id()).orElseThrow().version()).isEqualTo(tombstonedResource.version());
+        assertThat(store.getPrompt(prompt.id()).orElseThrow().version()).isEqualTo(tombstonedPrompt.version());
+
+        ToolRecord recoveredTool = new ToolRecord(
+                tool.id(), tool.gatewayId(), tool.name(), "Recovered tool",
+                tool.inputSchema(), tool.outputSchema(), tool.annotations(), tool.meta(), tool.descriptor(),
+                true, tool.visibility(), tool.teamId(), tool.ownerId(),
+                tool.createdAt(), 500, tool.version());
+        ResourceRecord recoveredResource = new ResourceRecord(
+                resource.id(), resource.gatewayId(), resource.uri(), resource.name(), resource.description(),
+                resource.mimeType(), resource.meta(), resource.descriptor(), true,
+                resource.visibility(), resource.teamId(), resource.ownerId(),
+                resource.createdAt(), 500, resource.version());
+        PromptRecord recoveredPrompt = new PromptRecord(
+                prompt.id(), prompt.gatewayId(), prompt.name(), prompt.description(), prompt.arguments(),
+                prompt.meta(), prompt.descriptor(), true,
+                prompt.visibility(), prompt.teamId(), prompt.ownerId(),
+                prompt.createdAt(), 500, prompt.version());
+
+        store.replaceSnapshot(
+                gateway.id(), List.of(recoveredTool), List.of(recoveredResource), List.of(recoveredPrompt));
+
+        assertThat(store.getTool(tool.id()).orElseThrow().enabled()).isTrue();
+        assertThat(store.getTool(tool.id()).orElseThrow().version()).isEqualTo(tombstonedTool.version() + 1);
+        assertThat(store.getResource(resource.id()).orElseThrow().enabled()).isTrue();
+        assertThat(store.getResource(resource.id()).orElseThrow().version()).isEqualTo(tombstonedResource.version() + 1);
+        assertThat(store.getPrompt(prompt.id()).orElseThrow().enabled()).isTrue();
+        assertThat(store.getPrompt(prompt.id()).orElseThrow().version()).isEqualTo(tombstonedPrompt.version() + 1);
+        assertThat(serverAssociationCount()).isEqualTo(3);
+    }
+
+    @Test
+    void missingUnreferencedFederatedChildrenArePhysicallyDeleted() throws Exception {
+        GatewayRecord gateway = gateway();
+        store.createGateway(gateway);
+
+        ToolRecord tool = tool("Unreferenced tool", 100, 100, 1);
+        ResourceRecord resource = resource("resource-delete", "demo://delete", 100, 100, 1);
+        PromptRecord prompt = prompt("prompt-delete", "delete-me", 100, 100, 1);
+        store.replaceSnapshot(
+                gateway.id(), List.of(tool), List.of(resource), List.of(prompt));
+
+        store.replaceSnapshot(gateway.id(), List.of(), List.of(), List.of());
+
+        assertThat(store.getTool(tool.id())).isEmpty();
+        assertThat(store.getResource(resource.id())).isEmpty();
+        assertThat(store.getPrompt(prompt.id())).isEmpty();
+    }
+
+    @Test
     void completeFederatedDescriptorsRoundTripAndDescriptorOnlyChangesUpdateInPlace() throws Exception {
         GatewayRecord gateway = gateway();
         store.createGateway(gateway);
@@ -366,16 +444,42 @@ class JdbcRegistryStoreRefreshTest {
     }
 
     private void createServerAssociation(String toolId) throws Exception {
+        createServerAssociations(toolId, null, null);
+    }
+
+    private void createServerAssociations(String toolId, String resourceId, String promptId) throws Exception {
         try (Connection c = dataSource.getConnection(); Statement s = c.createStatement()) {
-            s.executeUpdate("INSERT INTO clever_server(id,name,tags_json,enabled,visibility,created_at,updated_at,version) " +
-                    "VALUES ('server-1','server','[]',TRUE,'PUBLIC',1,1,1)");
-            s.executeUpdate("INSERT INTO clever_server_tool(server_id,tool_id) VALUES ('server-1','" + toolId + "')");
+            s.executeUpdate("INSERT INTO clever_server(id,name,tags_json,enabled,visibility,created_at,updated_at,version) "
+                    + "VALUES ('server-1','server','[]',TRUE,'PUBLIC',1,1,1)");
+            if (toolId != null) {
+                s.executeUpdate("INSERT INTO clever_server_entity(server_id,entity_type,entity_id) "
+                        + "VALUES ('server-1','tool','" + toolId + "')");
+            }
+            if (resourceId != null) {
+                s.executeUpdate("INSERT INTO clever_server_entity(server_id,entity_type,entity_id) "
+                        + "VALUES ('server-1','resource','" + resourceId + "')");
+            }
+            if (promptId != null) {
+                s.executeUpdate("INSERT INTO clever_server_entity(server_id,entity_type,entity_id) "
+                        + "VALUES ('server-1','prompt','" + promptId + "')");
+            }
         }
     }
 
     private int serverToolAssociationCount() throws Exception {
         try (Connection c = dataSource.getConnection(); Statement s = c.createStatement();
-             ResultSet rs = s.executeQuery("SELECT COUNT(*) FROM clever_server_tool WHERE server_id='server-1'")) {
+             ResultSet rs = s.executeQuery(
+                     "SELECT COUNT(*) FROM clever_server_entity "
+                             + "WHERE server_id='server-1' AND entity_type='tool'")) {
+            rs.next();
+            return rs.getInt(1);
+        }
+    }
+
+    private int serverAssociationCount() throws Exception {
+        try (Connection c = dataSource.getConnection(); Statement s = c.createStatement();
+             ResultSet rs = s.executeQuery(
+                     "SELECT COUNT(*) FROM clever_server_entity WHERE server_id='server-1'")) {
             rs.next();
             return rs.getInt(1);
         }
@@ -397,6 +501,20 @@ class JdbcRegistryStoreRefreshTest {
     private static ToolRecord tool(String description, long createdAt, long updatedAt, long version) {
         return new ToolRecord("tool-1", "gateway-1", "demo", description,
                 JSON.createObjectNode().put("type", "object"), null, null, null,
+                true, Visibility.PUBLIC, null, null, createdAt, updatedAt, version);
+    }
+
+    private static ResourceRecord resource(
+            String id, String uri, long createdAt, long updatedAt, long version) {
+        return new ResourceRecord(
+                id, "gateway-1", uri, id, null, "text/plain", null, null,
+                true, Visibility.PUBLIC, null, null, createdAt, updatedAt, version);
+    }
+
+    private static PromptRecord prompt(
+            String id, String name, long createdAt, long updatedAt, long version) {
+        return new PromptRecord(
+                id, "gateway-1", name, null, JSON.createArrayNode(), null, null,
                 true, Visibility.PUBLIC, null, null, createdAt, updatedAt, version);
     }
 }
