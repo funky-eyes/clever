@@ -339,7 +339,7 @@ public final class JdbcNotificationJournal implements NotificationJournal {
                 ArrayList<Long> sequences = new ArrayList<>(Math.min(limit, 512));
                 try (PreparedStatement select = c.prepareStatement(
                         "SELECT sequence FROM clever_notification_event "
-                                + "WHERE published_at<? ORDER BY sequence")) {
+                                + "WHERE published_at<? ORDER BY published_at,sequence FOR UPDATE")) {
                     select.setLong(1, publishedAtExclusive);
                     select.setMaxRows(limit);
                     try (ResultSet rs = select.executeQuery()) {

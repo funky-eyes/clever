@@ -203,6 +203,8 @@ class JdbcSchemaMigratorTest {
             assertThat(rs.getInt(1)).isEqualTo(16);
             assertThat(rs.next()).isTrue();
             assertThat(rs.getInt(1)).isEqualTo(17);
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getInt(1)).isEqualTo(18);
             assertThat(rs.next()).isFalse();
         }
     }
@@ -230,6 +232,7 @@ class JdbcSchemaMigratorTest {
             assertThat(rs.getMetaData().getColumnCount()).isEqualTo(2);
         }
         assertIndex(ds, "clever_notification_event", "idx_clever_notification_published");
+        assertIndex(ds, "clever_notification_event", "idx_clever_notification_retention_due");
     }
 
 

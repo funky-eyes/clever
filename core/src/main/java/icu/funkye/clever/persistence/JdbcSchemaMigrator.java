@@ -143,7 +143,10 @@ public final class JdbcSchemaMigrator {
                             }
                             ensureIndex(connection, "idx_clever_notification_outbox_due",
                                     "clever_notification_outbox", false, "next_attempt_at", "id");
-                        }));
+                        }),
+                        new JdbcMigration(18, "optimize notification journal retention batches", connection ->
+                                ensureIndex(connection, "idx_clever_notification_retention_due",
+                                        "clever_notification_event", false, "published_at", "sequence")));
             }
         };
     }
