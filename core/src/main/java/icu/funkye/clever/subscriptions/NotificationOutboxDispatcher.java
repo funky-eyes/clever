@@ -1,5 +1,6 @@
 package icu.funkye.clever.subscriptions;
 
+import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import java.util.Objects;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -19,13 +20,22 @@ public final class NotificationOutboxDispatcher implements AutoCloseable {
 
     private final NotificationJournal journal;
     private final NotificationOutboxDispatcherSettings settings;
+    private final PlatformRuntimeMetrics metrics;
     private final ScheduledExecutorService scheduler;
     private final AtomicBoolean started = new AtomicBoolean();
 
     public NotificationOutboxDispatcher(
             NotificationJournal journal, NotificationOutboxDispatcherSettings settings) {
+        this(journal, settings, PlatformRuntimeMetrics.disabled());
+    }
+
+    public NotificationOutboxDispatcher(
+            NotificationJournal journal,
+            NotificationOutboxDispatcherSettings settings,
+            PlatformRuntimeMetrics metrics) {
         this.journal = Objects.requireNonNull(journal, "journal");
         this.settings = Objects.requireNonNull(settings, "settings");
+        this.metrics = Objects.requireNonNull(metrics, "metrics");
         this.scheduler = Executors.newSingleThreadScheduledExecutor(task -> Thread.ofPlatform()
                 .daemon(true).name("clever-notification-outbox").unstarted(task));
     }
@@ -52,15 +62,30 @@ public final class NotificationOutboxDispatcher implements AutoCloseable {
         return total;
     }
 
-    private void runSafely() {
+    void runSafely() {
         try {
             int dispatched = runOnce();
+            metrics.notificationOutboxDispatched(dispatched);
             if (dispatched > 0) {
                 LOG.debug("Dispatched {} notification outbox events", dispatched);
             }
         } catch (Exception e) {
+            metrics.notificationOutboxDispatchFailed();
             // Outbox rows are durable. Any failed transaction remains pending for the next scheduled attempt.
             LOG.warn("Notification outbox dispatch failed; the next scheduled run will retry", e);
+        } finally {
+            sampleStatusBestEffort();
+        }
+    }
+
+    private void sampleStatusBestEffort() {
+        try {
+            NotificationJournal.NotificationOutboxStatus status = journal.outboxStatus();
+            metrics.notificationOutboxStatus(
+                    status.pending(), status.oldestCreatedAt(), System.currentTimeMillis());
+        } catch (Exception e) {
+            // Dispatch health already records failures. Keep the last good gauges rather than publishing false zeros.
+            LOG.debug("Notification outbox status sampling failed", e);
         }
     }
 

@@ -108,6 +108,18 @@ public final class JdbcNotificationJournal implements NotificationJournal {
         }
     }
 
+    @Override
+    public NotificationOutboxStatus outboxStatus() throws Exception {
+        try (Connection c = dataSource.getConnection(); Statement statement = c.createStatement();
+             ResultSet rs = statement.executeQuery(
+                     "SELECT COUNT(*),MIN(created_at) FROM clever_notification_outbox")) {
+            if (!rs.next()) throw new IllegalStateException("notification outbox status returned no row");
+            long pending = rs.getLong(1);
+            long oldest = rs.getLong(2);
+            return new NotificationOutboxStatus(pending, rs.wasNull() ? null : oldest);
+        }
+    }
+
     private List<OutboxEntry> readOutboxForUpdate(Connection c, int limit) throws Exception {
         List<OutboxEntry> result = new ArrayList<>(Math.min(limit, 256));
         try (PreparedStatement ps = c.prepareStatement(
