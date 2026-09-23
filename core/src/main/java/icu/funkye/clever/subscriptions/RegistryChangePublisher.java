@@ -31,9 +31,18 @@ public final class RegistryChangePublisher {
         Set<String> tools = new LinkedHashSet<>();
         Set<String> resources = new LinkedHashSet<>();
         Set<String> prompts = new LinkedHashSet<>();
-        for (ToolRecord value : registry.listTools(true)) if (gatewayId.equals(value.gatewayId())) tools.add(value.id());
-        for (ResourceRecord value : registry.listResources(true)) if (gatewayId.equals(value.gatewayId())) resources.add(value.id());
-        for (PromptRecord value : registry.listPrompts(true)) if (gatewayId.equals(value.gatewayId())) prompts.add(value.id());
+        // Gateway availability/scope mutations only change the protocol-visible catalog for active children.
+        // Disabled rows are persistence tombstones that preserve Virtual Server associations and must not generate
+        // list_changed noise when the parent Gateway is enabled, disabled, or retargeted.
+        for (ToolRecord value : registry.listTools(true)) {
+            if (value.enabled() && gatewayId.equals(value.gatewayId())) tools.add(value.id());
+        }
+        for (ResourceRecord value : registry.listResources(true)) {
+            if (value.enabled() && gatewayId.equals(value.gatewayId())) resources.add(value.id());
+        }
+        for (PromptRecord value : registry.listPrompts(true)) {
+            if (value.enabled() && gatewayId.equals(value.gatewayId())) prompts.add(value.id());
+        }
         return new GatewayImpact(Set.copyOf(tools), Set.copyOf(resources), Set.copyOf(prompts),
                 serverIdsForTools(tools), serverIdsForResources(resources), serverIdsForPrompts(prompts));
     }
