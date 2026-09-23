@@ -13,6 +13,7 @@ import icu.funkye.clever.security.SecretCipher;
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.Statement;
+import java.util.Base64;
 import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.AfterEach;
@@ -24,6 +25,7 @@ class JdbcLocalToolNotificationOutboxTest {
 
     private HikariDataSource dataSource;
     private JdbcLocalCatalogStore store;
+    private SecretCipher cipher;
 
     @BeforeEach
     void setUp() throws Exception {
@@ -35,7 +37,9 @@ class JdbcLocalToolNotificationOutboxTest {
         dataSource = new HikariDataSource(config);
         new JdbcSchemaMigrator(
                 dataSource, StandardDatabaseDialect.POSTGRESQL, List.of(new LocalCatalogJdbcModule())).migrate();
-        store = new JdbcLocalCatalogStore(dataSource, SecretCipher.fromBase64(Optional.empty()));
+        cipher = SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(new byte[32])));
+        store = new JdbcLocalCatalogStore(dataSource, cipher);
+        assertThat(store.supportsTransactionalToolNotifications()).isTrue();
     }
 
     @AfterEach
@@ -142,8 +146,8 @@ class JdbcLocalToolNotificationOutboxTest {
             else assertThat(rs.getString("owner_id")).isEqualTo(ownerId);
             assertThat(rs.getString("entity_id")).isEqualTo(entityId);
             String encryptedKey = rs.getString("entity_key_enc");
-            assertThat(encryptedKey == null ? null : SecretCipher.fromBase64(Optional.empty()).decrypt(encryptedKey))
-                    .isEqualTo(entityKey);
+            assertThat(encryptedKey).isNotBlank().doesNotContain(entityKey);
+            assertThat(cipher.decrypt(encryptedKey)).isEqualTo(entityKey);
             assertThat(rs.getString("server_ids_json")).isEqualTo(serverIds);
             assertThat(rs.next()).isFalse();
         }
