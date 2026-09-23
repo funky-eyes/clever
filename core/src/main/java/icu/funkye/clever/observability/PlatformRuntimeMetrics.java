@@ -11,6 +11,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.DoubleAdder;
 import java.util.concurrent.atomic.LongAdder;
 import java.util.function.Supplier;
@@ -69,6 +70,10 @@ public final class PlatformRuntimeMetrics {
     private final LongAdder subscriptionEvents = new LongAdder();
     private final LongAdder subscriptionHeartbeats = new LongAdder();
     private final AtomicInteger activeSubscriptions = new AtomicInteger();
+    private final LongAdder notificationOutboxDispatched = new LongAdder();
+    private final LongAdder notificationOutboxDispatchFailures = new LongAdder();
+    private final AtomicLong notificationOutboxPending = new AtomicLong();
+    private final AtomicLong notificationOutboxOldestAgeMillis = new AtomicLong();
 
     private final LongAdder executorSubmitted = new LongAdder();
     private final LongAdder executorCompleted = new LongAdder();
@@ -220,6 +225,22 @@ public final class PlatformRuntimeMetrics {
         if (enabled) subscriptionHeartbeats.increment();
     }
 
+    public void notificationOutboxDispatched(int count) {
+        if (enabled && count > 0) notificationOutboxDispatched.add(count);
+    }
+
+    public void notificationOutboxDispatchFailed() {
+        if (enabled) notificationOutboxDispatchFailures.increment();
+    }
+
+    public void notificationOutboxStatus(long pending, Long oldestCreatedAt, long sampledAt) {
+        if (!enabled) return;
+        notificationOutboxPending.set(Math.max(0L, pending));
+        long ageMillis = pending <= 0 || oldestCreatedAt == null
+                ? 0L : Math.max(0L, sampledAt - oldestCreatedAt);
+        notificationOutboxOldestAgeMillis.set(ageMillis);
+    }
+
     public void executorSubmitted() {
         if (enabled) executorSubmitted.increment();
     }
@@ -330,6 +351,7 @@ public final class PlatformRuntimeMetrics {
         appendRestToolOauth(out);
         appendTasks(out);
         appendSubscriptions(out);
+        appendNotificationOutbox(out);
         appendExecutor(out);
         appendAudit(out);
         appendTelemetry(out);
@@ -422,6 +444,21 @@ public final class PlatformRuntimeMetrics {
         scalarCounter(out, "clever_subscription_events_delivered_total", "Subscription notification events delivered.", subscriptionEvents.sum());
         scalarCounter(out, "clever_subscription_heartbeats_total", "Subscription keepalive heartbeats emitted.", subscriptionHeartbeats.sum());
         scalarGauge(out, "clever_subscriptions_active", "Currently active subscription streams.", activeSubscriptions.get());
+    }
+
+    private void appendNotificationOutbox(StringBuilder out) {
+        scalarCounter(out, "clever_notification_outbox_dispatched_total",
+                "Durable notification outbox rows promoted into the ordered journal.",
+                notificationOutboxDispatched.sum());
+        scalarCounter(out, "clever_notification_outbox_dispatch_failures_total",
+                "Notification outbox dispatch cycles that failed before successful completion.",
+                notificationOutboxDispatchFailures.sum());
+        scalarGauge(out, "clever_notification_outbox_pending",
+                "Durable notification outbox rows pending journal promotion.",
+                notificationOutboxPending.get());
+        scalarGauge(out, "clever_notification_outbox_oldest_age_seconds",
+                "Age in seconds of the oldest pending durable notification outbox row.",
+                notificationOutboxOldestAgeMillis.get() / 1000.0d);
     }
 
     private void appendExecutor(StringBuilder out) {
