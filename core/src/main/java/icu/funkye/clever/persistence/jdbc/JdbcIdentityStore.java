@@ -786,6 +786,13 @@ public final class JdbcIdentityStore implements IdentityStore {
         if (dependency != null) return Optional.of(dependency);
         dependency = findPrivateServerTeamDependency(
                 connection, teamId, userId, "prompt", "clever_local_prompt");
+        if (dependency != null) return Optional.of(dependency);
+
+        dependency = findPrivateServerTeamDependency(
+                connection, teamId, userId, "a2a", "clever_a2a_agent");
+        if (dependency != null) return Optional.of(dependency);
+        dependency = findPrivateServerTeamDependency(
+                connection, teamId, userId, "grpc", "clever_grpc_service");
         return Optional.ofNullable(dependency);
     }
 
