@@ -15,6 +15,13 @@ import icu.funkye.clever.registry.RegistryStore;
 import icu.funkye.clever.registry.ResourceRecord;
 import icu.funkye.clever.registry.ToolRecord;
 import icu.funkye.clever.registry.Visibility;
+import icu.funkye.clever.servers.ServerStore;
+import icu.funkye.clever.subscriptions.NotificationEvent;
+import icu.funkye.clever.subscriptions.NotificationEventDraft;
+import icu.funkye.clever.subscriptions.NotificationEventType;
+import icu.funkye.clever.subscriptions.NotificationJournal;
+import icu.funkye.clever.subscriptions.RegistryChangePublisher;
+import java.lang.reflect.Proxy;
 import java.net.InetSocketAddress;
 import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
@@ -161,6 +168,39 @@ class GatewayRegistryRefreshE2ETest {
     }
 
     @Test
+    void committedRefreshSurvivesServerImpactLookupFailureAndStillPublishesGlobalInvalidations() throws Exception {
+        AtomicBoolean malformed = new AtomicBoolean();
+        try (CatalogServer server = new CatalogServer(malformed)) {
+            MemoryStore store = new MemoryStore(openGateway("g-impact-failure", server.url()));
+            RecordingJournal journal = new RecordingJournal();
+            ServerStore failingServers = (ServerStore) Proxy.newProxyInstance(
+                    ServerStore.class.getClassLoader(),
+                    new Class<?>[] {ServerStore.class},
+                    (proxy, method, args) -> {
+                        if ("list".equals(method.getName())) {
+                            throw new IllegalStateException("synthetic Server impact lookup failure");
+                        }
+                        throw new UnsupportedOperationException(method.getName());
+                    });
+            RegistryChangePublisher changes = new RegistryChangePublisher(journal, store, failingServers);
+            GatewayRegistryService registry = new GatewayRegistryService(store, client(), changes);
+
+            GatewayRegistryService.RefreshResult result = registry.refreshCatalog("g-impact-failure", null);
+
+            assertThat(result.refreshed()).isTrue();
+            assertThat(result.toolsAdded()).isEqualTo(1);
+            assertThat(result.resourcesAdded()).isEqualTo(1);
+            assertThat(result.promptsAdded()).isEqualTo(1);
+            assertThat(journal.events).extracting(NotificationEventDraft::type)
+                    .containsExactly(
+                            NotificationEventType.TOOLS_LIST_CHANGED,
+                            NotificationEventType.RESOURCES_LIST_CHANGED,
+                            NotificationEventType.PROMPTS_LIST_CHANGED);
+            assertThat(journal.events).allSatisfy(event -> assertThat(event.serverIds()).isEmpty());
+        }
+    }
+
+    @Test
     void callerScopedGatewayNeverRefreshesInBackgroundWithoutCallerIdentity() throws Exception {
         AtomicBoolean malformed = new AtomicBoolean();
         try (CatalogServer server = new CatalogServer(malformed)) {
@@ -300,6 +340,31 @@ class GatewayRegistryRefreshE2ETest {
         }
 
         @Override public void close() { server.stop(0); }
+    }
+
+    private static final class RecordingJournal implements NotificationJournal {
+        private final List<NotificationEventDraft> events = new ArrayList<>();
+
+        @Override
+        public long publish(NotificationEventDraft event) {
+            events.add(event);
+            return events.size();
+        }
+
+        @Override
+        public List<NotificationEvent> readAfter(long sequence, int limit) {
+            return List.of();
+        }
+
+        @Override
+        public long latestSequence() {
+            return events.size();
+        }
+
+        @Override
+        public int deleteOlderThan(long createdAtExclusive) {
+            return 0;
+        }
     }
 
     private static final class MemoryStore implements RegistryStore {
