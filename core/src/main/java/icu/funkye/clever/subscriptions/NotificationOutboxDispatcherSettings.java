@@ -5,12 +5,20 @@ import java.time.Duration;
 /** Bounded scheduling policy for durable notification outbox promotion. */
 public record NotificationOutboxDispatcherSettings(
         Duration interval,
+        Duration statusSampleInterval,
         int batchSize,
         int maxBatchesPerRun) {
+
+    public NotificationOutboxDispatcherSettings(Duration interval, int batchSize, int maxBatchesPerRun) {
+        this(interval, Duration.ofSeconds(10), batchSize, maxBatchesPerRun);
+    }
 
     public NotificationOutboxDispatcherSettings {
         if (interval == null || interval.isNegative() || interval.isZero()) {
             throw new IllegalArgumentException("notification outbox dispatch interval must be positive");
+        }
+        if (statusSampleInterval == null || statusSampleInterval.isNegative() || statusSampleInterval.isZero()) {
+            throw new IllegalArgumentException("notification outbox status sample interval must be positive");
         }
         if (batchSize <= 0 || batchSize > 10_000) {
             throw new IllegalArgumentException("notification outbox dispatch batch size must be in [1,10000]");
@@ -23,6 +31,7 @@ public record NotificationOutboxDispatcherSettings(
     public static NotificationOutboxDispatcherSettings fromSystem() {
         return new NotificationOutboxDispatcherSettings(
                 Duration.ofMillis(intValue("CLEVER_NOTIFICATION_OUTBOX_DISPATCH_INTERVAL_MS", 1_000)),
+                Duration.ofMillis(intValue("CLEVER_NOTIFICATION_OUTBOX_STATUS_INTERVAL_MS", 10_000)),
                 intValue("CLEVER_NOTIFICATION_OUTBOX_BATCH_SIZE", 256),
                 intValue("CLEVER_NOTIFICATION_OUTBOX_MAX_BATCHES_PER_RUN", 8));
     }

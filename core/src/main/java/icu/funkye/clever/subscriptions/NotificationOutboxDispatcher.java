@@ -6,6 +6,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -23,6 +24,7 @@ public final class NotificationOutboxDispatcher implements AutoCloseable {
     private final PlatformRuntimeMetrics metrics;
     private final ScheduledExecutorService scheduler;
     private final AtomicBoolean started = new AtomicBoolean();
+    private final AtomicLong nextStatusSampleAt = new AtomicLong();
 
     public NotificationOutboxDispatcher(
             NotificationJournal journal, NotificationOutboxDispatcherSettings settings) {
@@ -44,8 +46,9 @@ public final class NotificationOutboxDispatcher implements AutoCloseable {
         if (!started.compareAndSet(false, true)) return;
         long delayMillis = settings.interval().toMillis();
         scheduler.scheduleWithFixedDelay(this::runSafely, 0L, delayMillis, TimeUnit.MILLISECONDS);
-        LOG.info("Notification outbox dispatcher enabled: interval={}, batchSize={}, maxBatchesPerRun={}",
-                settings.interval(), settings.batchSize(), settings.maxBatchesPerRun());
+        LOG.info(
+                "Notification outbox dispatcher enabled: interval={}, statusSampleInterval={}, batchSize={}, maxBatchesPerRun={}",
+                settings.interval(), settings.statusSampleInterval(), settings.batchSize(), settings.maxBatchesPerRun());
     }
 
     int runOnce() throws Exception {
@@ -79,14 +82,25 @@ public final class NotificationOutboxDispatcher implements AutoCloseable {
     }
 
     private void sampleStatusBestEffort() {
+        long now = System.currentTimeMillis();
+        long current = nextStatusSampleAt.get();
+        if (now < current) return;
+        long next = saturatingAdd(now, settings.statusSampleInterval().toMillis());
+        if (!nextStatusSampleAt.compareAndSet(current, next)) return;
+
         try {
             NotificationJournal.NotificationOutboxStatus status = journal.outboxStatus();
             metrics.notificationOutboxStatus(
-                    status.pending(), status.deferred(), status.oldestCreatedAt(), System.currentTimeMillis());
+                    status.pending(), status.deferred(), status.oldestCreatedAt(), now);
         } catch (Exception e) {
-            // Dispatch health already records failures. Keep the last good gauges rather than publishing false zeros.
+            // Keep the last good gauges and preserve the sampling cadence so a failing DB is not hammered by every
+            // dispatch tick.
             LOG.debug("Notification outbox status sampling failed", e);
         }
+    }
+
+    private static long saturatingAdd(long left, long right) {
+        return right > 0 && left > Long.MAX_VALUE - right ? Long.MAX_VALUE : left + right;
     }
 
     @Override

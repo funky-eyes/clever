@@ -47,13 +47,17 @@ class NotificationOutboxDispatcherTest {
 
     @Test
     void safeCyclePublishesDispatchAndBacklogMetrics() {
-        RecordingJournal journal = new RecordingJournal(2);
+        RecordingJournal journal = new RecordingJournal(2, 0);
         journal.status = new NotificationJournal.NotificationOutboxStatus(
                 3, 1, System.currentTimeMillis() - 5_000L);
         PlatformRuntimeMetrics metrics = new PlatformRuntimeMetrics();
         NotificationOutboxDispatcher dispatcher = new NotificationOutboxDispatcher(
-                journal, new NotificationOutboxDispatcherSettings(Duration.ofSeconds(1), 4, 1), metrics);
+                journal,
+                new NotificationOutboxDispatcherSettings(
+                        Duration.ofSeconds(1), Duration.ofHours(1), 4, 1),
+                metrics);
 
+        dispatcher.runSafely();
         dispatcher.runSafely();
 
         String text = metrics.prometheus();
@@ -62,6 +66,7 @@ class NotificationOutboxDispatcherTest {
         assertThat(text).contains("clever_notification_outbox_pending 3");
         assertThat(text).contains("clever_notification_outbox_deferred 1");
         assertThat(text).contains("clever_notification_outbox_oldest_age_seconds ");
+        assertThat(journal.statusCalls).isEqualTo(1);
         dispatcher.close();
     }
 
@@ -73,11 +78,15 @@ class NotificationOutboxDispatcherTest {
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> new NotificationOutboxDispatcherSettings(Duration.ofSeconds(1), 1, 0))
                 .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new NotificationOutboxDispatcherSettings(
+                Duration.ofSeconds(1), Duration.ZERO, 1, 1))
+                .isInstanceOf(IllegalArgumentException.class);
     }
 
     private static final class RecordingJournal implements NotificationJournal {
         private final Queue<Integer> counts = new ArrayDeque<>();
         private int dispatchCalls;
+        private int statusCalls;
         private NotificationJournal.NotificationOutboxStatus status =
                 new NotificationJournal.NotificationOutboxStatus(0, 0, null);
 
@@ -93,6 +102,7 @@ class NotificationOutboxDispatcherTest {
 
         @Override
         public NotificationJournal.NotificationOutboxStatus outboxStatus() {
+            statusCalls++;
             return status;
         }
 
