@@ -10,6 +10,7 @@ import icu.funkye.clever.localcatalog.LocalCatalogStore;
 import icu.funkye.clever.localcatalog.LocalPromptRecord;
 import icu.funkye.clever.localcatalog.LocalResourceRecord;
 import icu.funkye.clever.localcatalog.LocalToolRecord;
+import icu.funkye.clever.registry.GatewayRecord;
 import icu.funkye.clever.registry.PromptRecord;
 import icu.funkye.clever.registry.RegistryStore;
 import icu.funkye.clever.registry.ResourceRecord;
@@ -160,7 +161,9 @@ public final class ServerRegistryService {
 
     private Optional<ScopedEntity> toolScope(String id) throws Exception {
         Optional<ToolRecord> federated = registry.getTool(id).filter(ToolRecord::enabled);
-        Optional<LocalToolRecord> local = localCatalog == null ? Optional.empty() : localCatalog.getTool(id);
+        if (federated.isPresent() && !gatewayEnabled(federated.get().gatewayId())) federated = Optional.empty();
+        Optional<LocalToolRecord> local = localCatalog == null
+                ? Optional.empty() : localCatalog.getTool(id).filter(LocalToolRecord::enabled);
         rejectAmbiguousProviderId("tool", id, federated.isPresent(), local.isPresent());
         if (federated.isPresent()) {
             ToolRecord value = federated.get();
@@ -179,7 +182,9 @@ public final class ServerRegistryService {
 
     private Optional<ScopedEntity> resourceScope(String id) throws Exception {
         Optional<ResourceRecord> federated = registry.getResource(id).filter(ResourceRecord::enabled);
-        Optional<LocalResourceRecord> local = localCatalog == null ? Optional.empty() : localCatalog.getResource(id);
+        if (federated.isPresent() && !gatewayEnabled(federated.get().gatewayId())) federated = Optional.empty();
+        Optional<LocalResourceRecord> local = localCatalog == null
+                ? Optional.empty() : localCatalog.getResource(id).filter(LocalResourceRecord::enabled);
         rejectAmbiguousProviderId("resource", id, federated.isPresent(), local.isPresent());
         if (federated.isPresent()) {
             ResourceRecord value = federated.get();
@@ -198,7 +203,9 @@ public final class ServerRegistryService {
 
     private Optional<ScopedEntity> promptScope(String id) throws Exception {
         Optional<PromptRecord> federated = registry.getPrompt(id).filter(PromptRecord::enabled);
-        Optional<LocalPromptRecord> local = localCatalog == null ? Optional.empty() : localCatalog.getPrompt(id);
+        if (federated.isPresent() && !gatewayEnabled(federated.get().gatewayId())) federated = Optional.empty();
+        Optional<LocalPromptRecord> local = localCatalog == null
+                ? Optional.empty() : localCatalog.getPrompt(id).filter(LocalPromptRecord::enabled);
         rejectAmbiguousProviderId("prompt", id, federated.isPresent(), local.isPresent());
         if (federated.isPresent()) {
             PromptRecord value = federated.get();
@@ -218,7 +225,7 @@ public final class ServerRegistryService {
 
     private Optional<ScopedEntity> a2aScope(String id) throws Exception {
         if (a2aAgents == null) return Optional.empty();
-        Optional<A2AAgentRecord> agent = a2aAgents.get(id);
+        Optional<A2AAgentRecord> agent = a2aAgents.get(id).filter(A2AAgentRecord::enabled);
         return agent.map(value -> new ScopedEntity(
                 value.visibility(), value.teamId(), value.ownerId(),
                 snapshot(ServerAssociationSnapshot.EntityType.A2A, id,
@@ -228,12 +235,16 @@ public final class ServerRegistryService {
 
     private Optional<ScopedEntity> grpcScope(String id) throws Exception {
         if (grpcServices == null) return Optional.empty();
-        Optional<GrpcServiceRecord> service = grpcServices.get(id);
+        Optional<GrpcServiceRecord> service = grpcServices.get(id).filter(GrpcServiceRecord::enabled);
         return service.map(value -> new ScopedEntity(
                 value.visibility(), value.teamId(), value.ownerId(),
                 snapshot(ServerAssociationSnapshot.EntityType.GRPC, id,
                         ServerAssociationSnapshot.Provider.GRPC, value.version(),
                         value.visibility(), value.teamId(), value.ownerId())));
+    }
+
+    private boolean gatewayEnabled(String gatewayId) throws Exception {
+        return registry.getGateway(gatewayId).map(GatewayRecord::enabled).orElse(false);
     }
 
     private static void rejectAmbiguousProviderId(String type, String id, boolean federated, boolean local) {
