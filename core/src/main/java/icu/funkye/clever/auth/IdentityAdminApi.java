@@ -78,7 +78,7 @@ public final class IdentityAdminApi {
             GatewayResponse response;
             try { response = delegate.handle(authenticated); }
             catch (IllegalArgumentException e) { response = error(400, e.getMessage()); }
-            catch (IllegalStateException e) { response = error(409, e.getMessage()); }
+            catch (IdentityConflictException e) { response = error(409, e.getMessage()); }
             catch (Exception e) { response = error(500, "Identity operation failed"); }
             ManagementAuditSupport.record(audit, authenticated, auditAction, resourceType, permission, response);
             return response;
