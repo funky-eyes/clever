@@ -1,6 +1,7 @@
 package icu.funkye.clever.subscriptions;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import icu.funkye.clever.grpc.GrpcServiceRecord;
 import icu.funkye.clever.registry.GatewayRecord;
@@ -182,6 +183,31 @@ class RegistryChangePublisherGrpcTest {
         });
     }
 
+    @Test
+    void gatewayRemovalAttemptsAllCatalogInvalidationsAfterOneJournalFailure() {
+        RecordingJournal journal = new RecordingJournal(NotificationEventType.TOOLS_LIST_CHANGED);
+        RegistryStore registry = proxy(RegistryStore.class,
+                (method, args) -> { throw new UnsupportedOperationException(method); });
+        ServerStore servers = proxy(ServerStore.class,
+                (method, args) -> { throw new UnsupportedOperationException(method); });
+        RegistryChangePublisher publisher = new RegistryChangePublisher(journal, registry, servers);
+        GatewayRecord gateway = new GatewayRecord(
+                "gateway-delete-failure", "gateway-delete-failure", "https://example.com/mcp",
+                "streamable_http", "open", null, true,
+                Visibility.PUBLIC, null, null, java.util.Map.of(), List.of(),
+                1L, 1L, 0L, 0, 0, 0);
+
+        assertThatThrownBy(() -> publisher.publishGatewayRemoval(gateway))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("synthetic journal failure");
+
+        assertThat(journal.events).extracting(NotificationEventDraft::type)
+                .containsExactly(
+                        NotificationEventType.TOOLS_LIST_CHANGED,
+                        NotificationEventType.RESOURCES_LIST_CHANGED,
+                        NotificationEventType.PROMPTS_LIST_CHANGED);
+    }
+
     @SuppressWarnings("unchecked")
     private static <T> T proxy(Class<T> type, Invocation invocation) {
         return (T) Proxy.newProxyInstance(
@@ -197,12 +223,24 @@ class RegistryChangePublisherGrpcTest {
 
     private static final class RecordingJournal implements NotificationJournal {
         private final List<NotificationEventDraft> events = new ArrayList<>();
+        private final NotificationEventType failType;
         private NotificationEventDraft event;
+
+        private RecordingJournal() {
+            this(null);
+        }
+
+        private RecordingJournal(NotificationEventType failType) {
+            this.failType = failType;
+        }
 
         @Override
         public long publish(NotificationEventDraft event) {
             this.event = event;
             events.add(event);
+            if (event.type() == failType) {
+                throw new IllegalStateException("synthetic journal failure");
+            }
             return events.size();
         }
 
