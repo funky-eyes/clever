@@ -11,4 +11,11 @@ public interface A2AAgentStore {
     A2AAgentRecord create(A2AAgentRecord agent) throws Exception;
     A2AAgentRecord update(A2AAgentRecord agent, long expectedVersion) throws Exception;
     boolean delete(String id) throws Exception;
+
+    /** Delete only the exact authorized version. JDBC implementations also fence Virtual Server associations. */
+    default boolean deleteIfVersion(String id, long expectedVersion) throws Exception {
+        Optional<A2AAgentRecord> current = get(id);
+        if (current.isEmpty() || current.get().version() != expectedVersion) return false;
+        return delete(id);
+    }
 }
