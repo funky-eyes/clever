@@ -37,12 +37,13 @@ public final class JdbcNotificationJournal implements NotificationJournal {
 
     @Override
     public long publish(NotificationEventDraft value) throws Exception {
+        PreparedDraft prepared = prepareDraft(secretCipher, value);
         try (Connection c = dataSource.getConnection()) {
             boolean previousAutoCommit = c.getAutoCommit();
             c.setAutoCommit(false);
             try {
                 lockPublishFence(c);
-                long sequence = insertEvent(c, secretCipher, value);
+                long sequence = insertPreparedEvent(c, prepared);
                 c.commit();
                 return sequence;
             } catch (Exception e) {
@@ -262,6 +263,10 @@ public final class JdbcNotificationJournal implements NotificationJournal {
 
     private static long insertEvent(Connection c, SecretCipher secretCipher, NotificationEventDraft value)
             throws Exception {
+        return insertPreparedEvent(c, prepareDraft(secretCipher, value));
+    }
+
+    private static long insertPreparedEvent(Connection c, PreparedDraft value) throws Exception {
         String sql = """
                 INSERT INTO clever_notification_event
                 (event_type,required_permission,visibility,team_id,owner_id,subject_id,gateway_id,entity_id,
@@ -269,7 +274,7 @@ public final class JdbcNotificationJournal implements NotificationJournal {
                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
                 """;
         try (PreparedStatement ps = c.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)) {
-            bindDraft(ps, secretCipher, value);
+            bindPreparedDraft(ps, value);
             ps.setLong(13, System.currentTimeMillis());
             if (ps.executeUpdate() != 1) {
                 throw new IllegalStateException("notification event insert did not affect one row");
@@ -285,22 +290,43 @@ public final class JdbcNotificationJournal implements NotificationJournal {
 
     private static void bindDraft(PreparedStatement ps, SecretCipher secretCipher, NotificationEventDraft value)
             throws Exception {
+        bindPreparedDraft(ps, prepareDraft(secretCipher, value));
+    }
+
+    private static PreparedDraft prepareDraft(SecretCipher secretCipher, NotificationEventDraft value)
+            throws Exception {
+        // list_changed notifications never consume entityKey. Persisting Tool names / Resource URIs / Prompt names
+        // here only creates an unnecessary encryption-key dependency for durable invalidation.
+        String persistedEntityKey = isListChange(value.type()) ? null : value.entityKey();
+        return new PreparedDraft(
+                value.type().name(),
+                value.requiredPermission(),
+                value.visibility().wireValue(),
+                value.teamId(),
+                value.ownerId(),
+                value.subjectId(),
+                value.gatewayId(),
+                value.entityId(),
+                encryptNullable(secretCipher, persistedEntityKey),
+                JSON.writeValueAsString(value.serverIds()),
+                value.payload() == null
+                        ? null : secretCipher.encrypt(JSON.writeValueAsString(value.payload())),
+                value.createdAt());
+    }
+
+    private static void bindPreparedDraft(PreparedStatement ps, PreparedDraft value) throws Exception {
         int i = 1;
-        ps.setString(i++, value.type().name());
+        ps.setString(i++, value.eventType());
         ps.setString(i++, value.requiredPermission());
-        ps.setString(i++, value.visibility().wireValue());
+        ps.setString(i++, value.visibility());
         nullable(ps, i++, value.teamId());
         nullable(ps, i++, value.ownerId());
         nullable(ps, i++, value.subjectId());
         nullable(ps, i++, value.gatewayId());
         nullable(ps, i++, value.entityId());
-        // list_changed notifications never consume entityKey. Persisting Tool names / Resource URIs / Prompt names
-        // here only creates an unnecessary encryption-key dependency for durable invalidation.
-        String persistedEntityKey = isListChange(value.type()) ? null : value.entityKey();
-        nullable(ps, i++, encryptNullable(secretCipher, persistedEntityKey));
-        ps.setString(i++, JSON.writeValueAsString(value.serverIds()));
-        nullable(ps, i++, value.payload() == null
-                ? null : secretCipher.encrypt(JSON.writeValueAsString(value.payload())));
+        nullable(ps, i++, value.entityKeyEnc());
+        ps.setString(i++, value.serverIdsJson());
+        nullable(ps, i++, value.payloadEnc());
         ps.setLong(i, value.createdAt());
     }
 
@@ -431,6 +457,20 @@ public final class JdbcNotificationJournal implements NotificationJournal {
     private static void nullable(PreparedStatement ps, int index, String value) throws Exception {
         if (value == null) ps.setNull(index, Types.VARCHAR); else ps.setString(index, value);
     }
+
+    private record PreparedDraft(
+            String eventType,
+            String requiredPermission,
+            String visibility,
+            String teamId,
+            String ownerId,
+            String subjectId,
+            String gatewayId,
+            String entityId,
+            String entityKeyEnc,
+            String serverIdsJson,
+            String payloadEnc,
+            long createdAt) {}
 
     private record OutboxEntry(long id, NotificationEventDraft event) {}
 

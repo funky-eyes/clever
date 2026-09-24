@@ -107,6 +107,34 @@ class JdbcNotificationJournalOrderingTest {
     }
 
     @Test
+    void directPublishPreparesEncryptedFieldsBeforeTakingGlobalFence() throws Exception {
+        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(
+                "DELETE FROM clever_notification_publish_fence WHERE id=1")) {
+            assertThat(ps.executeUpdate()).isEqualTo(1);
+        }
+        JdbcNotificationJournal journal = new JdbcNotificationJournal(
+                dataSource, SecretCipher.fromBase64(Optional.empty()));
+        NotificationEventDraft encrypted = new NotificationEventDraft(
+                NotificationEventType.RESOURCE_UPDATED,
+                NotificationEventType.RESOURCE_UPDATED.defaultPermission(),
+                Visibility.PUBLIC,
+                null,
+                null,
+                null,
+                null,
+                "resource-1",
+                "https://example.test/secret",
+                Set.of(),
+                null,
+                System.currentTimeMillis());
+
+        assertThatThrownBy(() -> journal.publish(encrypted))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("CLEVER_ENCRYPTION_KEY")
+                .hasMessageNotContaining("publish fence");
+    }
+
+    @Test
     void concurrentRetentionReplicasAdvanceWithoutSelectingSameRow() throws Exception {
         JdbcNotificationJournal plain = new JdbcNotificationJournal(
                 dataSource, SecretCipher.fromBase64(Optional.empty()));
