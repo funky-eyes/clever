@@ -27,6 +27,12 @@ public final class JdbcNotificationJournal implements NotificationJournal {
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final long POISON_RETRY_BASE_MILLIS = 5_000L;
     private static final long POISON_RETRY_MAX_MILLIS = 60_000L;
+    private static final String EVENT_INSERT_SQL = """
+            INSERT INTO clever_notification_event
+            (event_type,required_permission,visibility,team_id,owner_id,subject_id,gateway_id,entity_id,
+             entity_key_enc,server_ids_json,payload_enc,created_at,published_at)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+            """;
     private final DataSource dataSource;
     private final SecretCipher secretCipher;
 
@@ -127,10 +133,15 @@ public final class JdbcNotificationJournal implements NotificationJournal {
                 PoisonDeferSummary poisonSummary = deferOutboxFailures(c, batch.failures(), now);
 
                 int dispatched = 0;
-                try (PreparedStatement delete = c.prepareStatement(
-                        "DELETE FROM clever_notification_outbox WHERE id=?")) {
+                try (PreparedStatement insert = c.prepareStatement(EVENT_INSERT_SQL);
+                     PreparedStatement delete = c.prepareStatement(
+                             "DELETE FROM clever_notification_outbox WHERE id=?")) {
                     for (OutboxEntry entry : batch.entries()) {
-                        insertEventWithoutSequence(c, entry.prepared());
+                        bindPreparedDraft(insert, entry.prepared());
+                        insert.setLong(13, System.currentTimeMillis());
+                        if (insert.executeUpdate() != 1) {
+                            throw new IllegalStateException("notification event insert did not affect one row");
+                        }
                         delete.setLong(1, entry.id());
                         delete.addBatch();
                         dispatched++;
@@ -322,31 +333,8 @@ public final class JdbcNotificationJournal implements NotificationJournal {
         return secretCipher.needsReencrypt(encoded) ? secretCipher.encrypt(plaintext) : encoded;
     }
 
-    private static void insertEventWithoutSequence(
-            Connection c, PreparedDraft prepared) throws Exception {
-        String sql = """
-                INSERT INTO clever_notification_event
-                (event_type,required_permission,visibility,team_id,owner_id,subject_id,gateway_id,entity_id,
-                 entity_key_enc,server_ids_json,payload_enc,created_at,published_at)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
-                """;
-        try (PreparedStatement ps = c.prepareStatement(sql)) {
-            bindPreparedDraft(ps, prepared);
-            ps.setLong(13, System.currentTimeMillis());
-            if (ps.executeUpdate() != 1) {
-                throw new IllegalStateException("notification event insert did not affect one row");
-            }
-        }
-    }
-
     private static long insertPreparedEvent(Connection c, PreparedDraft value) throws Exception {
-        String sql = """
-                INSERT INTO clever_notification_event
-                (event_type,required_permission,visibility,team_id,owner_id,subject_id,gateway_id,entity_id,
-                 entity_key_enc,server_ids_json,payload_enc,created_at,published_at)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
-                """;
-        try (PreparedStatement ps = c.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)) {
+        try (PreparedStatement ps = c.prepareStatement(EVENT_INSERT_SQL, Statement.RETURN_GENERATED_KEYS)) {
             bindPreparedDraft(ps, value);
             ps.setLong(13, System.currentTimeMillis());
             if (ps.executeUpdate() != 1) {
