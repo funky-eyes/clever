@@ -461,17 +461,19 @@ public final class JdbcNotificationJournal implements NotificationJournal {
                     return 0;
                 }
 
-                int deleted = 0;
                 try (PreparedStatement remove = c.prepareStatement(
                         "DELETE FROM clever_notification_event WHERE sequence=? AND published_at<?")) {
                     for (Long sequence : sequences) {
                         remove.setLong(1, sequence);
                         remove.setLong(2, publishedAtExclusive);
-                        deleted += remove.executeUpdate();
+                        remove.addBatch();
                     }
+                    verifyBatchMutationCounts(
+                            remove.executeBatch(), sequences.size(),
+                            "notification journal retention delete");
                 }
                 c.commit();
-                return deleted;
+                return sequences.size();
             } catch (Exception e) {
                 c.rollback();
                 throw e;
