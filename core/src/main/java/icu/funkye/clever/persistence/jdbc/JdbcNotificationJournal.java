@@ -171,9 +171,9 @@ public final class JdbcNotificationJournal implements NotificationJournal {
         List<OutboxFailure> failures = new ArrayList<>();
         try (PreparedStatement ps = c.prepareStatement(
                 "SELECT * FROM clever_notification_outbox "
-                        + "WHERE next_attempt_at<=? ORDER BY next_attempt_at,id FOR UPDATE")) {
+                        + "WHERE next_attempt_at<=? ORDER BY next_attempt_at,id LIMIT ? FOR UPDATE")) {
             ps.setLong(1, now);
-            ps.setMaxRows(limit);
+            ps.setInt(2, limit);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
                     long id = rs.getLong("id");
@@ -362,9 +362,9 @@ public final class JdbcNotificationJournal implements NotificationJournal {
                 ArrayList<Long> sequences = new ArrayList<>(Math.min(limit, 512));
                 try (PreparedStatement select = c.prepareStatement(
                         "SELECT sequence FROM clever_notification_event "
-                                + "WHERE published_at<? ORDER BY published_at,sequence FOR UPDATE")) {
+                                + "WHERE published_at<? ORDER BY published_at,sequence LIMIT ? FOR UPDATE")) {
                     select.setLong(1, publishedAtExclusive);
-                    select.setMaxRows(limit);
+                    select.setInt(2, limit);
                     try (ResultSet rs = select.executeQuery()) {
                         while (rs.next()) sequences.add(rs.getLong(1));
                     }
