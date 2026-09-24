@@ -17,4 +17,13 @@ class JdbcNotificationPoisonRetryPolicyTest {
         assertThat(JdbcNotificationJournal.shouldWarnPoisonAttempt(16)).isTrue();
         assertThat(JdbcNotificationJournal.shouldWarnPoisonAttempt(17)).isFalse();
     }
+
+    @Test
+    void persistedFailureSummaryNeverIncludesExceptionMessage() {
+        String summary = JdbcNotificationJournal.summarizeFailure(
+                new IllegalStateException("super-secret-payload"));
+
+        assertThat(summary).isEqualTo("IllegalStateException");
+        assertThat(summary).doesNotContain("super-secret-payload");
+    }
 }

@@ -143,7 +143,7 @@ class JdbcNotificationOutboxDispatchTest {
             assertThat(rs.next()).isTrue();
             assertThat(rs.getInt("dispatch_attempts")).isEqualTo(1);
             assertThat(rs.getLong("next_attempt_at")).isGreaterThan(before);
-            assertThat(rs.getString("last_error")).contains("UNKNOWN_EVENT");
+            assertThat(rs.getString("last_error")).isEqualTo("IllegalArgumentException");
             assertThat(rs.next()).isFalse();
         }
 

@@ -235,11 +235,11 @@ public final class JdbcNotificationJournal implements NotificationJournal {
         return right > 0 && left > Long.MAX_VALUE - right ? Long.MAX_VALUE : left + right;
     }
 
-    private static String summarizeFailure(Exception failure) {
+    static String summarizeFailure(Exception failure) {
+        // Do not persist exception messages here. Decode failures can originate after decrypting payload/entity-key
+        // ciphertext, and parser messages may echo plaintext fragments into this intentionally non-secret column.
         String type = failure.getClass().getSimpleName();
-        String message = failure.getMessage();
-        String value = message == null || message.isBlank() ? type : type + ": " + message;
-        return value.length() <= 1024 ? value : value.substring(0, 1024);
+        return type == null || type.isBlank() ? failure.getClass().getName() : type;
     }
 
     private NotificationEventDraft readDraft(ResultSet rs) throws Exception {
