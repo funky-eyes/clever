@@ -132,12 +132,12 @@ public final class JdbcNotificationJournal implements NotificationJournal {
                     for (OutboxEntry entry : batch.entries()) {
                         insertEvent(c, secretCipher, entry.event());
                         delete.setLong(1, entry.id());
-                        if (delete.executeUpdate() != 1) {
-                            throw new IllegalStateException(
-                                    "notification outbox row disappeared while dispatching: " + entry.id());
-                        }
+                        delete.addBatch();
                         dispatched++;
                     }
+                    verifyBatchMutationCounts(
+                            delete.executeBatch(), batch.entries().size(),
+                            "notification outbox delete");
                 }
                 c.commit();
                 logDeferredFailures(poisonSummary);
@@ -225,14 +225,14 @@ public final class JdbcNotificationJournal implements NotificationJournal {
                 ps.setLong(2, retryAt);
                 ps.setString(3, failure.message());
                 ps.setLong(4, failure.id());
-                if (ps.executeUpdate() != 1) {
-                    throw new IllegalStateException(
-                            "notification outbox poison row disappeared while deferring: " + failure.id());
-                }
+                ps.addBatch();
                 maxAttempt = Math.max(maxAttempt, attempts);
                 warn |= shouldWarnPoisonAttempt(attempts);
                 if (sampleIds.size() < 5) sampleIds.add(failure.id());
             }
+            verifyBatchMutationCounts(
+                    ps.executeBatch(), failures.size(),
+                    "notification outbox poison defer");
         }
         return new PoisonDeferSummary(failures.size(), List.copyOf(sampleIds), maxAttempt, warn);
     }
@@ -244,6 +244,18 @@ public final class JdbcNotificationJournal implements NotificationJournal {
                 + ", maxAttempt=" + summary.maxAttempt();
         if (summary.warn()) LOG.warn(message);
         else LOG.debug(message);
+    }
+
+    private static void verifyBatchMutationCounts(int[] counts, int expected, String operation) {
+        if (counts.length != expected) {
+            throw new IllegalStateException(
+                    operation + " returned " + counts.length + " results for " + expected + " rows");
+        }
+        for (int count : counts) {
+            if (count != 1 && count != Statement.SUCCESS_NO_INFO) {
+                throw new IllegalStateException(operation + " did not affect one row");
+            }
+        }
     }
 
     static boolean shouldWarnPoisonAttempt(int attempts) {

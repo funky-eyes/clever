@@ -220,6 +220,33 @@ class JdbcNotificationOutboxDispatchTest {
     }
 
     @Test
+    void mixedBatchBatchesHealthyDeletesAndPoisonDeferrals() throws Exception {
+        insertPoison("gateway-poison-batch-1", 0);
+        insertPoison("gateway-poison-batch-2", 0);
+        insertOutbox("gateway-healthy-batch-1");
+        insertOutbox("gateway-healthy-batch-2");
+
+        NotificationJournal.NotificationOutboxDispatchResult result = first.dispatchPendingBatch(10);
+
+        assertThat(result.dispatched()).isEqualTo(2);
+        assertThat(result.processed()).isEqualTo(4);
+        assertThat(first.readAfter(0, 10))
+                .extracting(NotificationEvent::gatewayId)
+                .containsExactly("gateway-healthy-batch-1", "gateway-healthy-batch-2");
+        try (Connection c = dataSource.getConnection(); Statement s = c.createStatement();
+             ResultSet rs = s.executeQuery(
+                     "SELECT gateway_id,dispatch_attempts FROM clever_notification_outbox ORDER BY gateway_id")) {
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getString("gateway_id")).isEqualTo("gateway-poison-batch-1");
+            assertThat(rs.getInt("dispatch_attempts")).isEqualTo(1);
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getString("gateway_id")).isEqualTo("gateway-poison-batch-2");
+            assertThat(rs.getInt("dispatch_attempts")).isEqualTo(1);
+            assertThat(rs.next()).isFalse();
+        }
+    }
+
+    @Test
     void journalInsertFailureRollsBackOutboxDelete() throws Exception {
         insertOutbox("gateway-rollback");
         try (Connection c = dataSource.getConnection(); Statement s = c.createStatement()) {
