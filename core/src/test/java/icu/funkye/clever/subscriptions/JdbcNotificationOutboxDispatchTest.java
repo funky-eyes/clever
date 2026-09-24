@@ -12,6 +12,7 @@ import icu.funkye.clever.security.SecretCipher;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
+import java.nio.charset.StandardCharsets;
 import java.sql.Statement;
 import java.util.Base64;
 import java.util.Optional;
@@ -20,6 +21,9 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import javax.crypto.Cipher;
+import javax.crypto.spec.GCMParameterSpec;
+import javax.crypto.spec.SecretKeySpec;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -287,6 +291,50 @@ class JdbcNotificationOutboxDispatchTest {
     }
 
     @Test
+    void promotionUpgradesLegacyCiphertextToCurrentEnvelope() throws Exception {
+        byte[] key = new byte[32];
+        SecretCipher cipher = SecretCipher.fromBase64(
+                Optional.of(Base64.getEncoder().encodeToString(key)));
+        JdbcNotificationJournal journal = new JdbcNotificationJournal(dataSource, cipher);
+        String entityKeyEnc = legacyEnvelope(key, "resource://legacy");
+        String payloadEnc = legacyEnvelope(key, "{\"value\":7}");
+        long now = System.currentTimeMillis();
+
+        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement("""
+                INSERT INTO clever_notification_outbox
+                (event_type,required_permission,visibility,entity_id,entity_key_enc,server_ids_json,payload_enc,
+                 created_at,next_attempt_at)
+                VALUES (?,?,?,?,?,?,?,?,?)
+                """)) {
+            ps.setString(1, NotificationEventType.RESOURCE_UPDATED.name());
+            ps.setString(2, NotificationEventType.RESOURCE_UPDATED.defaultPermission());
+            ps.setString(3, "public");
+            ps.setString(4, "resource-legacy");
+            ps.setString(5, entityKeyEnc);
+            ps.setString(6, "[]");
+            ps.setString(7, payloadEnc);
+            ps.setLong(8, now);
+            ps.setLong(9, now);
+            assertThat(ps.executeUpdate()).isEqualTo(1);
+        }
+
+        assertThat(journal.dispatchPending(10)).isEqualTo(1);
+
+        try (Connection c = dataSource.getConnection(); Statement s = c.createStatement();
+             ResultSet rs = s.executeQuery(
+                     "SELECT entity_key_enc,payload_enc FROM clever_notification_event")) {
+            assertThat(rs.next()).isTrue();
+            String promotedEntity = rs.getString("entity_key_enc");
+            String promotedPayload = rs.getString("payload_enc");
+            assertThat(promotedEntity).startsWith(cipher.currentEnvelopePrefix()).isNotEqualTo(entityKeyEnc);
+            assertThat(promotedPayload).startsWith(cipher.currentEnvelopePrefix()).isNotEqualTo(payloadEnc);
+            assertThat(cipher.decrypt(promotedEntity)).isEqualTo("resource://legacy");
+            assertThat(cipher.decrypt(promotedPayload)).isEqualTo("{\"value\":7}");
+            assertThat(rs.next()).isFalse();
+        }
+    }
+
+    @Test
     void currentKeyCiphertextIsStillValidatedBeforeReuse() throws Exception {
         SecretCipher cipher = SecretCipher.fromBase64(
                 Optional.of(Base64.getEncoder().encodeToString(new byte[32])));
@@ -334,6 +382,17 @@ class JdbcNotificationOutboxDispatchTest {
 
         assertThatThrownBy(() -> first.dispatchPending(10)).isInstanceOf(Exception.class);
         assertThat(outboxCount()).isEqualTo(1);
+    }
+
+    private static String legacyEnvelope(byte[] key, String plaintext) throws Exception {
+        byte[] nonce = new byte[12];
+        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+        cipher.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(key, "AES"), new GCMParameterSpec(128, nonce));
+        byte[] encrypted = cipher.doFinal(plaintext.getBytes(StandardCharsets.UTF_8));
+        byte[] envelope = new byte[nonce.length + encrypted.length];
+        System.arraycopy(nonce, 0, envelope, 0, nonce.length);
+        System.arraycopy(encrypted, 0, envelope, nonce.length, encrypted.length);
+        return "v1:" + Base64.getUrlEncoder().withoutPadding().encodeToString(envelope);
     }
 
     private void insertPoison(String gatewayId, int attempts) throws Exception {
