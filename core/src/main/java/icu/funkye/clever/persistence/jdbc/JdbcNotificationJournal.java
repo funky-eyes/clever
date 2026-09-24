@@ -182,6 +182,9 @@ public final class JdbcNotificationJournal implements NotificationJournal {
 
     private static void deferOutboxFailures(Connection c, List<OutboxFailure> failures, long now) throws Exception {
         if (failures.isEmpty()) return;
+        int maxAttempt = 0;
+        boolean warn = false;
+        ArrayList<Long> sampleIds = new ArrayList<>(Math.min(failures.size(), 5));
         try (PreparedStatement ps = c.prepareStatement(
                 "UPDATE clever_notification_outbox "
                         + "SET dispatch_attempts=?,next_attempt_at=?,last_error=? WHERE id=?")) {
@@ -197,10 +200,21 @@ public final class JdbcNotificationJournal implements NotificationJournal {
                     throw new IllegalStateException(
                             "notification outbox poison row disappeared while deferring: " + failure.id());
                 }
-                LOG.warn("Deferred unreadable notification outbox row {} for retry attempt {}: {}",
-                        failure.id(), attempts, failure.message());
+                maxAttempt = Math.max(maxAttempt, attempts);
+                warn |= shouldWarnPoisonAttempt(attempts);
+                if (sampleIds.size() < 5) sampleIds.add(failure.id());
             }
         }
+
+        String summary = "Deferred " + failures.size()
+                + " unreadable notification outbox row(s); sampleIds=" + sampleIds
+                + ", maxAttempt=" + maxAttempt;
+        if (warn) LOG.warn(summary);
+        else LOG.debug(summary);
+    }
+
+    static boolean shouldWarnPoisonAttempt(int attempts) {
+        return attempts > 0 && (attempts & (attempts - 1)) == 0;
     }
 
     private static long retryDelayMillis(int attempts) {
