@@ -95,10 +95,28 @@ public final class JdbcNotificationJournal implements NotificationJournal {
             try {
                 // Avoid taking the global publication fence on every idle scheduler tick. Deferred poison rows are
                 // deliberately excluded until their retry time, allowing later healthy rows to make progress.
-                if (!hasPendingOutbox(c, now)) {
+                Integer firstAttempts = firstPendingDispatchAttempts(c, now);
+                if (firstAttempts == null) {
                     c.commit();
                     return new NotificationOutboxDispatchResult(0, 0);
                 }
+
+                // A retrying poison-only batch allocates no journal sequence, so it does not need the global publish
+                // fence. Never acquire fence after locking outbox rows: during rolling upgrades an older replica still
+                // uses fence -> outbox order, and reversing that order would create a cross-version deadlock.
+                if (firstAttempts > 0) {
+                    OutboxBatch retryBatch = readOutboxForUpdate(c, limit, now);
+                    if (retryBatch.entries().isEmpty() && !retryBatch.failures().isEmpty()) {
+                        PoisonDeferSummary retrySummary = deferOutboxFailures(c, retryBatch.failures(), now);
+                        c.commit();
+                        logDeferredFailures(retrySummary);
+                        return new NotificationOutboxDispatchResult(0, retryBatch.failures().size());
+                    }
+                    // A repaired/healthy row is present. Release every outbox lock before returning to the canonical
+                    // fence -> outbox lock order.
+                    c.rollback();
+                }
+
                 lockPublishFence(c);
                 OutboxBatch batch = readOutboxForUpdate(c, limit, now);
                 if (batch.entries().isEmpty() && batch.failures().isEmpty()) {
@@ -134,14 +152,13 @@ public final class JdbcNotificationJournal implements NotificationJournal {
         }
     }
 
-    private static boolean hasPendingOutbox(Connection c, long now) throws Exception {
+    private static Integer firstPendingDispatchAttempts(Connection c, long now) throws Exception {
         try (PreparedStatement ps = c.prepareStatement(
-                "SELECT 1 FROM clever_notification_outbox "
-                        + "WHERE next_attempt_at<=? ORDER BY next_attempt_at,id")) {
+                "SELECT dispatch_attempts FROM clever_notification_outbox "
+                        + "WHERE next_attempt_at<=? ORDER BY next_attempt_at,id LIMIT 1")) {
             ps.setLong(1, now);
-            ps.setMaxRows(1);
             try (ResultSet rs = ps.executeQuery()) {
-                return rs.next();
+                return rs.next() ? rs.getInt(1) : null;
             }
         }
     }

@@ -178,6 +178,48 @@ class JdbcNotificationOutboxDispatchTest {
     }
 
     @Test
+    void retryingPoisonOnlyBatchDoesNotNeedGlobalPublishFence() throws Exception {
+        insertPoison("gateway-poison-retry", 1);
+        try (Connection c = dataSource.getConnection(); Statement s = c.createStatement()) {
+            assertThat(s.executeUpdate("DELETE FROM clever_notification_publish_fence WHERE id=1")).isEqualTo(1);
+        }
+
+        NotificationJournal.NotificationOutboxDispatchResult result = first.dispatchPendingBatch(10);
+
+        assertThat(result.dispatched()).isZero();
+        assertThat(result.processed()).isEqualTo(1);
+        try (Connection c = dataSource.getConnection(); Statement s = c.createStatement();
+             ResultSet rs = s.executeQuery(
+                     "SELECT dispatch_attempts FROM clever_notification_outbox "
+                             + "WHERE gateway_id='gateway-poison-retry'")) {
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getInt(1)).isEqualTo(2);
+        }
+    }
+
+    @Test
+    void retryProbeRollsBackBeforeFenceWhenBatchContainsHealthyRow() throws Exception {
+        insertPoison("gateway-poison-mixed", 1);
+        insertOutbox("gateway-healthy-mixed");
+        try (Connection c = dataSource.getConnection(); Statement s = c.createStatement()) {
+            assertThat(s.executeUpdate("DELETE FROM clever_notification_publish_fence WHERE id=1")).isEqualTo(1);
+        }
+
+        assertThatThrownBy(() -> first.dispatchPendingBatch(10))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("publish fence row is missing");
+
+        try (Connection c = dataSource.getConnection(); Statement s = c.createStatement();
+             ResultSet rs = s.executeQuery(
+                     "SELECT dispatch_attempts FROM clever_notification_outbox "
+                             + "WHERE gateway_id='gateway-poison-mixed'")) {
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getInt(1)).isEqualTo(1);
+        }
+        assertThat(outboxCount()).isEqualTo(2);
+    }
+
+    @Test
     void journalInsertFailureRollsBackOutboxDelete() throws Exception {
         insertOutbox("gateway-rollback");
         try (Connection c = dataSource.getConnection(); Statement s = c.createStatement()) {
@@ -186,6 +228,27 @@ class JdbcNotificationOutboxDispatchTest {
 
         assertThatThrownBy(() -> first.dispatchPending(10)).isInstanceOf(Exception.class);
         assertThat(outboxCount()).isEqualTo(1);
+    }
+
+    private void insertPoison(String gatewayId, int attempts) throws Exception {
+        try (Connection c = dataSource.getConnection();
+             PreparedStatement ps = c.prepareStatement("""
+                     INSERT INTO clever_notification_outbox
+                     (event_type,required_permission,visibility,gateway_id,server_ids_json,created_at,
+                      next_attempt_at,dispatch_attempts)
+                     VALUES (?,?,?,?,?,?,?,?)
+                     """)) {
+            ps.setString(1, "UNKNOWN_EVENT");
+            ps.setString(2, NotificationEventType.TOOLS_LIST_CHANGED.defaultPermission());
+            ps.setString(3, "public");
+            ps.setString(4, gatewayId);
+            ps.setString(5, "[]");
+            long now = System.currentTimeMillis();
+            ps.setLong(6, now);
+            ps.setLong(7, now);
+            ps.setInt(8, attempts);
+            assertThat(ps.executeUpdate()).isEqualTo(1);
+        }
     }
 
     private void insertOutbox(String gatewayId) throws Exception {
