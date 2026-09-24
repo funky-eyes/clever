@@ -10,18 +10,19 @@ public interface NotificationJournal {
      *
      * <p>Non-JDBC implementations may have no outbox and therefore default to a no-op.</p>
      */
-    default int dispatchPending(int limit) throws Exception {
-        return dispatchPendingBatch(limit).dispatched();
-    }
+    default int dispatchPending(int limit) throws Exception { return 0; }
 
     /**
      * Process at most {@code limit} due outbox rows.
      *
      * <p>{@code processed} includes both successfully promoted rows and rows durably deferred after decode failure.
-     * Dispatch loops must use this value, not only {@code dispatched}, to decide whether another batch may exist.</p>
+     * Dispatch loops must use this value, not only {@code dispatched}, to decide whether another batch may exist.
+     * The default preserves compatibility with implementations that only override the original
+     * {@link #dispatchPending(int)} method.</p>
      */
     default NotificationOutboxDispatchResult dispatchPendingBatch(int limit) throws Exception {
-        return new NotificationOutboxDispatchResult(0, 0);
+        int dispatched = dispatchPending(limit);
+        return new NotificationOutboxDispatchResult(dispatched, dispatched);
     }
 
     /** Snapshot used only for low-cardinality operational diagnostics. */

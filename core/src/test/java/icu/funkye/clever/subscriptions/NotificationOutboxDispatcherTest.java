@@ -74,6 +74,28 @@ class NotificationOutboxDispatcherTest {
     }
 
     @Test
+    void legacyDispatchPendingOverrideRemainsCompatible() throws Exception {
+        NotificationJournal legacy = new NotificationJournal() {
+            private int calls;
+
+            @Override
+            public int dispatchPending(int limit) {
+                return calls++ == 0 ? 1 : 0;
+            }
+
+            @Override public long publish(NotificationEventDraft event) { return 0L; }
+            @Override public List<NotificationEvent> readAfter(long sequence, int limit) { return List.of(); }
+            @Override public long latestSequence() { return 0L; }
+            @Override public int deleteOlderThan(long createdAtExclusive) { return 0; }
+        };
+        NotificationOutboxDispatcher dispatcher = new NotificationOutboxDispatcher(
+                legacy, new NotificationOutboxDispatcherSettings(Duration.ofSeconds(1), 4, 4));
+
+        assertThat(dispatcher.runOnce()).isEqualTo(1);
+        dispatcher.close();
+    }
+
+    @Test
     void poisonOnlyFullBatchDoesNotHideHealthyRowsBehindIt() throws Exception {
         RecordingJournal journal = new RecordingJournal(
                 result(0, 4),
