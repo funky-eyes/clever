@@ -57,6 +57,37 @@ class JdbcSchemaMigratorTest {
     }
 
     @Test
+    void migration19RedactsPreviouslyPersistedNotificationFailureMessages() throws Exception {
+        DataSource ds = dataSource(
+                "jdbc:h2:mem:schema-notification-redaction;MODE=PostgreSQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE");
+        JdbcSchemaMigrator migrator = new JdbcSchemaMigrator(ds, StandardDatabaseDialect.POSTGRESQL);
+        migrator.migrate();
+
+        try (Connection c = ds.getConnection(); Statement s = c.createStatement()) {
+            s.executeUpdate("""
+                    INSERT INTO clever_notification_outbox
+                    (event_type,required_permission,visibility,server_ids_json,created_at,next_attempt_at,last_error)
+                    VALUES ('TOOLS_LIST_CHANGED','tools.read','public','[]',1,1,
+                            'JsonParseException: super-secret-payload')
+                    """);
+            assertThat(s.executeUpdate(
+                    "DELETE FROM clever_schema_migration WHERE module_id='core' AND version=19")).isEqualTo(1);
+            assertThat(s.executeUpdate(
+                    "DELETE FROM clever_schema_version WHERE version=19")).isEqualTo(1);
+        }
+
+        migrator.migrate();
+
+        try (Connection c = ds.getConnection(); Statement s = c.createStatement();
+             ResultSet rs = s.executeQuery(
+                     "SELECT last_error FROM clever_notification_outbox")) {
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getString(1)).isEqualTo("redacted");
+            assertThat(rs.next()).isFalse();
+        }
+    }
+
+    @Test
     void longResourceUriUniquenessUsesFixedWidthHash() throws Exception {
         DataSource ds = dataSource("jdbc:h2:mem:schema-long-uri;MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE");
         new JdbcSchemaMigrator(ds, StandardDatabaseDialect.MYSQL).migrate();
@@ -205,6 +236,8 @@ class JdbcSchemaMigratorTest {
             assertThat(rs.getInt(1)).isEqualTo(17);
             assertThat(rs.next()).isTrue();
             assertThat(rs.getInt(1)).isEqualTo(18);
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getInt(1)).isEqualTo(19);
             assertThat(rs.next()).isFalse();
         }
     }

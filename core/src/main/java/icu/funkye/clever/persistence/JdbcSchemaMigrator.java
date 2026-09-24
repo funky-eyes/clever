@@ -146,7 +146,15 @@ public final class JdbcSchemaMigrator {
                         }),
                         new JdbcMigration(18, "optimize notification journal retention batches", connection ->
                                 ensureIndex(connection, "idx_clever_notification_retention_due",
-                                        "clever_notification_event", false, "published_at", "sequence")));
+                                        "clever_notification_event", false, "published_at", "sequence")),
+                        new JdbcMigration(19, "redact historical notification poison details", connection -> {
+                            try (PreparedStatement ps = connection.prepareStatement(
+                                    "UPDATE clever_notification_outbox "
+                                            + "SET last_error='redacted' "
+                                            + "WHERE last_error IS NOT NULL AND last_error<>''")) {
+                                ps.executeUpdate();
+                            }
+                        }));
             }
         };
     }
