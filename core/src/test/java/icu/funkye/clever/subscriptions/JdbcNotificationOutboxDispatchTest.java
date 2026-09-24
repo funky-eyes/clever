@@ -13,6 +13,7 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.Statement;
+import java.util.Base64;
 import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -243,6 +244,84 @@ class JdbcNotificationOutboxDispatchTest {
             assertThat(rs.getString("gateway_id")).isEqualTo("gateway-poison-batch-2");
             assertThat(rs.getInt("dispatch_attempts")).isEqualTo(1);
             assertThat(rs.next()).isFalse();
+        }
+    }
+
+    @Test
+    void promotionReusesCurrentKeyCiphertextAfterValidation() throws Exception {
+        SecretCipher cipher = SecretCipher.fromBase64(
+                Optional.of(Base64.getEncoder().encodeToString(new byte[32])));
+        JdbcNotificationJournal journal = new JdbcNotificationJournal(dataSource, cipher);
+        String entityKeyEnc = cipher.encrypt("resource://secret");
+        String payloadEnc = cipher.encrypt("{\"value\":42}");
+        long now = System.currentTimeMillis();
+
+        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement("""
+                INSERT INTO clever_notification_outbox
+                (event_type,required_permission,visibility,entity_id,entity_key_enc,server_ids_json,payload_enc,
+                 created_at,next_attempt_at)
+                VALUES (?,?,?,?,?,?,?,?,?)
+                """)) {
+            ps.setString(1, NotificationEventType.RESOURCE_UPDATED.name());
+            ps.setString(2, NotificationEventType.RESOURCE_UPDATED.defaultPermission());
+            ps.setString(3, "public");
+            ps.setString(4, "resource-1");
+            ps.setString(5, entityKeyEnc);
+            ps.setString(6, "[]");
+            ps.setString(7, payloadEnc);
+            ps.setLong(8, now);
+            ps.setLong(9, now);
+            assertThat(ps.executeUpdate()).isEqualTo(1);
+        }
+
+        assertThat(journal.dispatchPending(10)).isEqualTo(1);
+
+        try (Connection c = dataSource.getConnection(); Statement s = c.createStatement();
+             ResultSet rs = s.executeQuery(
+                     "SELECT entity_key_enc,payload_enc FROM clever_notification_event")) {
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getString("entity_key_enc")).isEqualTo(entityKeyEnc);
+            assertThat(rs.getString("payload_enc")).isEqualTo(payloadEnc);
+            assertThat(rs.next()).isFalse();
+        }
+    }
+
+    @Test
+    void currentKeyCiphertextIsStillValidatedBeforeReuse() throws Exception {
+        SecretCipher cipher = SecretCipher.fromBase64(
+                Optional.of(Base64.getEncoder().encodeToString(new byte[32])));
+        JdbcNotificationJournal journal = new JdbcNotificationJournal(dataSource, cipher);
+        String malformed = "v2:" + cipher.currentKeyId() + ":not-valid-ciphertext";
+        long now = System.currentTimeMillis();
+
+        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement("""
+                INSERT INTO clever_notification_outbox
+                (event_type,required_permission,visibility,entity_id,server_ids_json,payload_enc,
+                 created_at,next_attempt_at)
+                VALUES (?,?,?,?,?,?,?,?)
+                """)) {
+            ps.setString(1, NotificationEventType.RESOURCE_UPDATED.name());
+            ps.setString(2, NotificationEventType.RESOURCE_UPDATED.defaultPermission());
+            ps.setString(3, "public");
+            ps.setString(4, "resource-poison");
+            ps.setString(5, "[]");
+            ps.setString(6, malformed);
+            ps.setLong(7, now);
+            ps.setLong(8, now);
+            assertThat(ps.executeUpdate()).isEqualTo(1);
+        }
+
+        NotificationJournal.NotificationOutboxDispatchResult result = journal.dispatchPendingBatch(10);
+
+        assertThat(result.dispatched()).isZero();
+        assertThat(result.processed()).isEqualTo(1);
+        try (Connection c = dataSource.getConnection(); Statement s = c.createStatement();
+             ResultSet rs = s.executeQuery(
+                     "SELECT dispatch_attempts,last_error FROM clever_notification_outbox "
+                             + "WHERE entity_id='resource-poison'")) {
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getInt("dispatch_attempts")).isEqualTo(1);
+            assertThat(rs.getString("last_error")).isEqualTo("IllegalStateException");
         }
     }
 

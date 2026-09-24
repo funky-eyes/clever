@@ -130,7 +130,7 @@ public final class JdbcNotificationJournal implements NotificationJournal {
                 try (PreparedStatement delete = c.prepareStatement(
                         "DELETE FROM clever_notification_outbox WHERE id=?")) {
                     for (OutboxEntry entry : batch.entries()) {
-                        insertEventWithoutSequence(c, secretCipher, entry.event());
+                        insertEventWithoutSequence(c, entry.prepared());
                         delete.setLong(1, entry.id());
                         delete.addBatch();
                         dispatched++;
@@ -198,7 +198,7 @@ public final class JdbcNotificationJournal implements NotificationJournal {
                     long id = rs.getLong("id");
                     int attempts = rs.getInt("dispatch_attempts");
                     try {
-                        entries.add(new OutboxEntry(id, readDraft(rs)));
+                        entries.add(new OutboxEntry(id, prepareOutboxDraft(rs)));
                     } catch (Exception invalid) {
                         failures.add(new OutboxFailure(id, attempts, summarizeFailure(invalid)));
                     }
@@ -278,27 +278,52 @@ public final class JdbcNotificationJournal implements NotificationJournal {
         return type == null || type.isBlank() ? failure.getClass().getName() : type;
     }
 
-    private NotificationEventDraft readDraft(ResultSet rs) throws Exception {
+    private PreparedDraft prepareOutboxDraft(ResultSet rs) throws Exception {
+        NotificationEventType type = NotificationEventType.parse(rs.getString("event_type"));
+        String rawServerIds = rs.getString("server_ids_json");
+        parseServerIds(rawServerIds); // Validate before promotion; preserve the already-persisted JSON bytes.
+
+        String entityKeyEnc = null;
+        if (!isListChange(type)) {
+            entityKeyEnc = normalizeEncryptedText(rs.getString("entity_key_enc"));
+        }
+
         String payloadEnc = rs.getString("payload_enc");
-        JsonNode payload = payloadEnc == null ? null : JSON.readTree(secretCipher.decrypt(payloadEnc));
-        return new NotificationEventDraft(
-                NotificationEventType.parse(rs.getString("event_type")),
+        if (payloadEnc != null && !payloadEnc.isBlank()) {
+            String plaintext = secretCipher.decrypt(payloadEnc);
+            JsonNode payload = JSON.readTree(plaintext);
+            payloadEnc = payload == null || payload.isNull()
+                    ? null : normalizeEncryptedText(payloadEnc, plaintext);
+        }
+
+        return new PreparedDraft(
+                type.name(),
                 rs.getString("required_permission"),
-                Visibility.parse(rs.getString("visibility")),
+                Visibility.parse(rs.getString("visibility")).wireValue(),
                 rs.getString("team_id"),
                 rs.getString("owner_id"),
                 rs.getString("subject_id"),
                 rs.getString("gateway_id"),
                 rs.getString("entity_id"),
-                decryptNullable(rs.getString("entity_key_enc")),
-                parseServerIds(rs.getString("server_ids_json")),
-                payload,
+                entityKeyEnc,
+                rawServerIds == null || rawServerIds.isBlank() ? "[]" : rawServerIds,
+                payloadEnc,
                 rs.getLong("created_at"));
     }
 
+    private String normalizeEncryptedText(String encoded) {
+        if (encoded == null || encoded.isBlank()) return null;
+        String plaintext = secretCipher.decrypt(encoded);
+        return plaintext == null || plaintext.isBlank()
+                ? null : normalizeEncryptedText(encoded, plaintext);
+    }
+
+    private String normalizeEncryptedText(String encoded, String plaintext) {
+        return secretCipher.needsReencrypt(encoded) ? secretCipher.encrypt(plaintext) : encoded;
+    }
+
     private static void insertEventWithoutSequence(
-            Connection c, SecretCipher secretCipher, NotificationEventDraft value) throws Exception {
-        PreparedDraft prepared = prepareDraft(secretCipher, value);
+            Connection c, PreparedDraft prepared) throws Exception {
         String sql = """
                 INSERT INTO clever_notification_event
                 (event_type,required_permission,visibility,team_id,owner_id,subject_id,gateway_id,entity_id,
@@ -520,7 +545,7 @@ public final class JdbcNotificationJournal implements NotificationJournal {
             String payloadEnc,
             long createdAt) {}
 
-    private record OutboxEntry(long id, NotificationEventDraft event) {}
+    private record OutboxEntry(long id, PreparedDraft prepared) {}
 
     private record OutboxFailure(long id, int attempts, String message) {}
 
