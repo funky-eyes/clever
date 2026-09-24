@@ -87,8 +87,9 @@ final class JdbcSecretReencryptionServiceTest {
 
         try (Connection c = ds.getConnection(); PreparedStatement ps = c.prepareStatement("""
                 INSERT INTO clever_notification_outbox
-                (event_type,required_permission,visibility,entity_id,entity_key_enc,server_ids_json,payload_enc,created_at)
-                VALUES ('TOOLS_LIST_CHANGED','tools.read','private','tool-1',?,'[]',?,1)
+                (event_type,required_permission,visibility,entity_id,entity_key_enc,server_ids_json,payload_enc,
+                 created_at,dispatch_attempts,next_attempt_at,last_error)
+                VALUES ('TOOLS_LIST_CHANGED','tools.read','private','tool-1',?,'[]',?,1,5,999999999999,'old-key')
                 """)) {
             ps.setString(1, oldCipher.encrypt("tool-name"));
             ps.setString(2, oldCipher.encrypt("{\"changed\":true}"));
@@ -115,6 +116,16 @@ final class JdbcSecretReencryptionServiceTest {
         assertEncryptedValue(ds, rotated,
                 "SELECT payload_enc FROM clever_notification_outbox WHERE entity_id='tool-1'",
                 "{\"changed\":true}");
+        try (Connection c = ds.getConnection(); Statement s = c.createStatement();
+             ResultSet rs = s.executeQuery(
+                     "SELECT dispatch_attempts,next_attempt_at,last_error "
+                             + "FROM clever_notification_outbox WHERE entity_id='tool-1'")) {
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getInt("dispatch_attempts")).isEqualTo(5);
+            assertThat(rs.getLong("next_attempt_at")).isZero();
+            assertThat(rs.getString("last_error")).isNull();
+            assertThat(rs.next()).isFalse();
+        }
     }
 
     @Test

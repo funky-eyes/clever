@@ -248,7 +248,13 @@ public final class JdbcSecretReencryptionService implements SecretMaintenance {
 
     private static String updateSql(SecretColumn spec) {
         StringBuilder sql = new StringBuilder("UPDATE ").append(spec.table()).append(" SET ")
-                .append(spec.column()).append("=? WHERE ");
+                .append(spec.column()).append("=?");
+        if ("clever_notification_outbox".equals(spec.table())) {
+            // A successful ciphertext rewrite repairs one concrete outbox row. Make it immediately eligible for
+            // dispatch again instead of forcing operators to wait for the prior poison backoff to expire.
+            sql.append(",next_attempt_at=0,last_error=NULL");
+        }
+        sql.append(" WHERE ");
         for (int i = 0; i < spec.keyColumns().size(); i++) {
             if (i > 0) sql.append(" AND ");
             sql.append(spec.keyColumns().get(i)).append("=?");
