@@ -288,6 +288,12 @@ class JdbcNotificationOutboxDispatchTest {
             assertThat(rs.getString("payload_enc")).isEqualTo(payloadEnc);
             assertThat(rs.next()).isFalse();
         }
+
+        NotificationEvent restored = journal.readAfter(0, 10).getFirst();
+        assertThat(restored.type()).isEqualTo(NotificationEventType.RESOURCE_UPDATED);
+        assertThat(restored.entityId()).isEqualTo("resource-1");
+        assertThat(restored.entityKey()).isEqualTo("resource://secret");
+        assertThat(restored.payload().path("value").asInt()).isEqualTo(42);
     }
 
     @Test
