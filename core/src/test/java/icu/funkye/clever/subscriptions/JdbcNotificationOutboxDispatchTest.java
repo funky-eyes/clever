@@ -152,6 +152,32 @@ class JdbcNotificationOutboxDispatchTest {
     }
 
     @Test
+    void poisonOnlyBatchReportsProcessedSoDispatcherCanContinue() throws Exception {
+        try (Connection c = dataSource.getConnection();
+             PreparedStatement ps = c.prepareStatement("""
+                     INSERT INTO clever_notification_outbox
+                     (event_type,required_permission,visibility,gateway_id,server_ids_json,created_at,next_attempt_at)
+                     VALUES (?,?,?,?,?,?,?)
+                     """)) {
+            ps.setString(1, "UNKNOWN_EVENT");
+            ps.setString(2, NotificationEventType.TOOLS_LIST_CHANGED.defaultPermission());
+            ps.setString(3, "public");
+            ps.setString(4, "gateway-poison-only");
+            ps.setString(5, "[]");
+            long now = System.currentTimeMillis();
+            ps.setLong(6, now);
+            ps.setLong(7, now);
+            assertThat(ps.executeUpdate()).isEqualTo(1);
+        }
+
+        NotificationJournal.NotificationOutboxDispatchResult result = first.dispatchPendingBatch(1);
+
+        assertThat(result.dispatched()).isZero();
+        assertThat(result.processed()).isEqualTo(1);
+        assertThat(outboxCount()).isEqualTo(1);
+    }
+
+    @Test
     void journalInsertFailureRollsBackOutboxDelete() throws Exception {
         insertOutbox("gateway-rollback");
         try (Connection c = dataSource.getConnection(); Statement s = c.createStatement()) {

@@ -10,7 +10,19 @@ public interface NotificationJournal {
      *
      * <p>Non-JDBC implementations may have no outbox and therefore default to a no-op.</p>
      */
-    default int dispatchPending(int limit) throws Exception { return 0; }
+    default int dispatchPending(int limit) throws Exception {
+        return dispatchPendingBatch(limit).dispatched();
+    }
+
+    /**
+     * Process at most {@code limit} due outbox rows.
+     *
+     * <p>{@code processed} includes both successfully promoted rows and rows durably deferred after decode failure.
+     * Dispatch loops must use this value, not only {@code dispatched}, to decide whether another batch may exist.</p>
+     */
+    default NotificationOutboxDispatchResult dispatchPendingBatch(int limit) throws Exception {
+        return new NotificationOutboxDispatchResult(0, 0);
+    }
 
     /** Snapshot used only for low-cardinality operational diagnostics. */
     default NotificationOutboxStatus outboxStatus() throws Exception {
@@ -31,6 +43,14 @@ public interface NotificationJournal {
      */
     default int deleteOlderThan(long publishedAtExclusive, int limit) throws Exception {
         return deleteOlderThan(publishedAtExclusive);
+    }
+
+    record NotificationOutboxDispatchResult(int dispatched, int processed) {
+        public NotificationOutboxDispatchResult {
+            if (dispatched < 0 || processed < 0 || dispatched > processed) {
+                throw new IllegalArgumentException("dispatch counts must satisfy 0 <= dispatched <= processed");
+            }
+        }
     }
 
     record NotificationOutboxStatus(

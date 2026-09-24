@@ -81,7 +81,12 @@ public final class JdbcNotificationJournal implements NotificationJournal {
      */
     @Override
     public int dispatchPending(int limit) throws Exception {
-        if (limit <= 0) return 0;
+        return dispatchPendingBatch(limit).dispatched();
+    }
+
+    @Override
+    public NotificationOutboxDispatchResult dispatchPendingBatch(int limit) throws Exception {
+        if (limit <= 0) return new NotificationOutboxDispatchResult(0, 0);
         long now = System.currentTimeMillis();
         try (Connection c = dataSource.getConnection()) {
             boolean previousAutoCommit = c.getAutoCommit();
@@ -91,13 +96,13 @@ public final class JdbcNotificationJournal implements NotificationJournal {
                 // deliberately excluded until their retry time, allowing later healthy rows to make progress.
                 if (!hasPendingOutbox(c, now)) {
                     c.commit();
-                    return 0;
+                    return new NotificationOutboxDispatchResult(0, 0);
                 }
                 lockPublishFence(c);
                 OutboxBatch batch = readOutboxForUpdate(c, limit, now);
                 if (batch.entries().isEmpty() && batch.failures().isEmpty()) {
                     c.commit();
-                    return 0;
+                    return new NotificationOutboxDispatchResult(0, 0);
                 }
 
                 deferOutboxFailures(c, batch.failures(), now);
@@ -116,7 +121,8 @@ public final class JdbcNotificationJournal implements NotificationJournal {
                     }
                 }
                 c.commit();
-                return dispatched;
+                return new NotificationOutboxDispatchResult(
+                        dispatched, batch.entries().size() + batch.failures().size());
             } catch (Exception e) {
                 c.rollback();
                 throw e;

@@ -13,7 +13,8 @@ import org.junit.jupiter.api.Test;
 class NotificationOutboxDispatcherTest {
     @Test
     void drainsUntilPartialBatchThenStops() throws Exception {
-        RecordingJournal journal = new RecordingJournal(3, 3, 1, 3);
+        RecordingJournal journal = new RecordingJournal(
+                result(3, 3), result(3, 3), result(1, 1), result(3, 3));
         NotificationOutboxDispatcher dispatcher = new NotificationOutboxDispatcher(
                 journal, new NotificationOutboxDispatcherSettings(Duration.ofSeconds(1), 3, 8));
 
@@ -24,7 +25,8 @@ class NotificationOutboxDispatcherTest {
 
     @Test
     void fullBacklogIsBoundedPerRun() throws Exception {
-        RecordingJournal journal = new RecordingJournal(4, 4, 4, 4, 4);
+        RecordingJournal journal = new RecordingJournal(
+                result(4, 4), result(4, 4), result(4, 4), result(4, 4), result(4, 4));
         NotificationOutboxDispatcher dispatcher = new NotificationOutboxDispatcher(
                 journal, new NotificationOutboxDispatcherSettings(Duration.ofSeconds(1), 4, 3));
 
@@ -35,7 +37,7 @@ class NotificationOutboxDispatcherTest {
 
     @Test
     void rejectsInvalidJournalDispatchCounts() {
-        RecordingJournal journal = new RecordingJournal(5);
+        RecordingJournal journal = new RecordingJournal(result(5, 5));
         NotificationOutboxDispatcher dispatcher = new NotificationOutboxDispatcher(
                 journal, new NotificationOutboxDispatcherSettings(Duration.ofSeconds(1), 4, 1));
 
@@ -47,7 +49,7 @@ class NotificationOutboxDispatcherTest {
 
     @Test
     void safeCyclePublishesDispatchAndBacklogMetrics() {
-        RecordingJournal journal = new RecordingJournal(2, 0);
+        RecordingJournal journal = new RecordingJournal(result(2, 2), result(0, 0));
         journal.status = new NotificationJournal.NotificationOutboxStatus(
                 3, 1, 7, System.currentTimeMillis() - 5_000L);
         PlatformRuntimeMetrics metrics = new PlatformRuntimeMetrics();
@@ -72,6 +74,19 @@ class NotificationOutboxDispatcherTest {
     }
 
     @Test
+    void poisonOnlyFullBatchDoesNotHideHealthyRowsBehindIt() throws Exception {
+        RecordingJournal journal = new RecordingJournal(
+                result(0, 4),
+                result(1, 1));
+        NotificationOutboxDispatcher dispatcher = new NotificationOutboxDispatcher(
+                journal, new NotificationOutboxDispatcherSettings(Duration.ofSeconds(1), 4, 4));
+
+        assertThat(dispatcher.runOnce()).isEqualTo(1);
+        assertThat(journal.dispatchCalls).isEqualTo(2);
+        dispatcher.close();
+    }
+
+    @Test
     void settingsFailClosedOnUnboundedOrNonPositiveValues() {
         assertThatThrownBy(() -> new NotificationOutboxDispatcherSettings(Duration.ZERO, 1, 1))
                 .isInstanceOf(IllegalArgumentException.class);
@@ -84,21 +99,27 @@ class NotificationOutboxDispatcherTest {
                 .isInstanceOf(IllegalArgumentException.class);
     }
 
+    private static NotificationJournal.NotificationOutboxDispatchResult result(int dispatched, int processed) {
+        return new NotificationJournal.NotificationOutboxDispatchResult(dispatched, processed);
+    }
+
     private static final class RecordingJournal implements NotificationJournal {
-        private final Queue<Integer> counts = new ArrayDeque<>();
+        private final Queue<NotificationJournal.NotificationOutboxDispatchResult> results = new ArrayDeque<>();
         private int dispatchCalls;
         private int statusCalls;
         private NotificationJournal.NotificationOutboxStatus status =
                 new NotificationJournal.NotificationOutboxStatus(0, 0, 0, null);
 
-        private RecordingJournal(Integer... counts) {
-            this.counts.addAll(List.of(counts));
+        private RecordingJournal(NotificationJournal.NotificationOutboxDispatchResult... results) {
+            this.results.addAll(List.of(results));
         }
 
         @Override
-        public int dispatchPending(int limit) {
+        public NotificationJournal.NotificationOutboxDispatchResult dispatchPendingBatch(int limit) {
             dispatchCalls++;
-            return counts.isEmpty() ? 0 : counts.remove();
+            return results.isEmpty()
+                    ? new NotificationJournal.NotificationOutboxDispatchResult(0, 0)
+                    : results.remove();
         }
 
         @Override
