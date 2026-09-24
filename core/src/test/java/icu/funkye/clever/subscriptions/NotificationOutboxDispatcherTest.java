@@ -49,7 +49,7 @@ class NotificationOutboxDispatcherTest {
     void safeCyclePublishesDispatchAndBacklogMetrics() {
         RecordingJournal journal = new RecordingJournal(2, 0);
         journal.status = new NotificationJournal.NotificationOutboxStatus(
-                3, 1, System.currentTimeMillis() - 5_000L);
+                3, 1, 7, System.currentTimeMillis() - 5_000L);
         PlatformRuntimeMetrics metrics = new PlatformRuntimeMetrics();
         NotificationOutboxDispatcher dispatcher = new NotificationOutboxDispatcher(
                 journal,
@@ -65,6 +65,7 @@ class NotificationOutboxDispatcherTest {
         assertThat(text).contains("clever_notification_outbox_dispatch_failures_total 0");
         assertThat(text).contains("clever_notification_outbox_pending 3");
         assertThat(text).contains("clever_notification_outbox_deferred 1");
+        assertThat(text).contains("clever_notification_outbox_max_dispatch_attempts 7");
         assertThat(text).contains("clever_notification_outbox_oldest_age_seconds ");
         assertThat(journal.statusCalls).isEqualTo(1);
         dispatcher.close();
@@ -88,7 +89,7 @@ class NotificationOutboxDispatcherTest {
         private int dispatchCalls;
         private int statusCalls;
         private NotificationJournal.NotificationOutboxStatus status =
-                new NotificationJournal.NotificationOutboxStatus(0, 0, null);
+                new NotificationJournal.NotificationOutboxStatus(0, 0, 0, null);
 
         private RecordingJournal(Integer... counts) {
             this.counts.addAll(List.of(counts));

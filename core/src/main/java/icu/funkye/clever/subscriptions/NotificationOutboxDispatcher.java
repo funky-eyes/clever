@@ -91,7 +91,8 @@ public final class NotificationOutboxDispatcher implements AutoCloseable {
         try {
             NotificationJournal.NotificationOutboxStatus status = journal.outboxStatus();
             metrics.notificationOutboxStatus(
-                    status.pending(), status.deferred(), status.oldestCreatedAt(), now);
+                    status.pending(), status.deferred(), status.maxDispatchAttempts(),
+                    status.oldestCreatedAt(), now);
         } catch (Exception e) {
             // Keep the last good gauges and preserve the sampling cadence so a failing DB is not hammered by every
             // dispatch tick.
