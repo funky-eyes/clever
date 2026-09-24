@@ -130,7 +130,7 @@ public final class JdbcNotificationJournal implements NotificationJournal {
                 try (PreparedStatement delete = c.prepareStatement(
                         "DELETE FROM clever_notification_outbox WHERE id=?")) {
                     for (OutboxEntry entry : batch.entries()) {
-                        insertEvent(c, secretCipher, entry.event());
+                        insertEventWithoutSequence(c, secretCipher, entry.event());
                         delete.setLong(1, entry.id());
                         delete.addBatch();
                         dispatched++;
@@ -296,9 +296,22 @@ public final class JdbcNotificationJournal implements NotificationJournal {
                 rs.getLong("created_at"));
     }
 
-    private static long insertEvent(Connection c, SecretCipher secretCipher, NotificationEventDraft value)
-            throws Exception {
-        return insertPreparedEvent(c, prepareDraft(secretCipher, value));
+    private static void insertEventWithoutSequence(
+            Connection c, SecretCipher secretCipher, NotificationEventDraft value) throws Exception {
+        PreparedDraft prepared = prepareDraft(secretCipher, value);
+        String sql = """
+                INSERT INTO clever_notification_event
+                (event_type,required_permission,visibility,team_id,owner_id,subject_id,gateway_id,entity_id,
+                 entity_key_enc,server_ids_json,payload_enc,created_at,published_at)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+                """;
+        try (PreparedStatement ps = c.prepareStatement(sql)) {
+            bindPreparedDraft(ps, prepared);
+            ps.setLong(13, System.currentTimeMillis());
+            if (ps.executeUpdate() != 1) {
+                throw new IllegalStateException("notification event insert did not affect one row");
+            }
+        }
     }
 
     private static long insertPreparedEvent(Connection c, PreparedDraft value) throws Exception {
