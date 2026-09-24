@@ -106,7 +106,7 @@ public final class JdbcNotificationJournal implements NotificationJournal {
                     return new NotificationOutboxDispatchResult(0, 0);
                 }
 
-                deferOutboxFailures(c, batch.failures(), now);
+                PoisonDeferSummary poisonSummary = deferOutboxFailures(c, batch.failures(), now);
 
                 int dispatched = 0;
                 try (PreparedStatement delete = c.prepareStatement(
@@ -122,6 +122,7 @@ public final class JdbcNotificationJournal implements NotificationJournal {
                     }
                 }
                 c.commit();
+                logDeferredFailures(poisonSummary);
                 return new NotificationOutboxDispatchResult(
                         dispatched, batch.entries().size() + batch.failures().size());
             } catch (Exception e) {
@@ -190,8 +191,9 @@ public final class JdbcNotificationJournal implements NotificationJournal {
         return new OutboxBatch(List.copyOf(entries), List.copyOf(failures));
     }
 
-    private static void deferOutboxFailures(Connection c, List<OutboxFailure> failures, long now) throws Exception {
-        if (failures.isEmpty()) return;
+    private static PoisonDeferSummary deferOutboxFailures(
+            Connection c, List<OutboxFailure> failures, long now) throws Exception {
+        if (failures.isEmpty()) return null;
         int maxAttempt = 0;
         boolean warn = false;
         ArrayList<Long> sampleIds = new ArrayList<>(Math.min(failures.size(), 5));
@@ -215,12 +217,16 @@ public final class JdbcNotificationJournal implements NotificationJournal {
                 if (sampleIds.size() < 5) sampleIds.add(failure.id());
             }
         }
+        return new PoisonDeferSummary(failures.size(), List.copyOf(sampleIds), maxAttempt, warn);
+    }
 
-        String summary = "Deferred " + failures.size()
-                + " unreadable notification outbox row(s); sampleIds=" + sampleIds
-                + ", maxAttempt=" + maxAttempt;
-        if (warn) LOG.warn(summary);
-        else LOG.debug(summary);
+    private static void logDeferredFailures(PoisonDeferSummary summary) {
+        if (summary == null) return;
+        String message = "Deferred " + summary.count()
+                + " unreadable notification outbox row(s); sampleIds=" + summary.sampleIds()
+                + ", maxAttempt=" + summary.maxAttempt();
+        if (summary.warn()) LOG.warn(message);
+        else LOG.debug(message);
     }
 
     static boolean shouldWarnPoisonAttempt(int attempts) {
@@ -475,6 +481,8 @@ public final class JdbcNotificationJournal implements NotificationJournal {
     private record OutboxEntry(long id, NotificationEventDraft event) {}
 
     private record OutboxFailure(long id, int attempts, String message) {}
+
+    private record PoisonDeferSummary(int count, List<Long> sampleIds, int maxAttempt, boolean warn) {}
 
     private record OutboxBatch(List<OutboxEntry> entries, List<OutboxFailure> failures) {}
 }
