@@ -78,6 +78,10 @@ public final class PlatformRuntimeMetrics {
     private final Map<String, Histogram> notificationOutboxDispatchAttemptLatency = new ConcurrentHashMap<>();
     private final Histogram notificationOutboxPublishFenceWaitLatency = new Histogram();
     private final Histogram notificationOutboxPublishFenceHoldLatency = new Histogram();
+    private final LongAdder notificationOutboxPublishFenceBatches = new LongAdder();
+    private final LongAdder notificationOutboxPublishFenceProcessedRows = new LongAdder();
+    private final LongAdder notificationOutboxPublishFencePromotedRows = new LongAdder();
+    private final AtomicLong notificationOutboxDispatchBatchSize = new AtomicLong();
     private final AtomicLong notificationOutboxPending = new AtomicLong();
     private final AtomicLong notificationOutboxDeferred = new AtomicLong();
     private final AtomicLong notificationOutboxMaxDispatchAttempts = new AtomicLong();
@@ -263,10 +267,18 @@ public final class PlatformRuntimeMetrics {
         notificationOutboxDispatchAttemptLatency.computeIfAbsent("failure", ignored -> new Histogram()).observe(elapsed);
     }
 
-    public void observeNotificationOutboxPublishFence(long waitNanos, long holdNanos) {
+    public void notificationOutboxDispatchBatchSize(int batchSize) {
+        if (enabled && batchSize > 0) notificationOutboxDispatchBatchSize.set(batchSize);
+    }
+
+    public void observeNotificationOutboxPublishFence(
+            int dispatched, int processed, long waitNanos, long holdNanos) {
         if (!enabled) return;
         notificationOutboxPublishFenceWaitLatency.observe(nanosToSeconds(waitNanos));
         notificationOutboxPublishFenceHoldLatency.observe(nanosToSeconds(holdNanos));
+        notificationOutboxPublishFenceBatches.increment();
+        if (processed > 0) notificationOutboxPublishFenceProcessedRows.add(processed);
+        if (dispatched > 0) notificationOutboxPublishFencePromotedRows.add(dispatched);
     }
 
     public void notificationOutboxStatus(
@@ -518,6 +530,18 @@ public final class PlatformRuntimeMetrics {
         histogram(out, "clever_notification_outbox_publish_fence_hold_duration_seconds",
                 "Time notification outbox promotion holds the global publication fence through commit.",
                 notificationOutboxPublishFenceHoldLatency);
+        scalarCounter(out, "clever_notification_outbox_publish_fence_batches_total",
+                "Notification outbox dispatch attempts that acquired the global publication fence.",
+                notificationOutboxPublishFenceBatches.sum());
+        scalarCounter(out, "clever_notification_outbox_publish_fence_processed_rows_total",
+                "Due notification outbox rows processed while holding the global publication fence.",
+                notificationOutboxPublishFenceProcessedRows.sum());
+        scalarCounter(out, "clever_notification_outbox_publish_fence_promoted_rows_total",
+                "Notification outbox rows promoted into the journal while holding the global publication fence.",
+                notificationOutboxPublishFencePromotedRows.sum());
+        scalarGauge(out, "clever_notification_outbox_dispatch_batch_size",
+                "Configured maximum notification outbox rows processed by one bounded dispatch attempt.",
+                notificationOutboxDispatchBatchSize.get());
         scalarGauge(out, "clever_notification_outbox_pending",
                 "Durable notification outbox rows pending journal promotion.",
                 notificationOutboxPending.get());
