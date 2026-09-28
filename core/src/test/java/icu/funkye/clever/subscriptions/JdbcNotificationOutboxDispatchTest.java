@@ -239,6 +239,79 @@ class JdbcNotificationOutboxDispatchTest {
     }
 
     @Test
+    void competingReplicasKeepFullFenceOccupancyWhileBacklogCanFillBothBatches() throws Exception {
+        for (int i = 0; i < 17; i++) {
+            insertOutbox("gateway-replica-burst-" + i);
+        }
+
+        PlatformRuntimeMetrics metrics = new PlatformRuntimeMetrics();
+        NotificationOutboxDispatcher firstDispatcher = new NotificationOutboxDispatcher(
+                first,
+                new NotificationOutboxDispatcherSettings(
+                        Duration.ofSeconds(1), Duration.ofHours(1), 8, 1),
+                metrics);
+        NotificationOutboxDispatcher secondDispatcher = new NotificationOutboxDispatcher(
+                second,
+                new NotificationOutboxDispatcherSettings(
+                        Duration.ofSeconds(1), Duration.ofHours(1), 8, 1),
+                metrics);
+
+        try (Connection blocker = dataSource.getConnection()) {
+            int blockerSessionId;
+            try (Statement st = blocker.createStatement();
+                 ResultSet rs = st.executeQuery("SELECT SESSION_ID()")) {
+                assertThat(rs.next()).isTrue();
+                blockerSessionId = rs.getInt(1);
+            }
+
+            blocker.setAutoCommit(false);
+            try (PreparedStatement ps = blocker.prepareStatement(
+                    "SELECT id FROM clever_notification_publish_fence WHERE id=1 FOR UPDATE");
+                 ResultSet rs = ps.executeQuery()) {
+                assertThat(rs.next()).isTrue();
+            }
+
+            CountDownLatch start = new CountDownLatch(1);
+            Future<Integer> one = executor.submit(() -> {
+                start.await();
+                return firstDispatcher.runOnce();
+            });
+            Future<Integer> two = executor.submit(() -> {
+                start.await();
+                return secondDispatcher.runOnce();
+            });
+            start.countDown();
+
+            awaitBlockedSessions(blockerSessionId, 2);
+            blocker.commit();
+
+            assertThat(one.get(5, TimeUnit.SECONDS)).isEqualTo(8);
+            assertThat(two.get(5, TimeUnit.SECONDS)).isEqualTo(8);
+        }
+
+        assertThat(outboxCount()).isEqualTo(1);
+        assertThat(firstDispatcher.runOnce()).isEqualTo(1);
+
+        String text = metrics.prometheus();
+        assertThat(text).contains("clever_notification_outbox_publish_fence_batches_total 3");
+        assertThat(text).contains("clever_notification_outbox_publish_fence_processed_rows_total 17");
+        assertThat(text).contains("clever_notification_outbox_publish_fence_promoted_rows_total 17");
+        assertThat(text).contains(
+                "clever_notification_outbox_publish_fence_batch_occupancy_total{occupancy=\"full\"} 2");
+        assertThat(text).contains(
+                "clever_notification_outbox_publish_fence_batch_occupancy_total{occupancy=\"singleton\"} 1");
+        assertThat(text).doesNotContain(
+                "clever_notification_outbox_publish_fence_batch_occupancy_total{occupancy=\"empty\"}");
+        assertThat(text).doesNotContain(
+                "clever_notification_outbox_publish_fence_batch_occupancy_total{occupancy=\"partial\"}");
+        assertThat(outboxCount()).isZero();
+        assertThat(first.readAfter(0, 32)).hasSize(17);
+
+        firstDispatcher.close();
+        secondDispatcher.close();
+    }
+
+    @Test
     void onePromotionBatchSharesPublicationTimestamp() throws Exception {
         insertOutbox("gateway-batch-time-1");
         insertOutbox("gateway-batch-time-2");
