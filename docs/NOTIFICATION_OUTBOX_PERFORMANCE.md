@@ -1,0 +1,253 @@
+# Notification Outbox Performance Evidence Gate
+
+This document defines the evidence required before changing the notification outbox promotion architecture or its
+publication critical section.
+
+The current implementation deliberately preserves the database lock order:
+
+```text
+first due-row probe
+    -> prepare JDBC statements
+    -> notification publish fence
+    -> outbox rows FOR UPDATE
+    -> validation / journal mutation / outbox mutation
+    -> COMMIT
+```
+
+Do not reverse this to `outbox lock -> publish fence`. Older replicas use `fence -> outbox`; reversing the order
+would introduce a rolling-upgrade deadlock surface.
+
+## Evidence surface
+
+Backlog health:
+
+- `clever_notification_outbox_pending`
+- `clever_notification_outbox_deferred`
+- `clever_notification_outbox_oldest_age_seconds`
+- `clever_notification_outbox_max_dispatch_attempts`
+
+Dispatch attempts:
+
+- `clever_notification_outbox_dispatch_attempts_total{outcome=...}`
+- `clever_notification_outbox_dispatch_attempt_duration_seconds{outcome=...}`
+
+Bounded outcomes are `empty`, `poison_only`, `promoted`, `mixed`, and `failure`.
+
+Publication serialization:
+
+- `clever_notification_outbox_publish_fence_wait_duration_seconds`
+- `clever_notification_outbox_publish_fence_hold_duration_seconds`
+- `clever_notification_outbox_publish_fence_batches_total`
+- `clever_notification_outbox_publish_fence_processed_rows_total`
+- `clever_notification_outbox_publish_fence_promoted_rows_total`
+- `clever_notification_outbox_publish_fence_batch_occupancy_total{occupancy=...}`
+
+Fence occupancy classes are `empty`, `singleton`, `partial`, and `full`.
+
+Dispatcher budget:
+
+- `clever_notification_outbox_dispatch_batch_size`
+- `clever_notification_outbox_dispatch_max_batches_per_run`
+- `clever_notification_outbox_dispatch_runs_total{outcome=...}`
+
+Run outcomes are:
+
+- `drained`: a batch processed fewer rows than `batchSize`, so the run stopped before using its batch budget.
+- `batch_budget_exhausted`: every allowed batch was full enough to continue and the run stopped only because
+  `maxBatchesPerRun` was reached.
+- `failure`: the run terminated exceptionally.
+
+`batch_budget_exhausted` does **not** assert that backlog remained after the run. It only states that the dispatcher
+could not prove the queue drained before consuming its configured per-run budget.
+
+## PromQL diagnostics
+
+Fence wait p95:
+
+```promql
+histogram_quantile(
+  0.95,
+  sum by (le) (
+    rate(clever_notification_outbox_publish_fence_wait_duration_seconds_bucket[5m])
+  )
+)
+```
+
+Fence hold p95:
+
+```promql
+histogram_quantile(
+  0.95,
+  sum by (le) (
+    rate(clever_notification_outbox_publish_fence_hold_duration_seconds_bucket[5m])
+  )
+)
+```
+
+Fenced-empty ratio:
+
+```promql
+sum(rate(clever_notification_outbox_publish_fence_batch_occupancy_total{occupancy="empty"}[5m]))
+/
+sum(rate(clever_notification_outbox_publish_fence_batches_total[5m]))
+```
+
+Full-batch ratio:
+
+```promql
+sum(rate(clever_notification_outbox_publish_fence_batch_occupancy_total{occupancy="full"}[5m]))
+/
+sum(rate(clever_notification_outbox_publish_fence_batches_total[5m]))
+```
+
+Average rows processed per fenced batch:
+
+```promql
+sum(rate(clever_notification_outbox_publish_fence_processed_rows_total[5m]))
+/
+sum(rate(clever_notification_outbox_publish_fence_batches_total[5m]))
+```
+
+Dispatcher budget saturation:
+
+```promql
+sum(rate(clever_notification_outbox_dispatch_runs_total{outcome="batch_budget_exhausted"}[5m]))
+/
+sum(rate(clever_notification_outbox_dispatch_runs_total[5m]))
+```
+
+Promotion efficiency while fenced:
+
+```promql
+sum(rate(clever_notification_outbox_publish_fence_promoted_rows_total[5m]))
+/
+sum(rate(clever_notification_outbox_publish_fence_processed_rows_total[5m]))
+```
+
+Treat divisions with no traffic as no evidence rather than zero performance.
+
+## Decision gate
+
+Use a sustained production-like workload. Do not make an architectural decision from one scrape or one short spike.
+
+### Replica contention / wasted serialization
+
+Evidence pattern:
+
+```text
+fenced-empty ratio rises
+AND fence wait rises
+AND backlog or oldest age is material
+```
+
+Interpretation:
+
+Multiple replicas are passing the cheap due-row probe and then serializing on work that another replica consumes
+before they enter the critical section.
+
+Candidate next step:
+
+- evaluate a single-active promoter / database lease, or another ownership mechanism.
+
+Do **not** start with JSON, encryption, or INSERT micro-optimizations for this pattern.
+
+### Dispatcher budget is the limiter
+
+Evidence pattern:
+
+```text
+full-batch ratio is high
+AND batch-budget-exhausted ratio is high
+AND backlog / oldest age continues to grow
+AND fence hold is not the dominant latency
+```
+
+Candidate next step:
+
+- evaluate `maxBatchesPerRun`, `batchSize`, and dispatch cadence before changing journal persistence semantics.
+
+A high full-batch ratio alone is not evidence that JDBC insertion is the bottleneck.
+
+### Fence critical section is the limiter
+
+Evidence pattern:
+
+```text
+fence wait is low
+AND fence hold is high
+AND full-batch ratio is high
+AND dispatcher budget is not the primary limiter
+AND backlog / oldest age grows
+```
+
+Candidate next step:
+
+- measure journal INSERT cost inside the fence;
+- then evaluate JDBC `executeBatch` or a dialect-safe multi-row INSERT if INSERT dominates;
+- evaluate DELETE / COMMIT cost separately if they dominate.
+
+This is the gate for journal INSERT batching.
+
+### Per-transaction fixed cost dominates
+
+Evidence pattern:
+
+```text
+singleton occupancy dominates
+AND fence hold is high
+AND backlog grows
+```
+
+Interpretation:
+
+The workload is paying substantial fixed transaction/fence cost for very small batches.
+
+Candidate next step:
+
+- investigate why rows are not accumulating into batches;
+- consider dispatch cadence / coalescing before making the critical section more complex.
+
+### Work is slow outside the publication fence
+
+Evidence pattern:
+
+```text
+end-to-end promoted dispatch latency is high
+AND fence wait is low
+AND fence hold is low
+```
+
+Candidate next step:
+
+- investigate connection acquisition;
+- first due-row probe;
+- statement preparation;
+- scheduler/runtime delay.
+
+Do not optimize the publication critical section for this pattern.
+
+## Deferred optimizations
+
+The following remain intentionally deferred until their matching evidence pattern is observed:
+
+- speculative pre-validation + fingerprint/recheck;
+- journal INSERT batching / multi-row INSERT;
+- publication fence redesign;
+- single-active promoter / lease.
+
+Speculative pre-validation has additional rolling-upgrade and TOCTOU complexity and is especially inappropriate
+without evidence that validation CPU inside the fence is material.
+
+## Regression evidence
+
+The test suite contains deterministic evidence for:
+
+- cross-replica publish-fence wait measurement;
+- a real fenced-empty race after two replicas pass the due-row probe;
+- single-replica `8 + 8 + 2` burst occupancy;
+- multi-replica `8 + 8 + 1` burst behavior;
+- dispatcher `drained`, `batch_budget_exhausted`, and `failure` run outcomes;
+- poison retry batches that bypass the global publish fence;
+- first-attempt poison rows that still consume real fenced work.
+
+These tests validate metric semantics. They are not substitutes for production latency measurements.
