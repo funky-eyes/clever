@@ -107,7 +107,7 @@ class JdbcNotificationOutboxDispatchTest {
             });
 
             assertThat(workerStarted.await(1, TimeUnit.SECONDS)).isTrue();
-            awaitBlockedSession(blockerSessionId);
+            awaitBlockedSessions(blockerSessionId, 1);
             assertThat(waiting.isDone()).isFalse();
 
             blocker.commit();
@@ -121,6 +121,56 @@ class JdbcNotificationOutboxDispatchTest {
         }
 
         assertThat(outboxCount()).isZero();
+    }
+
+    @Test
+    void competingReplicasExposeFencedEmptyRace() throws Exception {
+        insertOutbox("gateway-fenced-empty-race");
+
+        try (Connection blocker = dataSource.getConnection()) {
+            int blockerSessionId;
+            try (Statement st = blocker.createStatement();
+                 ResultSet rs = st.executeQuery("SELECT SESSION_ID()")) {
+                assertThat(rs.next()).isTrue();
+                blockerSessionId = rs.getInt(1);
+            }
+
+            blocker.setAutoCommit(false);
+            try (PreparedStatement ps = blocker.prepareStatement(
+                    "SELECT id FROM clever_notification_publish_fence WHERE id=1 FOR UPDATE");
+                 ResultSet rs = ps.executeQuery()) {
+                assertThat(rs.next()).isTrue();
+            }
+
+            CountDownLatch start = new CountDownLatch(1);
+            Future<NotificationJournal.NotificationOutboxDispatchResult> one = executor.submit(() -> {
+                start.await();
+                return first.dispatchPendingBatch(10);
+            });
+            Future<NotificationJournal.NotificationOutboxDispatchResult> two = executor.submit(() -> {
+                start.await();
+                return second.dispatchPendingBatch(10);
+            });
+            start.countDown();
+
+            awaitBlockedSessions(blockerSessionId, 2);
+            blocker.commit();
+
+            NotificationJournal.NotificationOutboxDispatchResult firstResult =
+                    one.get(5, TimeUnit.SECONDS);
+            NotificationJournal.NotificationOutboxDispatchResult secondResult =
+                    two.get(5, TimeUnit.SECONDS);
+
+            assertThat(firstResult.dispatched() + secondResult.dispatched()).isEqualTo(1);
+            assertThat(firstResult.processed() + secondResult.processed()).isEqualTo(1);
+            assertThat(firstResult.publishFenceAcquired()).isTrue();
+            assertThat(secondResult.publishFenceAcquired()).isTrue();
+            assertThat(java.util.List.of(firstResult.processed(), secondResult.processed()))
+                    .containsExactlyInAnyOrder(0, 1);
+        }
+
+        assertThat(outboxCount()).isZero();
+        assertThat(first.readAfter(0, 10)).hasSize(1);
     }
 
     @Test
@@ -556,7 +606,7 @@ class JdbcNotificationOutboxDispatchTest {
         return "v1:" + Base64.getUrlEncoder().withoutPadding().encodeToString(envelope);
     }
 
-    private void awaitBlockedSession(int blockerSessionId) throws Exception {
+    private void awaitBlockedSessions(int blockerSessionId, int expected) throws Exception {
         long deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(5L);
         while (System.nanoTime() < deadlineNanos) {
             try (Connection observer = dataSource.getConnection();
@@ -565,12 +615,13 @@ class JdbcNotificationOutboxDispatchTest {
                 ps.setInt(1, blockerSessionId);
                 try (ResultSet rs = ps.executeQuery()) {
                     assertThat(rs.next()).isTrue();
-                    if (rs.getInt(1) > 0) return;
+                    if (rs.getInt(1) >= expected) return;
                 }
             }
             Thread.sleep(10L);
         }
-        throw new AssertionError("dispatch session did not block on the notification publish fence");
+        throw new AssertionError(
+                "expected " + expected + " dispatch session(s) to block on the notification publish fence");
     }
 
     private void insertPoison(String gatewayId, int attempts) throws Exception {
