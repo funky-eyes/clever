@@ -85,6 +85,7 @@ public final class PlatformRuntimeMetrics {
     private final Map<String, LongAdder> notificationOutboxDispatchRuns = new ConcurrentHashMap<>();
     private final AtomicLong notificationOutboxDispatchBatchSize = new AtomicLong();
     private final AtomicLong notificationOutboxMaxBatchesPerRun = new AtomicLong();
+    private volatile double notificationOutboxDispatchIntervalSeconds;
     private final AtomicLong notificationOutboxPending = new AtomicLong();
     private final AtomicLong notificationOutboxDeferred = new AtomicLong();
     private final AtomicLong notificationOutboxMaxDispatchAttempts = new AtomicLong();
@@ -270,10 +271,14 @@ public final class PlatformRuntimeMetrics {
         notificationOutboxDispatchAttemptLatency.computeIfAbsent("failure", ignored -> new Histogram()).observe(elapsed);
     }
 
-    public void notificationOutboxDispatchSettings(int batchSize, int maxBatchesPerRun) {
+    public void notificationOutboxDispatchSettings(
+            int batchSize, int maxBatchesPerRun, double intervalSeconds) {
         if (!enabled) return;
         if (batchSize > 0) notificationOutboxDispatchBatchSize.set(batchSize);
         if (maxBatchesPerRun > 0) notificationOutboxMaxBatchesPerRun.set(maxBatchesPerRun);
+        if (Double.isFinite(intervalSeconds) && intervalSeconds > 0.0d) {
+            notificationOutboxDispatchIntervalSeconds = intervalSeconds;
+        }
     }
 
     public void notificationOutboxDispatchRunCompleted(boolean batchBudgetExhausted) {
@@ -569,6 +574,9 @@ public final class PlatformRuntimeMetrics {
         scalarGauge(out, "clever_notification_outbox_dispatch_max_batches_per_run",
                 "Configured maximum notification outbox batches processed by one dispatcher run.",
                 notificationOutboxMaxBatchesPerRun.get());
+        scalarGauge(out, "clever_notification_outbox_dispatch_interval_seconds",
+                "Configured delay between completed notification outbox dispatcher runs.",
+                notificationOutboxDispatchIntervalSeconds);
         helpType(out, "clever_notification_outbox_dispatch_runs_total",
                 "Notification outbox dispatcher runs by bounded completion outcome.", "counter");
         sortedEntries(notificationOutboxDispatchRuns).forEach(entry -> out
