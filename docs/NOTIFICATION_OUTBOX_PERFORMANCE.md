@@ -48,6 +48,7 @@ Dispatcher budget:
 
 - `clever_notification_outbox_dispatch_batch_size`
 - `clever_notification_outbox_dispatch_max_batches_per_run`
+- `clever_notification_outbox_dispatch_interval_seconds`
 - `clever_notification_outbox_dispatch_runs_total{outcome=...}`
 
 Run outcomes are:
@@ -115,6 +116,19 @@ sum(rate(clever_notification_outbox_dispatch_runs_total{outcome="batch_budget_ex
 /
 sum(rate(clever_notification_outbox_dispatch_runs_total[5m]))
 ```
+
+Configured per-replica scheduled row budget:
+
+```promql
+clever_notification_outbox_dispatch_batch_size
+*
+clever_notification_outbox_dispatch_max_batches_per_run
+/
+clever_notification_outbox_dispatch_interval_seconds
+```
+
+This is a configuration ceiling, not a throughput prediction. Fixed-delay scheduling, database latency, failures, poison
+handling, and fence contention can all reduce actual throughput.
 
 Promotion efficiency while fenced:
 
