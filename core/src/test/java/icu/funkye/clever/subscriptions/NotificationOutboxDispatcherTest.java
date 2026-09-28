@@ -108,6 +108,7 @@ class NotificationOutboxDispatcherTest {
         assertThat(dispatcher.runOnce()).isZero();
 
         String text = metrics.prometheus();
+        assertThat(text).contains("clever_notification_outbox_dispatch_outside_fence_duration_seconds_count 1");
         assertThat(text).contains("clever_notification_outbox_publish_fence_wait_duration_seconds_count 1");
         assertThat(text).contains("clever_notification_outbox_publish_fence_hold_duration_seconds_count 1");
         assertThat(text).contains("clever_notification_outbox_publish_fence_batches_total 1");
@@ -160,6 +161,7 @@ class NotificationOutboxDispatcherTest {
         String text = metrics.prometheus();
         assertThat(text).contains(
                 "clever_notification_outbox_publish_fence_batch_occupancy_total{occupancy=\"empty\"} 1");
+        assertThat(text).contains("clever_notification_outbox_dispatch_outside_fence_duration_seconds_count 1");
         assertThat(text).contains("clever_notification_outbox_publish_fence_batches_total 1");
         assertThat(text).contains("clever_notification_outbox_publish_fence_processed_rows_total 0");
         dispatcher.close();
