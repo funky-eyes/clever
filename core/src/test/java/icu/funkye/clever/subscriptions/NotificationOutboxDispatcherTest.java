@@ -118,6 +118,31 @@ class NotificationOutboxDispatcherTest {
     }
 
     @Test
+    void phasedFenceDiagnosticsAreExportedOnlyWhenAvailable() throws Exception {
+        RecordingJournal journal = new RecordingJournal(
+                phasedFencedResult(2, 2, 3_000_000L, 500_000L, 1_500_000L, 1_000_000L),
+                fencedResult(1, 1, 1_000_000L, 2_000_000L));
+        PlatformRuntimeMetrics metrics = new PlatformRuntimeMetrics();
+        NotificationOutboxDispatcher dispatcher = new NotificationOutboxDispatcher(
+                journal,
+                new NotificationOutboxDispatcherSettings(
+                        Duration.ofSeconds(1), Duration.ofHours(1), 4, 1),
+                metrics);
+
+        assertThat(dispatcher.runOnce()).isEqualTo(2);
+        assertThat(dispatcher.runOnce()).isEqualTo(1);
+
+        String text = metrics.prometheus();
+        assertThat(text).contains(
+                "clever_notification_outbox_publish_fence_phase_duration_seconds_count{phase=\"prepare\"} 1");
+        assertThat(text).contains(
+                "clever_notification_outbox_publish_fence_phase_duration_seconds_count{phase=\"journal_mutation\"} 1");
+        assertThat(text).contains(
+                "clever_notification_outbox_publish_fence_phase_duration_seconds_count{phase=\"finalize\"} 1");
+        dispatcher.close();
+    }
+
+    @Test
     void fencedEmptyRaceIsCountedSeparatelyFromIdleEmpty() throws Exception {
         RecordingJournal journal = new RecordingJournal(
                 fencedResult(0, 0, 1_000_000L, 2_000_000L),
@@ -214,6 +239,11 @@ class NotificationOutboxDispatcherTest {
         assertThat(legacy.publishFenceAcquired()).isFalse();
         assertThat(legacy.publishFenceWaitNanos()).isZero();
         assertThat(legacy.publishFenceHoldNanos()).isZero();
+        assertThat(legacy.publishFencePhaseTimingsAvailable()).isFalse();
+
+        NotificationJournal.NotificationOutboxDispatchResult legacyFence =
+                fencedResult(1, 1, 1L, 3L);
+        assertThat(legacyFence.publishFencePhaseTimingsAvailable()).isFalse();
 
         assertThatThrownBy(() -> new NotificationJournal.NotificationOutboxDispatchResult(
                 1, 1, false, 1L, 0L))
@@ -223,6 +253,14 @@ class NotificationOutboxDispatcherTest {
                 1, 1, true, -1L, 0L))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("non-negative");
+        assertThatThrownBy(() -> new NotificationJournal.NotificationOutboxDispatchResult(
+                1, 1, true, 0L, 2L, true, 1L, 1L, 1L))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("exceed total hold time");
+        assertThatThrownBy(() -> new NotificationJournal.NotificationOutboxDispatchResult(
+                1, 1, true, 0L, 3L, false, 1L, 1L, 1L))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("require phase timing availability");
     }
 
     @Test
@@ -246,6 +284,25 @@ class NotificationOutboxDispatcherTest {
             int dispatched, int processed, long waitNanos, long holdNanos) {
         return new NotificationJournal.NotificationOutboxDispatchResult(
                 dispatched, processed, true, waitNanos, holdNanos);
+    }
+
+    private static NotificationJournal.NotificationOutboxDispatchResult phasedFencedResult(
+            int dispatched,
+            int processed,
+            long holdNanos,
+            long prepareNanos,
+            long journalMutationNanos,
+            long finalizeNanos) {
+        return new NotificationJournal.NotificationOutboxDispatchResult(
+                dispatched,
+                processed,
+                true,
+                1_000_000L,
+                holdNanos,
+                true,
+                prepareNanos,
+                journalMutationNanos,
+                finalizeNanos);
     }
 
     private static final class RecordingJournal implements NotificationJournal {
