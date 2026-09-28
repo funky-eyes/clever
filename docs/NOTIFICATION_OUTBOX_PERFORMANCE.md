@@ -37,12 +37,25 @@ Publication serialization:
 
 - `clever_notification_outbox_publish_fence_wait_duration_seconds`
 - `clever_notification_outbox_publish_fence_hold_duration_seconds`
+- `clever_notification_outbox_publish_fence_phase_duration_seconds{phase=...}`
 - `clever_notification_outbox_publish_fence_batches_total`
 - `clever_notification_outbox_publish_fence_processed_rows_total`
 - `clever_notification_outbox_publish_fence_promoted_rows_total`
 - `clever_notification_outbox_publish_fence_batch_occupancy_total{occupancy=...}`
 
 Fence occupancy classes are `empty`, `singleton`, `partial`, and `full`.
+
+Fence hold phases are deliberately bounded:
+
+- `prepare`: acquire/scan the bounded outbox rows, validate/decode them, and durably defer any poison rows found in
+  that first-attempt batch.
+- `journal_mutation`: capture the shared publication timestamp, bind the prepared event values, and execute journal
+  INSERTs.
+- `finalize`: execute the healthy outbox DELETE batch and commit the transaction.
+
+When JDBC phase timings are available, these three phase durations exactly cover the measured fence hold interval.
+Legacy/non-JDBC journals may report fence wait/hold without phase diagnostics; absence of phase series is therefore
+"unknown", not zero.
 
 Dispatcher budget:
 
@@ -82,6 +95,29 @@ histogram_quantile(
   sum by (le) (
     rate(clever_notification_outbox_publish_fence_hold_duration_seconds_bucket[5m])
   )
+)
+```
+
+Fence phase p95 by phase:
+
+```promql
+histogram_quantile(
+  0.95,
+  sum by (phase, le) (
+    rate(clever_notification_outbox_publish_fence_phase_duration_seconds_bucket[5m])
+  )
+)
+```
+
+Average fence time by phase:
+
+```promql
+sum by (phase) (
+  rate(clever_notification_outbox_publish_fence_phase_duration_seconds_sum[5m])
+)
+/
+sum by (phase) (
+  rate(clever_notification_outbox_publish_fence_phase_duration_seconds_count[5m])
 )
 ```
 
@@ -194,13 +230,15 @@ AND dispatcher budget is not the primary limiter
 AND backlog / oldest age grows
 ```
 
-Candidate next step:
+Interpret the phase evidence before changing the critical path:
 
-- measure journal INSERT cost inside the fence;
-- then evaluate JDBC `executeBatch` or a dialect-safe multi-row INSERT if INSERT dominates;
-- evaluate DELETE / COMMIT cost separately if they dominate.
+- `prepare` dominates: investigate outbox row locking, structural validation, decrypt/reencrypt work, and poison
+  deferral. Speculative pre-validation is only a candidate if validation/decode CPU is actually material.
+- `journal_mutation` dominates: evaluate JDBC `executeBatch` or a dialect-safe multi-row INSERT.
+- `finalize` dominates: investigate outbox DELETE batching and database COMMIT/fsync latency before changing INSERT
+  behavior.
 
-This is the gate for journal INSERT batching.
+This is the gate for journal INSERT batching; high fence hold alone is not enough.
 
 ### Per-transaction fixed cost dominates
 
@@ -262,6 +300,8 @@ The test suite contains deterministic evidence for:
 - multi-replica `8 + 8 + 1` burst behavior;
 - dispatcher `drained`, `batch_budget_exhausted`, and `failure` run outcomes;
 - poison retry batches that bypass the global publish fence;
-- first-attempt poison rows that still consume real fenced work.
+- first-attempt poison rows that still consume real fenced work;
+- JDBC fence-phase timings whose `prepare + journal_mutation + finalize` total exactly equals fence hold;
+- fenced-empty races whose journal-mutation phase is exactly zero.
 
 These tests validate metric semantics. They are not substitutes for production latency measurements.
