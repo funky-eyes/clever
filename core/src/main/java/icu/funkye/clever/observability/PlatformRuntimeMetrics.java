@@ -81,6 +81,7 @@ public final class PlatformRuntimeMetrics {
     private final LongAdder notificationOutboxPublishFenceBatches = new LongAdder();
     private final LongAdder notificationOutboxPublishFenceProcessedRows = new LongAdder();
     private final LongAdder notificationOutboxPublishFencePromotedRows = new LongAdder();
+    private final Map<String, LongAdder> notificationOutboxPublishFenceOccupancy = new ConcurrentHashMap<>();
     private final AtomicLong notificationOutboxDispatchBatchSize = new AtomicLong();
     private final AtomicLong notificationOutboxPending = new AtomicLong();
     private final AtomicLong notificationOutboxDeferred = new AtomicLong();
@@ -272,13 +273,15 @@ public final class PlatformRuntimeMetrics {
     }
 
     public void observeNotificationOutboxPublishFence(
-            int dispatched, int processed, long waitNanos, long holdNanos) {
+            int dispatched, int processed, int batchSize, long waitNanos, long holdNanos) {
         if (!enabled) return;
         notificationOutboxPublishFenceWaitLatency.observe(nanosToSeconds(waitNanos));
         notificationOutboxPublishFenceHoldLatency.observe(nanosToSeconds(holdNanos));
         notificationOutboxPublishFenceBatches.increment();
         if (processed > 0) notificationOutboxPublishFenceProcessedRows.add(processed);
         if (dispatched > 0) notificationOutboxPublishFencePromotedRows.add(dispatched);
+        String occupancy = notificationOutboxFenceOccupancy(processed, batchSize);
+        notificationOutboxPublishFenceOccupancy.computeIfAbsent(occupancy, ignored -> new LongAdder()).increment();
     }
 
     public void notificationOutboxStatus(
@@ -539,6 +542,11 @@ public final class PlatformRuntimeMetrics {
         scalarCounter(out, "clever_notification_outbox_publish_fence_promoted_rows_total",
                 "Notification outbox rows promoted into the journal while holding the global publication fence.",
                 notificationOutboxPublishFencePromotedRows.sum());
+        helpType(out, "clever_notification_outbox_publish_fence_batch_occupancy_total",
+                "Notification outbox fenced dispatch batches by bounded occupancy class.", "counter");
+        sortedEntries(notificationOutboxPublishFenceOccupancy).forEach(entry -> out
+                .append("clever_notification_outbox_publish_fence_batch_occupancy_total{occupancy=\"")
+                .append(entry.getKey()).append("\"} ").append(entry.getValue().sum()).append('\n'));
         scalarGauge(out, "clever_notification_outbox_dispatch_batch_size",
                 "Configured maximum notification outbox rows processed by one bounded dispatch attempt.",
                 notificationOutboxDispatchBatchSize.get());
@@ -628,6 +636,13 @@ public final class PlatformRuntimeMetrics {
         if (processed == 0) return "empty";
         if (dispatched == 0) return "poison_only";
         return dispatched == processed ? "promoted" : "mixed";
+    }
+
+    private static String notificationOutboxFenceOccupancy(int processed, int batchSize) {
+        if (processed <= 0) return "empty";
+        if (processed == 1) return "singleton";
+        if (batchSize > 0 && processed >= batchSize) return "full";
+        return "partial";
     }
 
     private static void appendNettyCounter(StringBuilder out, String name, String help, Map<String, LongAdder> values) {
