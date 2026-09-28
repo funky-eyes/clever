@@ -86,6 +86,13 @@ class JdbcNotificationOutboxDispatchTest {
         insertOutbox("gateway-fence-contention");
 
         try (Connection blocker = dataSource.getConnection()) {
+            int blockerSessionId;
+            try (Statement st = blocker.createStatement();
+                 ResultSet rs = st.executeQuery("SELECT SESSION_ID()")) {
+                assertThat(rs.next()).isTrue();
+                blockerSessionId = rs.getInt(1);
+            }
+
             blocker.setAutoCommit(false);
             try (PreparedStatement ps = blocker.prepareStatement(
                     "SELECT id FROM clever_notification_publish_fence WHERE id=1 FOR UPDATE");
@@ -100,7 +107,7 @@ class JdbcNotificationOutboxDispatchTest {
             });
 
             assertThat(workerStarted.await(1, TimeUnit.SECONDS)).isTrue();
-            Thread.sleep(200L);
+            awaitBlockedSession(blockerSessionId);
             assertThat(waiting.isDone()).isFalse();
 
             blocker.commit();
@@ -110,8 +117,7 @@ class JdbcNotificationOutboxDispatchTest {
             assertThat(result.dispatched()).isEqualTo(1);
             assertThat(result.processed()).isEqualTo(1);
             assertThat(result.publishFenceAcquired()).isTrue();
-            assertThat(result.publishFenceWaitNanos())
-                    .isGreaterThanOrEqualTo(TimeUnit.MILLISECONDS.toNanos(100L));
+            assertThat(result.publishFenceWaitNanos()).isPositive();
         }
 
         assertThat(outboxCount()).isZero();
@@ -548,6 +554,23 @@ class JdbcNotificationOutboxDispatchTest {
         System.arraycopy(nonce, 0, envelope, 0, nonce.length);
         System.arraycopy(encrypted, 0, envelope, nonce.length, encrypted.length);
         return "v1:" + Base64.getUrlEncoder().withoutPadding().encodeToString(envelope);
+    }
+
+    private void awaitBlockedSession(int blockerSessionId) throws Exception {
+        long deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(5L);
+        while (System.nanoTime() < deadlineNanos) {
+            try (Connection observer = dataSource.getConnection();
+                 PreparedStatement ps = observer.prepareStatement(
+                         "SELECT COUNT(*) FROM INFORMATION_SCHEMA.SESSIONS WHERE BLOCKER_ID=?")) {
+                ps.setInt(1, blockerSessionId);
+                try (ResultSet rs = ps.executeQuery()) {
+                    assertThat(rs.next()).isTrue();
+                    if (rs.getInt(1) > 0) return;
+                }
+            }
+            Thread.sleep(10L);
+        }
+        throw new AssertionError("dispatch session did not block on the notification publish fence");
     }
 
     private void insertPoison(String gatewayId, int attempts) throws Exception {
