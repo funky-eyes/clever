@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
+import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.persistence.JdbcSchemaMigrator;
 import icu.funkye.clever.persistence.StandardDatabaseDialect;
 import icu.funkye.clever.persistence.jdbc.JdbcNotificationJournal;
@@ -13,6 +14,7 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.sql.Statement;
 import java.util.Base64;
 import java.util.Optional;
@@ -149,6 +151,35 @@ class JdbcNotificationOutboxDispatchTest {
 
         assertThat(first.deleteOlderThan(beforeDispatch - 1)).isZero();
         assertThat(first.readAfter(0, 10)).hasSize(1);
+    }
+
+    @Test
+    void burstWorkloadPublishesFullAndPartialFenceOccupancy() throws Exception {
+        for (int i = 0; i < 18; i++) {
+            insertOutbox("gateway-burst-" + i);
+        }
+
+        PlatformRuntimeMetrics metrics = new PlatformRuntimeMetrics();
+        NotificationOutboxDispatcher dispatcher = new NotificationOutboxDispatcher(
+                first,
+                new NotificationOutboxDispatcherSettings(
+                        Duration.ofSeconds(1), Duration.ofHours(1), 8, 4),
+                metrics);
+
+        assertThat(dispatcher.runOnce()).isEqualTo(18);
+
+        String text = metrics.prometheus();
+        assertThat(text).contains("clever_notification_outbox_publish_fence_batches_total 3");
+        assertThat(text).contains("clever_notification_outbox_publish_fence_processed_rows_total 18");
+        assertThat(text).contains("clever_notification_outbox_publish_fence_promoted_rows_total 18");
+        assertThat(text).contains(
+                "clever_notification_outbox_publish_fence_batch_occupancy_total{occupancy=\"full\"} 2");
+        assertThat(text).contains(
+                "clever_notification_outbox_publish_fence_batch_occupancy_total{occupancy=\"partial\"} 1");
+        assertThat(text).contains("clever_notification_outbox_dispatch_batch_size 8");
+        assertThat(outboxCount()).isZero();
+        assertThat(first.readAfter(0, 32)).hasSize(18);
+        dispatcher.close();
     }
 
     @Test
