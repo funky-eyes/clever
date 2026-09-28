@@ -15,11 +15,16 @@ class NotificationOutboxDispatcherTest {
     void drainsUntilPartialBatchThenStops() throws Exception {
         RecordingJournal journal = new RecordingJournal(
                 result(3, 3), result(3, 3), result(1, 1), result(3, 3));
+        PlatformRuntimeMetrics metrics = new PlatformRuntimeMetrics();
         NotificationOutboxDispatcher dispatcher = new NotificationOutboxDispatcher(
-                journal, new NotificationOutboxDispatcherSettings(Duration.ofSeconds(1), 3, 8));
+                journal, new NotificationOutboxDispatcherSettings(Duration.ofSeconds(1), 3, 8), metrics);
 
         assertThat(dispatcher.runOnce()).isEqualTo(7);
         assertThat(journal.dispatchCalls).isEqualTo(3);
+        String text = metrics.prometheus();
+        assertThat(text).contains("clever_notification_outbox_dispatch_runs_total{outcome=\"drained\"} 1");
+        assertThat(text).doesNotContain("clever_notification_outbox_dispatch_runs_total{outcome=\"batch_budget_exhausted\"}");
+        assertThat(text).contains("clever_notification_outbox_dispatch_max_batches_per_run 8");
         dispatcher.close();
     }
 
@@ -27,11 +32,17 @@ class NotificationOutboxDispatcherTest {
     void fullBacklogIsBoundedPerRun() throws Exception {
         RecordingJournal journal = new RecordingJournal(
                 result(4, 4), result(4, 4), result(4, 4), result(4, 4), result(4, 4));
+        PlatformRuntimeMetrics metrics = new PlatformRuntimeMetrics();
         NotificationOutboxDispatcher dispatcher = new NotificationOutboxDispatcher(
-                journal, new NotificationOutboxDispatcherSettings(Duration.ofSeconds(1), 4, 3));
+                journal, new NotificationOutboxDispatcherSettings(Duration.ofSeconds(1), 4, 3), metrics);
 
         assertThat(dispatcher.runOnce()).isEqualTo(12);
         assertThat(journal.dispatchCalls).isEqualTo(3);
+        String text = metrics.prometheus();
+        assertThat(text).contains(
+                "clever_notification_outbox_dispatch_runs_total{outcome=\"batch_budget_exhausted\"} 1");
+        assertThat(text).doesNotContain("clever_notification_outbox_dispatch_runs_total{outcome=\"drained\"}");
+        assertThat(text).contains("clever_notification_outbox_dispatch_max_batches_per_run 3");
         dispatcher.close();
     }
 
@@ -50,6 +61,7 @@ class NotificationOutboxDispatcherTest {
 
         String text = metrics.prometheus();
         assertThat(text).contains("clever_notification_outbox_dispatch_attempts_total{outcome=\"failure\"} 1");
+        assertThat(text).contains("clever_notification_outbox_dispatch_runs_total{outcome=\"failure\"} 1");
         assertThat(text).doesNotContain("clever_notification_outbox_dispatch_attempts_total{outcome=\"promoted\"}");
         dispatcher.close();
     }
