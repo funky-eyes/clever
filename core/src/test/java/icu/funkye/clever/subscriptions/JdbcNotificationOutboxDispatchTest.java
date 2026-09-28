@@ -380,6 +380,63 @@ class JdbcNotificationOutboxDispatchTest {
     }
 
     @Test
+    void malformedServerIdsJsonIsDeferredAsPoison() throws Exception {
+        long now = System.currentTimeMillis();
+        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement("""
+                INSERT INTO clever_notification_outbox
+                (event_type,required_permission,visibility,gateway_id,server_ids_json,created_at,next_attempt_at)
+                VALUES (?,?,?,?,?,?,?)
+                """)) {
+            ps.setString(1, NotificationEventType.TOOLS_LIST_CHANGED.name());
+            ps.setString(2, NotificationEventType.TOOLS_LIST_CHANGED.defaultPermission());
+            ps.setString(3, "public");
+            ps.setString(4, "gateway-invalid-server-ids");
+            ps.setString(5, "{not-an-array}");
+            ps.setLong(6, now);
+            ps.setLong(7, now);
+            assertThat(ps.executeUpdate()).isEqualTo(1);
+        }
+
+        NotificationJournal.NotificationOutboxDispatchResult result = first.dispatchPendingBatch(10);
+
+        assertThat(result.dispatched()).isZero();
+        assertThat(result.processed()).isEqualTo(1);
+        assertThat(outboxCount()).isEqualTo(1);
+        try (Connection c = dataSource.getConnection(); Statement st = c.createStatement();
+             ResultSet rs = st.executeQuery(
+                     "SELECT dispatch_attempts,last_error FROM clever_notification_outbox "
+                             + "WHERE gateway_id='gateway-invalid-server-ids'")) {
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getInt("dispatch_attempts")).isEqualTo(1);
+            assertThat(rs.getString("last_error")).isNotBlank();
+        }
+    }
+
+    @Test
+    void serverIdsValidationPreservesTolerantArraySemantics() throws Exception {
+        long now = System.currentTimeMillis();
+        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement("""
+                INSERT INTO clever_notification_outbox
+                (event_type,required_permission,visibility,gateway_id,server_ids_json,created_at,next_attempt_at)
+                VALUES (?,?,?,?,?,?,?)
+                """)) {
+            ps.setString(1, NotificationEventType.TOOLS_LIST_CHANGED.name());
+            ps.setString(2, NotificationEventType.TOOLS_LIST_CHANGED.defaultPermission());
+            ps.setString(3, "public");
+            ps.setString(4, "gateway-mixed-server-ids");
+            ps.setString(5, "[\"server-1\",null,42,{\"ignored\":true},\"server-1\",\" \"]");
+            ps.setLong(6, now);
+            ps.setLong(7, now);
+            assertThat(ps.executeUpdate()).isEqualTo(1);
+        }
+
+        assertThat(first.dispatchPending(10)).isEqualTo(1);
+
+        NotificationEvent event = first.readAfter(0, 10).getFirst();
+        assertThat(event.serverIds()).containsExactly("server-1");
+    }
+
+    @Test
     void journalInsertFailureRollsBackOutboxDelete() throws Exception {
         insertOutbox("gateway-rollback");
         try (Connection c = dataSource.getConnection(); Statement s = c.createStatement()) {
