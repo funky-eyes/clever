@@ -116,6 +116,22 @@ class JdbcNotificationOutboxDispatchTest {
     }
 
     @Test
+    void onePromotionBatchSharesPublicationTimestamp() throws Exception {
+        insertOutbox("gateway-batch-time-1");
+        insertOutbox("gateway-batch-time-2");
+
+        assertThat(first.dispatchPending(10)).isEqualTo(2);
+
+        try (Connection c = dataSource.getConnection(); Statement st = c.createStatement();
+             ResultSet rs = st.executeQuery(
+                     "SELECT COUNT(*),COUNT(DISTINCT published_at) FROM clever_notification_event")) {
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getInt(1)).isEqualTo(2);
+            assertThat(rs.getInt(2)).isEqualTo(1);
+        }
+    }
+
+    @Test
     void poisonRowIsDeferredWithoutBlockingHealthyRows() throws Exception {
         try (Connection c = dataSource.getConnection();
              PreparedStatement ps = c.prepareStatement("""
