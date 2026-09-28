@@ -74,12 +74,12 @@ class PlatformRuntimeMetricsTest {
         assertThat(text).contains("clever_notification_outbox_dispatch_failures_total 1");
         assertThat(text).contains("clever_notification_outbox_dispatch_duration_seconds_count 5");
         assertThat(text).contains("clever_notification_outbox_processed_total 11");
-        assertThat(text).contains("clever_notification_outbox_dispatch_attempts_total{outcome="promoted"} 1");
-        assertThat(text).contains("clever_notification_outbox_dispatch_attempts_total{outcome="empty"} 1");
-        assertThat(text).contains("clever_notification_outbox_dispatch_attempts_total{outcome="poison_only"} 1");
-        assertThat(text).contains("clever_notification_outbox_dispatch_attempts_total{outcome="mixed"} 1");
-        assertThat(text).contains("clever_notification_outbox_dispatch_attempts_total{outcome="failure"} 1");
-        assertThat(text).contains("clever_notification_outbox_dispatch_attempt_duration_seconds_count{outcome="promoted"} 1");
+        assertThat(text).contains("clever_notification_outbox_dispatch_attempts_total{outcome=\"promoted\"} 1");
+        assertThat(text).contains("clever_notification_outbox_dispatch_attempts_total{outcome=\"empty\"} 1");
+        assertThat(text).contains("clever_notification_outbox_dispatch_attempts_total{outcome=\"poison_only\"} 1");
+        assertThat(text).contains("clever_notification_outbox_dispatch_attempts_total{outcome=\"mixed\"} 1");
+        assertThat(text).contains("clever_notification_outbox_dispatch_attempts_total{outcome=\"failure\"} 1");
+        assertThat(text).contains("clever_notification_outbox_dispatch_attempt_duration_seconds_count{outcome=\"promoted\"} 1");
         assertThat(text).contains("clever_notification_outbox_pending 3");
         assertThat(text).contains("clever_notification_outbox_deferred 1");
         assertThat(text).contains("clever_notification_outbox_max_dispatch_attempts 7");
