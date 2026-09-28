@@ -78,6 +78,7 @@ public final class PlatformRuntimeMetrics {
     private final Map<String, Histogram> notificationOutboxDispatchAttemptLatency = new ConcurrentHashMap<>();
     private final Histogram notificationOutboxPublishFenceWaitLatency = new Histogram();
     private final Histogram notificationOutboxPublishFenceHoldLatency = new Histogram();
+    private final Histogram notificationOutboxDispatchOutsideFenceLatency = new Histogram();
     private final Map<String, Histogram> notificationOutboxPublishFencePhaseLatency = new ConcurrentHashMap<>();
     private final LongAdder notificationOutboxPublishFenceBatches = new LongAdder();
     private final LongAdder notificationOutboxPublishFenceProcessedRows = new LongAdder();
@@ -292,6 +293,15 @@ public final class PlatformRuntimeMetrics {
         if (enabled) {
             notificationOutboxDispatchRuns.computeIfAbsent("failure", ignored -> new LongAdder()).increment();
         }
+    }
+
+    public void observeNotificationOutboxDispatchOutsideFence(
+            long startedNanos, long waitNanos, long holdNanos) {
+        if (!enabled) return;
+        long elapsedNanos = Math.max(0L, System.nanoTime() - startedNanos);
+        long afterWaitNanos = waitNanos >= elapsedNanos ? 0L : elapsedNanos - Math.max(0L, waitNanos);
+        long outsideNanos = holdNanos >= afterWaitNanos ? 0L : afterWaitNanos - Math.max(0L, holdNanos);
+        notificationOutboxDispatchOutsideFenceLatency.observe(nanosToSeconds(outsideNanos));
     }
 
     public void observeNotificationOutboxPublishFence(
@@ -563,6 +573,9 @@ public final class PlatformRuntimeMetrics {
         histogramFamily(out, "clever_notification_outbox_dispatch_attempt_duration_seconds",
                 "Notification outbox dispatch attempt latency by bounded result class.",
                 notificationOutboxDispatchAttemptLatency, outcome -> "outcome=\"" + outcome + "\"");
+        histogram(out, "clever_notification_outbox_dispatch_outside_fence_duration_seconds",
+                "Notification outbox fenced dispatch-attempt time spent outside publication-fence wait/hold.",
+                notificationOutboxDispatchOutsideFenceLatency);
         histogram(out, "clever_notification_outbox_publish_fence_wait_duration_seconds",
                 "Time notification outbox promotion waits to acquire the global publication fence.",
                 notificationOutboxPublishFenceWaitLatency);
