@@ -50,7 +50,13 @@ public interface NotificationJournal {
      * Result of one bounded outbox dispatch attempt.
      *
      * <p>Publish-fence timing is populated only by implementations that actually acquire the global publication
-     * fence. The two-argument constructor preserves compatibility for journals without that diagnostic.</p>
+     * fence. The two-argument constructor preserves journals without fence diagnostics, while the five-argument
+     * constructor preserves journals that expose only aggregate fence wait/hold timing.</p>
+     *
+     * <p>When phase timings are available they form a complete partition of {@code publishFenceHoldNanos}:
+     * prepare covers bounded outbox locking/read/validation and first-attempt poison deferral; journal mutation
+     * covers publication timestamp capture plus journal binding/inserts; finalize covers healthy outbox deletes and
+     * transaction commit.</p>
      */
     record NotificationOutboxDispatchResult(
             int dispatched,
