@@ -35,6 +35,7 @@ Bounded outcomes are `empty`, `poison_only`, `promoted`, `mixed`, and `failure`.
 
 Publication serialization:
 
+- `clever_notification_outbox_dispatch_outside_fence_duration_seconds`
 - `clever_notification_outbox_publish_fence_wait_duration_seconds`
 - `clever_notification_outbox_publish_fence_hold_duration_seconds`
 - `clever_notification_outbox_publish_fence_phase_duration_seconds{phase=...}`
@@ -75,6 +76,21 @@ Run outcomes are:
 could not prove the queue drained before consuming its configured per-run budget.
 
 ## PromQL diagnostics
+
+Outside-fence p95 for attempts that actually acquired the publish fence:
+
+```promql
+histogram_quantile(
+  0.95,
+  sum by (le) (
+    rate(clever_notification_outbox_dispatch_outside_fence_duration_seconds_bucket[5m])
+  )
+)
+```
+
+This metric is computed per dispatch attempt as `attempt elapsed - fence wait - fence hold` before histogram
+aggregation. Do not estimate it by subtracting independently aggregated p95 values; histogram quantiles are not
+additive.
 
 Fence wait p95:
 
@@ -264,9 +280,10 @@ Candidate next step:
 Evidence pattern:
 
 ```text
-end-to-end promoted dispatch latency is high
+outside-fence latency is high
 AND fence wait is low
 AND fence hold is low
+AND backlog / oldest age is material
 ```
 
 Candidate next step:
