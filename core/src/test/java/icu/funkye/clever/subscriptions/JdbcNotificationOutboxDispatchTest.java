@@ -195,6 +195,9 @@ class JdbcNotificationOutboxDispatchTest {
 
         assertThat(result.dispatched()).isZero();
         assertThat(result.processed()).isEqualTo(1);
+        assertThat(result.publishFenceAcquired()).isTrue();
+        assertThat(result.publishFenceWaitNanos()).isGreaterThanOrEqualTo(0L);
+        assertThat(result.publishFenceHoldNanos()).isGreaterThanOrEqualTo(0L);
         assertThat(outboxCount()).isEqualTo(1);
     }
 
@@ -209,6 +212,9 @@ class JdbcNotificationOutboxDispatchTest {
 
         assertThat(result.dispatched()).isZero();
         assertThat(result.processed()).isEqualTo(1);
+        assertThat(result.publishFenceAcquired()).isFalse();
+        assertThat(result.publishFenceWaitNanos()).isZero();
+        assertThat(result.publishFenceHoldNanos()).isZero();
         try (Connection c = dataSource.getConnection(); Statement s = c.createStatement();
              ResultSet rs = s.executeQuery(
                      "SELECT dispatch_attempts FROM clever_notification_outbox "
@@ -251,6 +257,9 @@ class JdbcNotificationOutboxDispatchTest {
 
         assertThat(result.dispatched()).isEqualTo(2);
         assertThat(result.processed()).isEqualTo(4);
+        assertThat(result.publishFenceAcquired()).isTrue();
+        assertThat(result.publishFenceWaitNanos()).isGreaterThanOrEqualTo(0L);
+        assertThat(result.publishFenceHoldNanos()).isGreaterThanOrEqualTo(0L);
         assertThat(first.readAfter(0, 10))
                 .extracting(NotificationEvent::gatewayId)
                 .containsExactly("gateway-healthy-batch-1", "gateway-healthy-batch-2");
