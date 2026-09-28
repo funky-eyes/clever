@@ -235,6 +235,12 @@ class JdbcNotificationOutboxDispatchTest {
 
         String text = metrics.prometheus();
         assertThat(text).contains("clever_notification_outbox_publish_fence_batches_total 3");
+        assertThat(text).contains(
+                "clever_notification_outbox_publish_fence_phase_duration_seconds_count{phase=\"prepare\"} 3");
+        assertThat(text).contains(
+                "clever_notification_outbox_publish_fence_phase_duration_seconds_count{phase=\"journal_mutation\"} 3");
+        assertThat(text).contains(
+                "clever_notification_outbox_publish_fence_phase_duration_seconds_count{phase=\"finalize\"} 3");
         assertThat(text).contains("clever_notification_outbox_publish_fence_processed_rows_total 18");
         assertThat(text).contains("clever_notification_outbox_publish_fence_promoted_rows_total 18");
         assertThat(text).contains(
