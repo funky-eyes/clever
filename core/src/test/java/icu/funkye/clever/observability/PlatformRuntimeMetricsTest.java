@@ -42,6 +42,7 @@ class PlatformRuntimeMetricsTest {
         metrics.notificationOutboxDispatchRunCompleted(false);
         metrics.notificationOutboxDispatchRunCompleted(true);
         metrics.notificationOutboxDispatchRunFailed();
+        metrics.observeNotificationOutboxDispatchOutsideFence(metrics.startTimer(), 0L, 0L);
         metrics.observeNotificationOutboxPublishFence(0, 0, 8, 100_000L, 200_000L);
         metrics.observeNotificationOutboxPublishFence(1, 1, 8, 200_000L, 300_000L);
         metrics.observeNotificationOutboxPublishFence(2, 4, 8, 1_000_000L, 2_000_000L);
@@ -89,6 +90,7 @@ class PlatformRuntimeMetricsTest {
         assertThat(text).contains("clever_notification_outbox_dispatch_attempts_total{outcome=\"mixed\"} 1");
         assertThat(text).contains("clever_notification_outbox_dispatch_attempts_total{outcome=\"failure\"} 1");
         assertThat(text).contains("clever_notification_outbox_dispatch_attempt_duration_seconds_count{outcome=\"promoted\"} 1");
+        assertThat(text).contains("clever_notification_outbox_dispatch_outside_fence_duration_seconds_count 1");
         assertThat(text).contains("clever_notification_outbox_publish_fence_wait_duration_seconds_count 4");
         assertThat(text).contains("clever_notification_outbox_publish_fence_hold_duration_seconds_count 4");
         assertThat(text).contains(
