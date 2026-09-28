@@ -38,7 +38,10 @@ public final class NotificationOutboxDispatcher implements AutoCloseable {
         this.journal = Objects.requireNonNull(journal, "journal");
         this.settings = Objects.requireNonNull(settings, "settings");
         this.metrics = Objects.requireNonNull(metrics, "metrics");
-        this.metrics.notificationOutboxDispatchSettings(settings.batchSize(), settings.maxBatchesPerRun());
+        double intervalSeconds = settings.interval().getSeconds()
+                + settings.interval().getNano() / 1_000_000_000.0d;
+        this.metrics.notificationOutboxDispatchSettings(
+                settings.batchSize(), settings.maxBatchesPerRun(), intervalSeconds);
         this.scheduler = Executors.newSingleThreadScheduledExecutor(task -> Thread.ofPlatform()
                 .daemon(true).name("clever-notification-outbox").unstarted(task));
     }
