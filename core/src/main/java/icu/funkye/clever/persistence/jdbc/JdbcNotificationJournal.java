@@ -146,10 +146,13 @@ public final class JdbcNotificationJournal implements NotificationJournal {
 
                     PoisonDeferSummary poisonSummary = deferOutboxFailures(c, batch.failures(), now);
 
+                    // Every row in this batch becomes visible at the same commit boundary. Capture one publication
+                    // timestamp immediately before the inserts instead of reading the wall clock once per row.
+                    long publishedAt = System.currentTimeMillis();
                     int dispatched = 0;
                     for (OutboxEntry entry : batch.entries()) {
                         bindPreparedDraft(insert, entry.prepared());
-                        insert.setLong(13, System.currentTimeMillis());
+                        insert.setLong(13, publishedAt);
                         if (insert.executeUpdate() != 1) {
                             throw new IllegalStateException("notification event insert did not affect one row");
                         }
