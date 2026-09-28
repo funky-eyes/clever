@@ -46,6 +46,7 @@ class PlatformRuntimeMetricsTest {
         metrics.observeNotificationOutboxPublishFence(1, 1, 8, 200_000L, 300_000L);
         metrics.observeNotificationOutboxPublishFence(2, 4, 8, 1_000_000L, 2_000_000L);
         metrics.observeNotificationOutboxPublishFence(8, 8, 8, 2_000_000L, 3_000_000L);
+        metrics.observeNotificationOutboxPublishFencePhases(500_000L, 1_500_000L, 1_000_000L);
         metrics.notificationOutboxStatus(3, 1, 7, 1_000L, 6_000L);
         metrics.telemetrySpanEnqueued();
         metrics.telemetrySpansExported(1);
@@ -90,6 +91,12 @@ class PlatformRuntimeMetricsTest {
         assertThat(text).contains("clever_notification_outbox_dispatch_attempt_duration_seconds_count{outcome=\"promoted\"} 1");
         assertThat(text).contains("clever_notification_outbox_publish_fence_wait_duration_seconds_count 4");
         assertThat(text).contains("clever_notification_outbox_publish_fence_hold_duration_seconds_count 4");
+        assertThat(text).contains(
+                "clever_notification_outbox_publish_fence_phase_duration_seconds_count{phase=\"prepare\"} 1");
+        assertThat(text).contains(
+                "clever_notification_outbox_publish_fence_phase_duration_seconds_count{phase=\"journal_mutation\"} 1");
+        assertThat(text).contains(
+                "clever_notification_outbox_publish_fence_phase_duration_seconds_count{phase=\"finalize\"} 1");
         assertThat(text).contains("clever_notification_outbox_publish_fence_batches_total 4");
         assertThat(text).contains("clever_notification_outbox_publish_fence_processed_rows_total 13");
         assertThat(text).contains("clever_notification_outbox_publish_fence_promoted_rows_total 11");
