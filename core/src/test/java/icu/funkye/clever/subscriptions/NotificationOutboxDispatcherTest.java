@@ -256,7 +256,7 @@ class NotificationOutboxDispatcherTest {
         assertThatThrownBy(() -> new NotificationJournal.NotificationOutboxDispatchResult(
                 1, 1, true, 0L, 2L, true, 1L, 1L, 1L))
                 .isInstanceOf(IllegalArgumentException.class)
-                .hasMessageContaining("exceed total hold time");
+                .hasMessageContaining("must equal total hold time");
         assertThatThrownBy(() -> new NotificationJournal.NotificationOutboxDispatchResult(
                 1, 1, true, 0L, 3L, false, 1L, 1L, 1L))
                 .isInstanceOf(IllegalArgumentException.class)
