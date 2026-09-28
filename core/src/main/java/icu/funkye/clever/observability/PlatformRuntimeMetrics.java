@@ -72,7 +72,10 @@ public final class PlatformRuntimeMetrics {
     private final AtomicInteger activeSubscriptions = new AtomicInteger();
     private final LongAdder notificationOutboxDispatched = new LongAdder();
     private final LongAdder notificationOutboxDispatchFailures = new LongAdder();
+    private final LongAdder notificationOutboxProcessed = new LongAdder();
     private final Histogram notificationOutboxDispatchLatency = new Histogram();
+    private final Map<String, LongAdder> notificationOutboxDispatchAttempts = new ConcurrentHashMap<>();
+    private final Map<String, Histogram> notificationOutboxDispatchAttemptLatency = new ConcurrentHashMap<>();
     private final AtomicLong notificationOutboxPending = new AtomicLong();
     private final AtomicLong notificationOutboxDeferred = new AtomicLong();
     private final AtomicLong notificationOutboxMaxDispatchAttempts = new AtomicLong();
@@ -238,6 +241,24 @@ public final class PlatformRuntimeMetrics {
 
     public void observeNotificationOutboxDispatch(long startedNanos) {
         if (enabled) notificationOutboxDispatchLatency.observe(elapsedSeconds(startedNanos));
+    }
+
+    public void observeNotificationOutboxDispatch(int dispatched, int processed, long startedNanos) {
+        if (!enabled) return;
+        double elapsed = elapsedSeconds(startedNanos);
+        notificationOutboxDispatchLatency.observe(elapsed);
+        if (processed > 0) notificationOutboxProcessed.add(processed);
+        String outcome = notificationOutboxDispatchOutcome(dispatched, processed);
+        notificationOutboxDispatchAttempts.computeIfAbsent(outcome, ignored -> new LongAdder()).increment();
+        notificationOutboxDispatchAttemptLatency.computeIfAbsent(outcome, ignored -> new Histogram()).observe(elapsed);
+    }
+
+    public void observeNotificationOutboxDispatchFailure(long startedNanos) {
+        if (!enabled) return;
+        double elapsed = elapsedSeconds(startedNanos);
+        notificationOutboxDispatchLatency.observe(elapsed);
+        notificationOutboxDispatchAttempts.computeIfAbsent("failure", ignored -> new LongAdder()).increment();
+        notificationOutboxDispatchAttemptLatency.computeIfAbsent("failure", ignored -> new Histogram()).observe(elapsed);
     }
 
     public void notificationOutboxStatus(
@@ -472,6 +493,17 @@ public final class PlatformRuntimeMetrics {
         histogram(out, "clever_notification_outbox_dispatch_duration_seconds",
                 "Notification outbox promotion batch attempt latency in seconds.",
                 notificationOutboxDispatchLatency);
+        scalarCounter(out, "clever_notification_outbox_processed_total",
+                "Due notification outbox rows processed by dispatch attempts, including durably deferred poison rows.",
+                notificationOutboxProcessed.sum());
+        helpType(out, "clever_notification_outbox_dispatch_attempts_total",
+                "Notification outbox dispatch attempts by bounded result class.", "counter");
+        sortedEntries(notificationOutboxDispatchAttempts).forEach(entry -> out
+                .append("clever_notification_outbox_dispatch_attempts_total{outcome=\"")
+                .append(entry.getKey()).append("\"} ").append(entry.getValue().sum()).append('\n'));
+        histogramFamily(out, "clever_notification_outbox_dispatch_attempt_duration_seconds",
+                "Notification outbox dispatch attempt latency by bounded result class.",
+                notificationOutboxDispatchAttemptLatency, outcome -> "outcome=\"" + outcome + "\"");
         scalarGauge(out, "clever_notification_outbox_pending",
                 "Durable notification outbox rows pending journal promotion.",
                 notificationOutboxPending.get());
@@ -552,6 +584,12 @@ public final class PlatformRuntimeMetrics {
                         .append(Math.max(0L, snapshot.pendingTasks())).append('\n');
             }
         }
+    }
+
+    private static String notificationOutboxDispatchOutcome(int dispatched, int processed) {
+        if (processed == 0) return "empty";
+        if (dispatched == 0) return "poison_only";
+        return dispatched == processed ? "promoted" : "mixed";
     }
 
     private static void appendNettyCounter(StringBuilder out, String name, String help, Map<String, LongAdder> values) {
