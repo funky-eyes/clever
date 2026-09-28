@@ -78,6 +78,7 @@ public final class PlatformRuntimeMetrics {
     private final Map<String, Histogram> notificationOutboxDispatchAttemptLatency = new ConcurrentHashMap<>();
     private final Histogram notificationOutboxPublishFenceWaitLatency = new Histogram();
     private final Histogram notificationOutboxPublishFenceHoldLatency = new Histogram();
+    private final Map<String, Histogram> notificationOutboxPublishFencePhaseLatency = new ConcurrentHashMap<>();
     private final LongAdder notificationOutboxPublishFenceBatches = new LongAdder();
     private final LongAdder notificationOutboxPublishFenceProcessedRows = new LongAdder();
     private final LongAdder notificationOutboxPublishFencePromotedRows = new LongAdder();
@@ -303,6 +304,20 @@ public final class PlatformRuntimeMetrics {
         if (dispatched > 0) notificationOutboxPublishFencePromotedRows.add(dispatched);
         String occupancy = notificationOutboxFenceOccupancy(processed, batchSize);
         notificationOutboxPublishFenceOccupancy.computeIfAbsent(occupancy, ignored -> new LongAdder()).increment();
+    }
+
+    public void observeNotificationOutboxPublishFencePhases(
+            long prepareNanos, long journalMutationNanos, long finalizeNanos) {
+        if (!enabled) return;
+        notificationOutboxPublishFencePhaseLatency
+                .computeIfAbsent("prepare", ignored -> new Histogram())
+                .observe(nanosToSeconds(prepareNanos));
+        notificationOutboxPublishFencePhaseLatency
+                .computeIfAbsent("journal_mutation", ignored -> new Histogram())
+                .observe(nanosToSeconds(journalMutationNanos));
+        notificationOutboxPublishFencePhaseLatency
+                .computeIfAbsent("finalize", ignored -> new Histogram())
+                .observe(nanosToSeconds(finalizeNanos));
     }
 
     public void notificationOutboxStatus(
@@ -554,6 +569,9 @@ public final class PlatformRuntimeMetrics {
         histogram(out, "clever_notification_outbox_publish_fence_hold_duration_seconds",
                 "Time notification outbox promotion holds the global publication fence through commit.",
                 notificationOutboxPublishFenceHoldLatency);
+        histogramFamily(out, "clever_notification_outbox_publish_fence_phase_duration_seconds",
+                "Notification outbox publication-fence hold time by bounded critical-section phase.",
+                notificationOutboxPublishFencePhaseLatency, phase -> "phase=\"" + phase + "\"");
         scalarCounter(out, "clever_notification_outbox_publish_fence_batches_total",
                 "Notification outbox dispatch attempts that acquired the global publication fence.",
                 notificationOutboxPublishFenceBatches.sum());
