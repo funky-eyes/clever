@@ -82,7 +82,9 @@ public final class PlatformRuntimeMetrics {
     private final LongAdder notificationOutboxPublishFenceProcessedRows = new LongAdder();
     private final LongAdder notificationOutboxPublishFencePromotedRows = new LongAdder();
     private final Map<String, LongAdder> notificationOutboxPublishFenceOccupancy = new ConcurrentHashMap<>();
+    private final Map<String, LongAdder> notificationOutboxDispatchRuns = new ConcurrentHashMap<>();
     private final AtomicLong notificationOutboxDispatchBatchSize = new AtomicLong();
+    private final AtomicLong notificationOutboxMaxBatchesPerRun = new AtomicLong();
     private final AtomicLong notificationOutboxPending = new AtomicLong();
     private final AtomicLong notificationOutboxDeferred = new AtomicLong();
     private final AtomicLong notificationOutboxMaxDispatchAttempts = new AtomicLong();
@@ -268,8 +270,22 @@ public final class PlatformRuntimeMetrics {
         notificationOutboxDispatchAttemptLatency.computeIfAbsent("failure", ignored -> new Histogram()).observe(elapsed);
     }
 
-    public void notificationOutboxDispatchBatchSize(int batchSize) {
-        if (enabled && batchSize > 0) notificationOutboxDispatchBatchSize.set(batchSize);
+    public void notificationOutboxDispatchSettings(int batchSize, int maxBatchesPerRun) {
+        if (!enabled) return;
+        if (batchSize > 0) notificationOutboxDispatchBatchSize.set(batchSize);
+        if (maxBatchesPerRun > 0) notificationOutboxMaxBatchesPerRun.set(maxBatchesPerRun);
+    }
+
+    public void notificationOutboxDispatchRunCompleted(boolean batchBudgetExhausted) {
+        if (!enabled) return;
+        String outcome = batchBudgetExhausted ? "batch_budget_exhausted" : "drained";
+        notificationOutboxDispatchRuns.computeIfAbsent(outcome, ignored -> new LongAdder()).increment();
+    }
+
+    public void notificationOutboxDispatchRunFailed() {
+        if (enabled) {
+            notificationOutboxDispatchRuns.computeIfAbsent("failure", ignored -> new LongAdder()).increment();
+        }
     }
 
     public void observeNotificationOutboxPublishFence(
@@ -550,6 +566,14 @@ public final class PlatformRuntimeMetrics {
         scalarGauge(out, "clever_notification_outbox_dispatch_batch_size",
                 "Configured maximum notification outbox rows processed by one bounded dispatch attempt.",
                 notificationOutboxDispatchBatchSize.get());
+        scalarGauge(out, "clever_notification_outbox_dispatch_max_batches_per_run",
+                "Configured maximum notification outbox batches processed by one dispatcher run.",
+                notificationOutboxMaxBatchesPerRun.get());
+        helpType(out, "clever_notification_outbox_dispatch_runs_total",
+                "Notification outbox dispatcher runs by bounded completion outcome.", "counter");
+        sortedEntries(notificationOutboxDispatchRuns).forEach(entry -> out
+                .append("clever_notification_outbox_dispatch_runs_total{outcome=\"")
+                .append(entry.getKey()).append("\"} ").append(entry.getValue().sum()).append('\n'));
         scalarGauge(out, "clever_notification_outbox_pending",
                 "Durable notification outbox rows pending journal promotion.",
                 notificationOutboxPending.get());
