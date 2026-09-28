@@ -80,6 +80,12 @@ public final class NotificationOutboxDispatcher implements AutoCloseable {
                             settings.batchSize(),
                             result.publishFenceWaitNanos(),
                             result.publishFenceHoldNanos());
+                    if (result.publishFencePhaseTimingsAvailable()) {
+                        metrics.observeNotificationOutboxPublishFencePhases(
+                                result.publishFencePrepareNanos(),
+                                result.publishFenceJournalMutationNanos(),
+                                result.publishFenceFinalizeNanos());
+                    }
                 }
                 total += result.dispatched();
                 if (result.processed() < settings.batchSize()) {
