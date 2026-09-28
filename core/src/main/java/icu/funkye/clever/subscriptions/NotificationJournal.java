@@ -57,20 +57,71 @@ public interface NotificationJournal {
             int processed,
             boolean publishFenceAcquired,
             long publishFenceWaitNanos,
-            long publishFenceHoldNanos) {
+            long publishFenceHoldNanos,
+            boolean publishFencePhaseTimingsAvailable,
+            long publishFencePrepareNanos,
+            long publishFenceJournalMutationNanos,
+            long publishFenceFinalizeNanos) {
         public NotificationOutboxDispatchResult(int dispatched, int processed) {
-            this(dispatched, processed, false, 0L, 0L);
+            this(dispatched, processed, false, 0L, 0L, false, 0L, 0L, 0L);
+        }
+
+        public NotificationOutboxDispatchResult(
+                int dispatched,
+                int processed,
+                boolean publishFenceAcquired,
+                long publishFenceWaitNanos,
+                long publishFenceHoldNanos) {
+            this(
+                    dispatched,
+                    processed,
+                    publishFenceAcquired,
+                    publishFenceWaitNanos,
+                    publishFenceHoldNanos,
+                    false,
+                    0L,
+                    0L,
+                    0L);
         }
 
         public NotificationOutboxDispatchResult {
             if (dispatched < 0 || processed < 0 || dispatched > processed) {
                 throw new IllegalArgumentException("dispatch counts must satisfy 0 <= dispatched <= processed");
             }
-            if (publishFenceWaitNanos < 0 || publishFenceHoldNanos < 0) {
+            if (publishFenceWaitNanos < 0
+                    || publishFenceHoldNanos < 0
+                    || publishFencePrepareNanos < 0
+                    || publishFenceJournalMutationNanos < 0
+                    || publishFenceFinalizeNanos < 0) {
                 throw new IllegalArgumentException("publish fence timings must be non-negative");
             }
-            if (!publishFenceAcquired && (publishFenceWaitNanos != 0L || publishFenceHoldNanos != 0L)) {
+            if (!publishFenceAcquired
+                    && (publishFenceWaitNanos != 0L
+                    || publishFenceHoldNanos != 0L
+                    || publishFencePhaseTimingsAvailable
+                    || publishFencePrepareNanos != 0L
+                    || publishFenceJournalMutationNanos != 0L
+                    || publishFenceFinalizeNanos != 0L)) {
                 throw new IllegalArgumentException("publish fence timings require an acquired fence");
+            }
+            if (!publishFencePhaseTimingsAvailable
+                    && (publishFencePrepareNanos != 0L
+                    || publishFenceJournalMutationNanos != 0L
+                    || publishFenceFinalizeNanos != 0L)) {
+                throw new IllegalArgumentException("publish fence phase timings require phase timing availability");
+            }
+            if (publishFencePhaseTimingsAvailable) {
+                long phaseTotal;
+                try {
+                    phaseTotal = Math.addExact(
+                            Math.addExact(publishFencePrepareNanos, publishFenceJournalMutationNanos),
+                            publishFenceFinalizeNanos);
+                } catch (ArithmeticException overflow) {
+                    throw new IllegalArgumentException("publish fence phase timings overflow", overflow);
+                }
+                if (phaseTotal > publishFenceHoldNanos) {
+                    throw new IllegalArgumentException("publish fence phase timings exceed total hold time");
+                }
             }
         }
     }
