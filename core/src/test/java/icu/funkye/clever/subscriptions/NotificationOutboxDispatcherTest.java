@@ -74,6 +74,39 @@ class NotificationOutboxDispatcherTest {
     }
 
     @Test
+    void failedDispatchStillRecordsLatency() {
+        NotificationJournal failingJournal = new NotificationJournal() {
+            @Override
+            public NotificationOutboxDispatchResult dispatchPendingBatch(int limit) {
+                throw new IllegalStateException("synthetic dispatch failure");
+            }
+
+            @Override
+            public NotificationOutboxStatus outboxStatus() {
+                return new NotificationOutboxStatus(0, 0, 0, null);
+            }
+
+            @Override public long publish(NotificationEventDraft event) { return 0L; }
+            @Override public List<NotificationEvent> readAfter(long sequence, int limit) { return List.of(); }
+            @Override public long latestSequence() { return 0L; }
+            @Override public int deleteOlderThan(long createdAtExclusive) { return 0; }
+        };
+        PlatformRuntimeMetrics metrics = new PlatformRuntimeMetrics();
+        NotificationOutboxDispatcher dispatcher = new NotificationOutboxDispatcher(
+                failingJournal,
+                new NotificationOutboxDispatcherSettings(
+                        Duration.ofSeconds(1), Duration.ofHours(1), 4, 1),
+                metrics);
+
+        dispatcher.runSafely();
+
+        String text = metrics.prometheus();
+        assertThat(text).contains("clever_notification_outbox_dispatch_failures_total 1");
+        assertThat(text).contains("clever_notification_outbox_dispatch_duration_seconds_count 1");
+        dispatcher.close();
+    }
+
+    @Test
     void legacyDispatchPendingOverrideRemainsCompatible() throws Exception {
         NotificationJournal legacy = new NotificationJournal() {
             private int calls;
