@@ -233,6 +233,10 @@ class JdbcNotificationOutboxDispatchTest {
         assertThat(text).contains(
                 "clever_notification_outbox_publish_fence_batch_occupancy_total{occupancy=\"partial\"} 1");
         assertThat(text).contains("clever_notification_outbox_dispatch_batch_size 8");
+        assertThat(text).contains("clever_notification_outbox_dispatch_max_batches_per_run 4");
+        assertThat(text).contains("clever_notification_outbox_dispatch_runs_total{outcome=\"drained\"} 1");
+        assertThat(text).doesNotContain(
+                "clever_notification_outbox_dispatch_runs_total{outcome=\"batch_budget_exhausted\"}");
         assertThat(outboxCount()).isZero();
         assertThat(first.readAfter(0, 32)).hasSize(18);
         dispatcher.close();
@@ -304,6 +308,10 @@ class JdbcNotificationOutboxDispatchTest {
                 "clever_notification_outbox_publish_fence_batch_occupancy_total{occupancy=\"empty\"}");
         assertThat(text).doesNotContain(
                 "clever_notification_outbox_publish_fence_batch_occupancy_total{occupancy=\"partial\"}");
+        assertThat(text).contains(
+                "clever_notification_outbox_dispatch_runs_total{outcome=\"batch_budget_exhausted\"} 2");
+        assertThat(text).contains("clever_notification_outbox_dispatch_runs_total{outcome=\"drained\"} 1");
+        assertThat(text).contains("clever_notification_outbox_dispatch_max_batches_per_run 1");
         assertThat(outboxCount()).isZero();
         assertThat(first.readAfter(0, 32)).hasSize(17);
 
