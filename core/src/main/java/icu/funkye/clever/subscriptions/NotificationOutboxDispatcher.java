@@ -38,7 +38,7 @@ public final class NotificationOutboxDispatcher implements AutoCloseable {
         this.journal = Objects.requireNonNull(journal, "journal");
         this.settings = Objects.requireNonNull(settings, "settings");
         this.metrics = Objects.requireNonNull(metrics, "metrics");
-        this.metrics.notificationOutboxDispatchBatchSize(settings.batchSize());
+        this.metrics.notificationOutboxDispatchSettings(settings.batchSize(), settings.maxBatchesPerRun());
         this.scheduler = Executors.newSingleThreadScheduledExecutor(task -> Thread.ofPlatform()
                 .daemon(true).name("clever-notification-outbox").unstarted(task));
     }
@@ -54,33 +54,42 @@ public final class NotificationOutboxDispatcher implements AutoCloseable {
 
     int runOnce() throws Exception {
         int total = 0;
-        for (int batch = 0; batch < settings.maxBatchesPerRun(); batch++) {
-            long startedNanos = metrics.startTimer();
-            NotificationJournal.NotificationOutboxDispatchResult result;
-            try {
-                result = journal.dispatchPendingBatch(settings.batchSize());
-            } catch (Exception e) {
-                metrics.observeNotificationOutboxDispatchFailure(startedNanos);
-                throw e;
+        try {
+            for (int batch = 0; batch < settings.maxBatchesPerRun(); batch++) {
+                long startedNanos = metrics.startTimer();
+                NotificationJournal.NotificationOutboxDispatchResult result;
+                try {
+                    result = journal.dispatchPendingBatch(settings.batchSize());
+                } catch (Exception e) {
+                    metrics.observeNotificationOutboxDispatchFailure(startedNanos);
+                    throw e;
+                }
+                if (result.processed() > settings.batchSize()) {
+                    metrics.observeNotificationOutboxDispatchFailure(startedNanos);
+                    throw new IllegalStateException(
+                            "Notification journal returned invalid processed count: " + result.processed());
+                }
+                metrics.observeNotificationOutboxDispatch(result.dispatched(), result.processed(), startedNanos);
+                if (result.publishFenceAcquired()) {
+                    metrics.observeNotificationOutboxPublishFence(
+                            result.dispatched(),
+                            result.processed(),
+                            settings.batchSize(),
+                            result.publishFenceWaitNanos(),
+                            result.publishFenceHoldNanos());
+                }
+                total += result.dispatched();
+                if (result.processed() < settings.batchSize()) {
+                    metrics.notificationOutboxDispatchRunCompleted(false);
+                    return total;
+                }
             }
-            if (result.processed() > settings.batchSize()) {
-                metrics.observeNotificationOutboxDispatchFailure(startedNanos);
-                throw new IllegalStateException(
-                        "Notification journal returned invalid processed count: " + result.processed());
-            }
-            metrics.observeNotificationOutboxDispatch(result.dispatched(), result.processed(), startedNanos);
-            if (result.publishFenceAcquired()) {
-                metrics.observeNotificationOutboxPublishFence(
-                        result.dispatched(),
-                        result.processed(),
-                        settings.batchSize(),
-                        result.publishFenceWaitNanos(),
-                        result.publishFenceHoldNanos());
-            }
-            total += result.dispatched();
-            if (result.processed() < settings.batchSize()) break;
+            metrics.notificationOutboxDispatchRunCompleted(true);
+            return total;
+        } catch (Exception e) {
+            metrics.notificationOutboxDispatchRunFailed();
+            throw e;
         }
-        return total;
     }
 
     void runSafely() {
