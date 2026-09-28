@@ -38,6 +38,9 @@ public final class JdbcNotificationJournal implements NotificationJournal {
     private static final String OUTBOX_SELECT_COLUMNS =
             "id,event_type,required_permission,visibility,team_id,owner_id,subject_id,gateway_id,entity_id,"
                     + "entity_key_enc,server_ids_json,payload_enc,created_at,dispatch_attempts";
+    private static final String OUTBOX_LOCK_SQL =
+            "SELECT " + OUTBOX_SELECT_COLUMNS + " FROM clever_notification_outbox "
+                    + "WHERE next_attempt_at<=? ORDER BY next_attempt_at,id LIMIT ? FOR UPDATE";
     private final DataSource dataSource;
     private final SecretCipher secretCipher;
 
@@ -128,19 +131,22 @@ public final class JdbcNotificationJournal implements NotificationJournal {
                     c.rollback();
                 }
 
-                lockPublishFence(c);
-                OutboxBatch batch = readOutboxForUpdate(c, limit, now);
-                if (batch.entries().isEmpty() && batch.failures().isEmpty()) {
-                    c.commit();
-                    return new NotificationOutboxDispatchResult(0, 0);
-                }
-
-                PoisonDeferSummary poisonSummary = deferOutboxFailures(c, batch.failures(), now);
-
-                int dispatched = 0;
-                try (PreparedStatement insert = c.prepareStatement(EVENT_INSERT_SQL);
+                // Prepare the statements used by every healthy promotion before acquiring the global publication
+                // fence. Some JDBC drivers perform server-side prepare work here; none of it needs serialization.
+                try (PreparedStatement select = c.prepareStatement(OUTBOX_LOCK_SQL);
+                     PreparedStatement insert = c.prepareStatement(EVENT_INSERT_SQL);
                      PreparedStatement delete = c.prepareStatement(
                              "DELETE FROM clever_notification_outbox WHERE id=?")) {
+                    lockPublishFence(c);
+                    OutboxBatch batch = readOutboxForUpdate(select, limit, now);
+                    if (batch.entries().isEmpty() && batch.failures().isEmpty()) {
+                        c.commit();
+                        return new NotificationOutboxDispatchResult(0, 0);
+                    }
+
+                    PoisonDeferSummary poisonSummary = deferOutboxFailures(c, batch.failures(), now);
+
+                    int dispatched = 0;
                     for (OutboxEntry entry : batch.entries()) {
                         bindPreparedDraft(insert, entry.prepared());
                         insert.setLong(13, System.currentTimeMillis());
@@ -154,11 +160,11 @@ public final class JdbcNotificationJournal implements NotificationJournal {
                     verifyBatchMutationCounts(
                             delete.executeBatch(), batch.entries().size(),
                             "notification outbox delete");
+                    c.commit();
+                    logDeferredFailures(poisonSummary);
+                    return new NotificationOutboxDispatchResult(
+                            dispatched, batch.entries().size() + batch.failures().size());
                 }
-                c.commit();
-                logDeferredFailures(poisonSummary);
-                return new NotificationOutboxDispatchResult(
-                        dispatched, batch.entries().size() + batch.failures().size());
             } catch (Exception e) {
                 c.rollback();
                 throw e;
@@ -202,22 +208,24 @@ public final class JdbcNotificationJournal implements NotificationJournal {
     }
 
     private OutboxBatch readOutboxForUpdate(Connection c, int limit, long now) throws Exception {
+        try (PreparedStatement ps = c.prepareStatement(OUTBOX_LOCK_SQL)) {
+            return readOutboxForUpdate(ps, limit, now);
+        }
+    }
+
+    private OutboxBatch readOutboxForUpdate(PreparedStatement ps, int limit, long now) throws Exception {
         List<OutboxEntry> entries = new ArrayList<>(Math.min(limit, 256));
         List<OutboxFailure> failures = new ArrayList<>();
-        try (PreparedStatement ps = c.prepareStatement(
-                "SELECT " + OUTBOX_SELECT_COLUMNS + " FROM clever_notification_outbox "
-                        + "WHERE next_attempt_at<=? ORDER BY next_attempt_at,id LIMIT ? FOR UPDATE")) {
-            ps.setLong(1, now);
-            ps.setInt(2, limit);
-            try (ResultSet rs = ps.executeQuery()) {
-                while (rs.next()) {
-                    long id = rs.getLong("id");
-                    int attempts = rs.getInt("dispatch_attempts");
-                    try {
-                        entries.add(new OutboxEntry(id, prepareOutboxDraft(rs)));
-                    } catch (Exception invalid) {
-                        failures.add(new OutboxFailure(id, attempts, summarizeFailure(invalid)));
-                    }
+        ps.setLong(1, now);
+        ps.setInt(2, limit);
+        try (ResultSet rs = ps.executeQuery()) {
+            while (rs.next()) {
+                long id = rs.getLong("id");
+                int attempts = rs.getInt("dispatch_attempts");
+                try {
+                    entries.add(new OutboxEntry(id, prepareOutboxDraft(rs)));
+                } catch (Exception invalid) {
+                    failures.add(new OutboxFailure(id, attempts, summarizeFailure(invalid)));
                 }
             }
         }
