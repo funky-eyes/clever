@@ -58,9 +58,11 @@ public final class NotificationOutboxDispatcher implements AutoCloseable {
             NotificationJournal.NotificationOutboxDispatchResult result;
             try {
                 result = journal.dispatchPendingBatch(settings.batchSize());
-            } finally {
-                metrics.observeNotificationOutboxDispatch(startedNanos);
+            } catch (Exception e) {
+                metrics.observeNotificationOutboxDispatchFailure(startedNanos);
+                throw e;
             }
+            metrics.observeNotificationOutboxDispatch(result.dispatched(), result.processed(), startedNanos);
             if (result.processed() > settings.batchSize()) {
                 throw new IllegalStateException(
                         "Notification journal returned invalid processed count: " + result.processed());
