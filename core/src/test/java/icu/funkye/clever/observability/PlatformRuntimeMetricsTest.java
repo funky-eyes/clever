@@ -33,7 +33,11 @@ class PlatformRuntimeMetricsTest {
         metrics.subscriptionClosed();
         metrics.notificationOutboxDispatched(7);
         metrics.notificationOutboxDispatchFailed();
-        metrics.observeNotificationOutboxDispatch(metrics.startTimer());
+        metrics.observeNotificationOutboxDispatch(4, 4, metrics.startTimer());
+        metrics.observeNotificationOutboxDispatch(0, 0, metrics.startTimer());
+        metrics.observeNotificationOutboxDispatch(0, 3, metrics.startTimer());
+        metrics.observeNotificationOutboxDispatch(2, 4, metrics.startTimer());
+        metrics.observeNotificationOutboxDispatchFailure(metrics.startTimer());
         metrics.notificationOutboxStatus(3, 1, 7, 1_000L, 6_000L);
         metrics.telemetrySpanEnqueued();
         metrics.telemetrySpansExported(1);
@@ -68,7 +72,14 @@ class PlatformRuntimeMetricsTest {
         assertThat(text).contains("clever_subscription_events_delivered_total 1");
         assertThat(text).contains("clever_notification_outbox_dispatched_total 7");
         assertThat(text).contains("clever_notification_outbox_dispatch_failures_total 1");
-        assertThat(text).contains("clever_notification_outbox_dispatch_duration_seconds_count 1");
+        assertThat(text).contains("clever_notification_outbox_dispatch_duration_seconds_count 5");
+        assertThat(text).contains("clever_notification_outbox_processed_total 11");
+        assertThat(text).contains("clever_notification_outbox_dispatch_attempts_total{outcome="promoted"} 1");
+        assertThat(text).contains("clever_notification_outbox_dispatch_attempts_total{outcome="empty"} 1");
+        assertThat(text).contains("clever_notification_outbox_dispatch_attempts_total{outcome="poison_only"} 1");
+        assertThat(text).contains("clever_notification_outbox_dispatch_attempts_total{outcome="mixed"} 1");
+        assertThat(text).contains("clever_notification_outbox_dispatch_attempts_total{outcome="failure"} 1");
+        assertThat(text).contains("clever_notification_outbox_dispatch_attempt_duration_seconds_count{outcome="promoted"} 1");
         assertThat(text).contains("clever_notification_outbox_pending 3");
         assertThat(text).contains("clever_notification_outbox_deferred 1");
         assertThat(text).contains("clever_notification_outbox_max_dispatch_attempts 7");
