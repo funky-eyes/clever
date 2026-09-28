@@ -137,11 +137,16 @@ public final class JdbcNotificationJournal implements NotificationJournal {
                      PreparedStatement insert = c.prepareStatement(EVENT_INSERT_SQL);
                      PreparedStatement delete = c.prepareStatement(
                              "DELETE FROM clever_notification_outbox WHERE id=?")) {
+                    long fenceWaitStartedNanos = System.nanoTime();
                     lockPublishFence(c);
+                    long fenceAcquiredNanos = System.nanoTime();
+                    long fenceWaitNanos = fenceAcquiredNanos - fenceWaitStartedNanos;
                     OutboxBatch batch = readOutboxForUpdate(select, limit, now);
                     if (batch.entries().isEmpty() && batch.failures().isEmpty()) {
                         c.commit();
-                        return new NotificationOutboxDispatchResult(0, 0);
+                        long fenceHoldNanos = System.nanoTime() - fenceAcquiredNanos;
+                        return new NotificationOutboxDispatchResult(
+                                0, 0, true, fenceWaitNanos, fenceHoldNanos);
                     }
 
                     PoisonDeferSummary poisonSummary = deferOutboxFailures(c, batch.failures(), now);
@@ -164,9 +169,14 @@ public final class JdbcNotificationJournal implements NotificationJournal {
                             delete.executeBatch(), batch.entries().size(),
                             "notification outbox delete");
                     c.commit();
+                    long fenceHoldNanos = System.nanoTime() - fenceAcquiredNanos;
                     logDeferredFailures(poisonSummary);
                     return new NotificationOutboxDispatchResult(
-                            dispatched, batch.entries().size() + batch.failures().size());
+                            dispatched,
+                            batch.entries().size() + batch.failures().size(),
+                            true,
+                            fenceWaitNanos,
+                            fenceHoldNanos);
                 }
             } catch (Exception e) {
                 c.rollback();
