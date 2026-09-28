@@ -98,6 +98,10 @@ class NotificationOutboxDispatcherTest {
         String text = metrics.prometheus();
         assertThat(text).contains("clever_notification_outbox_publish_fence_wait_duration_seconds_count 1");
         assertThat(text).contains("clever_notification_outbox_publish_fence_hold_duration_seconds_count 1");
+        assertThat(text).contains("clever_notification_outbox_publish_fence_batches_total 1");
+        assertThat(text).contains("clever_notification_outbox_publish_fence_processed_rows_total 2");
+        assertThat(text).contains("clever_notification_outbox_publish_fence_promoted_rows_total 2");
+        assertThat(text).contains("clever_notification_outbox_dispatch_batch_size 4");
         dispatcher.close();
     }
 
