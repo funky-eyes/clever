@@ -4,6 +4,8 @@ import icu.funkye.clever.subscriptions.NotificationEvent;
 import icu.funkye.clever.subscriptions.NotificationEventDraft;
 import icu.funkye.clever.subscriptions.NotificationEventType;
 import icu.funkye.clever.subscriptions.NotificationJournal;
+import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.core.JsonToken;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import icu.funkye.clever.registry.Visibility;
@@ -33,6 +35,9 @@ public final class JdbcNotificationJournal implements NotificationJournal {
              entity_key_enc,server_ids_json,payload_enc,created_at,published_at)
             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
             """;
+    private static final String OUTBOX_SELECT_COLUMNS =
+            "id,event_type,required_permission,visibility,team_id,owner_id,subject_id,gateway_id,entity_id,"
+                    + "entity_key_enc,server_ids_json,payload_enc,created_at,dispatch_attempts";
     private final DataSource dataSource;
     private final SecretCipher secretCipher;
 
@@ -200,7 +205,7 @@ public final class JdbcNotificationJournal implements NotificationJournal {
         List<OutboxEntry> entries = new ArrayList<>(Math.min(limit, 256));
         List<OutboxFailure> failures = new ArrayList<>();
         try (PreparedStatement ps = c.prepareStatement(
-                "SELECT * FROM clever_notification_outbox "
+                "SELECT " + OUTBOX_SELECT_COLUMNS + " FROM clever_notification_outbox "
                         + "WHERE next_attempt_at<=? ORDER BY next_attempt_at,id LIMIT ? FOR UPDATE")) {
             ps.setLong(1, now);
             ps.setInt(2, limit);
@@ -502,10 +507,28 @@ public final class JdbcNotificationJournal implements NotificationJournal {
 
     private static Set<String> parseServerIds(String json) throws Exception {
         if (json == null || json.isBlank()) return Set.of();
-        JsonNode node = JSON.readTree(json);
-        if (!node.isArray()) throw new IllegalStateException("invalid server_ids_json in notification journal");
+        String trimmed = json.trim();
+        if ("[]".equals(trimmed)) return Set.of();
+
         LinkedHashSet<String> result = new LinkedHashSet<>();
-        for (JsonNode value : node) if (value.isTextual() && !value.asText().isBlank()) result.add(value.asText());
+        try (JsonParser parser = JSON.getFactory().createParser(trimmed)) {
+            if (parser.nextToken() != JsonToken.START_ARRAY) {
+                throw new IllegalStateException("invalid server_ids_json in notification journal");
+            }
+            while (parser.nextToken() != JsonToken.END_ARRAY) {
+                if (parser.currentToken() == null) {
+                    throw new IllegalStateException("invalid server_ids_json in notification journal");
+                }
+                if (parser.currentToken() == JsonToken.VALUE_STRING) {
+                    String value = parser.getValueAsString();
+                    if (value != null && !value.isBlank()) result.add(value);
+                } else {
+                    // Preserve the existing tolerant semantics for valid non-string array members while avoiding
+                    // materializing a full JsonNode tree inside the global publication critical section.
+                    parser.skipChildren();
+                }
+            }
+        }
         return Set.copyOf(result);
     }
 
