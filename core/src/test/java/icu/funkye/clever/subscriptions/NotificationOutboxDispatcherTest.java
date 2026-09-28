@@ -81,6 +81,27 @@ class NotificationOutboxDispatcherTest {
     }
 
     @Test
+    void fencedBatchPublishesFenceTimingMetricsWithoutCountingIdleBatch() throws Exception {
+        RecordingJournal journal = new RecordingJournal(
+                fencedResult(2, 2, 1_000_000L, 2_000_000L),
+                result(0, 0));
+        PlatformRuntimeMetrics metrics = new PlatformRuntimeMetrics();
+        NotificationOutboxDispatcher dispatcher = new NotificationOutboxDispatcher(
+                journal,
+                new NotificationOutboxDispatcherSettings(
+                        Duration.ofSeconds(1), Duration.ofHours(1), 4, 1),
+                metrics);
+
+        assertThat(dispatcher.runOnce()).isEqualTo(2);
+        assertThat(dispatcher.runOnce()).isZero();
+
+        String text = metrics.prometheus();
+        assertThat(text).contains("clever_notification_outbox_publish_fence_wait_duration_seconds_count 1");
+        assertThat(text).contains("clever_notification_outbox_publish_fence_hold_duration_seconds_count 1");
+        dispatcher.close();
+    }
+
+    @Test
     void failedDispatchStillRecordsLatency() {
         NotificationJournal failingJournal = new NotificationJournal() {
             @Override
@@ -163,6 +184,12 @@ class NotificationOutboxDispatcherTest {
 
     private static NotificationJournal.NotificationOutboxDispatchResult result(int dispatched, int processed) {
         return new NotificationJournal.NotificationOutboxDispatchResult(dispatched, processed);
+    }
+
+    private static NotificationJournal.NotificationOutboxDispatchResult fencedResult(
+            int dispatched, int processed, long waitNanos, long holdNanos) {
+        return new NotificationJournal.NotificationOutboxDispatchResult(
+                dispatched, processed, true, waitNanos, holdNanos);
     }
 
     private static final class RecordingJournal implements NotificationJournal {
