@@ -308,7 +308,7 @@ public final class JdbcNotificationJournal implements NotificationJournal {
     private PreparedDraft prepareOutboxDraft(ResultSet rs) throws Exception {
         NotificationEventType type = NotificationEventType.parse(rs.getString("event_type"));
         String rawServerIds = rs.getString("server_ids_json");
-        parseServerIds(rawServerIds); // Validate before promotion; preserve the already-persisted JSON bytes.
+        validateServerIds(rawServerIds); // Validate before promotion; preserve the already-persisted JSON bytes.
 
         String entityKeyEnc = null;
         if (!isListChange(type)) {
@@ -514,6 +514,26 @@ public final class JdbcNotificationJournal implements NotificationJournal {
         return type == NotificationEventType.TOOLS_LIST_CHANGED
                 || type == NotificationEventType.RESOURCES_LIST_CHANGED
                 || type == NotificationEventType.PROMPTS_LIST_CHANGED;
+    }
+
+    private static void validateServerIds(String json) throws Exception {
+        if (json == null || json.isBlank()) return;
+        String trimmed = json.trim();
+        if ("[]".equals(trimmed)) return;
+
+        try (JsonParser parser = JSON.getFactory().createParser(trimmed)) {
+            if (parser.nextToken() != JsonToken.START_ARRAY) {
+                throw new IllegalStateException("invalid server_ids_json in notification journal");
+            }
+            while (parser.nextToken() != JsonToken.END_ARRAY) {
+                if (parser.currentToken() == null) {
+                    throw new IllegalStateException("invalid server_ids_json in notification journal");
+                }
+                // Promotion only needs structural validation. Do not materialize server ids under the global
+                // publication fence; the journal reader builds the Set<String> only when an event is consumed.
+                parser.skipChildren();
+            }
+        }
     }
 
     private static Set<String> parseServerIds(String json) throws Exception {
