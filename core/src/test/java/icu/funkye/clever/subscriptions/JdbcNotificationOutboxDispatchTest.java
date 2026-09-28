@@ -324,7 +324,14 @@ class JdbcNotificationOutboxDispatchTest {
         insertOutbox("gateway-batch-time-1");
         insertOutbox("gateway-batch-time-2");
 
-        assertThat(first.dispatchPending(10)).isEqualTo(2);
+        NotificationJournal.NotificationOutboxDispatchResult result = first.dispatchPendingBatch(10);
+        assertThat(result.dispatched()).isEqualTo(2);
+        assertThat(result.processed()).isEqualTo(2);
+        assertThat(result.publishFencePhaseTimingsAvailable()).isTrue();
+        assertThat(result.publishFencePrepareNanos()
+                        + result.publishFenceJournalMutationNanos()
+                        + result.publishFenceFinalizeNanos())
+                .isEqualTo(result.publishFenceHoldNanos());
 
         try (Connection c = dataSource.getConnection(); Statement st = c.createStatement();
              ResultSet rs = st.executeQuery(
