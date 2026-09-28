@@ -49,8 +49,8 @@ class NotificationOutboxDispatcherTest {
                 .hasMessageContaining("invalid processed count");
 
         String text = metrics.prometheus();
-        assertThat(text).contains("clever_notification_outbox_dispatch_attempts_total{outcome="failure"} 1");
-        assertThat(text).doesNotContain("clever_notification_outbox_dispatch_attempts_total{outcome="promoted"}");
+        assertThat(text).contains("clever_notification_outbox_dispatch_attempts_total{outcome=\"failure\"} 1");
+        assertThat(text).doesNotContain("clever_notification_outbox_dispatch_attempts_total{outcome=\"promoted\"}");
         dispatcher.close();
     }
 
