@@ -39,7 +39,7 @@ class PlatformRuntimeMetricsTest {
         metrics.observeNotificationOutboxDispatch(2, 4, metrics.startTimer());
         metrics.observeNotificationOutboxDispatchFailure(metrics.startTimer());
         metrics.notificationOutboxDispatchBatchSize(8);
-        metrics.observeNotificationOutboxPublishFence(2, 4, 1_000_000L, 2_000_000L);
+        metrics.observeNotificationOutboxPublishFence(2, 4, 8, 1_000_000L, 2_000_000L);
         metrics.notificationOutboxStatus(3, 1, 7, 1_000L, 6_000L);
         metrics.telemetrySpanEnqueued();
         metrics.telemetrySpansExported(1);
@@ -87,6 +87,7 @@ class PlatformRuntimeMetricsTest {
         assertThat(text).contains("clever_notification_outbox_publish_fence_batches_total 1");
         assertThat(text).contains("clever_notification_outbox_publish_fence_processed_rows_total 4");
         assertThat(text).contains("clever_notification_outbox_publish_fence_promoted_rows_total 2");
+        assertThat(text).contains("clever_notification_outbox_publish_fence_batch_occupancy_total{occupancy=\"partial\"} 1");
         assertThat(text).contains("clever_notification_outbox_dispatch_batch_size 8");
         assertThat(text).contains("clever_notification_outbox_pending 3");
         assertThat(text).contains("clever_notification_outbox_deferred 1");
