@@ -170,6 +170,23 @@ class NotificationOutboxDispatcherTest {
     }
 
     @Test
+    void dispatchResultFenceTimingContractIsFailClosedAndLegacyCompatible() {
+        NotificationJournal.NotificationOutboxDispatchResult legacy = result(1, 1);
+        assertThat(legacy.publishFenceAcquired()).isFalse();
+        assertThat(legacy.publishFenceWaitNanos()).isZero();
+        assertThat(legacy.publishFenceHoldNanos()).isZero();
+
+        assertThatThrownBy(() -> new NotificationJournal.NotificationOutboxDispatchResult(
+                1, 1, false, 1L, 0L))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("require an acquired fence");
+        assertThatThrownBy(() -> new NotificationJournal.NotificationOutboxDispatchResult(
+                1, 1, true, -1L, 0L))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("non-negative");
+    }
+
+    @Test
     void settingsFailClosedOnUnboundedOrNonPositiveValues() {
         assertThatThrownBy(() -> new NotificationOutboxDispatcherSettings(Duration.ZERO, 1, 1))
                 .isInstanceOf(IllegalArgumentException.class);
