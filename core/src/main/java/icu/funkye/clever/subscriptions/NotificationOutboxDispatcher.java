@@ -38,6 +38,7 @@ public final class NotificationOutboxDispatcher implements AutoCloseable {
         this.journal = Objects.requireNonNull(journal, "journal");
         this.settings = Objects.requireNonNull(settings, "settings");
         this.metrics = Objects.requireNonNull(metrics, "metrics");
+        this.metrics.notificationOutboxDispatchBatchSize(settings.batchSize());
         this.scheduler = Executors.newSingleThreadScheduledExecutor(task -> Thread.ofPlatform()
                 .daemon(true).name("clever-notification-outbox").unstarted(task));
     }
@@ -70,7 +71,10 @@ public final class NotificationOutboxDispatcher implements AutoCloseable {
             metrics.observeNotificationOutboxDispatch(result.dispatched(), result.processed(), startedNanos);
             if (result.publishFenceAcquired()) {
                 metrics.observeNotificationOutboxPublishFence(
-                        result.publishFenceWaitNanos(), result.publishFenceHoldNanos());
+                        result.dispatched(),
+                        result.processed(),
+                        result.publishFenceWaitNanos(),
+                        result.publishFenceHoldNanos());
             }
             total += result.dispatched();
             if (result.processed() < settings.batchSize()) break;
