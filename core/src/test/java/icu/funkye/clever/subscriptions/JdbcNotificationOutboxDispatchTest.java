@@ -80,6 +80,42 @@ class JdbcNotificationOutboxDispatchTest {
     }
 
     @Test
+    void publishFenceWaitTimingCapturesReplicaContention() throws Exception {
+        insertOutbox("gateway-fence-contention");
+
+        try (Connection blocker = dataSource.getConnection()) {
+            blocker.setAutoCommit(false);
+            try (PreparedStatement ps = blocker.prepareStatement(
+                    "SELECT id FROM clever_notification_publish_fence WHERE id=1 FOR UPDATE");
+                 ResultSet rs = ps.executeQuery()) {
+                assertThat(rs.next()).isTrue();
+            }
+
+            CountDownLatch workerStarted = new CountDownLatch(1);
+            Future<NotificationJournal.NotificationOutboxDispatchResult> waiting = executor.submit(() -> {
+                workerStarted.countDown();
+                return second.dispatchPendingBatch(10);
+            });
+
+            assertThat(workerStarted.await(1, TimeUnit.SECONDS)).isTrue();
+            Thread.sleep(200L);
+            assertThat(waiting.isDone()).isFalse();
+
+            blocker.commit();
+
+            NotificationJournal.NotificationOutboxDispatchResult result =
+                    waiting.get(5, TimeUnit.SECONDS);
+            assertThat(result.dispatched()).isEqualTo(1);
+            assertThat(result.processed()).isEqualTo(1);
+            assertThat(result.publishFenceAcquired()).isTrue();
+            assertThat(result.publishFenceWaitNanos())
+                    .isGreaterThanOrEqualTo(TimeUnit.MILLISECONDS.toNanos(100L));
+        }
+
+        assertThat(outboxCount()).isZero();
+    }
+
+    @Test
     void emptyOutboxDoesNotAcquireGlobalPublishFence() throws Exception {
         try (Connection c = dataSource.getConnection(); Statement s = c.createStatement()) {
             assertThat(s.executeUpdate("DELETE FROM clever_notification_publish_fence WHERE id=1")).isEqualTo(1);
