@@ -38,7 +38,7 @@ class PlatformRuntimeMetricsTest {
         metrics.observeNotificationOutboxDispatch(0, 3, metrics.startTimer());
         metrics.observeNotificationOutboxDispatch(2, 4, metrics.startTimer());
         metrics.observeNotificationOutboxDispatchFailure(metrics.startTimer());
-        metrics.notificationOutboxDispatchSettings(8, 3);
+        metrics.notificationOutboxDispatchSettings(8, 3, 0.5d);
         metrics.notificationOutboxDispatchRunCompleted(false);
         metrics.notificationOutboxDispatchRunCompleted(true);
         metrics.notificationOutboxDispatchRunFailed();
@@ -99,6 +99,7 @@ class PlatformRuntimeMetricsTest {
         assertThat(text).contains("clever_notification_outbox_publish_fence_batch_occupancy_total{occupancy=\"full\"} 1");
         assertThat(text).contains("clever_notification_outbox_dispatch_batch_size 8");
         assertThat(text).contains("clever_notification_outbox_dispatch_max_batches_per_run 3");
+        assertThat(text).contains("clever_notification_outbox_dispatch_interval_seconds 0.5");
         assertThat(text).contains("clever_notification_outbox_dispatch_runs_total{outcome=\"drained\"} 1");
         assertThat(text).contains("clever_notification_outbox_dispatch_runs_total{outcome=\"batch_budget_exhausted\"} 1");
         assertThat(text).contains("clever_notification_outbox_dispatch_runs_total{outcome=\"failure\"} 1");
