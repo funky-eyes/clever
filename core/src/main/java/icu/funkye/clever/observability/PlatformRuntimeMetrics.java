@@ -72,6 +72,7 @@ public final class PlatformRuntimeMetrics {
     private final AtomicInteger activeSubscriptions = new AtomicInteger();
     private final LongAdder notificationOutboxDispatched = new LongAdder();
     private final LongAdder notificationOutboxDispatchFailures = new LongAdder();
+    private final Histogram notificationOutboxDispatchLatency = new Histogram();
     private final AtomicLong notificationOutboxPending = new AtomicLong();
     private final AtomicLong notificationOutboxDeferred = new AtomicLong();
     private final AtomicLong notificationOutboxMaxDispatchAttempts = new AtomicLong();
@@ -233,6 +234,10 @@ public final class PlatformRuntimeMetrics {
 
     public void notificationOutboxDispatchFailed() {
         if (enabled) notificationOutboxDispatchFailures.increment();
+    }
+
+    public void observeNotificationOutboxDispatch(long startedNanos) {
+        if (enabled) notificationOutboxDispatchLatency.observe(elapsedSeconds(startedNanos));
     }
 
     public void notificationOutboxStatus(
@@ -464,6 +469,9 @@ public final class PlatformRuntimeMetrics {
         scalarCounter(out, "clever_notification_outbox_dispatch_failures_total",
                 "Notification outbox dispatch cycles that failed before successful completion.",
                 notificationOutboxDispatchFailures.sum());
+        histogram(out, "clever_notification_outbox_dispatch_duration_seconds",
+                "Notification outbox promotion batch attempt latency in seconds.",
+                notificationOutboxDispatchLatency);
         scalarGauge(out, "clever_notification_outbox_pending",
                 "Durable notification outbox rows pending journal promotion.",
                 notificationOutboxPending.get());
