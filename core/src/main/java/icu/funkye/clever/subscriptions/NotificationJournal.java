@@ -119,8 +119,8 @@ public interface NotificationJournal {
                 } catch (ArithmeticException overflow) {
                     throw new IllegalArgumentException("publish fence phase timings overflow", overflow);
                 }
-                if (phaseTotal > publishFenceHoldNanos) {
-                    throw new IllegalArgumentException("publish fence phase timings exceed total hold time");
+                if (phaseTotal != publishFenceHoldNanos) {
+                    throw new IllegalArgumentException("publish fence phase timings must equal total hold time");
                 }
             }
         }
