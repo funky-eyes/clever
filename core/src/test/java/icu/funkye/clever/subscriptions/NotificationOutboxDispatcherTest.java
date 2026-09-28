@@ -38,12 +38,19 @@ class NotificationOutboxDispatcherTest {
     @Test
     void rejectsInvalidJournalDispatchCounts() {
         RecordingJournal journal = new RecordingJournal(result(5, 5));
+        PlatformRuntimeMetrics metrics = new PlatformRuntimeMetrics();
         NotificationOutboxDispatcher dispatcher = new NotificationOutboxDispatcher(
-                journal, new NotificationOutboxDispatcherSettings(Duration.ofSeconds(1), 4, 1));
+                journal,
+                new NotificationOutboxDispatcherSettings(Duration.ofSeconds(1), 4, 1),
+                metrics);
 
         assertThatThrownBy(dispatcher::runOnce)
                 .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("invalid dispatch count");
+                .hasMessageContaining("invalid processed count");
+
+        String text = metrics.prometheus();
+        assertThat(text).contains("clever_notification_outbox_dispatch_attempts_total{outcome="failure"} 1");
+        assertThat(text).doesNotContain("clever_notification_outbox_dispatch_attempts_total{outcome="promoted"}");
         dispatcher.close();
     }
 
