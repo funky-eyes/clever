@@ -106,6 +106,29 @@ class NotificationOutboxDispatcherTest {
     }
 
     @Test
+    void fencedEmptyRaceIsCountedSeparatelyFromIdleEmpty() throws Exception {
+        RecordingJournal journal = new RecordingJournal(
+                fencedResult(0, 0, 1_000_000L, 2_000_000L),
+                result(0, 0));
+        PlatformRuntimeMetrics metrics = new PlatformRuntimeMetrics();
+        NotificationOutboxDispatcher dispatcher = new NotificationOutboxDispatcher(
+                journal,
+                new NotificationOutboxDispatcherSettings(
+                        Duration.ofSeconds(1), Duration.ofHours(1), 8, 1),
+                metrics);
+
+        assertThat(dispatcher.runOnce()).isZero();
+        assertThat(dispatcher.runOnce()).isZero();
+
+        String text = metrics.prometheus();
+        assertThat(text).contains(
+                "clever_notification_outbox_publish_fence_batch_occupancy_total{occupancy=\"empty\"} 1");
+        assertThat(text).contains("clever_notification_outbox_publish_fence_batches_total 1");
+        assertThat(text).contains("clever_notification_outbox_publish_fence_processed_rows_total 0");
+        dispatcher.close();
+    }
+
+    @Test
     void failedDispatchStillRecordsLatency() {
         NotificationJournal failingJournal = new NotificationJournal() {
             @Override
