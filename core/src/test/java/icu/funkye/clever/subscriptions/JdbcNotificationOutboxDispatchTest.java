@@ -165,8 +165,17 @@ class JdbcNotificationOutboxDispatchTest {
             assertThat(firstResult.processed() + secondResult.processed()).isEqualTo(1);
             assertThat(firstResult.publishFenceAcquired()).isTrue();
             assertThat(secondResult.publishFenceAcquired()).isTrue();
+            assertThat(firstResult.publishFencePhaseTimingsAvailable()).isTrue();
+            assertThat(secondResult.publishFencePhaseTimingsAvailable()).isTrue();
             assertThat(java.util.List.of(firstResult.processed(), secondResult.processed()))
                     .containsExactlyInAnyOrder(0, 1);
+
+            NotificationJournal.NotificationOutboxDispatchResult emptyResult =
+                    firstResult.processed() == 0 ? firstResult : secondResult;
+            assertThat(emptyResult.publishFenceJournalMutationNanos()).isZero();
+            assertThat(emptyResult.publishFencePrepareNanos()
+                            + emptyResult.publishFenceFinalizeNanos())
+                    .isEqualTo(emptyResult.publishFenceHoldNanos());
         }
 
         assertThat(outboxCount()).isZero();
