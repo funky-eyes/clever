@@ -143,13 +143,24 @@ public final class JdbcNotificationJournal implements NotificationJournal {
                     long fenceWaitNanos = fenceAcquiredNanos - fenceWaitStartedNanos;
                     OutboxBatch batch = readOutboxForUpdate(select, limit, now);
                     if (batch.entries().isEmpty() && batch.failures().isEmpty()) {
+                        long prepareDoneNanos = System.nanoTime();
                         c.commit();
-                        long fenceHoldNanos = System.nanoTime() - fenceAcquiredNanos;
+                        long commitDoneNanos = System.nanoTime();
+                        long fenceHoldNanos = commitDoneNanos - fenceAcquiredNanos;
                         return new NotificationOutboxDispatchResult(
-                                0, 0, true, fenceWaitNanos, fenceHoldNanos);
+                                0,
+                                0,
+                                true,
+                                fenceWaitNanos,
+                                fenceHoldNanos,
+                                true,
+                                prepareDoneNanos - fenceAcquiredNanos,
+                                0L,
+                                commitDoneNanos - prepareDoneNanos);
                     }
 
                     PoisonDeferSummary poisonSummary = deferOutboxFailures(c, batch.failures(), now);
+                    long prepareDoneNanos = System.nanoTime();
 
                     // Every row in this batch becomes visible at the same commit boundary. Capture one publication
                     // timestamp immediately before the inserts instead of reading the wall clock once per row.
@@ -165,18 +176,24 @@ public final class JdbcNotificationJournal implements NotificationJournal {
                         delete.addBatch();
                         dispatched++;
                     }
+                    long journalMutationDoneNanos = System.nanoTime();
                     verifyBatchMutationCounts(
                             delete.executeBatch(), batch.entries().size(),
                             "notification outbox delete");
                     c.commit();
-                    long fenceHoldNanos = System.nanoTime() - fenceAcquiredNanos;
+                    long commitDoneNanos = System.nanoTime();
+                    long fenceHoldNanos = commitDoneNanos - fenceAcquiredNanos;
                     logDeferredFailures(poisonSummary);
                     return new NotificationOutboxDispatchResult(
                             dispatched,
                             batch.entries().size() + batch.failures().size(),
                             true,
                             fenceWaitNanos,
-                            fenceHoldNanos);
+                            fenceHoldNanos,
+                            true,
+                            prepareDoneNanos - fenceAcquiredNanos,
+                            journalMutationDoneNanos - prepareDoneNanos,
+                            commitDoneNanos - journalMutationDoneNanos);
                 }
             } catch (Exception e) {
                 c.rollback();
