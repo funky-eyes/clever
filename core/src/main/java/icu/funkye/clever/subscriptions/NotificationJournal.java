@@ -46,10 +46,31 @@ public interface NotificationJournal {
         return deleteOlderThan(publishedAtExclusive);
     }
 
-    record NotificationOutboxDispatchResult(int dispatched, int processed) {
+    /**
+     * Result of one bounded outbox dispatch attempt.
+     *
+     * <p>Publish-fence timing is populated only by implementations that actually acquire the global publication
+     * fence. The two-argument constructor preserves compatibility for journals without that diagnostic.</p>
+     */
+    record NotificationOutboxDispatchResult(
+            int dispatched,
+            int processed,
+            boolean publishFenceAcquired,
+            long publishFenceWaitNanos,
+            long publishFenceHoldNanos) {
+        public NotificationOutboxDispatchResult(int dispatched, int processed) {
+            this(dispatched, processed, false, 0L, 0L);
+        }
+
         public NotificationOutboxDispatchResult {
             if (dispatched < 0 || processed < 0 || dispatched > processed) {
                 throw new IllegalArgumentException("dispatch counts must satisfy 0 <= dispatched <= processed");
+            }
+            if (publishFenceWaitNanos < 0 || publishFenceHoldNanos < 0) {
+                throw new IllegalArgumentException("publish fence timings must be non-negative");
+            }
+            if (!publishFenceAcquired && (publishFenceWaitNanos != 0L || publishFenceHoldNanos != 0L)) {
+                throw new IllegalArgumentException("publish fence timings require an acquired fence");
             }
         }
     }
