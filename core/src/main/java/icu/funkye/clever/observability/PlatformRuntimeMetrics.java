@@ -90,8 +90,11 @@ public final class PlatformRuntimeMetrics {
     private volatile double notificationOutboxDispatchIntervalSeconds;
     private final AtomicLong notificationOutboxPending = new AtomicLong();
     private final AtomicLong notificationOutboxDeferred = new AtomicLong();
+    private final AtomicLong notificationOutboxReady = new AtomicLong();
     private final AtomicLong notificationOutboxMaxDispatchAttempts = new AtomicLong();
     private final AtomicLong notificationOutboxOldestAgeMillis = new AtomicLong();
+    private final AtomicLong notificationOutboxOldestReadyAgeMillis = new AtomicLong();
+    private final AtomicLong notificationOutboxOldestReadyAgeAvailable = new AtomicLong(1L);
 
     private final LongAdder executorSubmitted = new LongAdder();
     private final LongAdder executorCompleted = new LongAdder();
@@ -363,15 +366,39 @@ public final class PlatformRuntimeMetrics {
             long maxDispatchAttempts,
             Long oldestCreatedAt,
             long sampledAt) {
+        notificationOutboxStatus(
+                pending,
+                deferred,
+                maxDispatchAttempts,
+                oldestCreatedAt,
+                deferred == 0 ? oldestCreatedAt : null,
+                sampledAt);
+    }
+
+    public void notificationOutboxStatus(
+            long pending,
+            long deferred,
+            long maxDispatchAttempts,
+            Long oldestCreatedAt,
+            Long oldestReadyCreatedAt,
+            long sampledAt) {
         if (!enabled) return;
         long normalizedPending = Math.max(0L, pending);
+        long normalizedDeferred = Math.max(0L, Math.min(normalizedPending, deferred));
+        long ready = normalizedPending - normalizedDeferred;
         notificationOutboxPending.set(normalizedPending);
-        notificationOutboxDeferred.set(Math.max(0L, Math.min(normalizedPending, deferred)));
+        notificationOutboxDeferred.set(normalizedDeferred);
+        notificationOutboxReady.set(ready);
         notificationOutboxMaxDispatchAttempts.set(
                 normalizedPending == 0 ? 0L : Math.max(0L, maxDispatchAttempts));
         long ageMillis = normalizedPending <= 0 || oldestCreatedAt == null
                 ? 0L : Math.max(0L, sampledAt - oldestCreatedAt);
         notificationOutboxOldestAgeMillis.set(ageMillis);
+        boolean oldestReadyAgeAvailable = ready == 0 || oldestReadyCreatedAt != null;
+        notificationOutboxOldestReadyAgeAvailable.set(oldestReadyAgeAvailable ? 1L : 0L);
+        long readyAgeMillis = ready == 0 || oldestReadyCreatedAt == null
+                ? 0L : Math.max(0L, sampledAt - oldestReadyCreatedAt);
+        notificationOutboxOldestReadyAgeMillis.set(readyAgeMillis);
     }
 
     public void executorSubmitted() {
@@ -646,12 +673,21 @@ public final class PlatformRuntimeMetrics {
         scalarGauge(out, "clever_notification_outbox_deferred",
                 "Pending notification outbox rows currently deferred after a decode failure.",
                 notificationOutboxDeferred.get());
+        scalarGauge(out, "clever_notification_outbox_ready",
+                "Due notification outbox rows eligible for immediate dispatch.",
+                notificationOutboxReady.get());
         scalarGauge(out, "clever_notification_outbox_max_dispatch_attempts",
                 "Highest dispatch attempt count among currently pending notification outbox rows.",
                 notificationOutboxMaxDispatchAttempts.get());
         scalarGauge(out, "clever_notification_outbox_oldest_age_seconds",
-                "Age in seconds of the oldest pending durable notification outbox row.",
+                "Age in seconds of the oldest pending durable notification outbox row, including deferred rows.",
                 notificationOutboxOldestAgeMillis.get() / 1000.0d);
+        scalarGauge(out, "clever_notification_outbox_oldest_ready_age_seconds",
+                "Age in seconds of the oldest due notification outbox row eligible for immediate dispatch.",
+                notificationOutboxOldestReadyAgeMillis.get() / 1000.0d);
+        scalarGauge(out, "clever_notification_outbox_oldest_ready_age_available",
+                "Whether oldest-ready notification outbox age is known exactly for the latest status sample.",
+                notificationOutboxOldestReadyAgeAvailable.get());
     }
 
     private void appendExecutor(StringBuilder out) {
