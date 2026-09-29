@@ -96,6 +96,9 @@ public final class PlatformRuntimeMetrics {
     private final AtomicLong notificationOutboxOldestAgeMillis = new AtomicLong();
     private final AtomicLong notificationOutboxOldestReadyAgeMillis = new AtomicLong();
     private final AtomicLong notificationOutboxOldestReadyAgeAvailable = new AtomicLong(1L);
+    private final LongAdder notificationOutboxStatusSampleFailures = new LongAdder();
+    private final AtomicLong notificationOutboxStatusLastSuccessMillis = new AtomicLong();
+    private volatile double notificationOutboxStatusSampleIntervalSeconds;
 
     private final LongAdder executorSubmitted = new LongAdder();
     private final LongAdder executorCompleted = new LongAdder();
@@ -309,6 +312,16 @@ public final class PlatformRuntimeMetrics {
         }
     }
 
+    public void notificationOutboxStatusSampleInterval(double intervalSeconds) {
+        if (enabled && Double.isFinite(intervalSeconds) && intervalSeconds > 0.0d) {
+            notificationOutboxStatusSampleIntervalSeconds = intervalSeconds;
+        }
+    }
+
+    public void notificationOutboxStatusSampleFailed() {
+        if (enabled) notificationOutboxStatusSampleFailures.increment();
+    }
+
     public void notificationOutboxDispatchRunCompleted(boolean batchBudgetExhausted) {
         if (!enabled) return;
         String outcome = batchBudgetExhausted ? "batch_budget_exhausted" : "drained";
@@ -408,6 +421,7 @@ public final class PlatformRuntimeMetrics {
         long readyAgeMillis = ready == 0 || oldestReadyCreatedAt == null
                 ? 0L : Math.max(0L, sampledAt - oldestReadyCreatedAt);
         notificationOutboxOldestReadyAgeMillis.set(readyAgeMillis);
+        notificationOutboxStatusLastSuccessMillis.set(Math.max(0L, sampledAt));
     }
 
     public void executorSubmitted() {
@@ -702,6 +716,15 @@ public final class PlatformRuntimeMetrics {
         scalarGauge(out, "clever_notification_outbox_oldest_ready_age_available",
                 "Whether oldest-ready notification outbox age is known exactly for the latest status sample.",
                 notificationOutboxOldestReadyAgeAvailable.get());
+        scalarGauge(out, "clever_notification_outbox_status_sample_interval_seconds",
+                "Configured interval between notification outbox status samples.",
+                notificationOutboxStatusSampleIntervalSeconds);
+        scalarCounter(out, "clever_notification_outbox_status_sample_failures_total",
+                "Best-effort notification outbox status samples that failed.",
+                notificationOutboxStatusSampleFailures.sum());
+        scalarGauge(out, "clever_notification_outbox_status_last_success_unixtime_seconds",
+                "Unix time of the latest successful notification outbox status sample, or zero before the first success.",
+                notificationOutboxStatusLastSuccessMillis.get() / 1000.0d);
     }
 
     private void appendExecutor(StringBuilder out) {
