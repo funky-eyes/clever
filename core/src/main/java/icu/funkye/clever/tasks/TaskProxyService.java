@@ -440,8 +440,8 @@ public final class TaskProxyService {
     static long parseTaskTimestamp(String value) throws McpServiceException {
         try {
             return Instant.parse(value).toEpochMilli();
-        } catch (DateTimeParseException e) {
-            throw new McpServiceException(-32603, "Upstream task timestamp is not ISO-8601 UTC time");
+        } catch (DateTimeParseException | ArithmeticException e) {
+            throw new McpServiceException(-32603, "Upstream task timestamp is not representable as epoch milliseconds");
         }
     }
 

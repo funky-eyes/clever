@@ -111,6 +111,14 @@ class TaskProtocolValidationTest {
     }
 
     @Test
+    void taskTimestampMustFitEpochMillisecondRange() {
+        assertThatThrownBy(() -> TaskProxyService.parseTaskTimestamp(
+                "+1000000000-12-31T23:59:59.999999999Z"))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("epoch milliseconds");
+    }
+
+    @Test
     void nullableTtlAndOptionalPollIntervalAreValid() throws Exception {
         ObjectNode working = task("working");
         working.putNull("ttlMs");
