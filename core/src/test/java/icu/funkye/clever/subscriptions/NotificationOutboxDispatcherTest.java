@@ -12,6 +12,19 @@ import org.junit.jupiter.api.Test;
 
 class NotificationOutboxDispatcherTest {
     @Test
+    void subMillisecondDispatchIntervalCanStart() {
+        RecordingJournal journal = new RecordingJournal(result(0, 0));
+        NotificationOutboxDispatcher dispatcher = new NotificationOutboxDispatcher(
+                journal,
+                new NotificationOutboxDispatcherSettings(
+                        Duration.ofNanos(500_000L), Duration.ofHours(1), 1, 1),
+                PlatformRuntimeMetrics.disabled());
+
+        dispatcher.start();
+        dispatcher.close();
+    }
+
+    @Test
     void drainsUntilPartialBatchThenStops() throws Exception {
         RecordingJournal journal = new RecordingJournal(
                 result(3, 3), result(3, 3), result(1, 1), result(3, 3));
