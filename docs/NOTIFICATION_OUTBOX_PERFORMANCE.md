@@ -33,6 +33,10 @@ Backlog health:
 - `clever_notification_outbox_status_last_success_unixtime_seconds`
 - `clever_notification_outbox_max_dispatch_attempts`
 
+Status-sample cadence is gated by the JVM monotonic clock. Wall-clock corrections therefore cannot pause sampling or
+force an early retry; epoch wall time is used only for the logical observation timestamp carried by a successful status
+snapshot.
+
 `pending` and `oldest_age` include deferred poison rows. Use `ready` and `oldest_ready_age` for promotion
 performance decisions; otherwise a single old row in retry backoff can look like a growing dispatch backlog. The
 `oldest_ready_age_available` gauge is `1` when that age is known exactly for the latest sample.
