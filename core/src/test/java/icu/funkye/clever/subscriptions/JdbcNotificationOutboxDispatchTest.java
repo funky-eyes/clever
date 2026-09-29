@@ -671,6 +671,52 @@ class JdbcNotificationOutboxDispatchTest {
     }
 
     @Test
+    void retryRaceDoesNotFallThroughToGlobalFenceWhenRowDisappears() throws Exception {
+        insertPoison("gateway-poison-retry-race", 1);
+        try (Connection c = dataSource.getConnection(); Statement s = c.createStatement()) {
+            assertThat(s.executeUpdate("DELETE FROM clever_notification_publish_fence WHERE id=1")).isEqualTo(1);
+        }
+
+        try (Connection blocker = dataSource.getConnection()) {
+            int blockerSessionId;
+            try (Statement st = blocker.createStatement();
+                 ResultSet rs = st.executeQuery("SELECT SESSION_ID()")) {
+                assertThat(rs.next()).isTrue();
+                blockerSessionId = rs.getInt(1);
+            }
+
+            blocker.setAutoCommit(false);
+            try (PreparedStatement ps = blocker.prepareStatement(
+                    "SELECT id FROM clever_notification_outbox WHERE gateway_id=? FOR UPDATE")) {
+                ps.setString(1, "gateway-poison-retry-race");
+                try (ResultSet rs = ps.executeQuery()) {
+                    assertThat(rs.next()).isTrue();
+                }
+            }
+
+            Future<NotificationJournal.NotificationOutboxDispatchResult> waiting =
+                    executor.submit(() -> second.dispatchPendingBatch(10));
+            awaitBlockedSessions(blockerSessionId, 1);
+            assertThat(waiting.isDone()).isFalse();
+
+            try (PreparedStatement ps = blocker.prepareStatement(
+                    "DELETE FROM clever_notification_outbox WHERE gateway_id=?")) {
+                ps.setString(1, "gateway-poison-retry-race");
+                assertThat(ps.executeUpdate()).isEqualTo(1);
+            }
+            blocker.commit();
+
+            NotificationJournal.NotificationOutboxDispatchResult result =
+                    waiting.get(5, TimeUnit.SECONDS);
+            assertThat(result.dispatched()).isZero();
+            assertThat(result.processed()).isZero();
+            assertThat(result.publishFenceAcquired()).isFalse();
+        }
+
+        assertThat(outboxCount()).isZero();
+    }
+
+    @Test
     void retryProbeRefreshesEligibilityBeforeLockingOutboxRows() throws Exception {
         insertPoison("gateway-poison-probe-delay", 1);
         insertOutbox("gateway-healthy-probe-delay");
