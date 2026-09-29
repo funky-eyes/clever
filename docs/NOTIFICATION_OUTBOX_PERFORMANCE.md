@@ -525,4 +525,10 @@ The test suite contains deterministic evidence for:
   `scheduleWithFixedDelay` cadence semantics and remaining independent from dispatch-attempt outside-fence time;
 - status-sample success/failure latency so slow backlog diagnostics can be separated from promotion-path work.
 
+Notification journal retention uses the full configured scheduler `Duration` at nanosecond precision. Because
+`published_at` is stored in epoch milliseconds, a positive fractional-millisecond retention window is rounded up to
+the next millisecond when computing the delete cutoff; precision loss must never make a journal row eligible for
+deletion earlier than configured. This also keeps sub-millisecond retention intervals from collapsing to a zero
+fixed-delay schedule.
+
 These tests validate metric semantics. They are not substitutes for production latency measurements.
