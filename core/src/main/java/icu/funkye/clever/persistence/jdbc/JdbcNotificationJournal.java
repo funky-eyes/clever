@@ -124,7 +124,10 @@ public final class JdbcNotificationJournal implements NotificationJournal {
                 // fence. Never acquire fence after locking outbox rows: during rolling upgrades an older replica still
                 // uses fence -> outbox order, and reversing that order would create a cross-version deadlock.
                 if (firstAttempts > 0) {
-                    OutboxBatch retryBatch = readOutboxForUpdate(c, limit, now);
+                    // The cheap retry probe may itself take time. Refresh eligibility before the locking read so rows
+                    // that become due during the probe are not hidden behind a poison-only fast-path decision.
+                    long retryEligibleAt = System.currentTimeMillis();
+                    OutboxBatch retryBatch = readOutboxForUpdate(c, limit, retryEligibleAt);
                     if (retryBatch.entries().isEmpty() && !retryBatch.failures().isEmpty()) {
                         long retryDeferredAt = System.currentTimeMillis();
                         PoisonDeferSummary retrySummary =
