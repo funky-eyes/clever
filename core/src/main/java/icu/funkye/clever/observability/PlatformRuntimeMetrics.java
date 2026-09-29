@@ -257,7 +257,29 @@ public final class PlatformRuntimeMetrics {
 
     public void observeNotificationOutboxDispatch(int dispatched, int processed, long startedNanos) {
         if (!enabled) return;
-        double elapsed = elapsedSeconds(startedNanos);
+        observeNotificationOutboxDispatchElapsed(
+                dispatched, processed, elapsedNanos(startedNanos));
+    }
+
+    public void observeNotificationOutboxDispatch(
+            int dispatched,
+            int processed,
+            long startedNanos,
+            boolean publishFenceAcquired,
+            long publishFenceWaitNanos,
+            long publishFenceHoldNanos) {
+        if (!enabled) return;
+        long elapsedNanos = elapsedNanos(startedNanos);
+        observeNotificationOutboxDispatchElapsed(dispatched, processed, elapsedNanos);
+        if (publishFenceAcquired) {
+            observeNotificationOutboxDispatchOutsideFenceElapsed(
+                    elapsedNanos, publishFenceWaitNanos, publishFenceHoldNanos);
+        }
+    }
+
+    private void observeNotificationOutboxDispatchElapsed(
+            int dispatched, int processed, long elapsedNanos) {
+        double elapsed = nanosToSeconds(elapsedNanos);
         notificationOutboxDispatchLatency.observe(elapsed);
         if (processed > 0) notificationOutboxProcessed.add(processed);
         String outcome = notificationOutboxDispatchOutcome(dispatched, processed);
@@ -298,7 +320,12 @@ public final class PlatformRuntimeMetrics {
     public void observeNotificationOutboxDispatchOutsideFence(
             long startedNanos, long waitNanos, long holdNanos) {
         if (!enabled) return;
-        long elapsedNanos = Math.max(0L, System.nanoTime() - startedNanos);
+        observeNotificationOutboxDispatchOutsideFenceElapsed(
+                elapsedNanos(startedNanos), waitNanos, holdNanos);
+    }
+
+    private void observeNotificationOutboxDispatchOutsideFenceElapsed(
+            long elapsedNanos, long waitNanos, long holdNanos) {
         long afterWaitNanos = waitNanos >= elapsedNanos ? 0L : elapsedNanos - Math.max(0L, waitNanos);
         long outsideNanos = holdNanos >= afterWaitNanos ? 0L : afterWaitNanos - Math.max(0L, holdNanos);
         notificationOutboxDispatchOutsideFenceLatency.observe(nanosToSeconds(outsideNanos));
@@ -874,9 +901,13 @@ public final class PlatformRuntimeMetrics {
         return status >= 100 && status <= 999 ? (status / 100) + "xx" : "other";
     }
 
+    private static long elapsedNanos(long startedNanos) {
+        if (startedNanos <= 0) return 0L;
+        return Math.max(0L, System.nanoTime() - startedNanos);
+    }
+
     private static double elapsedSeconds(long startedNanos) {
-        if (startedNanos <= 0) return 0.0;
-        return Math.max(0L, System.nanoTime() - startedNanos) / 1_000_000_000.0;
+        return nanosToSeconds(elapsedNanos(startedNanos));
     }
 
     private static double nanosToSeconds(long nanos) {
