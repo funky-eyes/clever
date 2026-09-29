@@ -539,6 +539,10 @@ fixed-delay schedule.
 The subscription lifetime fence is anchored before the initial journal cursor snapshot and measured with the JVM
 monotonic clock. Time spent obtaining `latestSequence()` or waiting for the response stream callback therefore consumes
 the configured `subscriptionMaxLifetime` instead of silently extending the cursor's retention-protected lifetime.
+The JDBC cursor snapshot also acquires the same publication fence as direct publish and outbox promotion. A publication
+that acquired the fence first must commit before the cursor can advance; a publication that acquires it afterward gets
+a `published_at` no earlier than the protected cursor boundary. This closes the pre-commit publication-clock gap
+without a second journal-row update or other write amplification.
 Heartbeat cadence uses the same monotonic-duration model. Empty-journal polling sleeps for at most the smaller of the
 configured poll interval and the remaining subscription lifetime, at nanosecond precision, so a long poll interval
 cannot carry a stream past its retention fence and a sub-millisecond interval cannot collapse into a busy loop. Epoch
