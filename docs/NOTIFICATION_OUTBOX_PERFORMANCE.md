@@ -536,4 +536,10 @@ the next millisecond when computing the delete cutoff; precision loss must never
 deletion earlier than configured. This also keeps sub-millisecond retention intervals from collapsing to a zero
 fixed-delay schedule.
 
+The subscription lifetime fence is anchored before the initial journal cursor snapshot and measured with the JVM
+monotonic clock. Time spent obtaining `latestSequence()` or waiting for the response stream callback therefore consumes
+the configured `subscriptionMaxLifetime` instead of silently extending the cursor's retention-protected lifetime.
+Heartbeat cadence uses the same monotonic-duration model. Epoch wall time remains reserved for persisted journal,
+Task-lease, and retry timestamps.
+
 These tests validate metric semantics. They are not substitutes for production latency measurements.
