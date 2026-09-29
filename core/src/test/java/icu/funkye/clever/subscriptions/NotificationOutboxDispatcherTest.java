@@ -129,6 +129,27 @@ class NotificationOutboxDispatcherTest {
     }
 
     @Test
+    void successfulStatusFreshnessUsesQueryCompletionTime() {
+        RecordingJournal journal = new RecordingJournal(result(0, 0));
+        journal.statusDelayMillis = 40L;
+        journal.status = new NotificationJournal.NotificationOutboxStatus(1, 0, 0, System.currentTimeMillis());
+        PlatformRuntimeMetrics metrics = new PlatformRuntimeMetrics();
+        NotificationOutboxDispatcher dispatcher = new NotificationOutboxDispatcher(
+                journal,
+                new NotificationOutboxDispatcherSettings(
+                        Duration.ofSeconds(1), Duration.ofHours(1), 4, 1),
+                metrics);
+
+        dispatcher.runSafely();
+
+        double lastSuccessSeconds = metricValue(
+                metrics.prometheus(),
+                "clever_notification_outbox_status_last_success_unixtime_seconds");
+        assertThat(lastSuccessSeconds).isGreaterThanOrEqualTo(journal.statusReturnedAt / 1000.0d);
+        dispatcher.close();
+    }
+
+    @Test
     void fencedBatchPublishesFenceTimingMetricsWithoutCountingIdleBatch() throws Exception {
         RecordingJournal journal = new RecordingJournal(
                 fencedResult(2, 2, 1_000_000L, 2_000_000L),
@@ -368,6 +389,14 @@ class NotificationOutboxDispatcherTest {
                 .isInstanceOf(IllegalArgumentException.class);
     }
 
+    private static double metricValue(String text, String metricName) {
+        String prefix = metricName + " ";
+        for (String line : text.split("\\R")) {
+            if (line.startsWith(prefix)) return Double.parseDouble(line.substring(prefix.length()));
+        }
+        throw new AssertionError("Metric not found: " + metricName);
+    }
+
     private static NotificationJournal.NotificationOutboxDispatchResult result(int dispatched, int processed) {
         return new NotificationJournal.NotificationOutboxDispatchResult(dispatched, processed);
     }
@@ -402,6 +431,8 @@ class NotificationOutboxDispatcherTest {
         private int dispatchCalls;
         private int statusCalls;
         private boolean failStatus;
+        private long statusDelayMillis;
+        private long statusReturnedAt;
         private NotificationJournal.NotificationOutboxStatus status =
                 new NotificationJournal.NotificationOutboxStatus(0, 0, 0, null);
 
@@ -418,9 +449,11 @@ class NotificationOutboxDispatcherTest {
         }
 
         @Override
-        public NotificationJournal.NotificationOutboxStatus outboxStatus() {
+        public NotificationJournal.NotificationOutboxStatus outboxStatus() throws Exception {
             statusCalls++;
             if (failStatus) throw new IllegalStateException("synthetic status failure");
+            if (statusDelayMillis > 0L) Thread.sleep(statusDelayMillis);
+            statusReturnedAt = System.currentTimeMillis();
             return status;
         }
 
