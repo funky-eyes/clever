@@ -172,6 +172,17 @@ class JdbcTaskStoreLeaseTest {
     }
 
     @Test
+    void durableTaskEventDetectsOnlyStrictlyOlderUpstreamVersion() throws Exception {
+        assertThat(store.updateRuntimeHintsIfNewer(
+                "task-1", 2_000L, 5_000L, 400L, 110L, null)).isTrue();
+
+        assertThat(store.runtimeObservationIsStale("task-1", 1_999L)).isTrue();
+        assertThat(store.runtimeObservationIsStale("task-1", 2_000L)).isFalse();
+        assertThat(store.runtimeObservationIsStale("task-1", 2_001L)).isFalse();
+        assertThat(store.runtimeObservationIsStale("missing", 1L)).isFalse();
+    }
+
+    @Test
     void upstreamTaskVersionRejectsStrictlyOlderRuntimeHints() throws Exception {
         assertThat(store.updateRuntimeHintsIfNewer(
                 "task-1", 2_000L, 5_000L, 400L, 110L, null)).isTrue();

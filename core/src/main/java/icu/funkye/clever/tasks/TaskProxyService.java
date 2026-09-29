@@ -440,7 +440,7 @@ public final class TaskProxyService {
         return parseTaskTimestamp(value);
     }
 
-    static long parseTaskTimestamp(String value) throws McpServiceException {
+    public static long parseTaskTimestamp(String value) throws McpServiceException {
         try {
             return Instant.parse(value).toEpochMilli();
         } catch (DateTimeParseException | ArithmeticException e) {

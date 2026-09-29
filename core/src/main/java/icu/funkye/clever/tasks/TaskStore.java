@@ -17,6 +17,15 @@ public interface TaskStore {
     }
 
     Optional<TaskBinding> get(String id) throws Exception;
+
+    /**
+     * Return whether a durable Task notification carrying {@code upstreamUpdatedAt} is older than the provider
+     * runtime version currently persisted for this Task.
+     */
+    default boolean runtimeObservationIsStale(String id, long upstreamUpdatedAt) throws Exception {
+        return false;
+    }
+
     boolean delete(String id) throws Exception;
 
     /**

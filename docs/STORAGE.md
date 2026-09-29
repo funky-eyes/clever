@@ -78,3 +78,8 @@ Rejected shared-state refreshes are exported as
 an explicit GET is expected to be rejected while a background poll owns the durable lease, and a poll may be rejected
 when its upstream `lastUpdatedAt` is older than the persisted provider version. Sustained growth is evidence to inspect
 upstream snapshot ordering or poll contention before changing lease/cadence settings.
+
+Durable `TASK_UPDATED` delivery also re-checks the payload's upstream `lastUpdatedAt` against the persisted
+`upstream_updated_at`. This is the final fence for a lease-steal race where an old poll owner entered journal
+publication before noticing that a new owner had advanced the Task. A journal event is suppressed only when its
+upstream version is strictly older; equal versions remain idempotently deliverable.

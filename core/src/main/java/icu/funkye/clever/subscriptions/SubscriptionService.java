@@ -165,6 +165,7 @@ public final class SubscriptionService implements AutoCloseable {
                 cursor = Math.max(cursor, event.sequence());
                 if (matches(event, filter, currentRequest.principal(), serverId, activeTaskIds)) {
                     try {
+                        if (staleTaskEvent(event)) continue;
                         sink.write(sse(notification(event, requestId, requestMeta)));
                         metrics.subscriptionEventDelivered();
                     } catch (McpServiceException invalidEvent) {
@@ -425,6 +426,15 @@ public final class SubscriptionService implements AutoCloseable {
     private static String workloadId(Principal principal) {
         return principal == null || principal.workloadIdentity() == null
                 ? null : principal.workloadIdentity().id();
+    }
+
+    private boolean staleTaskEvent(NotificationEvent event) throws Exception {
+        if (event.type() != NotificationEventType.TASK_UPDATED || event.entityId() == null) return false;
+        JsonNode payload = event.payload();
+        if (payload == null || !payload.isObject()) return false;
+        long upstreamUpdatedAt =
+                TaskProxyService.parseTaskTimestamp(payload.path("lastUpdatedAt").asText());
+        return tasks.runtimeObservationIsStale(event.entityId(), upstreamUpdatedAt);
     }
 
     static boolean matches(NotificationEvent event, SubscriptionFilter filter, Principal principal, String serverId) {

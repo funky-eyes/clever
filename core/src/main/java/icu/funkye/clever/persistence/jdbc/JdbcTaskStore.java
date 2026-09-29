@@ -106,6 +106,27 @@ public final class JdbcTaskStore implements TaskStore {
     }
 
     @Override
+    public boolean runtimeObservationIsStale(String id, long upstreamUpdatedAt) throws Exception {
+        Boolean provider = runtimeObservationIsStale(PROVIDER_TABLE, id, upstreamUpdatedAt);
+        if (provider != null) return provider;
+        Boolean legacy = runtimeObservationIsStale(LEGACY_TABLE, id, upstreamUpdatedAt);
+        return legacy != null && legacy;
+    }
+
+    private Boolean runtimeObservationIsStale(String table, String id, long upstreamUpdatedAt) throws Exception {
+        try (Connection c = dataSource.getConnection();
+             PreparedStatement ps = c.prepareStatement(
+                     "SELECT upstream_updated_at FROM " + table + " WHERE id=?")) {
+            ps.setString(1, id);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) return null;
+                Long persisted = nullableLong(rs, "upstream_updated_at");
+                return persisted != null && persisted > upstreamUpdatedAt;
+            }
+        }
+    }
+
+    @Override
     public boolean delete(String id) throws Exception {
         int deleted = deleteFrom(PROVIDER_TABLE, id);
         deleted += deleteFrom(LEGACY_TABLE, id);
