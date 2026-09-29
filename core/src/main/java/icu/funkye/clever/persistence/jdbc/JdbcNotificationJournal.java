@@ -223,16 +223,26 @@ public final class JdbcNotificationJournal implements NotificationJournal {
                      "SELECT COUNT(*),"
                              + "SUM(CASE WHEN next_attempt_at>? THEN 1 ELSE 0 END),"
                              + "COALESCE(MAX(dispatch_attempts),0),"
-                             + "MIN(created_at) FROM clever_notification_outbox")) {
+                             + "MIN(created_at),"
+                             + "MIN(CASE WHEN next_attempt_at<=? THEN created_at END) "
+                             + "FROM clever_notification_outbox")) {
             ps.setLong(1, now);
+            ps.setLong(2, now);
             try (ResultSet rs = ps.executeQuery()) {
                 if (!rs.next()) throw new IllegalStateException("notification outbox status returned no row");
                 long pending = rs.getLong(1);
                 long deferred = rs.getLong(2);
                 long maxDispatchAttempts = rs.getLong(3);
                 long oldest = rs.getLong(4);
+                Long oldestCreatedAt = rs.wasNull() ? null : oldest;
+                long oldestReady = rs.getLong(5);
+                Long oldestReadyCreatedAt = rs.wasNull() ? null : oldestReady;
                 return new NotificationOutboxStatus(
-                        pending, deferred, maxDispatchAttempts, rs.wasNull() ? null : oldest);
+                        pending,
+                        deferred,
+                        maxDispatchAttempts,
+                        oldestCreatedAt,
+                        oldestReadyCreatedAt);
             }
         }
     }
