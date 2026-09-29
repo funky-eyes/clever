@@ -85,6 +85,7 @@ public final class PlatformRuntimeMetrics {
     private final LongAdder notificationOutboxPublishFencePromotedRows = new LongAdder();
     private final Map<String, LongAdder> notificationOutboxPublishFenceOccupancy = new ConcurrentHashMap<>();
     private final Map<String, LongAdder> notificationOutboxDispatchRuns = new ConcurrentHashMap<>();
+    private final Map<String, LongAdder> notificationOutboxDispatchBudgetExhaustions = new ConcurrentHashMap<>();
     private final AtomicLong notificationOutboxDispatchBatchSize = new AtomicLong();
     private final AtomicLong notificationOutboxMaxBatchesPerRun = new AtomicLong();
     private volatile double notificationOutboxDispatchIntervalSeconds;
@@ -318,6 +319,14 @@ public final class PlatformRuntimeMetrics {
         if (enabled) {
             notificationOutboxDispatchRuns.computeIfAbsent("failure", ignored -> new LongAdder()).increment();
         }
+    }
+
+    public void notificationOutboxDispatchBudgetExhausted(int dispatched, int processed) {
+        if (!enabled) return;
+        String composition = notificationOutboxBudgetComposition(dispatched, processed);
+        notificationOutboxDispatchBudgetExhaustions
+                .computeIfAbsent(composition, ignored -> new LongAdder())
+                .increment();
     }
 
     public void observeNotificationOutboxDispatchOutsideFence(
@@ -667,6 +676,11 @@ public final class PlatformRuntimeMetrics {
         sortedEntries(notificationOutboxDispatchRuns).forEach(entry -> out
                 .append("clever_notification_outbox_dispatch_runs_total{outcome=\"")
                 .append(entry.getKey()).append("\"} ").append(entry.getValue().sum()).append('\n'));
+        helpType(out, "clever_notification_outbox_dispatch_budget_exhaustions_total",
+                "Notification outbox batch-budget exhaustion by rows processed across the whole run.", "counter");
+        sortedEntries(notificationOutboxDispatchBudgetExhaustions).forEach(entry -> out
+                .append("clever_notification_outbox_dispatch_budget_exhaustions_total{composition=\"")
+                .append(entry.getKey()).append("\"} ").append(entry.getValue().sum()).append('\n'));
         scalarGauge(out, "clever_notification_outbox_pending",
                 "Durable notification outbox rows pending journal promotion.",
                 notificationOutboxPending.get());
@@ -762,6 +776,12 @@ public final class PlatformRuntimeMetrics {
         if (processed == 0) return "empty";
         if (dispatched == 0) return "poison_only";
         return dispatched == processed ? "promoted" : "mixed";
+    }
+
+    private static String notificationOutboxBudgetComposition(int dispatched, int processed) {
+        if (processed <= 0 || dispatched < 0 || dispatched > processed) return "mixed";
+        if (dispatched == 0) return "poison_only";
+        return dispatched == processed ? "promoted_only" : "mixed";
     }
 
     private static String notificationOutboxFenceOccupancy(int processed, int batchSize) {
