@@ -26,6 +26,7 @@ import icu.funkye.clever.tasks.TaskStore;
 import icu.funkye.clever.upstream.McpUpstreamClient;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -86,6 +87,9 @@ public final class SubscriptionService implements AutoCloseable {
 
         ServerRecord server = requireServerScope(request.principal(), serverId);
         SubscriptionFilter filter = validateAndAuthorizeFilter(params, request, server);
+        // Start the lifetime fence before taking the journal cursor snapshot. Any delay in latestSequence() or in
+        // starting the response stream must consume, not extend, the configured retention-protected lifetime.
+        long lifetimeStartedNanos = System.nanoTime();
         long cursor = journal.latestSequence();
 
         if (active.incrementAndGet() > config.maxSubscriptions()) {
@@ -115,7 +119,7 @@ public final class SubscriptionService implements AutoCloseable {
                     sink -> {
                         try {
                             runStream(sink, idCopy, metaCopy, acknowledgement, filter, request,
-                                    initialPrincipal, serverId, cursor, leaseOwner);
+                                    initialPrincipal, serverId, cursor, lifetimeStartedNanos, leaseOwner);
                         } finally {
                             release.run();
                         }
@@ -168,11 +172,12 @@ public final class SubscriptionService implements AutoCloseable {
                 }
             }
 
-            now = System.currentTimeMillis();
-            if (now >= nextHeartbeat && sink.isOpen()) {
+            long heartbeatNowNanos = System.nanoTime();
+            if (elapsedAtLeast(lastHeartbeatNanos, heartbeatNowNanos, config.subscriptionHeartbeatInterval())
+                    && sink.isOpen()) {
                 sink.write(": keepalive\n\n".getBytes(StandardCharsets.UTF_8));
                 metrics.subscriptionHeartbeat();
-                nextHeartbeat = saturatingAdd(now, config.subscriptionHeartbeatInterval().toMillis());
+                lastHeartbeatNanos = heartbeatNowNanos;
             }
             if (events.size() < JOURNAL_BATCH) {
                 Thread.sleep(config.subscriptionPollInterval().toMillis());
@@ -519,6 +524,21 @@ public final class SubscriptionService implements AutoCloseable {
 
     private static byte[] sse(JsonNode message) {
         return ("data: " + message.toString() + "\n\n").getBytes(StandardCharsets.UTF_8);
+    }
+
+    static boolean elapsedAtLeast(long startedNanos, long nowNanos, Duration duration) {
+        long elapsedNanos = nowNanos - startedNanos;
+        if (elapsedNanos < 0L) return false;
+        return elapsedNanos >= toNanosSaturated(duration);
+    }
+
+    private static long toNanosSaturated(Duration duration) {
+        long seconds = duration.getSeconds();
+        int nanos = duration.getNano();
+        long maxSeconds = Long.MAX_VALUE / 1_000_000_000L;
+        if (seconds > maxSeconds) return Long.MAX_VALUE;
+        long base = seconds * 1_000_000_000L;
+        return nanos > Long.MAX_VALUE - base ? Long.MAX_VALUE : base + nanos;
     }
 
     private static long saturatingAdd(long left, long right) {
