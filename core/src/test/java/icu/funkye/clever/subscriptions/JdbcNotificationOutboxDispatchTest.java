@@ -369,11 +369,14 @@ class JdbcNotificationOutboxDispatchTest {
         assertThat(poison.dispatched()).isZero();
         assertThat(poison.processed()).isEqualTo(1);
 
+        long statusBefore = System.currentTimeMillis();
         NotificationJournal.NotificationOutboxStatus deferredOnly = first.outboxStatus();
+        long statusAfter = System.currentTimeMillis();
         assertThat(deferredOnly.pending()).isEqualTo(1);
         assertThat(deferredOnly.deferred()).isEqualTo(1);
         assertThat(deferredOnly.ready()).isZero();
         assertThat(deferredOnly.oldestReadyCreatedAt()).isNull();
+        assertThat(deferredOnly.observedAt()).isBetween(statusBefore, statusAfter);
 
         try (Connection c = dataSource.getConnection();
              PreparedStatement ps = c.prepareStatement(
