@@ -22,8 +22,12 @@ public interface TaskStore {
     /** Persist mutable upstream runtime hints learned from an explicit tasks/get response. */
     void updateRuntimeHints(String id, Long expiresAt, Long pollIntervalMs, long now) throws Exception;
 
-    /** Release the caller-owned poll lease and schedule the next due time. */
-    void completePoll(String id, String owner, Long pollIntervalMs, Long nextPollAt, long now) throws Exception;
+    /**
+     * Release the caller-owned poll lease and schedule the next due time.
+     * Runtime hints are persisted separately by {@link #updateRuntimeHints}; completing an older lease must not
+     * overwrite hints learned by a concurrent explicit tasks/get.
+     */
+    void completePoll(String id, String owner, Long nextPollAt, long now) throws Exception;
 
     /** Release a caller-owned lease after a failed upstream poll and delay the next retry. */
     void failPoll(String id, String owner, Long nextPollAt, long now) throws Exception;

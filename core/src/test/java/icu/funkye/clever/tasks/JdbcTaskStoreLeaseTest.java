@@ -164,9 +164,23 @@ class JdbcTaskStoreLeaseTest {
         assertThat(store.acquirePollLease("task-1", "replica-a", 5_000L, 100L)).isTrue();
         assertThat(store.acquirePollLease("task-1", "replica-b", 5_000L, 101L)).isFalse();
 
-        store.completePoll("task-1", "replica-a", 500L, 200L, 150L);
+        store.completePoll("task-1", "replica-a", 200L, 150L);
 
         assertThat(store.acquirePollLease("task-1", "replica-b", 6_000L, 200L)).isTrue();
+    }
+
+    @Test
+    void completingLeaseDoesNotOverwriteNewerRuntimeHints() throws Exception {
+        assertThat(store.acquirePollLease("task-1", "replica-a", 5_000L, 100L)).isTrue();
+
+        store.updateRuntimeHints("task-1", null, 900L, 120L);
+        store.completePoll("task-1", "replica-a", 300L, 150L);
+
+        TaskBinding completed = store.get("task-1").orElseThrow();
+        assertThat(completed.pollIntervalMs()).isEqualTo(900L);
+        assertThat(completed.nextPollAt()).isEqualTo(300L);
+        assertThat(completed.pollLeaseOwner()).isNull();
+        assertThat(completed.pollLeaseUntil()).isNull();
     }
 
     @Test
@@ -174,7 +188,7 @@ class JdbcTaskStoreLeaseTest {
         assertThat(store.acquirePollLease("task-1", "replica-a", 5_000L, 100L)).isTrue();
 
         store.updateStatusFingerprint("task-1", "T:completed", 200L);
-        store.completePoll("task-1", "replica-a", 500L, null, 201L);
+        store.completePoll("task-1", "replica-a", null, 201L);
 
         assertThat(store.acquirePollLease("task-1", "replica-b", 10_000L, 9_000L)).isFalse();
 

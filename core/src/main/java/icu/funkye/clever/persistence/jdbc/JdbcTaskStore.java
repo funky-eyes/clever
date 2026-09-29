@@ -198,22 +198,21 @@ public final class JdbcTaskStore implements TaskStore {
     }
 
     @Override
-    public void completePoll(String id, String owner, Long pollIntervalMs, Long nextPollAt, long now) throws Exception {
-        if (completePoll(PROVIDER_TABLE, id, owner, pollIntervalMs, nextPollAt, now) == 0) {
-            completePoll(LEGACY_TABLE, id, owner, pollIntervalMs, nextPollAt, now);
+    public void completePoll(String id, String owner, Long nextPollAt, long now) throws Exception {
+        if (completePoll(PROVIDER_TABLE, id, owner, nextPollAt, now) == 0) {
+            completePoll(LEGACY_TABLE, id, owner, nextPollAt, now);
         }
     }
 
-    private int completePoll(String table, String id, String owner, Long pollIntervalMs, Long nextPollAt, long now) throws Exception {
+    private int completePoll(String table, String id, String owner, Long nextPollAt, long now) throws Exception {
         String sql = "UPDATE " + table
-                + " SET poll_interval_ms=?,next_poll_at=?,poll_lease_owner=NULL,poll_lease_until=NULL,updated_at=?"
+                + " SET next_poll_at=?,poll_lease_owner=NULL,poll_lease_until=NULL,updated_at=?"
                 + " WHERE id=? AND poll_lease_owner=?";
         try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
-            nullableLong(ps, 1, pollIntervalMs);
-            nullableLong(ps, 2, nextPollAt);
-            ps.setLong(3, now);
-            ps.setString(4, id);
-            ps.setString(5, owner);
+            nullableLong(ps, 1, nextPollAt);
+            ps.setLong(2, now);
+            ps.setString(3, id);
+            ps.setString(4, owner);
             return ps.executeUpdate();
         }
     }

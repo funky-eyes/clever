@@ -289,7 +289,7 @@ public final class SubscriptionService implements AutoCloseable {
                 long delay = pollIntervalMs == null ? defaultPollDelayMillis : pollIntervalMs;
                 Long nextPollAt = TaskStatusFingerprint.terminal(current.path("status").asText())
                         ? null : saturatingAdd(completedAt, delay);
-                tasks.completePoll(taskId, leaseOwner, pollIntervalMs, nextPollAt, completedAt);
+                tasks.completePoll(taskId, leaseOwner, nextPollAt, completedAt);
             } catch (Exception | Error pollFailure) {
                 metrics.observeTask("poll", retiresTaskSubscription(pollFailure)
                         ? "client_error" : "upstream_error", pollStarted);
@@ -302,7 +302,7 @@ public final class SubscriptionService implements AutoCloseable {
                         // The upstream Task is healthy; only this subscription lacks a capability required by its
                         // current input request. Release the shared lease immediately so another subscriber/replica
                         // with the required capability can observe and service the Task without inheriting backoff.
-                        tasks.completePoll(taskId, leaseOwner, before.pollIntervalMs(), failedAt, failedAt);
+                        tasks.completePoll(taskId, leaseOwner, failedAt, failedAt);
                     } else {
                         tasks.failPoll(taskId, leaseOwner, saturatingAdd(failedAt, retryDelay), failedAt);
                     }
