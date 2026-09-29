@@ -27,6 +27,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import javax.crypto.Cipher;
 import javax.sql.DataSource;
 import javax.crypto.spec.GCMParameterSpec;
@@ -597,6 +598,30 @@ class JdbcNotificationOutboxDispatchTest {
     }
 
     @Test
+    void poisonRetryBackoffStartsAfterValidationCompletes() throws Exception {
+        insertPoison("gateway-poison-backoff", 0);
+        AtomicLong outboxReadReturnedAt = new AtomicLong();
+        JdbcNotificationJournal journal = new JdbcNotificationJournal(
+                delayingOutboxReadDataSource(dataSource, 750L, outboxReadReturnedAt),
+                SecretCipher.fromBase64(Optional.empty()));
+
+        NotificationJournal.NotificationOutboxDispatchResult result = journal.dispatchPendingBatch(10);
+
+        assertThat(result.dispatched()).isZero();
+        assertThat(result.processed()).isEqualTo(1);
+        assertThat(outboxReadReturnedAt.get()).isPositive();
+        try (Connection c = dataSource.getConnection();
+             PreparedStatement ps = c.prepareStatement(
+                     "SELECT next_attempt_at FROM clever_notification_outbox WHERE gateway_id=?")) {
+            ps.setString(1, "gateway-poison-backoff");
+            try (ResultSet rs = ps.executeQuery()) {
+                assertThat(rs.next()).isTrue();
+                assertThat(rs.getLong(1)).isGreaterThanOrEqualTo(outboxReadReturnedAt.get() + 5_000L);
+            }
+        }
+    }
+
+    @Test
     void retryingPoisonOnlyBatchDoesNotNeedGlobalPublishFence() throws Exception {
         insertPoison("gateway-poison-retry", 1);
         try (Connection c = dataSource.getConnection(); Statement s = c.createStatement()) {
@@ -872,6 +897,75 @@ class JdbcNotificationOutboxDispatchTest {
             if (values.get(i).contains(fragment)) return i;
         }
         return -1;
+    }
+
+    private static DataSource delayingOutboxReadDataSource(
+            DataSource delegate,
+            long delayMillis,
+            AtomicLong outboxReadReturnedAt) {
+        return (DataSource) Proxy.newProxyInstance(
+                JdbcNotificationOutboxDispatchTest.class.getClassLoader(),
+                new Class<?>[] {DataSource.class},
+                (proxy, method, args) -> {
+                    try {
+                        Object value = method.invoke(delegate, args);
+                        if ("getConnection".equals(method.getName()) && value instanceof Connection connection) {
+                            return delayingOutboxReadConnection(
+                                    connection, delayMillis, outboxReadReturnedAt);
+                        }
+                        return value;
+                    } catch (InvocationTargetException e) {
+                        throw e.getCause();
+                    }
+                });
+    }
+
+    private static Connection delayingOutboxReadConnection(
+            Connection delegate,
+            long delayMillis,
+            AtomicLong outboxReadReturnedAt) {
+        return (Connection) Proxy.newProxyInstance(
+                JdbcNotificationOutboxDispatchTest.class.getClassLoader(),
+                new Class<?>[] {Connection.class},
+                (proxy, method, args) -> {
+                    try {
+                        Object value = method.invoke(delegate, args);
+                        if ("prepareStatement".equals(method.getName())
+                                && args != null
+                                && args.length > 0
+                                && args[0] instanceof String sql
+                                && sql.contains("ORDER BY next_attempt_at,id LIMIT ? FOR UPDATE")
+                                && value instanceof PreparedStatement statement) {
+                            return delayingOutboxReadStatement(
+                                    statement, delayMillis, outboxReadReturnedAt);
+                        }
+                        return value;
+                    } catch (InvocationTargetException e) {
+                        throw e.getCause();
+                    }
+                });
+    }
+
+    private static PreparedStatement delayingOutboxReadStatement(
+            PreparedStatement delegate,
+            long delayMillis,
+            AtomicLong outboxReadReturnedAt) {
+        return (PreparedStatement) Proxy.newProxyInstance(
+                JdbcNotificationOutboxDispatchTest.class.getClassLoader(),
+                new Class<?>[] {PreparedStatement.class},
+                (proxy, method, args) -> {
+                    try {
+                        if ("executeQuery".equals(method.getName())) {
+                            Thread.sleep(delayMillis);
+                            Object value = method.invoke(delegate, args);
+                            outboxReadReturnedAt.set(System.currentTimeMillis());
+                            return value;
+                        }
+                        return method.invoke(delegate, args);
+                    } catch (InvocationTargetException e) {
+                        throw e.getCause();
+                    }
+                });
     }
 
     private static DataSource blockingConnectionDataSource(
