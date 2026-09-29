@@ -317,6 +317,24 @@ class SubscriptionEventRoutingTest {
     }
 
     @Test
+    void taskPollOutcomeSeparatesUpstreamAndLocalFailures() {
+        assertThat(SubscriptionService.taskPollOutcome(
+                new icu.funkye.clever.mcp.McpServiceException(-32021, "missing capability")))
+                .isEqualTo("client_error");
+        assertThat(SubscriptionService.taskPollOutcome(
+                new icu.funkye.clever.mcp.McpServiceException(-32602, "Task not found")))
+                .isEqualTo("client_error");
+        assertThat(SubscriptionService.taskPollOutcome(
+                new icu.funkye.clever.mcp.McpServiceException(-32001, "upstream unavailable")))
+                .isEqualTo("upstream_error");
+        assertThat(SubscriptionService.taskPollOutcome(
+                new icu.funkye.clever.mcp.McpServiceException(-32603, "malformed upstream task")))
+                .isEqualTo("upstream_error");
+        assertThat(SubscriptionService.taskPollOutcome(new IllegalStateException("journal failed")))
+                .isEqualTo("internal_error");
+    }
+
+    @Test
     void taskPollCapabilityMismatchRetiresOnlyThatTaskSubscription() {
         assertThat(SubscriptionService.retiresTaskSubscription(
                 new icu.funkye.clever.mcp.McpServiceException(-32602, "Task not found"))).isTrue();

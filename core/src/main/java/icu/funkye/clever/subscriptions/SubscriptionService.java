@@ -283,7 +283,6 @@ public final class SubscriptionService implements AutoCloseable {
                 TaskProxyService.TaskObservation observation =
                         taskProxy.getObservation(params, request, serverId, leaseOwner);
                 JsonNode current = observation.task();
-                metrics.observeTask("poll", "success", pollStarted);
                 long completedAt = System.currentTimeMillis();
                 String fingerprint = TaskStatusFingerprint.of(current);
                 TaskBinding latest = tasks.get(taskId)
@@ -300,6 +299,9 @@ public final class SubscriptionService implements AutoCloseable {
                     // change. If the lease expired and was stolen during publication, the stale owner must not write
                     // its fingerprint into the new owner's lifecycle.
                     if (!tasks.updateStatusFingerprint(taskId, leaseOwner, fingerprint, completedAt)) {
+                        // The upstream poll itself succeeded, but this replica no longer owns the lifecycle after
+                        // publication. Count the attempt once as successful and let the new owner finish scheduling.
+                        metrics.observeTask("poll", "success", pollStarted);
                         continue;
                     }
                 }
@@ -308,9 +310,9 @@ public final class SubscriptionService implements AutoCloseable {
                 boolean terminal = terminalForScheduling(observation, latest.statusFingerprint());
                 Long nextPollAt = terminal ? null : saturatingAdd(completedAt, delay);
                 tasks.completePoll(taskId, leaseOwner, nextPollAt, completedAt);
+                metrics.observeTask("poll", "success", pollStarted);
             } catch (Exception | Error pollFailure) {
-                metrics.observeTask("poll", retiresTaskSubscription(pollFailure)
-                        ? "client_error" : "upstream_error", pollStarted);
+                metrics.observeTask("poll", taskPollOutcome(pollFailure), pollStarted);
                 long failedAt = System.currentTimeMillis();
                 long retryDelay = leased.pollIntervalMs() == null
                         ? defaultPollDelayMillis
@@ -361,6 +363,15 @@ public final class SubscriptionService implements AutoCloseable {
                 && event.entityId() != null
                 && !event.entityId().isBlank()
                 && taskSubscriptionCapabilityMismatch(failure);
+    }
+
+    static String taskPollOutcome(Throwable failure) {
+        if (retiresTaskSubscription(failure)) return "client_error";
+        if (failure instanceof McpServiceException service
+                && (service.code() == -32001 || service.code() == -32603)) {
+            return "upstream_error";
+        }
+        return "internal_error";
     }
 
     static boolean retiresTaskSubscription(Throwable failure) {
