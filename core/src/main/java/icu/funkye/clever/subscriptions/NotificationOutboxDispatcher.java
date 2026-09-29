@@ -24,7 +24,7 @@ public final class NotificationOutboxDispatcher implements AutoCloseable {
     private final PlatformRuntimeMetrics metrics;
     private final ScheduledExecutorService scheduler;
     private final AtomicBoolean started = new AtomicBoolean();
-    private final AtomicLong nextStatusSampleAt = new AtomicLong();
+    private final AtomicLong lastStatusSampleNanos = new AtomicLong(Long.MIN_VALUE);
     private final AtomicLong lastRunCompletedNanos = new AtomicLong();
 
     public NotificationOutboxDispatcher(
@@ -144,11 +144,18 @@ public final class NotificationOutboxDispatcher implements AutoCloseable {
     }
 
     private void sampleStatusBestEffort() {
-        long now = System.currentTimeMillis();
-        long current = nextStatusSampleAt.get();
-        if (now < current) return;
-        long next = saturatingAdd(now, settings.statusSampleInterval().toMillis());
-        if (!nextStatusSampleAt.compareAndSet(current, next)) return;
+        long nowNanos = System.nanoTime();
+        long previousSampleNanos = lastStatusSampleNanos.get();
+        if (previousSampleNanos != Long.MIN_VALUE) {
+            long elapsedNanos = nowNanos - previousSampleNanos;
+            if (elapsedNanos >= 0L
+                    && java.time.Duration.ofNanos(elapsedNanos).compareTo(settings.statusSampleInterval()) < 0) {
+                return;
+            }
+        }
+        // Gate best-effort status attempts on a monotonic clock. Wall-clock adjustments must not suppress sampling
+        // or cause an early retry; wall time is reserved for the status snapshot's observation timestamp.
+        if (!lastStatusSampleNanos.compareAndSet(previousSampleNanos, nowNanos)) return;
 
         long sampleStartedNanos = metrics.startTimer();
         try {
@@ -172,10 +179,6 @@ public final class NotificationOutboxDispatcher implements AutoCloseable {
             // dispatch tick. Freshness metrics make the retained gauges explicitly detectable as stale.
             LOG.debug("Notification outbox status sampling failed", e);
         }
-    }
-
-    private static long saturatingAdd(long left, long right) {
-        return right > 0 && left > Long.MAX_VALUE - right ? Long.MAX_VALUE : left + right;
     }
 
     @Override
