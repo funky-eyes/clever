@@ -27,11 +27,18 @@ Backlog health:
 - `clever_notification_outbox_oldest_age_seconds`
 - `clever_notification_outbox_oldest_ready_age_seconds`
 - `clever_notification_outbox_oldest_ready_age_available`
+- `clever_notification_outbox_status_sample_interval_seconds`
+- `clever_notification_outbox_status_sample_failures_total`
+- `clever_notification_outbox_status_last_success_unixtime_seconds`
 - `clever_notification_outbox_max_dispatch_attempts`
 
 `pending` and `oldest_age` include deferred poison rows. Use `ready` and `oldest_ready_age` for promotion
 performance decisions; otherwise a single old row in retry backoff can look like a growing dispatch backlog. The
 `oldest_ready_age_available` gauge is `1` when that age is known exactly for the latest sample.
+
+Backlog gauges are deliberately retained across best-effort status-query failures. Before using them for a performance
+decision, verify that the latest successful status sample is fresh. A zero
+`clever_notification_outbox_status_last_success_unixtime_seconds` means no successful sample has been recorded yet.
 
 Dispatch attempts:
 
@@ -94,6 +101,32 @@ and leave healthy rows for the next scheduler tick. The composition metric exist
 cause from sustained healthy promotion pressure; it does not change the dispatcher continuation rule.
 
 ## PromQL diagnostics
+
+Backlog-status sample age:
+
+```promql
+time() - clever_notification_outbox_status_last_success_unixtime_seconds
+```
+
+A practical freshness guard is to require the sample age to remain within a small multiple of the configured sampling
+interval, for example:
+
+```promql
+(
+  time() - clever_notification_outbox_status_last_success_unixtime_seconds
+)
+<=
+2 * clever_notification_outbox_status_sample_interval_seconds
+```
+
+Status sampling failures:
+
+```promql
+rate(clever_notification_outbox_status_sample_failures_total[5m])
+```
+
+If the freshness guard is false, treat `ready`, `deferred`, and oldest-age gauges as stale evidence rather than
+current queue pressure.
 
 Outside-fence p95 for attempts that actually acquired the publish fence:
 
@@ -228,6 +261,8 @@ Treat divisions with no traffic as no evidence rather than zero performance.
 ## Decision gate
 
 Use a sustained production-like workload. Do not make an architectural decision from one scrape or one short spike.
+Backlog-dependent branches below also require a fresh successful outbox-status sample; stale gauges are not evidence
+that current queue pressure still exists.
 
 ### Replica contention / wasted serialization
 
@@ -360,6 +395,7 @@ The test suite contains deterministic evidence for:
 - JDBC fence-phase timings whose `prepare + journal_mutation + finalize` total exactly equals fence hold;
 - fenced-empty races whose journal-mutation phase is exactly zero;
 - outside-fence samples that are one-for-one with fenced batches under single- and multi-replica burst load;
-- ready-backlog age that excludes deferred poison rows from promotion-pressure evidence.
+- ready-backlog age that excludes deferred poison rows from promotion-pressure evidence;
+- status-sample freshness and failure evidence so retained backlog gauges cannot silently masquerade as current data.
 
 These tests validate metric semantics. They are not substitutes for production latency measurements.
