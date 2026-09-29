@@ -148,6 +148,7 @@ public final class NotificationOutboxDispatcher implements AutoCloseable {
         long next = saturatingAdd(now, settings.statusSampleInterval().toMillis());
         if (!nextStatusSampleAt.compareAndSet(current, next)) return;
 
+        long sampleStartedNanos = metrics.startTimer();
         try {
             NotificationJournal.NotificationOutboxStatus status = journal.outboxStatus();
             metrics.notificationOutboxStatus(
@@ -157,7 +158,9 @@ public final class NotificationOutboxDispatcher implements AutoCloseable {
                     status.oldestCreatedAt(),
                     status.oldestReadyCreatedAt(),
                     now);
+            metrics.observeNotificationOutboxStatusSample("success", sampleStartedNanos);
         } catch (Exception e) {
+            metrics.observeNotificationOutboxStatusSample("failure", sampleStartedNanos);
             metrics.notificationOutboxStatusSampleFailed();
             // Keep the last good gauges and preserve the sampling cadence so a failing DB is not hammered by every
             // dispatch tick. Freshness metrics make the retained gauges explicitly detectable as stale.
