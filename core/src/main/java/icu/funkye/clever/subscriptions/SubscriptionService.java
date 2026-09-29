@@ -432,8 +432,8 @@ public final class SubscriptionService implements AutoCloseable {
         if (event.type() != NotificationEventType.TASK_UPDATED || event.entityId() == null) return false;
         JsonNode payload = event.payload();
         if (payload == null || !payload.isObject()) return false;
-        long upstreamUpdatedAt =
-                TaskProxyService.parseTaskTimestamp(payload.path("lastUpdatedAt").asText());
+        java.time.Instant upstreamUpdatedAt =
+                TaskProxyService.parseTaskInstant(payload.path("lastUpdatedAt").asText());
         boolean stale = tasks.runtimeObservationIsStale(event.entityId(), upstreamUpdatedAt);
         if (stale) metrics.subscriptionStaleTaskEventSuppressed();
         return stale;

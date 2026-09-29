@@ -67,7 +67,7 @@ public final class TaskProxyService {
             validateTaskShape(object, true);
             String upstreamTaskId = object.path("taskId").asText();
             long createdAt = parseCreatedAt(object.path("createdAt").asText());
-            long upstreamUpdatedAt = parseLastUpdatedAt(object.path("lastUpdatedAt").asText());
+            Instant upstreamUpdatedAt = parseTaskInstant(object.path("lastUpdatedAt").asText());
             Long expiresAt = expiry(createdAt, object.get("ttlMs"));
             Long pollIntervalMs = pollInterval(object.get("pollIntervalMs"));
             long now = System.currentTimeMillis();
@@ -206,7 +206,7 @@ public final class TaskProxyService {
                     binding.upstreamTaskId(), forwarded, request);
             ObjectNode task = requireTaskResult(result, binding);
             validateCompletedToolOutput(binding, task);
-            long upstreamUpdatedAt = parseLastUpdatedAt(task.path("lastUpdatedAt").asText());
+            Instant upstreamUpdatedAt = parseTaskInstant(task.path("lastUpdatedAt").asText());
             Long expiresAt = expiry(binding.createdAt(), task.get("ttlMs"));
             Long pollIntervalMs = pollInterval(task.get("pollIntervalMs"));
             boolean runtimeStateAccepted = tasks.updateRuntimeHintsIfNewer(
@@ -232,7 +232,7 @@ public final class TaskProxyService {
         return get(params, request, null);
     }
 
-    public record TaskObservation(JsonNode task, boolean runtimeStateAccepted, long upstreamUpdatedAt) {}
+    public record TaskObservation(JsonNode task, boolean runtimeStateAccepted, Instant upstreamUpdatedAt) {}
 
     public JsonNode update(JsonNode params, GatewayRequest request, String serverId) throws Exception {
         long started = metrics.startTimer();
@@ -436,16 +436,20 @@ public final class TaskProxyService {
         return parseTaskTimestamp(value);
     }
 
-    private static long parseLastUpdatedAt(String value) throws McpServiceException {
-        return parseTaskTimestamp(value);
-    }
-
-    public static long parseTaskTimestamp(String value) throws McpServiceException {
+    public static Instant parseTaskInstant(String value) throws McpServiceException {
         try {
-            return Instant.parse(value).toEpochMilli();
+            Instant instant = Instant.parse(value);
+            // createdAt/TTL and the compatibility version column still use epoch milliseconds. Validate the shared
+            // representable range while preserving the Instant's nanosecond fraction for ordering.
+            instant.toEpochMilli();
+            return instant;
         } catch (DateTimeParseException | ArithmeticException e) {
             throw new McpServiceException(-32603, "Upstream task timestamp is not representable as epoch milliseconds");
         }
+    }
+
+    public static long parseTaskTimestamp(String value) throws McpServiceException {
+        return parseTaskInstant(value).toEpochMilli();
     }
 
     private static Long expiry(long createdAt, JsonNode ttl) throws McpServiceException {

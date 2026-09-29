@@ -77,7 +77,7 @@ class TaskProxyServiceBindingCleanupTest {
         assertThat(rewritten.path("taskId").asText()).isEqualTo(store.createdBinding.id());
         assertThat(store.createdBinding.upstreamTaskId()).isEqualTo("upstream-1");
         assertThat(store.createdUpstreamUpdatedAt)
-                .isEqualTo(Instant.parse("2026-08-26T00:00:01Z").toEpochMilli());
+                .isEqualTo(Instant.parse("2026-08-26T00:00:01Z"));
     }
 
     @Test
@@ -217,7 +217,7 @@ class TaskProxyServiceBindingCleanupTest {
         private final TaskBinding binding;
         private String deletedId;
         private TaskBinding createdBinding;
-        private Long createdUpstreamUpdatedAt;
+        private Instant createdUpstreamUpdatedAt;
 
         private RecordingTaskStore() {
             this(null);
@@ -228,7 +228,7 @@ class TaskProxyServiceBindingCleanupTest {
         }
 
         @Override public TaskBinding create(TaskBinding binding) { createdBinding = binding; return binding; }
-        @Override public TaskBinding create(TaskBinding binding, Long upstreamUpdatedAt) {
+        @Override public TaskBinding create(TaskBinding binding, Instant upstreamUpdatedAt) {
             createdBinding = binding;
             createdUpstreamUpdatedAt = upstreamUpdatedAt;
             return binding;
