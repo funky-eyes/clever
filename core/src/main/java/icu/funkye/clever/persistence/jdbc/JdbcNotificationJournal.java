@@ -136,9 +136,23 @@ public final class JdbcNotificationJournal implements NotificationJournal {
                         logDeferredFailures(retrySummary);
                         return new NotificationOutboxDispatchResult(0, retryBatch.failures().size());
                     }
-                    // A repaired/healthy row is present. Release every outbox lock before returning to the canonical
-                    // fence -> outbox lock order.
-                    c.rollback();
+                    // Another replica can defer/delete the retry row while this transaction waits on its outbox lock.
+                    // If the locking read comes back empty, end the old transaction and re-probe from a fresh snapshot
+                    // before involving the global publish fence. Otherwise a pure poison race becomes a false
+                    // fenced-empty contention sample.
+                    if (retryBatch.entries().isEmpty() && retryBatch.failures().isEmpty()) {
+                        c.rollback();
+                        Integer refreshedFirstAttempts =
+                                firstPendingDispatchAttempts(c, System.currentTimeMillis());
+                        if (refreshedFirstAttempts == null) {
+                            c.commit();
+                            return new NotificationOutboxDispatchResult(0, 0);
+                        }
+                    } else {
+                        // A repaired/healthy row is present. Release every outbox lock before returning to the canonical
+                        // fence -> outbox lock order.
+                        c.rollback();
+                    }
                 }
 
                 // Prepare the statements used by every healthy promotion before acquiring the global publication
