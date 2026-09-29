@@ -42,6 +42,9 @@ class PlatformRuntimeMetricsTest {
         metrics.notificationOutboxDispatchRunCompleted(false);
         metrics.notificationOutboxDispatchRunCompleted(true);
         metrics.notificationOutboxDispatchRunFailed();
+        metrics.notificationOutboxDispatchBudgetExhausted(8, 8);
+        metrics.notificationOutboxDispatchBudgetExhausted(0, 8);
+        metrics.notificationOutboxDispatchBudgetExhausted(4, 8);
         metrics.observeNotificationOutboxDispatchOutsideFence(metrics.startTimer(), 0L, 0L);
         metrics.observeNotificationOutboxPublishFence(0, 0, 8, 100_000L, 200_000L);
         metrics.observeNotificationOutboxPublishFence(1, 1, 8, 200_000L, 300_000L);
@@ -112,6 +115,12 @@ class PlatformRuntimeMetricsTest {
         assertThat(text).contains("clever_notification_outbox_dispatch_runs_total{outcome=\"drained\"} 1");
         assertThat(text).contains("clever_notification_outbox_dispatch_runs_total{outcome=\"batch_budget_exhausted\"} 1");
         assertThat(text).contains("clever_notification_outbox_dispatch_runs_total{outcome=\"failure\"} 1");
+        assertThat(text).contains(
+                "clever_notification_outbox_dispatch_budget_exhaustions_total{composition=\"promoted_only\"} 1");
+        assertThat(text).contains(
+                "clever_notification_outbox_dispatch_budget_exhaustions_total{composition=\"poison_only\"} 1");
+        assertThat(text).contains(
+                "clever_notification_outbox_dispatch_budget_exhaustions_total{composition=\"mixed\"} 1");
         assertThat(text).contains("clever_notification_outbox_pending 3");
         assertThat(text).contains("clever_notification_outbox_deferred 1");
         assertThat(text).contains("clever_notification_outbox_ready 2");
