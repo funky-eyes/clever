@@ -70,6 +70,8 @@ public final class PlatformRuntimeMetrics {
     private final LongAdder subscriptionEvents = new LongAdder();
     private final LongAdder subscriptionHeartbeats = new LongAdder();
     private final AtomicInteger activeSubscriptions = new AtomicInteger();
+    private final Histogram subscriptionCursorSnapshotLatency = new Histogram();
+    private final LongAdder subscriptionCursorSnapshotFailures = new LongAdder();
     private final LongAdder notificationOutboxDispatched = new LongAdder();
     private final LongAdder notificationOutboxDispatchFailures = new LongAdder();
     private final LongAdder notificationOutboxProcessed = new LongAdder();
@@ -244,6 +246,12 @@ public final class PlatformRuntimeMetrics {
 
     public void subscriptionHeartbeat() {
         if (enabled) subscriptionHeartbeats.increment();
+    }
+
+    public void observeSubscriptionCursorSnapshot(long startedNanos, boolean success) {
+        if (!enabled) return;
+        subscriptionCursorSnapshotLatency.observe(elapsedSeconds(startedNanos));
+        if (!success) subscriptionCursorSnapshotFailures.increment();
     }
 
     public void notificationOutboxDispatched(int count) {
@@ -648,6 +656,12 @@ public final class PlatformRuntimeMetrics {
         scalarCounter(out, "clever_subscription_events_delivered_total", "Subscription notification events delivered.", subscriptionEvents.sum());
         scalarCounter(out, "clever_subscription_heartbeats_total", "Subscription keepalive heartbeats emitted.", subscriptionHeartbeats.sum());
         scalarGauge(out, "clever_subscriptions_active", "Currently active subscription streams.", activeSubscriptions.get());
+        histogram(out, "clever_subscription_cursor_snapshot_duration_seconds",
+                "Time spent establishing the durable notification cursor boundary, including JDBC connection, publication-fence wait, cursor query, and commit.",
+                subscriptionCursorSnapshotLatency);
+        scalarCounter(out, "clever_subscription_cursor_snapshot_failures_total",
+                "Subscription cursor snapshot attempts that failed before a stream was admitted.",
+                subscriptionCursorSnapshotFailures.sum());
     }
 
     private void appendNotificationOutbox(StringBuilder out) {

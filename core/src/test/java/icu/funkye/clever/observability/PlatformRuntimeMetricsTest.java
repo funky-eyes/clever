@@ -31,6 +31,8 @@ class PlatformRuntimeMetricsTest {
         metrics.subscriptionEventDelivered();
         metrics.subscriptionHeartbeat();
         metrics.subscriptionClosed();
+        metrics.observeSubscriptionCursorSnapshot(metrics.startTimer(), true);
+        metrics.observeSubscriptionCursorSnapshot(metrics.startTimer(), false);
         metrics.notificationOutboxDispatched(7);
         metrics.notificationOutboxDispatchFailed();
         metrics.observeNotificationOutboxDispatch(4, 4, metrics.startTimer());
@@ -89,6 +91,8 @@ class PlatformRuntimeMetricsTest {
         assertThat(text).contains("clever_rest_tool_oauth_token_acquisitions_total{outcome=\"success\"} 1");
         assertThat(text).contains("clever_subscriptions_active 0");
         assertThat(text).contains("clever_subscription_events_delivered_total 1");
+        assertThat(text).contains("clever_subscription_cursor_snapshot_duration_seconds_count 2");
+        assertThat(text).contains("clever_subscription_cursor_snapshot_failures_total 1");
         assertThat(text).contains("clever_notification_outbox_dispatched_total 7");
         assertThat(text).contains("clever_notification_outbox_dispatch_failures_total 1");
         assertThat(text).contains("clever_notification_outbox_dispatch_duration_seconds_count 5");

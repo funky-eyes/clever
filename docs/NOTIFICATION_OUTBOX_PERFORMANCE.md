@@ -543,6 +543,11 @@ The JDBC cursor snapshot also acquires the same publication fence as direct publ
 that acquired the fence first must commit before the cursor can advance; a publication that acquires it afterward gets
 a `published_at` no earlier than the protected cursor boundary. This closes the pre-commit publication-clock gap
 without a second journal-row update or other write amplification.
+Cursor establishment latency is exported separately as
+`clever_subscription_cursor_snapshot_duration_seconds`, with failures counted by
+`clever_subscription_cursor_snapshot_failures_total`. The histogram intentionally covers connection acquisition,
+publication-fence wait, the cursor query, and commit as one subscription-establishment boundary; it must not be read as
+outbox-promotion fence contention.
 Heartbeat cadence uses the same monotonic-duration model. Empty-journal polling sleeps for at most the smaller of the
 configured poll interval and the remaining subscription lifetime, at nanosecond precision, so a long poll interval
 cannot carry a stream past its retention fence and a sub-millisecond interval cannot collapse into a busy loop. Epoch

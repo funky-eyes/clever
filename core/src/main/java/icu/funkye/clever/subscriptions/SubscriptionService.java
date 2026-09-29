@@ -91,7 +91,15 @@ public final class SubscriptionService implements AutoCloseable {
         // Start the lifetime fence before taking the journal cursor snapshot. Any delay in latestSequence() or in
         // starting the response stream must consume, not extend, the configured retention-protected lifetime.
         long lifetimeStartedNanos = System.nanoTime();
-        long cursor = journal.latestSequence();
+        long cursorSnapshotStartedNanos = metrics.startTimer();
+        long cursor;
+        try {
+            cursor = journal.latestSequence();
+            metrics.observeSubscriptionCursorSnapshot(cursorSnapshotStartedNanos, true);
+        } catch (Exception | Error failure) {
+            metrics.observeSubscriptionCursorSnapshot(cursorSnapshotStartedNanos, false);
+            throw failure;
+        }
 
         if (active.incrementAndGet() > config.maxSubscriptions()) {
             active.decrementAndGet();
