@@ -88,8 +88,15 @@ histogram_quantile(
 )
 ```
 
-This metric is computed per dispatch attempt as `attempt elapsed - fence wait - fence hold` before histogram
-aggregation. Do not estimate it by subtracting independently aggregated p95 values; histogram quantiles are not
+This metric is computed per fenced dispatch attempt from the same elapsed-time sample used for the total
+dispatch-attempt histogram:
+
+```text
+outside = max(0, attempt elapsed - fence wait - fence hold)
+```
+
+The shared end boundary prevents metrics bookkeeping between two clock reads from leaking into the residual. Do not
+estimate outside-fence latency by subtracting independently aggregated p95 values; histogram quantiles are not
 additive.
 
 Fence wait p95:
@@ -319,6 +326,7 @@ The test suite contains deterministic evidence for:
 - poison retry batches that bypass the global publish fence;
 - first-attempt poison rows that still consume real fenced work;
 - JDBC fence-phase timings whose `prepare + journal_mutation + finalize` total exactly equals fence hold;
-- fenced-empty races whose journal-mutation phase is exactly zero.
+- fenced-empty races whose journal-mutation phase is exactly zero;
+- outside-fence samples that are one-for-one with fenced batches under single- and multi-replica burst load.
 
 These tests validate metric semantics. They are not substitutes for production latency measurements.
