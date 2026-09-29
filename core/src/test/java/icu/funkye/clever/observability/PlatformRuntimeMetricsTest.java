@@ -53,6 +53,8 @@ class PlatformRuntimeMetricsTest {
         metrics.observeNotificationOutboxPublishFencePhases(500_000L, 1_500_000L, 1_000_000L);
         metrics.notificationOutboxStatusSampleInterval(10.0d);
         metrics.notificationOutboxStatusSampleFailed();
+        metrics.observeNotificationOutboxStatusSample("success", metrics.startTimer());
+        metrics.observeNotificationOutboxStatusSample("failure", metrics.startTimer());
         metrics.observeNotificationOutboxDispatchRunDuration(500_000_000L);
         metrics.observeNotificationOutboxDispatchScheduleLag(2_000_000_000L, 1_000_000_000L);
         metrics.notificationOutboxStatus(3, 1, 7, 1_000L, 2_000L, 6_000L);
@@ -138,6 +140,10 @@ class PlatformRuntimeMetricsTest {
         assertThat(text).contains("clever_notification_outbox_oldest_ready_age_available 1");
         assertThat(text).contains("clever_notification_outbox_status_sample_interval_seconds 10.0");
         assertThat(text).contains("clever_notification_outbox_status_sample_failures_total 1");
+        assertThat(text).contains(
+                "clever_notification_outbox_status_sample_duration_seconds_count{outcome=\"success\"} 1");
+        assertThat(text).contains(
+                "clever_notification_outbox_status_sample_duration_seconds_count{outcome=\"failure\"} 1");
         assertThat(text).contains("clever_notification_outbox_status_last_success_unixtime_seconds 6.0");
         assertThat(text).contains("clever_telemetry_spans_enqueued_total 1");
         assertThat(text).contains("clever_telemetry_spans_exported_total 1");
