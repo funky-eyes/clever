@@ -27,6 +27,8 @@ class PlatformRuntimeMetricsTest {
         metrics.restToolOauth401Retry();
         metrics.restToolOauth401RetryFailed();
         metrics.observeRestToolOauthTokenAcquisition("success", metrics.startTimer());
+        metrics.taskRuntimeObservationRejected("explicit");
+        metrics.taskRuntimeObservationRejected("poll");
         metrics.subscriptionOpened();
         metrics.subscriptionEventDelivered();
         metrics.subscriptionHeartbeat();
@@ -89,6 +91,8 @@ class PlatformRuntimeMetricsTest {
         assertThat(text).contains("clever_rest_tool_oauth_401_retries_total 1");
         assertThat(text).contains("clever_rest_tool_oauth_401_retry_failures_total 1");
         assertThat(text).contains("clever_rest_tool_oauth_token_acquisitions_total{outcome=\"success\"} 1");
+        assertThat(text).contains("clever_task_runtime_observations_rejected_total{source=\"explicit\"} 1");
+        assertThat(text).contains("clever_task_runtime_observations_rejected_total{source=\"poll\"} 1");
         assertThat(text).contains("clever_subscriptions_active 0");
         assertThat(text).contains("clever_subscription_events_delivered_total 1");
         assertThat(text).contains("clever_subscription_cursor_snapshot_duration_seconds_count 2");

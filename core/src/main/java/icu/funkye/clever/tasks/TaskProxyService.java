@@ -216,6 +216,9 @@ public final class TaskProxyService {
                     pollIntervalMs,
                     System.currentTimeMillis(),
                     leaseOwner);
+            if (!runtimeStateAccepted) {
+                metrics.taskRuntimeObservationRejected(leaseOwner == null ? "explicit" : "poll");
+            }
             task.put("taskId", binding.id());
             metrics.observeTask("get", "success", started);
             return new TaskObservation(task, runtimeStateAccepted, upstreamUpdatedAt);

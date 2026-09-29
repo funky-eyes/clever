@@ -33,6 +33,7 @@ public final class PlatformRuntimeMetrics {
             "message/send", "tasks/get", "tasks/list", "tasks/cancel", "tasks/resubscribe",
             "agent/getauthenticatedextendedcard");
     private static final Set<String> TASK_OPERATIONS = Set.of("bind", "get", "update", "cancel", "poll");
+    private static final Set<String> TASK_RUNTIME_SOURCES = Set.of("explicit", "poll");
     private static final Set<String> OUTCOMES = Set.of(
             "success", "client_error", "upstream_error", "internal_error", "rejected", "cancelled", "closed");
     private static final Set<String> JDBC_OPERATIONS = Set.of(
@@ -54,6 +55,7 @@ public final class PlatformRuntimeMetrics {
     private final Map<String, Histogram> restToolLatency = new ConcurrentHashMap<>();
     private final Map<OperationKey, LongAdder> taskOperations = new ConcurrentHashMap<>();
     private final Map<String, Histogram> taskLatency = new ConcurrentHashMap<>();
+    private final Map<String, LongAdder> taskRuntimeObservationsRejected = new ConcurrentHashMap<>();
 
     private final LongAdder restToolOutputSchemaFailures = new LongAdder();
     private final LongAdder restToolOauthCacheHits = new LongAdder();
@@ -222,6 +224,12 @@ public final class PlatformRuntimeMetrics {
         taskOperations.computeIfAbsent(
                 new OperationKey(safeOperation, safeOutcome), ignored -> new LongAdder()).increment();
         taskLatency.computeIfAbsent(safeOperation, ignored -> new Histogram()).observe(elapsedSeconds(startedNanos));
+    }
+
+    public void taskRuntimeObservationRejected(String source) {
+        if (!enabled) return;
+        String safeSource = TASK_RUNTIME_SOURCES.contains(source) ? source : "other";
+        taskRuntimeObservationsRejected.computeIfAbsent(safeSource, ignored -> new LongAdder()).increment();
     }
 
     public void subscriptionOpened() {
@@ -627,6 +635,11 @@ public final class PlatformRuntimeMetrics {
         });
         histogramFamily(out, "clever_task_operation_duration_seconds", "Task operation latency in seconds.",
                 taskLatency, key -> "operation=\"" + key + "\"");
+        helpType(out, "clever_task_runtime_observations_rejected_total",
+                "Task runtime snapshots rejected by the upstream-version or poll-lease fence.", "counter");
+        sortedEntries(taskRuntimeObservationsRejected).forEach(entry -> out
+                .append("clever_task_runtime_observations_rejected_total{source=\"")
+                .append(entry.getKey()).append("\"} ").append(entry.getValue().sum()).append('\n'));
     }
 
     private void appendRestToolOauth(StringBuilder out) {

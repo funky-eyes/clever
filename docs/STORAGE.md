@@ -72,3 +72,9 @@ Subscription polling owns a durable poll lease. While that lease is active, only
 runtime state; an explicit `tasks/get` can still return its upstream response to the caller but cannot race the
 subscription's notification/fingerprint transaction boundary. Poll deadlines are tightened monotonically within the
 lease so a newer shorter cadence cannot be pushed back by a stale completion.
+
+Rejected shared-state refreshes are exported as
+`clever_task_runtime_observations_rejected_total{source="explicit|poll"}`. A non-zero value is not itself an error:
+an explicit GET is expected to be rejected while a background poll owns the durable lease, and a poll may be rejected
+when its upstream `lastUpdatedAt` is older than the persisted provider version. Sustained growth is evidence to inspect
+upstream snapshot ordering or poll contention before changing lease/cadence settings.
