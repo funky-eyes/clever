@@ -118,6 +118,10 @@ class NotificationOutboxDispatcherTest {
         String text = metrics.prometheus();
         assertThat(text).contains("clever_notification_outbox_ready 2");
         assertThat(text).contains("clever_notification_outbox_status_sample_failures_total 1");
+        assertThat(text).contains(
+                "clever_notification_outbox_status_sample_duration_seconds_count{outcome=\"success\"} 1");
+        assertThat(text).contains(
+                "clever_notification_outbox_status_sample_duration_seconds_count{outcome=\"failure\"} 1");
         assertThat(text).doesNotContain(
                 "clever_notification_outbox_status_last_success_unixtime_seconds 0\n");
         assertThat(journal.statusCalls).isEqualTo(2);
