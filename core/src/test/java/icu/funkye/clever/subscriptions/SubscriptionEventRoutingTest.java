@@ -12,6 +12,7 @@ import icu.funkye.clever.auth.WorkloadIdentity;
 import icu.funkye.clever.auth.WorkloadKind;
 import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.servers.ServerRecord;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -22,6 +23,17 @@ class SubscriptionEventRoutingTest {
     private static final Principal PRINCIPAL = Principal.bootstrap();
     private static final SubscriptionFilter TOOLS =
             new SubscriptionFilter(true, false, false, List.of(), Set.of());
+
+    @Test
+    void subscriptionDurationFenceUsesMonotonicElapsedTime() {
+        long startedNanos = 1_000_000L;
+        Duration lifetime = Duration.ofNanos(500L);
+
+        assertThat(SubscriptionService.elapsedAtLeast(startedNanos, startedNanos + 499L, lifetime)).isFalse();
+        assertThat(SubscriptionService.elapsedAtLeast(startedNanos, startedNanos + 500L, lifetime)).isTrue();
+        assertThat(SubscriptionService.elapsedAtLeast(
+                startedNanos, startedNanos + 1_000L, Duration.ofSeconds(Long.MAX_VALUE))).isFalse();
+    }
 
     @Test
     void workloadServerRevocationIsRecheckedWithoutChangingWorkloadIdentity() {
