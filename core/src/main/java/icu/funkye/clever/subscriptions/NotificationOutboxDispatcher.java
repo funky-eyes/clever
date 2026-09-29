@@ -134,10 +134,12 @@ public final class NotificationOutboxDispatcher implements AutoCloseable {
             LOG.warn("Notification outbox dispatch failed; the next scheduled run will retry", e);
         } finally {
             sampleStatusBestEffort();
-            long runCompletedNanos = System.nanoTime();
+            long measuredRunCompletedNanos = System.nanoTime();
             metrics.observeNotificationOutboxDispatchRunDuration(
-                    Math.max(0L, runCompletedNanos - runStartedNanos));
-            lastRunCompletedNanos.set(runCompletedNanos);
+                    Math.max(0L, measuredRunCompletedNanos - runStartedNanos));
+            // Start the fixed-delay cadence boundary after timing bookkeeping so the next schedule-lag sample does
+            // not attribute metrics overhead to executor/JVM scheduling.
+            lastRunCompletedNanos.set(System.nanoTime());
         }
     }
 
