@@ -671,6 +671,40 @@ class JdbcNotificationOutboxDispatchTest {
     }
 
     @Test
+    void retryProbeRefreshesEligibilityBeforeLockingOutboxRows() throws Exception {
+        insertPoison("gateway-poison-probe-delay", 1);
+        insertOutbox("gateway-healthy-probe-delay");
+        long healthyDueAt = System.currentTimeMillis() + 200L;
+        try (Connection c = dataSource.getConnection();
+             PreparedStatement ps = c.prepareStatement(
+                     "UPDATE clever_notification_outbox SET next_attempt_at=? WHERE gateway_id=?")) {
+            ps.setLong(1, healthyDueAt);
+            ps.setString(2, "gateway-healthy-probe-delay");
+            assertThat(ps.executeUpdate()).isEqualTo(1);
+        }
+        try (Connection c = dataSource.getConnection(); Statement s = c.createStatement()) {
+            assertThat(s.executeUpdate("DELETE FROM clever_notification_publish_fence WHERE id=1")).isEqualTo(1);
+        }
+
+        JdbcNotificationJournal journal = new JdbcNotificationJournal(
+                delayingRetryProbeDataSource(dataSource, 750L),
+                SecretCipher.fromBase64(Optional.empty()));
+
+        assertThatThrownBy(() -> journal.dispatchPendingBatch(10))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("publish fence row is missing");
+
+        try (Connection c = dataSource.getConnection(); Statement s = c.createStatement();
+             ResultSet rs = s.executeQuery(
+                     "SELECT dispatch_attempts FROM clever_notification_outbox "
+                             + "WHERE gateway_id='gateway-poison-probe-delay'")) {
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getInt(1)).isEqualTo(1);
+        }
+        assertThat(outboxCount()).isEqualTo(2);
+    }
+
+    @Test
     void retryProbeRollsBackBeforeFenceWhenBatchContainsHealthyRow() throws Exception {
         insertPoison("gateway-poison-mixed", 1);
         insertOutbox("gateway-healthy-mixed");
@@ -923,6 +957,65 @@ class JdbcNotificationOutboxDispatchTest {
             if (values.get(i).contains(fragment)) return i;
         }
         return -1;
+    }
+
+    private static DataSource delayingRetryProbeDataSource(
+            DataSource delegate,
+            long delayMillis) {
+        return (DataSource) Proxy.newProxyInstance(
+                JdbcNotificationOutboxDispatchTest.class.getClassLoader(),
+                new Class<?>[] {DataSource.class},
+                (proxy, method, args) -> {
+                    try {
+                        Object value = method.invoke(delegate, args);
+                        if ("getConnection".equals(method.getName()) && value instanceof Connection connection) {
+                            return delayingRetryProbeConnection(connection, delayMillis);
+                        }
+                        return value;
+                    } catch (InvocationTargetException e) {
+                        throw e.getCause();
+                    }
+                });
+    }
+
+    private static Connection delayingRetryProbeConnection(
+            Connection delegate,
+            long delayMillis) {
+        return (Connection) Proxy.newProxyInstance(
+                JdbcNotificationOutboxDispatchTest.class.getClassLoader(),
+                new Class<?>[] {Connection.class},
+                (proxy, method, args) -> {
+                    try {
+                        Object value = method.invoke(delegate, args);
+                        if ("prepareStatement".equals(method.getName())
+                                && args != null
+                                && args.length > 0
+                                && args[0] instanceof String sql
+                                && sql.contains("SELECT dispatch_attempts FROM clever_notification_outbox")
+                                && value instanceof PreparedStatement statement) {
+                            return delayingStatement(statement, delayMillis);
+                        }
+                        return value;
+                    } catch (InvocationTargetException e) {
+                        throw e.getCause();
+                    }
+                });
+    }
+
+    private static PreparedStatement delayingStatement(
+            PreparedStatement delegate,
+            long delayMillis) {
+        return (PreparedStatement) Proxy.newProxyInstance(
+                JdbcNotificationOutboxDispatchTest.class.getClassLoader(),
+                new Class<?>[] {PreparedStatement.class},
+                (proxy, method, args) -> {
+                    try {
+                        if ("executeQuery".equals(method.getName())) Thread.sleep(delayMillis);
+                        return method.invoke(delegate, args);
+                    } catch (InvocationTargetException e) {
+                        throw e.getCause();
+                    }
+                });
     }
 
     private static DataSource delayingOutboxReadDataSource(
