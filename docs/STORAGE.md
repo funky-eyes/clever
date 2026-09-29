@@ -83,3 +83,8 @@ Durable `TASK_UPDATED` delivery also re-checks the payload's upstream `lastUpdat
 `upstream_updated_at`. This is the final fence for a lease-steal race where an old poll owner entered journal
 publication before noticing that a new owner had advanced the Task. A journal event is suppressed only when its
 upstream version is strictly older; equal versions remain idempotently deliverable.
+
+Suppressed stale Task journal events are counted by
+`clever_subscription_stale_task_events_suppressed_total`. This is distinct from malformed-event drops: it is direct
+evidence that concurrent poll owners produced durable observations in an order different from upstream
+`lastUpdatedAt` ordering.

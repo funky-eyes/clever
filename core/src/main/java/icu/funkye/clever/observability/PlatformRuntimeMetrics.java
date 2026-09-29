@@ -71,6 +71,7 @@ public final class PlatformRuntimeMetrics {
     private final LongAdder subscriptionsCompleted = new LongAdder();
     private final LongAdder subscriptionEvents = new LongAdder();
     private final LongAdder subscriptionHeartbeats = new LongAdder();
+    private final LongAdder subscriptionStaleTaskEventsSuppressed = new LongAdder();
     private final AtomicInteger activeSubscriptions = new AtomicInteger();
     private final Histogram subscriptionCursorSnapshotLatency = new Histogram();
     private final LongAdder subscriptionCursorSnapshotFailures = new LongAdder();
@@ -254,6 +255,10 @@ public final class PlatformRuntimeMetrics {
 
     public void subscriptionHeartbeat() {
         if (enabled) subscriptionHeartbeats.increment();
+    }
+
+    public void subscriptionStaleTaskEventSuppressed() {
+        if (enabled) subscriptionStaleTaskEventsSuppressed.increment();
     }
 
     public void observeSubscriptionCursorSnapshot(long startedNanos, boolean success) {
@@ -668,6 +673,9 @@ public final class PlatformRuntimeMetrics {
         scalarCounter(out, "clever_subscriptions_completed_total", "Subscription streams released or completed.", subscriptionsCompleted.sum());
         scalarCounter(out, "clever_subscription_events_delivered_total", "Subscription notification events delivered.", subscriptionEvents.sum());
         scalarCounter(out, "clever_subscription_heartbeats_total", "Subscription keepalive heartbeats emitted.", subscriptionHeartbeats.sum());
+        scalarCounter(out, "clever_subscription_stale_task_events_suppressed_total",
+                "Durable Task events suppressed because their upstream lastUpdatedAt is older than persisted Task state.",
+                subscriptionStaleTaskEventsSuppressed.sum());
         scalarGauge(out, "clever_subscriptions_active", "Currently active subscription streams.", activeSubscriptions.get());
         histogram(out, "clever_subscription_cursor_snapshot_duration_seconds",
                 "Time spent establishing the durable notification cursor boundary, including JDBC connection, publication-fence wait, cursor query, and commit.",

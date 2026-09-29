@@ -32,6 +32,7 @@ class PlatformRuntimeMetricsTest {
         metrics.subscriptionOpened();
         metrics.subscriptionEventDelivered();
         metrics.subscriptionHeartbeat();
+        metrics.subscriptionStaleTaskEventSuppressed();
         metrics.subscriptionClosed();
         metrics.observeSubscriptionCursorSnapshot(metrics.startTimer(), true);
         metrics.observeSubscriptionCursorSnapshot(metrics.startTimer(), false);
@@ -95,6 +96,7 @@ class PlatformRuntimeMetricsTest {
         assertThat(text).contains("clever_task_runtime_observations_rejected_total{source=\"poll\"} 1");
         assertThat(text).contains("clever_subscriptions_active 0");
         assertThat(text).contains("clever_subscription_events_delivered_total 1");
+        assertThat(text).contains("clever_subscription_stale_task_events_suppressed_total 1");
         assertThat(text).contains("clever_subscription_cursor_snapshot_duration_seconds_count 2");
         assertThat(text).contains("clever_subscription_cursor_snapshot_failures_total 1");
         assertThat(text).contains("clever_notification_outbox_dispatched_total 7");

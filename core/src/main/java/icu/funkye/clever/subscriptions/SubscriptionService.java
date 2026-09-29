@@ -434,7 +434,9 @@ public final class SubscriptionService implements AutoCloseable {
         if (payload == null || !payload.isObject()) return false;
         long upstreamUpdatedAt =
                 TaskProxyService.parseTaskTimestamp(payload.path("lastUpdatedAt").asText());
-        return tasks.runtimeObservationIsStale(event.entityId(), upstreamUpdatedAt);
+        boolean stale = tasks.runtimeObservationIsStale(event.entityId(), upstreamUpdatedAt);
+        if (stale) metrics.subscriptionStaleTaskEventSuppressed();
+        return stale;
     }
 
     static boolean matches(NotificationEvent event, SubscriptionFilter filter, Principal principal, String serverId) {
