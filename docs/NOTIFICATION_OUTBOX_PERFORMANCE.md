@@ -29,6 +29,7 @@ Backlog health:
 - `clever_notification_outbox_oldest_ready_age_available`
 - `clever_notification_outbox_status_sample_interval_seconds`
 - `clever_notification_outbox_status_sample_failures_total`
+- `clever_notification_outbox_status_sample_duration_seconds{outcome=...}`
 - `clever_notification_outbox_status_last_success_unixtime_seconds`
 - `clever_notification_outbox_max_dispatch_attempts`
 
@@ -127,8 +128,20 @@ Status sampling failures:
 rate(clever_notification_outbox_status_sample_failures_total[5m])
 ```
 
+Status-sample p95 by outcome:
+
+```promql
+histogram_quantile(
+  0.95,
+  sum by (outcome, le) (
+    rate(clever_notification_outbox_status_sample_duration_seconds_bucket[5m])
+  )
+)
+```
+
 If the freshness guard is false, treat `ready`, `deferred`, and oldest-age gauges as stale evidence rather than
-current queue pressure.
+current queue pressure. If status-sample latency is material relative to full dispatcher-run duration, investigate the
+status query before attributing cadence pressure to promotion work.
 
 Outside-fence p95 for attempts that actually acquired the publish fence:
 
@@ -402,8 +415,9 @@ AND (
 
 Interpret the two cadence components separately:
 
-- high run duration with low schedule lag: the dispatcher itself is occupying the cycle; use attempt, fence, phase,
-  poison-composition, and status-sampling evidence to locate the work;
+- high run duration with low schedule lag: the dispatcher itself is occupying the cycle; compare
+  `status_sample_duration` with dispatch-attempt/fence/phase evidence before deciding whether the time is promotion
+  work or backlog-status sampling;
 - low run duration with high schedule lag: investigate executor starvation, long JVM pauses, host/container CPU
   throttling, or other runtime scheduling pressure.
 
@@ -463,6 +477,7 @@ The test suite contains deterministic evidence for:
 - ready-backlog age that excludes deferred poison rows from promotion-pressure evidence;
 - status-sample freshness and failure evidence so retained backlog gauges cannot silently masquerade as current data;
 - full dispatcher-run duration plus fixed-delay scheduler lag, with boundaries matching
-  `scheduleWithFixedDelay` cadence semantics and remaining independent from dispatch-attempt outside-fence time.
+  `scheduleWithFixedDelay` cadence semantics and remaining independent from dispatch-attempt outside-fence time;
+- status-sample success/failure latency so slow backlog diagnostics can be separated from promotion-path work.
 
 These tests validate metric semantics. They are not substitutes for production latency measurements.
