@@ -132,21 +132,22 @@ public final class SubscriptionService implements AutoCloseable {
 
     private void runStream(GatewayStreamSink sink, JsonNode requestId, JsonNode requestMeta,
                            ObjectNode acknowledgement, SubscriptionFilter filter, GatewayRequest originalRequest,
-                           Principal initialPrincipal, String serverId, long initialCursor, String leaseOwner)
+                           Principal initialPrincipal, String serverId, long initialCursor, long lifetimeStartedNanos,
+                           String leaseOwner)
             throws Exception {
         sink.write(sse(acknowledgement));
         long cursor = initialCursor;
         LinkedHashSet<String> activeTaskIds = new LinkedHashSet<>(filter.taskIds());
-        long started = System.currentTimeMillis();
-        long deadline = saturatingAdd(started, config.subscriptionMaxLifetime().toMillis());
-        long nextHeartbeat = saturatingAdd(started, config.subscriptionHeartbeatInterval().toMillis());
+        long lastHeartbeatNanos = System.nanoTime();
 
         while (sink.isOpen()) {
-            long now = System.currentTimeMillis();
-            if (closing.get() || now >= deadline) {
+            long loopNanos = System.nanoTime();
+            if (closing.get()
+                    || elapsedAtLeast(lifetimeStartedNanos, loopNanos, config.subscriptionMaxLifetime())) {
                 sink.write(sse(gracefulResult(requestId)));
                 return;
             }
+            long now = System.currentTimeMillis();
 
             GatewayRequest currentRequest = reauthenticate(originalRequest, initialPrincipal);
             requireServerScope(currentRequest.principal(), serverId);
