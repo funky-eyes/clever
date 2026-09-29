@@ -217,7 +217,6 @@ public final class JdbcNotificationJournal implements NotificationJournal {
 
     @Override
     public NotificationOutboxStatus outboxStatus() throws Exception {
-        long now = System.currentTimeMillis();
         try (Connection c = dataSource.getConnection();
              PreparedStatement ps = c.prepareStatement(
                      "SELECT COUNT(*),"
@@ -226,8 +225,12 @@ public final class JdbcNotificationJournal implements NotificationJournal {
                              + "MIN(created_at),"
                              + "MIN(CASE WHEN next_attempt_at<=? THEN created_at END) "
                              + "FROM clever_notification_outbox")) {
-            ps.setLong(1, now);
-            ps.setLong(2, now);
+            // Capture the logical observation boundary immediately before executing the status query, after
+            // connection acquisition and statement preparation. The same timestamp drives ready/deferred
+            // classification and is returned with the snapshot so downstream freshness/age evidence stays coherent.
+            long observedAt = System.currentTimeMillis();
+            ps.setLong(1, observedAt);
+            ps.setLong(2, observedAt);
             try (ResultSet rs = ps.executeQuery()) {
                 if (!rs.next()) throw new IllegalStateException("notification outbox status returned no row");
                 long pending = rs.getLong(1);
@@ -242,7 +245,8 @@ public final class JdbcNotificationJournal implements NotificationJournal {
                         deferred,
                         maxDispatchAttempts,
                         oldestCreatedAt,
-                        oldestReadyCreatedAt);
+                        oldestReadyCreatedAt,
+                        observedAt);
             }
         }
     }
