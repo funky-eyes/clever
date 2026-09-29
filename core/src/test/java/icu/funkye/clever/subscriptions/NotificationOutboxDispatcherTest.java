@@ -41,6 +41,8 @@ class NotificationOutboxDispatcherTest {
         String text = metrics.prometheus();
         assertThat(text).contains(
                 "clever_notification_outbox_dispatch_runs_total{outcome=\"batch_budget_exhausted\"} 1");
+        assertThat(text).contains(
+                "clever_notification_outbox_dispatch_budget_exhaustions_total{composition=\"promoted_only\"} 1");
         assertThat(text).doesNotContain("clever_notification_outbox_dispatch_runs_total{outcome=\"drained\"}");
         assertThat(text).contains("clever_notification_outbox_dispatch_max_batches_per_run 3");
         dispatcher.close();
@@ -230,11 +232,65 @@ class NotificationOutboxDispatcherTest {
         RecordingJournal journal = new RecordingJournal(
                 result(0, 4),
                 result(1, 1));
+        PlatformRuntimeMetrics metrics = new PlatformRuntimeMetrics();
         NotificationOutboxDispatcher dispatcher = new NotificationOutboxDispatcher(
-                journal, new NotificationOutboxDispatcherSettings(Duration.ofSeconds(1), 4, 4));
+                journal,
+                new NotificationOutboxDispatcherSettings(Duration.ofSeconds(1), 4, 4),
+                metrics);
 
         assertThat(dispatcher.runOnce()).isEqualTo(1);
         assertThat(journal.dispatchCalls).isEqualTo(2);
+        String text = metrics.prometheus();
+        assertThat(text).contains("clever_notification_outbox_dispatch_runs_total{outcome=\"drained\"} 1");
+        assertThat(text).doesNotContain("clever_notification_outbox_dispatch_budget_exhaustions_total{");
+        dispatcher.close();
+    }
+
+    @Test
+    void poisonOnlyFullBatchesReportPoisonBudgetExhaustion() throws Exception {
+        RecordingJournal journal = new RecordingJournal(
+                result(0, 4),
+                result(0, 4),
+                result(1, 1));
+        PlatformRuntimeMetrics metrics = new PlatformRuntimeMetrics();
+        NotificationOutboxDispatcher dispatcher = new NotificationOutboxDispatcher(
+                journal,
+                new NotificationOutboxDispatcherSettings(Duration.ofSeconds(1), 4, 2),
+                metrics);
+
+        assertThat(dispatcher.runOnce()).isZero();
+        assertThat(journal.dispatchCalls).isEqualTo(2);
+        String text = metrics.prometheus();
+        assertThat(text).contains(
+                "clever_notification_outbox_dispatch_runs_total{outcome=\"batch_budget_exhausted\"} 1");
+        assertThat(text).contains(
+                "clever_notification_outbox_dispatch_budget_exhaustions_total{composition=\"poison_only\"} 1");
+        assertThat(text).doesNotContain(
+                "clever_notification_outbox_dispatch_budget_exhaustions_total{composition=\"promoted_only\"}");
+        dispatcher.close();
+    }
+
+    @Test
+    void mixedFullBatchesReportMixedBudgetExhaustion() throws Exception {
+        RecordingJournal journal = new RecordingJournal(
+                result(0, 4),
+                result(4, 4),
+                result(1, 1));
+        PlatformRuntimeMetrics metrics = new PlatformRuntimeMetrics();
+        NotificationOutboxDispatcher dispatcher = new NotificationOutboxDispatcher(
+                journal,
+                new NotificationOutboxDispatcherSettings(Duration.ofSeconds(1), 4, 2),
+                metrics);
+
+        assertThat(dispatcher.runOnce()).isEqualTo(4);
+        assertThat(journal.dispatchCalls).isEqualTo(2);
+        String text = metrics.prometheus();
+        assertThat(text).contains(
+                "clever_notification_outbox_dispatch_budget_exhaustions_total{composition=\"mixed\"} 1");
+        assertThat(text).doesNotContain(
+                "clever_notification_outbox_dispatch_budget_exhaustions_total{composition=\"poison_only\"}");
+        assertThat(text).doesNotContain(
+                "clever_notification_outbox_dispatch_budget_exhaustions_total{composition=\"promoted_only\"}");
         dispatcher.close();
     }
 
