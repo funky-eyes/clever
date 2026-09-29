@@ -258,7 +258,8 @@ public final class JdbcNotificationJournal implements NotificationJournal {
                              + "SUM(CASE WHEN next_attempt_at>? THEN 1 ELSE 0 END),"
                              + "COALESCE(MAX(dispatch_attempts),0),"
                              + "MIN(created_at),"
-                             + "MIN(CASE WHEN next_attempt_at<=? THEN created_at END) "
+                             + "MIN(CASE WHEN next_attempt_at<=? THEN "
+                              + "CASE WHEN next_attempt_at>created_at THEN next_attempt_at ELSE created_at END END) "
                              + "FROM clever_notification_outbox")) {
             // Capture the logical observation boundary immediately before executing the status query, after
             // connection acquisition and statement preparation. The same timestamp drives ready/deferred
@@ -274,13 +275,13 @@ public final class JdbcNotificationJournal implements NotificationJournal {
                 long oldest = rs.getLong(4);
                 Long oldestCreatedAt = rs.wasNull() ? null : oldest;
                 long oldestReady = rs.getLong(5);
-                Long oldestReadyCreatedAt = rs.wasNull() ? null : oldestReady;
+                Long oldestReadySince = rs.wasNull() ? null : oldestReady;
                 return new NotificationOutboxStatus(
                         pending,
                         deferred,
                         maxDispatchAttempts,
                         oldestCreatedAt,
-                        oldestReadyCreatedAt,
+                        oldestReadySince,
                         observedAt);
             }
         }
