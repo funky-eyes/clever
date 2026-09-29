@@ -153,17 +153,17 @@ public final class NotificationOutboxDispatcher implements AutoCloseable {
         long sampleStartedNanos = metrics.startTimer();
         try {
             NotificationJournal.NotificationOutboxStatus status = journal.outboxStatus();
-            // A sample is only successful once the status query has completed. Use the completion wall-clock for
-            // freshness and age evidence so slow status SQL cannot make a successful sample look older than it is
-            // while simultaneously understating the age of the rows returned by that query.
-            long sampledAt = System.currentTimeMillis();
+            long completedAt = System.currentTimeMillis();
+            // JDBC journals return the exact wall-clock used to classify ready/deferred rows. Compatibility journals
+            // without an observation timestamp fall back to successful query completion.
+            long observedAt = status.observedAt() == null ? completedAt : status.observedAt();
             metrics.notificationOutboxStatus(
                     status.pending(),
                     status.deferred(),
                     status.maxDispatchAttempts(),
                     status.oldestCreatedAt(),
                     status.oldestReadyCreatedAt(),
-                    sampledAt);
+                    observedAt);
             metrics.observeNotificationOutboxStatusSample("success", sampleStartedNanos);
         } catch (Exception e) {
             metrics.observeNotificationOutboxStatusSample("failure", sampleStartedNanos);
