@@ -10,13 +10,17 @@ import icu.funkye.clever.persistence.JdbcSchemaMigrator;
 import icu.funkye.clever.persistence.StandardDatabaseDialect;
 import icu.funkye.clever.persistence.jdbc.JdbcNotificationJournal;
 import icu.funkye.clever.security.SecretCipher;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.Statement;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Base64;
+import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -24,6 +28,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import javax.crypto.Cipher;
+import javax.sql.DataSource;
 import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
 import org.junit.jupiter.api.AfterEach;
@@ -79,6 +84,27 @@ class JdbcNotificationOutboxDispatchTest {
         assertThat(events).hasSize(1);
         assertThat(events.getFirst().type()).isEqualTo(NotificationEventType.TOOLS_LIST_CHANGED);
         assertThat(events.getFirst().gatewayId()).isEqualTo("gateway-1");
+    }
+
+    @Test
+    void fenceStatementIsPreparedBeforeTimedAcquisitionPath() throws Exception {
+        insertOutbox("gateway-fence-prepare-order");
+        List<String> preparedSql = new ArrayList<>();
+        JdbcNotificationJournal journal = new JdbcNotificationJournal(
+                recordingDataSource(dataSource, preparedSql),
+                SecretCipher.fromBase64(Optional.empty()));
+
+        NotificationJournal.NotificationOutboxDispatchResult result = journal.dispatchPendingBatch(10);
+
+        assertThat(result.dispatched()).isEqualTo(1);
+        int fencePrepare = preparedSql.indexOf(
+                "SELECT id FROM clever_notification_publish_fence WHERE id=1 FOR UPDATE");
+        int outboxLockPrepare = indexContaining(
+                preparedSql,
+                "FROM clever_notification_outbox WHERE next_attempt_at<=? ORDER BY next_attempt_at,id LIMIT ? FOR UPDATE");
+        assertThat(fencePrepare).isGreaterThanOrEqualTo(0);
+        assertThat(outboxLockPrepare).isGreaterThanOrEqualTo(0);
+        assertThat(fencePrepare).isLessThan(outboxLockPrepare);
     }
 
     @Test
@@ -736,6 +762,49 @@ class JdbcNotificationOutboxDispatchTest {
 
         assertThatThrownBy(() -> first.dispatchPending(10)).isInstanceOf(Exception.class);
         assertThat(outboxCount()).isEqualTo(1);
+    }
+
+    private static int indexContaining(List<String> values, String fragment) {
+        for (int i = 0; i < values.size(); i++) {
+            if (values.get(i).contains(fragment)) return i;
+        }
+        return -1;
+    }
+
+    private static DataSource recordingDataSource(DataSource delegate, List<String> preparedSql) {
+        return (DataSource) Proxy.newProxyInstance(
+                DataSource.class.getClassLoader(),
+                new Class<?>[] {DataSource.class},
+                (proxy, method, args) -> {
+                    try {
+                        Object value = method.invoke(delegate, args);
+                        if ("getConnection".equals(method.getName()) && value instanceof Connection connection) {
+                            return recordingConnection(connection, preparedSql);
+                        }
+                        return value;
+                    } catch (InvocationTargetException e) {
+                        throw e.getCause();
+                    }
+                });
+    }
+
+    private static Connection recordingConnection(Connection delegate, List<String> preparedSql) {
+        return (Connection) Proxy.newProxyInstance(
+                Connection.class.getClassLoader(),
+                new Class<?>[] {Connection.class},
+                (proxy, method, args) -> {
+                    if ("prepareStatement".equals(method.getName())
+                            && args != null
+                            && args.length > 0
+                            && args[0] instanceof String sql) {
+                        preparedSql.add(sql.replaceAll("\\s+", " ").trim());
+                    }
+                    try {
+                        return method.invoke(delegate, args);
+                    } catch (InvocationTargetException e) {
+                        throw e.getCause();
+                    }
+                });
     }
 
     private static String legacyEnvelope(byte[] key, String plaintext) throws Exception {
