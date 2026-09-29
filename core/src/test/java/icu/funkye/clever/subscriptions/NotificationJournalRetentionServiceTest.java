@@ -37,6 +37,29 @@ class NotificationJournalRetentionServiceTest {
     }
 
     @Test
+    void fractionalMillisecondRetentionRoundsUpInsteadOfDeletingEarly() throws Exception {
+        RecordingJournal journal = new RecordingJournal(0);
+        NotificationJournalRetentionService service = new NotificationJournalRetentionService(
+                journal, Duration.ofNanos(500_000L), Duration.ofMillis(1),
+                4, 1, () -> 1_000L);
+
+        assertThat(service.runOnce()).isZero();
+        assertThat(journal.lastCutoff).isEqualTo(999L);
+        service.close();
+    }
+
+    @Test
+    void fractionalMillisecondScheduleIntervalRemainsPositive() {
+        RecordingJournal journal = new RecordingJournal(0);
+        NotificationJournalRetentionService service = new NotificationJournalRetentionService(
+                journal, Duration.ofSeconds(30), Duration.ofNanos(500_000L),
+                4, 1, () -> 1_000L);
+
+        service.start();
+        service.close();
+    }
+
+    @Test
     void invalidDeleteCountFailsClosed() {
         RecordingJournal journal = new RecordingJournal(5);
         NotificationJournalRetentionService service = new NotificationJournalRetentionService(
