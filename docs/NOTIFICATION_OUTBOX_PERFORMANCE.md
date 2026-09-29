@@ -280,6 +280,10 @@ previous run duration
 + scheduler lag
 ```
 
+The scheduler uses the full configured `Duration` at nanosecond precision, matching the interval used by schedule-lag
+accounting; sub-millisecond intervals are therefore not truncated to zero or silently measured against a different
+configured delay.
+
 The run-duration boundary includes dispatch work and best-effort status sampling because both complete before
 `scheduleWithFixedDelay` starts its configured delay.
 
