@@ -104,10 +104,13 @@ public final class JdbcNotificationJournal implements NotificationJournal {
     @Override
     public NotificationOutboxDispatchResult dispatchPendingBatch(int limit) throws Exception {
         if (limit <= 0) return new NotificationOutboxDispatchResult(0, 0);
-        long now = System.currentTimeMillis();
         try (Connection c = dataSource.getConnection()) {
             boolean previousAutoCommit = c.getAutoCommit();
             c.setAutoCommit(false);
+            // Eligibility is evaluated only after connection acquisition and transaction setup. A saturated pool or
+            // slow connection reset must not leave this run using a stale due-row cutoff captured before it could
+            // actually query the outbox.
+            long now = System.currentTimeMillis();
             try {
                 // Avoid taking the global publication fence on every idle scheduler tick. Deferred poison rows are
                 // deliberately excluded until their retry time, allowing later healthy rows to make progress.
