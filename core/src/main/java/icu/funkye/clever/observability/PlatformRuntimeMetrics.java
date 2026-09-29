@@ -421,7 +421,7 @@ public final class PlatformRuntimeMetrics {
             long deferred,
             long maxDispatchAttempts,
             Long oldestCreatedAt,
-            Long oldestReadyCreatedAt,
+            Long oldestReadySince,
             long sampledAt) {
         if (!enabled) return;
         long normalizedPending = Math.max(0L, pending);
@@ -431,9 +431,9 @@ public final class PlatformRuntimeMetrics {
                 normalizedPending == 0 ? 0L : Math.max(0L, maxDispatchAttempts);
         long ageMillis = normalizedPending <= 0 || oldestCreatedAt == null
                 ? 0L : Math.max(0L, sampledAt - oldestCreatedAt);
-        boolean oldestReadyAgeAvailable = ready == 0 || oldestReadyCreatedAt != null;
-        long readyAgeMillis = ready == 0 || oldestReadyCreatedAt == null
-                ? 0L : Math.max(0L, sampledAt - oldestReadyCreatedAt);
+        boolean oldestReadyAgeAvailable = ready == 0 || oldestReadySince != null;
+        long readyAgeMillis = ready == 0 || oldestReadySince == null
+                ? 0L : Math.max(0L, sampledAt - oldestReadySince);
         notificationOutboxStatus = new NotificationOutboxStatusSnapshot(
                 normalizedPending,
                 normalizedDeferred,
@@ -739,7 +739,7 @@ public final class PlatformRuntimeMetrics {
                 "Age in seconds of the oldest pending durable notification outbox row, including deferred rows.",
                 status.oldestAgeMillis() / 1000.0d);
         scalarGauge(out, "clever_notification_outbox_oldest_ready_age_seconds",
-                "Age in seconds of the oldest due notification outbox row eligible for immediate dispatch.",
+                "Time in seconds that the oldest due notification outbox row has been continuously eligible for immediate dispatch.",
                 status.oldestReadyAgeMillis() / 1000.0d);
         scalarGauge(out, "clever_notification_outbox_oldest_ready_age_available",
                 "Whether oldest-ready notification outbox age is known exactly for the latest status sample.",
