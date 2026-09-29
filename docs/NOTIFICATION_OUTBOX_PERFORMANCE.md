@@ -77,6 +77,7 @@ Dispatcher budget and cadence:
 - `clever_notification_outbox_dispatch_batch_size`
 - `clever_notification_outbox_dispatch_max_batches_per_run`
 - `clever_notification_outbox_dispatch_interval_seconds`
+- `clever_notification_outbox_dispatch_run_duration_seconds`
 - `clever_notification_outbox_dispatch_schedule_lag_seconds`
 - `clever_notification_outbox_dispatch_runs_total{outcome=...}`
 - `clever_notification_outbox_dispatch_budget_exhaustions_total{composition=...}`
@@ -236,6 +237,28 @@ sum by (composition) (
 )
 ```
 
+Dispatcher run-duration p95:
+
+```promql
+histogram_quantile(
+  0.95,
+  sum by (le) (
+    rate(clever_notification_outbox_dispatch_run_duration_seconds_bucket[5m])
+  )
+)
+```
+
+For fixed-delay scheduling, the start-to-start cadence is approximately:
+
+```text
+previous run duration
++ configured dispatch interval
++ scheduler lag
+```
+
+The run-duration boundary includes dispatch work and best-effort status sampling because both complete before
+`scheduleWithFixedDelay` starts its configured delay.
+
 Dispatcher schedule-lag p95:
 
 ```promql
@@ -369,16 +392,23 @@ Candidate next step:
 Evidence pattern:
 
 ```text
-schedule-lag p95 is material relative to the configured interval
-AND ready backlog / oldest-ready age grows
+ready backlog / oldest-ready age grows
 AND status evidence is fresh
+AND (
+  dispatcher run-duration p95 is material
+  OR schedule-lag p95 is material relative to the configured interval
+)
 ```
 
-Candidate next step:
+Interpret the two cadence components separately:
 
-- investigate executor starvation, long JVM pauses, host/container CPU throttling, or other runtime scheduling pressure;
-- do not attribute this delay to JDBC connection acquisition or the publish fence, because the lag is measured before
-  the next run starts.
+- high run duration with low schedule lag: the dispatcher itself is occupying the cycle; use attempt, fence, phase,
+  poison-composition, and status-sampling evidence to locate the work;
+- low run duration with high schedule lag: investigate executor starvation, long JVM pauses, host/container CPU
+  throttling, or other runtime scheduling pressure.
+
+Do not attribute schedule lag to JDBC connection acquisition or the publish fence, because lag is measured after the
+previous run completed and before the next run starts.
 
 ### Work is slow outside the publication fence
 
@@ -432,6 +462,7 @@ The test suite contains deterministic evidence for:
 - outside-fence samples that are one-for-one with fenced batches under single- and multi-replica burst load;
 - ready-backlog age that excludes deferred poison rows from promotion-pressure evidence;
 - status-sample freshness and failure evidence so retained backlog gauges cannot silently masquerade as current data;
-- fixed-delay scheduler lag measured independently from dispatch-attempt outside-fence time.
+- full dispatcher-run duration plus fixed-delay scheduler lag, with boundaries matching
+  `scheduleWithFixedDelay` cadence semantics and remaining independent from dispatch-attempt outside-fence time.
 
 These tests validate metric semantics. They are not substitutes for production latency measurements.
