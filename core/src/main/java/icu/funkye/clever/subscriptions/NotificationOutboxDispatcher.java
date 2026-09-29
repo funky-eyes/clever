@@ -25,6 +25,7 @@ public final class NotificationOutboxDispatcher implements AutoCloseable {
     private final ScheduledExecutorService scheduler;
     private final AtomicBoolean started = new AtomicBoolean();
     private final AtomicLong nextStatusSampleAt = new AtomicLong();
+    private final AtomicLong lastRunCompletedNanos = new AtomicLong();
 
     public NotificationOutboxDispatcher(
             NotificationJournal journal, NotificationOutboxDispatcherSettings settings) {
@@ -114,6 +115,13 @@ public final class NotificationOutboxDispatcher implements AutoCloseable {
     }
 
     void runSafely() {
+        long runStartedNanos = System.nanoTime();
+        long previousRunCompletedNanos = lastRunCompletedNanos.get();
+        if (previousRunCompletedNanos > 0L) {
+            metrics.observeNotificationOutboxDispatchScheduleLag(
+                    Math.max(0L, runStartedNanos - previousRunCompletedNanos),
+                    settings.interval().toNanos());
+        }
         try {
             int dispatched = runOnce();
             metrics.notificationOutboxDispatched(dispatched);
@@ -126,6 +134,7 @@ public final class NotificationOutboxDispatcher implements AutoCloseable {
             LOG.warn("Notification outbox dispatch failed; the next scheduled run will retry", e);
         } finally {
             sampleStatusBestEffort();
+            lastRunCompletedNanos.set(System.nanoTime());
         }
     }
 
