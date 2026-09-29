@@ -90,6 +90,55 @@ class JdbcSchemaMigratorTest {
     }
 
     @Test
+    void migration21BackfillsTaskRuntimeVersionWithFloorSemantics() throws Exception {
+        DataSource ds = dataSource(
+                "jdbc:h2:mem:schema-task-runtime-precision;MODE=PostgreSQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE");
+        JdbcSchemaMigrator migrator = new JdbcSchemaMigrator(ds, StandardDatabaseDialect.POSTGRESQL);
+        migrator.migrate();
+
+        try (Connection c = ds.getConnection(); Statement s = c.createStatement()) {
+            s.executeUpdate("""
+                    INSERT INTO clever_provider_task_binding
+                    (id,provider_type,provider_id,provider_task_id_enc,source_method,required_permission,visibility,
+                     created_at,updated_at,upstream_updated_at)
+                    VALUES ('task-positive','mcp_gateway','g1','opaque','tools/call','tools.execute','public',
+                            1,1,1001)
+                    """);
+            s.executeUpdate("""
+                    INSERT INTO clever_provider_task_binding
+                    (id,provider_type,provider_id,provider_task_id_enc,source_method,required_permission,visibility,
+                     created_at,updated_at,upstream_updated_at)
+                    VALUES ('task-negative','mcp_gateway','g1','opaque','tools/call','tools.execute','public',
+                            1,1,-1)
+                    """);
+            assertThat(s.executeUpdate(
+                    "DELETE FROM clever_schema_migration WHERE module_id='core' AND version=21")).isEqualTo(1);
+            assertThat(s.executeUpdate(
+                    "DELETE FROM clever_schema_version WHERE version=21")).isEqualTo(1);
+        }
+
+        migrator.migrate();
+
+        try (Connection c = ds.getConnection();
+             var ps = c.prepareStatement(
+                     "SELECT upstream_updated_at_seconds,upstream_updated_at_nanos"
+                             + " FROM clever_provider_task_binding WHERE id=?")) {
+            ps.setString(1, "task-positive");
+            try (ResultSet rs = ps.executeQuery()) {
+                assertThat(rs.next()).isTrue();
+                assertThat(rs.getLong(1)).isEqualTo(1L);
+                assertThat(rs.getInt(2)).isEqualTo(1_000_000);
+            }
+            ps.setString(1, "task-negative");
+            try (ResultSet rs = ps.executeQuery()) {
+                assertThat(rs.next()).isTrue();
+                assertThat(rs.getLong(1)).isEqualTo(-1L);
+                assertThat(rs.getInt(2)).isEqualTo(999_000_000);
+            }
+        }
+    }
+
+    @Test
     void longResourceUriUniquenessUsesFixedWidthHash() throws Exception {
         DataSource ds = dataSource("jdbc:h2:mem:schema-long-uri;MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE");
         new JdbcSchemaMigrator(ds, StandardDatabaseDialect.MYSQL).migrate();

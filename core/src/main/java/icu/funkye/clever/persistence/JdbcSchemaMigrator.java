@@ -728,19 +728,28 @@ public final class JdbcSchemaMigrator {
             throws SQLException {
         ensureColumn(connection, table, "upstream_updated_at_seconds", "BIGINT");
         ensureColumn(connection, table, "upstream_updated_at_nanos", "INTEGER");
+
+        ArrayList<String> ids = new ArrayList<>();
+        ArrayList<Long> millisValues = new ArrayList<>();
         try (PreparedStatement select = connection.prepareStatement(
                      "SELECT id,upstream_updated_at FROM " + table
                              + " WHERE upstream_updated_at IS NOT NULL AND upstream_updated_at_seconds IS NULL");
-             ResultSet rows = select.executeQuery();
-             PreparedStatement update = connection.prepareStatement(
-                     "UPDATE " + table
-                             + " SET upstream_updated_at_seconds=?,upstream_updated_at_nanos=?"
-                             + " WHERE id=? AND upstream_updated_at_seconds IS NULL")) {
+             ResultSet rows = select.executeQuery()) {
             while (rows.next()) {
-                long millis = rows.getLong("upstream_updated_at");
+                ids.add(rows.getString("id"));
+                millisValues.add(rows.getLong("upstream_updated_at"));
+            }
+        }
+
+        try (PreparedStatement update = connection.prepareStatement(
+                "UPDATE " + table
+                        + " SET upstream_updated_at_seconds=?,upstream_updated_at_nanos=?"
+                        + " WHERE id=? AND upstream_updated_at_seconds IS NULL")) {
+            for (int i = 0; i < ids.size(); i++) {
+                long millis = millisValues.get(i);
                 update.setLong(1, Math.floorDiv(millis, 1_000L));
                 update.setInt(2, (int) (Math.floorMod(millis, 1_000L) * 1_000_000L));
-                update.setString(3, rows.getString("id"));
+                update.setString(3, ids.get(i));
                 update.addBatch();
             }
             update.executeBatch();
