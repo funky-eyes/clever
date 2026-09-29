@@ -51,6 +51,8 @@ class PlatformRuntimeMetricsTest {
         metrics.observeNotificationOutboxPublishFence(2, 4, 8, 1_000_000L, 2_000_000L);
         metrics.observeNotificationOutboxPublishFence(8, 8, 8, 2_000_000L, 3_000_000L);
         metrics.observeNotificationOutboxPublishFencePhases(500_000L, 1_500_000L, 1_000_000L);
+        metrics.notificationOutboxStatusSampleInterval(10.0d);
+        metrics.notificationOutboxStatusSampleFailed();
         metrics.notificationOutboxStatus(3, 1, 7, 1_000L, 2_000L, 6_000L);
         metrics.telemetrySpanEnqueued();
         metrics.telemetrySpansExported(1);
@@ -128,6 +130,9 @@ class PlatformRuntimeMetricsTest {
         assertThat(text).contains("clever_notification_outbox_oldest_age_seconds 5");
         assertThat(text).contains("clever_notification_outbox_oldest_ready_age_seconds 4");
         assertThat(text).contains("clever_notification_outbox_oldest_ready_age_available 1");
+        assertThat(text).contains("clever_notification_outbox_status_sample_interval_seconds 10.0");
+        assertThat(text).contains("clever_notification_outbox_status_sample_failures_total 1");
+        assertThat(text).contains("clever_notification_outbox_status_last_success_unixtime_seconds 6.0");
         assertThat(text).contains("clever_telemetry_spans_enqueued_total 1");
         assertThat(text).contains("clever_telemetry_spans_exported_total 1");
         assertThat(text).contains("clever_jdbc_connection_acquires_total{outcome=\"success\"} 1");
