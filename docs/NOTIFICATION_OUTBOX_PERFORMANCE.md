@@ -40,10 +40,13 @@ performance decisions; otherwise a single old row in retry backoff can look like
 Backlog gauges are deliberately retained across best-effort status-query failures. Before using them for a performance
 decision, verify that the latest successful status sample is fresh. The backlog gauges, oldest-age evidence, and
 `clever_notification_outbox_status_last_success_unixtime_seconds` are published from one immutable in-process snapshot
-so one Prometheus scrape cannot combine a new freshness timestamp with backlog fields from an older sample. The sample
-timestamp and row ages use the wall-clock captured after the status SQL returns successfully; slow status SQL therefore
-does not make a successful sample look older than its completion time or understate the age of the rows it returned. A
-zero `clever_notification_outbox_status_last_success_unixtime_seconds` means no successful sample has been recorded yet.
+so one Prometheus scrape cannot combine a new freshness timestamp with backlog fields from an older sample. JDBC status
+snapshots carry one logical observation timestamp captured immediately before the aggregate query executes, after
+connection acquisition and statement preparation; that same timestamp classifies `ready/deferred` rows and computes
+their ages. A slow status query therefore makes the evidence naturally older by its own execution time when it finally
+returns, which is intentional and visible in `status_sample_duration`. Compatibility journals that do not expose an
+observation timestamp fall back to successful query completion. A zero
+`clever_notification_outbox_status_last_success_unixtime_seconds` means no successful sample has been recorded yet.
 
 Dispatch attempts:
 
