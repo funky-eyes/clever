@@ -99,6 +99,7 @@ public final class PlatformRuntimeMetrics {
     private final AtomicLong notificationOutboxOldestReadyAgeMillis = new AtomicLong();
     private final AtomicLong notificationOutboxOldestReadyAgeAvailable = new AtomicLong(1L);
     private final LongAdder notificationOutboxStatusSampleFailures = new LongAdder();
+    private final Map<String, Histogram> notificationOutboxStatusSampleLatency = new ConcurrentHashMap<>();
     private final AtomicLong notificationOutboxStatusLastSuccessMillis = new AtomicLong();
     private volatile double notificationOutboxStatusSampleIntervalSeconds;
 
@@ -322,6 +323,14 @@ public final class PlatformRuntimeMetrics {
 
     public void notificationOutboxStatusSampleFailed() {
         if (enabled) notificationOutboxStatusSampleFailures.increment();
+    }
+
+    public void observeNotificationOutboxStatusSample(String outcome, long startedNanos) {
+        if (!enabled) return;
+        String safeOutcome = "success".equals(outcome) ? "success" : "failure";
+        notificationOutboxStatusSampleLatency
+                .computeIfAbsent(safeOutcome, ignored -> new Histogram())
+                .observe(elapsedSeconds(startedNanos));
     }
 
     public void observeNotificationOutboxDispatchRunDuration(long elapsedNanos) {
@@ -745,6 +754,9 @@ public final class PlatformRuntimeMetrics {
         scalarCounter(out, "clever_notification_outbox_status_sample_failures_total",
                 "Best-effort notification outbox status samples that failed.",
                 notificationOutboxStatusSampleFailures.sum());
+        histogramFamily(out, "clever_notification_outbox_status_sample_duration_seconds",
+                "Notification outbox status-sample query latency by bounded outcome.",
+                notificationOutboxStatusSampleLatency, outcome -> "outcome=\"" + outcome + "\"");
         scalarGauge(out, "clever_notification_outbox_status_last_success_unixtime_seconds",
                 "Unix time of the latest successful notification outbox status sample, or zero before the first success.",
                 notificationOutboxStatusLastSuccessMillis.get() / 1000.0d);
