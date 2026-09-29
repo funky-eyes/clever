@@ -462,6 +462,11 @@ Candidate next step:
 - statement preparation;
 - runtime pauses that occur while the dispatch attempt is actually executing.
 
+The due-row eligibility cutoff is captured only after JDBC connection acquisition and transaction setup. Pool wait therefore
+cannot freeze eligibility at an earlier wall-clock and turn work that became due during acquisition into a false
+`empty` attempt. When such work is due once the connection is usable, the attempt proceeds normally and the preceding
+connection wait remains visible in the fenced attempt's outside-fence residual.
+
 Scheduler lateness before a run starts is intentionally excluded from outside-fence timing. Diagnose it separately
 with `clever_notification_outbox_dispatch_schedule_lag_seconds`.
 
@@ -487,6 +492,8 @@ The test suite contains deterministic evidence for:
 - a real fenced-empty race after two replicas pass the due-row probe;
 - fence-statement preparation that remains outside the timed acquisition path, preventing prepare latency from
   masquerading as publish-fence contention;
+- due-row eligibility captured after connection/transaction setup, including a blocked-connection regression where a
+  row becomes due while acquisition is stalled and must still be processed by that run;
 - single-replica `8 + 8 + 2` burst occupancy;
 - multi-replica `8 + 8 + 1` burst behavior;
 - dispatcher `drained`, `batch_budget_exhausted`, and `failure` run outcomes;
