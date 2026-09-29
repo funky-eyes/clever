@@ -43,6 +43,18 @@ class SubscriptionEventRoutingTest {
     }
 
     @Test
+    void persistedTaskTimingRoundsFractionalMillisecondsUpAndSaturates() {
+        assertThat(SubscriptionService.toMillisCeilSaturated(Duration.ZERO)).isZero();
+        assertThat(SubscriptionService.toMillisCeilSaturated(Duration.ofNanos(1L))).isEqualTo(1L);
+        assertThat(SubscriptionService.toMillisCeilSaturated(Duration.ofNanos(999_999L))).isEqualTo(1L);
+        assertThat(SubscriptionService.toMillisCeilSaturated(Duration.ofNanos(1_000_001L))).isEqualTo(2L);
+        assertThat(SubscriptionService.toMillisCeilSaturated(Duration.ofSeconds(Long.MAX_VALUE)))
+                .isEqualTo(Long.MAX_VALUE);
+        assertThatThrownBy(() -> SubscriptionService.toMillisCeilSaturated(Duration.ofNanos(-1L)))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
     void workloadServerRevocationIsRecheckedWithoutChangingWorkloadIdentity() {
         Principal initiallyAllowed = workloadPrincipal("alice", "workload-a", Set.of("server-1"));
         Principal sameWorkloadRevoked = workloadPrincipal("alice", "workload-a", Set.of());
