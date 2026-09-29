@@ -38,8 +38,11 @@ force an early retry; epoch wall time is used only for the logical observation t
 snapshot.
 
 `pending` and `oldest_age` include deferred poison rows. Use `ready` and `oldest_ready_age` for promotion
-performance decisions; otherwise a single old row in retry backoff can look like a growing dispatch backlog. The
-`oldest_ready_age_available` gauge is `1` when that age is known exactly for the latest sample.
+performance decisions; otherwise a single old row in retry backoff can look like a growing dispatch backlog.
+`oldest_ready_age` measures continuous eligibility age: JDBC uses `max(created_at,next_attempt_at)` for each due row,
+so a poison row that has existed for hours but only just finished backoff starts with a near-zero ready age instead of
+instantly masquerading as an hours-old scheduler backlog. The `oldest_ready_age_available` gauge is `1` when that age
+is known exactly for the latest sample.
 
 Backlog gauges are deliberately retained across best-effort status-query failures. Before using them for a performance
 decision, verify that the latest successful status sample is fresh. The backlog gauges, oldest-age evidence, and
@@ -505,6 +508,8 @@ The test suite contains deterministic evidence for:
   originally due row disappears and another row becomes due during the wait without producing a false fenced-empty;
 - poison retry backoff anchored to the actual deferral boundary on both first failure and retry fast paths, so slow
   outbox read/decrypt/validation work cannot shorten the configured 5s/10s retry delays;
+- oldest-ready age based on continuous eligibility rather than original creation time, so a poison row becoming due
+  after backoff cannot manufacture an old ready-backlog signal;
 - retry-fast-path eligibility refreshed after the cheap retry probe and before the locking outbox read, so a healthy row
   becoming due during a slow probe forces rollback to the canonical publish-fence path instead of being hidden behind
   a stale poison-only decision;
