@@ -36,7 +36,7 @@ public final class JdbcTaskStore implements TaskStore {
 
     @Override
     public TaskBinding create(TaskBinding value) throws Exception {
-        return create(value, null);
+        return create(value, (Instant) null);
     }
 
     @Override
