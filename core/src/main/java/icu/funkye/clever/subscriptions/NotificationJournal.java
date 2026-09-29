@@ -27,7 +27,7 @@ public interface NotificationJournal {
 
     /** Snapshot used only for low-cardinality operational diagnostics. */
     default NotificationOutboxStatus outboxStatus() throws Exception {
-        return new NotificationOutboxStatus(0L, 0L, 0L, null);
+        return new NotificationOutboxStatus(0L, 0L, 0L, null, null);
     }
 
     List<NotificationEvent> readAfter(long sequence, int limit) throws Exception;
@@ -136,7 +136,21 @@ public interface NotificationJournal {
             long pending,
             long deferred,
             long maxDispatchAttempts,
-            Long oldestCreatedAt) {
+            Long oldestCreatedAt,
+            Long oldestReadyCreatedAt) {
+        public NotificationOutboxStatus(
+                long pending,
+                long deferred,
+                long maxDispatchAttempts,
+                Long oldestCreatedAt) {
+            this(
+                    pending,
+                    deferred,
+                    maxDispatchAttempts,
+                    oldestCreatedAt,
+                    deferred == 0 ? oldestCreatedAt : null);
+        }
+
         public NotificationOutboxStatus {
             if (pending < 0) throw new IllegalArgumentException("pending must be non-negative");
             if (deferred < 0 || deferred > pending) {
@@ -145,10 +159,18 @@ public interface NotificationJournal {
             if (maxDispatchAttempts < 0) {
                 throw new IllegalArgumentException("maxDispatchAttempts must be non-negative");
             }
+            long ready = pending - deferred;
             if (pending == 0) {
                 oldestCreatedAt = null;
+                oldestReadyCreatedAt = null;
                 maxDispatchAttempts = 0L;
+            } else if (ready == 0) {
+                oldestReadyCreatedAt = null;
             }
+        }
+
+        public long ready() {
+            return pending - deferred;
         }
     }
 }
