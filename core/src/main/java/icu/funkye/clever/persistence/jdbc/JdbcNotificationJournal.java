@@ -149,7 +149,11 @@ public final class JdbcNotificationJournal implements NotificationJournal {
                     lockPublishFence(fence);
                     long fenceAcquiredNanos = System.nanoTime();
                     long fenceWaitNanos = fenceAcquiredNanos - fenceWaitStartedNanos;
-                    OutboxBatch batch = readOutboxForUpdate(select, limit, now);
+                    // Re-evaluate row eligibility after waiting for the publication fence. Rows can become due while
+                    // another replica owns the fence; using the pre-wait cutoff would turn useful work into a false
+                    // fenced-empty sample and delay it until the next dispatcher run.
+                    long fenceEligibleAt = System.currentTimeMillis();
+                    OutboxBatch batch = readOutboxForUpdate(select, limit, fenceEligibleAt);
                     if (batch.entries().isEmpty() && batch.failures().isEmpty()) {
                         long prepareDoneNanos = System.nanoTime();
                         c.commit();
@@ -167,7 +171,8 @@ public final class JdbcNotificationJournal implements NotificationJournal {
                                 commitDoneNanos - prepareDoneNanos);
                     }
 
-                    PoisonDeferSummary poisonSummary = deferOutboxFailures(c, batch.failures(), now);
+                    PoisonDeferSummary poisonSummary =
+                            deferOutboxFailures(c, batch.failures(), fenceEligibleAt);
                     long prepareDoneNanos = System.nanoTime();
 
                     // Every row in this batch becomes visible at the same commit boundary. Capture one publication
