@@ -32,7 +32,7 @@ public final class NotificationJournalRetentionService implements AutoCloseable 
 
     public NotificationJournalRetentionService(NotificationJournal journal, Duration retention) {
         this(journal, retention,
-                Duration.ofMillis(Math.min(60_000L, retention.toMillis())),
+                defaultInterval(retention),
                 DEFAULT_BATCH_SIZE, DEFAULT_MAX_BATCHES_PER_RUN, System::currentTimeMillis);
     }
 
@@ -61,15 +61,17 @@ public final class NotificationJournalRetentionService implements AutoCloseable 
 
     public void start() {
         if (!started.compareAndSet(false, true)) return;
-        long delayMillis = interval.toMillis();
-        scheduler.scheduleWithFixedDelay(this::runSafely, 0L, delayMillis, TimeUnit.MILLISECONDS);
+        long delayNanos = toNanosSaturated(interval);
+        scheduler.scheduleWithFixedDelay(this::runSafely, 0L, delayNanos, TimeUnit.NANOSECONDS);
         LOG.info("Notification journal retention enabled: retention={}, interval={}, batchSize={}, maxBatchesPerRun={}",
                 retention, interval, batchSize, maxBatchesPerRun);
     }
 
     int runOnce() throws Exception {
         long now = clock.getAsLong();
-        long retentionMillis = retention.toMillis();
+        // Journal publication timestamps are stored in epoch milliseconds. Round a positive fractional-millisecond
+        // retention window up, never down, so precision loss cannot make an event eligible for deletion early.
+        long retentionMillis = toMillisCeilSaturated(retention);
         long cutoff = now <= retentionMillis ? 0L : now - retentionMillis;
         int total = 0;
         for (int batch = 0; batch < maxBatchesPerRun; batch++) {
@@ -103,6 +105,32 @@ public final class NotificationJournalRetentionService implements AutoCloseable 
             Thread.currentThread().interrupt();
             LOG.warn("Interrupted while waiting for notification journal retention worker to stop");
         }
+    }
+
+    private static Duration defaultInterval(Duration retention) {
+        if (retention == null) return null;
+        Duration ceiling = Duration.ofSeconds(60);
+        return retention.compareTo(ceiling) <= 0 ? retention : ceiling;
+    }
+
+    private static long toNanosSaturated(Duration value) {
+        long seconds = value.getSeconds();
+        int nanos = value.getNano();
+        long maxSeconds = Long.MAX_VALUE / 1_000_000_000L;
+        if (seconds > maxSeconds) return Long.MAX_VALUE;
+        long base = seconds * 1_000_000_000L;
+        return nanos > Long.MAX_VALUE - base ? Long.MAX_VALUE : base + nanos;
+    }
+
+    private static long toMillisCeilSaturated(Duration value) {
+        long seconds = value.getSeconds();
+        int nanos = value.getNano();
+        long maxSeconds = Long.MAX_VALUE / 1_000L;
+        if (seconds > maxSeconds) return Long.MAX_VALUE;
+        long base = seconds * 1_000L;
+        long fractionalMillis = nanos / 1_000_000L;
+        if (nanos % 1_000_000 != 0) fractionalMillis++;
+        return fractionalMillis > Long.MAX_VALUE - base ? Long.MAX_VALUE : base + fractionalMillis;
     }
 
     private static Duration requirePositive(Duration value, String name) {
