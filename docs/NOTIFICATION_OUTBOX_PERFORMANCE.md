@@ -23,8 +23,15 @@ Backlog health:
 
 - `clever_notification_outbox_pending`
 - `clever_notification_outbox_deferred`
+- `clever_notification_outbox_ready`
 - `clever_notification_outbox_oldest_age_seconds`
+- `clever_notification_outbox_oldest_ready_age_seconds`
+- `clever_notification_outbox_oldest_ready_age_available`
 - `clever_notification_outbox_max_dispatch_attempts`
+
+`pending` and `oldest_age` include deferred poison rows. Use `ready` and `oldest_ready_age` for promotion
+performance decisions; otherwise a single old row in retry backoff can look like a growing dispatch backlog. The
+`oldest_ready_age_available` gauge is `1` when that age is known exactly for the latest sample.
 
 Dispatch attempts:
 
@@ -210,7 +217,7 @@ Evidence pattern:
 ```text
 fenced-empty ratio rises
 AND fence wait rises
-AND backlog or oldest age is material
+AND ready backlog or oldest-ready age is material
 ```
 
 Interpretation:
@@ -231,7 +238,7 @@ Evidence pattern:
 ```text
 full-batch ratio is high
 AND batch-budget-exhausted ratio is high
-AND backlog / oldest age continues to grow
+AND ready backlog / oldest-ready age continues to grow
 AND fence hold is not the dominant latency
 ```
 
@@ -250,7 +257,7 @@ fence wait is low
 AND fence hold is high
 AND full-batch ratio is high
 AND dispatcher budget is not the primary limiter
-AND backlog / oldest age grows
+AND ready backlog / oldest-ready age grows
 ```
 
 Interpret the phase evidence before changing the critical path:
@@ -270,7 +277,7 @@ Evidence pattern:
 ```text
 singleton occupancy dominates
 AND fence hold is high
-AND backlog grows
+AND ready backlog grows
 ```
 
 Interpretation:
@@ -290,7 +297,7 @@ Evidence pattern:
 outside-fence latency is high
 AND fence wait is low
 AND fence hold is low
-AND backlog / oldest age is material
+AND ready backlog / oldest-ready age is material
 ```
 
 Candidate next step:
@@ -327,6 +334,7 @@ The test suite contains deterministic evidence for:
 - first-attempt poison rows that still consume real fenced work;
 - JDBC fence-phase timings whose `prepare + journal_mutation + finalize` total exactly equals fence hold;
 - fenced-empty races whose journal-mutation phase is exactly zero;
-- outside-fence samples that are one-for-one with fenced batches under single- and multi-replica burst load.
+- outside-fence samples that are one-for-one with fenced batches under single- and multi-replica burst load;
+- ready-backlog age that excludes deferred poison rows from promotion-pressure evidence.
 
 These tests validate metric semantics. They are not substitutes for production latency measurements.
