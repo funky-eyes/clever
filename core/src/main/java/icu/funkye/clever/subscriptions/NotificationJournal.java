@@ -31,6 +31,11 @@ public interface NotificationJournal {
     }
 
     List<NotificationEvent> readAfter(long sequence, int limit) throws Exception;
+
+    /**
+     * Snapshot a cursor at a completed publication boundary. Implementations that serialize publication must not
+     * return while an earlier publication can still become visible behind the returned cursor.
+     */
     long latestSequence() throws Exception;
 
     /**

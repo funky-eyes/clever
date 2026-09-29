@@ -520,9 +520,27 @@ public final class JdbcNotificationJournal implements NotificationJournal {
 
     @Override
     public long latestSequence() throws Exception {
-        try (Connection c = dataSource.getConnection(); Statement st = c.createStatement();
-             ResultSet rs = st.executeQuery("SELECT COALESCE(MAX(sequence),0) FROM clever_notification_event")) {
-            return rs.next() ? rs.getLong(1) : 0L;
+        try (Connection c = dataSource.getConnection()) {
+            boolean previousAutoCommit = c.getAutoCommit();
+            c.setAutoCommit(false);
+            try {
+                // Snapshot the cursor on the same publication fence used by direct publish and outbox promotion.
+                // Without this fence, a subscriber can snapshot while an older publication is still uncommitted;
+                // that row's pre-commit published_at could then predate the cursor lifetime and weaken retention.
+                lockPublishFence(c);
+                long sequence;
+                try (Statement st = c.createStatement();
+                     ResultSet rs = st.executeQuery("SELECT COALESCE(MAX(sequence),0) FROM clever_notification_event")) {
+                    sequence = rs.next() ? rs.getLong(1) : 0L;
+                }
+                c.commit();
+                return sequence;
+            } catch (Exception e) {
+                c.rollback();
+                throw e;
+            } finally {
+                c.setAutoCommit(previousAutoCommit);
+            }
         }
     }
 

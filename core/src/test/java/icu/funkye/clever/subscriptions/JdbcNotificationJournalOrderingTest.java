@@ -107,6 +107,37 @@ class JdbcNotificationJournalOrderingTest {
     }
 
     @Test
+    void cursorSnapshotWaitsForInFlightPublicationCommit() throws Exception {
+        CountDownLatch insertReached = new CountDownLatch(1);
+        CountDownLatch releaseInsert = new CountDownLatch(1);
+        AtomicBoolean blockInsert = new AtomicBoolean(true);
+        DataSource intercepted = intercept(dataSource, (sql, method) -> {
+            if ("executeUpdate".equals(method)
+                    && sql.contains("INSERT INTO clever_notification_event")
+                    && blockInsert.compareAndSet(true, false)) {
+                insertReached.countDown();
+                if (!releaseInsert.await(5, TimeUnit.SECONDS)) {
+                    throw new IllegalStateException("Timed out waiting to release notification insert");
+                }
+            }
+        });
+        JdbcNotificationJournal journal = new JdbcNotificationJournal(
+                intercepted, SecretCipher.fromBase64(Optional.empty()));
+
+        Future<Long> publish = executor.submit(() -> journal.publish(event("before-cursor")));
+        assertThat(insertReached.await(5, TimeUnit.SECONDS)).isTrue();
+
+        Future<Long> cursor = executor.submit(journal::latestSequence);
+        assertThatThrownBy(() -> cursor.get(150, TimeUnit.MILLISECONDS))
+                .isInstanceOf(TimeoutException.class);
+
+        releaseInsert.countDown();
+
+        long publishedSequence = publish.get(5, TimeUnit.SECONDS);
+        assertThat(cursor.get(5, TimeUnit.SECONDS)).isEqualTo(publishedSequence);
+    }
+
+    @Test
     void directPublishPreparesEncryptedFieldsBeforeTakingGlobalFence() throws Exception {
         try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(
                 "DELETE FROM clever_notification_publish_fence WHERE id=1")) {
