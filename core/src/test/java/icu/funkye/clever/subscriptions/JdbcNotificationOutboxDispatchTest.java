@@ -528,6 +528,37 @@ class JdbcNotificationOutboxDispatchTest {
     }
 
     @Test
+    void readyAgeUsesEligibilityBoundaryInsteadOfOriginalPoisonCreationTime() throws Exception {
+        long eligibleSince = System.currentTimeMillis() - 1_000L;
+        try (Connection c = dataSource.getConnection();
+             PreparedStatement ps = c.prepareStatement("""
+                     INSERT INTO clever_notification_outbox
+                     (event_type,required_permission,visibility,gateway_id,server_ids_json,created_at,
+                      next_attempt_at,dispatch_attempts)
+                     VALUES (?,?,?,?,?,?,?,?)
+                     """)) {
+            ps.setString(1, "UNKNOWN_EVENT");
+            ps.setString(2, NotificationEventType.TOOLS_LIST_CHANGED.defaultPermission());
+            ps.setString(3, "public");
+            ps.setString(4, "gateway-ready-age-poison");
+            ps.setString(5, "[]");
+            ps.setLong(6, 1L);
+            ps.setLong(7, eligibleSince);
+            ps.setInt(8, 1);
+            assertThat(ps.executeUpdate()).isEqualTo(1);
+        }
+
+        NotificationJournal.NotificationOutboxStatus status = first.outboxStatus();
+
+        assertThat(status.pending()).isEqualTo(1);
+        assertThat(status.deferred()).isZero();
+        assertThat(status.ready()).isEqualTo(1);
+        assertThat(status.oldestCreatedAt()).isEqualTo(1L);
+        assertThat(status.oldestReadySince()).isEqualTo(eligibleSince);
+        assertThat(status.oldestReadyCreatedAt()).isEqualTo(eligibleSince);
+    }
+
+    @Test
     void poisonRowIsDeferredWithoutBlockingHealthyRows() throws Exception {
         try (Connection c = dataSource.getConnection();
              PreparedStatement ps = c.prepareStatement("""
