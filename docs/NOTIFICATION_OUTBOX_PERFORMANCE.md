@@ -71,6 +71,7 @@ Dispatcher budget:
 - `clever_notification_outbox_dispatch_max_batches_per_run`
 - `clever_notification_outbox_dispatch_interval_seconds`
 - `clever_notification_outbox_dispatch_runs_total{outcome=...}`
+- `clever_notification_outbox_dispatch_budget_exhaustions_total{composition=...}`
 
 Run outcomes are:
 
@@ -81,6 +82,16 @@ Run outcomes are:
 
 `batch_budget_exhausted` does **not** assert that backlog remained after the run. It only states that the dispatcher
 could not prove the queue drained before consuming its configured per-run budget.
+
+Budget-exhaustion composition is calculated across every processed row in that run:
+
+- `promoted_only`: all rows consuming the run budget were promoted;
+- `poison_only`: every row consuming the run budget was durably deferred;
+- `mixed`: both promotion and poison deferral consumed the run budget.
+
+A poison-only exhaustion is still a real budget exhaustion: a full poison batch can consume the configured run budget
+and leave healthy rows for the next scheduler tick. The composition metric exists to distinguish that operational
+cause from sustained healthy promotion pressure; it does not change the dispatcher continuation rule.
 
 ## PromQL diagnostics
 
@@ -183,6 +194,14 @@ sum(rate(clever_notification_outbox_dispatch_runs_total{outcome="batch_budget_ex
 sum(rate(clever_notification_outbox_dispatch_runs_total[5m]))
 ```
 
+Budget exhaustion by run composition:
+
+```promql
+sum by (composition) (
+  rate(clever_notification_outbox_dispatch_budget_exhaustions_total[5m])
+)
+```
+
 Configured per-replica scheduled row budget:
 
 ```promql
@@ -242,11 +261,16 @@ AND ready backlog / oldest-ready age continues to grow
 AND fence hold is not the dominant latency
 ```
 
-Candidate next step:
+Interpret the exhaustion composition before changing the dispatcher budget:
 
-- evaluate `maxBatchesPerRun`, `batchSize`, and dispatch cadence before changing journal persistence semantics.
+- `promoted_only` dominates while ready backlog grows: evaluate `maxBatchesPerRun`, `batchSize`, and dispatch
+  cadence before changing journal persistence semantics.
+- `poison_only` dominates: investigate the invalid-row source and retry/defer pressure first. Increasing the budget
+  may only spend more work repeatedly classifying bad rows.
+- `mixed` is material: quantify promotion efficiency and poison-row production before deciding whether budget or
+  data-quality remediation is the first lever.
 
-A high full-batch ratio alone is not evidence that JDBC insertion is the bottleneck.
+A high full-batch ratio or batch-budget-exhausted ratio alone is not evidence that JDBC insertion is the bottleneck.
 
 ### Fence critical section is the limiter
 
@@ -330,6 +354,7 @@ The test suite contains deterministic evidence for:
 - single-replica `8 + 8 + 2` burst occupancy;
 - multi-replica `8 + 8 + 1` burst behavior;
 - dispatcher `drained`, `batch_budget_exhausted`, and `failure` run outcomes;
+- promoted-only, poison-only, and mixed composition for runs that exhaust the configured batch budget;
 - poison retry batches that bypass the global publish fence;
 - first-attempt poison rows that still consume real fenced work;
 - JDBC fence-phase timings whose `prepare + journal_mutation + finalize` total exactly equals fence hold;
