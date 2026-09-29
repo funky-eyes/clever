@@ -86,8 +86,11 @@ class NotificationOutboxDispatcherTest {
         assertThat(text).contains("clever_notification_outbox_dispatch_failures_total 0");
         assertThat(text).contains("clever_notification_outbox_pending 3");
         assertThat(text).contains("clever_notification_outbox_deferred 1");
+        assertThat(text).contains("clever_notification_outbox_ready 2");
         assertThat(text).contains("clever_notification_outbox_max_dispatch_attempts 7");
         assertThat(text).contains("clever_notification_outbox_oldest_age_seconds ");
+        assertThat(text).contains("clever_notification_outbox_oldest_ready_age_seconds 0");
+        assertThat(text).contains("clever_notification_outbox_oldest_ready_age_available 0");
         assertThat(journal.statusCalls).isEqualTo(1);
         dispatcher.close();
     }
