@@ -93,6 +93,7 @@ class NotificationOutboxDispatcherTest {
         assertThat(text).contains("clever_notification_outbox_oldest_age_seconds ");
         assertThat(text).contains("clever_notification_outbox_oldest_ready_age_seconds 0");
         assertThat(text).contains("clever_notification_outbox_oldest_ready_age_available 0");
+        assertThat(text).contains("clever_notification_outbox_dispatch_schedule_lag_seconds_count 1");
         assertThat(journal.statusCalls).isEqualTo(1);
         dispatcher.close();
     }
