@@ -52,8 +52,8 @@ public final class NotificationOutboxDispatcher implements AutoCloseable {
 
     public void start() {
         if (!started.compareAndSet(false, true)) return;
-        long delayMillis = settings.interval().toMillis();
-        scheduler.scheduleWithFixedDelay(this::runSafely, 0L, delayMillis, TimeUnit.MILLISECONDS);
+        long delayNanos = settings.interval().toNanos();
+        scheduler.scheduleWithFixedDelay(this::runSafely, 0L, delayNanos, TimeUnit.NANOSECONDS);
         LOG.info(
                 "Notification outbox dispatcher enabled: interval={}, statusSampleInterval={}, batchSize={}, maxBatchesPerRun={}",
                 settings.interval(), settings.statusSampleInterval(), settings.batchSize(), settings.maxBatchesPerRun());
