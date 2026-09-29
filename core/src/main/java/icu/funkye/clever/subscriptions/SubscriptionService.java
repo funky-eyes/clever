@@ -298,9 +298,7 @@ public final class SubscriptionService implements AutoCloseable {
                 }
                 Long pollIntervalMs = latest.pollIntervalMs();
                 long delay = pollIntervalMs == null ? defaultPollDelayMillis : pollIntervalMs;
-                boolean terminal = observation.runtimeStateAccepted()
-                        ? TaskStatusFingerprint.terminal(current.path("status").asText())
-                        : TaskStatusFingerprint.terminalFingerprint(latest.statusFingerprint());
+                boolean terminal = terminalForScheduling(observation, latest.statusFingerprint());
                 Long nextPollAt = terminal ? null : saturatingAdd(completedAt, delay);
                 tasks.completePoll(taskId, leaseOwner, nextPollAt, completedAt);
             } catch (Exception | Error pollFailure) {
@@ -340,6 +338,14 @@ public final class SubscriptionService implements AutoCloseable {
                 throw pollFailure;
             }
         }
+    }
+
+    static boolean terminalForScheduling(
+            TaskProxyService.TaskObservation observation,
+            String persistedFingerprint) {
+        return observation.runtimeStateAccepted()
+                ? TaskStatusFingerprint.terminal(observation.task().path("status").asText())
+                : TaskStatusFingerprint.terminalFingerprint(persistedFingerprint);
     }
 
     static boolean retireTaskAfterInvalidNotification(NotificationEvent event, Throwable failure) {

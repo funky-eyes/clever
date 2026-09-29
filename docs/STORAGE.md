@@ -59,3 +59,16 @@ Runtime metrics are process-local and exported through the RBAC-protected `/metr
 Distributed traces are also process-local until exported and do not add a JDBC tracing table. The optional OTLP/HTTP JSON exporter uses a bounded in-memory queue; collector headers are configuration-only secrets and are never written to the audit store or metric labels. Trace/span IDs and low-cardinality protocol/route/status attributes are exported, while user/gateway/task identifiers, request bodies, response bodies, credentials and target URLs are excluded by the core span sanitizer. Export failure never changes database or business-request semantics.
 
 Compliance audit records are durable in `clever_audit_trail`. JDBC provides bounded prepared-statement search by actor/action/resource/result/time and uses indexes on timestamp, actor+timestamp, resource+timestamp and action+timestamp. Audit context is recursively secret-redacted before append. Retention/archival is not automated yet and remains a release-hardening item for high-volume deployments.
+
+
+## Federated Task runtime ordering
+
+Federated MCP Task routing state stores the upstream Task `lastUpdatedAt` as `upstream_updated_at`.
+The value is a provider-version fence, not a Clever wall-clock timestamp. Runtime `ttlMs` and
+`pollIntervalMs` are allowed to change over a Task lifetime, so they are applied when the upstream version is equal
+or newer and rejected when a strictly older Task snapshot arrives later.
+
+Subscription polling owns a durable poll lease. While that lease is active, only its owner may advance shared Task
+runtime state; an explicit `tasks/get` can still return its upstream response to the caller but cannot race the
+subscription's notification/fingerprint transaction boundary. Poll deadlines are tightened monotonically within the
+lease so a newer shorter cadence cannot be pushed back by a stale completion.

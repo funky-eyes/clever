@@ -11,6 +11,7 @@ import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.auth.WorkloadIdentity;
 import icu.funkye.clever.auth.WorkloadKind;
 import icu.funkye.clever.registry.Visibility;
+import icu.funkye.clever.tasks.TaskProxyService;
 import icu.funkye.clever.servers.ServerRecord;
 import java.time.Duration;
 import java.util.List;
@@ -52,6 +53,23 @@ class SubscriptionEventRoutingTest {
                 .isEqualTo(Long.MAX_VALUE);
         assertThatThrownBy(() -> SubscriptionService.toMillisCeilSaturated(Duration.ofNanos(-1L)))
                 .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void staleTaskObservationCannotOverridePersistedTerminalStateForScheduling() {
+        ObjectNode staleCompleted = JSON.createObjectNode().put("status", "completed");
+        TaskProxyService.TaskObservation rejectedCompleted =
+                new TaskProxyService.TaskObservation(staleCompleted, false, 1L);
+        assertThat(SubscriptionService.terminalForScheduling(rejectedCompleted, "A:newer")).isFalse();
+
+        ObjectNode staleWorking = JSON.createObjectNode().put("status", "working");
+        TaskProxyService.TaskObservation rejectedWorking =
+                new TaskProxyService.TaskObservation(staleWorking, false, 1L);
+        assertThat(SubscriptionService.terminalForScheduling(rejectedWorking, "T:newer")).isTrue();
+
+        TaskProxyService.TaskObservation acceptedCompleted =
+                new TaskProxyService.TaskObservation(staleCompleted, true, 2L);
+        assertThat(SubscriptionService.terminalForScheduling(acceptedCompleted, "A:older")).isTrue();
     }
 
     @Test
