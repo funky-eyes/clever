@@ -10,6 +10,7 @@ import icu.funkye.clever.security.SecretCipher;
 import java.io.PrintWriter;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
+import java.time.Instant;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -58,6 +59,7 @@ class JdbcTaskStoreLeaseTest {
                       required_permission VARCHAR(128) NOT NULL, visibility VARCHAR(16) NOT NULL,
                       team_id VARCHAR(64), owner_id VARCHAR(64), server_id VARCHAR(36), created_at BIGINT NOT NULL,
                       expires_at BIGINT, updated_at BIGINT NOT NULL, upstream_updated_at BIGINT,
+                      upstream_updated_at_seconds BIGINT, upstream_updated_at_nanos INTEGER,
                       poll_interval_ms BIGINT, next_poll_at BIGINT,
                       status_fingerprint VARCHAR(1024), poll_lease_owner VARCHAR(128), poll_lease_until BIGINT)
                     """);
@@ -69,6 +71,7 @@ class JdbcTaskStoreLeaseTest {
                       source_entity_version BIGINT, required_permission VARCHAR(128) NOT NULL, visibility VARCHAR(16) NOT NULL, team_id VARCHAR(64),
                       owner_id VARCHAR(64), server_id VARCHAR(36), created_at BIGINT NOT NULL, expires_at BIGINT,
                       updated_at BIGINT NOT NULL, upstream_updated_at BIGINT,
+                      upstream_updated_at_seconds BIGINT, upstream_updated_at_nanos INTEGER,
                       poll_interval_ms BIGINT, next_poll_at BIGINT,
                       status_fingerprint VARCHAR(128), poll_lease_owner VARCHAR(128), poll_lease_until BIGINT)
                     """);
@@ -169,6 +172,24 @@ class JdbcTaskStoreLeaseTest {
         store.completePoll("task-1", "replica-a", 200L, 150L);
 
         assertThat(store.acquirePollLease("task-1", "replica-b", 6_000L, 200L)).isTrue();
+    }
+
+    @Test
+    void upstreamTaskVersionPreservesSubmillisecondOrdering() throws Exception {
+        Instant newer = Instant.parse("2026-08-26T00:00:01.000900Z");
+        Instant older = Instant.parse("2026-08-26T00:00:01.000100Z");
+
+        assertThat(store.updateRuntimeHintsIfNewer(
+                "task-1", newer, 5_000L, 400L, 110L, null)).isTrue();
+        assertThat(store.updateRuntimeHintsIfNewer(
+                "task-1", older, 2_000L, 50L, 120L, null)).isFalse();
+
+        assertThat(store.runtimeObservationIsStale("task-1", older)).isTrue();
+        assertThat(store.runtimeObservationIsStale("task-1", newer)).isFalse();
+
+        TaskBinding retained = store.get("task-1").orElseThrow();
+        assertThat(retained.expiresAt()).isEqualTo(5_000L);
+        assertThat(retained.pollIntervalMs()).isEqualTo(400L);
     }
 
     @Test

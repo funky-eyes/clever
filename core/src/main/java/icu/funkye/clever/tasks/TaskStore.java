@@ -1,5 +1,6 @@
 package icu.funkye.clever.tasks;
 
+import java.time.Instant;
 import java.util.Optional;
 
 public interface TaskStore {
@@ -16,6 +17,10 @@ public interface TaskStore {
         return create(binding);
     }
 
+    default TaskBinding create(TaskBinding binding, Instant upstreamUpdatedAt) throws Exception {
+        return create(binding, upstreamUpdatedAt == null ? null : upstreamUpdatedAt.toEpochMilli());
+    }
+
     Optional<TaskBinding> get(String id) throws Exception;
 
     /**
@@ -24,6 +29,10 @@ public interface TaskStore {
      */
     default boolean runtimeObservationIsStale(String id, long upstreamUpdatedAt) throws Exception {
         return false;
+    }
+
+    default boolean runtimeObservationIsStale(String id, Instant upstreamUpdatedAt) throws Exception {
+        return runtimeObservationIsStale(id, upstreamUpdatedAt.toEpochMilli());
     }
 
     boolean delete(String id) throws Exception;
@@ -58,6 +67,17 @@ public interface TaskStore {
             String leaseOwner) throws Exception {
         updateRuntimeHints(id, expiresAt, pollIntervalMs, now);
         return true;
+    }
+
+    default boolean updateRuntimeHintsIfNewer(
+            String id,
+            Instant upstreamUpdatedAt,
+            Long expiresAt,
+            Long pollIntervalMs,
+            long now,
+            String leaseOwner) throws Exception {
+        return updateRuntimeHintsIfNewer(
+                id, upstreamUpdatedAt.toEpochMilli(), expiresAt, pollIntervalMs, now, leaseOwner);
     }
 
     /**

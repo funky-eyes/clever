@@ -158,6 +158,10 @@ public final class JdbcSchemaMigrator {
                         new JdbcMigration(20, "fence asynchronous task runtime snapshots", connection -> {
                             ensureColumn(connection, "clever_task_binding", "upstream_updated_at", "BIGINT");
                             ensureColumn(connection, "clever_provider_task_binding", "upstream_updated_at", "BIGINT");
+                        }),
+                        new JdbcMigration(21, "preserve asynchronous task runtime version precision", connection -> {
+                            addTaskRuntimeVersionPrecision(connection, "clever_task_binding");
+                            addTaskRuntimeVersionPrecision(connection, "clever_provider_task_binding");
                         }));
             }
         };
@@ -645,6 +649,8 @@ public final class JdbcSchemaMigrator {
                   expires_at BIGINT,
                   updated_at BIGINT NOT NULL,
                   upstream_updated_at BIGINT,
+                  upstream_updated_at_seconds BIGINT,
+                  upstream_updated_at_nanos INTEGER,
                   poll_interval_ms BIGINT,
                   next_poll_at BIGINT,
                   status_fingerprint VARCHAR(128),
@@ -718,6 +724,29 @@ public final class JdbcSchemaMigrator {
         return List.copyOf(sql);
     }
 
+    private static void addTaskRuntimeVersionPrecision(Connection connection, String table)
+            throws SQLException {
+        ensureColumn(connection, table, "upstream_updated_at_seconds", "BIGINT");
+        ensureColumn(connection, table, "upstream_updated_at_nanos", "INTEGER");
+        try (PreparedStatement select = connection.prepareStatement(
+                     "SELECT id,upstream_updated_at FROM " + table
+                             + " WHERE upstream_updated_at IS NOT NULL AND upstream_updated_at_seconds IS NULL");
+             ResultSet rows = select.executeQuery();
+             PreparedStatement update = connection.prepareStatement(
+                     "UPDATE " + table
+                             + " SET upstream_updated_at_seconds=?,upstream_updated_at_nanos=?"
+                             + " WHERE id=? AND upstream_updated_at_seconds IS NULL")) {
+            while (rows.next()) {
+                long millis = rows.getLong("upstream_updated_at");
+                update.setLong(1, Math.floorDiv(millis, 1_000L));
+                update.setInt(2, (int) (Math.floorMod(millis, 1_000L) * 1_000_000L));
+                update.setString(3, rows.getString("id"));
+                update.addBatch();
+            }
+            update.executeBatch();
+        }
+    }
+
     private void widenFederatedCatalogJsonColumns(Connection connection) throws SQLException {
         // PostgreSQL TEXT is already an unbounded large-value type for Clever's bounded payload sizes.
         // H2's TEXT is also large enough for development/test use. MySQL TEXT is limited to 64 KiB, while
@@ -763,6 +792,8 @@ public final class JdbcSchemaMigrator {
                   expires_at BIGINT,
                   updated_at BIGINT NOT NULL,
                   upstream_updated_at BIGINT,
+                  upstream_updated_at_seconds BIGINT,
+                  upstream_updated_at_nanos INTEGER,
                   poll_interval_ms BIGINT,
                   next_poll_at BIGINT,
                   status_fingerprint VARCHAR(128),

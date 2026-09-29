@@ -8,6 +8,7 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.Types;
+import java.time.Instant;
 import java.util.Optional;
 import javax.sql.DataSource;
 
@@ -40,13 +41,18 @@ public final class JdbcTaskStore implements TaskStore {
 
     @Override
     public TaskBinding create(TaskBinding value, Long upstreamUpdatedAt) throws Exception {
+        return create(value, upstreamUpdatedAt == null ? null : Instant.ofEpochMilli(upstreamUpdatedAt));
+    }
+
+    @Override
+    public TaskBinding create(TaskBinding value, Instant upstreamUpdatedAt) throws Exception {
         String sql = """
                 INSERT INTO clever_provider_task_binding
                 (id,provider_type,provider_id,provider_task_id_enc,creator_subject,creator_workload_id,
                  source_method,source_name,source_entity_id,source_entity_version,required_permission,visibility,team_id,owner_id,server_id,
-                 created_at,expires_at,updated_at,upstream_updated_at,poll_interval_ms,next_poll_at,status_fingerprint,poll_lease_owner,
-                 poll_lease_until)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                 created_at,expires_at,updated_at,upstream_updated_at,upstream_updated_at_seconds,upstream_updated_at_nanos,
+                 poll_interval_ms,next_poll_at,status_fingerprint,poll_lease_owner,poll_lease_until)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 """;
         try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
             int i = 1;
@@ -68,7 +74,9 @@ public final class JdbcTaskStore implements TaskStore {
             ps.setLong(i++, value.createdAt());
             nullableLong(ps, i++, value.expiresAt());
             ps.setLong(i++, value.updatedAt());
-            nullableLong(ps, i++, upstreamUpdatedAt);
+            nullableLong(ps, i++, upstreamUpdatedAt == null ? null : upstreamUpdatedAt.toEpochMilli());
+            nullableLong(ps, i++, upstreamUpdatedAt == null ? null : upstreamUpdatedAt.getEpochSecond());
+            nullableInt(ps, i++, upstreamUpdatedAt == null ? null : upstreamUpdatedAt.getNano());
             nullableLong(ps, i++, value.pollIntervalMs());
             nullableLong(ps, i++, value.nextPollAt());
             nullable(ps, i++, value.statusFingerprint());
@@ -107,21 +115,32 @@ public final class JdbcTaskStore implements TaskStore {
 
     @Override
     public boolean runtimeObservationIsStale(String id, long upstreamUpdatedAt) throws Exception {
+        return runtimeObservationIsStale(id, Instant.ofEpochMilli(upstreamUpdatedAt));
+    }
+
+    @Override
+    public boolean runtimeObservationIsStale(String id, Instant upstreamUpdatedAt) throws Exception {
         Boolean provider = runtimeObservationIsStale(PROVIDER_TABLE, id, upstreamUpdatedAt);
         if (provider != null) return provider;
         Boolean legacy = runtimeObservationIsStale(LEGACY_TABLE, id, upstreamUpdatedAt);
         return legacy != null && legacy;
     }
 
-    private Boolean runtimeObservationIsStale(String table, String id, long upstreamUpdatedAt) throws Exception {
+    private Boolean runtimeObservationIsStale(String table, String id, Instant upstreamUpdatedAt) throws Exception {
         try (Connection c = dataSource.getConnection();
              PreparedStatement ps = c.prepareStatement(
-                     "SELECT upstream_updated_at FROM " + table + " WHERE id=?")) {
+                     "SELECT upstream_updated_at,upstream_updated_at_seconds,upstream_updated_at_nanos "
+                             + "FROM " + table + " WHERE id=?")) {
             ps.setString(1, id);
             try (ResultSet rs = ps.executeQuery()) {
                 if (!rs.next()) return null;
-                Long persisted = nullableLong(rs, "upstream_updated_at");
-                return persisted != null && persisted > upstreamUpdatedAt;
+                Long seconds = nullableLong(rs, "upstream_updated_at_seconds");
+                Integer nanos = nullableInt(rs, "upstream_updated_at_nanos");
+                if (seconds != null && nanos != null) {
+                    return compareVersion(seconds, nanos, upstreamUpdatedAt) > 0;
+                }
+                Long millis = nullableLong(rs, "upstream_updated_at");
+                return millis != null && millis > upstreamUpdatedAt.toEpochMilli();
             }
         }
     }
@@ -249,6 +268,18 @@ public final class JdbcTaskStore implements TaskStore {
             Long pollIntervalMs,
             long now,
             String leaseOwner) throws Exception {
+        return updateRuntimeHintsIfNewer(
+                id, Instant.ofEpochMilli(upstreamUpdatedAt), expiresAt, pollIntervalMs, now, leaseOwner);
+    }
+
+    @Override
+    public boolean updateRuntimeHintsIfNewer(
+            String id,
+            Instant upstreamUpdatedAt,
+            Long expiresAt,
+            Long pollIntervalMs,
+            long now,
+            String leaseOwner) throws Exception {
         if (updateRuntimeHintsIfNewer(
                 PROVIDER_TABLE, id, upstreamUpdatedAt, expiresAt, pollIntervalMs, now, leaseOwner) == 1) {
             return true;
@@ -263,7 +294,7 @@ public final class JdbcTaskStore implements TaskStore {
     private int updateRuntimeHintsIfNewer(
             String table,
             String id,
-            long upstreamUpdatedAt,
+            Instant upstreamUpdatedAt,
             Long expiresAt,
             Long pollIntervalMs,
             long now,
@@ -274,20 +305,27 @@ public final class JdbcTaskStore implements TaskStore {
                 : " AND poll_lease_owner=?";
         String sql = "UPDATE " + table
                 + " SET expires_at=?,poll_interval_ms=?,upstream_updated_at=?,"
+                + "upstream_updated_at_seconds=?,upstream_updated_at_nanos=?,"
                 + "next_poll_at=CASE WHEN next_poll_at IS NULL OR next_poll_at>? THEN ? ELSE next_poll_at END,"
                 + "updated_at=? WHERE id=? "
-                + "AND (upstream_updated_at IS NULL OR upstream_updated_at<=?)"
+                + "AND (upstream_updated_at_seconds IS NULL"
+                + " OR upstream_updated_at_seconds<?"
+                + " OR (upstream_updated_at_seconds=? AND upstream_updated_at_nanos<=?))"
                 + leasePredicate;
         try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
             nullableLong(ps, 1, expiresAt);
             nullableLong(ps, 2, pollIntervalMs);
-            ps.setLong(3, upstreamUpdatedAt);
-            ps.setLong(4, candidateNextPollAt);
-            ps.setLong(5, candidateNextPollAt);
-            ps.setLong(6, now);
-            ps.setString(7, id);
-            ps.setLong(8, upstreamUpdatedAt);
-            if (leaseOwner != null) ps.setString(9, leaseOwner);
+            ps.setLong(3, upstreamUpdatedAt.toEpochMilli());
+            ps.setLong(4, upstreamUpdatedAt.getEpochSecond());
+            ps.setInt(5, upstreamUpdatedAt.getNano());
+            ps.setLong(6, candidateNextPollAt);
+            ps.setLong(7, candidateNextPollAt);
+            ps.setLong(8, now);
+            ps.setString(9, id);
+            ps.setLong(10, upstreamUpdatedAt.getEpochSecond());
+            ps.setLong(11, upstreamUpdatedAt.getEpochSecond());
+            ps.setInt(12, upstreamUpdatedAt.getNano());
+            if (leaseOwner != null) ps.setString(13, leaseOwner);
             return ps.executeUpdate();
         }
     }
@@ -427,6 +465,20 @@ public final class JdbcTaskStore implements TaskStore {
     private static Long nullableLong(ResultSet rs, String column) throws Exception {
         long value = rs.getLong(column);
         return rs.wasNull() ? null : value;
+    }
+
+    private static void nullableInt(PreparedStatement ps, int index, Integer value) throws Exception {
+        if (value == null) ps.setNull(index, Types.INTEGER); else ps.setInt(index, value);
+    }
+
+    private static Integer nullableInt(ResultSet rs, String column) throws Exception {
+        int value = rs.getInt(column);
+        return rs.wasNull() ? null : value;
+    }
+
+    private static int compareVersion(long seconds, int nanos, Instant candidate) {
+        int secondsOrder = Long.compare(seconds, candidate.getEpochSecond());
+        return secondsOrder != 0 ? secondsOrder : Integer.compare(nanos, candidate.getNano());
     }
 
     private static long saturatingAdd(long left, long right) {

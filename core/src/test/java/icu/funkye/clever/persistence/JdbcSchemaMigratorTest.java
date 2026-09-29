@@ -242,6 +242,8 @@ class JdbcSchemaMigratorTest {
             assertThat(rs.getInt(1)).isEqualTo(19);
             assertThat(rs.next()).isTrue();
             assertThat(rs.getInt(1)).isEqualTo(20);
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getInt(1)).isEqualTo(21);
             assertThat(rs.next()).isFalse();
         }
     }
@@ -285,13 +287,15 @@ class JdbcSchemaMigratorTest {
     private static void assertTaskRuntimeVersionColumns(DataSource ds) throws Exception {
         try (Connection c = ds.getConnection(); Statement s = c.createStatement();
              ResultSet provider = s.executeQuery(
-                     "SELECT upstream_updated_at FROM clever_provider_task_binding WHERE 1=0")) {
-            assertThat(provider.getMetaData().getColumnCount()).isEqualTo(1);
+                     "SELECT upstream_updated_at,upstream_updated_at_seconds,upstream_updated_at_nanos"
+                             + " FROM clever_provider_task_binding WHERE 1=0")) {
+            assertThat(provider.getMetaData().getColumnCount()).isEqualTo(3);
         }
         try (Connection c = ds.getConnection(); Statement s = c.createStatement();
              ResultSet legacy = s.executeQuery(
-                     "SELECT upstream_updated_at FROM clever_task_binding WHERE 1=0")) {
-            assertThat(legacy.getMetaData().getColumnCount()).isEqualTo(1);
+                     "SELECT upstream_updated_at,upstream_updated_at_seconds,upstream_updated_at_nanos"
+                             + " FROM clever_task_binding WHERE 1=0")) {
+            assertThat(legacy.getMetaData().getColumnCount()).isEqualTo(3);
         }
     }
 
