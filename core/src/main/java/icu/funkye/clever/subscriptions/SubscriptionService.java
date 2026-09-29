@@ -148,11 +148,9 @@ public final class SubscriptionService implements AutoCloseable {
                 sink.write(sse(gracefulResult(requestId)));
                 return;
             }
-            long now = System.currentTimeMillis();
-
             GatewayRequest currentRequest = reauthenticate(originalRequest, initialPrincipal);
             requireServerScope(currentRequest.principal(), serverId);
-            pollTasks(activeTaskIds, requestMeta, currentRequest, serverId, leaseOwner, now);
+            pollTasks(activeTaskIds, requestMeta, currentRequest, serverId, leaseOwner);
 
             List<NotificationEvent> events = journal.readAfter(cursor, JOURNAL_BATCH);
             for (NotificationEvent event : events) {
@@ -236,7 +234,11 @@ public final class SubscriptionService implements AutoCloseable {
     }
 
     private void pollTasks(Set<String> taskIds, JsonNode requestMeta, GatewayRequest request, String serverId,
-                           String leaseOwner, long now) throws Exception {
+                           String leaseOwner) throws Exception {
+        long defaultPollDelayMillis = toMillisCeilSaturated(config.subscriptionPollInterval());
+        long requestLeaseMillis =
+                saturatingAdd(toMillisCeilSaturated(config.upstreamRequestTimeout()), 5_000L);
+        long leaseDurationMillis = Math.max(toMillisCeilSaturated(config.taskPollLease()), requestLeaseMillis);
         for (String taskId : List.copyOf(taskIds)) {
             ObjectNode params = taskParams(taskId, requestMeta);
             TaskBinding before;
@@ -253,9 +255,15 @@ public final class SubscriptionService implements AutoCloseable {
                 throw invalidTask;
             }
 
-            long requestLease = saturatingAdd(config.upstreamRequestTimeout().toMillis(), 5_000L);
-            long leaseDuration = Math.max(config.taskPollLease().toMillis(), requestLease);
-            if (!tasks.acquirePollLease(taskId, leaseOwner, saturatingAdd(now, leaseDuration), now)) {
+            // Lease time is sampled after per-task lookup/reauthorization. Reusing a loop-level wall-clock snapshot
+            // can shorten a later task's lease by time spent polling earlier tasks and can even make it expire before
+            // the upstream request finishes.
+            long leaseStartedAt = System.currentTimeMillis();
+            if (!tasks.acquirePollLease(
+                    taskId,
+                    leaseOwner,
+                    saturatingAdd(leaseStartedAt, leaseDurationMillis),
+                    leaseStartedAt)) {
                 continue;
             }
 
@@ -278,7 +286,7 @@ public final class SubscriptionService implements AutoCloseable {
                     tasks.updateStatusFingerprint(taskId, fingerprint, completedAt);
                 }
                 Long pollIntervalMs = latest.pollIntervalMs();
-                long delay = pollIntervalMs == null ? config.subscriptionPollInterval().toMillis() : pollIntervalMs;
+                long delay = pollIntervalMs == null ? defaultPollDelayMillis : pollIntervalMs;
                 Long nextPollAt = TaskStatusFingerprint.terminal(current.path("status").asText())
                         ? null : saturatingAdd(completedAt, delay);
                 tasks.completePoll(taskId, leaseOwner, pollIntervalMs, nextPollAt, completedAt);
@@ -287,8 +295,8 @@ public final class SubscriptionService implements AutoCloseable {
                         ? "client_error" : "upstream_error", pollStarted);
                 long failedAt = System.currentTimeMillis();
                 long retryDelay = before.pollIntervalMs() == null
-                        ? config.subscriptionPollInterval().toMillis()
-                        : Math.max(before.pollIntervalMs(), config.subscriptionPollInterval().toMillis());
+                        ? defaultPollDelayMillis
+                        : Math.max(before.pollIntervalMs(), defaultPollDelayMillis);
                 try {
                     if (taskSubscriptionCapabilityMismatch(pollFailure)) {
                         // The upstream Task is healthy; only this subscription lacks a capability required by its
@@ -553,6 +561,20 @@ public final class SubscriptionService implements AutoCloseable {
         }
         if (elapsedNanos >= lifetimeNanos) return 0L;
         return Math.min(lifetimeNanos - elapsedNanos, toNanosSaturated(pollInterval));
+    }
+
+    static long toMillisCeilSaturated(Duration duration) {
+        if (duration.isNegative()) {
+            throw new IllegalArgumentException("duration must be non-negative");
+        }
+        long seconds = duration.getSeconds();
+        int nanos = duration.getNano();
+        long maxSeconds = Long.MAX_VALUE / 1_000L;
+        if (seconds > maxSeconds) return Long.MAX_VALUE;
+        long base = seconds * 1_000L;
+        long fractionalMillis = nanos / 1_000_000L;
+        if (nanos % 1_000_000 != 0) fractionalMillis++;
+        return fractionalMillis > Long.MAX_VALUE - base ? Long.MAX_VALUE : base + fractionalMillis;
     }
 
     private static long toNanosSaturated(Duration duration) {
