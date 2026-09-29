@@ -169,7 +169,7 @@ public final class NotificationOutboxDispatcher implements AutoCloseable {
                     status.deferred(),
                     status.maxDispatchAttempts(),
                     status.oldestCreatedAt(),
-                    status.oldestReadyCreatedAt(),
+                    status.oldestReadySince(),
                     observedAt);
             metrics.observeNotificationOutboxStatusSample("success", sampleStartedNanos);
         } catch (Exception e) {
