@@ -349,7 +349,9 @@ AND ready backlog or oldest-ready age is material
 Interpretation:
 
 Multiple replicas are passing the cheap due-row probe and then serializing on work that another replica consumes
-before they enter the critical section.
+before they enter the critical section. The canonical path refreshes its due-row cutoff immediately after acquiring
+the publish fence, so rows that become eligible while a replica is waiting are still available to that fenced batch.
+A fenced-empty sample therefore is not caused merely by reusing a stale pre-wait eligibility timestamp.
 
 Candidate next step:
 
@@ -494,6 +496,8 @@ The test suite contains deterministic evidence for:
   masquerading as publish-fence contention;
 - due-row eligibility captured after connection/transaction setup, including a blocked-connection regression where a
   row becomes due while acquisition is stalled and must still be processed by that run;
+- due-row eligibility refreshed again after publish-fence acquisition, including a blocked-fence regression where the
+  originally due row disappears and another row becomes due during the wait without producing a false fenced-empty;
 - single-replica `8 + 8 + 2` burst occupancy;
 - multi-replica `8 + 8 + 1` burst behavior;
 - dispatcher `drained`, `batch_budget_exhausted`, and `failure` run outcomes;
