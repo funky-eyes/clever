@@ -129,10 +129,11 @@ class NotificationOutboxDispatcherTest {
     }
 
     @Test
-    void successfulStatusFreshnessUsesQueryCompletionTime() {
+    void statusObservationTimestampDrivesFreshnessAndAgeEvidence() {
         RecordingJournal journal = new RecordingJournal(result(0, 0));
-        journal.statusDelayMillis = 40L;
-        journal.status = new NotificationJournal.NotificationOutboxStatus(1, 0, 0, System.currentTimeMillis());
+        long observedAt = System.currentTimeMillis() - 2_000L;
+        journal.status = new NotificationJournal.NotificationOutboxStatus(
+                1, 0, 0, observedAt - 5_000L, observedAt - 5_000L, observedAt);
         PlatformRuntimeMetrics metrics = new PlatformRuntimeMetrics();
         NotificationOutboxDispatcher dispatcher = new NotificationOutboxDispatcher(
                 journal,
@@ -142,10 +143,13 @@ class NotificationOutboxDispatcherTest {
 
         dispatcher.runSafely();
 
-        double lastSuccessSeconds = metricValue(
-                metrics.prometheus(),
-                "clever_notification_outbox_status_last_success_unixtime_seconds");
-        assertThat(lastSuccessSeconds).isGreaterThanOrEqualTo(journal.statusReturnedAt / 1000.0d);
+        String text = metrics.prometheus();
+        assertThat(metricValue(
+                text,
+                "clever_notification_outbox_status_last_success_unixtime_seconds"))
+                .isEqualTo(observedAt / 1000.0d);
+        assertThat(metricValue(text, "clever_notification_outbox_oldest_age_seconds")).isEqualTo(5.0d);
+        assertThat(metricValue(text, "clever_notification_outbox_oldest_ready_age_seconds")).isEqualTo(5.0d);
         dispatcher.close();
     }
 
@@ -431,8 +435,6 @@ class NotificationOutboxDispatcherTest {
         private int dispatchCalls;
         private int statusCalls;
         private boolean failStatus;
-        private long statusDelayMillis;
-        private long statusReturnedAt;
         private NotificationJournal.NotificationOutboxStatus status =
                 new NotificationJournal.NotificationOutboxStatus(0, 0, 0, null);
 
@@ -449,11 +451,9 @@ class NotificationOutboxDispatcherTest {
         }
 
         @Override
-        public NotificationJournal.NotificationOutboxStatus outboxStatus() throws Exception {
+        public NotificationJournal.NotificationOutboxStatus outboxStatus() {
             statusCalls++;
             if (failStatus) throw new IllegalStateException("synthetic status failure");
-            if (statusDelayMillis > 0L) Thread.sleep(statusDelayMillis);
-            statusReturnedAt = System.currentTimeMillis();
             return status;
         }
 
