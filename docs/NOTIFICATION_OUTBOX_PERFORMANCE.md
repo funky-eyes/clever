@@ -539,7 +539,9 @@ fixed-delay schedule.
 The subscription lifetime fence is anchored before the initial journal cursor snapshot and measured with the JVM
 monotonic clock. Time spent obtaining `latestSequence()` or waiting for the response stream callback therefore consumes
 the configured `subscriptionMaxLifetime` instead of silently extending the cursor's retention-protected lifetime.
-Heartbeat cadence uses the same monotonic-duration model. Epoch wall time remains reserved for persisted journal,
-Task-lease, and retry timestamps.
+Heartbeat cadence uses the same monotonic-duration model. Empty-journal polling sleeps for at most the smaller of the
+configured poll interval and the remaining subscription lifetime, at nanosecond precision, so a long poll interval
+cannot carry a stream past its retention fence and a sub-millisecond interval cannot collapse into a busy loop. Epoch
+wall time remains reserved for persisted journal, Task-lease, and retry timestamps.
 
 These tests validate metric semantics. They are not substitutes for production latency measurements.
