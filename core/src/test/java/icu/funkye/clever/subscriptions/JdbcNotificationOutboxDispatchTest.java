@@ -189,6 +189,70 @@ class JdbcNotificationOutboxDispatchTest {
     }
 
     @Test
+    void fenceWaitRefreshesEligibilityBeforeLockingOutboxRows() throws Exception {
+        insertOutbox("gateway-fence-old-due");
+        insertOutbox("gateway-fence-becomes-due");
+        try (Connection c = dataSource.getConnection();
+             PreparedStatement ps = c.prepareStatement(
+                     "UPDATE clever_notification_outbox SET next_attempt_at=? WHERE gateway_id=?")) {
+            ps.setLong(1, System.currentTimeMillis() + 60_000L);
+            ps.setString(2, "gateway-fence-becomes-due");
+            assertThat(ps.executeUpdate()).isEqualTo(1);
+        }
+
+        try (Connection blocker = dataSource.getConnection()) {
+            int blockerSessionId;
+            try (Statement st = blocker.createStatement();
+                 ResultSet rs = st.executeQuery("SELECT SESSION_ID()")) {
+                assertThat(rs.next()).isTrue();
+                blockerSessionId = rs.getInt(1);
+            }
+
+            blocker.setAutoCommit(false);
+            try (PreparedStatement ps = blocker.prepareStatement(
+                    "SELECT id FROM clever_notification_publish_fence WHERE id=1 FOR UPDATE");
+                 ResultSet rs = ps.executeQuery()) {
+                assertThat(rs.next()).isTrue();
+            }
+
+            Future<NotificationJournal.NotificationOutboxDispatchResult> waiting =
+                    executor.submit(() -> second.dispatchPendingBatch(10));
+            awaitBlockedSessions(blockerSessionId, 1);
+            assertThat(waiting.isDone()).isFalse();
+
+            try (Connection c = dataSource.getConnection();
+                 PreparedStatement delete = c.prepareStatement(
+                         "DELETE FROM clever_notification_outbox WHERE gateway_id=?");
+                 PreparedStatement makeDue = c.prepareStatement(
+                         "UPDATE clever_notification_outbox SET next_attempt_at=? WHERE gateway_id=?")) {
+                delete.setString(1, "gateway-fence-old-due");
+                assertThat(delete.executeUpdate()).isEqualTo(1);
+
+                long dueAt = System.currentTimeMillis() + 20L;
+                makeDue.setLong(1, dueAt);
+                makeDue.setString(2, "gateway-fence-becomes-due");
+                assertThat(makeDue.executeUpdate()).isEqualTo(1);
+                while (System.currentTimeMillis() <= dueAt) {
+                    Thread.sleep(1L);
+                }
+            }
+
+            blocker.commit();
+
+            NotificationJournal.NotificationOutboxDispatchResult result =
+                    waiting.get(5, TimeUnit.SECONDS);
+            assertThat(result.dispatched()).isEqualTo(1);
+            assertThat(result.processed()).isEqualTo(1);
+            assertThat(result.publishFenceAcquired()).isTrue();
+        }
+
+        assertThat(outboxCount()).isZero();
+        assertThat(first.readAfter(0, 10))
+                .extracting(NotificationEvent::gatewayId)
+                .containsExactly("gateway-fence-becomes-due");
+    }
+
+    @Test
     void competingReplicasExposeFencedEmptyRace() throws Exception {
         insertOutbox("gateway-fenced-empty-race");
 
