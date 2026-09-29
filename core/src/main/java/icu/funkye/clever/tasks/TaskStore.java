@@ -19,7 +19,11 @@ public interface TaskStore {
     /** Claim an in-flight poll lease only when the task is due. Expired leases can be stolen by another replica. */
     boolean acquirePollLease(String id, String owner, long leaseUntil, long now) throws Exception;
 
-    /** Persist mutable upstream runtime hints learned from an explicit tasks/get response. */
+    /**
+     * Persist mutable upstream runtime hints learned from a tasks/get response.
+     * Implementations should also make a newly observed shorter polling cadence eligible no later than the
+     * currently scheduled deadline; a stale in-flight poll completion must not push that deadline back out.
+     */
     void updateRuntimeHints(String id, Long expiresAt, Long pollIntervalMs, long now) throws Exception;
 
     /**

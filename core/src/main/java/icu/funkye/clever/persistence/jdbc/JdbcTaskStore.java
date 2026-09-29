@@ -164,7 +164,8 @@ public final class JdbcTaskStore implements TaskStore {
     }
 
     private boolean acquirePollLease(String table, String id, String owner, long leaseUntil, long now) throws Exception {
-        String sql = "UPDATE " + table + " SET poll_lease_owner=?,poll_lease_until=?,updated_at=? "
+        String sql = "UPDATE " + table
+                + " SET poll_lease_owner=?,poll_lease_until=?,next_poll_at=NULL,updated_at=? "
                 + "WHERE id=? AND (status_fingerprint IS NULL OR status_fingerprint NOT LIKE 'T:%') "
                 + "AND (next_poll_at IS NULL OR next_poll_at<=?) "
                 + "AND (poll_lease_until IS NULL OR poll_lease_until<?)";
@@ -187,12 +188,22 @@ public final class JdbcTaskStore implements TaskStore {
     }
 
     private int updateRuntimeHints(String table, String id, Long expiresAt, Long pollIntervalMs, long now) throws Exception {
-        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(
-                "UPDATE " + table + " SET expires_at=?,poll_interval_ms=?,updated_at=? WHERE id=?")) {
+        // Runtime hints may be refreshed concurrently by an explicit tasks/get while a subscription poll owns the
+        // lease. Tighten the pending deadline monotonically so a newer shorter cadence cannot be overwritten by a
+        // stale poll completion. A missing pollIntervalMs means "no upstream delay hint"; using now keeps the task
+        // eligible for the subscription's configured fallback cadence instead of manufacturing a longer delay.
+        long candidateNextPollAt = saturatingAdd(now, pollIntervalMs == null ? 0L : pollIntervalMs);
+        String sql = "UPDATE " + table
+                + " SET expires_at=?,poll_interval_ms=?,"
+                + "next_poll_at=CASE WHEN next_poll_at IS NULL OR next_poll_at>? THEN ? ELSE next_poll_at END,"
+                + "updated_at=? WHERE id=?";
+        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
             nullableLong(ps, 1, expiresAt);
             nullableLong(ps, 2, pollIntervalMs);
-            ps.setLong(3, now);
-            ps.setString(4, id);
+            ps.setLong(3, candidateNextPollAt);
+            ps.setLong(4, candidateNextPollAt);
+            ps.setLong(5, now);
+            ps.setString(6, id);
             return ps.executeUpdate();
         }
     }
@@ -205,14 +216,31 @@ public final class JdbcTaskStore implements TaskStore {
     }
 
     private int completePoll(String table, String id, String owner, Long nextPollAt, long now) throws Exception {
-        String sql = "UPDATE " + table
-                + " SET next_poll_at=?,poll_lease_owner=NULL,poll_lease_until=NULL,updated_at=?"
+        String sql;
+        if (nextPollAt == null) {
+            // Terminal completion intentionally clears any runtime-hint candidate.
+            sql = "UPDATE " + table
+                    + " SET next_poll_at=NULL,poll_lease_owner=NULL,poll_lease_until=NULL,updated_at=?"
+                    + " WHERE id=? AND poll_lease_owner=?";
+            try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
+                ps.setLong(1, now);
+                ps.setString(2, id);
+                ps.setString(3, owner);
+                return ps.executeUpdate();
+            }
+        }
+        // Runtime-hint refreshes can tighten next_poll_at while this lease is in flight. Preserve the earliest
+        // deadline so completing an older poll cannot delay a newer shorter cadence.
+        sql = "UPDATE " + table
+                + " SET next_poll_at=CASE WHEN next_poll_at IS NULL OR next_poll_at>? THEN ? ELSE next_poll_at END,"
+                + "poll_lease_owner=NULL,poll_lease_until=NULL,updated_at=?"
                 + " WHERE id=? AND poll_lease_owner=?";
         try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
-            nullableLong(ps, 1, nextPollAt);
-            ps.setLong(2, now);
-            ps.setString(3, id);
-            ps.setString(4, owner);
+            ps.setLong(1, nextPollAt);
+            ps.setLong(2, nextPollAt);
+            ps.setLong(3, now);
+            ps.setString(4, id);
+            ps.setString(5, owner);
             return ps.executeUpdate();
         }
     }
@@ -295,5 +323,10 @@ public final class JdbcTaskStore implements TaskStore {
     private static Long nullableLong(ResultSet rs, String column) throws Exception {
         long value = rs.getLong(column);
         return rs.wasNull() ? null : value;
+    }
+
+    private static long saturatingAdd(long left, long right) {
+        if (right > 0L && left > Long.MAX_VALUE - right) return Long.MAX_VALUE;
+        return left + right;
     }
 }

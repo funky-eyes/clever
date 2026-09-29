@@ -170,6 +170,56 @@ class JdbcTaskStoreLeaseTest {
     }
 
     @Test
+    void acquiringLeaseClearsDueDeadlineUntilCompletion() throws Exception {
+        assertThat(store.get("task-1").orElseThrow().nextPollAt()).isEqualTo(100L);
+
+        assertThat(store.acquirePollLease("task-1", "replica-a", 5_000L, 100L)).isTrue();
+
+        TaskBinding leased = store.get("task-1").orElseThrow();
+        assertThat(leased.nextPollAt()).isNull();
+        assertThat(leased.pollLeaseOwner()).isEqualTo("replica-a");
+    }
+
+    @Test
+    void shorterRuntimeHintCannotBeDelayedByStaleLeaseCompletion() throws Exception {
+        assertThat(store.acquirePollLease("task-1", "replica-a", 5_000L, 100L)).isTrue();
+
+        store.updateRuntimeHints("task-1", null, 900L, 120L);
+        store.updateRuntimeHints("task-1", null, 50L, 130L);
+        store.completePoll("task-1", "replica-a", 1_050L, 150L);
+
+        TaskBinding completed = store.get("task-1").orElseThrow();
+        assertThat(completed.pollIntervalMs()).isEqualTo(50L);
+        assertThat(completed.nextPollAt()).isEqualTo(180L);
+        assertThat(completed.pollLeaseOwner()).isNull();
+    }
+
+    @Test
+    void longerRuntimeHintCannotPushCurrentLeaseDeadlineBack() throws Exception {
+        assertThat(store.acquirePollLease("task-1", "replica-a", 5_000L, 100L)).isTrue();
+
+        store.updateRuntimeHints("task-1", null, 50L, 120L);
+        store.updateRuntimeHints("task-1", null, 900L, 130L);
+        store.completePoll("task-1", "replica-a", 1_050L, 150L);
+
+        TaskBinding completed = store.get("task-1").orElseThrow();
+        assertThat(completed.pollIntervalMs()).isEqualTo(900L);
+        assertThat(completed.nextPollAt()).isEqualTo(170L);
+    }
+
+    @Test
+    void missingRuntimePollHintKeepsFallbackCadenceEligible() throws Exception {
+        assertThat(store.acquirePollLease("task-1", "replica-a", 5_000L, 100L)).isTrue();
+
+        store.updateRuntimeHints("task-1", null, null, 130L);
+        store.completePoll("task-1", "replica-a", 650L, 150L);
+
+        TaskBinding completed = store.get("task-1").orElseThrow();
+        assertThat(completed.pollIntervalMs()).isNull();
+        assertThat(completed.nextPollAt()).isEqualTo(130L);
+    }
+
+    @Test
     void completingLeaseDoesNotOverwriteNewerRuntimeHints() throws Exception {
         assertThat(store.acquirePollLease("task-1", "replica-a", 5_000L, 100L)).isTrue();
 
