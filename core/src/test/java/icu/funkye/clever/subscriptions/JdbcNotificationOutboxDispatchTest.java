@@ -87,6 +87,45 @@ class JdbcNotificationOutboxDispatchTest {
     }
 
     @Test
+    void connectionWaitDoesNotFreezeDueRowEligibility() throws Exception {
+        insertOutbox("gateway-connection-wait");
+        try (Connection c = dataSource.getConnection();
+             PreparedStatement ps = c.prepareStatement(
+                     "UPDATE clever_notification_outbox SET next_attempt_at=? WHERE gateway_id=?")) {
+            ps.setLong(1, System.currentTimeMillis() + 60_000L);
+            ps.setString(2, "gateway-connection-wait");
+            assertThat(ps.executeUpdate()).isEqualTo(1);
+        }
+
+        CountDownLatch connectionRequested = new CountDownLatch(1);
+        CountDownLatch allowConnection = new CountDownLatch(1);
+        JdbcNotificationJournal journal = new JdbcNotificationJournal(
+                blockingConnectionDataSource(dataSource, connectionRequested, allowConnection),
+                SecretCipher.fromBase64(Optional.empty()));
+
+        Future<NotificationJournal.NotificationOutboxDispatchResult> dispatch =
+                executor.submit(() -> journal.dispatchPendingBatch(10));
+        assertThat(connectionRequested.await(1, TimeUnit.SECONDS)).isTrue();
+
+        long dueAt = System.currentTimeMillis() + 20L;
+        try (Connection c = dataSource.getConnection();
+             PreparedStatement ps = c.prepareStatement(
+                     "UPDATE clever_notification_outbox SET next_attempt_at=? WHERE gateway_id=?")) {
+            ps.setLong(1, dueAt);
+            ps.setString(2, "gateway-connection-wait");
+            assertThat(ps.executeUpdate()).isEqualTo(1);
+        }
+        while (System.currentTimeMillis() <= dueAt) {
+            Thread.sleep(1L);
+        }
+        allowConnection.countDown();
+
+        NotificationJournal.NotificationOutboxDispatchResult result = dispatch.get(5, TimeUnit.SECONDS);
+        assertThat(result.dispatched()).isEqualTo(1);
+        assertThat(result.processed()).isEqualTo(1);
+    }
+
+    @Test
     void fenceStatementIsPreparedBeforeTimedAcquisitionPath() throws Exception {
         insertOutbox("gateway-fence-prepare-order");
         List<String> preparedSql = new ArrayList<>();
@@ -769,6 +808,28 @@ class JdbcNotificationOutboxDispatchTest {
             if (values.get(i).contains(fragment)) return i;
         }
         return -1;
+    }
+
+    private static DataSource blockingConnectionDataSource(
+            DataSource delegate,
+            CountDownLatch connectionRequested,
+            CountDownLatch allowConnection) {
+        return (DataSource) Proxy.newProxyInstance(
+                DataSource.class.getClassLoader(),
+                new Class<?>[] {DataSource.class},
+                (proxy, method, args) -> {
+                    if ("getConnection".equals(method.getName())) {
+                        connectionRequested.countDown();
+                        if (!allowConnection.await(5, TimeUnit.SECONDS)) {
+                            throw new AssertionError("timed out waiting to release synthetic connection acquisition");
+                        }
+                    }
+                    try {
+                        return method.invoke(delegate, args);
+                    } catch (InvocationTargetException e) {
+                        throw e.getCause();
+                    }
+                });
     }
 
     private static DataSource recordingDataSource(DataSource delegate, List<String> preparedSql) {
