@@ -34,6 +34,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.slf4j.Logger;
@@ -181,7 +182,14 @@ public final class SubscriptionService implements AutoCloseable {
                 lastHeartbeatNanos = heartbeatNowNanos;
             }
             if (events.size() < JOURNAL_BATCH) {
-                Thread.sleep(config.subscriptionPollInterval().toMillis());
+                long sleepNanos = boundedPollSleepNanos(
+                        lifetimeStartedNanos,
+                        System.nanoTime(),
+                        config.subscriptionMaxLifetime(),
+                        config.subscriptionPollInterval());
+                if (sleepNanos > 0L) {
+                    TimeUnit.NANOSECONDS.sleep(sleepNanos);
+                }
             }
         }
     }
@@ -531,6 +539,20 @@ public final class SubscriptionService implements AutoCloseable {
         long elapsedNanos = nowNanos - startedNanos;
         if (elapsedNanos < 0L) return false;
         return elapsedNanos >= toNanosSaturated(duration);
+    }
+
+    static long boundedPollSleepNanos(
+            long lifetimeStartedNanos,
+            long nowNanos,
+            Duration maxLifetime,
+            Duration pollInterval) {
+        long lifetimeNanos = toNanosSaturated(maxLifetime);
+        long elapsedNanos = nowNanos - lifetimeStartedNanos;
+        if (elapsedNanos < 0L) {
+            return Math.min(lifetimeNanos, toNanosSaturated(pollInterval));
+        }
+        if (elapsedNanos >= lifetimeNanos) return 0L;
+        return Math.min(lifetimeNanos - elapsedNanos, toNanosSaturated(pollInterval));
     }
 
     private static long toNanosSaturated(Duration duration) {
