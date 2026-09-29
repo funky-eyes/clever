@@ -296,8 +296,12 @@ public final class SubscriptionService implements AutoCloseable {
                             latest.requiredPermission(), latest.visibility(), latest.teamId(), latest.ownerId(),
                             latest.creatorSubject(), latest.gatewayId(), latest.id(), null,
                             latest.serverId() == null ? Set.of() : Set.of(latest.serverId()), current, completedAt));
-                    // Publish first. A crash between publish and fingerprint update can duplicate, but cannot lose, a change.
-                    tasks.updateStatusFingerprint(taskId, fingerprint, completedAt);
+                    // Publish first. A crash between publish and fingerprint update can duplicate, but cannot lose, a
+                    // change. If the lease expired and was stolen during publication, the stale owner must not write
+                    // its fingerprint into the new owner's lifecycle.
+                    if (!tasks.updateStatusFingerprint(taskId, leaseOwner, fingerprint, completedAt)) {
+                        continue;
+                    }
                 }
                 Long pollIntervalMs = latest.pollIntervalMs();
                 long delay = pollIntervalMs == null ? defaultPollDelayMillis : pollIntervalMs;

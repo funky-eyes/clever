@@ -62,4 +62,14 @@ public interface TaskStore {
     void failPoll(String id, String owner, Long nextPollAt, long now) throws Exception;
 
     void updateStatusFingerprint(String id, String fingerprint, long now) throws Exception;
+
+    /**
+     * Update the observed Task fingerprint only while the caller still owns the poll lease.
+     * The default preserves non-JDBC stores that do not implement durable lease fencing.
+     */
+    default boolean updateStatusFingerprint(
+            String id, String owner, String fingerprint, long now) throws Exception {
+        updateStatusFingerprint(id, fingerprint, now);
+        return true;
+    }
 }

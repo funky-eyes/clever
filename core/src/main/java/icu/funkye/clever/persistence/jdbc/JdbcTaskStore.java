@@ -345,6 +345,26 @@ public final class JdbcTaskStore implements TaskStore {
         }
     }
 
+    @Override
+    public boolean updateStatusFingerprint(String id, String owner, String fingerprint, long now) throws Exception {
+        if (updateStatusFingerprint(PROVIDER_TABLE, id, owner, fingerprint, now) == 1) return true;
+        if (getProviderTask(id).isPresent()) return false;
+        return updateStatusFingerprint(LEGACY_TABLE, id, owner, fingerprint, now) == 1;
+    }
+
+    private int updateStatusFingerprint(
+            String table, String id, String owner, String fingerprint, long now) throws Exception {
+        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(
+                "UPDATE " + table
+                        + " SET status_fingerprint=?,updated_at=? WHERE id=? AND poll_lease_owner=?")) {
+            nullable(ps, 1, fingerprint);
+            ps.setLong(2, now);
+            ps.setString(3, id);
+            ps.setString(4, owner);
+            return ps.executeUpdate();
+        }
+    }
+
     private TaskBinding readProvider(ResultSet rs) throws Exception {
         return new TaskBinding(
                 rs.getString("id"), rs.getString("provider_type"), rs.getString("provider_id"),
