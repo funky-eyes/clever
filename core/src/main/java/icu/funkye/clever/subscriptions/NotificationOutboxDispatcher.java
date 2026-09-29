@@ -134,7 +134,10 @@ public final class NotificationOutboxDispatcher implements AutoCloseable {
             LOG.warn("Notification outbox dispatch failed; the next scheduled run will retry", e);
         } finally {
             sampleStatusBestEffort();
-            lastRunCompletedNanos.set(System.nanoTime());
+            long runCompletedNanos = System.nanoTime();
+            metrics.observeNotificationOutboxDispatchRunDuration(
+                    Math.max(0L, runCompletedNanos - runStartedNanos));
+            lastRunCompletedNanos.set(runCompletedNanos);
         }
     }
 
