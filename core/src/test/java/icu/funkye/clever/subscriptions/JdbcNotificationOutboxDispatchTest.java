@@ -29,9 +29,9 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import javax.crypto.Cipher;
-import javax.sql.DataSource;
 import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
+import javax.sql.DataSource;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -617,6 +617,32 @@ class JdbcNotificationOutboxDispatchTest {
             try (ResultSet rs = ps.executeQuery()) {
                 assertThat(rs.next()).isTrue();
                 assertThat(rs.getLong(1)).isGreaterThanOrEqualTo(outboxReadReturnedAt.get() + 5_000L);
+            }
+        }
+    }
+
+    @Test
+    void retryingPoisonBackoffAlsoStartsAfterValidationCompletes() throws Exception {
+        insertPoison("gateway-poison-retry-backoff", 1);
+        AtomicLong outboxReadReturnedAt = new AtomicLong();
+        JdbcNotificationJournal journal = new JdbcNotificationJournal(
+                delayingOutboxReadDataSource(dataSource, 750L, outboxReadReturnedAt),
+                SecretCipher.fromBase64(Optional.empty()));
+
+        NotificationJournal.NotificationOutboxDispatchResult result = journal.dispatchPendingBatch(10);
+
+        assertThat(result.dispatched()).isZero();
+        assertThat(result.processed()).isEqualTo(1);
+        assertThat(result.publishFenceAcquired()).isFalse();
+        assertThat(outboxReadReturnedAt.get()).isPositive();
+        try (Connection c = dataSource.getConnection();
+             PreparedStatement ps = c.prepareStatement(
+                     "SELECT dispatch_attempts,next_attempt_at FROM clever_notification_outbox WHERE gateway_id=?")) {
+            ps.setString(1, "gateway-poison-retry-backoff");
+            try (ResultSet rs = ps.executeQuery()) {
+                assertThat(rs.next()).isTrue();
+                assertThat(rs.getInt(1)).isEqualTo(2);
+                assertThat(rs.getLong(2)).isGreaterThanOrEqualTo(outboxReadReturnedAt.get() + 10_000L);
             }
         }
     }
