@@ -274,6 +274,11 @@ public final class SubscriptionService implements AutoCloseable {
                     leaseStartedAt)) {
                 continue;
             }
+            // Re-read after acquiring the lease. An explicit tasks/get may have refreshed runtime hints between the
+            // pre-authorization read above and this lease claim; once the lease is owned, fenced runtime updates make
+            // this snapshot stable for retry cadence and prior fingerprint comparisons.
+            TaskBinding leased = tasks.get(taskId)
+                    .orElseThrow(() -> new McpServiceException(-32602, "Task not found"));
 
             long pollStarted = metrics.startTimer();
             try {
@@ -286,7 +291,7 @@ public final class SubscriptionService implements AutoCloseable {
                 TaskBinding latest = tasks.get(taskId)
                         .orElseThrow(() -> new McpServiceException(-32602, "Task not found"));
                 if (observation.runtimeStateAccepted()
-                        && !Objects.equals(fingerprint, before.statusFingerprint())
+                        && !Objects.equals(fingerprint, leased.statusFingerprint())
                         && !Objects.equals(fingerprint, latest.statusFingerprint())) {
                     journal.publish(new NotificationEventDraft(
                             NotificationEventType.TASK_UPDATED,
@@ -305,9 +310,9 @@ public final class SubscriptionService implements AutoCloseable {
                 metrics.observeTask("poll", retiresTaskSubscription(pollFailure)
                         ? "client_error" : "upstream_error", pollStarted);
                 long failedAt = System.currentTimeMillis();
-                long retryDelay = before.pollIntervalMs() == null
+                long retryDelay = leased.pollIntervalMs() == null
                         ? defaultPollDelayMillis
-                        : Math.max(before.pollIntervalMs(), defaultPollDelayMillis);
+                        : Math.max(leased.pollIntervalMs(), defaultPollDelayMillis);
                 try {
                     if (taskSubscriptionCapabilityMismatch(pollFailure)) {
                         // The upstream Task is healthy; only this subscription lacks a capability required by its
