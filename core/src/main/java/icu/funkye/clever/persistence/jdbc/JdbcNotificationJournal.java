@@ -126,7 +126,9 @@ public final class JdbcNotificationJournal implements NotificationJournal {
                 if (firstAttempts > 0) {
                     OutboxBatch retryBatch = readOutboxForUpdate(c, limit, now);
                     if (retryBatch.entries().isEmpty() && !retryBatch.failures().isEmpty()) {
-                        PoisonDeferSummary retrySummary = deferOutboxFailures(c, retryBatch.failures(), now);
+                        long retryDeferredAt = System.currentTimeMillis();
+                        PoisonDeferSummary retrySummary =
+                                deferOutboxFailures(c, retryBatch.failures(), retryDeferredAt);
                         c.commit();
                         logDeferredFailures(retrySummary);
                         return new NotificationOutboxDispatchResult(0, retryBatch.failures().size());
@@ -171,8 +173,11 @@ public final class JdbcNotificationJournal implements NotificationJournal {
                                 commitDoneNanos - prepareDoneNanos);
                     }
 
+                    // Retry backoff starts when validation has actually failed, not from the earlier
+                    // eligibility cutoff. Slow decrypt/validation work must not silently consume the retry delay.
+                    long poisonDeferredAt = System.currentTimeMillis();
                     PoisonDeferSummary poisonSummary =
-                            deferOutboxFailures(c, batch.failures(), fenceEligibleAt);
+                            deferOutboxFailures(c, batch.failures(), poisonDeferredAt);
                     long prepareDoneNanos = System.nanoTime();
 
                     // Every row in this batch becomes visible at the same commit boundary. Capture one publication
