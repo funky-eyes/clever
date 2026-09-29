@@ -79,6 +79,7 @@ public final class PlatformRuntimeMetrics {
     private final Histogram notificationOutboxPublishFenceWaitLatency = new Histogram();
     private final Histogram notificationOutboxPublishFenceHoldLatency = new Histogram();
     private final Histogram notificationOutboxDispatchOutsideFenceLatency = new Histogram();
+    private final Histogram notificationOutboxDispatchRunLatency = new Histogram();
     private final Histogram notificationOutboxDispatchScheduleLagLatency = new Histogram();
     private final Map<String, Histogram> notificationOutboxPublishFencePhaseLatency = new ConcurrentHashMap<>();
     private final LongAdder notificationOutboxPublishFenceBatches = new LongAdder();
@@ -321,6 +322,12 @@ public final class PlatformRuntimeMetrics {
 
     public void notificationOutboxStatusSampleFailed() {
         if (enabled) notificationOutboxStatusSampleFailures.increment();
+    }
+
+    public void observeNotificationOutboxDispatchRunDuration(long elapsedNanos) {
+        if (enabled) {
+            notificationOutboxDispatchRunLatency.observe(nanosToSeconds(elapsedNanos));
+        }
     }
 
     public void observeNotificationOutboxDispatchScheduleLag(
@@ -663,6 +670,9 @@ public final class PlatformRuntimeMetrics {
         histogram(out, "clever_notification_outbox_dispatch_outside_fence_duration_seconds",
                 "Notification outbox fenced dispatch-attempt time spent outside publication-fence wait/hold.",
                 notificationOutboxDispatchOutsideFenceLatency);
+        histogram(out, "clever_notification_outbox_dispatch_run_duration_seconds",
+                "Wall-clock duration of one notification outbox dispatcher run, including best-effort status sampling.",
+                notificationOutboxDispatchRunLatency);
         histogram(out, "clever_notification_outbox_dispatch_schedule_lag_seconds",
                 "Delay beyond the configured fixed-delay interval between one completed dispatcher run and the next start.",
                 notificationOutboxDispatchScheduleLagLatency);
