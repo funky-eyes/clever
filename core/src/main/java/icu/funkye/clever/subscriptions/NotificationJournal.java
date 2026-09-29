@@ -137,7 +137,8 @@ public interface NotificationJournal {
             long deferred,
             long maxDispatchAttempts,
             Long oldestCreatedAt,
-            Long oldestReadyCreatedAt) {
+            Long oldestReadyCreatedAt,
+            Long observedAt) {
         public NotificationOutboxStatus(
                 long pending,
                 long deferred,
@@ -148,7 +149,23 @@ public interface NotificationJournal {
                     deferred,
                     maxDispatchAttempts,
                     oldestCreatedAt,
-                    deferred == 0 ? oldestCreatedAt : null);
+                    deferred == 0 ? oldestCreatedAt : null,
+                    null);
+        }
+
+        public NotificationOutboxStatus(
+                long pending,
+                long deferred,
+                long maxDispatchAttempts,
+                Long oldestCreatedAt,
+                Long oldestReadyCreatedAt) {
+            this(
+                    pending,
+                    deferred,
+                    maxDispatchAttempts,
+                    oldestCreatedAt,
+                    oldestReadyCreatedAt,
+                    null);
         }
 
         public NotificationOutboxStatus {
@@ -158,6 +175,9 @@ public interface NotificationJournal {
             }
             if (maxDispatchAttempts < 0) {
                 throw new IllegalArgumentException("maxDispatchAttempts must be non-negative");
+            }
+            if (observedAt != null && observedAt < 0L) {
+                throw new IllegalArgumentException("observedAt must be non-negative");
             }
             long ready = pending - deferred;
             if (pending == 0) {
