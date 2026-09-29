@@ -72,11 +72,12 @@ When JDBC phase timings are available, these three phase durations exactly cover
 Legacy/non-JDBC journals may report fence wait/hold without phase diagnostics; absence of phase series is therefore
 "unknown", not zero.
 
-Dispatcher budget:
+Dispatcher budget and cadence:
 
 - `clever_notification_outbox_dispatch_batch_size`
 - `clever_notification_outbox_dispatch_max_batches_per_run`
 - `clever_notification_outbox_dispatch_interval_seconds`
+- `clever_notification_outbox_dispatch_schedule_lag_seconds`
 - `clever_notification_outbox_dispatch_runs_total{outcome=...}`
 - `clever_notification_outbox_dispatch_budget_exhaustions_total{composition=...}`
 
@@ -235,6 +236,21 @@ sum by (composition) (
 )
 ```
 
+Dispatcher schedule-lag p95:
+
+```promql
+histogram_quantile(
+  0.95,
+  sum by (le) (
+    rate(clever_notification_outbox_dispatch_schedule_lag_seconds_bucket[5m])
+  )
+)
+```
+
+This measures only delay beyond the configured fixed-delay interval between the previous fully completed
+`runSafely()` invocation and the next invocation start. It does not include dispatch-attempt work, status sampling,
+or the configured interval itself.
+
 Configured per-replica scheduled row budget:
 
 ```promql
@@ -348,6 +364,22 @@ Candidate next step:
 - investigate why rows are not accumulating into batches;
 - consider dispatch cadence / coalescing before making the critical section more complex.
 
+### Dispatcher cadence is late
+
+Evidence pattern:
+
+```text
+schedule-lag p95 is material relative to the configured interval
+AND ready backlog / oldest-ready age grows
+AND status evidence is fresh
+```
+
+Candidate next step:
+
+- investigate executor starvation, long JVM pauses, host/container CPU throttling, or other runtime scheduling pressure;
+- do not attribute this delay to JDBC connection acquisition or the publish fence, because the lag is measured before
+  the next run starts.
+
 ### Work is slow outside the publication fence
 
 Evidence pattern:
@@ -364,7 +396,10 @@ Candidate next step:
 - investigate connection acquisition;
 - first due-row probe;
 - statement preparation;
-- scheduler/runtime delay.
+- runtime pauses that occur while the dispatch attempt is actually executing.
+
+Scheduler lateness before a run starts is intentionally excluded from outside-fence timing. Diagnose it separately
+with `clever_notification_outbox_dispatch_schedule_lag_seconds`.
 
 Do not optimize the publication critical section for this pattern.
 
@@ -396,6 +431,7 @@ The test suite contains deterministic evidence for:
 - fenced-empty races whose journal-mutation phase is exactly zero;
 - outside-fence samples that are one-for-one with fenced batches under single- and multi-replica burst load;
 - ready-backlog age that excludes deferred poison rows from promotion-pressure evidence;
-- status-sample freshness and failure evidence so retained backlog gauges cannot silently masquerade as current data.
+- status-sample freshness and failure evidence so retained backlog gauges cannot silently masquerade as current data;
+- fixed-delay scheduler lag measured independently from dispatch-attempt outside-fence time.
 
 These tests validate metric semantics. They are not substitutes for production latency measurements.
