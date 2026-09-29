@@ -280,6 +280,30 @@ class JdbcTaskStoreLeaseTest {
     }
 
     @Test
+    void cleanupDoesNotDeleteExpiredTaskWhilePollLeaseIsActive() throws Exception {
+        assertThat(store.acquirePollLease("task-1", "replica-a", 500L, 100L)).isTrue();
+        assertThat(store.updateRuntimeHintsIfNewer(
+                "task-1", 2_000L, 150L, 500L, 120L, "replica-a")).isTrue();
+
+        assertThat(store.deleteExpired(200L, 1)).isZero();
+        assertThat(store.get("task-1")).isPresent();
+
+        store.completePoll("task-1", "replica-a", 300L, 201L);
+        assertThat(store.deleteExpired(202L, 1)).isEqualTo(1);
+        assertThat(store.get("task-1")).isEmpty();
+    }
+
+    @Test
+    void cleanupCanDeleteAfterPollLeaseExpires() throws Exception {
+        assertThat(store.acquirePollLease("task-1", "replica-a", 150L, 100L)).isTrue();
+        assertThat(store.updateRuntimeHintsIfNewer(
+                "task-1", 2_000L, 120L, 500L, 110L, "replica-a")).isTrue();
+
+        assertThat(store.deleteExpired(200L, 1)).isEqualTo(1);
+        assertThat(store.get("task-1")).isEmpty();
+    }
+
+    @Test
     void cleanupRechecksExpiryAfterCandidateSelection() throws Exception {
         store.updateRuntimeHints("task-1", 150L, 500L, 110L);
         BlockingDeleteDataSource blocking = new BlockingDeleteDataSource(dataSource);
@@ -303,7 +327,8 @@ class JdbcTaskStoreLeaseTest {
     }
     private static final class BlockingDeleteDataSource implements DataSource {
         private static final String CLEANUP_DELETE =
-                "DELETE FROM clever_provider_task_binding WHERE id=? AND expires_at IS NOT NULL AND expires_at<=?";
+                "DELETE FROM clever_provider_task_binding WHERE id=? AND expires_at IS NOT NULL AND expires_at<=?"
+                        + " AND (poll_lease_until IS NULL OR poll_lease_until<?)";
 
         private final DataSource delegate;
         private final CountDownLatch deletePrepared = new CountDownLatch(1);

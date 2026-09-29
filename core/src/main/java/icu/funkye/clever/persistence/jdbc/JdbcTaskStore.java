@@ -128,9 +128,12 @@ public final class JdbcTaskStore implements TaskStore {
         try (Connection c = dataSource.getConnection();
              PreparedStatement ps = c.prepareStatement(
                      "SELECT id FROM " + table
-                             + " WHERE expires_at IS NOT NULL AND expires_at<=? ORDER BY expires_at,id LIMIT ?")) {
+                             + " WHERE expires_at IS NOT NULL AND expires_at<=?"
+                             + " AND (poll_lease_until IS NULL OR poll_lease_until<?)"
+                             + " ORDER BY expires_at,id LIMIT ?")) {
             ps.setLong(1, now);
-            ps.setInt(2, limit);
+            ps.setLong(2, now);
+            ps.setInt(3, limit);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) ids.add(rs.getString(1));
             }
@@ -141,10 +144,13 @@ public final class JdbcTaskStore implements TaskStore {
         // Re-check expiry in the DELETE so a concurrent tasks/get that extended the TTL wins over cleanup.
         try (Connection c = dataSource.getConnection();
              PreparedStatement ps = c.prepareStatement(
-                     "DELETE FROM " + table + " WHERE id=? AND expires_at IS NOT NULL AND expires_at<=?")) {
+                     "DELETE FROM " + table
+                             + " WHERE id=? AND expires_at IS NOT NULL AND expires_at<=?"
+                             + " AND (poll_lease_until IS NULL OR poll_lease_until<?)")) {
             for (String id : ids) {
                 ps.setString(1, id);
                 ps.setLong(2, now);
+                ps.setLong(3, now);
                 ps.addBatch();
             }
             for (int count : ps.executeBatch()) {
