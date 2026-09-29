@@ -158,6 +158,32 @@ class PlatformRuntimeMetricsTest {
     }
 
     @Test
+    void notificationOutboxStatusExportsOneCoherentSnapshot() {
+        PlatformRuntimeMetrics metrics = new PlatformRuntimeMetrics();
+
+        metrics.notificationOutboxStatus(9, 4, 7, 1_000L, 2_000L, 6_000L);
+        String first = metrics.prometheus();
+        assertThat(first).contains("clever_notification_outbox_pending 9");
+        assertThat(first).contains("clever_notification_outbox_deferred 4");
+        assertThat(first).contains("clever_notification_outbox_ready 5");
+        assertThat(first).contains("clever_notification_outbox_max_dispatch_attempts 7");
+        assertThat(first).contains("clever_notification_outbox_oldest_age_seconds 5");
+        assertThat(first).contains("clever_notification_outbox_status_last_success_unixtime_seconds 6.0");
+
+        metrics.notificationOutboxStatus(2, 0, 1, 9_000L, 9_000L, 10_000L);
+        String second = metrics.prometheus();
+        assertThat(second).contains("clever_notification_outbox_pending 2");
+        assertThat(second).contains("clever_notification_outbox_deferred 0");
+        assertThat(second).contains("clever_notification_outbox_ready 2");
+        assertThat(second).contains("clever_notification_outbox_max_dispatch_attempts 1");
+        assertThat(second).contains("clever_notification_outbox_oldest_age_seconds 1");
+        assertThat(second).contains("clever_notification_outbox_oldest_ready_age_seconds 1");
+        assertThat(second).contains("clever_notification_outbox_status_last_success_unixtime_seconds 10.0");
+        assertThat(second).doesNotContain("clever_notification_outbox_pending 9");
+        assertThat(second).doesNotContain("clever_notification_outbox_status_last_success_unixtime_seconds 6.0");
+    }
+
+    @Test
     void disabledMetricsExposeNothing() {
         PlatformRuntimeMetrics metrics = PlatformRuntimeMetrics.disabled();
         metrics.observeMcp("tools/list", "success", metrics.startTimer());
