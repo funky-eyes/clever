@@ -98,6 +98,31 @@ class NotificationOutboxDispatcherTest {
     }
 
     @Test
+    void statusSamplingFailureLeavesLastGoodGaugeButMarksEvidenceStale() {
+        RecordingJournal journal = new RecordingJournal(result(0, 0), result(0, 0));
+        journal.status = new NotificationJournal.NotificationOutboxStatus(
+                2, 0, 0, System.currentTimeMillis() - 1_000L);
+        PlatformRuntimeMetrics metrics = new PlatformRuntimeMetrics();
+        NotificationOutboxDispatcher dispatcher = new NotificationOutboxDispatcher(
+                journal,
+                new NotificationOutboxDispatcherSettings(
+                        Duration.ofSeconds(1), Duration.ofNanos(1), 4, 1),
+                metrics);
+
+        dispatcher.runSafely();
+        journal.failStatus = true;
+        dispatcher.runSafely();
+
+        String text = metrics.prometheus();
+        assertThat(text).contains("clever_notification_outbox_ready 2");
+        assertThat(text).contains("clever_notification_outbox_status_sample_failures_total 1");
+        assertThat(text).doesNotContain(
+                "clever_notification_outbox_status_last_success_unixtime_seconds 0\n");
+        assertThat(journal.statusCalls).isEqualTo(2);
+        dispatcher.close();
+    }
+
+    @Test
     void fencedBatchPublishesFenceTimingMetricsWithoutCountingIdleBatch() throws Exception {
         RecordingJournal journal = new RecordingJournal(
                 fencedResult(2, 2, 1_000_000L, 2_000_000L),
@@ -370,6 +395,7 @@ class NotificationOutboxDispatcherTest {
         private final Queue<NotificationJournal.NotificationOutboxDispatchResult> results = new ArrayDeque<>();
         private int dispatchCalls;
         private int statusCalls;
+        private boolean failStatus;
         private NotificationJournal.NotificationOutboxStatus status =
                 new NotificationJournal.NotificationOutboxStatus(0, 0, 0, null);
 
@@ -388,6 +414,7 @@ class NotificationOutboxDispatcherTest {
         @Override
         public NotificationJournal.NotificationOutboxStatus outboxStatus() {
             statusCalls++;
+            if (failStatus) throw new IllegalStateException("synthetic status failure");
             return status;
         }
 
