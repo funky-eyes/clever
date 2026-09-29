@@ -351,7 +351,10 @@ Interpretation:
 Multiple replicas are passing the cheap due-row probe and then serializing on work that another replica consumes
 before they enter the critical section. The canonical path refreshes its due-row cutoff immediately after acquiring
 the publish fence, so rows that become eligible while a replica is waiting are still available to that fenced batch.
-A fenced-empty sample therefore is not caused merely by reusing a stale pre-wait eligibility timestamp.
+The poison-retry fast path also ends its old transaction and performs a fresh due-row probe when a locking retry read
+comes back empty after a concurrent row change; a retry race with no remaining due work therefore returns empty without
+touching the publish fence. A fenced-empty sample is consequently not caused merely by stale eligibility or by a
+retry-poison row disappearing while another replica waits on its outbox lock.
 
 Candidate next step:
 
@@ -505,6 +508,8 @@ The test suite contains deterministic evidence for:
 - retry-fast-path eligibility refreshed after the cheap retry probe and before the locking outbox read, so a healthy row
   becoming due during a slow probe forces rollback to the canonical publish-fence path instead of being hidden behind
   a stale poison-only decision;
+- an empty retry locking read after a concurrent row disappearance ends the old transaction and re-probes from a fresh
+  snapshot, avoiding a synthetic publish-fence acquisition/fenced-empty sample when no due work remains;
 - single-replica `8 + 8 + 2` burst occupancy;
 - multi-replica `8 + 8 + 1` burst behavior;
 - dispatcher `drained`, `batch_budget_exhausted`, and `failure` run outcomes;
