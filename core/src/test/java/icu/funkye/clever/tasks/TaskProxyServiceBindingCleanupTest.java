@@ -19,6 +19,8 @@ import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.servers.ServerRecord;
 import icu.funkye.clever.servers.ServerStore;
 import java.lang.reflect.Proxy;
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -45,6 +47,36 @@ class TaskProxyServiceBindingCleanupTest {
         assertThat(service.discardBoundTaskIfPresent(JSON.createObjectNode().put("resultType", "task").put("taskId", ""))).isFalse();
         assertThat(service.discardBoundTaskIfPresent(null)).isFalse();
         assertThat(store.deleteCalls).hasValue(1);
+    }
+
+    @Test
+    void bindingPersistsInitialUpstreamTaskVersion() throws Exception {
+        RecordingTaskStore store = new RecordingTaskStore();
+        TaskProxyService service = new TaskProxyService(null, store, null);
+        ToolRecord tool = new ToolRecord(
+                "tool-1", "g1", "tool", null, JSON.createObjectNode().put("type", "object"),
+                null, null, null, true, Visibility.PUBLIC, null, null, 1L, 1L, 1L);
+        ObjectNode result = JSON.createObjectNode();
+        result.put("resultType", "task");
+        result.put("taskId", "upstream-1");
+        result.put("status", "working");
+        result.put("statusMessage", "working");
+        result.put("createdAt", "2026-08-26T00:00:00Z");
+        result.put("lastUpdatedAt", "2026-08-26T00:00:01Z");
+        result.put("ttlMs", 60_000L);
+        result.put("pollIntervalMs", 500L);
+        byte[] body = """
+                {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"_meta":{"io.modelcontextprotocol/clientCapabilities":{"extensions":{"io.modelcontextprotocol/tasks":{}}}}}}
+                """.getBytes(StandardCharsets.UTF_8);
+        GatewayRequest request = new GatewayRequest("POST", "/mcp", null, Map.of(), body, null)
+                .withPrincipal(Principal.bootstrap());
+
+        JsonNode rewritten = service.bindToolResultIfTask(tool, result, request);
+
+        assertThat(rewritten.path("taskId").asText()).isEqualTo(store.createdBinding.id());
+        assertThat(store.createdBinding.upstreamTaskId()).isEqualTo("upstream-1");
+        assertThat(store.createdUpstreamUpdatedAt)
+                .isEqualTo(Instant.parse("2026-08-26T00:00:01Z").toEpochMilli());
     }
 
     @Test
@@ -183,6 +215,8 @@ class TaskProxyServiceBindingCleanupTest {
         private final AtomicInteger deleteCalls = new AtomicInteger();
         private final TaskBinding binding;
         private String deletedId;
+        private TaskBinding createdBinding;
+        private Long createdUpstreamUpdatedAt;
 
         private RecordingTaskStore() {
             this(null);
@@ -192,7 +226,12 @@ class TaskProxyServiceBindingCleanupTest {
             this.binding = binding;
         }
 
-        @Override public TaskBinding create(TaskBinding binding) { return binding; }
+        @Override public TaskBinding create(TaskBinding binding) { createdBinding = binding; return binding; }
+        @Override public TaskBinding create(TaskBinding binding, Long upstreamUpdatedAt) {
+            createdBinding = binding;
+            createdUpstreamUpdatedAt = upstreamUpdatedAt;
+            return binding;
+        }
         @Override public Optional<TaskBinding> get(String id) {
             return binding != null && binding.id().equals(id) ? Optional.of(binding) : Optional.empty();
         }

@@ -7,6 +7,13 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 
 class TaskStatusFingerprintTest {
+    @Test
+    void terminalFingerprintUsesPersistedStatePrefix() {
+        assertThat(TaskStatusFingerprint.terminalFingerprint("T:abc")).isTrue();
+        assertThat(TaskStatusFingerprint.terminalFingerprint("A:abc")).isFalse();
+        assertThat(TaskStatusFingerprint.terminalFingerprint(null)).isFalse();
+    }
+
     private static final ObjectMapper JSON = new ObjectMapper();
 
     @Test

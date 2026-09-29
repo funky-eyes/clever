@@ -27,6 +27,10 @@ public final class TaskStatusFingerprint {
         return "completed".equals(status) || "failed".equals(status) || "cancelled".equals(status);
     }
 
+    public static boolean terminalFingerprint(String fingerprint) {
+        return fingerprint != null && fingerprint.startsWith("T:");
+    }
+
     private static String canonical(JsonNode node, boolean taskRoot) {
         if (node == null || node.isNull()) return "null";
         if (node.isObject()) {

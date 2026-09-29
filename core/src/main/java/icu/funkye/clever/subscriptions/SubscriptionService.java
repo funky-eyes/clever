@@ -277,13 +277,16 @@ public final class SubscriptionService implements AutoCloseable {
 
             long pollStarted = metrics.startTimer();
             try {
-                JsonNode current = taskProxy.get(params, request, serverId);
+                TaskProxyService.TaskObservation observation =
+                        taskProxy.getObservation(params, request, serverId, leaseOwner);
+                JsonNode current = observation.task();
                 metrics.observeTask("poll", "success", pollStarted);
                 long completedAt = System.currentTimeMillis();
                 String fingerprint = TaskStatusFingerprint.of(current);
                 TaskBinding latest = tasks.get(taskId)
                         .orElseThrow(() -> new McpServiceException(-32602, "Task not found"));
-                if (!Objects.equals(fingerprint, before.statusFingerprint())
+                if (observation.runtimeStateAccepted()
+                        && !Objects.equals(fingerprint, before.statusFingerprint())
                         && !Objects.equals(fingerprint, latest.statusFingerprint())) {
                     journal.publish(new NotificationEventDraft(
                             NotificationEventType.TASK_UPDATED,
@@ -295,8 +298,10 @@ public final class SubscriptionService implements AutoCloseable {
                 }
                 Long pollIntervalMs = latest.pollIntervalMs();
                 long delay = pollIntervalMs == null ? defaultPollDelayMillis : pollIntervalMs;
-                Long nextPollAt = TaskStatusFingerprint.terminal(current.path("status").asText())
-                        ? null : saturatingAdd(completedAt, delay);
+                boolean terminal = observation.runtimeStateAccepted()
+                        ? TaskStatusFingerprint.terminal(current.path("status").asText())
+                        : TaskStatusFingerprint.terminalFingerprint(latest.statusFingerprint());
+                Long nextPollAt = terminal ? null : saturatingAdd(completedAt, delay);
                 tasks.completePoll(taskId, leaseOwner, nextPollAt, completedAt);
             } catch (Exception | Error pollFailure) {
                 metrics.observeTask("poll", retiresTaskSubscription(pollFailure)

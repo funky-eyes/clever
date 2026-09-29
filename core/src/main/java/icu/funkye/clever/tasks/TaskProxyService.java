@@ -67,6 +67,7 @@ public final class TaskProxyService {
             validateTaskShape(object, true);
             String upstreamTaskId = object.path("taskId").asText();
             long createdAt = parseCreatedAt(object.path("createdAt").asText());
+            long upstreamUpdatedAt = parseLastUpdatedAt(object.path("lastUpdatedAt").asText());
             Long expiresAt = expiry(createdAt, object.get("ttlMs"));
             Long pollIntervalMs = pollInterval(object.get("pollIntervalMs"));
             long now = System.currentTimeMillis();
@@ -99,7 +100,7 @@ public final class TaskProxyService {
                     TaskStatusFingerprint.of(rewritten),
                     null,
                     null);
-            tasks.create(binding);
+            tasks.create(binding, upstreamUpdatedAt);
             metrics.observeTask("bind", "success", started);
             return rewritten;
         } catch (Exception | Error failure) {
@@ -188,6 +189,14 @@ public final class TaskProxyService {
     }
 
     public JsonNode get(JsonNode params, GatewayRequest request, String serverId) throws Exception {
+        return getObservation(params, request, serverId, null).task();
+    }
+
+    public TaskObservation getObservation(
+            JsonNode params,
+            GatewayRequest request,
+            String serverId,
+            String leaseOwner) throws Exception {
         long started = metrics.startTimer();
         try {
             TaskCapability.require(params);
@@ -197,12 +206,19 @@ public final class TaskProxyService {
                     binding.upstreamTaskId(), forwarded, request);
             ObjectNode task = requireTaskResult(result, binding);
             validateCompletedToolOutput(binding, task);
+            long upstreamUpdatedAt = parseLastUpdatedAt(task.path("lastUpdatedAt").asText());
             Long expiresAt = expiry(binding.createdAt(), task.get("ttlMs"));
             Long pollIntervalMs = pollInterval(task.get("pollIntervalMs"));
-            tasks.updateRuntimeHints(binding.id(), expiresAt, pollIntervalMs, System.currentTimeMillis());
+            boolean runtimeStateAccepted = tasks.updateRuntimeHintsIfNewer(
+                    binding.id(),
+                    upstreamUpdatedAt,
+                    expiresAt,
+                    pollIntervalMs,
+                    System.currentTimeMillis(),
+                    leaseOwner);
             task.put("taskId", binding.id());
             metrics.observeTask("get", "success", started);
-            return task;
+            return new TaskObservation(task, runtimeStateAccepted, upstreamUpdatedAt);
         } catch (Exception | Error failure) {
             metrics.observeTask("get", taskOutcome(failure), started);
             throw failure;
@@ -212,6 +228,8 @@ public final class TaskProxyService {
     public JsonNode get(JsonNode params, GatewayRequest request) throws Exception {
         return get(params, request, null);
     }
+
+    public record TaskObservation(JsonNode task, boolean runtimeStateAccepted, long upstreamUpdatedAt) {}
 
     public JsonNode update(JsonNode params, GatewayRequest request, String serverId) throws Exception {
         long started = metrics.startTimer();
@@ -412,6 +430,14 @@ public final class TaskProxyService {
     }
 
     private static long parseCreatedAt(String value) throws McpServiceException {
+        return parseTaskTimestamp(value);
+    }
+
+    private static long parseLastUpdatedAt(String value) throws McpServiceException {
+        return parseTaskTimestamp(value);
+    }
+
+    static long parseTaskTimestamp(String value) throws McpServiceException {
         try {
             return Instant.parse(value).toEpochMilli();
         } catch (DateTimeParseException e) {
