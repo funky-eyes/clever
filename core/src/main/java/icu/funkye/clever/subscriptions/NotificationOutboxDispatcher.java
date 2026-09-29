@@ -42,6 +42,9 @@ public final class NotificationOutboxDispatcher implements AutoCloseable {
                 + settings.interval().getNano() / 1_000_000_000.0d;
         this.metrics.notificationOutboxDispatchSettings(
                 settings.batchSize(), settings.maxBatchesPerRun(), intervalSeconds);
+        double statusSampleIntervalSeconds = settings.statusSampleInterval().getSeconds()
+                + settings.statusSampleInterval().getNano() / 1_000_000_000.0d;
+        this.metrics.notificationOutboxStatusSampleInterval(statusSampleIntervalSeconds);
         this.scheduler = Executors.newSingleThreadScheduledExecutor(task -> Thread.ofPlatform()
                 .daemon(true).name("clever-notification-outbox").unstarted(task));
     }
@@ -143,8 +146,9 @@ public final class NotificationOutboxDispatcher implements AutoCloseable {
                     status.oldestReadyCreatedAt(),
                     now);
         } catch (Exception e) {
+            metrics.notificationOutboxStatusSampleFailed();
             // Keep the last good gauges and preserve the sampling cadence so a failing DB is not hammered by every
-            // dispatch tick.
+            // dispatch tick. Freshness metrics make the retained gauges explicitly detectable as stale.
             LOG.debug("Notification outbox status sampling failed", e);
         }
     }
