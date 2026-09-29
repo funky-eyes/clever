@@ -33,6 +33,13 @@ class SubscriptionEventRoutingTest {
         assertThat(SubscriptionService.elapsedAtLeast(startedNanos, startedNanos + 500L, lifetime)).isTrue();
         assertThat(SubscriptionService.elapsedAtLeast(
                 startedNanos, startedNanos + 1_000L, Duration.ofSeconds(Long.MAX_VALUE))).isFalse();
+
+        assertThat(SubscriptionService.boundedPollSleepNanos(
+                startedNanos, startedNanos + 200L, lifetime, Duration.ofHours(1))).isEqualTo(300L);
+        assertThat(SubscriptionService.boundedPollSleepNanos(
+                startedNanos, startedNanos + 200L, lifetime, Duration.ofNanos(75L))).isEqualTo(75L);
+        assertThat(SubscriptionService.boundedPollSleepNanos(
+                startedNanos, startedNanos + 500L, lifetime, Duration.ofNanos(75L))).isZero();
     }
 
     @Test
