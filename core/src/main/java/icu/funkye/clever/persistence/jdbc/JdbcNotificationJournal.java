@@ -41,6 +41,8 @@ public final class JdbcNotificationJournal implements NotificationJournal {
     private static final String OUTBOX_LOCK_SQL =
             "SELECT " + OUTBOX_SELECT_COLUMNS + " FROM clever_notification_outbox "
                     + "WHERE next_attempt_at<=? ORDER BY next_attempt_at,id LIMIT ? FOR UPDATE";
+    private static final String PUBLISH_FENCE_LOCK_SQL =
+            "SELECT id FROM clever_notification_publish_fence WHERE id=1 FOR UPDATE";
     private final DataSource dataSource;
     private final SecretCipher secretCipher;
 
@@ -133,12 +135,15 @@ public final class JdbcNotificationJournal implements NotificationJournal {
 
                 // Prepare the statements used by every healthy promotion before acquiring the global publication
                 // fence. Some JDBC drivers perform server-side prepare work here; none of it needs serialization.
-                try (PreparedStatement select = c.prepareStatement(OUTBOX_LOCK_SQL);
+                try (PreparedStatement fence = c.prepareStatement(PUBLISH_FENCE_LOCK_SQL);
+                     PreparedStatement select = c.prepareStatement(OUTBOX_LOCK_SQL);
                      PreparedStatement insert = c.prepareStatement(EVENT_INSERT_SQL);
                      PreparedStatement delete = c.prepareStatement(
                              "DELETE FROM clever_notification_outbox WHERE id=?")) {
+                    // Prepare the fence statement before timing acquisition. Driver/server-side statement preparation
+                    // is fence-external work and must not masquerade as cross-replica lock contention.
                     long fenceWaitStartedNanos = System.nanoTime();
-                    lockPublishFence(c);
+                    lockPublishFence(fence);
                     long fenceAcquiredNanos = System.nanoTime();
                     long fenceWaitNanos = fenceAcquiredNanos - fenceWaitStartedNanos;
                     OutboxBatch batch = readOutboxForUpdate(select, limit, now);
@@ -454,9 +459,13 @@ public final class JdbcNotificationJournal implements NotificationJournal {
      * advances its cursor to N+1 would then permanently skip the later-committed N row.
      */
     static void lockPublishFence(Connection c) throws Exception {
-        try (PreparedStatement ps = c.prepareStatement(
-                "SELECT id FROM clever_notification_publish_fence WHERE id=1 FOR UPDATE");
-             ResultSet rs = ps.executeQuery()) {
+        try (PreparedStatement ps = c.prepareStatement(PUBLISH_FENCE_LOCK_SQL)) {
+            lockPublishFence(ps);
+        }
+    }
+
+    private static void lockPublishFence(PreparedStatement ps) throws Exception {
+        try (ResultSet rs = ps.executeQuery()) {
             if (!rs.next()) {
                 throw new IllegalStateException("notification publish fence row is missing");
             }
