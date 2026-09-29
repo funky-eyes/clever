@@ -57,6 +57,7 @@ public final class NotificationOutboxDispatcher implements AutoCloseable {
 
     int runOnce() throws Exception {
         int total = 0;
+        int processedTotal = 0;
         try {
             for (int batch = 0; batch < settings.maxBatchesPerRun(); batch++) {
                 long startedNanos = metrics.startTimer();
@@ -94,12 +95,14 @@ public final class NotificationOutboxDispatcher implements AutoCloseable {
                     }
                 }
                 total += result.dispatched();
+                processedTotal += result.processed();
                 if (result.processed() < settings.batchSize()) {
                     metrics.notificationOutboxDispatchRunCompleted(false);
                     return total;
                 }
             }
             metrics.notificationOutboxDispatchRunCompleted(true);
+            metrics.notificationOutboxDispatchBudgetExhausted(total, processedTotal);
             return total;
         } catch (Exception e) {
             metrics.notificationOutboxDispatchRunFailed();
