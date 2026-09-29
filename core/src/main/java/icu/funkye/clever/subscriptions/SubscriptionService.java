@@ -249,11 +249,9 @@ public final class SubscriptionService implements AutoCloseable {
         long leaseDurationMillis = Math.max(toMillisCeilSaturated(config.taskPollLease()), requestLeaseMillis);
         for (String taskId : List.copyOf(taskIds)) {
             ObjectNode params = taskParams(taskId, requestMeta);
-            TaskBinding before;
             try {
-                before = tasks.get(taskId)
-                        .orElseThrow(() -> new McpServiceException(-32602, "Task not found"));
-                // Reauthorization happens even when another replica currently owns the poll lease.
+                // Reauthorization reads the current Task binding even when another replica currently owns the poll
+                // lease, so a separate pre-lease tasks.get would only duplicate the JDBC lookup.
                 taskProxy.requireAuthorized(params, request, serverId);
             } catch (McpServiceException invalidTask) {
                 if (invalidTask.code() == -32602) {
