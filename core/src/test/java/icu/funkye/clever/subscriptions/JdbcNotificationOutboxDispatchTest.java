@@ -362,6 +362,39 @@ class JdbcNotificationOutboxDispatchTest {
     }
 
     @Test
+    void outboxStatusSeparatesDeferredPoisonFromReadyBacklog() throws Exception {
+        insertPoison("gateway-status-poison", 0);
+
+        NotificationJournal.NotificationOutboxDispatchResult poison = first.dispatchPendingBatch(8);
+        assertThat(poison.dispatched()).isZero();
+        assertThat(poison.processed()).isEqualTo(1);
+
+        NotificationJournal.NotificationOutboxStatus deferredOnly = first.outboxStatus();
+        assertThat(deferredOnly.pending()).isEqualTo(1);
+        assertThat(deferredOnly.deferred()).isEqualTo(1);
+        assertThat(deferredOnly.ready()).isZero();
+        assertThat(deferredOnly.oldestReadyCreatedAt()).isNull();
+
+        try (Connection c = dataSource.getConnection();
+             PreparedStatement ps = c.prepareStatement(
+                     "UPDATE clever_notification_outbox SET created_at=? WHERE gateway_id=?")) {
+            ps.setLong(1, 1L);
+            ps.setString(2, "gateway-status-poison");
+            assertThat(ps.executeUpdate()).isEqualTo(1);
+        }
+
+        long readyCreatedAt = Math.max(2L, System.currentTimeMillis() - 1L);
+        insertOutbox("gateway-status-ready", readyCreatedAt);
+
+        NotificationJournal.NotificationOutboxStatus mixed = first.outboxStatus();
+        assertThat(mixed.pending()).isEqualTo(2);
+        assertThat(mixed.deferred()).isEqualTo(1);
+        assertThat(mixed.ready()).isEqualTo(1);
+        assertThat(mixed.oldestCreatedAt()).isEqualTo(1L);
+        assertThat(mixed.oldestReadyCreatedAt()).isEqualTo(readyCreatedAt);
+    }
+
+    @Test
     void poisonRowIsDeferredWithoutBlockingHealthyRows() throws Exception {
         try (Connection c = dataSource.getConnection();
              PreparedStatement ps = c.prepareStatement("""
