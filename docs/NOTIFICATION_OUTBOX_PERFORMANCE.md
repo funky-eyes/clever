@@ -187,6 +187,11 @@ histogram_quantile(
 )
 ```
 
+The fence statement itself is prepared before the wait timer starts. This keeps driver/server-side statement-prepare
+latency in the fence-external residual instead of misclassifying it as replica lock contention. The wait sample still
+includes the database round trip required to execute the prepared `FOR UPDATE` and acquire the row lock, so interpret
+a rise relative to the normal uncontended baseline rather than treating every non-zero sample as contention.
+
 Fence hold p95:
 
 ```promql
@@ -480,6 +485,8 @@ The test suite contains deterministic evidence for:
 
 - cross-replica publish-fence wait measurement;
 - a real fenced-empty race after two replicas pass the due-row probe;
+- fence-statement preparation that remains outside the timed acquisition path, preventing prepare latency from
+  masquerading as publish-fence contention;
 - single-replica `8 + 8 + 2` burst occupancy;
 - multi-replica `8 + 8 + 1` burst behavior;
 - dispatcher `drained`, `batch_budget_exhausted`, and `failure` run outcomes;
