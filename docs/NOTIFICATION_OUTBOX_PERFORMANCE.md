@@ -38,7 +38,9 @@ performance decisions; otherwise a single old row in retry backoff can look like
 `oldest_ready_age_available` gauge is `1` when that age is known exactly for the latest sample.
 
 Backlog gauges are deliberately retained across best-effort status-query failures. Before using them for a performance
-decision, verify that the latest successful status sample is fresh. A zero
+decision, verify that the latest successful status sample is fresh. The backlog gauges, oldest-age evidence, and
+`clever_notification_outbox_status_last_success_unixtime_seconds` are published from one immutable in-process snapshot
+so one Prometheus scrape cannot combine a new freshness timestamp with backlog fields from an older sample. A zero
 `clever_notification_outbox_status_last_success_unixtime_seconds` means no successful sample has been recorded yet.
 
 Dispatch attempts:
