@@ -375,7 +375,9 @@ Interpret the exhaustion composition before changing the dispatcher budget:
 - `promoted_only` dominates while ready backlog grows: evaluate `maxBatchesPerRun`, `batchSize`, and dispatch
   cadence before changing journal persistence semantics.
 - `poison_only` dominates: investigate the invalid-row source and retry/defer pressure first. Increasing the budget
-  may only spend more work repeatedly classifying bad rows.
+  may only spend more work repeatedly classifying bad rows. Poison retry backoff starts when validation has actually
+  failed and the row is about to be durably deferred; decrypt/validation latency therefore cannot silently consume the
+  configured retry delay before commit.
 - `mixed` is material: quantify promotion efficiency and poison-row production before deciding whether budget or
   data-quality remediation is the first lever.
 
@@ -498,6 +500,8 @@ The test suite contains deterministic evidence for:
   row becomes due while acquisition is stalled and must still be processed by that run;
 - due-row eligibility refreshed again after publish-fence acquisition, including a blocked-fence regression where the
   originally due row disappears and another row becomes due during the wait without producing a false fenced-empty;
+- poison retry backoff anchored to the actual deferral boundary on both first failure and retry fast paths, so slow
+  outbox read/decrypt/validation work cannot shorten the configured 5s/10s retry delays;
 - single-replica `8 + 8 + 2` burst occupancy;
 - multi-replica `8 + 8 + 1` burst behavior;
 - dispatcher `drained`, `batch_budget_exhausted`, and `failure` run outcomes;
