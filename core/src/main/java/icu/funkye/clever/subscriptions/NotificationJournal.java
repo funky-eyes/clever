@@ -189,6 +189,17 @@ public interface NotificationJournal {
             }
         }
 
+        /**
+         * Effective wall-clock boundary from which the oldest currently due row has been continuously eligible.
+         *
+         * <p>The record component name {@code oldestReadyCreatedAt} is retained for compatibility with earlier
+         * diagnostics-only callers. JDBC implementations populate it with {@code max(created_at,next_attempt_at)} for
+         * due rows so poison backoff time is not misreported as ready-queue waiting time.</p>
+         */
+        public Long oldestReadySince() {
+            return oldestReadyCreatedAt;
+        }
+
         public long ready() {
             return pending - deferred;
         }
