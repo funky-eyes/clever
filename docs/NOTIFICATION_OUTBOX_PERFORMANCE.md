@@ -502,6 +502,9 @@ The test suite contains deterministic evidence for:
   originally due row disappears and another row becomes due during the wait without producing a false fenced-empty;
 - poison retry backoff anchored to the actual deferral boundary on both first failure and retry fast paths, so slow
   outbox read/decrypt/validation work cannot shorten the configured 5s/10s retry delays;
+- retry-fast-path eligibility refreshed after the cheap retry probe and before the locking outbox read, so a healthy row
+  becoming due during a slow probe forces rollback to the canonical publish-fence path instead of being hidden behind
+  a stale poison-only decision;
 - single-replica `8 + 8 + 2` burst occupancy;
 - multi-replica `8 + 8 + 1` burst behavior;
 - dispatcher `drained`, `batch_budget_exhausted`, and `failure` run outcomes;
