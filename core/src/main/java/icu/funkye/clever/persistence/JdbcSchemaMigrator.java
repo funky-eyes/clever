@@ -154,6 +154,10 @@ public final class JdbcSchemaMigrator {
                                             + "WHERE last_error IS NOT NULL AND last_error<>''")) {
                                 ps.executeUpdate();
                             }
+                        }),
+                        new JdbcMigration(20, "fence asynchronous task runtime snapshots", connection -> {
+                            ensureColumn(connection, "clever_task_binding", "upstream_updated_at", "BIGINT");
+                            ensureColumn(connection, "clever_provider_task_binding", "upstream_updated_at", "BIGINT");
                         }));
             }
         };
@@ -640,6 +644,7 @@ public final class JdbcSchemaMigrator {
                   created_at BIGINT NOT NULL,
                   expires_at BIGINT,
                   updated_at BIGINT NOT NULL,
+                  upstream_updated_at BIGINT,
                   poll_interval_ms BIGINT,
                   next_poll_at BIGINT,
                   status_fingerprint VARCHAR(128),
@@ -757,6 +762,7 @@ public final class JdbcSchemaMigrator {
                   created_at BIGINT NOT NULL,
                   expires_at BIGINT,
                   updated_at BIGINT NOT NULL,
+                  upstream_updated_at BIGINT,
                   poll_interval_ms BIGINT,
                   next_poll_at BIGINT,
                   status_fingerprint VARCHAR(128),

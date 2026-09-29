@@ -27,6 +27,7 @@ class JdbcSchemaMigratorTest {
         assertAuditArchiveReceiptSchema(ds);
         assertProviderAwareTaskBinding(ds);
         assertProviderNeutralTaskBinding(ds);
+        assertTaskRuntimeVersionColumns(ds);
         assertTaskExpiryIndexes(ds);
         assertPasswordResetSchema(ds);
         assertNotificationPublishFence(ds);
@@ -48,6 +49,7 @@ class JdbcSchemaMigratorTest {
         assertAuditArchiveReceiptSchema(ds);
         assertProviderAwareTaskBinding(ds);
         assertProviderNeutralTaskBinding(ds);
+        assertTaskRuntimeVersionColumns(ds);
         assertTaskExpiryIndexes(ds);
         assertPasswordResetSchema(ds);
         assertNotificationPublishFence(ds);
@@ -238,6 +240,8 @@ class JdbcSchemaMigratorTest {
             assertThat(rs.getInt(1)).isEqualTo(18);
             assertThat(rs.next()).isTrue();
             assertThat(rs.getInt(1)).isEqualTo(19);
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getInt(1)).isEqualTo(20);
             assertThat(rs.next()).isFalse();
         }
     }
@@ -275,6 +279,19 @@ class JdbcSchemaMigratorTest {
                      "SELECT COUNT(*) FROM clever_notification_publish_fence WHERE id=1")) {
             assertThat(rs.next()).isTrue();
             assertThat(rs.getInt(1)).isEqualTo(1);
+        }
+    }
+
+    private static void assertTaskRuntimeVersionColumns(DataSource ds) throws Exception {
+        try (Connection c = ds.getConnection(); Statement s = c.createStatement();
+             ResultSet provider = s.executeQuery(
+                     "SELECT upstream_updated_at FROM clever_provider_task_binding WHERE 1=0")) {
+            assertThat(provider.getMetaData().getColumnCount()).isEqualTo(1);
+        }
+        try (Connection c = ds.getConnection(); Statement s = c.createStatement();
+             ResultSet legacy = s.executeQuery(
+                     "SELECT upstream_updated_at FROM clever_task_binding WHERE 1=0")) {
+            assertThat(legacy.getMetaData().getColumnCount()).isEqualTo(1);
         }
     }
 

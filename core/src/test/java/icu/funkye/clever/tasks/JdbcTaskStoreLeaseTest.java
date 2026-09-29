@@ -57,7 +57,8 @@ class JdbcTaskStoreLeaseTest {
                       source_entity_id VARCHAR(36), source_entity_version BIGINT,
                       required_permission VARCHAR(128) NOT NULL, visibility VARCHAR(16) NOT NULL,
                       team_id VARCHAR(64), owner_id VARCHAR(64), server_id VARCHAR(36), created_at BIGINT NOT NULL,
-                      expires_at BIGINT, updated_at BIGINT NOT NULL, poll_interval_ms BIGINT, next_poll_at BIGINT,
+                      expires_at BIGINT, updated_at BIGINT NOT NULL, upstream_updated_at BIGINT,
+                      poll_interval_ms BIGINT, next_poll_at BIGINT,
                       status_fingerprint VARCHAR(1024), poll_lease_owner VARCHAR(128), poll_lease_until BIGINT)
                     """);
             s.execute("""
@@ -67,7 +68,8 @@ class JdbcTaskStoreLeaseTest {
                       source_method VARCHAR(128) NOT NULL, source_name VARCHAR(1024), source_entity_id VARCHAR(128),
                       source_entity_version BIGINT, required_permission VARCHAR(128) NOT NULL, visibility VARCHAR(16) NOT NULL, team_id VARCHAR(64),
                       owner_id VARCHAR(64), server_id VARCHAR(36), created_at BIGINT NOT NULL, expires_at BIGINT,
-                      updated_at BIGINT NOT NULL, poll_interval_ms BIGINT, next_poll_at BIGINT,
+                      updated_at BIGINT NOT NULL, upstream_updated_at BIGINT,
+                      poll_interval_ms BIGINT, next_poll_at BIGINT,
                       status_fingerprint VARCHAR(128), poll_lease_owner VARCHAR(128), poll_lease_until BIGINT)
                     """);
         }
@@ -167,6 +169,33 @@ class JdbcTaskStoreLeaseTest {
         store.completePoll("task-1", "replica-a", 200L, 150L);
 
         assertThat(store.acquirePollLease("task-1", "replica-b", 6_000L, 200L)).isTrue();
+    }
+
+    @Test
+    void upstreamTaskVersionRejectsStrictlyOlderRuntimeHints() throws Exception {
+        assertThat(store.updateRuntimeHintsIfNewer(
+                "task-1", 2_000L, 5_000L, 400L, 110L, null)).isTrue();
+        assertThat(store.updateRuntimeHintsIfNewer(
+                "task-1", 1_500L, 2_000L, 50L, 120L, null)).isFalse();
+
+        TaskBinding retained = store.get("task-1").orElseThrow();
+        assertThat(retained.expiresAt()).isEqualTo(5_000L);
+        assertThat(retained.pollIntervalMs()).isEqualTo(400L);
+    }
+
+    @Test
+    void explicitRuntimeRefreshCannotMutateWhileBackgroundLeaseIsActive() throws Exception {
+        assertThat(store.acquirePollLease("task-1", "replica-a", 5_000L, 100L)).isTrue();
+
+        assertThat(store.updateRuntimeHintsIfNewer(
+                "task-1", 2_000L, 5_000L, 50L, 120L, null)).isFalse();
+        assertThat(store.updateRuntimeHintsIfNewer(
+                "task-1", 2_000L, 5_000L, 50L, 120L, "replica-a")).isTrue();
+
+        TaskBinding retained = store.get("task-1").orElseThrow();
+        assertThat(retained.expiresAt()).isEqualTo(5_000L);
+        assertThat(retained.pollIntervalMs()).isEqualTo(50L);
+        assertThat(retained.pollLeaseOwner()).isEqualTo("replica-a");
     }
 
     @Test

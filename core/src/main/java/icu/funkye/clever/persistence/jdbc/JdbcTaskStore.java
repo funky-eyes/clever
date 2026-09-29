@@ -35,13 +35,18 @@ public final class JdbcTaskStore implements TaskStore {
 
     @Override
     public TaskBinding create(TaskBinding value) throws Exception {
+        return create(value, null);
+    }
+
+    @Override
+    public TaskBinding create(TaskBinding value, Long upstreamUpdatedAt) throws Exception {
         String sql = """
                 INSERT INTO clever_provider_task_binding
                 (id,provider_type,provider_id,provider_task_id_enc,creator_subject,creator_workload_id,
                  source_method,source_name,source_entity_id,source_entity_version,required_permission,visibility,team_id,owner_id,server_id,
-                 created_at,expires_at,updated_at,poll_interval_ms,next_poll_at,status_fingerprint,poll_lease_owner,
+                 created_at,expires_at,updated_at,upstream_updated_at,poll_interval_ms,next_poll_at,status_fingerprint,poll_lease_owner,
                  poll_lease_until)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 """;
         try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
             int i = 1;
@@ -63,6 +68,7 @@ public final class JdbcTaskStore implements TaskStore {
             ps.setLong(i++, value.createdAt());
             nullableLong(ps, i++, value.expiresAt());
             ps.setLong(i++, value.updatedAt());
+            nullableLong(ps, i++, upstreamUpdatedAt);
             nullableLong(ps, i++, value.pollIntervalMs());
             nullableLong(ps, i++, value.nextPollAt());
             nullable(ps, i++, value.statusFingerprint());
@@ -204,6 +210,57 @@ public final class JdbcTaskStore implements TaskStore {
             ps.setLong(4, candidateNextPollAt);
             ps.setLong(5, now);
             ps.setString(6, id);
+            return ps.executeUpdate();
+        }
+    }
+
+    @Override
+    public boolean updateRuntimeHintsIfNewer(
+            String id,
+            long upstreamUpdatedAt,
+            Long expiresAt,
+            Long pollIntervalMs,
+            long now,
+            String leaseOwner) throws Exception {
+        if (updateRuntimeHintsIfNewer(
+                PROVIDER_TABLE, id, upstreamUpdatedAt, expiresAt, pollIntervalMs, now, leaseOwner) == 1) {
+            return true;
+        }
+        // A zero-row update can mean either "stale/wrong lease" or "not a provider row". Do not fall through into
+        // a legacy row with the same id when the canonical provider row exists.
+        if (getProviderTask(id).isPresent()) return false;
+        return updateRuntimeHintsIfNewer(
+                LEGACY_TABLE, id, upstreamUpdatedAt, expiresAt, pollIntervalMs, now, leaseOwner) == 1;
+    }
+
+    private int updateRuntimeHintsIfNewer(
+            String table,
+            String id,
+            long upstreamUpdatedAt,
+            Long expiresAt,
+            Long pollIntervalMs,
+            long now,
+            String leaseOwner) throws Exception {
+        long candidateNextPollAt = saturatingAdd(now, pollIntervalMs == null ? 0L : pollIntervalMs);
+        String leasePredicate = leaseOwner == null
+                ? " AND poll_lease_owner IS NULL"
+                : " AND poll_lease_owner=?";
+        String sql = "UPDATE " + table
+                + " SET expires_at=?,poll_interval_ms=?,upstream_updated_at=?,"
+                + "next_poll_at=CASE WHEN next_poll_at IS NULL OR next_poll_at>? THEN ? ELSE next_poll_at END,"
+                + "updated_at=? WHERE id=? "
+                + "AND (upstream_updated_at IS NULL OR upstream_updated_at<=?)"
+                + leasePredicate;
+        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
+            nullableLong(ps, 1, expiresAt);
+            nullableLong(ps, 2, pollIntervalMs);
+            ps.setLong(3, upstreamUpdatedAt);
+            ps.setLong(4, candidateNextPollAt);
+            ps.setLong(5, candidateNextPollAt);
+            ps.setLong(6, now);
+            ps.setString(7, id);
+            ps.setLong(8, upstreamUpdatedAt);
+            if (leaseOwner != null) ps.setString(9, leaseOwner);
             return ps.executeUpdate();
         }
     }

@@ -7,6 +7,15 @@ public interface TaskStore {
     default boolean available() { return true; }
 
     TaskBinding create(TaskBinding binding) throws Exception;
+
+    /**
+     * Persist a task together with the upstream Task lastUpdatedAt version when the provider supplies one.
+     * Providers without ordered runtime snapshots may keep the default behavior.
+     */
+    default TaskBinding create(TaskBinding binding, Long upstreamUpdatedAt) throws Exception {
+        return create(binding);
+    }
+
     Optional<TaskBinding> get(String id) throws Exception;
     boolean delete(String id) throws Exception;
 
@@ -25,6 +34,22 @@ public interface TaskStore {
      * currently scheduled deadline; a stale in-flight poll completion must not push that deadline back out.
      */
     void updateRuntimeHints(String id, Long expiresAt, Long pollIntervalMs, long now) throws Exception;
+
+    /**
+     * Apply a Task runtime snapshot only when it is not older than the latest upstream lastUpdatedAt already stored.
+     * When {@code leaseOwner} is null the update is accepted only if no background poll lease is active; a non-null
+     * owner must match the active lease. This serializes subscription polling against explicit tasks/get refreshes.
+     */
+    default boolean updateRuntimeHintsIfNewer(
+            String id,
+            long upstreamUpdatedAt,
+            Long expiresAt,
+            Long pollIntervalMs,
+            long now,
+            String leaseOwner) throws Exception {
+        updateRuntimeHints(id, expiresAt, pollIntervalMs, now);
+        return true;
+    }
 
     /**
      * Release the caller-owned poll lease and schedule the next due time.
