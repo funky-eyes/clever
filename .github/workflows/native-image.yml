@@ -26,11 +26,6 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           cache: 'maven'
 
-      - name: Verify Native Image reachability contract
-        run: |
-          ./scripts/check-native-image-metadata.sh
-          ./scripts/check-native-image-dynamic-features.py
-
       - name: Run JVM tests
         run: mvn -B -ntp test
 

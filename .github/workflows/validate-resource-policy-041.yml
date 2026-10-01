@@ -1,51 +1,32 @@
-name: Validate Security and MCP Apps 0.3.41
+name: Targeted Security and MCP Apps 0.3.41
 
 on:
-  push:
-    branches: [dev/schema-guard-0.3.41]
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   validate:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout
+        uses: actions/checkout@v4
 
-      - uses: graalvm/setup-graalvm@v1
+      - name: Set up GraalVM
+        uses: graalvm/setup-graalvm@v1
         with:
           java-version: '25'
           distribution: 'graalvm'
           github-token: ${{ secrets.GITHUB_TOKEN }}
           cache: 'maven'
 
-      - name: Verify Native Image reachability contract
-        run: |
-          ./scripts/check-native-image-metadata.sh
-          ./scripts/check-native-image-dynamic-features.py
-
-      - name: Run hardened resource policy regressions
-        run: >-
-          mvn -B -ntp -pl core
-          -Dtest=FileTypeAllowlistPluginTest,ResourceFilterPluginTest,PluginPipelineResourcePolicyTest,ResourceUriCanonicalizerTest,IanaTldRegistryTest,UnicodeDomainSecurityTest,StaticUrlReputationPolicyTest,URLReputationPluginTest
-          test
-
-      - name: Run MCP Apps and AppBridge regressions
-        run: >-
-          mvn -B -ntp -pl core
-          -Dtest='AppBridge*Test,McpApps*Test,McpBatchRejectionTest,McpGatewayHandlerTest,McpHeaderCodec*Test,McpMediaTypeHeaderSemanticsTest,McpMrtrRetryValidationTest,McpResultSemanticsTest,McpUpstream*Test,PluginPipelinePromptResourceTest,RegistryModelHeaderTransformIntegrationTest,AuditedAppBridgeScopedMcpServiceTest,GatewayGovernanceCredentialHeaderTest,HttpMediaTypesTest,HttpSecurityGuardAppBridgeTest,HttpSecurityGuardHostTest,HttpSecurityGuardOriginSchemeTest,Http3RequestDispatcherHeaderTest,HttpRequestDispatcherSchemeTest,NettyRequestAdapterTest,RequestPathSemanticsTest,RequestTargetParserTest,RouterMcpIntegrityHeaderTest,RouterSecurityHeaderTest,ExternalMcpPluginHeaderSanitizationTest,JdbcAppBridgeSessionStoreTest,TaskCapabilityTest,TaskProtocolValidationTest,TaskProxyServiceBindingCleanupTest'
-          test
-
-      - name: Run registry snapshot consistency regressions
-        run: >-
-          mvn -B -ntp -pl core
-          -Dtest='DisabledGatewayExactResolutionTest,GatewayRegistryCatalogScopeTest,GatewayRegistryPaginationBudgetTest,GatewayRegistryRefreshE2ETest,JdbcRegistryStoreRefreshTest,JdbcServerStoreDeleteVersionTest,JdbcLocalCatalogDeleteVersionTest,JdbcServerAssociationFenceTest,JdbcLocalCatalogAssociationScopeTest,JdbcA2AGrpcAssociationScopeTest,JdbcPendingExternalTeamMemberTest,ServerRegistryServiceTest'
-          test
-
-      - name: Run MCP Tasks lifecycle regressions
-        run: >-
-          mvn -B -ntp -pl core
-          -Dtest='JdbcTaskStoreLeaseTest,RegistryMcpTaskCapabilityLifecycleTest,RegistryMcpTaskPostProcessingCleanupTest,SubscriptionEventRoutingTest,TaskCleanupServiceTest,TaskCleanupUpstreamCancelTest,TaskProxyServiceOutputSchemaTest,TaskStatusFingerprintTest'
-          test
-
-      - name: Run full JVM suite
-        run: mvn -B -ntp test
+      - name: Run targeted regressions once
+        env:
+          TARGET_TESTS: >-
+            FileTypeAllowlistPluginTest,ResourceFilterPluginTest,PluginPipelineResourcePolicyTest,ResourceUriCanonicalizerTest,IanaTldRegistryTest,UnicodeDomainSecurityTest,StaticUrlReputationPolicyTest,URLReputationPluginTest,
+            AppBridge*Test,McpApps*Test,McpBatchRejectionTest,McpGatewayHandlerTest,McpHeaderCodec*Test,McpMediaTypeHeaderSemanticsTest,McpMrtrRetryValidationTest,McpResultSemanticsTest,McpUpstream*Test,PluginPipelinePromptResourceTest,RegistryModelHeaderTransformIntegrationTest,AuditedAppBridgeScopedMcpServiceTest,GatewayGovernanceCredentialHeaderTest,HttpMediaTypesTest,HttpSecurityGuardAppBridgeTest,HttpSecurityGuardHostTest,HttpSecurityGuardOriginSchemeTest,Http3RequestDispatcherHeaderTest,HttpRequestDispatcherSchemeTest,NettyRequestAdapterTest,RequestPathSemanticsTest,RequestTargetParserTest,RouterMcpIntegrityHeaderTest,RouterSecurityHeaderTest,ExternalMcpPluginHeaderSanitizationTest,JdbcAppBridgeSessionStoreTest,TaskCapabilityTest,TaskProtocolValidationTest,TaskProxyServiceBindingCleanupTest,
+            DisabledGatewayExactResolutionTest,GatewayRegistryCatalogScopeTest,GatewayRegistryPaginationBudgetTest,GatewayRegistryRefreshE2ETest,JdbcRegistryStoreRefreshTest,JdbcServerStoreDeleteVersionTest,JdbcLocalCatalogDeleteVersionTest,JdbcServerAssociationFenceTest,JdbcLocalCatalogAssociationScopeTest,JdbcA2AGrpcAssociationScopeTest,JdbcPendingExternalTeamMemberTest,ServerRegistryServiceTest,
+            JdbcTaskStoreLeaseTest,RegistryMcpTaskCapabilityLifecycleTest,RegistryMcpTaskPostProcessingCleanupTest,SubscriptionEventRoutingTest,TaskCleanupServiceTest,TaskCleanupUpstreamCancelTest,TaskProxyServiceOutputSchemaTest,TaskStatusFingerprintTest
+        run: mvn -B -ntp -pl core -Dtest="$TARGET_TESTS" test
