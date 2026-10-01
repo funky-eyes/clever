@@ -60,7 +60,7 @@ class Layer1PrivateVisibilityMcpE2ETest {
             @Override public boolean delete(String id) { return false; }
             @Override public boolean acquirePollLease(String id,String owner,long leaseUntil,long now){return false;}
             @Override public void updateRuntimeHints(String id,Long expiresAt,Long pollIntervalMs,long now){}
-            @Override public void completePoll(String id,String owner,Long pollIntervalMs,Long nextPollAt,long now){}
+            @Override public void completePoll(String id, String owner, Long nextPollAt, long now){}
             @Override public void failPoll(String id,String owner,Long nextPollAt,long now){}
             @Override public void updateStatusFingerprint(String id,String fingerprint,long now){}
         };
