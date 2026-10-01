@@ -170,6 +170,18 @@ class TaskProxyServiceBindingCleanupTest {
     }
 
     @Test
+    void taskOperationMetricsAttributeUpstreamProtocolErrorsByStage() {
+        McpServiceException malformedUpstream = new McpServiceException(-32603, "malformed upstream task");
+
+        assertThat(TaskProxyService.taskOutcome(malformedUpstream, true)).isEqualTo("upstream_error");
+        assertThat(TaskProxyService.taskOutcome(malformedUpstream, false)).isEqualTo("internal_error");
+        assertThat(TaskProxyService.taskOutcome(
+                new McpServiceException(-32602, "Task not found"), true)).isEqualTo("client_error");
+        assertThat(TaskProxyService.taskOutcome(
+                new McpServiceException(-32001, "upstream unavailable"), false)).isEqualTo("upstream_error");
+    }
+
+    @Test
     void missingTaskCapabilityIsRecordedAsClientError() {
         RecordingTaskStore store = new RecordingTaskStore();
         PlatformRuntimeMetrics metrics = new PlatformRuntimeMetrics();

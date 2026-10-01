@@ -225,7 +225,7 @@ public final class TaskProxyService {
             metrics.observeTask("get", "success", started);
             return new TaskObservation(task, runtimeStateAccepted, upstreamUpdatedAt);
         } catch (Exception | Error failure) {
-            metrics.observeTask("get", taskOutcome(failure), started);
+            metrics.observeTask("get", taskOutcome(failure, true), started);
             throw failure;
         }
     }
@@ -266,7 +266,7 @@ public final class TaskProxyService {
             metrics.observeTask("update", "success", started);
             return result;
         } catch (Exception | Error failure) {
-            metrics.observeTask("update", taskOutcome(failure), started);
+            metrics.observeTask("update", taskOutcome(failure, true), started);
             throw failure;
         }
     }
@@ -287,7 +287,7 @@ public final class TaskProxyService {
             metrics.observeTask("cancel", "success", started);
             return result;
         } catch (Exception | Error failure) {
-            metrics.observeTask("cancel", taskOutcome(failure), started);
+            metrics.observeTask("cancel", taskOutcome(failure, true), started);
             throw failure;
         }
     }
@@ -390,12 +390,18 @@ public final class TaskProxyService {
     }
 
     private static String taskOutcome(Throwable failure) {
+        return taskOutcome(failure, false);
+    }
+
+    static String taskOutcome(Throwable failure, boolean upstreamProtocolErrors) {
         if (failure instanceof McpServiceException service) {
             if (service.code() == -32600 || service.code() == -32601 || service.code() == -32602
                     || service.code() == TaskCapability.MISSING_REQUIRED_CLIENT_CAPABILITY) {
                 return "client_error";
             }
-            if (service.code() == -32001) return "upstream_error";
+            if (service.code() == -32001 || (upstreamProtocolErrors && service.code() == -32603)) {
+                return "upstream_error";
+            }
         }
         return "internal_error";
     }
