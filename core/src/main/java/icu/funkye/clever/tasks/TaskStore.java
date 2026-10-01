@@ -28,6 +28,9 @@ public interface TaskStore {
      * Returns false when the row is missing, not expired, or protected by a live lease.
      */
     default boolean deleteExpiredIfUnleased(String id, long now) throws Exception {
+        TaskBinding binding = get(id).orElse(null);
+        if (binding == null || binding.expiresAt() == null || binding.expiresAt() > now) return false;
+        if (binding.pollLeaseUntil() != null && binding.pollLeaseUntil() >= now) return false;
         return delete(id);
     }
 
