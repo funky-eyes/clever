@@ -91,3 +91,7 @@ Suppressed stale Task journal events are counted by
 `clever_subscription_stale_task_events_suppressed_total`. This is distinct from malformed-event drops: it is direct
 evidence that concurrent poll owners produced durable observations in an order different from upstream
 `lastUpdatedAt` ordering.
+
+After a non-stale terminal `TASK_UPDATED` notification is successfully written to a listen stream, that Task ID is
+removed from the stream's active polling set. Terminal Tasks therefore stop incurring authorization/lease lookups for
+the rest of the subscription lifetime; stale or malformed terminal events do not retire polling.

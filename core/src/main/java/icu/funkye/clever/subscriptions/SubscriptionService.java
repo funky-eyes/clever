@@ -168,6 +168,9 @@ public final class SubscriptionService implements AutoCloseable {
                         if (staleTaskEvent(event)) continue;
                         sink.write(sse(notification(event, requestId, requestMeta)));
                         metrics.subscriptionEventDelivered();
+                        if (terminalTaskEvent(event)) {
+                            activeTaskIds.remove(event.entityId());
+                        }
                     } catch (McpServiceException invalidEvent) {
                         // Durable journal rows are not trusted protocol output. A malformed/stale Task event must not
                         // poison the stream or cross the task identity boundary. A per-subscriber capability mismatch
@@ -426,6 +429,11 @@ public final class SubscriptionService implements AutoCloseable {
     private static String workloadId(Principal principal) {
         return principal == null || principal.workloadIdentity() == null
                 ? null : principal.workloadIdentity().id();
+    }
+
+    static boolean terminalTaskEvent(NotificationEvent event) {
+        if (event.type() != NotificationEventType.TASK_UPDATED || event.payload() == null) return false;
+        return TaskStatusFingerprint.terminal(event.payload().path("status").asText());
     }
 
     private boolean staleTaskEvent(NotificationEvent event) throws Exception {

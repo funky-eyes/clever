@@ -57,6 +57,34 @@ class SubscriptionEventRoutingTest {
     }
 
     @Test
+    void deliveredTerminalTaskEventRetiresFurtherPolling() {
+        assertThat(SubscriptionService.terminalTaskEvent(
+                taskEvent(baseTask("completed")))).isTrue();
+        assertThat(SubscriptionService.terminalTaskEvent(
+                taskEvent(baseTask("failed")))).isTrue();
+        assertThat(SubscriptionService.terminalTaskEvent(
+                taskEvent(baseTask("cancelled")))).isTrue();
+        assertThat(SubscriptionService.terminalTaskEvent(
+                taskEvent(baseTask("working")))).isFalse();
+
+        NotificationEvent listChange = new NotificationEvent(
+                13L,
+                NotificationEventType.TOOLS_LIST_CHANGED,
+                "tools.read",
+                Visibility.PUBLIC,
+                null,
+                null,
+                null,
+                "gateway-1",
+                "tool-1",
+                null,
+                Set.of(),
+                null,
+                13L);
+        assertThat(SubscriptionService.terminalTaskEvent(listChange)).isFalse();
+    }
+
+    @Test
     void staleTaskObservationCannotOverridePersistedTerminalStateForScheduling() {
         ObjectNode staleCompleted = JSON.createObjectNode().put("status", "completed");
         TaskProxyService.TaskObservation rejectedCompleted =
