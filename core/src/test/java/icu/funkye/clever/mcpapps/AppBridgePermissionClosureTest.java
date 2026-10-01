@@ -212,6 +212,7 @@ class AppBridgePermissionClosureTest {
         @Override
         public void validateAppResourceAccess(String uri, GatewayRequest request) throws Exception {
             resourcePolicyChecks++;
+            if (!resourceVisible) throw new McpServiceException(-32601, "resource unavailable");
             if (resourcePolicyDenied) throw new McpServiceException(-32003, "resource policy revoked");
         }
 

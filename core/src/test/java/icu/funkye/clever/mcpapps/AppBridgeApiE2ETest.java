@@ -254,7 +254,7 @@ class AppBridgeApiE2ETest {
         scoped.duplicateResource = true;
         GatewayResponse response = api.createAuthorized(request(Principal.bootstrap(), "/appbridge/sessions", "host-1",
                 "{\"resourceUri\":\"ui://widgets/main\",\"serverId\":\"server-1\"}", Map.of()));
-        assertThat(response.status()).isEqualTo(404);
+        assertThat(response.status()).isEqualTo(409);
         assertThat(sessionCount()).isZero();
         assertThat(scoped.readCalls).isZero();
     }
@@ -361,6 +361,11 @@ class AppBridgeApiE2ETest {
                 tools.addObject().put("name", "helper").putObject("inputSchema").put("type", "object");
             }
             return tools;
+        }
+        @Override public void validateAppResourceAccess(String uri, GatewayRequest request) throws McpServiceException {
+            if (boundServer == null || !boundServer.resourceIds().contains("resource-1")) {
+                throw new McpServiceException(-32601, "Unknown resource for bound server");
+            }
         }
         @Override public JsonNode readResource(String uri, JsonNode params, GatewayRequest request) throws McpServiceException {
             readCalls++;
