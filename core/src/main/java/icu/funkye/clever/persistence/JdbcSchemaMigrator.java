@@ -116,7 +116,7 @@ public final class JdbcSchemaMigrator {
                             ensureColumn(connection, "clever_provider_task_binding", "source_entity_version", "BIGINT");
                         }),
                         new JdbcMigration(14, "serialize notification journal publication",
-                                JdbcSchemaMigrator.this::createNotificationPublishFenceTable),
+                                JdbcSchemaMigrator::createNotificationPublishFenceTable),
                         new JdbcMigration(15, "transactional notification outbox",
                                 JdbcSchemaMigrator.this::createNotificationOutboxTable),
                         new JdbcMigration(16, "journal retention tracks publication time", connection -> {
