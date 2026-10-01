@@ -771,23 +771,29 @@ public final class JdbcIdentityStore implements IdentityStore {
         dependency = findPrivateServerTeamDependency(
                 connection, teamId, userId, "tool", "clever_tool");
         if (dependency != null) return Optional.of(dependency);
-        dependency = findPrivateServerTeamDependency(
-                connection, teamId, userId, "tool", "clever_local_tool");
-        if (dependency != null) return Optional.of(dependency);
+        if (tableExists(connection, "clever_local_tool")) {
+            dependency = findPrivateServerTeamDependency(
+                    connection, teamId, userId, "tool", "clever_local_tool");
+            if (dependency != null) return Optional.of(dependency);
+        }
 
         dependency = findPrivateServerTeamDependency(
                 connection, teamId, userId, "resource", "clever_resource");
         if (dependency != null) return Optional.of(dependency);
-        dependency = findPrivateServerTeamDependency(
-                connection, teamId, userId, "resource", "clever_local_resource");
-        if (dependency != null) return Optional.of(dependency);
+        if (tableExists(connection, "clever_local_resource")) {
+            dependency = findPrivateServerTeamDependency(
+                    connection, teamId, userId, "resource", "clever_local_resource");
+            if (dependency != null) return Optional.of(dependency);
+        }
 
         dependency = findPrivateServerTeamDependency(
                 connection, teamId, userId, "prompt", "clever_prompt");
         if (dependency != null) return Optional.of(dependency);
-        dependency = findPrivateServerTeamDependency(
-                connection, teamId, userId, "prompt", "clever_local_prompt");
-        if (dependency != null) return Optional.of(dependency);
+        if (tableExists(connection, "clever_local_prompt")) {
+            dependency = findPrivateServerTeamDependency(
+                    connection, teamId, userId, "prompt", "clever_local_prompt");
+            if (dependency != null) return Optional.of(dependency);
+        }
 
         if (tableExists(connection, "clever_a2a_agent")) {
             dependency = findPrivateServerTeamDependency(
