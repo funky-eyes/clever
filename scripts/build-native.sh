@@ -22,4 +22,17 @@ if [ -z "$MVN" ]; then echo "Maven 3.6+ is required" >&2; exit 2; fi
 cd "$ROOT"
 ./scripts/check-native-image-metadata.sh
 ./scripts/check-native-image-dynamic-features.py
-exec "$MVN" -B -ntp -Pnative -DskipTests package
+
+set -- -B -ntp -Pnative
+if [ "${CLEVER_REUSE_JVM_TEST_OUTPUT:-0}" = "1" ]; then
+  if [ ! -d console/target/frontend-dist ]; then
+    echo "CLEVER_REUSE_JVM_TEST_OUTPUT=1 requires prior JVM test output under console/target/frontend-dist" >&2
+    exit 2
+  fi
+  # The preceding JVM gate already ran the test lifecycle and frontend generate/process-resources phases.
+  # Reuse those outputs during the native package pass instead of rebuilding npm assets and test classes.
+  set -- "$@" -Dmaven.test.skip=true -Dskip.installnodenpm -Dskip.npm
+else
+  set -- "$@" -DskipTests
+fi
+exec "$MVN" "$@" package
