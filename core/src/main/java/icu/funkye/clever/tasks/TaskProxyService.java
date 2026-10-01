@@ -222,6 +222,10 @@ public final class TaskProxyService {
                     leaseOwner);
             if (!runtimeStateAccepted) {
                 metrics.taskRuntimeObservationRejected(leaseOwner == null ? "explicit" : "poll");
+                if (leaseOwner == null) {
+                    requireExplicitObservationNotStale(
+                            tasks.runtimeObservationIsStale(binding.id(), upstreamUpdatedAt));
+                }
             }
             task.put("taskId", binding.id());
             metrics.observeTask("get", "success", started);
@@ -237,6 +241,12 @@ public final class TaskProxyService {
     }
 
     public record TaskObservation(JsonNode task, boolean runtimeStateAccepted, Instant upstreamUpdatedAt) {}
+
+    static void requireExplicitObservationNotStale(boolean stale) throws McpServiceException {
+        if (stale) {
+            throw new McpServiceException(-32603, "Upstream tasks/get returned a stale task snapshot");
+        }
+    }
 
     public JsonNode update(JsonNode params, GatewayRequest request, String serverId) throws Exception {
         long started = metrics.startTimer();

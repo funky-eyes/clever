@@ -1,6 +1,7 @@
 package icu.funkye.clever.tasks;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.fasterxml.jackson.databind.JsonNode;
@@ -167,6 +168,15 @@ class TaskProxyServiceBindingCleanupTest {
     private static GatewayRequest request(Principal principal) {
         return new GatewayRequest("POST", "/mcp", null, Map.of(), new byte[0], null)
                 .withPrincipal(principal);
+    }
+
+    @Test
+    void explicitTaskGetRejectsSnapshotKnownToBeOlderThanPersistedState() {
+        assertThatThrownBy(() -> TaskProxyService.requireExplicitObservationNotStale(true))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("stale task snapshot");
+        assertThatCode(() -> TaskProxyService.requireExplicitObservationNotStale(false))
+                .doesNotThrowAnyException();
     }
 
     @Test
