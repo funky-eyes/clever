@@ -232,6 +232,7 @@ public final class JdbcTaskStore implements TaskStore {
     @Override
     public boolean acquirePollLease(String id, String owner, long leaseUntil, long now) throws Exception {
         if (acquirePollLease(PROVIDER_TABLE, id, owner, leaseUntil, now)) return true;
+        if (getProviderTask(id).isPresent()) return false;
         return acquirePollLease(LEGACY_TABLE, id, owner, leaseUntil, now);
     }
 
@@ -355,9 +356,9 @@ public final class JdbcTaskStore implements TaskStore {
 
     @Override
     public void completePoll(String id, String owner, Long nextPollAt, long now) throws Exception {
-        if (completePoll(PROVIDER_TABLE, id, owner, nextPollAt, now) == 0) {
-            completePoll(LEGACY_TABLE, id, owner, nextPollAt, now);
-        }
+        if (completePoll(PROVIDER_TABLE, id, owner, nextPollAt, now) == 1) return;
+        if (getProviderTask(id).isPresent()) return;
+        completePoll(LEGACY_TABLE, id, owner, nextPollAt, now);
     }
 
     private int completePoll(String table, String id, String owner, Long nextPollAt, long now) throws Exception {
@@ -392,9 +393,9 @@ public final class JdbcTaskStore implements TaskStore {
 
     @Override
     public void failPoll(String id, String owner, Long nextPollAt, long now) throws Exception {
-        if (failPoll(PROVIDER_TABLE, id, owner, nextPollAt, now) == 0) {
-            failPoll(LEGACY_TABLE, id, owner, nextPollAt, now);
-        }
+        if (failPoll(PROVIDER_TABLE, id, owner, nextPollAt, now) == 1) return;
+        if (getProviderTask(id).isPresent()) return;
+        failPoll(LEGACY_TABLE, id, owner, nextPollAt, now);
     }
 
     private int failPoll(String table, String id, String owner, Long nextPollAt, long now) throws Exception {

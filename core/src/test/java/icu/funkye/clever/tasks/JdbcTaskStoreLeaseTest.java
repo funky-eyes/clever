@@ -165,6 +165,58 @@ class JdbcTaskStoreLeaseTest {
     }
 
     @Test
+    void canonicalProviderRowPreventsConditionalMutationFallbackToLegacyDuplicate() throws Exception {
+        try (Connection c = dataSource.getConnection();
+             PreparedStatement insert = c.prepareStatement("""
+                     INSERT INTO clever_task_binding
+                     (id,provider_type,gateway_id,upstream_task_id_enc,source_method,required_permission,visibility,
+                      created_at,updated_at,next_poll_at,poll_lease_owner,poll_lease_until)
+                     VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+                     """)) {
+            insert.setString(1, "task-1");
+            insert.setString(2, TaskBinding.PROVIDER_MCP_GATEWAY);
+            insert.setString(3, "legacy-gateway");
+            insert.setString(4, cipher.encrypt("legacy-upstream"));
+            insert.setString(5, "tools/call");
+            insert.setString(6, "tools.execute");
+            insert.setString(7, "public");
+            insert.setLong(8, 100L);
+            insert.setLong(9, 100L);
+            insert.setLong(10, 100L);
+            insert.setString(11, "legacy-owner");
+            insert.setLong(12, 5_000L);
+            assertThat(insert.executeUpdate()).isEqualTo(1);
+        }
+
+        // Canonical provider row is not due, so acquire must return false rather than leasing the legacy duplicate.
+        try (Connection c = dataSource.getConnection();
+             PreparedStatement ps = c.prepareStatement(
+                     "UPDATE clever_provider_task_binding SET next_poll_at=? WHERE id=?")) {
+            ps.setLong(1, 1_000L);
+            ps.setString(2, "task-1");
+            assertThat(ps.executeUpdate()).isEqualTo(1);
+        }
+        assertThat(store.acquirePollLease("task-1", "replica-a", 6_000L, 200L)).isFalse();
+
+        // A wrong owner on the canonical provider row must not release/schedule the legacy duplicate either.
+        store.completePoll("task-1", "legacy-owner", 300L, 210L);
+        store.failPoll("task-1", "legacy-owner", 400L, 220L);
+
+        try (Connection c = dataSource.getConnection();
+             PreparedStatement ps = c.prepareStatement(
+                     "SELECT poll_lease_owner,poll_lease_until,next_poll_at"
+                             + " FROM clever_task_binding WHERE id=?")) {
+            ps.setString(1, "task-1");
+            try (var rs = ps.executeQuery()) {
+                assertThat(rs.next()).isTrue();
+                assertThat(rs.getString(1)).isEqualTo("legacy-owner");
+                assertThat(rs.getLong(2)).isEqualTo(5_000L);
+                assertThat(rs.getLong(3)).isEqualTo(100L);
+            }
+        }
+    }
+
+    @Test
     void pollLeaseAllowsOnlyOneReplicaAtATime() throws Exception {
         assertThat(store.acquirePollLease("task-1", "replica-a", 5_000L, 100L)).isTrue();
         assertThat(store.acquirePollLease("task-1", "replica-b", 5_000L, 101L)).isFalse();
