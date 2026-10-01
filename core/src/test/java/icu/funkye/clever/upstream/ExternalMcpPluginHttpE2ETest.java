@@ -270,7 +270,10 @@ class ExternalMcpPluginHttpE2ETest {
     }
     private static String complete(JsonNode id, Map<String,Object> structured) throws Exception {
         var root = JSON.createObjectNode(); root.put("jsonrpc", "2.0"); root.set("id", id.deepCopy());
-        var result = root.putObject("result"); result.put("resultType", "complete"); result.set("structuredContent", JSON.valueToTree(structured));
+        var result = root.putObject("result");
+        result.put("resultType", "complete");
+        result.putArray("content");
+        result.set("structuredContent", JSON.valueToTree(structured));
         return JSON.writeValueAsString(root);
     }
     private interface Responder { String respond(HttpExchange exchange, JsonNode body) throws Exception; }
