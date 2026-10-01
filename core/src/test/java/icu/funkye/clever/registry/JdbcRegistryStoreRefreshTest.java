@@ -4,6 +4,7 @@ import icu.funkye.clever.persistence.jdbc.JdbcRegistryStore;
 import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.upstream.GatewayOAuthTokenProvider;
 import icu.funkye.clever.upstream.McpUpstreamClient;
+import icu.funkye.clever.upstream.UpstreamTestAccess;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -762,9 +763,9 @@ class JdbcRegistryStoreRefreshTest {
     private static McpUpstreamClient loopbackClient() {
         UpstreamTargetPolicy policy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
         HttpClient http = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build();
-        GatewayOAuthTokenProvider oauth = new GatewayOAuthTokenProvider(
+        GatewayOAuthTokenProvider oauth = UpstreamTestAccess.oauthTokenProvider(
                 http, Duration.ofSeconds(2), 1_048_576, 0, policy);
-        return new McpUpstreamClient(http, Duration.ofSeconds(2), 1_048_576, policy, oauth);
+        return UpstreamTestAccess.mcpClient(http, Duration.ofSeconds(2), 1_048_576, policy, oauth);
     }
 
     private static GatewayRecord gateway() {

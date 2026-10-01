@@ -127,6 +127,10 @@ class TaskProxyServiceOutputSchemaTest {
                 1L, 1L, 0L);
     }
 
+    private static TaskBinding binding() {
+        return binding(0L);
+    }
+
     private static TaskBinding binding(Long sourceVersion) {
         return new TaskBinding(
                 "task-1", TaskBinding.PROVIDER_MCP_GATEWAY, "g1", "upstream-1",

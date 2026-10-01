@@ -15,6 +15,7 @@ import icu.funkye.clever.grpc.GrpcServiceRecord;
 import icu.funkye.clever.grpc.GrpcServiceStore;
 import icu.funkye.clever.localcatalog.LocalToolRecord;
 import icu.funkye.clever.persistence.JdbcSchemaMigrator;
+import icu.funkye.clever.persistence.JdbcSchemaMigratorTestAccess;
 import icu.funkye.clever.persistence.LocalCatalogJdbcModule;
 import icu.funkye.clever.persistence.StandardDatabaseDialect;
 import icu.funkye.clever.persistence.jdbc.JdbcLocalCatalogStore;
@@ -491,7 +492,7 @@ class ConfigurationImportServiceTest {
         config.setMaximumPoolSize(2);
 
         try (HikariDataSource dataSource = new HikariDataSource(config)) {
-            new JdbcSchemaMigrator(
+            JdbcSchemaMigratorTestAccess.create(
                     dataSource, StandardDatabaseDialect.POSTGRESQL, List.of(new LocalCatalogJdbcModule())).migrate();
             SecretCipher cipher = SecretCipher.fromBase64(
                     Optional.of(Base64.getEncoder().encodeToString(new byte[32])));

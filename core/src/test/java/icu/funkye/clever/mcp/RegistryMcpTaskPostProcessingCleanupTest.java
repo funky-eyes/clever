@@ -29,6 +29,7 @@ import icu.funkye.clever.tasks.TaskBinding;
 import icu.funkye.clever.tasks.TaskStore;
 import icu.funkye.clever.upstream.GatewayOAuthTokenProvider;
 import icu.funkye.clever.upstream.McpUpstreamClient;
+import icu.funkye.clever.upstream.UpstreamTestAccess;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import java.net.InetSocketAddress;
 import java.net.http.HttpClient;
@@ -122,9 +123,9 @@ class RegistryMcpTaskPostProcessingCleanupTest {
             GatewayRecord gateway, ToolRecord tool, TaskStore taskStore, PluginPipeline pipeline) {
         HttpClient http = HttpClient.newHttpClient();
         UpstreamTargetPolicy targetPolicy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
-        GatewayOAuthTokenProvider oauth = new GatewayOAuthTokenProvider(
+        GatewayOAuthTokenProvider oauth = UpstreamTestAccess.oauthTokenProvider(
                 http, Duration.ofSeconds(5), 64 * 1024, 0, targetPolicy);
-        McpUpstreamClient upstream = new McpUpstreamClient(
+        McpUpstreamClient upstream = UpstreamTestAccess.mcpClient(
                 http, Duration.ofSeconds(5), 64 * 1024, targetPolicy, oauth,
                 PlatformRuntimeMetrics.disabled(), TelemetryTracer.disabled());
         return new RegistryMcpGatewayService(
