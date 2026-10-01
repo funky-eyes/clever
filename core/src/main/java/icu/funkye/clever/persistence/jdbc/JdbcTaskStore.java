@@ -320,14 +320,18 @@ public final class JdbcTaskStore implements TaskStore {
             Long pollIntervalMs,
             long now,
             String leaseOwner) throws Exception {
+        boolean explicitRefresh = leaseOwner == null;
         long candidateNextPollAt = saturatingAdd(now, pollIntervalMs == null ? 0L : pollIntervalMs);
-        String leasePredicate = leaseOwner == null
+        String leasePredicate = explicitRefresh
                 ? " AND poll_lease_owner IS NULL"
                 : " AND poll_lease_owner=?";
+        String nextPollMutation = explicitRefresh
+                ? "next_poll_at=CASE WHEN next_poll_at IS NULL OR next_poll_at>? THEN ? ELSE next_poll_at END,"
+                : "";
         String sql = "UPDATE " + table
                 + " SET expires_at=?,poll_interval_ms=?,upstream_updated_at=?,"
                 + "upstream_updated_at_seconds=?,upstream_updated_at_nanos=?,"
-                + "next_poll_at=CASE WHEN next_poll_at IS NULL OR next_poll_at>? THEN ? ELSE next_poll_at END,"
+                + nextPollMutation
                 + "updated_at=? WHERE id=? "
                 + "AND (upstream_updated_at IS NULL OR upstream_updated_at<=?) "
                 + "AND (upstream_updated_at_seconds IS NULL"
@@ -336,20 +340,23 @@ public final class JdbcTaskStore implements TaskStore {
                 + " OR (upstream_updated_at_seconds=? AND upstream_updated_at_nanos<=?))"
                 + leasePredicate;
         try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
-            nullableLong(ps, 1, expiresAt);
-            nullableLong(ps, 2, pollIntervalMs);
-            ps.setLong(3, upstreamUpdatedAt.toEpochMilli());
-            ps.setLong(4, upstreamUpdatedAt.getEpochSecond());
-            ps.setInt(5, upstreamUpdatedAt.getNano());
-            ps.setLong(6, candidateNextPollAt);
-            ps.setLong(7, candidateNextPollAt);
-            ps.setLong(8, now);
-            ps.setString(9, id);
-            ps.setLong(10, upstreamUpdatedAt.toEpochMilli());
-            ps.setLong(11, upstreamUpdatedAt.getEpochSecond());
-            ps.setLong(12, upstreamUpdatedAt.getEpochSecond());
-            ps.setInt(13, upstreamUpdatedAt.getNano());
-            if (leaseOwner != null) ps.setString(14, leaseOwner);
+            int i = 1;
+            nullableLong(ps, i++, expiresAt);
+            nullableLong(ps, i++, pollIntervalMs);
+            ps.setLong(i++, upstreamUpdatedAt.toEpochMilli());
+            ps.setLong(i++, upstreamUpdatedAt.getEpochSecond());
+            ps.setInt(i++, upstreamUpdatedAt.getNano());
+            if (explicitRefresh) {
+                ps.setLong(i++, candidateNextPollAt);
+                ps.setLong(i++, candidateNextPollAt);
+            }
+            ps.setLong(i++, now);
+            ps.setString(i++, id);
+            ps.setLong(i++, upstreamUpdatedAt.toEpochMilli());
+            ps.setLong(i++, upstreamUpdatedAt.getEpochSecond());
+            ps.setLong(i++, upstreamUpdatedAt.getEpochSecond());
+            ps.setInt(i++, upstreamUpdatedAt.getNano());
+            if (leaseOwner != null) ps.setString(i, leaseOwner);
             return ps.executeUpdate();
         }
     }

@@ -298,6 +298,31 @@ class JdbcTaskStoreLeaseTest {
     }
 
     @Test
+    void leasedObservationLeavesNextPollSchedulingToCompletion() throws Exception {
+        assertThat(store.acquirePollLease("task-1", "replica-a", 5_000L, 100L)).isTrue();
+
+        assertThat(store.updateRuntimeHintsIfNewer(
+                "task-1", 2_000L, null, null, 120L, "replica-a")).isTrue();
+        TaskBinding observed = store.get("task-1").orElseThrow();
+        assertThat(observed.pollIntervalMs()).isNull();
+        assertThat(observed.nextPollAt()).isNull();
+
+        store.completePoll("task-1", "replica-a", 650L, 150L);
+        TaskBinding completed = store.get("task-1").orElseThrow();
+        assertThat(completed.nextPollAt()).isEqualTo(650L);
+    }
+
+    @Test
+    void explicitObservationCanStillTightenPendingPollDeadline() throws Exception {
+        assertThat(store.updateRuntimeHintsIfNewer(
+                "task-1", 2_000L, null, 50L, 120L, null)).isTrue();
+
+        TaskBinding refreshed = store.get("task-1").orElseThrow();
+        assertThat(refreshed.pollIntervalMs()).isEqualTo(50L);
+        assertThat(refreshed.nextPollAt()).isEqualTo(100L);
+    }
+
+    @Test
     void explicitRuntimeRefreshCannotMutateWhileBackgroundLeaseIsActive() throws Exception {
         assertThat(store.acquirePollLease("task-1", "replica-a", 5_000L, 100L)).isTrue();
 

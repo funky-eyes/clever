@@ -73,8 +73,9 @@ or newer and rejected when a strictly older Task snapshot arrives later.
 
 Subscription polling owns a durable poll lease. While that lease is active, only its owner may advance shared Task
 runtime state; an explicit `tasks/get` can still return its upstream response to the caller but cannot race the
-subscription's notification/fingerprint transaction boundary. Poll deadlines are tightened monotonically within the
-lease so a newer shorter cadence cannot be pushed back by a stale completion.
+subscription's notification/fingerprint transaction boundary. The poll owner does not pre-seed `next_poll_at`;
+`completePoll` schedules from the final observed hint or the configured fallback interval. An explicit GET outside a
+lease may only tighten an already-pending deadline, never push it later.
 
 Rejected shared-state refreshes are exported as
 `clever_task_runtime_observations_rejected_total{source="explicit|poll"}`. A non-zero value is not itself an error:
