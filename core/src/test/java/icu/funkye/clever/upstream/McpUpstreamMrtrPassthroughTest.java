@@ -76,11 +76,14 @@ class McpUpstreamMrtrPassthroughTest {
                 response.set("id", request.get("id").deepCopy());
                 ObjectNode result = response.putObject("result");
                 result.put("resultType", "input_required");
-                result.putObject("inputRequests")
+                ObjectNode elicitation = result.putObject("inputRequests")
                         .putObject("confirm")
                         .put("method", "elicitation/create")
-                        .putObject("params")
-                        .put("message", "continue?");
+                        .putObject("params");
+                elicitation.put("message", "continue?");
+                elicitation.putObject("requestedSchema")
+                        .put("type", "object")
+                        .putObject("properties");
                 result.put("requestState", "opaque-state");
                 byte[] body = response.toString().getBytes(StandardCharsets.UTF_8);
                 exchange.getResponseHeaders().set("content-type", "application/json");
