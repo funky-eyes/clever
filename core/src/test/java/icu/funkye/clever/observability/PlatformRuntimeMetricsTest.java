@@ -29,6 +29,7 @@ class PlatformRuntimeMetricsTest {
         metrics.observeRestToolOauthTokenAcquisition("success", metrics.startTimer());
         metrics.taskRuntimeObservationRejected("explicit", "stale_version");
         metrics.taskRuntimeObservationRejected("explicit", "active_lease");
+        metrics.taskRuntimeObservationRejected("explicit", "version_fence");
         metrics.taskRuntimeObservationRejected("poll", "lease_lost");
         metrics.observeTaskCleanup(true, 7, metrics.startTimer());
         metrics.observeTaskCleanup(false, 2, metrics.startTimer());
@@ -99,6 +100,8 @@ class PlatformRuntimeMetricsTest {
                 "clever_task_runtime_observations_rejected_total{source=\"explicit\",reason=\"stale_version\"} 1");
         assertThat(text).contains(
                 "clever_task_runtime_observations_rejected_total{source=\"explicit\",reason=\"active_lease\"} 1");
+        assertThat(text).contains(
+                "clever_task_runtime_observations_rejected_total{source=\"explicit\",reason=\"version_fence\"} 1");
         assertThat(text).contains(
                 "clever_task_runtime_observations_rejected_total{source=\"poll\",reason=\"lease_lost\"} 1");
         assertThat(text).contains("clever_task_cleanup_runs_total{outcome=\"success\"} 1");

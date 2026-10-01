@@ -35,7 +35,7 @@ public final class PlatformRuntimeMetrics {
     private static final Set<String> TASK_OPERATIONS = Set.of("bind", "get", "update", "cancel", "poll");
     private static final Set<String> TASK_RUNTIME_SOURCES = Set.of("explicit", "poll");
     private static final Set<String> TASK_RUNTIME_REJECTION_REASONS =
-            Set.of("stale_version", "active_lease", "lease_lost", "other");
+            Set.of("stale_version", "active_lease", "lease_lost", "version_fence", "other");
     private static final Set<String> OUTCOMES = Set.of(
             "success", "client_error", "upstream_error", "internal_error", "rejected", "cancelled", "closed");
     private static final Set<String> JDBC_OPERATIONS = Set.of(
