@@ -357,6 +357,20 @@ class JdbcTaskStoreLeaseTest {
     }
 
     @Test
+    void authorizedExpiryDeleteCannotRemoveTaskUnderActivePollLease() throws Exception {
+        assertThat(store.acquirePollLease("task-1", "replica-a", 500L, 100L)).isTrue();
+        assertThat(store.updateRuntimeHintsIfNewer(
+                "task-1", 2_000L, 150L, 500L, 120L, "replica-a")).isTrue();
+
+        assertThat(store.deleteExpiredIfUnleased("task-1", 200L)).isFalse();
+        assertThat(store.get("task-1")).isPresent();
+
+        store.completePoll("task-1", "replica-a", 300L, 201L);
+        assertThat(store.deleteExpiredIfUnleased("task-1", 202L)).isTrue();
+        assertThat(store.get("task-1")).isEmpty();
+    }
+
+    @Test
     void cleanupDoesNotDeleteExpiredTaskWhilePollLeaseIsActive() throws Exception {
         assertThat(store.acquirePollLease("task-1", "replica-a", 500L, 100L)).isTrue();
         assertThat(store.updateRuntimeHintsIfNewer(

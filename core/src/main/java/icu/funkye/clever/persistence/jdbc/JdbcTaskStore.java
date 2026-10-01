@@ -153,6 +153,26 @@ public final class JdbcTaskStore implements TaskStore {
     }
 
     @Override
+    public boolean deleteExpiredIfUnleased(String id, long now) throws Exception {
+        if (deleteExpiredIfUnleased(PROVIDER_TABLE, id, now) == 1) return true;
+        if (getProviderTask(id).isPresent()) return false;
+        return deleteExpiredIfUnleased(LEGACY_TABLE, id, now) == 1;
+    }
+
+    private int deleteExpiredIfUnleased(String table, String id, long now) throws Exception {
+        try (Connection c = dataSource.getConnection();
+             PreparedStatement ps = c.prepareStatement(
+                     "DELETE FROM " + table
+                             + " WHERE id=? AND expires_at IS NOT NULL AND expires_at<=?"
+                             + " AND (poll_lease_until IS NULL OR poll_lease_until<?)")) {
+            ps.setString(1, id);
+            ps.setLong(2, now);
+            ps.setLong(3, now);
+            return ps.executeUpdate();
+        }
+    }
+
+    @Override
     public int deleteExpired(long now, int limit) throws Exception {
         if (limit <= 0) throw new IllegalArgumentException("Task cleanup limit must be positive");
         int deleted = deleteExpiredFrom(PROVIDER_TABLE, now, limit);

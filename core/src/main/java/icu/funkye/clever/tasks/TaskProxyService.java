@@ -366,9 +366,15 @@ public final class TaskProxyService {
         // Expiry is task state, not authorization. Check it only after every ownership/ACL/scope
         // boundary so an unauthorized caller cannot distinguish an expired task from an unknown task
         // or trigger deletion of another caller's routing state.
-        if (binding.expiresAt() != null && System.currentTimeMillis() >= binding.expiresAt()) {
-            tasks.delete(binding.id());
-            throw new McpServiceException(-32602, "Task has expired");
+        if (binding.expiresAt() != null) {
+            long now = System.currentTimeMillis();
+            if (now >= binding.expiresAt()) {
+                // Do not tear routing state out from under an in-flight subscription poll. Cleanup and authorized
+                // request expiry use the same TTL + inactive-lease fence; the active owner will release/expire its
+                // lease before a later cleanup can remove the row.
+                tasks.deleteExpiredIfUnleased(binding.id(), now);
+                throw new McpServiceException(-32602, "Task has expired");
+            }
         }
         return binding;
     }

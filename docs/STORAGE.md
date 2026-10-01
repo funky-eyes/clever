@@ -95,3 +95,8 @@ evidence that concurrent poll owners produced durable observations in an order d
 After a non-stale terminal `TASK_UPDATED` notification is successfully written to a listen stream, that Task ID is
 removed from the stream's active polling set. Terminal Tasks therefore stop incurring authorization/lease lookups for
 the rest of the subscription lifetime; stale or malformed terminal events do not retire polling.
+
+Authorized request expiry uses the same TTL/lease fence as scheduled cleanup. An expired Task may be reported as
+expired while a poll lease is active, but its routing row is not deleted until that lease is released or expires. This
+prevents an explicit `tasks/get` (or the poll owner's second authorization check) from deleting state underneath an
+in-flight notification publication.

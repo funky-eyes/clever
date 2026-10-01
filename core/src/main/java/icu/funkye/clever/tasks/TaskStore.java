@@ -24,6 +24,14 @@ public interface TaskStore {
     Optional<TaskBinding> get(String id) throws Exception;
 
     /**
+     * Delete one Task only when its finite TTL is expired and no poll lease is still active.
+     * Returns false when the row is missing, not expired, or protected by a live lease.
+     */
+    default boolean deleteExpiredIfUnleased(String id, long now) throws Exception {
+        return delete(id);
+    }
+
+    /**
      * Return whether a durable Task notification carrying {@code upstreamUpdatedAt} is older than the provider
      * runtime version currently persisted for this Task.
      */
