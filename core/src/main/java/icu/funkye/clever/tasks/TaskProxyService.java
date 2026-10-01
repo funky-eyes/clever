@@ -223,7 +223,21 @@ public final class TaskProxyService {
             if (!runtimeStateAccepted) {
                 boolean stale = tasks.runtimeObservationIsStale(binding.id(), upstreamUpdatedAt);
                 String source = leaseOwner == null ? "explicit" : "poll";
-                String reason = stale ? "stale_version" : leaseOwner == null ? "active_lease" : "lease_lost";
+                String reason;
+                if (leaseOwner == null && !stale) {
+                    // An explicit GET may race a background poll lease. It cannot mutate hints/scheduling while the
+                    // lease is active, but it must still advance the durable upstream version so the older in-flight
+                    // poll response cannot commit after this newer observation.
+                    boolean advanced = tasks.advanceRuntimeVersionIfNewer(
+                            binding.id(),
+                            upstreamUpdatedAt,
+                            TaskStatusFingerprint.terminal(task.path("status").asText()),
+                            System.currentTimeMillis());
+                    stale = !advanced || tasks.runtimeObservationIsStale(binding.id(), upstreamUpdatedAt);
+                    reason = stale ? "version_fence" : "active_lease";
+                } else {
+                    reason = stale ? "stale_version" : "lease_lost";
+                }
                 metrics.taskRuntimeObservationRejected(source, reason);
                 if (leaseOwner == null) {
                     requireExplicitObservationNotStale(stale);
