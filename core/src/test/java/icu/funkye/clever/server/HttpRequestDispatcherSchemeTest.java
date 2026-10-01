@@ -27,7 +27,7 @@ class HttpRequestDispatcherSchemeTest {
     @Test
     void http2UsesExactlyOneSupportedPseudoSchemeTranslation() {
         FullHttpRequest request = request();
-        request.headers().set(HttpConversionUtil.ExtensionHeaderNames.SCHEME.text(), " HTTPS ");
+        request.headers().set(HttpConversionUtil.ExtensionHeaderNames.SCHEME.text(), "https");
         assertThat(HttpRequestDispatcher.effectiveRequestScheme(request, null, true)).isEqualTo("https");
 
         request.headers().set(HttpConversionUtil.ExtensionHeaderNames.SCHEME.text(), "http");
@@ -46,7 +46,7 @@ class HttpRequestDispatcherSchemeTest {
         assertThat(HttpRequestDispatcher.effectiveRequestScheme(unsupported, null, true)).isNull();
 
         FullHttpRequest blank = request();
-        blank.headers().set(HttpConversionUtil.ExtensionHeaderNames.SCHEME.text(), "   ");
+        blank.headers().set(HttpConversionUtil.ExtensionHeaderNames.SCHEME.text(), "");
         assertThat(HttpRequestDispatcher.effectiveRequestScheme(blank, null, true)).isNull();
 
         FullHttpRequest missing = request();
@@ -66,6 +66,7 @@ class HttpRequestDispatcherSchemeTest {
         assertThat(RequestSchemePolicy.normalize(" HTTPS ")).isEqualTo("https");
         assertThat(RequestSchemePolicy.normalize(null)).isNull();
         assertThat(RequestSchemePolicy.normalize("")).isNull();
+        assertThat(RequestSchemePolicy.normalize("   ")).isNull();
         assertThat(RequestSchemePolicy.normalize("ws")).isNull();
         assertThat(RequestSchemePolicy.normalize("ftp")).isNull();
     }
