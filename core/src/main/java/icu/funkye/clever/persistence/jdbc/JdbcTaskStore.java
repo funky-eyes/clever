@@ -7,6 +7,7 @@ import icu.funkye.clever.tasks.TaskStore;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.sql.Types;
 import java.time.Instant;
 import java.util.Optional;
@@ -214,8 +215,13 @@ public final class JdbcTaskStore implements TaskStore {
                 ps.addBatch();
             }
             for (int count : ps.executeBatch()) {
-                if (count > 0) deleted += count;
-                else if (count == java.sql.Statement.SUCCESS_NO_INFO) deleted++;
+                if (count > 0) {
+                    deleted += count;
+                } else if (count == java.sql.Statement.SUCCESS_NO_INFO) {
+                    deleted++;
+                } else if (count == java.sql.Statement.EXECUTE_FAILED) {
+                    throw new SQLException("Task cleanup batch delete failed");
+                }
             }
         }
         return Math.min(deleted, limit);

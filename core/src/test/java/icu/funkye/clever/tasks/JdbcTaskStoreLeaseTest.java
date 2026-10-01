@@ -2,6 +2,7 @@ package icu.funkye.clever.tasks;
 
 import icu.funkye.clever.persistence.jdbc.JdbcTaskStore;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
@@ -522,6 +523,17 @@ class JdbcTaskStoreLeaseTest {
     }
 
     @Test
+    void cleanupFailsWhenDriverReportsBatchElementFailure() throws Exception {
+        store.updateRuntimeHints("task-1", 150L, 500L, 110L);
+        JdbcTaskStore cleanupStore = new JdbcTaskStore(new BatchFailureDeleteDataSource(dataSource), cipher);
+
+        assertThatThrownBy(() -> cleanupStore.deleteExpired(200L, 1))
+                .isInstanceOf(SQLException.class)
+                .hasMessageContaining("batch delete failed");
+        assertThat(store.get("task-1")).isPresent();
+    }
+
+    @Test
     void cleanupRechecksExpiryAfterCandidateSelection() throws Exception {
         store.updateRuntimeHints("task-1", 150L, 500L, 110L);
         BlockingDeleteDataSource blocking = new BlockingDeleteDataSource(dataSource);
@@ -543,10 +555,74 @@ class JdbcTaskStoreLeaseTest {
         TaskBinding retained = store.get("task-1").orElseThrow();
         assertThat(retained.expiresAt()).isEqualTo(500L);
     }
+    private static final class BatchFailureDeleteDataSource implements DataSource {
+        private static final String CLEANUP_DELETE =
+                "DELETE FROM clever_provider_task_binding WHERE id=? AND expires_at IS NOT NULL AND expires_at<=?"
+                        + " AND (poll_lease_owner IS NULL"
+                        + " OR (poll_lease_until IS NOT NULL AND poll_lease_until<?))";
+
+        private final DataSource delegate;
+
+        private BatchFailureDeleteDataSource(DataSource delegate) {
+            this.delegate = delegate;
+        }
+
+        @Override
+        public Connection getConnection() throws SQLException {
+            return wrap(delegate.getConnection());
+        }
+
+        @Override
+        public Connection getConnection(String username, String password) throws SQLException {
+            return wrap(delegate.getConnection(username, password));
+        }
+
+        private Connection wrap(Connection connection) {
+            return (Connection) Proxy.newProxyInstance(
+                    JdbcTaskStoreLeaseTest.class.getClassLoader(),
+                    new Class<?>[] {Connection.class},
+                    (connectionProxy, method, args) -> {
+                        try {
+                            Object value = method.invoke(connection, args);
+                            if ("prepareStatement".equals(method.getName())
+                                    && args != null && args.length > 0
+                                    && CLEANUP_DELETE.equals(args[0])
+                                    && value instanceof PreparedStatement prepared) {
+                                return Proxy.newProxyInstance(
+                                        JdbcTaskStoreLeaseTest.class.getClassLoader(),
+                                        new Class<?>[] {PreparedStatement.class},
+                                        (statementProxy, statementMethod, statementArgs) -> {
+                                            if ("executeBatch".equals(statementMethod.getName())) {
+                                                return new int[] {Statement.EXECUTE_FAILED};
+                                            }
+                                            try {
+                                                return statementMethod.invoke(prepared, statementArgs);
+                                            } catch (InvocationTargetException e) {
+                                                throw e.getCause();
+                                            }
+                                        });
+                            }
+                            return value;
+                        } catch (InvocationTargetException e) {
+                            throw e.getCause();
+                        }
+                    });
+        }
+
+        @Override public PrintWriter getLogWriter() throws SQLException { return delegate.getLogWriter(); }
+        @Override public void setLogWriter(PrintWriter out) throws SQLException { delegate.setLogWriter(out); }
+        @Override public void setLoginTimeout(int seconds) throws SQLException { delegate.setLoginTimeout(seconds); }
+        @Override public int getLoginTimeout() throws SQLException { return delegate.getLoginTimeout(); }
+        @Override public Logger getParentLogger() throws SQLFeatureNotSupportedException { return delegate.getParentLogger(); }
+        @Override public <T> T unwrap(Class<T> iface) throws SQLException { return delegate.unwrap(iface); }
+        @Override public boolean isWrapperFor(Class<?> iface) throws SQLException { return delegate.isWrapperFor(iface); }
+    }
+
     private static final class BlockingDeleteDataSource implements DataSource {
         private static final String CLEANUP_DELETE =
                 "DELETE FROM clever_provider_task_binding WHERE id=? AND expires_at IS NOT NULL AND expires_at<=?"
-                        + " AND (poll_lease_until IS NULL OR poll_lease_until<?)";
+                        + " AND (poll_lease_owner IS NULL"
+                        + " OR (poll_lease_until IS NOT NULL AND poll_lease_until<?))";
 
         private final DataSource delegate;
         private final CountDownLatch deletePrepared = new CountDownLatch(1);
