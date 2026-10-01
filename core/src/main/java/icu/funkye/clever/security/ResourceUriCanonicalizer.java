@@ -78,7 +78,9 @@ public final class ResourceUriCanonicalizer {
             if (closing <= 0 || closing != host.length() - 1) {
                 throw new IllegalArgumentException("resource URI host must not include endpoint syntax");
             }
-            host = host.substring(1, closing);
+            String bracketedHost = host.substring(1, closing);
+            requireBracketedIpv6(bracketedHost, "resource URI bracketed host must be IPv6");
+            host = bracketedHost;
         } else {
             if (host.indexOf('[') >= 0 || host.indexOf(']') >= 0) {
                 throw new IllegalArgumentException("resource URI host is invalid");

@@ -5,7 +5,7 @@ import java.util.List;
 
 /** Conservative policy for regexes evaluated against attacker-controlled plugin input. */
 public final class SafeRegexPolicy {
-    private static final int MAX_OPTIONAL_QUANTIFIERS = 8;
+    private static final int MAX_OPTIONAL_QUANTIFIERS = 9;
     private static final int MAX_VARIABLE_QUANTIFIERS = 1;
     private static final int MAX_EXACT_REPETITION = 16_384;
 

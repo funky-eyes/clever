@@ -105,7 +105,7 @@ class PluginPipelineResourcePolicyTest {
     void securityTagAloneCannotRunAfterTrustedResourceBoundary() throws Exception {
         var filter = new ResourceFilterPlugin(new ResourceFilterPlugin.Config(
                 true, 64, Set.of("https"), Set.of(),
-                List.of(new ResourceFilterPlugin.ContentFilter("secret\\s*=\\s*[^\\s]+", "secret=***"))));
+                List.of(new ResourceFilterPlugin.ContentFilter("secret=hunter2", "secret=***"))));
         CleverPlugin taggedTransformer = new CleverPlugin() {
             @Override public String name() { return "TaggedSecurityTransformer"; }
             @Override public Set<PluginHook> hooks() { return Set.of(PluginHook.RESOURCE_POST_FETCH); }

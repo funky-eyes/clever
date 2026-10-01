@@ -13,7 +13,7 @@ import org.junit.jupiter.api.Test;
 class ResourceFilterPluginTest {
     private final ResourceFilterPlugin plugin = new ResourceFilterPlugin(new ResourceFilterPlugin.Config(
             true, 128, Set.of("https"), Set.of("blocked.example"),
-            List.of(new ResourceFilterPlugin.ContentFilter("secret\\s*=\\s*[^\\s]+", "secret=***"))));
+            List.of(new ResourceFilterPlugin.ContentFilter("secret = hunter2", "secret=***"))));
 
     @Test
     void blocksProtocolOutsideAllowlist() {

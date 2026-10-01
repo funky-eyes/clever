@@ -114,7 +114,7 @@ class StaticUrlReputationPolicyTest {
     void overlongHttpHostIsMalformedBeforePolicyRules() {
         String tooLong = String.join(".", "a".repeat(63), "b".repeat(63), "c".repeat(63), "d".repeat(63));
         StaticUrlReputationPolicy permissive = new StaticUrlReputationPolicy(
-                new StaticUrlReputationPolicy.Config(Set.of(), List.of(".*"), Set.of(), List.of(),
+                new StaticUrlReputationPolicy.Config(Set.of(), List.of("^.*$"), Set.of(), List.of(),
                         false, 3.65d, false));
         assertThat(permissive.evaluate("https://" + tooLong + "/a").category())
                 .isEqualTo(StaticUrlReputationPolicy.Category.MALFORMED_URL);
