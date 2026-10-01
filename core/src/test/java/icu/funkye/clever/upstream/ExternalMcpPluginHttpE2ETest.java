@@ -265,7 +265,10 @@ class ExternalMcpPluginHttpE2ETest {
     private static String taskResult(JsonNode id) throws Exception {
         var root = JSON.createObjectNode(); root.put("jsonrpc", "2.0"); root.set("id", id.deepCopy());
         var result = root.putObject("result"); result.put("resultType", "task"); result.put("taskId", "remote-task");
-        result.put("status", "working"); result.put("createdAt", "2026-08-30T00:00:00Z");
+        result.put("status", "working");
+        result.put("createdAt", "2026-08-30T00:00:00Z");
+        result.put("lastUpdatedAt", "2026-08-30T00:00:00Z");
+        result.putNull("ttlMs");
         return JSON.writeValueAsString(root);
     }
     private static String complete(JsonNode id, Map<String,Object> structured) throws Exception {
