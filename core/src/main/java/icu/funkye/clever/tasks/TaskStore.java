@@ -49,6 +49,15 @@ public interface TaskStore {
         return runtimeObservationIsStale(id, upstreamUpdatedAt.toEpochMilli());
     }
 
+    /**
+     * Advance only the durable upstream Task version watermark, without mutating runtime hints or poll scheduling.
+     * This lets an explicit tasks/get observed during an active poll fence an older in-flight poll response.
+     */
+    default boolean advanceRuntimeVersionIfNewer(
+            String id, Instant upstreamUpdatedAt, boolean observedTerminal, long now) throws Exception {
+        return !runtimeObservationIsStale(id, upstreamUpdatedAt);
+    }
+
     boolean delete(String id) throws Exception;
 
     /**
@@ -114,5 +123,18 @@ public interface TaskStore {
             String id, String owner, String fingerprint, long now) throws Exception {
         updateStatusFingerprint(id, fingerprint, now);
         return true;
+    }
+
+    /**
+     * Update the fingerprint only if the poll owner is live and the durable upstream version still equals the
+     * observation that produced this fingerprint.
+     */
+    default boolean updateStatusFingerprint(
+            String id,
+            String owner,
+            Instant expectedUpstreamUpdatedAt,
+            String fingerprint,
+            long now) throws Exception {
+        return updateStatusFingerprint(id, owner, fingerprint, now);
     }
 }

@@ -299,6 +299,58 @@ class JdbcTaskStoreLeaseTest {
     }
 
     @Test
+    void explicitVersionWatermarkFencesOlderInFlightPollWithoutChangingHints() throws Exception {
+        Instant older = Instant.parse("2026-08-26T00:00:01Z");
+        Instant newer = Instant.parse("2026-08-26T00:00:02Z");
+        assertThat(store.acquirePollLease("task-1", "replica-a", 5_000L, 100L)).isTrue();
+
+        assertThat(store.updateRuntimeHintsIfNewer(
+                "task-1", newer, 9_000L, 50L, 120L, null)).isFalse();
+        assertThat(store.advanceRuntimeVersionIfNewer(
+                "task-1", newer, false, 121L)).isTrue();
+
+        TaskBinding watermarked = store.get("task-1").orElseThrow();
+        assertThat(watermarked.expiresAt()).isNull();
+        assertThat(watermarked.pollIntervalMs()).isEqualTo(500L);
+        assertThat(watermarked.pollLeaseOwner()).isEqualTo("replica-a");
+
+        assertThat(store.updateRuntimeHintsIfNewer(
+                "task-1", older, 2_000L, 25L, 130L, "replica-a")).isFalse();
+        assertThat(store.runtimeObservationIsStale("task-1", older)).isTrue();
+    }
+
+    @Test
+    void taskFingerprintCannotCommitAgainstSupersededUpstreamVersion() throws Exception {
+        Instant older = Instant.parse("2026-08-26T00:00:01Z");
+        Instant newer = Instant.parse("2026-08-26T00:00:02Z");
+        assertThat(store.acquirePollLease("task-1", "replica-a", 5_000L, 100L)).isTrue();
+        assertThat(store.updateRuntimeHintsIfNewer(
+                "task-1", older, null, 500L, 120L, "replica-a")).isTrue();
+
+        assertThat(store.advanceRuntimeVersionIfNewer(
+                "task-1", newer, false, 130L)).isTrue();
+
+        assertThat(store.updateStatusFingerprint(
+                "task-1", "replica-a", older, "T:stale-terminal", 140L)).isFalse();
+        assertThat(store.updateStatusFingerprint(
+                "task-1", "replica-a", newer, "A:current", 141L)).isTrue();
+
+        TaskBinding current = store.get("task-1").orElseThrow();
+        assertThat(current.statusFingerprint()).isEqualTo("A:current");
+    }
+
+    @Test
+    void nonterminalVersionWatermarkCannotAdvancePastPersistedTerminalFingerprint() throws Exception {
+        Instant newer = Instant.parse("2026-08-26T00:00:02Z");
+        store.updateStatusFingerprint("task-1", "T:completed", 110L);
+
+        assertThat(store.advanceRuntimeVersionIfNewer(
+                "task-1", newer, false, 120L)).isFalse();
+        assertThat(store.advanceRuntimeVersionIfNewer(
+                "task-1", newer, true, 121L)).isTrue();
+    }
+
+    @Test
     void leasedObservationLeavesNextPollSchedulingToCompletion() throws Exception {
         assertThat(store.acquirePollLease("task-1", "replica-a", 5_000L, 100L)).isTrue();
 

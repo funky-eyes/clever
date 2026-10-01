@@ -147,6 +147,50 @@ public final class JdbcTaskStore implements TaskStore {
     }
 
     @Override
+    public boolean advanceRuntimeVersionIfNewer(
+            String id, Instant upstreamUpdatedAt, boolean observedTerminal, long now) throws Exception {
+        if (advanceRuntimeVersionIfNewer(
+                PROVIDER_TABLE, id, upstreamUpdatedAt, observedTerminal, now) == 1) {
+            return true;
+        }
+        if (getProviderTask(id).isPresent()) return false;
+        return advanceRuntimeVersionIfNewer(
+                LEGACY_TABLE, id, upstreamUpdatedAt, observedTerminal, now) == 1;
+    }
+
+    private int advanceRuntimeVersionIfNewer(
+            String table,
+            String id,
+            Instant upstreamUpdatedAt,
+            boolean observedTerminal,
+            long now) throws Exception {
+        String terminalPredicate = observedTerminal
+                ? ""
+                : " AND (status_fingerprint IS NULL OR status_fingerprint NOT LIKE 'T:%')";
+        String sql = "UPDATE " + table
+                + " SET upstream_updated_at=?,upstream_updated_at_seconds=?,upstream_updated_at_nanos=?,updated_at=?"
+                + " WHERE id=?"
+                + " AND (upstream_updated_at IS NULL OR upstream_updated_at<=?)"
+                + " AND (upstream_updated_at_seconds IS NULL"
+                + " OR upstream_updated_at_nanos IS NULL"
+                + " OR upstream_updated_at_seconds<?"
+                + " OR (upstream_updated_at_seconds=? AND upstream_updated_at_nanos<=?))"
+                + terminalPredicate;
+        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setLong(1, upstreamUpdatedAt.toEpochMilli());
+            ps.setLong(2, upstreamUpdatedAt.getEpochSecond());
+            ps.setInt(3, upstreamUpdatedAt.getNano());
+            ps.setLong(4, now);
+            ps.setString(5, id);
+            ps.setLong(6, upstreamUpdatedAt.toEpochMilli());
+            ps.setLong(7, upstreamUpdatedAt.getEpochSecond());
+            ps.setLong(8, upstreamUpdatedAt.getEpochSecond());
+            ps.setInt(9, upstreamUpdatedAt.getNano());
+            return ps.executeUpdate();
+        }
+    }
+
+    @Override
     public boolean delete(String id) throws Exception {
         int deleted = deleteFrom(PROVIDER_TABLE, id);
         deleted += deleteFrom(LEGACY_TABLE, id);
@@ -471,6 +515,50 @@ public final class JdbcTaskStore implements TaskStore {
             return ps.executeUpdate();
         }
     }
+
+    @Override
+    public boolean updateStatusFingerprint(
+            String id,
+            String owner,
+            Instant expectedUpstreamUpdatedAt,
+            String fingerprint,
+            long now) throws Exception {
+        if (updateStatusFingerprint(
+                PROVIDER_TABLE, id, owner, expectedUpstreamUpdatedAt, fingerprint, now) == 1) {
+            return true;
+        }
+        if (getProviderTask(id).isPresent()) return false;
+        return updateStatusFingerprint(
+                LEGACY_TABLE, id, owner, expectedUpstreamUpdatedAt, fingerprint, now) == 1;
+    }
+
+    private int updateStatusFingerprint(
+            String table,
+            String id,
+            String owner,
+            Instant expectedUpstreamUpdatedAt,
+            String fingerprint,
+            long now) throws Exception {
+        String sql = "UPDATE " + table
+                + " SET status_fingerprint=?,updated_at=?"
+                + " WHERE id=? AND poll_lease_owner=?"
+                + " AND poll_lease_until IS NOT NULL AND poll_lease_until>=?"
+                + " AND upstream_updated_at=?"
+                + " AND upstream_updated_at_seconds=?"
+                + " AND upstream_updated_at_nanos=?";
+        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
+            nullable(ps, 1, fingerprint);
+            ps.setLong(2, now);
+            ps.setString(3, id);
+            ps.setString(4, owner);
+            ps.setLong(5, now);
+            ps.setLong(6, expectedUpstreamUpdatedAt.toEpochMilli());
+            ps.setLong(7, expectedUpstreamUpdatedAt.getEpochSecond());
+            ps.setInt(8, expectedUpstreamUpdatedAt.getNano());
+            return ps.executeUpdate();
+        }
+    }
+
 
     private TaskBinding readProvider(ResultSet rs) throws Exception {
         return new TaskBinding(
