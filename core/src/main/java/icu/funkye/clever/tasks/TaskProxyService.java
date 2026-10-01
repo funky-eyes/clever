@@ -207,6 +207,8 @@ public final class TaskProxyService {
             JsonNode result = upstream.invoke(requireGateway(binding.gatewayId()), "tasks/get",
                     binding.upstreamTaskId(), forwarded, request);
             ObjectNode task = requireTaskResult(result, binding);
+            TaskStatusFingerprint.requireNoTerminalRegression(
+                    binding.statusFingerprint(), task.path("status").asText());
             validateCompletedToolOutput(binding, task);
             Instant upstreamUpdatedAt = parseTaskInstant(task.path("lastUpdatedAt").asText());
             Long expiresAt = expiry(binding.createdAt(), task.get("ttlMs"));

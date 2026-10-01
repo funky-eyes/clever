@@ -31,6 +31,14 @@ public final class TaskStatusFingerprint {
         return fingerprint != null && fingerprint.startsWith("T:");
     }
 
+    public static void requireNoTerminalRegression(String persistedFingerprint, String observedStatus)
+            throws icu.funkye.clever.mcp.McpServiceException {
+        if (terminalFingerprint(persistedFingerprint) && !terminal(observedStatus)) {
+            throw new icu.funkye.clever.mcp.McpServiceException(
+                    -32603, "Upstream task regressed from a persisted terminal status");
+        }
+    }
+
     private static String canonical(JsonNode node, boolean taskRoot) {
         if (node == null || node.isNull()) return "null";
         if (node.isObject()) {

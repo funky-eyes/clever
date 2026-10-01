@@ -17,6 +17,20 @@ class TaskStatusFingerprintTest {
     private static final ObjectMapper JSON = new ObjectMapper();
 
     @Test
+    void persistedTerminalTaskCannotRegressToActiveStatus() {
+        assertThatThrownBy(() -> TaskStatusFingerprint.requireNoTerminalRegression("T:abc", "working"))
+                .isInstanceOf(icu.funkye.clever.mcp.McpServiceException.class)
+                .hasMessageContaining("regressed");
+        assertThatThrownBy(() -> TaskStatusFingerprint.requireNoTerminalRegression("T:abc", "input_required"))
+                .isInstanceOf(icu.funkye.clever.mcp.McpServiceException.class);
+
+        assertThatCode(() -> TaskStatusFingerprint.requireNoTerminalRegression("T:abc", "completed"))
+                .doesNotThrowAnyException();
+        assertThatCode(() -> TaskStatusFingerprint.requireNoTerminalRegression("A:abc", "working"))
+                .doesNotThrowAnyException();
+    }
+
+    @Test
     void transportMetadataDoesNotChangeTaskStateFingerprint() throws Exception {
         JsonNode a = JSON.readTree("""
                 {"taskId":"t1","status":"working","resultType":"task","_meta":{"trace":"one"}}
