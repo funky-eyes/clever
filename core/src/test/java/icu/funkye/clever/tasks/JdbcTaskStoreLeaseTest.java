@@ -427,6 +427,29 @@ class JdbcTaskStoreLeaseTest {
     }
 
     @Test
+    void expiredLeaseOwnerCannotMutateTaskLifecycleBeforeSteal() throws Exception {
+        assertThat(store.acquirePollLease("task-1", "replica-a", 150L, 100L)).isTrue();
+
+        assertThat(store.updateRuntimeHintsIfNewer(
+                "task-1", 2_000L, 5_000L, 50L, 200L, "replica-a")).isFalse();
+        assertThat(store.updateStatusFingerprint(
+                "task-1", "replica-a", "T:expired-owner", 200L)).isFalse();
+
+        store.completePoll("task-1", "replica-a", 900L, 200L);
+        store.failPoll("task-1", "replica-a", 900L, 200L);
+
+        TaskBinding expiredOwner = store.get("task-1").orElseThrow();
+        assertThat(expiredOwner.pollLeaseOwner()).isEqualTo("replica-a");
+        assertThat(expiredOwner.pollLeaseUntil()).isEqualTo(150L);
+        assertThat(expiredOwner.nextPollAt()).isNull();
+        assertThat(expiredOwner.statusFingerprint()).isNull();
+        assertThat(expiredOwner.pollIntervalMs()).isEqualTo(500L);
+
+        assertThat(store.acquirePollLease("task-1", "replica-b", 500L, 200L)).isTrue();
+        assertThat(store.get("task-1").orElseThrow().pollLeaseOwner()).isEqualTo("replica-b");
+    }
+
+    @Test
     void staleLeaseOwnerCannotOverwriteTaskFingerprintAfterSteal() throws Exception {
         assertThat(store.acquirePollLease("task-1", "replica-a", 150L, 100L)).isTrue();
         assertThat(store.acquirePollLease("task-1", "replica-b", 500L, 200L)).isTrue();

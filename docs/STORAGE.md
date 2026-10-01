@@ -101,3 +101,7 @@ Authorized request expiry uses the same TTL/lease fence as scheduled cleanup. An
 expired while a poll lease is active, but its routing row is not deleted until that lease is released or expires. This
 prevents an explicit `tasks/get` (or the poll owner's second authorization check) from deleting state underneath an
 in-flight notification publication.
+
+Poll-owner mutations require both owner equality and an unexpired `poll_lease_until`. An owner whose lease deadline has
+already elapsed cannot update runtime versions, fingerprints, retry deadlines, or completion state even if no other
+replica has stolen the lease yet; only a subsequent lease acquisition may resume mutation.

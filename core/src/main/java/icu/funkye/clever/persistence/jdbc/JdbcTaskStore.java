@@ -324,7 +324,7 @@ public final class JdbcTaskStore implements TaskStore {
         long candidateNextPollAt = saturatingAdd(now, pollIntervalMs == null ? 0L : pollIntervalMs);
         String leasePredicate = explicitRefresh
                 ? " AND poll_lease_owner IS NULL"
-                : " AND poll_lease_owner=?";
+                : " AND poll_lease_owner=? AND poll_lease_until IS NOT NULL AND poll_lease_until>=?";
         String nextPollMutation = explicitRefresh
                 ? "next_poll_at=CASE WHEN next_poll_at IS NULL OR next_poll_at>? THEN ? ELSE next_poll_at END,"
                 : "";
@@ -356,7 +356,10 @@ public final class JdbcTaskStore implements TaskStore {
             ps.setLong(i++, upstreamUpdatedAt.getEpochSecond());
             ps.setLong(i++, upstreamUpdatedAt.getEpochSecond());
             ps.setInt(i++, upstreamUpdatedAt.getNano());
-            if (leaseOwner != null) ps.setString(i, leaseOwner);
+            if (leaseOwner != null) {
+                ps.setString(i++, leaseOwner);
+                ps.setLong(i, now);
+            }
             return ps.executeUpdate();
         }
     }
@@ -374,11 +377,13 @@ public final class JdbcTaskStore implements TaskStore {
             // Terminal completion intentionally clears any runtime-hint candidate.
             sql = "UPDATE " + table
                     + " SET next_poll_at=NULL,poll_lease_owner=NULL,poll_lease_until=NULL,updated_at=?"
-                    + " WHERE id=? AND poll_lease_owner=?";
+                    + " WHERE id=? AND poll_lease_owner=?"
+                    + " AND poll_lease_until IS NOT NULL AND poll_lease_until>=?";
             try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
                 ps.setLong(1, now);
                 ps.setString(2, id);
                 ps.setString(3, owner);
+                ps.setLong(4, now);
                 return ps.executeUpdate();
             }
         }
@@ -387,13 +392,15 @@ public final class JdbcTaskStore implements TaskStore {
         sql = "UPDATE " + table
                 + " SET next_poll_at=CASE WHEN next_poll_at IS NULL OR next_poll_at>? THEN ? ELSE next_poll_at END,"
                 + "poll_lease_owner=NULL,poll_lease_until=NULL,updated_at=?"
-                + " WHERE id=? AND poll_lease_owner=?";
+                + " WHERE id=? AND poll_lease_owner=?"
+                + " AND poll_lease_until IS NOT NULL AND poll_lease_until>=?";
         try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
             ps.setLong(1, nextPollAt);
             ps.setLong(2, nextPollAt);
             ps.setLong(3, now);
             ps.setString(4, id);
             ps.setString(5, owner);
+            ps.setLong(6, now);
             return ps.executeUpdate();
         }
     }
@@ -408,12 +415,14 @@ public final class JdbcTaskStore implements TaskStore {
     private int failPoll(String table, String id, String owner, Long nextPollAt, long now) throws Exception {
         String sql = "UPDATE " + table
                 + " SET next_poll_at=?,poll_lease_owner=NULL,poll_lease_until=NULL,updated_at=?"
-                + " WHERE id=? AND poll_lease_owner=?";
+                + " WHERE id=? AND poll_lease_owner=?"
+                + " AND poll_lease_until IS NOT NULL AND poll_lease_until>=?";
         try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
             nullableLong(ps, 1, nextPollAt);
             ps.setLong(2, now);
             ps.setString(3, id);
             ps.setString(4, owner);
+            ps.setLong(5, now);
             return ps.executeUpdate();
         }
     }
@@ -446,11 +455,13 @@ public final class JdbcTaskStore implements TaskStore {
             String table, String id, String owner, String fingerprint, long now) throws Exception {
         try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(
                 "UPDATE " + table
-                        + " SET status_fingerprint=?,updated_at=? WHERE id=? AND poll_lease_owner=?")) {
+                        + " SET status_fingerprint=?,updated_at=? WHERE id=? AND poll_lease_owner=?"
+                        + " AND poll_lease_until IS NOT NULL AND poll_lease_until>=?")) {
             nullable(ps, 1, fingerprint);
             ps.setLong(2, now);
             ps.setString(3, id);
             ps.setString(4, owner);
+            ps.setLong(5, now);
             return ps.executeUpdate();
         }
     }
