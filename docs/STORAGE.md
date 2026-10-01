@@ -78,10 +78,11 @@ subscription's notification/fingerprint transaction boundary. The poll owner doe
 lease may only tighten an already-pending deadline, never push it later.
 
 Rejected shared-state refreshes are exported as
-`clever_task_runtime_observations_rejected_total{source="explicit|poll"}`. A non-zero value is not itself an error:
-an explicit GET is expected to be rejected while a background poll owns the durable lease, and a poll may be rejected
-when its upstream `lastUpdatedAt` is older than the persisted provider version. Sustained growth is evidence to inspect
-upstream snapshot ordering or poll contention before changing lease/cadence settings.
+`clever_task_runtime_observations_rejected_total{source="explicit|poll",reason="stale_version|active_lease|lease_lost"}`.
+`stale_version` means the upstream snapshot is older than durable provider state; `active_lease` is an explicit GET
+that arrived while a background poll owned the Task; `lease_lost` means a poll response arrived after its owner fence
+was no longer valid. These reasons separate upstream ordering faults from expected contention and insufficient lease
+duration.
 
 Durable `TASK_UPDATED` delivery also re-checks the payload's upstream `lastUpdatedAt` against the persisted
 `upstream_updated_at`. This is the final fence for a lease-steal race where an old poll owner entered journal

@@ -27,8 +27,9 @@ class PlatformRuntimeMetricsTest {
         metrics.restToolOauth401Retry();
         metrics.restToolOauth401RetryFailed();
         metrics.observeRestToolOauthTokenAcquisition("success", metrics.startTimer());
-        metrics.taskRuntimeObservationRejected("explicit");
-        metrics.taskRuntimeObservationRejected("poll");
+        metrics.taskRuntimeObservationRejected("explicit", "stale_version");
+        metrics.taskRuntimeObservationRejected("explicit", "active_lease");
+        metrics.taskRuntimeObservationRejected("poll", "lease_lost");
         metrics.observeTaskCleanup(true, 7, metrics.startTimer());
         metrics.observeTaskCleanup(false, 2, metrics.startTimer());
         metrics.subscriptionOpened();
@@ -94,8 +95,12 @@ class PlatformRuntimeMetricsTest {
         assertThat(text).contains("clever_rest_tool_oauth_401_retries_total 1");
         assertThat(text).contains("clever_rest_tool_oauth_401_retry_failures_total 1");
         assertThat(text).contains("clever_rest_tool_oauth_token_acquisitions_total{outcome=\"success\"} 1");
-        assertThat(text).contains("clever_task_runtime_observations_rejected_total{source=\"explicit\"} 1");
-        assertThat(text).contains("clever_task_runtime_observations_rejected_total{source=\"poll\"} 1");
+        assertThat(text).contains(
+                "clever_task_runtime_observations_rejected_total{source=\"explicit\",reason=\"stale_version\"} 1");
+        assertThat(text).contains(
+                "clever_task_runtime_observations_rejected_total{source=\"explicit\",reason=\"active_lease\"} 1");
+        assertThat(text).contains(
+                "clever_task_runtime_observations_rejected_total{source=\"poll\",reason=\"lease_lost\"} 1");
         assertThat(text).contains("clever_task_cleanup_runs_total{outcome=\"success\"} 1");
         assertThat(text).contains("clever_task_cleanup_runs_total{outcome=\"failure\"} 1");
         assertThat(text).contains("clever_task_cleanup_deleted_total 9");

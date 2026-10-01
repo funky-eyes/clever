@@ -221,10 +221,12 @@ public final class TaskProxyService {
                     System.currentTimeMillis(),
                     leaseOwner);
             if (!runtimeStateAccepted) {
-                metrics.taskRuntimeObservationRejected(leaseOwner == null ? "explicit" : "poll");
+                boolean stale = tasks.runtimeObservationIsStale(binding.id(), upstreamUpdatedAt);
+                String source = leaseOwner == null ? "explicit" : "poll";
+                String reason = stale ? "stale_version" : leaseOwner == null ? "active_lease" : "lease_lost";
+                metrics.taskRuntimeObservationRejected(source, reason);
                 if (leaseOwner == null) {
-                    requireExplicitObservationNotStale(
-                            tasks.runtimeObservationIsStale(binding.id(), upstreamUpdatedAt));
+                    requireExplicitObservationNotStale(stale);
                 }
             }
             task.put("taskId", binding.id());

@@ -34,6 +34,8 @@ public final class PlatformRuntimeMetrics {
             "agent/getauthenticatedextendedcard");
     private static final Set<String> TASK_OPERATIONS = Set.of("bind", "get", "update", "cancel", "poll");
     private static final Set<String> TASK_RUNTIME_SOURCES = Set.of("explicit", "poll");
+    private static final Set<String> TASK_RUNTIME_REJECTION_REASONS =
+            Set.of("stale_version", "active_lease", "lease_lost", "other");
     private static final Set<String> OUTCOMES = Set.of(
             "success", "client_error", "upstream_error", "internal_error", "rejected", "cancelled", "closed");
     private static final Set<String> JDBC_OPERATIONS = Set.of(
@@ -55,7 +57,7 @@ public final class PlatformRuntimeMetrics {
     private final Map<String, Histogram> restToolLatency = new ConcurrentHashMap<>();
     private final Map<OperationKey, LongAdder> taskOperations = new ConcurrentHashMap<>();
     private final Map<String, Histogram> taskLatency = new ConcurrentHashMap<>();
-    private final Map<String, LongAdder> taskRuntimeObservationsRejected = new ConcurrentHashMap<>();
+    private final Map<TaskRuntimeRejectionKey, LongAdder> taskRuntimeObservationsRejected = new ConcurrentHashMap<>();
     private final Map<String, LongAdder> taskCleanupRuns = new ConcurrentHashMap<>();
     private final LongAdder taskCleanupDeleted = new LongAdder();
     private final Histogram taskCleanupLatency = new Histogram();
@@ -231,9 +233,16 @@ public final class PlatformRuntimeMetrics {
     }
 
     public void taskRuntimeObservationRejected(String source) {
+        taskRuntimeObservationRejected(source, "other");
+    }
+
+    public void taskRuntimeObservationRejected(String source, String reason) {
         if (!enabled) return;
         String safeSource = TASK_RUNTIME_SOURCES.contains(source) ? source : "other";
-        taskRuntimeObservationsRejected.computeIfAbsent(safeSource, ignored -> new LongAdder()).increment();
+        String safeReason = TASK_RUNTIME_REJECTION_REASONS.contains(reason) ? reason : "other";
+        taskRuntimeObservationsRejected
+                .computeIfAbsent(new TaskRuntimeRejectionKey(safeSource, safeReason), ignored -> new LongAdder())
+                .increment();
     }
 
     public void observeTaskCleanup(boolean success, int deleted, long startedNanos) {
@@ -652,9 +661,12 @@ public final class PlatformRuntimeMetrics {
                 taskLatency, key -> "operation=\"" + key + "\"");
         helpType(out, "clever_task_runtime_observations_rejected_total",
                 "Task runtime snapshots rejected by the upstream-version or poll-lease fence.", "counter");
-        sortedEntries(taskRuntimeObservationsRejected).forEach(entry -> out
-                .append("clever_task_runtime_observations_rejected_total{source=\"")
-                .append(entry.getKey()).append("\"} ").append(entry.getValue().sum()).append('\n'));
+        sortedEntries(taskRuntimeObservationsRejected).forEach(entry -> {
+            TaskRuntimeRejectionKey key = entry.getKey();
+            out.append("clever_task_runtime_observations_rejected_total{source=\"")
+                    .append(key.source()).append("\",reason=\"").append(key.reason())
+                    .append("\"} ").append(entry.getValue().sum()).append('\n');
+        });
         helpType(out, "clever_task_cleanup_runs_total", "Task cleanup runs by outcome.", "counter");
         sortedEntries(taskCleanupRuns).forEach(entry -> out
                 .append("clever_task_cleanup_runs_total{outcome=\"")
@@ -1115,6 +1127,7 @@ public final class PlatformRuntimeMetrics {
     private record RouteKey(String method, String route) {}
     private record OperationKey(String operation, String outcome) {}
     private record UpstreamKey(String method, String outcome, String statusClass) {}
+    private record TaskRuntimeRejectionKey(String source, String reason) {}
 
     public record JdbcPoolSnapshot(int active, int idle, int total, int pending) {}
 
