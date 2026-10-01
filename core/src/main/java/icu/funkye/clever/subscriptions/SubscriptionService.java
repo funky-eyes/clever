@@ -303,9 +303,15 @@ public final class SubscriptionService implements AutoCloseable {
                     // change. Re-sample wall time after publication so a lease that expired while the journal write
                     // was blocked cannot pass the owner fence using a stale pre-publication timestamp.
                     long fingerprintAt = System.currentTimeMillis();
-                    if (!tasks.updateStatusFingerprint(taskId, leaseOwner, fingerprint, fingerprintAt)) {
-                        // The upstream poll itself succeeded, but this replica no longer owns the lifecycle after
-                        // publication. Count the attempt once as successful and let the new owner finish scheduling.
+                    if (!tasks.updateStatusFingerprint(
+                            taskId,
+                            leaseOwner,
+                            observation.upstreamUpdatedAt(),
+                            fingerprint,
+                            fingerprintAt)) {
+                        // The upstream poll itself succeeded, but either the lease or durable upstream version moved
+                        // while publication was in flight. Do not let this older observation become the persisted
+                        // fingerprint; stale durable events are suppressed again at subscription delivery.
                         metrics.observeTask("poll", "success", pollStarted);
                         continue;
                     }
