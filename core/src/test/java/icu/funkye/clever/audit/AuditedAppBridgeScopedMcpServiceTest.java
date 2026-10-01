@@ -84,14 +84,7 @@ class AuditedAppBridgeScopedMcpServiceTest {
                 IdentityStore.class.getClassLoader(), new Class<?>[] {IdentityStore.class},
                 (proxy, method, args) -> defaultValue(method.getReturnType()));
         AuditTrailService trail = new AuditTrailService(store, identities, new PlatformRuntimeMetrics());
-        String previous = System.getProperty("clever.dataPlaneAudit.mode");
-        System.setProperty("clever.dataPlaneAudit.mode", "all");
-        try {
-            return DataPlaneAuditService.fromSystem(trail);
-        } finally {
-            if (previous == null) System.clearProperty("clever.dataPlaneAudit.mode");
-            else System.setProperty("clever.dataPlaneAudit.mode", previous);
-        }
+        return new DataPlaneAuditService(trail, new DataPlaneAuditSettings(true));
     }
 
     private static Object defaultValue(Class<?> type) {
