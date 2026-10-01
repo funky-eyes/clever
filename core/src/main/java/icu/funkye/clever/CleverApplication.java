@@ -146,7 +146,8 @@ public final class CleverApplication {
         GrpcServiceStore grpcServices = stores.find(GrpcServiceStore.class).orElse(null);
         ServerRegistryService serverRegistry = new ServerRegistryService(serverStore, store, localCatalog, a2aAgents, grpcServices);
         TaskStore taskStore = stores.require(TaskStore.class);
-        TaskCleanupService taskCleanup = new TaskCleanupService(taskStore, TaskCleanupSettings.fromSystem());
+        TaskCleanupService taskCleanup =
+                new TaskCleanupService(taskStore, TaskCleanupSettings.fromSystem(), platformMetrics);
         NotificationJournal notificationJournal = stores.require(NotificationJournal.class);
         NotificationOutboxDispatcher notificationOutboxDispatcher = new NotificationOutboxDispatcher(
                 notificationJournal, NotificationOutboxDispatcherSettings.fromSystem(), platformMetrics);

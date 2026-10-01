@@ -3,6 +3,7 @@ package icu.funkye.clever.tasks;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import java.time.Duration;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -23,6 +24,32 @@ class TaskCleanupServiceTest {
         try {
             assertThat(service.runOnce()).isEqualTo(7);
             assertThat(calls.get()).isEqualTo(2);
+        } finally {
+            service.close();
+        }
+    }
+
+    @Test
+    void runOnceRecordsPartialDeletesWhenLaterBatchFails() throws Exception {
+        AtomicInteger calls = new AtomicInteger();
+        TaskStore store = store((now, limit) -> {
+            if (calls.getAndIncrement() == 0) return limit;
+            throw new IllegalStateException("boom");
+        });
+        PlatformRuntimeMetrics metrics = new PlatformRuntimeMetrics();
+        TaskCleanupService service = new TaskCleanupService(
+                store,
+                new TaskCleanupSettings(Duration.ofMinutes(1), 3, 4),
+                () -> 1L,
+                metrics);
+        try {
+            assertThatThrownBy(service::runOnce)
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessage("boom");
+            String text = metrics.prometheus();
+            assertThat(text).contains("clever_task_cleanup_runs_total{outcome=\"failure\"} 1");
+            assertThat(text).contains("clever_task_cleanup_deleted_total 3");
+            assertThat(text).contains("clever_task_cleanup_duration_seconds_count 1");
         } finally {
             service.close();
         }

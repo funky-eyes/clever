@@ -1,5 +1,6 @@
 package icu.funkye.clever.tasks;
 
+import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import java.util.Objects;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -16,17 +17,32 @@ public final class TaskCleanupService implements AutoCloseable {
     private final TaskStore store;
     private final TaskCleanupSettings settings;
     private final LongSupplier clock;
+    private final PlatformRuntimeMetrics metrics;
     private final ScheduledExecutorService scheduler;
     private final AtomicBoolean started = new AtomicBoolean();
 
     public TaskCleanupService(TaskStore store, TaskCleanupSettings settings) {
-        this(store, settings, System::currentTimeMillis);
+        this(store, settings, System::currentTimeMillis, PlatformRuntimeMetrics.disabled());
+    }
+
+    public TaskCleanupService(
+            TaskStore store, TaskCleanupSettings settings, PlatformRuntimeMetrics metrics) {
+        this(store, settings, System::currentTimeMillis, metrics);
     }
 
     TaskCleanupService(TaskStore store, TaskCleanupSettings settings, LongSupplier clock) {
+        this(store, settings, clock, PlatformRuntimeMetrics.disabled());
+    }
+
+    TaskCleanupService(
+            TaskStore store,
+            TaskCleanupSettings settings,
+            LongSupplier clock,
+            PlatformRuntimeMetrics metrics) {
         this.store = Objects.requireNonNull(store, "store");
         this.settings = Objects.requireNonNull(settings, "settings");
         this.clock = Objects.requireNonNull(clock, "clock");
+        this.metrics = Objects.requireNonNull(metrics, "metrics");
         this.scheduler = Executors.newSingleThreadScheduledExecutor(task -> Thread.ofPlatform()
                 .daemon(true).name("clever-task-cleanup").unstarted(task));
     }
@@ -40,17 +56,24 @@ public final class TaskCleanupService implements AutoCloseable {
     }
 
     int runOnce() throws Exception {
+        long started = metrics.startTimer();
         long now = clock.getAsLong();
         int total = 0;
-        for (int batch = 0; batch < settings.maxBatchesPerRun(); batch++) {
-            int deleted = store.deleteExpired(now, settings.batchSize());
-            if (deleted < 0 || deleted > settings.batchSize()) {
-                throw new IllegalStateException("Task store returned invalid cleanup count: " + deleted);
+        try {
+            for (int batch = 0; batch < settings.maxBatchesPerRun(); batch++) {
+                int deleted = store.deleteExpired(now, settings.batchSize());
+                if (deleted < 0 || deleted > settings.batchSize()) {
+                    throw new IllegalStateException("Task store returned invalid cleanup count: " + deleted);
+                }
+                total += deleted;
+                if (deleted < settings.batchSize()) break;
             }
-            total += deleted;
-            if (deleted < settings.batchSize()) break;
+            metrics.observeTaskCleanup(true, total, started);
+            return total;
+        } catch (Exception | Error failure) {
+            metrics.observeTaskCleanup(false, total, started);
+            throw failure;
         }
-        return total;
     }
 
     private void runSafely() {
