@@ -115,7 +115,9 @@ class HttpSecurityGuardAppBridgeTest {
                         Map.of("Host", List.of(host))));
 
                 assertThat(response).as(allowed + " host=" + host).isNotNull();
-                assertThat(response.status()).as(allowed + " host=" + host).isEqualTo(421);
+                assertThat(response.status()).as(allowed + " host=" + host).isEqualTo(400);
+                assertThat(new String(response.body(), StandardCharsets.UTF_8))
+                        .as(allowed + " host=" + host).contains("invalid Host");
             }
         }
     }
