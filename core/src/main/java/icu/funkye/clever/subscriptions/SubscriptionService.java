@@ -287,7 +287,7 @@ public final class SubscriptionService implements AutoCloseable {
                 TaskProxyService.TaskObservation observation =
                         taskProxy.getObservation(params, request, serverId, leaseOwner);
                 JsonNode current = observation.task();
-                long completedAt = System.currentTimeMillis();
+                long observedAt = System.currentTimeMillis();
                 String fingerprint = TaskStatusFingerprint.of(current);
                 TaskBinding latest = tasks.get(taskId)
                         .orElseThrow(() -> new McpServiceException(-32602, "Task not found"));
@@ -298,11 +298,12 @@ public final class SubscriptionService implements AutoCloseable {
                             NotificationEventType.TASK_UPDATED,
                             latest.requiredPermission(), latest.visibility(), latest.teamId(), latest.ownerId(),
                             latest.creatorSubject(), latest.gatewayId(), latest.id(), null,
-                            latest.serverId() == null ? Set.of() : Set.of(latest.serverId()), current, completedAt));
+                            latest.serverId() == null ? Set.of() : Set.of(latest.serverId()), current, observedAt));
                     // Publish first. A crash between publish and fingerprint update can duplicate, but cannot lose, a
-                    // change. If the lease expired and was stolen during publication, the stale owner must not write
-                    // its fingerprint into the new owner's lifecycle.
-                    if (!tasks.updateStatusFingerprint(taskId, leaseOwner, fingerprint, completedAt)) {
+                    // change. Re-sample wall time after publication so a lease that expired while the journal write
+                    // was blocked cannot pass the owner fence using a stale pre-publication timestamp.
+                    long fingerprintAt = System.currentTimeMillis();
+                    if (!tasks.updateStatusFingerprint(taskId, leaseOwner, fingerprint, fingerprintAt)) {
                         // The upstream poll itself succeeded, but this replica no longer owns the lifecycle after
                         // publication. Count the attempt once as successful and let the new owner finish scheduling.
                         metrics.observeTask("poll", "success", pollStarted);
@@ -312,8 +313,9 @@ public final class SubscriptionService implements AutoCloseable {
                 Long pollIntervalMs = latest.pollIntervalMs();
                 long delay = pollIntervalMs == null ? defaultPollDelayMillis : pollIntervalMs;
                 boolean terminal = terminalForScheduling(observation, latest.statusFingerprint());
-                Long nextPollAt = terminal ? null : saturatingAdd(completedAt, delay);
-                tasks.completePoll(taskId, leaseOwner, nextPollAt, completedAt);
+                long scheduleAt = System.currentTimeMillis();
+                Long nextPollAt = terminal ? null : saturatingAdd(scheduleAt, delay);
+                tasks.completePoll(taskId, leaseOwner, nextPollAt, scheduleAt);
                 metrics.observeTask("poll", "success", pollStarted);
             } catch (Exception | Error pollFailure) {
                 metrics.observeTask("poll", taskPollOutcome(pollFailure), pollStarted);
