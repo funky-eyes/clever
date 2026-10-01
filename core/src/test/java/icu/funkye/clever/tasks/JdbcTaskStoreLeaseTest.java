@@ -314,12 +314,20 @@ class JdbcTaskStoreLeaseTest {
 
     @Test
     void explicitObservationCanStillTightenPendingPollDeadline() throws Exception {
+        try (Connection c = dataSource.getConnection();
+             PreparedStatement ps = c.prepareStatement(
+                     "UPDATE clever_provider_task_binding SET next_poll_at=? WHERE id=?")) {
+            ps.setLong(1, 1_000L);
+            ps.setString(2, "task-1");
+            assertThat(ps.executeUpdate()).isEqualTo(1);
+        }
+
         assertThat(store.updateRuntimeHintsIfNewer(
                 "task-1", 2_000L, null, 50L, 120L, null)).isTrue();
 
         TaskBinding refreshed = store.get("task-1").orElseThrow();
         assertThat(refreshed.pollIntervalMs()).isEqualTo(50L);
-        assertThat(refreshed.nextPollAt()).isEqualTo(100L);
+        assertThat(refreshed.nextPollAt()).isEqualTo(170L);
     }
 
     @Test
