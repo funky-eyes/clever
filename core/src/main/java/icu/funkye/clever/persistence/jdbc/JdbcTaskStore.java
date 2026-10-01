@@ -164,7 +164,7 @@ public final class JdbcTaskStore implements TaskStore {
              PreparedStatement ps = c.prepareStatement(
                      "DELETE FROM " + table
                              + " WHERE id=? AND expires_at IS NOT NULL AND expires_at<=?"
-                             + " AND (poll_lease_until IS NULL OR poll_lease_until<?)")) {
+                             + " AND (poll_lease_owner IS NULL OR (poll_lease_until IS NOT NULL AND poll_lease_until<?))")) {
             ps.setString(1, id);
             ps.setLong(2, now);
             ps.setLong(3, now);
@@ -189,7 +189,7 @@ public final class JdbcTaskStore implements TaskStore {
              PreparedStatement ps = c.prepareStatement(
                      "SELECT id FROM " + table
                              + " WHERE expires_at IS NOT NULL AND expires_at<=?"
-                             + " AND (poll_lease_until IS NULL OR poll_lease_until<?)"
+                             + " AND (poll_lease_owner IS NULL OR (poll_lease_until IS NOT NULL AND poll_lease_until<?))"
                              + " ORDER BY expires_at,id LIMIT ?")) {
             ps.setLong(1, now);
             ps.setLong(2, now);
@@ -206,7 +206,7 @@ public final class JdbcTaskStore implements TaskStore {
              PreparedStatement ps = c.prepareStatement(
                      "DELETE FROM " + table
                              + " WHERE id=? AND expires_at IS NOT NULL AND expires_at<=?"
-                             + " AND (poll_lease_until IS NULL OR poll_lease_until<?)")) {
+                             + " AND (poll_lease_owner IS NULL OR (poll_lease_until IS NOT NULL AND poll_lease_until<?))")) {
             for (String id : ids) {
                 ps.setString(1, id);
                 ps.setLong(2, now);
@@ -240,7 +240,7 @@ public final class JdbcTaskStore implements TaskStore {
                 + " SET poll_lease_owner=?,poll_lease_until=?,next_poll_at=NULL,updated_at=? "
                 + "WHERE id=? AND (status_fingerprint IS NULL OR status_fingerprint NOT LIKE 'T:%') "
                 + "AND (next_poll_at IS NULL OR next_poll_at<=?) "
-                + "AND (poll_lease_until IS NULL OR poll_lease_until<?)";
+                + "AND (poll_lease_owner IS NULL OR (poll_lease_until IS NOT NULL AND poll_lease_until<?))";
         try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
             ps.setString(1, owner);
             ps.setLong(2, leaseUntil);

@@ -357,6 +357,25 @@ class JdbcTaskStoreLeaseTest {
     }
 
     @Test
+    void malformedLeaseOwnerWithoutDeadlineFailsClosed() throws Exception {
+        try (Connection c = dataSource.getConnection();
+             PreparedStatement ps = c.prepareStatement(
+                     "UPDATE clever_provider_task_binding"
+                             + " SET expires_at=?,poll_lease_owner=?,poll_lease_until=NULL,next_poll_at=? WHERE id=?")) {
+            ps.setLong(1, 150L);
+            ps.setString(2, "replica-corrupt");
+            ps.setLong(3, 100L);
+            ps.setString(4, "task-1");
+            assertThat(ps.executeUpdate()).isEqualTo(1);
+        }
+
+        assertThat(store.deleteExpiredIfUnleased("task-1", 200L)).isFalse();
+        assertThat(store.deleteExpired(200L, 1)).isZero();
+        assertThat(store.acquirePollLease("task-1", "replica-b", 500L, 200L)).isFalse();
+        assertThat(store.get("task-1")).isPresent();
+    }
+
+    @Test
     void authorizedExpiryDeleteCannotRemoveTaskUnderActivePollLease() throws Exception {
         assertThat(store.acquirePollLease("task-1", "replica-a", 500L, 100L)).isTrue();
         assertThat(store.updateRuntimeHintsIfNewer(

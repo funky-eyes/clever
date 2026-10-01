@@ -30,7 +30,10 @@ public interface TaskStore {
     default boolean deleteExpiredIfUnleased(String id, long now) throws Exception {
         TaskBinding binding = get(id).orElse(null);
         if (binding == null || binding.expiresAt() == null || binding.expiresAt() > now) return false;
-        if (binding.pollLeaseUntil() != null && binding.pollLeaseUntil() >= now) return false;
+        if (binding.pollLeaseOwner() != null
+                && (binding.pollLeaseUntil() == null || binding.pollLeaseUntil() >= now)) {
+            return false;
+        }
         return delete(id);
     }
 
