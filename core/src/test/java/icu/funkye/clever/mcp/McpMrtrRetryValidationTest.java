@@ -173,7 +173,10 @@ class McpMrtrRetryValidationTest {
         }
         ObjectNode meta = params.putObject("_meta");
         meta.put("io.modelcontextprotocol/protocolVersion", McpGatewayHandler.PROTOCOL_VERSION);
-        meta.putObject("io.modelcontextprotocol/clientCapabilities");
+        ObjectNode capabilities = meta.putObject("io.modelcontextprotocol/clientCapabilities");
+        if ("tasks/update".equals(method)) {
+            capabilities.putObject("extensions").putObject("io.modelcontextprotocol/tasks");
+        }
         return params;
     }
 
