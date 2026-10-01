@@ -962,7 +962,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
 
     private static ObjectNode grpcToolResult(JsonNode payload) {
         JsonNode value = payload == null ? JSON.nullNode() : payload;
-        ObjectNode result = JSON.createObjectNode();
+        ObjectNode result = JSON.createObjectNode().put("resultType", "complete");
         ObjectNode content = result.putArray("content").addObject();
         content.put("type", "text");
         String text = value.isTextual() ? value.asText() : value.toString();
@@ -974,7 +974,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
 
     private static ObjectNode grpcToolFailure(String statusCode) {
         String status = statusCode == null || statusCode.isBlank() ? "UNKNOWN" : statusCode;
-        ObjectNode result = JSON.createObjectNode();
+        ObjectNode result = JSON.createObjectNode().put("resultType", "complete");
         ObjectNode content = result.putArray("content").addObject();
         content.put("type", "text");
         content.put("text", "gRPC call failed with status " + status);
@@ -998,7 +998,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         JsonNode parsed;
         try { parsed = raw.isBlank() ? JSON.nullNode() : JSON.readTree(raw); }
         catch (Exception e) { parsed = JSON.getNodeFactory().textNode(raw); }
-        ObjectNode result = JSON.createObjectNode();
+        ObjectNode result = JSON.createObjectNode().put("resultType", "complete");
         ObjectNode content = result.putArray("content").addObject();
         content.put("type", "text");
         content.put("text", parsed.isTextual() ? parsed.asText() : parsed.toString());

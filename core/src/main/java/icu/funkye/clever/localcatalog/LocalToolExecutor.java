@@ -181,7 +181,7 @@ public final class LocalToolExecutor implements AutoCloseable {
                     validation);
         }
 
-        ObjectNode result = JSON.createObjectNode();
+        ObjectNode result = JSON.createObjectNode().put("resultType", "complete");
         ArrayNode content = result.putArray("content");
         ObjectNode text = content.addObject();
         text.put("type", "text");
@@ -200,7 +200,7 @@ public final class LocalToolExecutor implements AutoCloseable {
 
     private static ObjectNode outputSchemaError(int httpStatus, String contentType,
                                                 JsonSchemaOutputValidator.Result validation) {
-        ObjectNode result = JSON.createObjectNode();
+        ObjectNode result = JSON.createObjectNode().put("resultType", "complete");
         ObjectNode text = result.putArray("content").addObject();
         text.put("type", "text");
         text.put("text", "Tool output failed outputSchema validation: " + validation.summary());
