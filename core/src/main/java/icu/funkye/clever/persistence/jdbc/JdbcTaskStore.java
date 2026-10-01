@@ -479,12 +479,12 @@ public final class JdbcTaskStore implements TaskStore {
 
     @Override
     public void updateStatusFingerprint(String id, String fingerprint, long now) throws Exception {
-        if (updateStatusFingerprint(PROVIDER_TABLE, id, fingerprint, now) == 0) {
-            updateStatusFingerprint(LEGACY_TABLE, id, fingerprint, now);
+        if (updateStatusFingerprintInTable(PROVIDER_TABLE, id, fingerprint, now) == 0) {
+            updateStatusFingerprintInTable(LEGACY_TABLE, id, fingerprint, now);
         }
     }
 
-    private int updateStatusFingerprint(String table, String id, String fingerprint, long now) throws Exception {
+    private int updateStatusFingerprintInTable(String table, String id, String fingerprint, long now) throws Exception {
         try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(
                 "UPDATE " + table + " SET status_fingerprint=?,updated_at=? WHERE id=?")) {
             nullable(ps, 1, fingerprint);
