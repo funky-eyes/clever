@@ -56,6 +56,9 @@ public final class PlatformRuntimeMetrics {
     private final Map<OperationKey, LongAdder> taskOperations = new ConcurrentHashMap<>();
     private final Map<String, Histogram> taskLatency = new ConcurrentHashMap<>();
     private final Map<String, LongAdder> taskRuntimeObservationsRejected = new ConcurrentHashMap<>();
+    private final Map<String, LongAdder> taskCleanupRuns = new ConcurrentHashMap<>();
+    private final LongAdder taskCleanupDeleted = new LongAdder();
+    private final Histogram taskCleanupLatency = new Histogram();
 
     private final LongAdder restToolOutputSchemaFailures = new LongAdder();
     private final LongAdder restToolOauthCacheHits = new LongAdder();
@@ -231,6 +234,13 @@ public final class PlatformRuntimeMetrics {
         if (!enabled) return;
         String safeSource = TASK_RUNTIME_SOURCES.contains(source) ? source : "other";
         taskRuntimeObservationsRejected.computeIfAbsent(safeSource, ignored -> new LongAdder()).increment();
+    }
+
+    public void observeTaskCleanup(boolean success, int deleted, long startedNanos) {
+        if (!enabled) return;
+        taskCleanupRuns.computeIfAbsent(success ? "success" : "failure", ignored -> new LongAdder()).increment();
+        if (deleted > 0) taskCleanupDeleted.add(deleted);
+        taskCleanupLatency.observe(elapsedSeconds(startedNanos));
     }
 
     public void subscriptionOpened() {
@@ -645,6 +655,14 @@ public final class PlatformRuntimeMetrics {
         sortedEntries(taskRuntimeObservationsRejected).forEach(entry -> out
                 .append("clever_task_runtime_observations_rejected_total{source=\"")
                 .append(entry.getKey()).append("\"} ").append(entry.getValue().sum()).append('\n'));
+        helpType(out, "clever_task_cleanup_runs_total", "Task cleanup runs by outcome.", "counter");
+        sortedEntries(taskCleanupRuns).forEach(entry -> out
+                .append("clever_task_cleanup_runs_total{outcome=\"")
+                .append(entry.getKey()).append("\"} ").append(entry.getValue().sum()).append('\n'));
+        scalarCounter(out, "clever_task_cleanup_deleted_total",
+                "Expired durable Task bindings deleted by cleanup runs.", taskCleanupDeleted.sum());
+        histogram(out, "clever_task_cleanup_duration_seconds",
+                "Task cleanup run latency in seconds.", taskCleanupLatency);
     }
 
     private void appendRestToolOauth(StringBuilder out) {

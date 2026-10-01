@@ -29,6 +29,8 @@ class PlatformRuntimeMetricsTest {
         metrics.observeRestToolOauthTokenAcquisition("success", metrics.startTimer());
         metrics.taskRuntimeObservationRejected("explicit");
         metrics.taskRuntimeObservationRejected("poll");
+        metrics.observeTaskCleanup(true, 7, metrics.startTimer());
+        metrics.observeTaskCleanup(false, 2, metrics.startTimer());
         metrics.subscriptionOpened();
         metrics.subscriptionEventDelivered();
         metrics.subscriptionHeartbeat();
@@ -94,6 +96,10 @@ class PlatformRuntimeMetricsTest {
         assertThat(text).contains("clever_rest_tool_oauth_token_acquisitions_total{outcome=\"success\"} 1");
         assertThat(text).contains("clever_task_runtime_observations_rejected_total{source=\"explicit\"} 1");
         assertThat(text).contains("clever_task_runtime_observations_rejected_total{source=\"poll\"} 1");
+        assertThat(text).contains("clever_task_cleanup_runs_total{outcome=\"success\"} 1");
+        assertThat(text).contains("clever_task_cleanup_runs_total{outcome=\"failure\"} 1");
+        assertThat(text).contains("clever_task_cleanup_deleted_total 9");
+        assertThat(text).contains("clever_task_cleanup_duration_seconds_count 2");
         assertThat(text).contains("clever_subscriptions_active 0");
         assertThat(text).contains("clever_subscription_events_delivered_total 1");
         assertThat(text).contains("clever_subscription_stale_task_events_suppressed_total 1");
