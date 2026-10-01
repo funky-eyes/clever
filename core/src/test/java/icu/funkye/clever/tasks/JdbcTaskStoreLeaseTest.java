@@ -193,6 +193,36 @@ class JdbcTaskStoreLeaseTest {
     }
 
     @Test
+    void legacyMillisAdvanceStillFencesFullPrecisionRefresh() throws Exception {
+        Instant precise = Instant.parse("2026-08-26T00:00:01.000900Z");
+        assertThat(store.updateRuntimeHintsIfNewer(
+                "task-1", precise, 5_000L, 400L, 110L, null)).isTrue();
+
+        // Simulate an older binary in a rolling upgrade: it can only advance the compatibility millisecond column
+        // and runtime hints, leaving the full-precision tuple unchanged.
+        long legacyMillis = precise.plusMillis(10L).toEpochMilli();
+        try (Connection c = dataSource.getConnection();
+             PreparedStatement ps = c.prepareStatement(
+                     "UPDATE clever_provider_task_binding"
+                             + " SET upstream_updated_at=?,expires_at=?,poll_interval_ms=? WHERE id=?")) {
+            ps.setLong(1, legacyMillis);
+            ps.setLong(2, 9_000L);
+            ps.setLong(3, 900L);
+            ps.setString(4, "task-1");
+            assertThat(ps.executeUpdate()).isEqualTo(1);
+        }
+
+        Instant betweenPreciseAndLegacy = precise.plusMillis(5L);
+        assertThat(store.updateRuntimeHintsIfNewer(
+                "task-1", betweenPreciseAndLegacy, 2_000L, 50L, 120L, null)).isFalse();
+        assertThat(store.runtimeObservationIsStale("task-1", betweenPreciseAndLegacy)).isTrue();
+
+        TaskBinding retained = store.get("task-1").orElseThrow();
+        assertThat(retained.expiresAt()).isEqualTo(9_000L);
+        assertThat(retained.pollIntervalMs()).isEqualTo(900L);
+    }
+
+    @Test
     void durableTaskEventDetectsOnlyStrictlyOlderUpstreamVersion() throws Exception {
         assertThat(store.updateRuntimeHintsIfNewer(
                 "task-1", 2_000L, 5_000L, 400L, 110L, null)).isTrue();

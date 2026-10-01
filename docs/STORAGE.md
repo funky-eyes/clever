@@ -65,8 +65,9 @@ Compliance audit records are durable in `clever_audit_trail`. JDBC provides boun
 
 Federated MCP Task routing state stores the upstream Task `lastUpdatedAt` as the full-precision
 `(upstream_updated_at_seconds, upstream_updated_at_nanos)` tuple. The older `upstream_updated_at` epoch-millisecond
-column remains only for migration compatibility and backfill. The version is a provider-version fence, not a Clever
-wall-clock timestamp. Runtime `ttlMs` and
+column remains for migration compatibility, backfill, and rolling-upgrade fencing. Runtime comparison requires both
+the compatibility millisecond clock and the full-precision tuple not to move backward; tuple-missing rows fall back to
+the millisecond fence. The version is a provider-version fence, not a Clever wall-clock timestamp. Runtime `ttlMs` and
 `pollIntervalMs` are allowed to change over a Task lifetime, so they are applied when the upstream version is equal
 or newer and rejected when a strictly older Task snapshot arrives later.
 

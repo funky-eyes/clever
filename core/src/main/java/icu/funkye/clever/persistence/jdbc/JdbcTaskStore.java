@@ -134,13 +134,13 @@ public final class JdbcTaskStore implements TaskStore {
             ps.setString(1, id);
             try (ResultSet rs = ps.executeQuery()) {
                 if (!rs.next()) return null;
+                Long millis = nullableLong(rs, "upstream_updated_at");
                 Long seconds = nullableLong(rs, "upstream_updated_at_seconds");
                 Integer nanos = nullableInt(rs, "upstream_updated_at_nanos");
-                if (seconds != null && nanos != null) {
-                    return compareVersion(seconds, nanos, upstreamUpdatedAt) > 0;
-                }
-                Long millis = nullableLong(rs, "upstream_updated_at");
-                return millis != null && millis > upstreamUpdatedAt.toEpochMilli();
+                boolean legacyNewer = millis != null && millis > upstreamUpdatedAt.toEpochMilli();
+                boolean preciseNewer = seconds != null && nanos != null
+                        && compareVersion(seconds, nanos, upstreamUpdatedAt) > 0;
+                return legacyNewer || preciseNewer;
             }
         }
     }
@@ -308,7 +308,9 @@ public final class JdbcTaskStore implements TaskStore {
                 + "upstream_updated_at_seconds=?,upstream_updated_at_nanos=?,"
                 + "next_poll_at=CASE WHEN next_poll_at IS NULL OR next_poll_at>? THEN ? ELSE next_poll_at END,"
                 + "updated_at=? WHERE id=? "
+                + "AND (upstream_updated_at IS NULL OR upstream_updated_at<=?) "
                 + "AND (upstream_updated_at_seconds IS NULL"
+                + " OR upstream_updated_at_nanos IS NULL"
                 + " OR upstream_updated_at_seconds<?"
                 + " OR (upstream_updated_at_seconds=? AND upstream_updated_at_nanos<=?))"
                 + leasePredicate;
@@ -322,10 +324,11 @@ public final class JdbcTaskStore implements TaskStore {
             ps.setLong(7, candidateNextPollAt);
             ps.setLong(8, now);
             ps.setString(9, id);
-            ps.setLong(10, upstreamUpdatedAt.getEpochSecond());
+            ps.setLong(10, upstreamUpdatedAt.toEpochMilli());
             ps.setLong(11, upstreamUpdatedAt.getEpochSecond());
-            ps.setInt(12, upstreamUpdatedAt.getNano());
-            if (leaseOwner != null) ps.setString(13, leaseOwner);
+            ps.setLong(12, upstreamUpdatedAt.getEpochSecond());
+            ps.setInt(13, upstreamUpdatedAt.getNano());
+            if (leaseOwner != null) ps.setString(14, leaseOwner);
             return ps.executeUpdate();
         }
     }

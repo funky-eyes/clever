@@ -733,7 +733,8 @@ public final class JdbcSchemaMigrator {
         ArrayList<Long> millisValues = new ArrayList<>();
         try (PreparedStatement select = connection.prepareStatement(
                      "SELECT id,upstream_updated_at FROM " + table
-                             + " WHERE upstream_updated_at IS NOT NULL AND upstream_updated_at_seconds IS NULL");
+                             + " WHERE upstream_updated_at IS NOT NULL"
+                             + " AND (upstream_updated_at_seconds IS NULL OR upstream_updated_at_nanos IS NULL)");
              ResultSet rows = select.executeQuery()) {
             while (rows.next()) {
                 ids.add(rows.getString("id"));
@@ -744,7 +745,8 @@ public final class JdbcSchemaMigrator {
         try (PreparedStatement update = connection.prepareStatement(
                 "UPDATE " + table
                         + " SET upstream_updated_at_seconds=?,upstream_updated_at_nanos=?"
-                        + " WHERE id=? AND upstream_updated_at_seconds IS NULL")) {
+                        + " WHERE id=?"
+                        + " AND (upstream_updated_at_seconds IS NULL OR upstream_updated_at_nanos IS NULL)")) {
             for (int i = 0; i < ids.size(); i++) {
                 long millis = millisValues.get(i);
                 update.setLong(1, Math.floorDiv(millis, 1_000L));

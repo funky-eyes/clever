@@ -111,6 +111,13 @@ class JdbcSchemaMigratorTest {
                     VALUES ('task-negative','mcp_gateway','g1','opaque','tools/call','tools.execute','public',
                             1,1,-1)
                     """);
+            s.executeUpdate("""
+                    INSERT INTO clever_provider_task_binding
+                    (id,provider_type,provider_id,provider_task_id_enc,source_method,required_permission,visibility,
+                     created_at,updated_at,upstream_updated_at,upstream_updated_at_seconds,upstream_updated_at_nanos)
+                    VALUES ('task-partial','mcp_gateway','g1','opaque','tools/call','tools.execute','public',
+                            1,1,2501,2,NULL)
+                    """);
             assertThat(s.executeUpdate(
                     "DELETE FROM clever_schema_migration WHERE module_id='core' AND version=21")).isEqualTo(1);
             assertThat(s.executeUpdate(
@@ -134,6 +141,12 @@ class JdbcSchemaMigratorTest {
                 assertThat(rs.next()).isTrue();
                 assertThat(rs.getLong(1)).isEqualTo(-1L);
                 assertThat(rs.getInt(2)).isEqualTo(999_000_000);
+            }
+            ps.setString(1, "task-partial");
+            try (ResultSet rs = ps.executeQuery()) {
+                assertThat(rs.next()).isTrue();
+                assertThat(rs.getLong(1)).isEqualTo(2L);
+                assertThat(rs.getInt(2)).isEqualTo(501_000_000);
             }
         }
     }
