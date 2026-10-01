@@ -180,7 +180,7 @@ class JdbcNotificationJournalOrderingTest {
         CountDownLatch releaseFirstDelete = new CountDownLatch(1);
         AtomicBoolean blockFirstDelete = new AtomicBoolean(true);
         DataSource intercepted = intercept(dataSource, (sql, method) -> {
-            if ("executeUpdate".equals(method)
+            if ("executeBatch".equals(method)
                     && sql.contains("DELETE FROM clever_notification_event WHERE sequence=? AND published_at<?")
                     && blockFirstDelete.compareAndSet(true, false)) {
                 firstDeleteReached.countDown();
@@ -290,7 +290,9 @@ class JdbcNotificationJournalOrderingTest {
                 PreparedStatement.class.getClassLoader(),
                 new Class<?>[] {PreparedStatement.class},
                 (proxy, method, args) -> {
-                    if ("executeQuery".equals(method.getName()) || "executeUpdate".equals(method.getName())) {
+                    if ("executeQuery".equals(method.getName())
+                            || "executeUpdate".equals(method.getName())
+                            || "executeBatch".equals(method.getName())) {
                         interceptor.before(sql, method.getName());
                     }
                     return invoke(method, delegate, args);
