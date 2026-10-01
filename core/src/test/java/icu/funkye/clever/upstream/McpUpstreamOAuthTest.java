@@ -49,7 +49,7 @@ class McpUpstreamOAuthTest {
             JsonNode request = JSON.readTree(exchange.getRequestBody());
             String id = request.path("id").asText();
             json(exchange, 200, "{\"jsonrpc\":\"2.0\",\"id\":\"" + id
-                    + "\",\"result\":{\"resultType\":\"complete\",\"tools\":[]}}");
+                    + "\",\"result\":{\"resultType\":\"complete\",\"ttlMs\":0,\"cacheScope\":\"private\",\"tools\":[]}}");
         });
         server.start();
 
@@ -99,7 +99,7 @@ class McpUpstreamOAuthTest {
             JsonNode payload = JSON.readTree(exchange.getRequestBody());
             String id = payload.path("id").asText();
             json(exchange, 200, "{\"jsonrpc\":\"2.0\",\"id\":\"" + id
-                    + "\",\"result\":{\"resultType\":\"complete\",\"tools\":[]}}");
+                    + "\",\"result\":{\"resultType\":\"complete\",\"ttlMs\":0,\"cacheScope\":\"private\",\"tools\":[]}}");
         });
         server.start();
 

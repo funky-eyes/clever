@@ -34,7 +34,7 @@ class GatewayRegistrationRollbackE2ETest {
                 String id = new com.fasterxml.jackson.databind.ObjectMapper().readTree(request).path("id").asText();
                 // Deliberately incompatible discovery: no supportedVersions.
                 byte[] response = ("{\"jsonrpc\":\"2.0\",\"id\":\"" + id
-                        + "\",\"result\":{\"resultType\":\"complete\",\"capabilities\":{}}}")
+                        + "\",\"result\":{\"resultType\":\"complete\",\"ttlMs\":0,\"cacheScope\":\"private\",\"capabilities\":{}}}")
                         .getBytes(java.nio.charset.StandardCharsets.UTF_8);
                 exchange.getResponseHeaders().set("content-type", "application/json");
                 exchange.sendResponseHeaders(200, response.length);
