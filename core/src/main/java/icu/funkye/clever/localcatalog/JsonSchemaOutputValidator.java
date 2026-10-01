@@ -291,13 +291,13 @@ final class JsonSchemaOutputValidator {
             if (expression.length() > MAX_REGEX_LENGTH) {
                 return state.fail(path, "pattern", "pattern exceeds validation limit", recordErrors);
             }
-            if (!safeRegexSubset(expression)) {
-                return state.fail(path, "pattern", "pattern uses a regex construct that is not allowed by the bounded validator", recordErrors);
-            }
             try {
                 Pattern.compile(expression);
             } catch (PatternSyntaxException invalid) {
                 return state.fail(path, "pattern", "schema contains an invalid regular expression", recordErrors);
+            }
+            if (!safeRegexSubset(expression)) {
+                return state.fail(path, "pattern", "pattern uses a regex construct that is not allowed by the bounded validator", recordErrors);
             }
         }
         for (String keyword : List.of("minimum", "maximum")) {
