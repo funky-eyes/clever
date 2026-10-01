@@ -8,6 +8,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import icu.funkye.clever.mcp.McpServiceException;
 import icu.funkye.clever.registry.GatewayRecord;
 import icu.funkye.clever.registry.GatewayRegistryService;
 import icu.funkye.clever.registry.PromptRecord;
@@ -70,7 +71,7 @@ class GatewayRegistryRefreshE2ETest {
 
             malformedTools.set(true);
             assertThatThrownBy(() -> registry.refreshCatalog("g1", null))
-                    .isInstanceOf(IllegalArgumentException.class)
+                    .isInstanceOf(McpServiceException.class)
                     .hasMessageContaining("inputSchema");
 
             // Parsing is completed before replaceSnapshot, so a bad discovery response cannot erase the last
