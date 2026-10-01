@@ -66,8 +66,10 @@ public final class TaskProxyService {
             }
             validateTaskShape(object, true);
             String upstreamTaskId = object.path("taskId").asText();
-            long createdAt = parseCreatedAt(object.path("createdAt").asText());
+            Instant createdInstant = parseTaskInstant(object.path("createdAt").asText());
             Instant upstreamUpdatedAt = parseTaskInstant(object.path("lastUpdatedAt").asText());
+            requireTaskTimestampOrder(createdInstant, upstreamUpdatedAt);
+            long createdAt = createdInstant.toEpochMilli();
             Long expiresAt = expiry(createdAt, object.get("ttlMs"));
             Long pollIntervalMs = pollInterval(object.get("pollIntervalMs"));
             long now = System.currentTimeMillis();
@@ -423,8 +425,10 @@ public final class TaskProxyService {
         if (!binding.upstreamTaskId().equals(object.path("taskId").asText())) {
             throw new McpServiceException(-32603, "Upstream taskId changed unexpectedly");
         }
-        long createdAt = parseCreatedAt(object.path("createdAt").asText());
-        if (createdAt != binding.createdAt()) {
+        Instant createdAt = parseTaskInstant(object.path("createdAt").asText());
+        Instant lastUpdatedAt = parseTaskInstant(object.path("lastUpdatedAt").asText());
+        requireTaskTimestampOrder(createdAt, lastUpdatedAt);
+        if (createdAt.toEpochMilli() != binding.createdAt()) {
             throw new McpServiceException(-32603, "Upstream task createdAt changed unexpectedly");
         }
         return object.deepCopy();
@@ -438,8 +442,11 @@ public final class TaskProxyService {
         McpResultSemantics.validateTaskState(task, createResult);
     }
 
-    private static long parseCreatedAt(String value) throws McpServiceException {
-        return parseTaskTimestamp(value);
+    static void requireTaskTimestampOrder(Instant createdAt, Instant lastUpdatedAt)
+            throws McpServiceException {
+        if (lastUpdatedAt.isBefore(createdAt)) {
+            throw new McpServiceException(-32603, "Upstream task lastUpdatedAt precedes createdAt");
+        }
     }
 
     public static Instant parseTaskInstant(String value) throws McpServiceException {

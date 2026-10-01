@@ -111,6 +111,15 @@ class TaskProtocolValidationTest {
     }
 
     @Test
+    void taskLastUpdatedAtCannotPrecedeCreation() {
+        assertThatThrownBy(() -> TaskProxyService.requireTaskTimestampOrder(
+                java.time.Instant.parse("2026-08-26T00:00:01Z"),
+                java.time.Instant.parse("2026-08-26T00:00:00.999999999Z")))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("precedes createdAt");
+    }
+
+    @Test
     void taskTimestampMustFitEpochMillisecondRange() {
         assertThatThrownBy(() -> TaskProxyService.parseTaskTimestamp(
                 "+1000000000-12-31T23:59:59.999999999Z"))
