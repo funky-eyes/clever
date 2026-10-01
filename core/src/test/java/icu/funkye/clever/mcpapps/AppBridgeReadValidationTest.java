@@ -74,7 +74,8 @@ class AppBridgeReadValidationTest {
 
         GatewayResponse missingId = fixture.api.rpcAuthorized(rpc("missing-session", principal,
                 "{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"params\":{}}"));
-        assertThat(JSON.readTree(missingId.body()).path("error").path("code").asInt()).isEqualTo(-32600);
+        assertThat(missingId.status()).isEqualTo(202);
+        assertThat(missingId.body()).isEmpty();
     }
 
     private static Fixture fixture() {
