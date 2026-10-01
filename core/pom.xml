@@ -161,5 +161,26 @@
         </plugins>
       </build>
     </profile>
+    <profile>
+      <id>native-reuse-jvm-output</id>
+      <activation>
+        <property>
+          <name>env.CLEVER_REUSE_JVM_TEST_OUTPUT</name>
+          <value>1</value>
+        </property>
+      </activation>
+      <build>
+        <plugins>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-shade-plugin</artifactId>
+            <configuration>
+              <!-- Native Image uses its generated runtime classpath; the fat JAR is redundant in reuse mode. -->
+              <skip>true</skip>
+            </configuration>
+          </plugin>
+        </plugins>
+      </build>
+    </profile>
   </profiles>
 </project>
