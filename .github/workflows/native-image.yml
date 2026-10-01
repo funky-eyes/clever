@@ -34,6 +34,8 @@ jobs:
         run: mvn -B -ntp test
 
       - name: Build Native Image
+        env:
+          CLEVER_REUSE_JVM_TEST_OUTPUT: '1'
         run: ./scripts/build-native.sh
 
       - name: Smoke native executable
