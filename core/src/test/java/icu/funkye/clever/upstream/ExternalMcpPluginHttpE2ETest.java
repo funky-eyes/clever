@@ -7,6 +7,8 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import icu.funkye.clever.mcp.McpResultSemantics;
+import icu.funkye.clever.mcp.McpServiceException;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.observability.TelemetryTracer;
 import icu.funkye.clever.plugins.*;
@@ -69,8 +71,16 @@ class ExternalMcpPluginHttpE2ETest {
     @Test void taskResultIsRejectedAndPipelineStageDeadlineBoundsSlowRemotePlugin() throws Exception {
         try (TestServer task = new TestServer((e,b) -> taskResult(b.path("id")))) {
             assertThatThrownBy(() -> plugin(task.url(), PluginMode.ENFORCE, Set.of(PluginHook.TOOL_PRE_INVOKE))
-                    .onToolPreInvoke(pre())).isInstanceOf(IllegalArgumentException.class)
-                    .hasMessageContaining("complete MCP result");
+                    .onToolPreInvoke(pre()))
+                    .isInstanceOfSatisfying(IllegalStateException.class, failure ->
+                            assertThat(failure.getCause()).isInstanceOfSatisfying(
+                                    McpServiceException.class,
+                                    protocolFailure -> {
+                                        assertThat(protocolFailure.code())
+                                                .isEqualTo(McpResultSemantics.MISSING_REQUIRED_CLIENT_CAPABILITY);
+                                        assertThat(protocolFailure.getMessage())
+                                                .contains("capabilities required by result");
+                                    }));
         }
         try (TestServer slow = new TestServer((e,b) -> {
             Thread.sleep(180);

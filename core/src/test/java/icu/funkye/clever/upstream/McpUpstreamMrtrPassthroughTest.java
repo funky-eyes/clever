@@ -99,6 +99,9 @@ class McpUpstreamMrtrPassthroughTest {
             ObjectNode params = JSON.createObjectNode();
             params.put("name", "helper");
             params.putObject("arguments").put("query", "needs-confirmation");
+            params.putObject("_meta")
+                    .putObject("io.modelcontextprotocol/clientCapabilities")
+                    .putObject("elicitation");
 
             JsonNode result = client.invoke(gateway(server), "tools/call", "helper", params, null);
 

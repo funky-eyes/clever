@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.sun.net.httpserver.HttpServer;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
+import icu.funkye.clever.mcp.McpServiceException;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.persistence.JdbcSchemaMigrator;
 import icu.funkye.clever.persistence.StandardDatabaseDialect;
@@ -62,7 +63,8 @@ class GatewayRegistrationRollbackE2ETest {
                     Map.of("Authorization", "Bearer must-disappear"), List.of(), 1, 1, 0, 0, 0, 0);
 
             assertThatThrownBy(() -> registry.createAndRefresh(candidate))
-                    .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("supportedVersions");
+                    .isInstanceOf(McpServiceException.class)
+                    .hasMessageContaining("supportedVersions");
             assertThat(store.getGateway(candidate.id())).isEmpty();
             try (var c = ds.getConnection();
                  var ps = c.prepareStatement("SELECT COUNT(*) FROM clever_gateway WHERE id=?")) {
