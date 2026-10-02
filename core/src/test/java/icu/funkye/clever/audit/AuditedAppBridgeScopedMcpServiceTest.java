@@ -52,7 +52,10 @@ class AuditedAppBridgeScopedMcpServiceTest {
         assertThat(resource.path("contents").isArray()).isTrue();
         assertThat(records).hasSize(1);
         assertThat(recordContains(records.get(0), "resources/read")).isTrue();
-        assertThat(recordContains(records.get(0), "ui://widgets/main")).isTrue();
+        AuditRecord resourceRead = (AuditRecord) records.get(0);
+        assertThat(resourceRead.resourceId()).startsWith("sha256:");
+        assertThat(resourceRead.resourceId()).doesNotContain("ui://widgets/main");
+        assertThat(resourceRead.resourceName()).isNull();
         assertThat(recordContains(records.get(0), "workload-a")).isTrue();
         assertThat(recordContains(records.get(0), "success")).isTrue();
 
