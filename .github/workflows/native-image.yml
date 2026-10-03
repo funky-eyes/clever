@@ -18,6 +18,19 @@ jobs:
   native-image:
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: clever
+          MYSQL_DATABASE: clever_native
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -pclever"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -38,23 +51,13 @@ jobs:
           CLEVER_REUSE_JVM_TEST_OUTPUT: '1'
         run: ./scripts/build-native.sh
 
-      - name: Smoke native executable
-        shell: bash
-        run: |
-          set -euo pipefail
-          test -x core/target/clever
-          set +e
-          timeout --kill-after=10s 8s core/target/clever >/tmp/clever-native-startup.txt 2>&1
-          status=$?
-          set -e
-          # 124 means the server stayed alive for the 8-second smoke window and then
-          # completed graceful shutdown before the 10-second hard-kill deadline. Any
-          # earlier exit or forced kill fails: startup, shutdown and closed-world failures
-          # are all release blockers.
-          if [ "$status" -ne 124 ]; then
-            cat /tmp/clever-native-startup.txt
-            exit 1
-          fi
+      - name: Smoke native executable against real MySQL
+        env:
+          CLEVER_DB_DIALECT: mysql
+          CLEVER_DB_URL: jdbc:mysql://127.0.0.1:3306/clever_native?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
+          CLEVER_DB_USER: root
+          CLEVER_DB_PASSWORD: clever
+        run: ./scripts/smoke-native.sh core/target/clever
 
       - name: Upload native executable
         if: success()
