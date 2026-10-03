@@ -66,10 +66,12 @@ class AuditedAppBridgeScopedMcpServiceTest {
                 .hasMessageContaining("tool failed");
 
         assertThat(records).hasSize(2);
-        assertThat(recordContains(records.get(1), "tools/call")).isTrue();
-        assertThat(recordContains(records.get(1), "dangerous")).isTrue();
-        assertThat(recordContains(records.get(1), "workload-a")).isTrue();
-        assertThat(recordContains(records.get(1), "failure")).isTrue();
+        AuditRecord toolFailure = (AuditRecord) records.get(1);
+        assertThat(recordContains(toolFailure, "tools/call")).isTrue();
+        assertThat(toolFailure.resourceName()).isEqualTo("dangerous");
+        assertThat(recordContains(toolFailure, "workload-a")).isTrue();
+        assertThat(toolFailure.success()).isFalse();
+        assertThat(toolFailure.errorMessage()).contains("McpServiceException");
         assertThat(delegate.toolCalls).isEqualTo(1);
     }
 
