@@ -57,6 +57,9 @@ jobs:
           CLEVER_DB_URL: jdbc:mysql://127.0.0.1:3306/clever_native?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
           CLEVER_DB_USER: root
           CLEVER_DB_PASSWORD: clever
+          CLEVER_MANAGEMENT_BOOTSTRAP_TOKEN: native-smoke-bootstrap
+          CLEVER_UPSTREAM_ALLOWED_PRIVATE_HOSTS: 127.0.0.1
+          CLEVER_SMOKE_LOCAL_TOOL: 'true'
         run: ./scripts/smoke-native.sh core/target/clever
 
       - name: Upload native executable
