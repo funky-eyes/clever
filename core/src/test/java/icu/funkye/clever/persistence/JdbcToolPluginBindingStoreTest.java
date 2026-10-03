@@ -34,6 +34,7 @@ class JdbcToolPluginBindingStoreTest {
                 "admin@example.com");
         assertThat(initial).hasSize(2);
         String toolAId = initial.stream().filter(v -> v.toolName().equals("tool-a")).findFirst().orElseThrow().id();
+        assertThat(toolAId).hasSize(64).matches("[0-9a-f]{64}");
 
         var replaced = store.upsert(List.of(
                         new ToolPluginBindingStore.Seed("team-1", "tool-a", "RateLimiterPlugin",

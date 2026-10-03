@@ -1,5 +1,6 @@
 package icu.funkye.clever.persistence.jdbc;
 
+import icu.funkye.clever.persistence.StableKeyHash;
 import icu.funkye.clever.plugins.PluginMode;
 import icu.funkye.clever.plugins.ToolPluginBindingStore;
 import java.sql.Connection;
@@ -12,7 +13,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
-import java.util.UUID;
 import java.util.regex.Pattern;
 import javax.sql.DataSource;
 
@@ -153,8 +153,9 @@ public final class JdbcToolPluginBindingStore implements ToolPluginBindingStore 
         Binding current = readByIdentity(connection, seed.teamId(), seed.toolName(), seed.pluginId(), true);
         long now = System.currentTimeMillis();
         if (current == null) {
-            Binding created = new Binding(UUID.randomUUID().toString(), seed.teamId(), seed.toolName(), seed.pluginId(),
-                    seed.mode(), seed.priority(), seed.configJson(), seed.bindingReferenceId(), now, actor, now, actor, 1L);
+            Binding created = new Binding(bindingId(seed.teamId(), seed.toolName(), seed.pluginId()),
+                    seed.teamId(), seed.toolName(), seed.pluginId(), seed.mode(), seed.priority(), seed.configJson(),
+                    seed.bindingReferenceId(), now, actor, now, actor, 1L);
             try (PreparedStatement statement = connection.prepareStatement("""
                     INSERT INTO clever_tool_plugin_binding
                       (id,team_id,tool_name,plugin_id,mode,priority,config_json,binding_reference_id,
@@ -208,6 +209,10 @@ public final class JdbcToolPluginBindingStore implements ToolPluginBindingStore 
             }
             if (!stale.isEmpty()) statement.executeBatch();
         }
+    }
+
+    private static String bindingId(String teamId, String toolName, String pluginId) {
+        return StableKeyHash.composite(StableKeyHash.composite(teamId, toolName), pluginId);
     }
 
     private static Binding readByIdentity(Connection connection, String teamId, String toolName, String pluginId, boolean lock)

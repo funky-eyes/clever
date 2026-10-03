@@ -36,8 +36,7 @@ public final class ToolPluginBindingJdbcModule implements JdbcStoreModule, JdbcM
                       created_by VARCHAR(255) NOT NULL,
                       updated_at BIGINT NOT NULL,
                       updated_by VARCHAR(255) NOT NULL,
-                      version BIGINT NOT NULL,
-                      CONSTRAINT clever_tool_plugin_binding_identity UNIQUE (team_id, tool_name, plugin_id)
+                      version BIGINT NOT NULL
                     )
                     """);
             statement.execute("CREATE INDEX IF NOT EXISTS clever_tool_plugin_binding_ref_idx ON clever_tool_plugin_binding(binding_reference_id)");
