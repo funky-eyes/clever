@@ -175,7 +175,7 @@ class JdbcCrossDatabaseIntegrationTest {
             assertThat(rotation.staleAfter()).isZero();
             assertThat(reencryption.migrationComplete()).isTrue();
             assertThat(reencryption.verifyDecryptable().encryptedValuesChecked()).isGreaterThanOrEqualTo(1);
-            assertThat(reencryption.widenWriteFenceToConfiguredKeyring().protectedColumns()).isEqualTo(17);
+            assertThat(reencryption.widenWriteFenceToConfiguredKeyring().protectedColumns()).isEqualTo(19);
             try (PreparedStatement legacyWrite = connection.prepareStatement(
                     "UPDATE clever_oauth_token SET access_token_enc=? WHERE gateway_id=? AND user_id=?")) {
                 legacyWrite.setString(1, legacyV1(encryptionKey, "portable-access-secret"));
