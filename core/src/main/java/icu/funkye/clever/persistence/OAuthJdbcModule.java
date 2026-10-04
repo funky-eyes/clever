@@ -25,8 +25,8 @@ public final class OAuthJdbcModule implements JdbcStoreModule, JdbcMigrationModu
                 new JdbcMigration(3, "RFC 9207 issuer-bound OAuth authorization state", OAuthJdbcModule::upgradeIssuerBoundState),
                 new JdbcMigration(4, "RFC 9728 issuer-bound OAuth tokens", OAuthJdbcModule::upgradeIssuerBoundTokens),
                 new JdbcMigration(5, "RFC 8693 distributed token-exchange cache and lease", OAuthJdbcModule::upgradeTokenExchangeCache),
-                new JdbcMigration(6, "enforce RFC 9207 issuer-required state flag",
-                        connection -> enforceIssuerRequiredFlag(connection, dialect)));
+                new JdbcMigration(6, "enforce OAuth state binding invariants",
+                        connection -> enforceStateBindingInvariants(connection, dialect)));
     }
 
     private static void createTables(Connection connection) throws java.sql.SQLException {
@@ -177,23 +177,38 @@ public final class OAuthJdbcModule implements JdbcStoreModule, JdbcMigrationModu
         ensureExchangeExpiryIndex(connection);
     }
 
-    private static void enforceIssuerRequiredFlag(Connection connection, DatabaseDialect dialect)
+    private static void enforceStateBindingInvariants(Connection connection, DatabaseDialect dialect)
             throws java.sql.SQLException {
         String table = "clever_oauth_state";
-        String column = "authorization_response_iss_required";
-        if (!columnExists(connection, table, column)) {
-            throw new java.sql.SQLException("OAuth issuer-required state column is missing");
+        String clientColumn = "client_id";
+        String issuerRequiredColumn = "authorization_response_iss_required";
+        if (!columnExists(connection, table, clientColumn)
+                || !columnExists(connection, table, issuerRequiredColumn)) {
+            throw new java.sql.SQLException("OAuth state binding columns are missing");
         }
+
+        // A state without either binding predates the security invariant or is corrupt. It is short-lived and
+        // single-use, so invalidate it instead of inventing a client or weakening RFC 9207 issuer validation.
         try (Statement statement = connection.createStatement()) {
             statement.executeUpdate(
-                    "UPDATE clever_oauth_state SET authorization_response_iss_required=FALSE "
-                            + "WHERE authorization_response_iss_required IS NULL");
+                    "DELETE FROM clever_oauth_state WHERE client_id IS NULL "
+                            + "OR authorization_response_iss_required IS NULL");
         }
-        if (!columnNullable(connection, table, column)) return;
 
+        ensureNotNull(connection, dialect, table, clientColumn, "VARCHAR(4096)");
+        ensureNotNull(connection, dialect, table, issuerRequiredColumn, "BOOLEAN");
+    }
+
+    private static void ensureNotNull(
+            Connection connection,
+            DatabaseDialect dialect,
+            String table,
+            String column,
+            String mysqlDefinition) throws java.sql.SQLException {
+        if (!columnNullable(connection, table, column)) return;
         String sql = "mysql".equalsIgnoreCase(dialect.id())
-                ? "ALTER TABLE clever_oauth_state MODIFY COLUMN authorization_response_iss_required BOOLEAN NOT NULL"
-                : "ALTER TABLE clever_oauth_state ALTER COLUMN authorization_response_iss_required SET NOT NULL";
+                ? "ALTER TABLE " + table + " MODIFY COLUMN " + column + " " + mysqlDefinition + " NOT NULL"
+                : "ALTER TABLE " + table + " ALTER COLUMN " + column + " SET NOT NULL";
         try (Statement statement = connection.createStatement()) {
             statement.execute(sql);
         } catch (java.sql.SQLException e) {
