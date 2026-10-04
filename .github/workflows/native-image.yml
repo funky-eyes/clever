@@ -67,7 +67,20 @@ jobs:
           CLEVER_MANAGEMENT_BOOTSTRAP_TOKEN: native-smoke-bootstrap
           CLEVER_UPSTREAM_ALLOWED_PRIVATE_HOSTS: 127.0.0.1
           CLEVER_SMOKE_LOCAL_TOOL: 'true'
-        run: ./scripts/smoke-native.sh core/target/clever
+          CLEVER_TLS_CERT: /tmp/clever-native-smoke.crt
+          CLEVER_TLS_KEY: /tmp/clever-native-smoke.key
+          CLEVER_HTTP3_ENABLED: 'true'
+          CLEVER_HTTP3_PORT: '8443'
+          CLEVER_QUIC_TOKEN_SECRET: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+          CLEVER_SMOKE_BASE_URL: https://127.0.0.1:8080
+          CLEVER_SMOKE_INSECURE_TLS: 'true'
+          CLEVER_SMOKE_HTTP3_PORT: '8443'
+        run: |
+          openssl req -x509 -newkey rsa:2048 -sha256 -days 1 -nodes \
+            -keyout "$CLEVER_TLS_KEY" -out "$CLEVER_TLS_CERT" \
+            -subj '/CN=localhost' \
+            -addext 'subjectAltName=DNS:localhost,IP:127.0.0.1'
+          ./scripts/smoke-native.sh core/target/clever
 
       - name: Upload native executable
         if: success()
