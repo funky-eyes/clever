@@ -29,6 +29,9 @@ reflection_types = {
 }
 required_reflection_types = {
     "icu.funkye.clever.server.NettyChannelMetricsHandler",
+    "icu.funkye.clever.server.HttpRequestDispatcher",
+    "icu.funkye.clever.server.HttpProtocolNegotiationHandler",
+    "icu.funkye.clever.server.Http3RequestDispatcher",
 }
 missing_reflection_types = required_reflection_types - reflection_types
 if missing_reflection_types:
