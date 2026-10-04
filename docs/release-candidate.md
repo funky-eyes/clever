@@ -93,3 +93,18 @@ Verify the uploaded manifest SHA/tree/version against the canonical commit befor
 Only after the exact-candidate workflow is green may `main` move to `CANONICAL_SHA`. Promotion must be a fast-forward from the recorded base.
 
 Do not rebuild or rewrite the release tree between the successful RC run and promotion. Any source/tree change requires a new canonical SHA, new RC tag, and a complete exact-candidate run.
+
+## 6. Publish the GA artifacts without rebuilding
+
+Create the final version tag on the same canonical SHA that passed the RC workflow:
+
+```bash
+VERSION=0.3.41
+CANONICAL_SHA=<canonical-sha>
+git tag -a "v$VERSION" "$CANONICAL_SHA" -m "Clever $VERSION"
+git push origin "refs/tags/v$VERSION"
+```
+
+Publish the exact JAR, Native tarball, candidate manifest, and checksum file produced by the successful RC workflow. Verify `release-checksums.sha256` before publication.
+
+Do not run a second package/native-image build to create GA binaries. A rebuilt artifact is a different candidate and must go through the full RC gate again.
