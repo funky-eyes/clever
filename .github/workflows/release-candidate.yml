@@ -128,6 +128,20 @@ jobs:
             *SNAPSHOT*) echo "release candidate version must not be a SNAPSHOT: $actual_version" >&2; exit 1 ;;
           esac
 
+          for pom in pom.xml dependencies/pom.xml console/pom.xml core/pom.xml; do
+            if grep -q -- '-SNAPSHOT' "$pom"; then
+              echo "release candidate POM still contains SNAPSHOT: $pom" >&2
+              exit 1
+            fi
+          done
+          for module_pom in dependencies/pom.xml console/pom.xml core/pom.xml; do
+            module_version=$(mvn -q -f "$module_pom" -Dstyle.color=never -DforceStdout               help:evaluate -Dexpression=project.version)
+            if [ "$module_version" != "$actual_version" ]; then
+              echo "reactor version mismatch: $module_pom=$module_version root=$actual_version" >&2
+              exit 1
+            fi
+          done
+
           echo "sha=$actual_sha" >> "$GITHUB_OUTPUT"
           echo "version=$actual_version" >> "$GITHUB_OUTPUT"
 
