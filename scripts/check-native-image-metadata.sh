@@ -21,6 +21,21 @@ expected = {
 missing = expected - actual
 if missing:
     raise SystemExit(f"missing proxy registrations: {sorted(missing)}")
+
+reflection_types = {
+    item.get("type")
+    for item in reflection
+    if isinstance(item, dict) and isinstance(item.get("type"), str)
+}
+required_reflection_types = {
+    "icu.funkye.clever.server.NettyChannelMetricsHandler",
+}
+missing_reflection_types = required_reflection_types - reflection_types
+if missing_reflection_types:
+    raise SystemExit(
+        f"missing reflection type registrations: {sorted(missing_reflection_types)}"
+    )
+
 resources = data.get("resources", [])
 globs = {x.get("glob") for x in resources if isinstance(x, dict)}
 for required in ("META-INF/services/**", "logback.xml", "static/**"):
