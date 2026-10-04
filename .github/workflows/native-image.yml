@@ -35,16 +35,23 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Set up GraalVM
+      - name: Set up JDK 21 for JVM gate
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      - name: Run JVM tests on supported baseline
+        run: mvn -B -ntp test
+
+      - name: Set up GraalVM 25 for Native Image
         uses: graalvm/setup-graalvm@v1
         with:
           java-version: '25'
           distribution: 'graalvm'
           github-token: ${{ secrets.GITHUB_TOKEN }}
           cache: 'maven'
-
-      - name: Run JVM tests
-        run: mvn -B -ntp test
 
       - name: Build Native Image
         env:
