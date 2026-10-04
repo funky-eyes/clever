@@ -163,19 +163,26 @@ jobs:
           EXPECTED_VERSION: ${{ inputs.expected_version }}
         run: |
           jar="release-artifacts/clever-core-$EXPECTED_VERSION.jar"
-          native="release-artifacts/clever"
           test -f "$jar"
           test -x core/target/clever
-          cp core/target/clever "$native"
-          chmod +x "$native"
+          arch=$(uname -m)
+          if [ "$arch" != "x86_64" ]; then
+            echo "release workflow currently packages linux-amd64 only; runner architecture=$arch" >&2
+            exit 1
+          fi
+          cp core/target/clever release-artifacts/clever
+          chmod +x release-artifacts/clever
+          tar -C release-artifacts -czf "release-artifacts/clever-$EXPECTED_VERSION-linux-amd64.tar.gz" clever
+          rm release-artifacts/clever
           {
             echo "sha=$EXPECTED_SHA"
             echo "tree=$(git rev-parse HEAD^{tree})"
             echo "version=$EXPECTED_VERSION"
+            echo "platform=linux-amd64"
           } > release-artifacts/release-candidate.txt
           (
             cd release-artifacts
-            sha256sum "clever-core-$EXPECTED_VERSION.jar" clever > release-checksums.sha256
+            sha256sum               "clever-core-$EXPECTED_VERSION.jar"               "clever-$EXPECTED_VERSION-linux-amd64.tar.gz"               > release-checksums.sha256
           )
 
       - name: Upload exact candidate artifacts
