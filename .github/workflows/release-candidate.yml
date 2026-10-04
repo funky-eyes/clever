@@ -37,7 +37,7 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 20
-      mysql-test:
+      mysql_test:
         image: mysql:8.4
         env:
           MYSQL_ROOT_PASSWORD: clever
@@ -49,7 +49,7 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 20
-      mysql-native:
+      mysql_native:
         image: mysql:8.4
         env:
           MYSQL_ROOT_PASSWORD: clever
@@ -110,6 +110,11 @@ jobs:
 
       - name: Run full JVM and real-database acceptance suite
         run: mvn -B -ntp test
+
+      - name: Stop acceptance databases before Native build
+        run: |
+          docker stop "${{ job.services.postgres.id }}"
+          docker stop "${{ job.services.mysql_test.id }}"
 
       - name: Package JVM release artifact
         run: >-
