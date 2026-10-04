@@ -304,7 +304,7 @@ class JdbcCrossDatabaseIntegrationTest {
                     gatewayId, userId, audienceHash, exchangeKeyHash, "portable-exchanged-access")).isTrue();
             assertThat(oauthStore.findExchangeToken(gatewayId, userId, audienceHash, exchangeKeyHash)).isEmpty();
 
-            verifyOAuthIssuerRequiredUpgrade(
+            verifyOAuthStateBindingUpgrade(
                     dataSource, expected, migrator, gatewayId, userId, secretCipher, suffix);
         } finally {
             try (Connection connection = dataSource.getConnection()) {
@@ -334,7 +334,7 @@ class JdbcCrossDatabaseIntegrationTest {
         }
     }
 
-    private static void verifyOAuthIssuerRequiredUpgrade(
+    private static void verifyOAuthStateBindingUpgrade(
             DataSource dataSource,
             StandardDatabaseDialect dialect,
             JdbcSchemaMigrator migrator,
@@ -342,39 +342,31 @@ class JdbcCrossDatabaseIntegrationTest {
             String userId,
             SecretCipher secretCipher,
             String suffix) throws Exception {
-        String alterNullable = switch (dialect) {
-            case POSTGRESQL ->
+        String relaxClient = switch (dialect) {
+            case POSTGRESQL, H2 ->
+                    "ALTER TABLE clever_oauth_state ALTER COLUMN client_id DROP NOT NULL";
+            case MYSQL ->
+                    "ALTER TABLE clever_oauth_state MODIFY COLUMN client_id VARCHAR(4096) NULL";
+        };
+        String relaxIssuerRequired = switch (dialect) {
+            case POSTGRESQL, H2 ->
                     "ALTER TABLE clever_oauth_state "
                             + "ALTER COLUMN authorization_response_iss_required DROP NOT NULL";
             case MYSQL ->
                     "ALTER TABLE clever_oauth_state "
                             + "MODIFY COLUMN authorization_response_iss_required BOOLEAN NULL";
-            case H2 ->
-                    "ALTER TABLE clever_oauth_state "
-                            + "ALTER COLUMN authorization_response_iss_required DROP NOT NULL";
         };
-        String stateHash = StableKeyHash.sha256("nullable-issuer-upgrade-" + suffix);
+        String invalidStateHash = StableKeyHash.sha256("invalid-binding-upgrade-" + suffix);
+        String validStateHash = StableKeyHash.sha256("valid-binding-upgrade-" + suffix);
         try (Connection connection = dataSource.getConnection();
              Statement statement = connection.createStatement()) {
-            statement.execute(alterNullable);
-            try (PreparedStatement insert = connection.prepareStatement("""
-                    INSERT INTO clever_oauth_state
-                    (state_hash,gateway_id,gateway_version,user_id,client_id,code_verifier_enc,redirect_uri,
-                     expected_issuer,authorization_response_iss_required,expires_at,used,created_at)
-                    VALUES (?,?,?,?,?,?,?,?,NULL,?,FALSE,?)
-                    """)) {
-                insert.setString(1, stateHash);
-                insert.setString(2, gatewayId);
-                insert.setLong(3, 0L);
-                insert.setString(4, userId);
-                insert.setString(5, "portable-nullability-client");
-                insert.setString(6, secretCipher.encrypt("portable-nullability-verifier"));
-                insert.setString(7, "https://clever.example/oauth/callback");
-                insert.setString(8, "https://issuer.example/" + suffix);
-                insert.setLong(9, 30_000L);
-                insert.setLong(10, 1L);
-                assertThat(insert.executeUpdate()).isEqualTo(1);
-            }
+            statement.execute(relaxClient);
+            statement.execute(relaxIssuerRequired);
+            insertOAuthUpgradeState(
+                    connection, invalidStateHash, gatewayId, userId, secretCipher, suffix, null, null);
+            insertOAuthUpgradeState(
+                    connection, validStateHash, gatewayId, userId, secretCipher, suffix,
+                    "portable-nullability-client", Boolean.FALSE);
             assertThat(statement.executeUpdate(
                     "DELETE FROM clever_schema_migration WHERE module_id='oauth' AND version=6")).isEqualTo(1);
         }
@@ -382,30 +374,77 @@ class JdbcCrossDatabaseIntegrationTest {
         migrator.migrate();
 
         try (Connection connection = dataSource.getConnection();
-             PreparedStatement verify = connection.prepareStatement(
-                     "SELECT authorization_response_iss_required FROM clever_oauth_state WHERE state_hash=?")) {
-            verify.setString(1, stateHash);
-            try (ResultSet rs = verify.executeQuery()) {
+             PreparedStatement invalid = connection.prepareStatement(
+                     "SELECT state_hash FROM clever_oauth_state WHERE state_hash=?");
+             PreparedStatement valid = connection.prepareStatement(
+                     "SELECT client_id,authorization_response_iss_required "
+                             + "FROM clever_oauth_state WHERE state_hash=?")) {
+            invalid.setString(1, invalidStateHash);
+            try (ResultSet rs = invalid.executeQuery()) {
+                assertThat(rs.next()).isFalse();
+            }
+            valid.setString(1, validStateHash);
+            try (ResultSet rs = valid.executeQuery()) {
                 assertThat(rs.next()).isTrue();
-                assertThat(rs.getBoolean(1)).isFalse();
+                assertThat(rs.getString("client_id")).isEqualTo("portable-nullability-client");
+                assertThat(rs.getBoolean("authorization_response_iss_required")).isFalse();
                 assertThat(rs.wasNull()).isFalse();
             }
         }
+
+        assertOAuthStateBindingRejectsNull(dataSource, validStateHash, "client_id");
+        assertOAuthStateBindingRejectsNull(
+                dataSource, validStateHash, "authorization_response_iss_required");
+
+        try (Connection connection = dataSource.getConnection();
+             PreparedStatement delete = connection.prepareStatement(
+                     "DELETE FROM clever_oauth_state WHERE state_hash=?")) {
+            delete.setString(1, validStateHash);
+            assertThat(delete.executeUpdate()).isEqualTo(1);
+        }
+    }
+
+    private static void insertOAuthUpgradeState(
+            Connection connection,
+            String stateHash,
+            String gatewayId,
+            String userId,
+            SecretCipher secretCipher,
+            String suffix,
+            String clientId,
+            Boolean issuerRequired) throws Exception {
+        try (PreparedStatement insert = connection.prepareStatement("""
+                INSERT INTO clever_oauth_state
+                (state_hash,gateway_id,gateway_version,user_id,client_id,code_verifier_enc,redirect_uri,
+                 expected_issuer,authorization_response_iss_required,expires_at,used,created_at)
+                VALUES (?,?,?,?,?,?,?,?,?,?,FALSE,?)
+                """)) {
+            insert.setString(1, stateHash);
+            insert.setString(2, gatewayId);
+            insert.setLong(3, 0L);
+            insert.setString(4, userId);
+            if (clientId == null) insert.setNull(5, java.sql.Types.VARCHAR); else insert.setString(5, clientId);
+            insert.setString(6, secretCipher.encrypt("portable-nullability-verifier"));
+            insert.setString(7, "https://clever.example/oauth/callback");
+            insert.setString(8, "https://issuer.example/" + suffix);
+            if (issuerRequired == null) insert.setNull(9, java.sql.Types.BOOLEAN);
+            else insert.setBoolean(9, issuerRequired);
+            insert.setLong(10, 30_000L);
+            insert.setLong(11, 1L);
+            assertThat(insert.executeUpdate()).isEqualTo(1);
+        }
+    }
+
+    private static void assertOAuthStateBindingRejectsNull(
+            DataSource dataSource, String stateHash, String column) {
         assertThatThrownBy(() -> {
             try (Connection connection = dataSource.getConnection();
                  PreparedStatement update = connection.prepareStatement(
-                         "UPDATE clever_oauth_state "
-                                 + "SET authorization_response_iss_required=NULL WHERE state_hash=?")) {
+                         "UPDATE clever_oauth_state SET " + column + "=NULL WHERE state_hash=?")) {
                 update.setString(1, stateHash);
                 update.executeUpdate();
             }
         }).isInstanceOf(SQLException.class);
-        try (Connection connection = dataSource.getConnection();
-             PreparedStatement delete = connection.prepareStatement(
-                     "DELETE FROM clever_oauth_state WHERE state_hash=?")) {
-            delete.setString(1, stateHash);
-            assertThat(delete.executeUpdate()).isEqualTo(1);
-        }
     }
 
     private static int appliedMigrationCount(DataSource dataSource) throws SQLException {
