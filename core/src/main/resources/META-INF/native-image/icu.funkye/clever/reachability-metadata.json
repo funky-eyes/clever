@@ -34,6 +34,9 @@
       },
       "type": "sun.security.provider.SecureRandom",
       "allPublicConstructors": true
+    },
+    {
+      "type": "icu.funkye.clever.server.NettyChannelMetricsHandler"
     }
   ],
   "resources": [
