@@ -59,6 +59,49 @@ class JdbcSchemaMigratorTest {
     }
 
     @Test
+    void oauthIssuerRequiredFlagMigrationEnforcesNotNullAcrossSupportedDialects() throws Exception {
+        for (StandardDatabaseDialect dialect : StandardDatabaseDialect.values()) {
+            String url = switch (dialect) {
+                case POSTGRESQL -> "jdbc:h2:mem:oauth-issuer-pg;MODE=PostgreSQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE";
+                case MYSQL -> "jdbc:h2:mem:oauth-issuer-mysql;MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE";
+                case H2 -> "jdbc:h2:mem:oauth-issuer-h2;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE";
+            };
+            DataSource ds = dataSource(url);
+            try (Connection c1 = ds.getConnection(); Statement s = c1.createStatement()) {
+                s.execute("""
+                        CREATE TABLE clever_oauth_state (
+                          id INTEGER PRIMARY KEY,
+                          authorization_response_iss_required BOOLEAN
+                        )
+                        """);
+                s.executeUpdate(
+                        "INSERT INTO clever_oauth_state(id,authorization_response_iss_required) VALUES (1,NULL)");
+            }
+
+            JdbcMigration migration = new OAuthJdbcModule().migrations(dialect).stream()
+                    .filter(candidate -> candidate.version() == 6)
+                    .findFirst()
+                    .orElseThrow();
+            try (Connection c1 = ds.getConnection()) {
+                migration.step().apply(c1);
+            }
+
+            try (Connection c1 = ds.getConnection(); Statement s = c1.createStatement();
+                 ResultSet rs = s.executeQuery(
+                         "SELECT authorization_response_iss_required FROM clever_oauth_state WHERE id=1")) {
+                assertThat(rs.next()).isTrue();
+                assertThat(rs.getBoolean(1)).isFalse();
+                assertThat(rs.wasNull()).isFalse();
+            }
+            try (Connection c1 = ds.getConnection(); Statement s = c1.createStatement()) {
+                assertThatThrownBy(() -> s.executeUpdate(
+                        "INSERT INTO clever_oauth_state(id,authorization_response_iss_required) VALUES (2,NULL)"))
+                        .isInstanceOf(SQLException.class);
+            }
+        }
+    }
+
+    @Test
     void migration19RedactsPreviouslyPersistedNotificationFailureMessages() throws Exception {
         DataSource ds = dataSource(
                 "jdbc:h2:mem:schema-notification-redaction;MODE=PostgreSQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE");
