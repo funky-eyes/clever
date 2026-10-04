@@ -36,7 +36,7 @@ class GatewayOAuthProtectedResourceBodyDeadlineTest {
     void successfulMetadataBodyCannotOutliveRequestDeadline() throws Exception {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         int port = server.getAddress().getPort();
-        String resource = "http://localhost:" + port;
+        String resource = "http://127.0.0.1:" + port;
         String body = metadata(resource, "https://issuer.example");
         server.createContext("/.well-known/oauth-protected-resource", exchange -> slowBody(exchange, 200, body, 1500));
         server.start();
@@ -54,7 +54,7 @@ class GatewayOAuthProtectedResourceBodyDeadlineTest {
         AtomicInteger requests = new AtomicInteger();
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         int port = server.getAddress().getPort();
-        String resource = "http://localhost:" + port;
+        String resource = "http://127.0.0.1:" + port;
         server.createContext("/.well-known/oauth-protected-resource", exchange -> {
             requests.incrementAndGet();
             slowBody(exchange, 503, "{\"retry\":true}", 1500);
@@ -74,7 +74,7 @@ class GatewayOAuthProtectedResourceBodyDeadlineTest {
     void rawMetadataBodyLimitIsEnforcedBeforeJsonParsing() throws Exception {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         int port = server.getAddress().getPort();
-        String resource = "http://localhost:" + port;
+        String resource = "http://127.0.0.1:" + port;
         String oversized = "{\"padding\":\"" + "x".repeat(1024) + "\"}";
         server.createContext("/.well-known/oauth-protected-resource", exchange -> json(exchange, 200, oversized));
         server.start();
@@ -89,7 +89,7 @@ class GatewayOAuthProtectedResourceBodyDeadlineTest {
         return new GatewayOAuthProtectedResourceResolver(
                 HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build(),
                 deadline, maxBytes, retries,
-                new UpstreamTargetPolicy(Set.of("localhost"), false), true, Duration.ofSeconds(60));
+                new UpstreamTargetPolicy(Set.of("127.0.0.1"), false), true, Duration.ofSeconds(60));
     }
 
     private static GatewayRecord gateway(String resource) {
@@ -112,6 +112,7 @@ class GatewayOAuthProtectedResourceBodyDeadlineTest {
         byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
         exchange.getResponseHeaders().set("Content-Type", "application/json");
         exchange.sendResponseHeaders(status, bytes.length);
+        exchange.getResponseBody().flush();
         try {
             Thread.sleep(delayMillis);
             exchange.getResponseBody().write(bytes);
