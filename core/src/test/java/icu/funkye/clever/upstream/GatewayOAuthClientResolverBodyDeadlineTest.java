@@ -44,7 +44,7 @@ class GatewayOAuthClientResolverBodyDeadlineTest {
     void authorizationServerMetadataBodyCannotOutliveRequestDeadline() throws Exception {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         int port = server.getAddress().getPort();
-        String issuer = "http://localhost:" + port;
+        String issuer = "http://127.0.0.1:" + port;
         String body = metadata(issuer, false);
         server.createContext("/.well-known/oauth-authorization-server", exchange -> slowBody(exchange, 200, body, 1500));
         server.createContext("/.well-known/openid-configuration", exchange -> slowBody(exchange, 200, body, 1500));
@@ -63,7 +63,7 @@ class GatewayOAuthClientResolverBodyDeadlineTest {
         AtomicInteger oauthRequests = new AtomicInteger();
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         int port = server.getAddress().getPort();
-        String issuer = "http://localhost:" + port;
+        String issuer = "http://127.0.0.1:" + port;
         server.createContext("/.well-known/oauth-authorization-server", exchange -> {
             oauthRequests.incrementAndGet();
             slowBody(exchange, 503, "{\"retry\":true}", 1500);
@@ -87,7 +87,7 @@ class GatewayOAuthClientResolverBodyDeadlineTest {
         AtomicInteger registrations = new AtomicInteger();
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         int port = server.getAddress().getPort();
-        String issuer = "http://localhost:" + port;
+        String issuer = "http://127.0.0.1:" + port;
         server.createContext("/.well-known/oauth-authorization-server", exchange -> json(exchange, 200, metadata(issuer, true)));
         server.createContext("/register", exchange -> {
             registrations.incrementAndGet();
@@ -112,7 +112,7 @@ class GatewayOAuthClientResolverBodyDeadlineTest {
     void discoveryAndRegistrationKeepRawResponseLimit() throws Exception {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         int port = server.getAddress().getPort();
-        String issuer = "http://localhost:" + port;
+        String issuer = "http://127.0.0.1:" + port;
         String oversized = "{\"padding\":\"" + "x".repeat(1024) + "\"}";
         server.createContext("/.well-known/oauth-authorization-server", exchange -> json(exchange, 200, oversized));
         server.createContext("/.well-known/openid-configuration", exchange -> json(exchange, 200, oversized));
@@ -128,7 +128,7 @@ class GatewayOAuthClientResolverBodyDeadlineTest {
         return new GatewayOAuthClientResolver(
                 HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build(),
                 deadline, maxBytes, retries,
-                new UpstreamTargetPolicy(Set.of("localhost"), false), store,
+                new UpstreamTargetPolicy(Set.of("127.0.0.1"), false), store,
                 true, true, true, List.of("read"), Set.of(), "client_secret_basic", true,
                 Duration.ofSeconds(60), "Clever ({gateway_name})");
     }
@@ -146,7 +146,7 @@ class GatewayOAuthClientResolverBodyDeadlineTest {
         ObjectNode config = JSON.createObjectNode();
         config.put("issuer", issuer);
         config.put("grant_type", "authorization_code");
-        config.put("redirect_uri", "http://localhost:" + port + "/callback");
+        config.put("redirect_uri", "http://127.0.0.1:" + port + "/callback");
         return config;
     }
 
@@ -170,6 +170,7 @@ class GatewayOAuthClientResolverBodyDeadlineTest {
         byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
         exchange.getResponseHeaders().set("Content-Type", "application/json");
         exchange.sendResponseHeaders(status, bytes.length);
+        exchange.getResponseBody().flush();
         try {
             Thread.sleep(delayMillis);
             exchange.getResponseBody().write(bytes);
