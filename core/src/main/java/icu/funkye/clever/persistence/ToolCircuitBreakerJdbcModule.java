@@ -35,7 +35,8 @@ public final class ToolCircuitBreakerJdbcModule implements JdbcStoreModule, Jdbc
                       success BOOLEAN NOT NULL
                     )
                     """);
-            statement.execute("CREATE INDEX IF NOT EXISTS clever_tool_circuit_event_scope_idx ON clever_tool_circuit_event(scope_key,event_at)");
         }
+        JdbcSchemaMigrator.ensureIndex(connection, "clever_tool_circuit_event_scope_idx",
+                "clever_tool_circuit_event", false, "scope_key", "event_at");
     }
 }
