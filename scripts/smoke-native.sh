@@ -32,7 +32,7 @@ rm -f "$LOG" "$HEALTH" "$ROOT_HEADERS" "$CONSOLE"
 # Keep the liveness/shutdown contract: timeout must be the component that
 # terminates a server which stayed healthy through the full protocol/tool smoke window.
 set +e
-timeout --kill-after=10s 30s "$EXE" >"$LOG" 2>&1 &
+timeout --kill-after=10s 30s "$EXE" -XX:MissingRegistrationReportingMode=Exit >"$LOG" 2>&1 &
 RUNNER=$!
 set -e
 
