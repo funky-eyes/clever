@@ -135,7 +135,9 @@ jobs:
             fi
           done
           for module_pom in dependencies/pom.xml console/pom.xml core/pom.xml; do
-            module_version=$(mvn -q -f "$module_pom" -Dstyle.color=never -DforceStdout               help:evaluate -Dexpression=project.version)
+            module_version=$(mvn -q -f "$module_pom" \
+              -Dstyle.color=never -DforceStdout \
+              help:evaluate -Dexpression=project.version)
             if [ "$module_version" != "$actual_version" ]; then
               echo "reactor version mismatch: $module_pom=$module_version root=$actual_version" >&2
               exit 1
@@ -225,7 +227,10 @@ jobs:
           } > release-artifacts/release-candidate.txt
           (
             cd release-artifacts
-            sha256sum               "clever-core-$EXPECTED_VERSION.jar"               "clever-$EXPECTED_VERSION-linux-amd64.tar.gz"               > release-checksums.sha256
+            sha256sum \
+              "clever-core-$EXPECTED_VERSION.jar" \
+              "clever-$EXPECTED_VERSION-linux-amd64.tar.gz" \
+              > release-checksums.sha256
           )
 
       - name: Upload exact candidate artifacts
