@@ -2,8 +2,8 @@
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 META="$ROOT/core/src/main/resources/META-INF/native-image/icu.funkye/clever/reachability-metadata.json"
-python3 - "$META" <<'PY'
-import json, pathlib, sys
+python3 - "$META" "$ROOT/core/src/main/java" <<'PY'
+import json, pathlib, re, sys
 p = pathlib.Path(sys.argv[1])
 data = json.loads(p.read_text())
 reflection = data.get("reflection", [])
@@ -27,16 +27,37 @@ reflection_types = {
     for item in reflection
     if isinstance(item, dict) and isinstance(item.get("type"), str)
 }
-required_reflection_types = {
-    "icu.funkye.clever.server.NettyChannelMetricsHandler",
-    "icu.funkye.clever.server.HttpRequestDispatcher",
-    "icu.funkye.clever.server.HttpProtocolNegotiationHandler",
-    "icu.funkye.clever.server.Http3RequestDispatcher",
-}
+source_root = pathlib.Path(sys.argv[2])
+handler_bases = (
+    "ChannelInboundHandlerAdapter",
+    "ChannelOutboundHandlerAdapter",
+    "ChannelDuplexHandler",
+    "SimpleChannelInboundHandler",
+    "ApplicationProtocolNegotiationHandler",
+    "Http3RequestStreamInboundHandler",
+    "ChannelInitializer",
+)
+handler_pattern = re.compile(
+    r"(?m)^(?:public\\s+)?(?:final\\s+)?class\\s+([A-Za-z0-9_]+)\\s+extends\\s+("
+    + "|".join(handler_bases)
+    + r")\\b"
+)
+package_pattern = re.compile(r"(?m)^package\\s+([A-Za-z0-9_.]+)\\s*;")
+required_reflection_types = set()
+for source in source_root.rglob("*.java"):
+    source_text = source.read_text(errors="replace")
+    package_match = package_pattern.search(source_text)
+    if package_match is None:
+        continue
+    package_name = package_match.group(1)
+    for handler_match in handler_pattern.finditer(source_text):
+        required_reflection_types.add(f"{package_name}.{handler_match.group(1)}")
+
 missing_reflection_types = required_reflection_types - reflection_types
 if missing_reflection_types:
     raise SystemExit(
-        f"missing reflection type registrations: {sorted(missing_reflection_types)}"
+        "missing reflection type registrations for custom Netty handlers: "
+        + str(sorted(missing_reflection_types))
     )
 
 resources = data.get("resources", [])
