@@ -24,7 +24,9 @@ public final class OAuthJdbcModule implements JdbcStoreModule, JdbcMigrationModu
                 new JdbcMigration(2, "OAuth discovery/DCR registered clients and client-bound state", OAuthJdbcModule::upgradeDcr),
                 new JdbcMigration(3, "RFC 9207 issuer-bound OAuth authorization state", OAuthJdbcModule::upgradeIssuerBoundState),
                 new JdbcMigration(4, "RFC 9728 issuer-bound OAuth tokens", OAuthJdbcModule::upgradeIssuerBoundTokens),
-                new JdbcMigration(5, "RFC 8693 distributed token-exchange cache and lease", OAuthJdbcModule::upgradeTokenExchangeCache));
+                new JdbcMigration(5, "RFC 8693 distributed token-exchange cache and lease", OAuthJdbcModule::upgradeTokenExchangeCache),
+                new JdbcMigration(6, "enforce RFC 9207 issuer-required state flag",
+                        connection -> enforceIssuerRequiredFlag(connection, dialect)));
     }
 
     private static void createTables(Connection connection) throws java.sql.SQLException {
@@ -175,6 +177,30 @@ public final class OAuthJdbcModule implements JdbcStoreModule, JdbcMigrationModu
         ensureExchangeExpiryIndex(connection);
     }
 
+    private static void enforceIssuerRequiredFlag(Connection connection, DatabaseDialect dialect)
+            throws java.sql.SQLException {
+        String table = "clever_oauth_state";
+        String column = "authorization_response_iss_required";
+        if (!columnExists(connection, table, column)) {
+            throw new java.sql.SQLException("OAuth issuer-required state column is missing");
+        }
+        try (Statement statement = connection.createStatement()) {
+            statement.executeUpdate(
+                    "UPDATE clever_oauth_state SET authorization_response_iss_required=FALSE "
+                            + "WHERE authorization_response_iss_required IS NULL");
+        }
+        if (!columnNullable(connection, table, column)) return;
+
+        String sql = "mysql".equalsIgnoreCase(dialect.id())
+                ? "ALTER TABLE clever_oauth_state MODIFY COLUMN authorization_response_iss_required BOOLEAN NOT NULL"
+                : "ALTER TABLE clever_oauth_state ALTER COLUMN authorization_response_iss_required SET NOT NULL";
+        try (Statement statement = connection.createStatement()) {
+            statement.execute(sql);
+        } catch (java.sql.SQLException e) {
+            if (columnNullable(connection, table, column)) throw e;
+        }
+    }
+
     private static void ensureExchangeExpiryIndex(Connection connection) throws java.sql.SQLException {
         if (!indexExists(connection, "clever_oauth_exchange_token", "clever_oauth_exchange_expiry_idx")) {
             try (Statement statement = connection.createStatement()) {
@@ -209,6 +235,24 @@ public final class OAuthJdbcModule implements JdbcStoreModule, JdbcMigrationModu
             }
         }
         return false;
+    }
+
+    private static boolean columnNullable(Connection connection, String table, String column)
+            throws java.sql.SQLException {
+        java.sql.DatabaseMetaData metadata = connection.getMetaData();
+        String schema = metadata.supportsSchemasInTableDefinitions() ? connection.getSchema() : null;
+        if (schema != null && schema.isBlank()) schema = null;
+        for (String tableName : List.of(table, table.toUpperCase(Locale.ROOT), table.toLowerCase(Locale.ROOT))) {
+            for (String columnName : List.of(column, column.toUpperCase(Locale.ROOT), column.toLowerCase(Locale.ROOT))) {
+                try (java.sql.ResultSet rs = metadata.getColumns(
+                        connection.getCatalog(), schema, tableName, columnName)) {
+                    if (rs.next()) {
+                        return rs.getInt("NULLABLE") != java.sql.DatabaseMetaData.columnNoNulls;
+                    }
+                }
+            }
+        }
+        throw new java.sql.SQLException("Column metadata is missing for " + table + "." + column);
     }
 
     private static boolean indexExists(Connection connection, String table, String index) throws java.sql.SQLException {
