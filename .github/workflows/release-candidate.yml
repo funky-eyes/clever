@@ -24,7 +24,7 @@ concurrency:
 
 jobs:
   exact-candidate:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     services:
       postgres:
@@ -278,14 +278,19 @@ jobs:
           chmod +x release-artifacts/clever
           tar -C release-artifacts -czf "release-artifacts/clever-$EXPECTED_VERSION-linux-amd64.tar.gz" clever
           rm release-artifacts/clever
+          postgres_image=$(docker inspect --format '{{.Image}}' "${{ job.services.postgres.id }}")
+          mysql_image=$(docker inspect --format '{{.Image}}' "${{ job.services.mysql.id }}")
           {
             echo "sha=$EXPECTED_SHA"
             echo "tree=$(git rev-parse HEAD^{tree})"
             echo "version=$EXPECTED_VERSION"
             echo "platform=linux-amd64"
+            echo "runner_image=${ImageOS:-unknown}/${ImageVersion:-unknown}"
             echo "java=$(java -version 2>&1 | head -n 1)"
             echo "native_image=$(native-image --version 2>&1 | head -n 1)"
             echo "maven=$(mvn -version 2>&1 | head -n 1)"
+            echo "postgres_image=$postgres_image"
+            echo "mysql_image=$mysql_image"
           } > release-artifacts/release-candidate.txt
           (
             cd release-artifacts
