@@ -76,7 +76,7 @@ jobs:
       - name: Checkout exact candidate
         uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.expected_sha || github.sha }}
+          ref: ${{ inputs.expected_sha || github.ref }}
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
@@ -98,7 +98,7 @@ jobs:
             expected_sha="$REQUESTED_SHA"
             expected_version="$REQUESTED_VERSION"
           else
-            expected_sha="$GITHUB_SHA"
+            expected_sha="$actual_sha"
             expected_version="$actual_version"
             case "$GITHUB_REF_NAME" in
               "rc-$actual_version"-*) ;;
