@@ -993,8 +993,8 @@ public final class JdbcSchemaMigrator {
         }
     }
 
-    private static void ensureIndex(Connection connection, String index, String table, boolean unique,
-                                    String... columns) throws SQLException {
+    static void ensureIndex(Connection connection, String index, String table, boolean unique,
+                            String... columns) throws SQLException {
         if (indexExists(connection, table, index)) return;
         String sql = "CREATE " + (unique ? "UNIQUE " : "") + "INDEX " + index + " ON " + table
                 + "(" + String.join(",", columns) + ")";
