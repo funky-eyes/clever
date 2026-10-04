@@ -40,8 +40,10 @@ public final class A2AAgentPluginBindingJdbcModule implements JdbcStoreModule, J
                       version BIGINT NOT NULL
                     )
                     """);
-            statement.execute("CREATE INDEX IF NOT EXISTS clever_a2a_agent_plugin_binding_ref_idx ON clever_a2a_agent_plugin_binding(binding_reference_id)");
-            statement.execute("CREATE INDEX IF NOT EXISTS clever_a2a_agent_plugin_binding_resolve_idx ON clever_a2a_agent_plugin_binding(team_id,agent_name,priority)");
         }
+        JdbcSchemaMigrator.ensureIndex(connection, "clever_a2a_agent_plugin_binding_ref_idx",
+                "clever_a2a_agent_plugin_binding", false, "binding_reference_id");
+        JdbcSchemaMigrator.ensureIndex(connection, "clever_a2a_agent_plugin_binding_resolve_idx",
+                "clever_a2a_agent_plugin_binding", false, "team_id", "agent_name", "priority");
     }
 }
