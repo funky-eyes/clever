@@ -15,6 +15,14 @@ if ! command -v timeout >/dev/null 2>&1; then
   exit 2
 fi
 
+smoke_curl() {
+  if [ "${CLEVER_SMOKE_INSECURE_TLS:-false}" = "true" ]; then
+    command curl -k "$@"
+  else
+    command curl "$@"
+  fi
+}
+
 SMOKE_TOKEN=${CLEVER_SMOKE_AUTH_TOKEN:-${CLEVER_MANAGEMENT_BOOTSTRAP_TOKEN:-}}
 if [ -z "$SMOKE_TOKEN" ]; then
   echo "CLEVER_MANAGEMENT_BOOTSTRAP_TOKEN or CLEVER_SMOKE_AUTH_TOKEN is required for native protocol smoke" >&2
@@ -58,7 +66,7 @@ while [ "$attempt" -lt 20 ]; do
   if ! kill -0 "$RUNNER" 2>/dev/null; then
     break
   fi
-  if curl -fsS "$BASE_URL/health" >"$HEALTH" 2>/dev/null; then
+  if smoke_curl -fsS "$BASE_URL/health" >"$HEALTH" 2>/dev/null; then
     ready=1
     break
   fi
@@ -76,10 +84,45 @@ fi
 grep -q '"status":"UP"' "$HEALTH"
 grep -q '"protocol":"2026-07-28"' "$HEALTH"
 
-curl -fsS -D "$ROOT_HEADERS" -o /dev/null "$BASE_URL/"
+if [ -n "${CLEVER_SMOKE_HTTP3_PORT:-}" ]; then
+  if ! command -v python3 >/dev/null 2>&1; then
+    echo "python3 is required to verify the HTTP/3 UDP listener" >&2
+    exit 2
+  fi
+  python3 - "$CLEVER_SMOKE_HTTP3_PORT" <<'PY'
+import pathlib
+import sys
+
+port = int(sys.argv[1])
+if port < 1 or port > 65535:
+    raise SystemExit(f"invalid HTTP/3 port: {port}")
+
+def bound(path):
+    try:
+        lines = pathlib.Path(path).read_text().splitlines()[1:]
+    except FileNotFoundError:
+        return False
+    for line in lines:
+        fields = line.split()
+        if len(fields) < 2:
+            continue
+        try:
+            _, port_hex = fields[1].rsplit(":", 1)
+            if int(port_hex, 16) == port:
+                return True
+        except ValueError:
+            continue
+    return False
+
+if not (bound("/proc/net/udp") or bound("/proc/net/udp6")):
+    raise SystemExit(f"HTTP/3 UDP listener is not bound on port {port}")
+PY
+fi
+
+smoke_curl -fsS -D "$ROOT_HEADERS" -o /dev/null "$BASE_URL/"
 grep -Eiq '^location:[[:space:]]*/console/[[:space:]]*$' "$ROOT_HEADERS"
 
-curl -fsS "$BASE_URL/console/" >"$CONSOLE"
+smoke_curl -fsS "$BASE_URL/console/" >"$CONSOLE"
 test -s "$CONSOLE"
 grep -Eiq '<!doctype html|<html' "$CONSOLE"
 
@@ -87,7 +130,7 @@ MCP_DISCOVERY=/tmp/clever-native-mcp-discovery.json
 MCP_TOOLS=/tmp/clever-native-mcp-tools.json
 MCP_META='"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}'
 
-curl -fsS \
+smoke_curl -fsS \
   -H "authorization: Bearer $SMOKE_TOKEN" \
   -H 'content-type: application/json; charset=utf-8' \
   -H 'accept: application/json, text/event-stream' \
@@ -98,7 +141,7 @@ curl -fsS \
 grep -q '"resultType":"complete"' "$MCP_DISCOVERY"
 grep -q '"supportedVersions":\["2026-07-28"\]' "$MCP_DISCOVERY"
 
-curl -fsS \
+smoke_curl -fsS \
   -H "authorization: Bearer $SMOKE_TOKEN" \
   -H 'content-type: application/json; charset=utf-8' \
   -H 'accept: application/json, text/event-stream' \
@@ -211,7 +254,7 @@ PY
     if ! kill -0 "$MOCK_PID" 2>/dev/null; then
       break
     fi
-    if curl -fsS "http://127.0.0.1:$MOCK_PORT/payload.json" >/dev/null 2>&1; then
+    if smoke_curl -fsS "http://127.0.0.1:$MOCK_PORT/payload.json" >/dev/null 2>&1; then
       mock_ready=1
       break
     fi
@@ -227,14 +270,14 @@ PY
   TOOL_CREATE=/tmp/clever-native-tool-create.json
   TOOL_LIST=/tmp/clever-native-tool-list.json
   TOOL_CALL=/tmp/clever-native-tool-call.json
-  curl -fsS \
+  smoke_curl -fsS \
     -H "authorization: Bearer $SMOKE_TOKEN" \
     -H 'content-type: application/json; charset=utf-8' \
     --data "{\"name\":\"native_smoke_local\",\"url\":\"http://127.0.0.1:$MOCK_PORT/payload.json\",\"request_type\":\"GET\",\"visibility\":\"public\",\"input_schema\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}}" \
     "$BASE_URL/tools" >"$TOOL_CREATE"
   grep -q '"name":"native_smoke_local"' "$TOOL_CREATE"
 
-  curl -fsS \
+  smoke_curl -fsS \
     -H "authorization: Bearer $SMOKE_TOKEN" \
     -H 'content-type: application/json; charset=utf-8' \
     -H 'accept: application/json, text/event-stream' \
@@ -244,7 +287,7 @@ PY
     "$BASE_URL/mcp" >"$TOOL_LIST"
   grep -q '"name":"native_smoke_local"' "$TOOL_LIST"
 
-  curl -fsS \
+  smoke_curl -fsS \
     -H "authorization: Bearer $SMOKE_TOKEN" \
     -H 'content-type: application/json; charset=utf-8' \
     -H 'accept: application/json, text/event-stream' \
@@ -260,7 +303,7 @@ PY
   GATEWAY_CREATE=/tmp/clever-native-gateway-create.json
   FEDERATED_LIST=/tmp/clever-native-federated-list.json
   FEDERATED_CALL=/tmp/clever-native-federated-call.json
-  curl -fsS \
+  smoke_curl -fsS \
     -H "authorization: Bearer $SMOKE_TOKEN" \
     -H 'content-type: application/json; charset=utf-8' \
     --data "{\"name\":\"native_smoke_gateway\",\"url\":\"http://127.0.0.1:$MOCK_PORT/mcp\",\"transport\":\"streamable-http\",\"auth_type\":\"open\",\"visibility\":\"public\"}" \
@@ -268,7 +311,7 @@ PY
   grep -q '"name":"native_smoke_gateway"' "$GATEWAY_CREATE"
   grep -q '"tool_count":1' "$GATEWAY_CREATE"
 
-  curl -fsS \
+  smoke_curl -fsS \
     -H "authorization: Bearer $SMOKE_TOKEN" \
     -H 'content-type: application/json; charset=utf-8' \
     -H 'accept: application/json, text/event-stream' \
@@ -278,7 +321,7 @@ PY
     "$BASE_URL/mcp" >"$FEDERATED_LIST"
   grep -q '"name":"remote_smoke"' "$FEDERATED_LIST"
 
-  curl -fsS \
+  smoke_curl -fsS \
     -H "authorization: Bearer $SMOKE_TOKEN" \
     -H 'content-type: application/json; charset=utf-8' \
     -H 'accept: application/json, text/event-stream' \
@@ -293,14 +336,14 @@ PY
 
   OPENAPI_IMPORT=/tmp/clever-native-openapi-import.json
   OPENAPI_CALL=/tmp/clever-native-openapi-call.json
-  curl -fsS \
+  smoke_curl -fsS \
     -H "authorization: Bearer $SMOKE_TOKEN" \
     -H 'content-type: application/json; charset=utf-8' \
     --data "{\"openapi\":\"3.0.3\",\"info\":{\"title\":\"Native Smoke\",\"version\":\"1\"},\"servers\":[{\"url\":\"http://127.0.0.1:$MOCK_PORT\"}],\"paths\":{\"/openapi-payload.json\":{\"get\":{\"operationId\":\"openapi_smoke\",\"responses\":{\"200\":{\"description\":\"ok\",\"content\":{\"application/json\":{\"schema\":{\"type\":\"object\",\"properties\":{\"source\":{\"type\":\"string\"},\"ok\":{\"type\":\"boolean\"}},\"required\":[\"source\",\"ok\"]}}}}}}}}}}" \
     "$BASE_URL/tools/import-openapi" >"$OPENAPI_IMPORT"
   grep -q '"openapi_smoke"' "$OPENAPI_IMPORT"
 
-  curl -fsS \
+  smoke_curl -fsS \
     -H "authorization: Bearer $SMOKE_TOKEN" \
     -H 'content-type: application/json; charset=utf-8' \
     -H 'accept: application/json, text/event-stream' \
