@@ -38,11 +38,11 @@ handler_bases = (
     "ChannelInitializer",
 )
 handler_pattern = re.compile(
-    r"(?m)^(?:public\\s+)?(?:final\\s+)?class\\s+([A-Za-z0-9_]+)\\s+extends\\s+("
+    r"(?m)^(?:public\s+)?(?:final\s+)?class\s+([A-Za-z0-9_]+)\s+extends\s+("
     + "|".join(handler_bases)
-    + r")\\b"
+    + r")\b"
 )
-package_pattern = re.compile(r"(?m)^package\\s+([A-Za-z0-9_.]+)\\s*;")
+package_pattern = re.compile(r"(?m)^package\s+([A-Za-z0-9_.]+)\s*;")
 required_reflection_types = set()
 for source in source_root.rglob("*.java"):
     source_text = source.read_text(errors="replace")
