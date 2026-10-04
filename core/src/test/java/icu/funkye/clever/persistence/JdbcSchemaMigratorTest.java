@@ -59,7 +59,7 @@ class JdbcSchemaMigratorTest {
     }
 
     @Test
-    void oauthIssuerRequiredFlagMigrationEnforcesNotNullAcrossSupportedDialects() throws Exception {
+    void oauthStateBindingMigrationFailsClosedAndEnforcesNotNullAcrossSupportedDialects() throws Exception {
         for (StandardDatabaseDialect dialect : StandardDatabaseDialect.values()) {
             String url = switch (dialect) {
                 case POSTGRESQL -> "jdbc:h2:mem:oauth-issuer-pg;MODE=PostgreSQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE";
@@ -71,11 +71,20 @@ class JdbcSchemaMigratorTest {
                 s.execute("""
                         CREATE TABLE clever_oauth_state (
                           id INTEGER PRIMARY KEY,
+                          client_id VARCHAR(4096),
                           authorization_response_iss_required BOOLEAN
                         )
                         """);
-                s.executeUpdate(
-                        "INSERT INTO clever_oauth_state(id,authorization_response_iss_required) VALUES (1,NULL)");
+                s.executeUpdate("""
+                        INSERT INTO clever_oauth_state
+                        (id,client_id,authorization_response_iss_required)
+                        VALUES (1,NULL,NULL)
+                        """);
+                s.executeUpdate("""
+                        INSERT INTO clever_oauth_state
+                        (id,client_id,authorization_response_iss_required)
+                        VALUES (2,'client-2',FALSE)
+                        """);
             }
 
             JdbcMigration migration = new OAuthJdbcModule().migrations(dialect).stream()
@@ -88,15 +97,26 @@ class JdbcSchemaMigratorTest {
 
             try (Connection c1 = ds.getConnection(); Statement s = c1.createStatement();
                  ResultSet rs = s.executeQuery(
-                         "SELECT authorization_response_iss_required FROM clever_oauth_state WHERE id=1")) {
+                         "SELECT id,client_id,authorization_response_iss_required "
+                                 + "FROM clever_oauth_state ORDER BY id")) {
                 assertThat(rs.next()).isTrue();
-                assertThat(rs.getBoolean(1)).isFalse();
+                assertThat(rs.getInt("id")).isEqualTo(2);
+                assertThat(rs.getString("client_id")).isEqualTo("client-2");
+                assertThat(rs.getBoolean("authorization_response_iss_required")).isFalse();
                 assertThat(rs.wasNull()).isFalse();
+                assertThat(rs.next()).isFalse();
             }
             try (Connection c1 = ds.getConnection(); Statement s = c1.createStatement()) {
-                assertThatThrownBy(() -> s.executeUpdate(
-                        "INSERT INTO clever_oauth_state(id,authorization_response_iss_required) VALUES (2,NULL)"))
-                        .isInstanceOf(SQLException.class);
+                assertThatThrownBy(() -> s.executeUpdate("""
+                        INSERT INTO clever_oauth_state
+                        (id,client_id,authorization_response_iss_required)
+                        VALUES (3,NULL,FALSE)
+                        """)).isInstanceOf(SQLException.class);
+                assertThatThrownBy(() -> s.executeUpdate("""
+                        INSERT INTO clever_oauth_state
+                        (id,client_id,authorization_response_iss_required)
+                        VALUES (4,'client-4',NULL)
+                        """)).isInstanceOf(SQLException.class);
             }
         }
     }
