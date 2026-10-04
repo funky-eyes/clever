@@ -39,8 +39,10 @@ public final class ToolPluginBindingJdbcModule implements JdbcStoreModule, JdbcM
                       version BIGINT NOT NULL
                     )
                     """);
-            statement.execute("CREATE INDEX IF NOT EXISTS clever_tool_plugin_binding_ref_idx ON clever_tool_plugin_binding(binding_reference_id)");
-            statement.execute("CREATE INDEX IF NOT EXISTS clever_tool_plugin_binding_resolve_idx ON clever_tool_plugin_binding(team_id,tool_name,priority)");
         }
+        JdbcSchemaMigrator.ensureIndex(connection, "clever_tool_plugin_binding_ref_idx",
+                "clever_tool_plugin_binding", false, "binding_reference_id");
+        JdbcSchemaMigrator.ensureIndex(connection, "clever_tool_plugin_binding_resolve_idx",
+                "clever_tool_plugin_binding", false, "team_id", "tool_name", "priority");
     }
 }
