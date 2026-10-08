@@ -61,16 +61,15 @@ Use an annotated tag whose name binds the frozen Maven version:
 ```bash
 VERSION=0.3.41
 CANONICAL_SHA=<canonical-sha>
-SHORT_SHA=$(printf '%s' "$CANONICAL_SHA" | cut -c1-12)
-TAG="rc-$VERSION-$SHORT_SHA"
+TAG="rc-$VERSION-$CANONICAL_SHA"
 
-git tag -a "$TAG" "$CANONICAL_SHA" -m "Clever $VERSION release candidate $SHORT_SHA"
+git tag -a "$TAG" "$CANONICAL_SHA" -m "Clever $VERSION release candidate $CANONICAL_SHA"
 git push origin "refs/tags/$TAG"
 ```
 
 The **Release Candidate** workflow resolves the checked-out tag to the exact commit and rejects:
 
-- SHA mismatches
+- tag/version/SHA identity mismatches
 - Maven reactor version mismatches
 - any remaining `SNAPSHOT` POM
 - tracked-source mutations during the build
