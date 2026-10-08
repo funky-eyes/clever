@@ -2,7 +2,7 @@
 
 Clever is a Java-native MCP gateway intended to replace the operational role of IBM ContextForge while using a Netty/JVM data plane and MCP `2026-07-28` natively.
 
-The current source is a **0.3 development line**, not a production compatibility release.
+The current source targets the **0.3.41** release.
 
 ## Architecture
 
@@ -47,12 +47,12 @@ Redis is not required. Durable control-plane and extension state use JDBC.
 
 ## Build
 
-The project version is `0.3.0-SNAPSHOT`.
+The project version is `0.3.41`.
 
 ```bash
 mvn clean test
 mvn clean package
-java -jar core/target/clever-core-0.3.0-SNAPSHOT.jar
+java -jar core/target/clever-core-0.3.41.jar
 ```
 
 Native Image is a release gate, not an optional afterthought. The strict path keeps Java source compatibility at release 21 while using a current GraalVM (JDK 23+, CI uses 25) for exact reachability diagnostics:
@@ -115,7 +115,7 @@ Clever exposes ContextForge-shaped `GET /export` and `POST /import` management e
 
 Clever treats gRPC as a first-class JDBC-backed upstream provider without adding Redis or a parallel data plane. Management endpoints are exposed at `GET/POST /grpc`, `GET/PUT/DELETE /grpc/{id}`, `POST /grpc/{id}/reflect`, and `GET /grpc/{id}/methods`, protected by the dedicated `grpc.read`, `grpc.create`, `grpc.update`, `grpc.delete` and invocation permissions. Targets use a strict `host:port` form and are validated by the same outbound `UpstreamTargetPolicy` used elsewhere, so configuration import cannot bypass private-network/allowlist SSRF policy.
 
-Reflection snapshots are durable and version-bound. Only an enabled service with a reachable snapshot whose `configVersion` still matches the current service record contributes methods to MCP. Client-streaming or server-streaming methods are intentionally excluded from the Tool catalog; `0.3.33-dev` exposes unary RPCs only. The projected catalog is bounded to 4096 methods and uses deterministic `grpc_<service>_<method>_<sha256-prefix>` names; collisions fail closed rather than shadowing another Tool.
+Reflection snapshots are durable and version-bound. Only an enabled service with a reachable snapshot whose `configVersion` still matches the current service record contributes methods to MCP. Client-streaming or server-streaming methods are intentionally excluded from the Tool catalog; `0.3.41` exposes unary RPCs only. The projected catalog is bounded to 4096 methods and uses deterministic `grpc_<service>_<method>_<sha256-prefix>` names; collisions fail closed rather than shadowing another Tool.
 
 The MCP surface preserves two authorization layers. Normal `tools/list` / `tools/call` authorization still applies, and the gRPC provider independently requires `grpc.read` for discovery and `grpc.invoke` for execution against the service visibility/owner/team scope. gRPC status failures are converted to Tool errors without copying upstream status descriptions, credentials, metadata values or arbitrary exception text into the downstream result.
 
