@@ -54,7 +54,7 @@ Do not override `CleanerJava25` back to build-time merely because older Netty na
 
 ## Release gate and unresolved QUIC evidence
 
-The previous GraalVM 25.0 Native smoke failed at Netty 4.2.18.Final QUIC JNI lookup (`java.net.Inet4Address.getByAddress(byte[])`). The current JNI metadata workaround has **not** been proven to resolve that failure. Treat the issue as an open release blocker until GraalVM 25.4 exact-candidate binary smoke provides a passing record. Do not disable HTTP/3 or suppress JNI failure checks to force a green result.
+Recent Native evidence is **not GA green**. Under GraalVM 25.0 the strict smoke failed in Netty 4.2.18.Final QUIC JNI lookup (`java.net.Inet4Address.getByAddress(byte[])`); the workaround has not been proven by a complete passing smoke. Under GraalVM 25.4, workflow run `37736439726` passed the Java 25 full suite and Native compilation, but strict smoke failed at Logback `ch.qos.logback.core.encoder.Encoder#valueOf(String)` with a missing reflection registration. Both remain release-time investigation points; fixing the first observed failure does not prove the later HTTP/3 path. Do not disable HTTP/3 or suppress reflection/JNI failure checks to force a green result.
 
 A release is not native-image ready until a clean environment runs the complete Maven/JUnit reactor and a GraalVM Native Image build, starts the produced executable under `-XX:MissingRegistrationReportingMode=Exit`, and exercises at least storage provider discovery + real MySQL, local/federated MCP list/call, OAuth, REST/OpenAPI Tool execution, HTTP/1.1 plus configured Netty native transports, TLS, OTLP HTTP and Console resource serving.
 
