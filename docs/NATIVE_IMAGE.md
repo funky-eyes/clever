@@ -27,7 +27,23 @@ Clever compiles Java sources exclusively for Java 25 (`--release 25`); JDK 21 by
 ./scripts/build-native.sh
 ```
 
-The script requires Maven 3.6+, GraalVM JDK 25 with `native-image`, and refuses other Java major versions. It runs metadata/inventory checks and builds the Maven `native` profile. Native Build Tools uses the GraalVM Reachability Metadata Repository and exact reachability mode. The JVM full suite is run once on the same GraalVM JDK 25 toolchain before reusing its output for the Native build.
+The script requires Maven 3.6+, GraalVM JDK 25 with `native-image`, and refuses other Java major versions. It runs metadata/inventory checks and builds the Maven `native` profile. Native Build Tools uses the GraalVM Reachability Metadata Repository and exact reachability mode. **Do not run this script during ordinary development.**
+
+## Oracle GraalVM Skill and development preflight
+
+Development agents should follow the [official Oracle GraalVM Skill](https://github.com/oracle/skills/blob/6c57a52588c2a68e261ff0542b8fde80fd2b9c42/graal/SKILL.md), selecting the linked Maven Native Build Tools, Reachability Metadata, or Troubleshooting guidance as needed. The skill is an external source; `AGENTS.md` pins its reviewed upstream revision.
+
+The automatic **GraalVM 25 JVM and Native Static Checks** workflow runs on development PRs and `main`:
+
+```sh
+./scripts/check-native-image-metadata.sh
+./scripts/check-native-image-dynamic-features.py
+mvn -B -ntp test
+```
+
+These checks are inexpensive preflight evidence and do **not** create or execute a Native Image binary. **Storage Matrix** independently runs focused PostgreSQL/MySQL acceptance tests. Do not restore a Native compilation trigger to development PRs or `main` pushes.
+
+The **Native Image (Manual Diagnostics)** workflow can be manually invoked for GA investigations and does not rerun the JVM full suite. The **Release Candidate** workflow performs the final complete JVM/real-database acceptance once, JVM artifact smoke, Native Image build and strict binary smoke against the canonical release candidate. Only the RC artifacts can be published as GA; manual diagnostic artifacts are not release artifacts.
 
 
 ### Netty class initialization on GraalVM 25
@@ -36,7 +52,9 @@ Clever initializes `io.netty` at runtime. Netty 4.2 creates `InternalLogger` sin
 
 Do not override `CleanerJava25` back to build-time merely because older Netty native-image metadata did so. Netty 4.2.17's Java 25 cleaner path relies on runtime probing, and upstream is tracking the build-time-initialization incompatibility in [netty/netty#17172](https://github.com/netty/netty/issues/17172). Any future narrowing of `--initialize-at-run-time=io.netty` must pass the complete exact-reachability Native Image build and startup smoke gate.
 
-## Release gate
+## Release gate and unresolved QUIC evidence
+
+The previous GraalVM 25.0 Native smoke failed at Netty 4.2.18.Final QUIC JNI lookup (`java.net.Inet4Address.getByAddress(byte[])`). The current JNI metadata workaround has **not** been proven to resolve that failure. Treat the issue as an open release blocker until GraalVM 25.4 exact-candidate binary smoke provides a passing record. Do not disable HTTP/3 or suppress JNI failure checks to force a green result.
 
 A release is not native-image ready until a clean environment runs the complete Maven/JUnit reactor and a GraalVM Native Image build, starts the produced executable under `-XX:MissingRegistrationReportingMode=Exit`, and exercises at least storage provider discovery + real MySQL, local/federated MCP list/call, OAuth, REST/OpenAPI Tool execution, HTTP/1.1 plus configured Netty native transports, TLS, OTLP HTTP and Console resource serving.
 

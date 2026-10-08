@@ -63,6 +63,8 @@ Clever requires **GraalVM JDK 25** for development, compilation, JVM tests, and 
 
 See `docs/NATIVE_IMAGE.md`. A source change that adds reflection, dynamic proxies, ServiceLoader use, runtime class loading, JNI or runtime bytecode generation must update/review the native reachability contract in the same change.
 
+**CI policy:** Normal PR and `main` commits run the GraalVM 25.4 full JVM suite **once**, focused real-database acceptance, and fast Native Image metadata/dynamic-feature checks. They **never** compile a Native Image binary. The `Native Image (Manual Diagnostics)` workflow is opt-in; the exact-candidate `Release Candidate` workflow runs the Native build and strict HTTP/3/MySQL/TLS smoke only at GA preparation. See `AGENTS.md` for the pinned Oracle GraalVM Skill development rules and `docs/release-candidate.md` for the release process.
+
 ## Important runtime configuration
 
 Common settings include:

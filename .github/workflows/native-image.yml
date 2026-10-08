@@ -1,10 +1,6 @@
-name: Native Image
+name: Native Image (Manual Diagnostics)
 
 on:
-  push:
-    branches: [main]
-  pull_request:
-    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -12,7 +8,7 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   native-image:
@@ -43,12 +39,12 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           cache: maven
 
-      - name: Run full JVM suite on GraalVM 25
-        run: mvn -B -ntp test
+      - name: Validate static native contracts
+        run: |
+          ./scripts/check-native-image-metadata.sh
+          ./scripts/check-native-image-dynamic-features.py
 
-      - name: Build Native Image
-        env:
-          CLEVER_REUSE_JVM_TEST_OUTPUT: '1'
+      - name: Build Native Image on demand
         run: ./scripts/build-native.sh
 
       - name: Smoke native executable against real MySQL

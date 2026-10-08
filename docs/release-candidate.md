@@ -18,12 +18,14 @@ The final release tree must contain no `-SNAPSHOT` Maven version.
 
 ## 2. Validate the final development tree
 
-The final development HEAD must pass both automatic gates on the exact SHA:
+The final development HEAD must pass both **automatic, Native-build-free** gates on the exact SHA:
 
-- **Storage Matrix** — real PostgreSQL and MySQL acceptance/migration coverage.
-- **Native Image** — one full JVM suite on GraalVM JDK 25.4, followed by the Native Image build on the *same* toolchain and strict Native smoke with missing-registration failures fatal. JDK 21 is unsupported.
+- **GraalVM 25 JVM and Native Static Checks** — full JVM/JUnit reactor once on GraalVM JDK 25.4, plus checked Native Image metadata and dynamic-feature inventory. No `native-image` compilation.
+- **Storage Matrix** — focused real PostgreSQL/MySQL acceptance and migration coverage, without repeating the JVM full suite.
 
-Do not normalize history or create an RC tag while either gate is red.
+The **Native Image (Manual Diagnostics)** workflow is `workflow_dispatch` only. Do not run it on routine commits, on `pull_request` or on `main` pushes. It is optional for targeted release investigations, not a prerequisite to ordinary development. Full Native Image build and runtime smoke are reserved for the exact release candidate gate.
+
+Do not normalize history or create an RC tag while either automatic gate is red.
 
 ## 3. Create the canonical commit
 
@@ -50,7 +52,7 @@ test "$(git rev-parse "$CANONICAL_SHA^")" = "$BASE_SHA"
 
 A tree mismatch is a release blocker. Do not rebuild the tree while normalizing commit history.
 
-Force-update only the validation branch to the canonical commit, then require Storage Matrix and Native Image to pass again on the canonical SHA. The validation PR remains draft and must not be merged.
+Force-update only the validation branch to the canonical commit, then require both automatic gates (**GraalVM 25 JVM and Native Static Checks** and **Storage Matrix**) to pass again on the canonical SHA. No automatic Native Image build runs on this branch update. The validation PR remains draft and must not be merged.
 
 ## 4. Trigger the exact-candidate gate
 
@@ -67,7 +69,9 @@ git tag -a "$TAG" "$CANONICAL_SHA" -m "Clever $VERSION release candidate $CANONI
 git push origin "refs/tags/$TAG"
 ```
 
-The **Release Candidate** workflow resolves the checked-out tag to the exact commit and rejects:
+The **Release Candidate** workflow is the **sole source of GA Native binaries**: the `rc-*` tag is created only when ready for GA validation, not during iterative PR development. Do not also manually dispatch the RC workflow for the same candidate, or invoke manual Native diagnostics unless diagnosing a real issue.
+
+The release workflow runs full JVM and cross-database acceptance, packaged JVM smoke, then a single GraalVM 25 Native build and strict runtime smoke on the exact candidate. It resolves the checked-out tag to the exact commit and rejects:
 
 - tag/version/SHA identity mismatches
 - Maven reactor version mismatches
