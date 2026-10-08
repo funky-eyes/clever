@@ -14,8 +14,8 @@ MAJOR=${VERSION#1.}; MAJOR=${MAJOR%%.*}
 case "$VENDOR" in *GraalVM*|*Oracle*) ;; *)
   if ! "$NATIVE_IMAGE" --version 2>&1 | grep -qi graal; then echo "GraalVM toolchain is required (vendor=$VENDOR)" >&2; exit 2; fi;;
 esac
-if [ "$MAJOR" -lt 23 ]; then
-  echo "Strict native gate requires GraalVM JDK 23+ for exact reachability metadata (found $VERSION)" >&2; exit 2
+if [ "$MAJOR" != "25" ]; then
+  echo "Clever Native Image requires GraalVM JDK 25 (found $VERSION)" >&2; exit 2
 fi
 MVN=$(command -v mvn || true)
 if [ -z "$MVN" ]; then echo "Maven 3.6+ is required" >&2; exit 2; fi

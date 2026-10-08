@@ -21,13 +21,13 @@ The JDBC observability layer uses JDK proxies around exactly `Connection`, `Stat
 
 ## Canonical build
 
-Clever compiles Java sources for release 21. The strict Native Image gate intentionally uses GraalVM JDK 23+ because exact reachability diagnostics are only available on current GraalVM lines. CI currently uses GraalVM 25.
+Clever compiles Java sources exclusively for Java 25 (`--release 25`); JDK 21 bytecode/runtime compatibility is no longer a release objective. JVM tests, real-database acceptance, and strict Native Image builds all use GraalVM JDK 25. The release toolchain is the GraalVM 25.4 innovation line; exact patch/build identifiers are recorded as release provenance.
 
 ```bash
 ./scripts/build-native.sh
 ```
 
-The script requires Maven 3.6+, GraalVM with `native-image`, and GraalVM JDK 23+. It runs metadata/inventory checks and builds the Maven `native` profile. Native Build Tools uses the GraalVM Reachability Metadata Repository and exact reachability mode.
+The script requires Maven 3.6+, GraalVM JDK 25 with `native-image`, and refuses other Java major versions. It runs metadata/inventory checks and builds the Maven `native` profile. Native Build Tools uses the GraalVM Reachability Metadata Repository and exact reachability mode. The JVM full suite is run once on the same GraalVM JDK 25 toolchain before reusing its output for the Native build.
 
 
 ### Netty class initialization on GraalVM 25
