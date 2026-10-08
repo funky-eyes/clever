@@ -2,9 +2,11 @@
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 META="$ROOT/core/src/main/resources/META-INF/native-image/icu.funkye/clever/reachability-metadata.json"
-python3 - "$META" "$ROOT/core/src/main/java" <<'PY'
+JNI="$ROOT/core/src/main/resources/META-INF/native-image/icu.funkye/clever/jni-config.json"
+python3 - "$META" "$JNI" "$ROOT/core/src/main/java" <<'PY'
 import json, pathlib, re, sys
 p = pathlib.Path(sys.argv[1])
+jni_path = pathlib.Path(sys.argv[2])
 data = json.loads(p.read_text())
 reflection = data.get("reflection", [])
 actual = set()
@@ -27,7 +29,23 @@ reflection_types = {
     for item in reflection
     if isinstance(item, dict) and isinstance(item.get("type"), str)
 }
-source_root = pathlib.Path(sys.argv[2])
+jni = json.loads(jni_path.read_text())
+jni_methods = {
+    (item.get("name"), method.get("name"), tuple(method.get("parameterTypes", [])))
+    for item in jni
+    if isinstance(item, dict)
+    for method in item.get("methods", [])
+    if isinstance(method, dict)
+}
+required_jni_methods = {
+    ("java.net.InetAddress", "getByAddress", ("byte[]",)),
+    ("java.net.Inet4Address", "getByAddress", ("byte[]",)),
+}
+missing_jni_methods = required_jni_methods - jni_methods
+if missing_jni_methods:
+    raise SystemExit("missing Netty QUIC JNI registrations: " + str(sorted(missing_jni_methods)))
+
+source_root = pathlib.Path(sys.argv[3])
 handler_bases = (
     "ChannelInboundHandlerAdapter",
     "ChannelOutboundHandlerAdapter",
