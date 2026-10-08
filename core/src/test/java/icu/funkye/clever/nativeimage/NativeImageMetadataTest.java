@@ -43,6 +43,15 @@ class NativeImageMetadataTest {
     }
 
     @Test
+    void nettyQuicInheritedJniLookupIsExplicitlyRegistered() throws IOException {
+        String metadata = resource("jni-config.json");
+        assertTrue(metadata.contains("java.net.InetAddress"));
+        assertTrue(metadata.contains("java.net.Inet4Address"));
+        assertTrue(metadata.contains("getByAddress"));
+        assertTrue(metadata.contains("byte[]"));
+    }
+
+    @Test
     void outboundUrlProtocolsAreEnabled() throws IOException {
         String properties = resource("native-image.properties");
         assertTrue(properties.contains("--enable-url-protocols=http,https"));
