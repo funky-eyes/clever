@@ -53,6 +53,15 @@
       "glob": "META-INF/services/**"
     },
     {
+      "glob": "logback-test.scmo"
+    },
+    {
+      "glob": "logback.scmo"
+    },
+    {
+      "glob": "logback-test.xml"
+    },
+    {
       "glob": "logback.xml"
     },
     {

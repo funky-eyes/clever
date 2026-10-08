@@ -62,7 +62,15 @@ if missing_reflection_types:
 
 resources = data.get("resources", [])
 globs = {x.get("glob") for x in resources if isinstance(x, dict)}
-for required in ("META-INF/services/**", "logback.xml", "static/**"):
+required_resources = (
+    "META-INF/services/**",
+    "logback-test.scmo",
+    "logback.scmo",
+    "logback-test.xml",
+    "logback.xml",
+    "static/**",
+)
+for required in required_resources:
     if required not in globs:
         raise SystemExit(f"missing resource glob: {required}")
 if "**/**.sql" in globs:

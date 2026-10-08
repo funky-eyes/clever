@@ -35,6 +35,9 @@ class NativeImageMetadataTest {
         String metadata = resource("reachability-metadata.json");
         assertTrue(metadata.contains("META-INF/services/**"));
         assertFalse(metadata.contains("**/**.sql"));
+        assertTrue(metadata.contains("logback-test.scmo"));
+        assertTrue(metadata.contains("logback.scmo"));
+        assertTrue(metadata.contains("logback-test.xml"));
         assertTrue(metadata.contains("logback.xml"));
         assertTrue(metadata.contains("static/**"));
     }
