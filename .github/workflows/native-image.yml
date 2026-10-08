@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   native-image:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     services:
       mysql:
@@ -35,23 +35,16 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Set up JDK 21 for JVM gate
-        uses: actions/setup-java@v4
+      - name: Set up GraalVM 25.4
+        uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173 # v1
         with:
-          distribution: temurin
-          java-version: '21'
+          version: '25.4'
+          distribution: graalvm
+          github-token: ${{ secrets.GITHUB_TOKEN }}
           cache: maven
 
-      - name: Run JVM tests on supported baseline
+      - name: Run full JVM suite on GraalVM 25
         run: mvn -B -ntp test
-
-      - name: Set up GraalVM 25 for Native Image
-        uses: graalvm/setup-graalvm@v1
-        with:
-          java-version: '25'
-          distribution: 'graalvm'
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          cache: 'maven'
 
       - name: Build Native Image
         env:

@@ -55,7 +55,7 @@ mvn clean package
 java -jar core/target/clever-core-0.3.0-SNAPSHOT.jar
 ```
 
-Native Image is a release gate, not an optional afterthought. The strict path keeps Java source compatibility at release 21 while using a current GraalVM (JDK 23+, CI uses 25) for exact reachability diagnostics:
+Clever requires **GraalVM JDK 25** for development, compilation, JVM tests, and Native Image (CI uses the GraalVM **25.4** innovation release line). Maven compiles with `--release 25`; JDK 21 is no longer supported. Native Image remains a mandatory release gate with strict reachability diagnostics:
 
 ```bash
 ./scripts/build-native.sh

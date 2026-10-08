@@ -21,7 +21,7 @@ The final release tree must contain no `-SNAPSHOT` Maven version.
 The final development HEAD must pass both automatic gates on the exact SHA:
 
 - **Storage Matrix** — real PostgreSQL and MySQL acceptance/migration coverage.
-- **Native Image** — full JVM suite on Java 21, GraalVM 25 Native Image build, and strict Native smoke with missing-registration failures fatal.
+- **Native Image** — one full JVM suite on GraalVM JDK 25.4, followed by the Native Image build on the *same* toolchain and strict Native smoke with missing-registration failures fatal. JDK 21 is unsupported.
 
 Do not normalize history or create an RC tag while either gate is red.
 
@@ -73,7 +73,7 @@ The **Release Candidate** workflow resolves the checked-out tag to the exact com
 - Maven reactor version mismatches
 - any remaining `SNAPSHOT` POM
 - tracked-source mutations during the build
-- Java 21 JVM/real-database acceptance failures
+- GraalVM JDK 25 JVM/real-database acceptance failures
 - packaged shaded-JAR startup failures
 - Native Image build/smoke failures
 - missing Native reachability metadata
