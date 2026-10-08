@@ -89,13 +89,11 @@ jobs:
           else
             expected_sha="$actual_sha"
             expected_version="$actual_version"
-            case "$GITHUB_REF_NAME" in
-              "rc-$actual_version"-*) ;;
-              *)
-                echo "release-candidate tag must match rc-$actual_version-*" >&2
-                exit 1
-                ;;
-            esac
+            expected_tag="rc-$actual_version-$actual_sha"
+            if [ "$GITHUB_REF_NAME" != "$expected_tag" ]; then
+              echo "release-candidate tag mismatch: expected=$expected_tag actual=$GITHUB_REF_NAME" >&2
+              exit 1
+            fi
           fi
 
           case "$expected_sha" in
