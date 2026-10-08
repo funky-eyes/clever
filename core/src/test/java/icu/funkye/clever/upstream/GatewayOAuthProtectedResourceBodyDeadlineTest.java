@@ -18,6 +18,10 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterEach;
@@ -34,39 +38,46 @@ class GatewayOAuthProtectedResourceBodyDeadlineTest {
 
     @Test
     void successfulMetadataBodyCannotOutliveRequestDeadline() throws Exception {
+        CountDownLatch headersSent = new CountDownLatch(1);
+        CountDownLatch releaseBody = new CountDownLatch(1);
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         int port = server.getAddress().getPort();
         String resource = "http://127.0.0.1:" + port;
         String body = metadata(resource, "https://issuer.example");
-        server.createContext("/.well-known/oauth-protected-resource", exchange -> slowBody(exchange, 200, body, 1500));
+        server.createContext("/.well-known/oauth-protected-resource",
+                exchange -> blockedBody(exchange, 200, body, headersSent, releaseBody));
         server.start();
 
-        long started = System.nanoTime();
-        assertThatThrownBy(() -> resolver(Duration.ofMillis(250), 1024 * 1024, 0)
-                .resolveForAuthorization(gateway(resource), oauthConfig()))
+        Throwable failure = invokeWhileBodyBlocked(
+                () -> resolver(Duration.ofMillis(250), 1024 * 1024, 0)
+                        .resolveForAuthorization(gateway(resource), oauthConfig()),
+                headersSent, releaseBody);
+        assertThat(failure)
                 .isInstanceOf(McpServiceException.class)
                 .hasMessageContaining("Unable to discover OAuth Protected Resource Metadata");
-        assertThat(elapsedMillis(started)).isLessThan(1200);
     }
 
     @Test
     void retryableResponseBodyIsAlsoBoundByTheFullRequestDeadline() throws Exception {
+        CountDownLatch headersSent = new CountDownLatch(1);
+        CountDownLatch releaseBody = new CountDownLatch(1);
         AtomicInteger requests = new AtomicInteger();
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         int port = server.getAddress().getPort();
         String resource = "http://127.0.0.1:" + port;
         server.createContext("/.well-known/oauth-protected-resource", exchange -> {
             requests.incrementAndGet();
-            slowBody(exchange, 503, "{\"retry\":true}", 1500);
+            blockedBody(exchange, 503, "{\"retry\":true}", headersSent, releaseBody);
         });
         server.start();
 
-        long started = System.nanoTime();
-        assertThatThrownBy(() -> resolver(Duration.ofMillis(250), 1024 * 1024, 1)
-                .resolveForAuthorization(gateway(resource), oauthConfig()))
+        Throwable failure = invokeWhileBodyBlocked(
+                () -> resolver(Duration.ofMillis(250), 1024 * 1024, 1)
+                        .resolveForAuthorization(gateway(resource), oauthConfig()),
+                headersSent, releaseBody);
+        assertThat(failure)
                 .isInstanceOf(McpServiceException.class)
                 .hasMessageContaining("Unable to discover OAuth Protected Resource Metadata");
-        assertThat(elapsedMillis(started)).isLessThan(1200);
         assertThat(requests.get()).isEqualTo(1);
     }
 
@@ -108,18 +119,40 @@ class GatewayOAuthProtectedResourceBodyDeadlineTest {
         return "{\"resource\":\"" + resource + "\",\"authorization_servers\":[\"" + issuer + "\"]}";
     }
 
-    private static void slowBody(HttpExchange exchange, int status, String body, long delayMillis) throws IOException {
+    private static void blockedBody(HttpExchange exchange, int status, String body,
+                                    CountDownLatch headersSent, CountDownLatch releaseBody) throws IOException {
         byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
         exchange.getResponseHeaders().set("Content-Type", "application/json");
         exchange.sendResponseHeaders(status, bytes.length);
         exchange.getResponseBody().flush();
+        headersSent.countDown();
         try {
-            Thread.sleep(delayMillis);
+            releaseBody.await(5, TimeUnit.SECONDS);
             exchange.getResponseBody().write(bytes);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         } finally {
             exchange.close();
+        }
+    }
+
+    private static Throwable invokeWhileBodyBlocked(CheckedCall call, CountDownLatch headersSent,
+                                                     CountDownLatch releaseBody) throws Exception {
+        try (ExecutorService executor = Executors.newSingleThreadExecutor()) {
+            Future<Throwable> result = executor.submit(() -> {
+                try {
+                    call.run();
+                    return null;
+                } catch (Throwable failure) {
+                    return failure;
+                }
+            });
+            assertThat(headersSent.await(2, TimeUnit.SECONDS)).isTrue();
+            try {
+                return result.get(1200, TimeUnit.MILLISECONDS);
+            } finally {
+                releaseBody.countDown();
+            }
         }
     }
 
@@ -131,7 +164,8 @@ class GatewayOAuthProtectedResourceBodyDeadlineTest {
         exchange.close();
     }
 
-    private static long elapsedMillis(long startedNanos) {
-        return TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNanos);
+    @FunctionalInterface
+    private interface CheckedCall {
+        void run() throws Exception;
     }
 }
