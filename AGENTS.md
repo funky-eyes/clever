@@ -23,6 +23,14 @@ These are external Oracle sources, not locally installed or vendored Skills. The
 - Use Ant Design `6.6.5` for every existing interactive console widget; do not reintroduce handwritten native HTML controls or competing component libraries.
 - Keep `console/src/main/frontend/package-lock.json` committed. Never replace Maven `npm ci` with `npm install` in release builds; validate the installed Ant Design version at build time.
 
+## Distribution contract
+
+- Use `distribution/package.py` to assemble distinct `jvm` and `aot` linux-amd64 tarballs from **already verified** candidate binaries; the packaging tool must not compile either payload.
+- Preserve a common `bin/clever` run/start/stop/restart/status interface, `conf/`, `lib/`, `meta/`, `data/`, `logs/`, and `run/` layout. Do not embed plaintext secrets or user production configuration.
+- Every candidate tarball must carry frozen version, exact Git SHA/tree, runtime and binary checksum provenance, deterministic archive metadata, and a fail-closed verifier. The AOT tarball must never masquerade as a JVM package or vice versa.
+- Do not consider a distribution public-GA publishable until the project's own LICENSE and required third-party notices are included. The repo does not currently have such legal material.
+- Packaging tests belong to the stdlib JVM contract gate; no routine JVM/Storage Matrix job may build Native Image.
+
 ## Everyday changes — no native binary build
 
 1. Prefer static dispatch, explicit registries and `ServiceLoader`; avoid unconstrained runtime class loading, reflection or bytecode generation.

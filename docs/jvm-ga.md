@@ -39,13 +39,31 @@ The RC identity preflight reads checked-out POM XML and Git ref metadata using P
 
 The workflow **must not run Native Image** or package any native executable. The later Native GA workflow stays separate.
 
+## JVM and AOT deployment packages
+
+A Seata-style `distribution/` facility assembles **two distinct** Linux-amd64
+installable archives from exact candidate inputs, preserving the same launch
+script, non-secret configuration template and operations layout. JVM ships its
+Java 25 shaded JAR under `lib/`; AOT ships the platform-specific executable
+under `bin/`, without requiring a Java runtime. See
+`distribution/README.md` for packaging, independent verification and operator
+commands. Distribution assembly never rebuilds release binaries and cannot
+substitute for the independent JVM or Native Image smoke.
+
+The package format is currently an internal release candidate capability;
+official publication additionally requires an approved Clever LICENSE and
+NOTICE covering applicable dependencies. Neither Seata's NOTICE nor its third-party licenses
+automatically apply to Clever. The `--release-grade` packaging mode enforces
+that at least the root LICENSE exists before public issuance.
+
 ## Artifacts and promotion
 
-Exact uploaded JVM RC artifacts consist of only:
+Exact uploaded JVM RC assets are four files:
 
 - `clever-core-0.3.41.jar`
+- `clever-0.3.41-jvm-linux-amd64.tar.gz` — Seata-style, installable JVM distribution
 - `jvm-candidate.txt` — SHA, tree, frozen Maven version, JVM runtime, Netty and Ant Design 6.6.5 versions, pinned HTTP/3 probe and toolchains/DB images
-- `jvm-checksums.sha256` — digests for the JAR and provenance
+- `jvm-checksums.sha256` — digests for the JAR, provenance and JVM deployment tarball
 
 After downloading the exact run's files, independently verify:
 
@@ -62,7 +80,7 @@ The verifier rejects unexpected files, symlinks, missing checksums, wrong identi
 
 **JVM RC artifact carrier:** GitHub Draft Release assets replace the Actions upload-artifact step, which previously failed due to the shared Actions/Packages storage quota. After all runtime and structural gates succeed, the workflow creates an exact-SHA lightweight `candidate-jvm-0.3.41-<SHA>` tag and an **unpublished** draft prerelease with exactly the three files above. The tag prefix triggers neither JVM nor Native RC. The workflow requires `GITHUB_TOKEN` with `contents: write` only for RC operations; the release is never automatically published. `gh release create --verify-tag` prevents targeting a different default-branch commit.
 
-The RC verifies the tag ref against the canonical SHA, rejects a published release, checks the asset inventory, uploaded states, sizes and GitHub-recorded SHA-256 digests, then **re-downloads all three assets** and reruns the independent JAR/provenance/checksum verifier. If any check fails, the release remains a draft and JVM GA stays blocked. An already-existing candidate tag is not silently overwritten.
+The RC verifies the tag ref against the canonical SHA, rejects a published release, checks the asset inventory, uploaded states, sizes and GitHub-recorded SHA-256 digests, then **re-downloads all four assets** and reruns the independent JAR/provenance/checksum and distribution verifiers. If any check fails, the release remains a draft and JVM GA stays blocked. An already-existing candidate tag is not silently overwritten.
 
 For final JVM promotion, independently re-download and verify the draft assets, check their SHA-256 digests and tag commit identity, and require the exact-candidate workflow to be green. Only then fast-forward `main`, create the formal `v0.3.41` tag and publish **the identical JAR bytes without rebuilding**. Draft assets remain mutable until promotion, so repeat the integrity check immediately before publishing. Neither this draft nor its candidate tag represents a GA release.
 

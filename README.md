@@ -30,6 +30,25 @@ Linux transport preference is `io_uring -> epoll -> NIO`; other platforms fall b
 
 Generated console assets are never committed into `core/src`; the console JAR is unpacked into `core/target/classes/static` during the Maven build.
 
+## Binary distributions
+
+Following the Apache Seata 2.x `distribution` layout, Clever provides one
+operator interface for two future installable packages:
+
+- `clever-<version>-jvm-linux-amd64.tar.gz`: Java 25 shaded JAR, launcher, non-secret configuration template and runtime directories
+- `clever-<version>-aot-linux-amd64.tar.gz`: GraalVM Native Image, the same launcher and configuration contract, without a Java runtime
+
+The distribution generator packages **already-tested exact-candidate binaries**
+and never rebuilds a JAR or Native Image. Its archive checker rejects inconsistent
+SHA/tree/version, wrong runtime payloads, unexpected tar members and changed
+permissions. See [distribution/README.md](distribution/README.md).
+
+**Publishing is separate from packaging.** The current repository lacks an
+approved root LICENSE and third-party NOTICE materials. Before a public binary
+release, the project owner must supply the chosen legal files and run the
+`--release-grade` gate. JVM RC success does not waive the independent Native
+Image runtime GA gate.
+
 ## MCP stance
 
 The downstream data plane targets `2026-07-28` directly:

@@ -1,0 +1,149 @@
+#!/bin/sh
+# Identical operator interface for Linux JVM and GraalVM AOT distributions.
+set -eu
+umask 077
+ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
+KIND=$(cat "$ROOT/meta/runtime")
+case "$KIND" in jvm|aot) ;; *) echo "invalid distribution runtime" >&2; exit 2;; esac
+RUN_DIR="$ROOT/run"
+LOG_DIR="$ROOT/logs"
+PID_FILE="$RUN_DIR/clever.pid"
+LOCK="$RUN_DIR/.clever.lock"
+JAR="$ROOT/lib/clever-core.jar"
+NATIVE="$ROOT/bin/clever-server"
+
+usage() {
+  echo "Usage: bin/clever {run|start|stop|restart|status} [application arguments]"
+  exit 2
+}
+operation=${1:-}
+[ -n "$operation" ] || usage
+shift
+
+# PID reuse fence plus command identity; never terminate an unrelated process.
+owned_pid() {
+  [ -f "$PID_FILE" ] || return 1
+  read -r pid stamp < "$PID_FILE" || return 1
+  case "$pid" in ''|*[!0-9]*) return 1;; esac
+  case "$stamp" in ''|*[!0-9]*) return 1;; esac
+  [ -r "/proc/$pid/stat" ] && [ -r "/proc/$pid/cmdline" ] || return 1
+  current_stamp=$(awk '{print $22}' "/proc/$pid/stat") || return 1
+  current_state=$(awk '{print $3}' "/proc/$pid/stat") || return 1
+  [ "$stamp" = "$current_stamp" ] && [ "$current_state" != Z ] || return 1
+  if [ "$KIND" = jvm ]; then
+    tr '\000' '\n' < "/proc/$pid/cmdline" | grep -Fqx -- "$JAR"
+  else
+    tr '\000' '\n' < "/proc/$pid/cmdline" | grep -Fqx -- "$NATIVE"
+  fi
+}
+
+load_environment() {
+  if [ -e "$ROOT/conf/clever.env" ]; then
+    [ ! -L "$ROOT/conf/clever.env" ] && [ -f "$ROOT/conf/clever.env" ] || {
+      echo "conf/clever.env must be a regular non-symlink file" >&2
+      exit 2
+    }
+    # Environment file contains secrets; reject any group/world access.
+    if [ -n "$(find "$ROOT/conf/clever.env" -perm /077 -print)" ]; then
+      echo "conf/clever.env must be private to its owner (chmod 600)" >&2
+      exit 2
+    fi
+    # This file is trusted shell syntax owned by the deploying administrator.
+    set -a
+    . "$ROOT/conf/clever.env"
+    set +a
+  fi
+  JAVA_CMD=${CLEVER_JAVA:-}
+  if [ -z "$JAVA_CMD" ]; then
+    if [ -n "${JAVA_HOME:-}" ]; then
+      JAVA_CMD="$JAVA_HOME/bin/java"
+    else
+      JAVA_CMD=$(command -v java || true)
+    fi
+  fi
+  if [ "$KIND" = jvm ]; then
+    [ -n "$JAVA_CMD" ] && [ -x "$JAVA_CMD" ] && [ -s "$JAR" ] || {
+      echo "JVM distribution requires a runnable Java 25 command and lib/clever-core.jar" >&2
+      exit 2
+    }
+  else
+    [ -x "$NATIVE" ] || { echo "AOT executable not found or not executable" >&2; exit 2; }
+  fi
+}
+
+run_foreground() {
+  load_environment
+  cd "$ROOT"
+  if [ "$KIND" = jvm ]; then
+    exec "$JAVA_CMD" -jar "$JAR" "$@"
+  else
+    exec "$NATIVE" "$@"
+  fi
+}
+
+start_background() {
+  [ "$#" -eq 0 ] || { echo "start does not accept application arguments; use 'run'" >&2; exit 2; }
+  mkdir -p "$RUN_DIR" "$LOG_DIR" "$ROOT/data"
+  if ! mkdir "$LOCK" 2>/dev/null; then
+    echo "another Clever lifecycle operation is in progress; inspect $LOCK" >&2
+    exit 2
+  fi
+  trap 'rmdir "$LOCK" 2>/dev/null || true' EXIT HUP INT TERM
+  if owned_pid; then
+    echo "Clever is already running (pid $pid)"
+    return 0
+  fi
+  rm -f "$PID_FILE"
+  load_environment
+  if [ "$KIND" = jvm ]; then
+    ( cd "$ROOT"; nohup "$JAVA_CMD" -jar "$JAR" >> "$LOG_DIR/clever.log" 2>&1 < /dev/null & echo "$!" > "$RUN_DIR/clever.pid.pending" )
+  else
+    ( cd "$ROOT"; nohup "$NATIVE" >> "$LOG_DIR/clever.log" 2>&1 < /dev/null & echo "$!" > "$RUN_DIR/clever.pid.pending" )
+  fi
+  read -r pid < "$RUN_DIR/clever.pid.pending"
+  rm -f "$RUN_DIR/clever.pid.pending"
+  case "$pid" in ''|*[!0-9]*) echo "failed to start Clever" >&2; return 1;; esac
+  stamp=$(awk '{print $22}' "/proc/$pid/stat" 2>/dev/null || true)
+  [ -n "$stamp" ] || { echo "Clever exited before startup; see logs/clever.log" >&2; return 1; }
+  printf '%s %s\n' "$pid" "$stamp" > "$PID_FILE"
+  sleep 1
+  if ! owned_pid; then
+    rm -f "$PID_FILE"
+    echo "Clever exited during startup; see logs/clever.log" >&2
+    return 1
+  fi
+  echo "Clever started (pid $pid); logs/clever.log"
+}
+
+stop_background() {
+  [ "$#" -eq 0 ] || usage
+  if ! owned_pid; then
+    echo "Clever is not running" >&2
+    return 3
+  fi
+  kill -TERM "$pid"
+  i=0
+  while [ "$i" -lt 30 ]; do
+    if ! owned_pid; then
+      rm -f "$PID_FILE"
+      echo "Clever stopped"
+      return 0
+    fi
+    sleep 1
+    i=$((i + 1))
+  done
+  echo "Clever did not stop within 30 seconds; SIGKILL was NOT sent" >&2
+  return 1
+}
+
+case "$operation" in
+  run) run_foreground "$@";;
+  start) start_background "$@";;
+  stop) stop_background "$@";;
+  restart) stop_background "$@" || { [ "$?" -eq 3 ] || exit 1; }; start_background;;
+  status)
+    [ "$#" -eq 0 ] || usage
+    if owned_pid; then echo "Clever running (pid $pid)"; else echo "Clever not running"; exit 3; fi
+    ;;
+  *) usage;;
+esac

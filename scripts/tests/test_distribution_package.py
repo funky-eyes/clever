@@ -1,0 +1,224 @@
+"""Deterministic dual-runtime Seata-style distribution and launcher regressions."""
+
+from pathlib import Path
+import hashlib
+import os
+import struct
+import subprocess
+import sys
+import tarfile
+import tempfile
+import unittest
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "distribution"))
+from package import DistributionError, archive_name, build, verify
+
+SHA = "a" * 40
+TREE = "b" * 40
+VERSION = "0.3.41"
+
+
+def fake_jar(path: Path) -> None:
+    with zipfile.ZipFile(path, "w") as jar:
+        jar.writestr("META-INF/MANIFEST.MF",
+                     "Manifest-Version: 1.0\n"
+                     "Main-Class: icu.funkye.clever.CleverApplication\n\n")
+        jar.writestr("icu/funkye/clever/CleverApplication.class",
+                     b"\xca\xfe\xba\xbe\x00\x00" + struct.pack(">H", 69) + b"\x00\x01")
+
+
+def fake_native(path: Path) -> None:
+    # Minimal ELF64 x86-64 with one file-backed executable PT_LOAD segment.
+    image = bytearray(256)
+    image[:7] = b"\x7fELF\x02\x01\x01"
+    struct.pack_into("<H", image, 16, 2)
+    struct.pack_into("<H", image, 18, 62)
+    struct.pack_into("<I", image, 20, 1)
+    struct.pack_into("<Q", image, 24, 0x400080)
+    struct.pack_into("<Q", image, 32, 64)
+    struct.pack_into("<H", image, 52, 64)
+    struct.pack_into("<H", image, 54, 56)
+    struct.pack_into("<H", image, 56, 1)
+    struct.pack_into("<IIQQQQQQ", image, 64,
+                     1, 5, 0, 0x400000, 0, 256, 256, 0x1000)
+    path.write_bytes(image)
+
+
+class DualDistributionTest(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.jvm_file = self.root / "candidate.jar"
+        self.aot_file = self.root / "candidate-native"
+        fake_jar(self.jvm_file)
+        fake_native(self.aot_file)
+
+    def package(self, runtime: str, target: str = "packages"):
+        payload = self.jvm_file if runtime == "jvm" else self.aot_file
+        return build(self.root / target, payload, runtime=runtime,
+                     platform="linux-amd64", version=VERSION, sha=SHA, tree=TREE)
+
+    def verify_archive(self, runtime: str, archive: Path) -> None:
+        payload = self.jvm_file if runtime == "jvm" else self.aot_file
+        verify(archive, payload, runtime=runtime, platform="linux-amd64",
+               version=VERSION, sha=SHA, tree=TREE)
+
+    def test_jvm_and_aot_are_distinct_reproducible_archives(self):
+        for runtime in ("jvm", "aot"):
+            with self.subTest(runtime=runtime):
+                one = self.package(runtime, "first")
+                two = self.package(runtime, "second")
+                self.assertEqual(hashlib.sha256(one.read_bytes()).digest(),
+                                 hashlib.sha256(two.read_bytes()).digest())
+                self.verify_archive(runtime, one)
+                self.assertEqual(archive_name(VERSION, runtime, "linux-amd64"), one.name)
+                with tarfile.open(one, "r:gz") as tar:
+                    names = {m.name.removeprefix(one.name.removesuffix(".tar.gz") + "/")
+                             for m in tar.getmembers()}
+                    self.assertIn("bin/clever", names)
+                    self.assertIn("conf/clever.env.example", names)
+                    self.assertIn("meta/runtime", names)
+                    self.assertIn("data", names)
+                    if runtime == "jvm":
+                        self.assertIn("lib/clever-core.jar", names)
+                        self.assertNotIn("bin/clever-server", names)
+                    else:
+                        self.assertIn("bin/clever-server", names)
+                        self.assertNotIn("lib/clever-core.jar", names)
+
+    def test_candidate_mismatch_and_corruption_are_rejected(self):
+        archive = self.package("jvm")
+        with self.assertRaises(DistributionError):
+            verify(archive, self.jvm_file, runtime="jvm", platform="linux-amd64",
+                   version=VERSION, sha="c" * 40, tree=TREE)
+        with self.assertRaises(DistributionError):
+            verify(archive, self.jvm_file, runtime="aot", platform="linux-amd64",
+                   version=VERSION, sha=SHA, tree=TREE)
+        content = archive.read_bytes()
+        archive.write_bytes(content[:15])
+        with self.assertRaises(DistributionError):
+            self.verify_archive("jvm", archive)
+
+    def test_invalid_payload_and_platform_are_rejected(self):
+        self.aot_file.write_bytes(b"not an ELF")
+        with self.assertRaises(DistributionError):
+            self.package("aot")
+        with self.assertRaisesRegex(DistributionError, "supported"):
+            build(self.root / "arm", self.jvm_file, runtime="jvm",
+                  platform="linux-arm64", version=VERSION, sha=SHA, tree=TREE)
+        with self.assertRaisesRegex(DistributionError, "frozen"):
+            build(self.root / "snapshot", self.jvm_file, runtime="jvm",
+                  platform="linux-amd64", version=VERSION + "-SNAPSHOT",
+                  sha=SHA, tree=TREE)
+
+    def test_refuses_overwrite_or_symlink_payload(self):
+        self.package("jvm")
+        with self.assertRaisesRegex(DistributionError, "replace"):
+            self.package("jvm")
+        symlink = self.root / "linked.jar"
+        symlink.symlink_to(self.jvm_file)
+        with self.assertRaisesRegex(DistributionError, "non-symlink"):
+            build(self.root / "sym", symlink, runtime="jvm",
+                  platform="linux-amd64", version=VERSION, sha=SHA, tree=TREE)
+
+    def test_public_release_requires_explicit_legal_file(self):
+        if not (ROOT / "LICENSE").exists():
+            with self.assertRaisesRegex(DistributionError, "LICENSE"):
+                build(self.root / "legal", self.jvm_file, runtime="jvm",
+                      platform="linux-amd64", version=VERSION,
+                      sha=SHA, tree=TREE, release_grade=True)
+
+    def test_launcher_foreground_jvm_and_aot_use_same_install_root(self):
+        base = self.root / "install with spaces"
+        for d in ("bin", "lib", "conf", "meta"):
+            (base / d).mkdir(parents=True, exist_ok=True)
+        launcher = base / "bin/clever"
+        launcher.write_bytes((ROOT / "distribution/bin/clever").read_bytes())
+        launcher.chmod(0o755)
+        (base / "lib/clever-core.jar").write_bytes(self.jvm_file.read_bytes())
+        (base / "meta/runtime").write_text("jvm\n")
+        fakejava = self.root / "fake java"
+        fakejava.write_text('#!/bin/sh\nprintf "%s\\n" "$PWD" "$1" "$2" "$3"\n')
+        fakejava.chmod(0o755)
+        env = dict(os.environ, CLEVER_JAVA=str(fakejava))
+        res = subprocess.run([str(launcher), "run", "hello"],
+                             env=env, capture_output=True, text=True, timeout=10)
+        self.assertEqual(0, res.returncode, res.stderr)
+        self.assertEqual([str(base), "-jar", str(base / "lib/clever-core.jar"), "hello"],
+                         res.stdout.splitlines())
+        (base / "meta/runtime").write_text("aot\n")
+        fakebin = base / "bin/clever-server"
+        fakebin.write_text('#!/bin/sh\nprintf "%s\\n" "$PWD" "$1"\n')
+        fakebin.chmod(0o755)
+        res = subprocess.run([str(launcher), "run", "hello"],
+                             env=env, capture_output=True, text=True, timeout=10)
+        self.assertEqual([str(base), "hello"], res.stdout.splitlines())
+        self.assertEqual(0, res.returncode, res.stderr)
+
+    def test_launcher_rejects_config_symlink_and_stale_pid(self):
+        base = self.root / "install"
+        for d in ("bin", "lib", "conf", "meta", "run"):
+            (base / d).mkdir(parents=True, exist_ok=True)
+        launcher = base / "bin/clever"
+        launcher.write_bytes((ROOT / "distribution/bin/clever").read_bytes())
+        launcher.chmod(0o755)
+        (base / "meta/runtime").write_text("aot\n")
+        exe = base / "bin/clever-server"
+        exe.write_text('#!/bin/sh\nexit 0\n')
+        exe.chmod(0o755)
+        (base / "run/clever.pid").write_text("1 1\n")
+        result = subprocess.run([str(launcher), "stop"], capture_output=True, timeout=10)
+        self.assertEqual(3, result.returncode)
+        (base / "conf/clever.env").symlink_to(ROOT / "distribution/conf/clever.env.example")
+        result = subprocess.run([str(launcher), "run"], capture_output=True, timeout=10)
+        self.assertEqual(2, result.returncode)
+
+    def test_launcher_manages_background_lifecycle_without_global_process_grep(self):
+        base = self.root / "managed"
+        for name in ("bin", "conf", "meta", "run"):
+            (base / name).mkdir(parents=True, exist_ok=True)
+        launcher = base / "bin/clever"
+        launcher.write_bytes((ROOT / "distribution/bin/clever").read_bytes())
+        launcher.chmod(0o755)
+        (base / "meta/runtime").write_text("aot\n")
+        server = base / "bin/clever-server"
+        server.write_text("#!/bin/sh\nwhile :; do sleep 1; done\n")
+        server.chmod(0o755)
+        subprocess.run([str(launcher), "start"], check=True, timeout=10,
+                       capture_output=True)
+        try:
+            online = subprocess.run([str(launcher), "status"], timeout=10,
+                                    capture_output=True)
+            self.assertEqual(0, online.returncode, online.stderr)
+            pid, stamp = (base / "run/clever.pid").read_text().split()
+            self.assertTrue(pid.isdecimal() and stamp.isdecimal())
+            stopped = subprocess.run([str(launcher), "stop"], timeout=35,
+                                     capture_output=True)
+            self.assertEqual(0, stopped.returncode, stopped.stderr)
+            offline = subprocess.run([str(launcher), "status"], timeout=10,
+                                     capture_output=True)
+            self.assertEqual(3, offline.returncode)
+        finally:
+            # Prevent orphaned fixture process if an assertion fails mid-test.
+            if (base / "run/clever.pid").is_file():
+                pid = (base / "run/clever.pid").read_text().split()[0]
+                if pid.isdecimal():
+                    try:
+                        os.kill(int(pid), 15)
+                    except ProcessLookupError:
+                        pass
+
+    def test_shell_syntax_and_no_native_build_in_distribution_tooling(self):
+        subprocess.run(["sh", "-n", str(ROOT / "distribution/bin/clever")], check=True)
+        source = (ROOT / "distribution/package.py").read_text()
+        self.assertNotIn("build-native.sh", source)
+        self.assertNotIn("native-image --", source)
+        self.assertNotIn("subprocess.run", source)
+        self.assertIn("gzip.GzipFile", source)
+
+
+if __name__ == "__main__":
+    unittest.main()

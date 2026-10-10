@@ -1,0 +1,86 @@
+# Clever binary distributions (JVM / GraalVM AOT)
+
+The layout borrows Apache Seata 2.x distribution concepts: scripts, config,
+runtime payload and versioned archive belong to one install directory.
+Do not copy Seata's bundled NOTICE or third-party licenses verbatim.
+One user-facing service and configuration contract supports two runtimes.
+
+## Linux amd64 archive layout
+
+    clever-<version>-jvm-linux-amd64/
+      bin/clever                    common launcher
+      lib/clever-core.jar           shaded Java 25 JVM JAR
+      conf/clever.env.example       operator template (no secrets)
+      meta/runtime                  jvm
+      meta/manifest.properties      exact source SHA/tree and payload digest
+      data/ logs/ run/              writable directories
+
+    clever-<version>-aot-linux-amd64/
+      bin/clever                    same launcher
+      bin/clever-server             GraalVM Native Image executable
+      lib/                          empty, for symmetric layout
+      conf/clever.env.example
+      meta/runtime                  aot
+      meta/manifest.properties
+      data/ logs/ run/
+
+No Java runtime is bundled in JVM distributions. Supply a Java 25 runtime via
+JAVA_HOME or CLEVER_JAVA. The AOT distribution does not require Java but must
+run on a compatible Linux amd64 machine with required system libraries.
+No Native binary is built by this distribution generator.
+
+## Operator commands
+
+    ./bin/clever run              foreground (Docker, systemd, supervisor)
+    ./bin/clever start            background, logs/clever.log
+    ./bin/clever status
+    ./bin/clever stop             TERM only; no unsafe SIGKILL
+    ./bin/clever restart
+
+The launcher changes to the extracted installation directory before starting,
+so relative H2 paths resolve into its data/ directory regardless of cwd.
+The managed start/stop commands fence Linux PID reuse using the process start
+time AND the expected executable path. Do not move a running installation.
+
+Supply secrets through a secure service environment or a trusted locally
+created conf/clever.env file (POSIX shell syntax, 0600, administrator owned).
+The latter is never included in a release tarball. Both variants take the same
+CLEVER_* environment variables. The example file does not turn off auth or
+inject credentials. Explicit TLS certificate/key paths are needed for HTTPS
+and QUIC/HTTP/3. Prefer a production database for clustered deployments.
+
+## From immutable release-candidate binaries
+
+    python3 distribution/package.py build --runtime jvm \
+      --platform linux-amd64 --version 0.3.41 --sha "$SHA" --tree "$TREE" \
+      --payload "core/target/clever-core-0.3.41.jar" --out-dir dist-artifacts
+
+    python3 distribution/package.py build --runtime aot \
+      --platform linux-amd64 --version 0.3.41 --sha "$SHA" --tree "$TREE" \
+      --payload core/target/clever --out-dir dist-artifacts
+
+    python3 distribution/package.py verify --runtime jvm \
+      --platform linux-amd64 --version 0.3.41 --sha "$SHA" --tree "$TREE" \
+      --payload "core/target/clever-core-0.3.41.jar" \
+      --archive dist-artifacts/clever-0.3.41-jvm-linux-amd64.tar.gz
+
+    python3 distribution/package.py verify --runtime aot \
+      --platform linux-amd64 --version 0.3.41 --sha "$SHA" --tree "$TREE" \
+      --payload core/target/clever \
+      --archive dist-artifacts/clever-0.3.41-aot-linux-amd64.tar.gz
+
+Use a new empty out-dir per candidate; the builder refuses overwrite.
+Builds are deterministic: gzip mtime, tar metadata, path order, permission
+bits and root folder names are stable. Verification compares all archive bytes
+to the matching immutable raw candidate without extracting any tar contents.
+
+**Legal/public GA blocker:** the Clever repository currently has no root
+LICENSE/NOTICE, while Seata explicitly distributes legal files. We must not
+assume or fabricate the project's chosen license. Add approved LICENSE and
+the applicable third-party notices before public release; --release-grade
+fails closed unless both approved LICENSE and NOTICE exist. Internal candidate packaging may
+continue without claiming public GA readiness.
+
+A successful JVM-only Release Candidate never authorizes AOT GA. AOT must
+also pass a fresh exact-SHA Native Image build and real Logback, QUIC/JNI,
+HTTP/3, MySQL and MCP runtime acceptance, with its own checksums.
