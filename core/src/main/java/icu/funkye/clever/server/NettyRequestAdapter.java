@@ -2,8 +2,6 @@ package icu.funkye.clever.server;
 
 import icu.funkye.clever.routing.GatewayRequest;
 import io.netty.handler.codec.http.FullHttpRequest;
-import io.netty.handler.codec.http.HttpHeaderNames;
-import io.netty.handler.codec.http.QueryStringDecoder;
 import java.net.SocketAddress;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -15,13 +13,18 @@ final class NettyRequestAdapter {
     private NettyRequestAdapter() {}
 
     static GatewayRequest copy(FullHttpRequest request, SocketAddress remoteAddress) {
-        QueryStringDecoder decoder = new QueryStringDecoder(request.uri());
+        RequestTargetParser.Parsed target = RequestTargetParser.parse(request.uri());
         Map<String, List<String>> headers = new LinkedHashMap<>();
-        request.headers().forEach(entry -> headers.computeIfAbsent(
-                entry.getKey().toLowerCase(Locale.ROOT), ignored -> new ArrayList<>()).add(entry.getValue()));
+        request.headers().forEach(entry -> {
+            String name = entry.getKey().toLowerCase(Locale.ROOT);
+            // Http2StreamFrameToHttpObjectCodec serializes pseudo-header/stream metadata into x-http2-* extension
+            // headers. They are adapter internals, not application headers. Reserve the namespace on every TCP request
+            // so an HTTP/1 client cannot spoof transport metadata that an HTTP plugin or handler might accidentally trust.
+            if (!TransportHeaderPolicy.exposeToApplication(name)) return;
+            headers.computeIfAbsent(name, ignored -> new ArrayList<>()).add(entry.getValue());
+        });
         byte[] body = new byte[request.content().readableBytes()];
         request.content().getBytes(request.content().readerIndex(), body);
-        String query = request.uri().contains("?") ? request.uri().substring(request.uri().indexOf('?') + 1) : "";
-        return new GatewayRequest(request.method().name(), decoder.path(), query, headers, body, remoteAddress);
+        return new GatewayRequest(request.method().name(), target.path(), target.query(), headers, body, remoteAddress);
     }
 }

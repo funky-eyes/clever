@@ -121,6 +121,21 @@ class JdbcPendingExternalTeamMemberTest {
     }
 
     @Test
+    void teamMemberRemovalRemainsSafeWhenA2AAndGrpcModulesAreNotInstalled() throws Exception {
+        JdbcIdentityStore store = store("membership_without_optional_modules");
+        UserRecord user = store.createUser(
+                "core-only-user", "core-only@example.com", "Core Only", "hash", false, List.of());
+        TeamRecord team = store.createTeam("Core Only Team", null, user.id(), List.of());
+
+        assertThat(store.listTeamMembers(team.id()))
+                .extracting(TeamMemberRecord::userId)
+                .contains(user.id());
+
+        assertThat(store.removeTeamMember(team.id(), user.id())).isTrue();
+        assertThat(store.listTeamMembers(team.id())).isEmpty();
+    }
+
+    @Test
     void concurrentRevocationWinsBeforeOidcAuthorizationCanConsumePendingRule() throws Exception {
         Fixture fixture = fixture("pending_revoke_race");
         JdbcIdentityStore store = fixture.store();

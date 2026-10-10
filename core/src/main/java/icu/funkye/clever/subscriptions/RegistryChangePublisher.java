@@ -4,6 +4,7 @@ import icu.funkye.clever.a2a.A2AAgentRecord;
 import icu.funkye.clever.localcatalog.LocalPromptRecord;
 import icu.funkye.clever.localcatalog.LocalResourceRecord;
 import icu.funkye.clever.localcatalog.LocalToolRecord;
+import icu.funkye.clever.grpc.GrpcServiceRecord;
 import icu.funkye.clever.registry.GatewayRecord;
 import icu.funkye.clever.registry.PromptRecord;
 import icu.funkye.clever.registry.RegistryStore;
@@ -30,9 +31,18 @@ public final class RegistryChangePublisher {
         Set<String> tools = new LinkedHashSet<>();
         Set<String> resources = new LinkedHashSet<>();
         Set<String> prompts = new LinkedHashSet<>();
-        for (ToolRecord value : registry.listTools(true)) if (gatewayId.equals(value.gatewayId())) tools.add(value.id());
-        for (ResourceRecord value : registry.listResources(true)) if (gatewayId.equals(value.gatewayId())) resources.add(value.id());
-        for (PromptRecord value : registry.listPrompts(true)) if (gatewayId.equals(value.gatewayId())) prompts.add(value.id());
+        // Gateway availability/scope mutations only change the protocol-visible catalog for active children.
+        // Disabled rows are persistence tombstones that preserve Virtual Server associations and must not generate
+        // list_changed noise when the parent Gateway is enabled, disabled, or retargeted.
+        for (ToolRecord value : registry.listTools(true)) {
+            if (value.enabled() && gatewayId.equals(value.gatewayId())) tools.add(value.id());
+        }
+        for (ResourceRecord value : registry.listResources(true)) {
+            if (value.enabled() && gatewayId.equals(value.gatewayId())) resources.add(value.id());
+        }
+        for (PromptRecord value : registry.listPrompts(true)) {
+            if (value.enabled() && gatewayId.equals(value.gatewayId())) prompts.add(value.id());
+        }
         return new GatewayImpact(Set.copyOf(tools), Set.copyOf(resources), Set.copyOf(prompts),
                 serverIdsForTools(tools), serverIdsForResources(resources), serverIdsForPrompts(prompts));
     }
@@ -85,14 +95,59 @@ public final class RegistryChangePublisher {
                 agent.id(), agent.name(), serverIdsForA2AAgents(Set.of(agent.id())));
     }
 
+    /** Publish a gRPC service/reflection change as an MCP Tool catalog invalidation. */
+    public void grpcServiceChanged(GrpcServiceRecord service) throws Exception {
+        publishLocal(NotificationEventType.TOOLS_LIST_CHANGED,
+                service.visibility(), service.teamId(), service.ownerId(),
+                service.id(), service.name(), serverIdsForGrpcServices(Set.of(service.id())));
+    }
+
     public Set<String> serverIdsForA2AAgents(Set<String> ids) throws Exception {
         return serverIds(ids, Kind.A2A);
     }
 
+    public Set<String> serverIdsForGrpcServices(Set<String> ids) throws Exception {
+        return serverIds(ids, Kind.GRPC);
+    }
+
     public void publishGatewayImpact(GatewayRecord gateway, GatewayImpact impact) throws Exception {
-        if (!impact.toolIds().isEmpty()) toolsChanged(gateway, impact.toolServerIds());
-        if (!impact.resourceIds().isEmpty()) resourcesChanged(gateway, impact.resourceServerIds());
-        if (!impact.promptIds().isEmpty()) promptsChanged(gateway, impact.promptServerIds());
+        Exception failure = null;
+        if (!impact.toolIds().isEmpty()) {
+            try { toolsChanged(gateway, impact.toolServerIds()); }
+            catch (Exception e) { failure = appendFailure(failure, e); }
+        }
+        if (!impact.resourceIds().isEmpty()) {
+            try { resourcesChanged(gateway, impact.resourceServerIds()); }
+            catch (Exception e) { failure = appendFailure(failure, e); }
+        }
+        if (!impact.promptIds().isEmpty()) {
+            try { promptsChanged(gateway, impact.promptServerIds()); }
+            catch (Exception e) { failure = appendFailure(failure, e); }
+        }
+        if (failure != null) throw failure;
+    }
+
+    /**
+     * A successful Gateway delete is serialized against refresh and Server association persistence, but child rows
+     * are gone by the time management code can observe the committed result. Publish a safe catalog-wide
+     * invalidation for all three federated list kinds so a refresh that committed immediately before the delete
+     * cannot leave subscribers with a stale final addition. Successful delete guarantees no Server associations.
+     */
+    public void publishGatewayRemoval(GatewayRecord gateway) throws Exception {
+        Exception failure = null;
+        try { toolsChanged(gateway, Set.of()); }
+        catch (Exception e) { failure = appendFailure(failure, e); }
+        try { resourcesChanged(gateway, Set.of()); }
+        catch (Exception e) { failure = appendFailure(failure, e); }
+        try { promptsChanged(gateway, Set.of()); }
+        catch (Exception e) { failure = appendFailure(failure, e); }
+        if (failure != null) throw failure;
+    }
+
+    private static Exception appendFailure(Exception first, Exception next) {
+        if (first == null) return next;
+        first.addSuppressed(next);
+        return first;
     }
 
     /** Publish a change that exists only in one Virtual Server's association view. */
@@ -136,6 +191,7 @@ public final class RegistryChangePublisher {
                 case RESOURCE -> server.resourceIds();
                 case PROMPT -> server.promptIds();
                 case A2A -> server.a2aAgentIds();
+                case GRPC -> server.grpcServiceIds();
             };
             for (String id : ids) {
                 if (associated.contains(id)) {
@@ -147,7 +203,7 @@ public final class RegistryChangePublisher {
         return Set.copyOf(result);
     }
 
-    private enum Kind { TOOL, RESOURCE, PROMPT, A2A }
+    private enum Kind { TOOL, RESOURCE, PROMPT, A2A, GRPC }
 
     public record GatewayImpact(
             Set<String> toolIds,

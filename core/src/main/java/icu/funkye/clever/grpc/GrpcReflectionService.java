@@ -13,12 +13,18 @@ public final class GrpcReflectionService {
     public GrpcDiscoverySnapshot refresh(GrpcServiceRecord service) throws Exception {
         try {
             GrpcDiscoverySnapshot snapshot = client.discover(service);
-            return store.saveDiscovery(snapshot);
+            return save(snapshot);
         } catch (GrpcReflectionException failure) {
-            try { store.saveDiscovery(GrpcDiscoverySnapshot.unreachable(service.id(), service.version(), System.currentTimeMillis())); }
+            try { save(GrpcDiscoverySnapshot.unreachable(service.id(), service.version(), System.currentTimeMillis())); }
             catch (Exception ignored) { }
             throw failure;
         }
+    }
+
+    private GrpcDiscoverySnapshot save(GrpcDiscoverySnapshot snapshot) throws Exception {
+        return store.supportsTransactionalNotifications()
+                ? store.saveDiscoveryAndEnqueueNotification(snapshot)
+                : store.saveDiscovery(snapshot);
     }
 
     public void refreshBestEffort(GrpcServiceRecord service) {

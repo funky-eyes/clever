@@ -49,7 +49,7 @@ class McpUpstreamIdentityPropagationTest {
             workloadAuthorization.set(exchange.getRequestHeaders().getFirst("Clever-Workload-Authorization"));
             JsonNode inbound = JSON.readTree(exchange.getRequestBody());
             requestBody.set(inbound);
-            respond(exchange, inbound.path("id").asText());
+            respond(exchange, inbound);
         });
         try {
             HttpClient http = HttpClient.newHttpClient();
@@ -110,7 +110,7 @@ class McpUpstreamIdentityPropagationTest {
             timestamp.set(exchange.getRequestHeaders().getFirst(IdentityPropagationSigner.TIMESTAMP_HEADER));
             signature.set(exchange.getRequestHeaders().getFirst(IdentityPropagationSigner.SIGNATURE_HEADER));
             JsonNode inbound = JSON.readTree(exchange.getRequestBody());
-            respond(exchange, inbound.path("id").asText());
+            respond(exchange, inbound);
         });
         try {
             HttpClient http = HttpClient.newHttpClient();
@@ -153,7 +153,7 @@ class McpUpstreamIdentityPropagationTest {
             userId.set(exchange.getRequestHeaders().getFirst("X-Clever-User-Id"));
             JsonNode inbound = JSON.readTree(exchange.getRequestBody());
             requestBody.set(inbound);
-            respond(exchange, inbound.path("id").asText());
+            respond(exchange, inbound);
         });
         try {
             HttpClient http = HttpClient.newHttpClient();
@@ -207,10 +207,21 @@ class McpUpstreamIdentityPropagationTest {
                 addHeaders, removeHeaders, 1, 1, 1, 0, 0, 0);
     }
 
-    private static void respond(com.sun.net.httpserver.HttpExchange exchange, String id) throws IOException {
-        byte[] response = ("{\"jsonrpc\":\"2.0\",\"id\":\"" + id
-                + "\",\"result\":{\"resultType\":\"complete\"}}")
-                .getBytes(StandardCharsets.UTF_8);
+    private static void respond(com.sun.net.httpserver.HttpExchange exchange, JsonNode request) throws IOException {
+        ObjectNode result = JSON.createObjectNode().put("resultType", "complete");
+        switch (request.path("method").asText()) {
+            case "tools/list" -> {
+                result.put("ttlMs", 0);
+                result.put("cacheScope", "private");
+                result.putArray("tools");
+            }
+            case "tools/call" -> result.putArray("content");
+            default -> throw new IllegalArgumentException("unexpected test method");
+        }
+        ObjectNode envelope = JSON.createObjectNode().put("jsonrpc", "2.0");
+        envelope.set("id", request.get("id"));
+        envelope.set("result", result);
+        byte[] response = JSON.writeValueAsBytes(envelope);
         exchange.getResponseHeaders().set("content-type", "application/json");
         exchange.sendResponseHeaders(200, response.length);
         exchange.getResponseBody().write(response);

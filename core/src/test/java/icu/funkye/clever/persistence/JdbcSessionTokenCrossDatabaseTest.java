@@ -44,6 +44,11 @@ class JdbcSessionTokenCrossDatabaseTest {
             assertThat(rs.next()).isTrue();
             assertThat(rs.getInt(1)).isEqualTo(1);
         }
+        // The configured acceptance database is explicitly disposable and shared by the cross-database test classes.
+        // Isolate the global expiry-cleanup count from session rows created by earlier acceptance scenarios.
+        try (Connection c = ds.getConnection(); Statement s = c.createStatement()) {
+            s.executeUpdate("DELETE FROM clever_session_token");
+        }
         String userId = UUID.randomUUID().toString();
         try (Connection c = ds.getConnection(); Statement s = c.createStatement()) {
             s.executeUpdate("INSERT INTO clever_user(id,username,email,display_name,password_hash,enabled,is_admin,created_at,updated_at,version) "

@@ -2,6 +2,7 @@ package icu.funkye.clever.mcp;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.routing.GatewayRequest;
 
@@ -10,6 +11,13 @@ public interface McpGatewayService {
     default ObjectNode capabilities(GatewayRequest request) { return capabilities(); }
     ArrayNode listTools(GatewayRequest request) throws Exception;
     ArrayNode listResources(GatewayRequest request) throws Exception;
+    default ArrayNode listResourceTemplates(GatewayRequest request) throws Exception {
+        if (request != null && request.principal() != null && request.principal().authenticated()
+                && !request.principal().hasPermission("resources.read")) {
+            throw new McpServiceException(-32003, "Missing permission: resources.read");
+        }
+        return JsonNodeFactory.instance.arrayNode();
+    }
     ArrayNode listPrompts(GatewayRequest request) throws Exception;
     JsonNode callTool(String name, JsonNode params, GatewayRequest request) throws Exception;
     JsonNode readResource(String uri, JsonNode params, GatewayRequest request) throws Exception;

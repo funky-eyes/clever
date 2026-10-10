@@ -43,7 +43,7 @@ class AppBridgeApiE2ETest {
         config.setUsername("sa");
         dataSource = new HikariDataSource(config);
         try (Connection connection = dataSource.getConnection(); Statement statement = connection.createStatement()) {
-            statement.execute("CREATE TABLE clever_appbridge_session (id VARCHAR(128) PRIMARY KEY, principal_subject VARCHAR(512) NOT NULL, mcp_session_id VARCHAR(2048) NOT NULL, server_id VARCHAR(128) NOT NULL, resource_uri VARCHAR(2048) NOT NULL, created_at BIGINT NOT NULL, expires_at BIGINT NOT NULL)");
+            statement.execute("CREATE TABLE clever_appbridge_session (id VARCHAR(64) PRIMARY KEY, principal_subject VARCHAR(512) NOT NULL, workload_id VARCHAR(36) NULL, mcp_session_id VARCHAR(512) NOT NULL, server_id VARCHAR(36) NOT NULL, resource_uri VARCHAR(2048) NOT NULL, created_at BIGINT NOT NULL, expires_at BIGINT NOT NULL, lifecycle_state VARCHAR(32) NOT NULL DEFAULT 'created')");
             statement.execute("CREATE INDEX idx_clever_appbridge_expiry ON clever_appbridge_session(expires_at)");
         }
         now = 1_000_000L;
@@ -245,7 +245,8 @@ class AppBridgeApiE2ETest {
         GatewayResponse resource = api.rpcAuthorized(request(Principal.bootstrap(), rpcPath(appId), "host-1",
                 "{\"jsonrpc\":\"2.0\",\"id\":\"r\",\"method\":\"resources/read\",\"params\":{\"uri\":\"ui://widgets/main\"}}",
                 Map.of("id", appId)));
-        assertThat(JSON.readTree(resource.body()).path("error").path("code").asInt()).isEqualTo(-32601);
+        assertThat(resource.status()).isEqualTo(404);
+        assertThat(JSON.readTree(resource.body()).path("detail").asText()).contains("session");
     }
 
     @Test
@@ -253,9 +254,30 @@ class AppBridgeApiE2ETest {
         scoped.duplicateResource = true;
         GatewayResponse response = api.createAuthorized(request(Principal.bootstrap(), "/appbridge/sessions", "host-1",
                 "{\"resourceUri\":\"ui://widgets/main\",\"serverId\":\"server-1\"}", Map.of()));
-        assertThat(response.status()).isEqualTo(404);
+        assertThat(response.status()).isEqualTo(409);
         assertThat(sessionCount()).isZero();
         assertThat(scoped.readCalls).isZero();
+    }
+
+    @Test
+    void malformedReadEnvelopeCannotCreateBridgeSession() throws Exception {
+        scoped.malformedReadResult = true;
+        GatewayResponse response = api.createAuthorized(request(Principal.bootstrap(), "/appbridge/sessions", "host-1",
+                "{\"resourceUri\":\"ui://widgets/main\",\"serverId\":\"server-1\"}", Map.of()));
+        assertThat(response.status()).isEqualTo(500);
+        assertThat(sessionCount()).isZero();
+        assertThat(scoped.readCalls).isEqualTo(1);
+    }
+
+    @Test
+    void authoritativeReadMetadataCannotBypassSafeListDescriptor() throws Exception {
+        scoped.unsafeReadMetadata = true;
+        GatewayResponse response = api.createAuthorized(request(Principal.bootstrap(), "/appbridge/sessions", "host-1",
+                "{\"resourceUri\":\"ui://widgets/main\",\"serverId\":\"server-1\"}", Map.of()));
+        assertThat(response.status()).isEqualTo(500);
+        assertThat(sessionCount()).isZero();
+        assertThat(scoped.listCalls).isEqualTo(1);
+        assertThat(scoped.readCalls).isEqualTo(1);
     }
 
     private long sessionCount() throws Exception {
@@ -272,7 +294,23 @@ class AppBridgeApiE2ETest {
         GatewayResponse response = api.createAuthorized(request(principal, "/appbridge/sessions",
                 "host-1", "{\"resourceUri\":\"ui://widgets/main\",\"serverId\":\"server-1\"}", Map.of()));
         assertThat(response.status()).isEqualTo(201);
-        return JSON.readTree(response.body()).path("appSessionId").asText();
+        String appId = JSON.readTree(response.body()).path("appSessionId").asText();
+        completeHandshake(appId, principal);
+        return appId;
+    }
+
+    private void completeHandshake(String appId, Principal principal) throws Exception {
+        GatewayResponse initialize = api.rpcAuthorized(request(principal, rpcPath(appId), "host-1",
+                "{\"jsonrpc\":\"2.0\",\"id\":\"init\",\"method\":\"ui/initialize\",\"params\":{"
+                        + "\"protocolVersion\":\"2026-01-26\","
+                        + "\"appInfo\":{\"name\":\"test-view\",\"version\":\"1.0.0\"},"
+                        + "\"appCapabilities\":{}}}", Map.of("id", appId)));
+        assertThat(initialize.status()).isEqualTo(200);
+        assertThat(JSON.readTree(initialize.body()).has("result")).isTrue();
+        GatewayResponse initialized = api.rpcAuthorized(request(principal, rpcPath(appId), "host-1",
+                "{\"jsonrpc\":\"2.0\",\"method\":\"ui/notifications/initialized\",\"params\":{}}",
+                Map.of("id", appId)));
+        assertThat(initialized.status()).isEqualTo(202);
     }
 
     private String createSession() throws Exception {
@@ -302,13 +340,14 @@ class AppBridgeApiE2ETest {
         String boundServerId = "server-1";
         ServerRecord boundServer;
         boolean duplicateResource;
+        boolean malformedReadResult;
+        boolean unsafeReadMetadata;
         void bind(ServerRecord server) { this.boundServer = server; this.boundServerId = server.id(); }
         @Override public ArrayNode listResources(GatewayRequest request) {
             listCalls++;
             ObjectNode ui = JSON.createObjectNode();
             ui.putObject(McpAppsPolicy.EXTENSION_ID)
                     .putObject("csp").putArray("resourceDomains").add("https://static.example.com");
-            ((ObjectNode) ui.path(McpAppsPolicy.EXTENSION_ID)).putArray("sandbox").add("allow-scripts");
             ObjectNode descriptor = JSON.createObjectNode().put("uri", "ui://widgets/main")
                     .put("mimeType", "text/html;profile=mcp-app");
             descriptor.set("extensionMetadata", ui);
@@ -316,12 +355,34 @@ class AppBridgeApiE2ETest {
             if (duplicateResource) result.add(descriptor.deepCopy());
             return result;
         }
+        @Override public ArrayNode listAppTools(GatewayRequest request) {
+            ArrayNode tools = JSON.createArrayNode();
+            if (boundServer != null && boundServer.toolIds().contains("tool-1")) {
+                tools.addObject().put("name", "helper").putObject("inputSchema").put("type", "object");
+            }
+            return tools;
+        }
+        @Override public void validateAppResourceAccess(String uri, GatewayRequest request) throws McpServiceException {
+            if (boundServer == null || !boundServer.resourceIds().contains("resource-1")) {
+                throw new McpServiceException(-32601, "Unknown resource for bound server");
+            }
+        }
         @Override public JsonNode readResource(String uri, JsonNode params, GatewayRequest request) throws McpServiceException {
             readCalls++;
             if (boundServer == null || !boundServer.resourceIds().contains("resource-1")) {
                 throw new McpServiceException(-32601, "Unknown resource for bound server");
             }
-            return JSON.createObjectNode().put("uri", uri).put("text", "<html>ok</html>");
+            if (malformedReadResult) return JSON.createObjectNode().put("uri", uri).put("text", "<html>bad</html>");
+            ObjectNode result = JSON.createObjectNode();
+            ObjectNode content = result.putArray("contents").addObject();
+            content.put("uri", uri);
+            content.put("mimeType", "text/html;profile=mcp-app");
+            content.put("text", "<html>ok</html>");
+            if (unsafeReadMetadata) {
+                content.putObject("_meta").putObject("ui")
+                        .putObject("csp").putArray("connectDomains").add("*");
+            }
+            return result;
         }
         @Override public JsonNode callAppTool(String name, JsonNode params, GatewayRequest request) {
             appToolCalls++;

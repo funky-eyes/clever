@@ -34,11 +34,32 @@
       },
       "type": "sun.security.provider.SecureRandom",
       "allPublicConstructors": true
+    },
+    {
+      "type": "icu.funkye.clever.server.NettyChannelMetricsHandler"
+    },
+    {
+      "type": "icu.funkye.clever.server.HttpRequestDispatcher"
+    },
+    {
+      "type": "icu.funkye.clever.server.HttpProtocolNegotiationHandler"
+    },
+    {
+      "type": "icu.funkye.clever.server.Http3RequestDispatcher"
     }
   ],
   "resources": [
     {
       "glob": "META-INF/services/**"
+    },
+    {
+      "glob": "logback-test.scmo"
+    },
+    {
+      "glob": "logback.scmo"
+    },
+    {
+      "glob": "logback-test.xml"
     },
     {
       "glob": "logback.xml"

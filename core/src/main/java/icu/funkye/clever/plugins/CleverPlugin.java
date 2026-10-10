@@ -13,7 +13,15 @@ public interface CleverPlugin {
     default String author() { return ""; }
     default String version() { return ""; }
     default Set<PluginHook> hooks() { return Set.of(); }
+
+    /**
+     * Descriptive plugin tags. The {@code security} tag activates resource identity/type immutability guards but
+     * does not grant terminal execution ordering. Final resource policy ordering is reserved for trusted in-process
+     * plugins implementing {@link ResourcePolicyBoundary}; external/runtime plugins cannot obtain that position by
+     * choosing a tag. Security-tagged resource plugins still must not weaken protected URI or MIME identity fields.
+     */
     default Set<String> tags() { return Set.of(); }
+
     default PluginMode mode() { return PluginMode.ENFORCE; }
     default int priority() { return 100; }
 

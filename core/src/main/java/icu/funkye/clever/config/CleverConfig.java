@@ -103,6 +103,7 @@ public record CleverConfig(
         if (oidcIssuer.isPresent() != oidcAudience.isPresent()) {
             throw new IllegalArgumentException("CLEVER_OIDC_ISSUER and CLEVER_OIDC_AUDIENCE must be configured together");
         }
+        validateUpstreamTimeouts(upstreamConnectTimeout, upstreamRequestTimeout);
         if (upstreamMaxResponseBytes <= 0) {
             throw new IllegalArgumentException("upstreamMaxResponseBytes must be positive");
         }
@@ -158,8 +159,26 @@ public record CleverConfig(
         if (notificationJournalRetention.isNegative() || notificationJournalRetention.isZero()) {
             throw new IllegalArgumentException("notificationJournalRetention must be positive");
         }
+        validateSubscriptionJournalRetention(subscriptionMaxLifetime, notificationJournalRetention);
         if (taskPollLease.isNegative() || taskPollLease.isZero()) {
             throw new IllegalArgumentException("taskPollLease must be positive");
+        }
+    }
+
+    static void validateUpstreamTimeouts(Duration connectTimeout, Duration requestTimeout) {
+        if (connectTimeout == null || connectTimeout.isNegative() || connectTimeout.isZero()) {
+            throw new IllegalArgumentException("upstreamConnectTimeout must be positive");
+        }
+        if (requestTimeout == null || requestTimeout.isNegative() || requestTimeout.isZero()) {
+            throw new IllegalArgumentException("upstreamRequestTimeout must be positive");
+        }
+    }
+
+    static void validateSubscriptionJournalRetention(
+            Duration subscriptionMaxLifetime, Duration notificationJournalRetention) {
+        if (notificationJournalRetention.compareTo(subscriptionMaxLifetime) < 0) {
+            throw new IllegalArgumentException(
+                    "notificationJournalRetention must be >= subscriptionMaxLifetime");
         }
     }
 

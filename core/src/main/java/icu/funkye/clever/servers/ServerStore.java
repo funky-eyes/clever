@@ -8,5 +8,37 @@ public interface ServerStore {
     Optional<ServerRecord> get(String id) throws Exception;
     ServerRecord create(ServerRecord server) throws Exception;
     ServerRecord update(ServerRecord server) throws Exception;
+
+    /**
+     * Persist a Server only if the child entities still match the authorization snapshots captured by
+     * ServerRegistryService. Stores without a transactional persistence fence may retain the legacy behavior.
+     */
+    default ServerRecord create(
+            ServerRecord server, List<ServerAssociationSnapshot> associationSnapshots) throws Exception {
+        return create(server);
+    }
+
+    /**
+     * Update a Server only if the child entities still match the authorization snapshots captured by
+     * ServerRegistryService. Stores without a transactional persistence fence may retain the legacy behavior.
+     */
+    default ServerRecord update(
+            ServerRecord server, List<ServerAssociationSnapshot> associationSnapshots) throws Exception {
+        return update(server);
+    }
+
+    /**
+     * Whether Server updates enqueue protocol-visible invalidations transactionally before commit.
+     * Management uses this only to suppress the legacy post-commit best-effort publisher.
+     */
+    default boolean supportsTransactionalNotificationOutbox() { return false; }
+
     boolean delete(String id) throws Exception;
+
+    /** Delete only the exact Server version authorized by the caller. */
+    default boolean deleteIfVersion(String id, long expectedVersion) throws Exception {
+        Optional<ServerRecord> current = get(id);
+        if (current.isEmpty() || current.get().version() != expectedVersion) return false;
+        return delete(id);
+    }
 }

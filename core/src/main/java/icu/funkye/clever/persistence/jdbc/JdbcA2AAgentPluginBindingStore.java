@@ -1,5 +1,6 @@
 package icu.funkye.clever.persistence.jdbc;
 
+import icu.funkye.clever.persistence.StableKeyHash;
 import icu.funkye.clever.plugins.A2AAgentPluginBindingStore;
 import icu.funkye.clever.plugins.PluginMode;
 import java.sql.Connection;
@@ -11,7 +12,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
-import java.util.UUID;
 import java.util.regex.Pattern;
 import javax.sql.DataSource;
 
@@ -36,8 +36,9 @@ public final class JdbcA2AAgentPluginBindingStore implements A2AAgentPluginBindi
                 long now = System.currentTimeMillis();
                 Binding saved;
                 if (current == null) {
-                    saved = new Binding(UUID.randomUUID().toString(), seed.teamId(), seed.agentName(), seed.pluginId(),
-                            seed.mode(), seed.priority(), seed.configJson(), seed.onError(), seed.bindingReferenceId(),
+                    saved = new Binding(bindingId(seed.teamId(), seed.agentName(), seed.pluginId()),
+                            seed.teamId(), seed.agentName(), seed.pluginId(), seed.mode(), seed.priority(),
+                            seed.configJson(), seed.onError(), seed.bindingReferenceId(),
                             now, actor, now, actor, 1L);
                     try (PreparedStatement statement = connection.prepareStatement("""
                             INSERT INTO clever_a2a_agent_plugin_binding
@@ -218,6 +219,10 @@ public final class JdbcA2AAgentPluginBindingStore implements A2AAgentPluginBindi
                 connection.setAutoCommit(oldAutoCommit);
             }
         }
+    }
+
+    private static String bindingId(String teamId, String agentName, String pluginId) {
+        return StableKeyHash.composite(StableKeyHash.composite(teamId, agentName), pluginId);
     }
 
     private static Binding readByIdentity(Connection connection, String teamId, String agentName, String pluginId, boolean lock)

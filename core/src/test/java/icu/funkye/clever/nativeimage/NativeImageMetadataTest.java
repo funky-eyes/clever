@@ -4,6 +4,9 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
@@ -35,8 +38,20 @@ class NativeImageMetadataTest {
         String metadata = resource("reachability-metadata.json");
         assertTrue(metadata.contains("META-INF/services/**"));
         assertFalse(metadata.contains("**/**.sql"));
+        assertTrue(metadata.contains("logback-test.scmo"));
+        assertTrue(metadata.contains("logback.scmo"));
+        assertTrue(metadata.contains("logback-test.xml"));
         assertTrue(metadata.contains("logback.xml"));
         assertTrue(metadata.contains("static/**"));
+    }
+
+    @Test
+    void nettyQuicInheritedJniLookupIsExplicitlyRegistered() throws IOException {
+        String metadata = resource("jni-config.json");
+        assertTrue(metadata.contains("java.net.InetAddress"));
+        assertTrue(metadata.contains("java.net.Inet4Address"));
+        assertTrue(metadata.contains("getByAddress"));
+        assertTrue(metadata.contains("byte[]"));
     }
 
     @Test
@@ -52,9 +67,28 @@ class NativeImageMetadataTest {
         assertTrue(properties.contains("--initialize-at-run-time=io.grpc.netty.shaded.io.netty"));
     }
 
+    @Test
+    void logbackEncoderMissingValueOfLookupHasOnlyScopedTypeMetadata() throws IOException {
+        String metadata = resourceAt(
+                "META-INF/native-image/ch.qos.logback/logback-core/reachability-metadata.json");
+        JsonNode entries = new ObjectMapper().readTree(metadata).path("reflection");
+        assertEquals(1, entries.size());
+        JsonNode encoder = entries.get(0);
+        assertEquals("ch.qos.logback.core.encoder.Encoder", encoder.path("type").asText());
+        assertEquals("ch.qos.logback.core.joran.util.StringToObjectConverter",
+                encoder.path("condition").path("typeReached").asText());
+        assertEquals(2, encoder.size(), "only type and condition; do not register nonexistent methods");
+        assertFalse(encoder.has("allPublicMethods"));
+        assertFalse(encoder.has("methods"));
+    }
+
     private String resource(String name) throws IOException {
-        try (InputStream input = getClass().getClassLoader().getResourceAsStream(ROOT + name)) {
-            assertNotNull(input, ROOT + name);
+        return resourceAt(ROOT + name);
+    }
+
+    private String resourceAt(String path) throws IOException {
+        try (InputStream input = getClass().getClassLoader().getResourceAsStream(path)) {
+            assertNotNull(input, path);
             return new String(input.readAllBytes(), StandardCharsets.UTF_8);
         }
     }

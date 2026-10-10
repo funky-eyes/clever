@@ -34,6 +34,7 @@ class JdbcA2AAgentPluginBindingStoreTest {
         DataSource ds = dataSource("a2a_binding_version"); migrate(ds);
         A2AAgentPluginBindingStore store = new JdbcA2AAgentPluginBindingStore(ds);
         var first = store.upsert(seed("team-a", "agent", "Guard", PluginMode.ENFORCE, "disable", "ref"), "alice");
+        assertThat(first.id()).hasSize(64).matches("[0-9a-f]{64}");
         var second = store.upsert(seed("team-a", "agent", "Guard", PluginMode.PERMISSIVE, "disable", "ref"), "bob");
         assertThat(second.id()).isEqualTo(first.id());
         assertThat(second.createdBy()).isEqualTo("alice");

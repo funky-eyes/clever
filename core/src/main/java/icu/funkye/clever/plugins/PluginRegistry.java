@@ -15,6 +15,8 @@ import org.slf4j.LoggerFactory;
 /** Installed-plugin catalog with optional JDBC-authoritative runtime mode overrides. */
 public final class PluginRegistry {
     private static final Logger LOG = LoggerFactory.getLogger(PluginRegistry.class);
+    private static final String RESOURCE_SECURITY_TRANSFORM_DENIAL =
+            "Resource security plugin attempted to rewrite protected resource identity";
     private final boolean configuredGloballyEnabled;
     private final List<PluginDescriptor> configuredPlugins;
     private final List<RuntimePlugin> runtimePlugins;
@@ -50,11 +52,9 @@ public final class PluginRegistry {
     public static PluginRegistry discoverFromSystem(Iterable<? extends CleverPlugin> additional) {
         return discoverFromSystem(additional, null);
     }
-
     public static PluginRegistry discoverFromSystem(Iterable<? extends CleverPlugin> additional,
                                                      PluginRuntimeStore runtimeStore) {
-        String raw = System.getenv("CLEVER_PLUGINS_ENABLED");
-        boolean enabled = raw == null || raw.isBlank() || Boolean.parseBoolean(raw);
+        boolean enabled = parseBooleanSetting("CLEVER_PLUGINS_ENABLED", System.getenv("CLEVER_PLUGINS_ENABLED"), true);
         List<CleverPlugin> installed = new ArrayList<>(ServiceLoader.load(CleverPlugin.class).stream()
                 .map(ServiceLoader.Provider::get).toList());
         for (CleverPlugin plugin : additional) installed.add(Objects.requireNonNull(plugin, "additional plugin"));
@@ -78,8 +78,84 @@ public final class PluginRegistry {
     List<RuntimePlugin> runtimePlugins(PluginHook hook) {
         PluginRuntimeStore.Snapshot snapshot = snapshotOrNull();
         if (!effectiveGlobal(snapshot)) return List.of();
-        return runtimePlugins.stream().map(runtime -> effective(runtime, snapshot))
+        List<RuntimePlugin> selected = runtimePlugins.stream().map(runtime -> effective(runtime, snapshot))
                 .filter(v -> v.mode() != PluginMode.DISABLED && v.hooks().contains(hook)).toList();
+        if (!resourcePolicyHook(hook)) return selected;
+
+        // Resource transforms invalidate policy decisions made against an earlier URI/content snapshot. Keep
+        // normal priority ordering inside each phase, but reserve the terminal phase for trusted in-process
+        // ResourcePolicyBoundary implementations. A declarative "security" tag is intentionally insufficient:
+        // external MCP plugins can choose arbitrary tags and must not be able to move behind the final boundary.
+        List<RuntimePlugin> ordered = selected.size() < 2 ? selected : selected.stream()
+                .sorted(Comparator.comparingInt((RuntimePlugin runtime) -> resourcePolicyBoundary(runtime) ? 1 : 0)
+                        .thenComparingInt(RuntimePlugin::priority)
+                        .thenComparing(runtime -> runtime.descriptor().name()))
+                .toList();
+
+        // Security-tagged resource plugins still cannot rewrite protected identity/type fields, even when they
+        // are ordinary transformers in the pre-boundary phase. This preserves the existing security-tag contract
+        // without granting a user-controlled tag terminal execution privileges.
+        return ordered.stream().map(runtime -> resourceSecurityPhase(runtime)
+                ? guardResourceSecurity(runtime) : runtime).toList();
+    }
+
+    private static boolean resourcePolicyHook(PluginHook hook) {
+        return hook == PluginHook.RESOURCE_PRE_FETCH || hook == PluginHook.RESOURCE_POST_FETCH;
+    }
+
+    private static boolean resourcePolicyBoundary(RuntimePlugin runtime) {
+        return runtime.plugin() instanceof ResourcePolicyBoundary;
+    }
+
+    private static boolean resourceSecurityPhase(RuntimePlugin runtime) {
+        return runtime.descriptor().tags().stream().anyMatch(tag -> "security".equalsIgnoreCase(tag));
+    }
+
+    private static RuntimePlugin guardResourceSecurity(RuntimePlugin runtime) {
+        return new RuntimePlugin(runtime.descriptor(), new ResourceSecurityGuard(runtime.plugin()), runtime.mode(),
+                runtime.priority(), runtime.hooks());
+    }
+
+    private static final class ResourceSecurityGuard implements CleverPlugin {
+        private final CleverPlugin delegate;
+
+        private ResourceSecurityGuard(CleverPlugin delegate) {
+            this.delegate = Objects.requireNonNull(delegate, "delegate");
+        }
+
+        @Override public String name() { return delegate.name(); }
+
+        @Override
+        public PluginDecision onResourcePreFetch(ResourcePreFetchContext context) {
+            PluginDecision decision = delegate.onResourcePreFetch(context);
+            if (decision == null || !decision.allowed() || decision.value() == null || !decision.value().isObject()) {
+                return decision;
+            }
+            JsonNode candidate = decision.value().get("uri");
+            if (candidate != null && candidate.isTextual()
+                    && !context.uri().equals(candidate.asText().trim())) {
+                return PluginDecision.deny(RESOURCE_SECURITY_TRANSFORM_DENIAL);
+            }
+            return decision;
+        }
+
+        @Override
+        public PluginDecision onResourcePostFetch(ResourcePostFetchContext context) {
+            PluginDecision decision = delegate.onResourcePostFetch(context);
+            if (decision == null || !decision.allowed() || decision.value() == null || !decision.value().isObject()) {
+                return decision;
+            }
+            if (protectedFieldChanged(context.content(), decision.value(), "uri")
+                    || protectedFieldChanged(context.content(), decision.value(), "mimeType")
+                    || protectedFieldChanged(context.content(), decision.value(), "mime_type")) {
+                return PluginDecision.deny(RESOURCE_SECURITY_TRANSFORM_DENIAL);
+            }
+            return decision;
+        }
+
+        private static boolean protectedFieldChanged(JsonNode before, JsonNode after, String field) {
+            return !Objects.equals(before.get(field), after.get(field));
+        }
     }
 
     /** Resolve installed code independent of runtime enablement; bindings may enable a disabled plugin. */
@@ -182,6 +258,13 @@ public final class PluginRegistry {
         return new PluginDescriptor(name, required(plugin.kind(), "plugin kind"), safe(plugin.description()),
                 safe(plugin.author()), safe(plugin.version()), hooks, tags, mode.wireName(), priority,
                 mode == PluginMode.DISABLED ? "disabled" : "enabled");
+    }
+
+    static boolean parseBooleanSetting(String name, String raw, boolean fallback) {
+        if (raw == null || raw.isBlank()) return fallback;
+        if ("true".equalsIgnoreCase(raw.trim())) return true;
+        if ("false".equalsIgnoreCase(raw.trim())) return false;
+        throw new IllegalArgumentException(name + " must be true or false");
     }
 
     private static String simpleName(String className) {

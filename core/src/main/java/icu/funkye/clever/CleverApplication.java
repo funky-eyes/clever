@@ -34,6 +34,7 @@ import icu.funkye.clever.audit.AuditRetentionService;
 import icu.funkye.clever.audit.AuditRetentionSettings;
 import icu.funkye.clever.audit.AuditTrailService;
 import icu.funkye.clever.audit.AuditTrailStore;
+import icu.funkye.clever.audit.AuditedAppBridgeScopedMcpService;
 import icu.funkye.clever.audit.AuditedMcpGatewayService;
 import icu.funkye.clever.audit.DataPlaneAuditService;
 import icu.funkye.clever.catalog.CatalogApi;
@@ -91,6 +92,7 @@ import icu.funkye.clever.plugins.builtin.OutputLengthGuardPlugin;
 import icu.funkye.clever.plugins.builtin.RetryWithBackoffPlugin;
 import icu.funkye.clever.plugins.builtin.RateLimiterPlugin;
 import icu.funkye.clever.plugins.builtin.SQLSanitizer;
+import icu.funkye.clever.plugins.builtin.SchemaGuardPlugin;
 import icu.funkye.clever.plugins.builtin.SecretsDetection;
 import icu.funkye.clever.ratelimit.DistributedRateLimitPlugin;
 import icu.funkye.clever.ratelimit.RateLimitSettings;
@@ -110,8 +112,13 @@ import icu.funkye.clever.search.SearchApi;
 import icu.funkye.clever.security.SecretMaintenance;
 import icu.funkye.clever.security.SecretMaintenanceApi;
 import icu.funkye.clever.server.CleverServer;
+import icu.funkye.clever.tasks.TaskCleanupService;
+import icu.funkye.clever.tasks.TaskCleanupSettings;
 import icu.funkye.clever.tasks.TaskStore;
 import icu.funkye.clever.subscriptions.NotificationJournal;
+import icu.funkye.clever.subscriptions.NotificationJournalRetentionService;
+import icu.funkye.clever.subscriptions.NotificationOutboxDispatcher;
+import icu.funkye.clever.subscriptions.NotificationOutboxDispatcherSettings;
 import icu.funkye.clever.subscriptions.RegistryChangePublisher;
 import icu.funkye.clever.subscriptions.SubscriptionService;
 import icu.funkye.clever.upstream.GatewayOAuthTokenProvider;
@@ -139,7 +146,14 @@ public final class CleverApplication {
         GrpcServiceStore grpcServices = stores.find(GrpcServiceStore.class).orElse(null);
         ServerRegistryService serverRegistry = new ServerRegistryService(serverStore, store, localCatalog, a2aAgents, grpcServices);
         TaskStore taskStore = stores.require(TaskStore.class);
+        TaskCleanupService taskCleanup =
+                new TaskCleanupService(taskStore, TaskCleanupSettings.fromSystem(), platformMetrics);
         NotificationJournal notificationJournal = stores.require(NotificationJournal.class);
+        NotificationOutboxDispatcher notificationOutboxDispatcher = new NotificationOutboxDispatcher(
+                notificationJournal, NotificationOutboxDispatcherSettings.fromSystem(), platformMetrics);
+        NotificationJournalRetentionService notificationJournalRetention =
+                new NotificationJournalRetentionService(
+                        notificationJournal, config.notificationJournalRetention());
         RegistryChangePublisher registryChanges = new RegistryChangePublisher(notificationJournal, store, serverStore);
         ApiTokenStore tokenStore = stores.require(ApiTokenStore.class);
         WorkloadStore workloadStore = stores.require(WorkloadStore.class);
@@ -195,6 +209,7 @@ public final class CleverApplication {
         configuredPlugins.add(new OutputLengthGuardPlugin());
         configuredPlugins.add(new SecretsDetection());
         configuredPlugins.add(new SQLSanitizer());
+        configuredPlugins.add(new SchemaGuardPlugin());
         configuredPlugins.add(new RetryWithBackoffPlugin());
         ToolCircuitBreakerStore toolCircuitBreakerStore = stores.find(ToolCircuitBreakerStore.class).orElse(null);
         if (toolCircuitBreakerStore != null) configuredPlugins.add(new CircuitBreakerPlugin(toolCircuitBreakerStore));
@@ -244,7 +259,9 @@ public final class CleverApplication {
         GrpcReflectionService grpcReflection = grpcServices == null ? null
                 : new GrpcReflectionService(grpcServices, new GrpcReflectionClient(grpcTargets));
         if (grpcServices != null) {
-            new GrpcManagementApi(grpcServices, auth, identities, grpcTargets, grpcReflection, audit).register(router);
+            new GrpcManagementApi(
+                    grpcServices, serverStore, auth, identities, grpcTargets, grpcReflection, registryChanges, audit)
+                    .register(router);
         }
         new ServerManagementApi(serverStore, serverRegistry, auth, identities, registryChanges, audit, workloadStore).register(router);
         new TokenApi(auth, tokenStore, jwt, audit).register(router);
@@ -267,8 +284,11 @@ public final class CleverApplication {
             new GatewayGovernanceApi(auth, store, gatewayGovernanceStore, audit).register(router);
         }
         new AppBridgeApi(auth, serverStore, mcpAppsPolicy, appBridgeSessionService,
-                scopedServer -> new RegistryMcpGatewayService(store, upstream, taskStore, serverStore, scopedServer,
-                        localCatalog, localToolExecutor, a2aAgents, a2aExecutor, platformMetrics, grpcTools, mcpAppsPolicy, pluginPipeline))
+                scopedServer -> new AuditedAppBridgeScopedMcpService(
+                        new RegistryMcpGatewayService(store, upstream, taskStore, serverStore, scopedServer,
+                                localCatalog, localToolExecutor, a2aAgents, a2aExecutor, platformMetrics, grpcTools,
+                                mcpAppsPolicy, pluginPipeline),
+                        dataPlaneAudit, scopedServer.id()))
                 .register(router);
         new RootApi(auth, roots, audit).register(router);
         new MetricsApi(auth, platformMetrics, oauthMetrics).register(router);
@@ -288,7 +308,10 @@ public final class CleverApplication {
 
         CleverServer server = new CleverServer(config, router, platformMetrics);
         Runtime.getRuntime().addShutdownHook(Thread.ofPlatform().name("clever-shutdown").unstarted(() -> {
+            notificationOutboxDispatcher.close();
+            notificationJournalRetention.close();
             subscriptions.close();
+            taskCleanup.close();
             auditRetention.close();
             appBridgeCleanup.close();
             if (localToolExecutor != null) localToolExecutor.close();
@@ -299,6 +322,9 @@ public final class CleverApplication {
         }));
         try {
             server.start();
+            notificationOutboxDispatcher.start();
+            notificationJournalRetention.start();
+            taskCleanup.start();
             auditRetention.start();
             appBridgeCleanup.start();
             LOG.info("Clever started: tcpPort={}, http3Port={}, workerThreads={}, protocol={}, storage={}/{}, management={}",
@@ -307,7 +333,10 @@ public final class CleverApplication {
                     config.managementBootstrapToken().isPresent() ? "bootstrap-token" : "disabled");
             server.await();
         } catch (Throwable t) {
+            notificationOutboxDispatcher.close();
+            notificationJournalRetention.close();
             subscriptions.close();
+            taskCleanup.close();
             auditRetention.close();
             appBridgeCleanup.close();
             if (localToolExecutor != null) localToolExecutor.close();

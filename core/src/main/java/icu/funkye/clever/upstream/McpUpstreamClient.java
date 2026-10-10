@@ -12,12 +12,14 @@ import icu.funkye.clever.governance.GatewayGovernanceService;
 import icu.funkye.clever.governance.GatewayGovernanceStore;
 import icu.funkye.clever.mcp.McpGatewayHandler;
 import icu.funkye.clever.mcp.McpHeaderCodec;
+import icu.funkye.clever.mcp.McpResultSemantics;
 import icu.funkye.clever.mcp.McpServiceException;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.observability.TelemetryTracer;
 import icu.funkye.clever.oauth.GatewayOAuthStore;
 import icu.funkye.clever.registry.GatewayRecord;
 import icu.funkye.clever.routing.GatewayRequest;
+import icu.funkye.clever.routing.HttpMediaTypes;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -29,14 +31,18 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
 /** Stateless MCP 2026-07-28 upstream client. No session affinity or Redis is required. */
 public final class McpUpstreamClient {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = new ObjectMapper()
+            .enable(com.fasterxml.jackson.core.JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
+            .enable(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
     private static final Set<String> PROTECTED_HEADERS = Set.of(
             "host", "content-length", "content-type", "accept", "authorization", "clever-workload-authorization",
             "mcp-protocol-version", "mcp-method", "mcp-name", "mcp-session-id", "last-event-id");
@@ -140,6 +146,16 @@ public final class McpUpstreamClient {
                       PlatformRuntimeMetrics metrics, TelemetryTracer tracer,
                       PerUserCredentialProvider perUserCredentialProvider,
                       IdentityPropagationSettings identityPropagation, IdentityPropagationSigner identitySigner) {
+        this(client, requestTimeout, maxResponseBytes, targetPolicy, oauthTokenProvider, metrics, tracer,
+                perUserCredentialProvider, identityPropagation, identitySigner, null);
+    }
+
+    McpUpstreamClient(HttpClient client, Duration requestTimeout, int maxResponseBytes,
+                      UpstreamTargetPolicy targetPolicy, GatewayOAuthTokenProvider oauthTokenProvider,
+                      PlatformRuntimeMetrics metrics, TelemetryTracer tracer,
+                      PerUserCredentialProvider perUserCredentialProvider,
+                      IdentityPropagationSettings identityPropagation, IdentityPropagationSigner identitySigner,
+                      GatewayGovernanceService governance) {
         this.client = java.util.Objects.requireNonNull(client, "client");
         this.requestTimeout = java.util.Objects.requireNonNull(requestTimeout, "requestTimeout");
         this.maxResponseBytes = maxResponseBytes;
@@ -148,9 +164,14 @@ public final class McpUpstreamClient {
         this.perUserCredentialProvider = java.util.Objects.requireNonNull(perUserCredentialProvider, "perUserCredentialProvider");
         this.identityPropagation = java.util.Objects.requireNonNull(identityPropagation, "identityPropagation");
         this.identitySigner = java.util.Objects.requireNonNull(identitySigner, "identitySigner");
-        this.governance = null;
+        this.governance = governance;
         this.metrics = java.util.Objects.requireNonNull(metrics, "metrics");
         this.tracer = java.util.Objects.requireNonNull(tracer, "tracer");
+    }
+
+    /** Single-response byte budget used by higher-level bounded aggregation. */
+    public int maxResponseBytes() {
+        return maxResponseBytes;
     }
 
     /** Validates static Gateway/IdP egress boundaries without performing caller-scoped authentication. */
@@ -216,10 +237,17 @@ public final class McpUpstreamClient {
                 : governance.headerRules(gateway.id(), gateway.removeHeaders());
         Set<String> removed = governanceHeaders == null
                 ? lowerSet(gateway.removeHeaders()) : governanceHeaders.removedHeaders();
+        boolean appBridgeInbound = inbound != null && inbound.path() != null
+                && ("/appbridge/sessions".equals(inbound.path())
+                    || inbound.path().startsWith("/appbridge/sessions/"));
         if (inbound != null) {
             inbound.headers().forEach((header, values) -> {
                 String lower = header.toLowerCase(Locale.ROOT);
                 if (removed.contains(lower)) return;
+                // AppBridge is a View-to-Host JSON-RPC boundary, not a raw MCP HTTP transport. Parameter headers have
+                // no legitimate source on non-tool operations. For tools/call RegistryMcpGatewayService strips all
+                // caller values and supplies only the schema-derived trusted set after TOOL_PRE_INVOKE transforms.
+                if (appBridgeInbound && lower.startsWith("mcp-param-") && !"tools/call".equals(method)) return;
                 if (governanceHeaders != null) {
                     if (!governance.allowCallerHeader(governanceHeaders, lower, tracer.enabled())) return;
                 } else {
@@ -278,61 +306,82 @@ public final class McpUpstreamClient {
         if (!circuitPermit.allowed()) {
             throw new McpServiceException(-32001, "Upstream Gateway circuit breaker is open");
         }
-        UpstreamResponse response = sendGoverned(gateway.id(), builder, outboundBody, method);
-        boolean tokenExchangeRetried = false;
-        if (oauth && response.statusCode() == 401
-                && oauthTokenProvider.invalidateTokenExchange(oauthCredential)) {
-            // A 401 means the exchanged credential was rejected before the MCP request could be authorized.
-            // Evict the cache and perform exactly one fresh exchange/retry; never forward the original user JWT.
-            tokenExchangeRetried = true;
-            oauthTokenProvider.metrics().upstream401Retry();
-            oauthCredential = oauthTokenProvider.resolveAccessToken(gateway, upstreamPrincipal, inboundAuthorization);
-            builder.setHeader("authorization", "Bearer " + oauthCredential.accessToken());
-            response = sendGoverned(gateway.id(), builder, outboundBody, method, Map.of(
-                    "retry.reason", "oauth_token_exchange_401",
-                    "retry.attempt", 2));
-        }
-        if (tokenExchangeRetried && response.statusCode() == 401) {
-            oauthTokenProvider.metrics().upstream401Failure();
-            oauthTokenProvider.invalidateTokenExchange(oauthCredential);
-            throw new McpServiceException(-32001,
-                    "Upstream Gateway rejected a freshly exchanged OAuth token with HTTP 401");
-        }
-        if (oauth && response.statusCode() == 401) {
-            // RFC 9728 challenges must be processed before JSON-RPC parsing because an OAuth 401 body need not be
-            // a JSON-RPC envelope. A resource_metadata challenge also invalidates the rejected local credential.
-            oauthTokenProvider.handleUnauthorizedChallenge(
-                    gateway, upstreamPrincipal, response.headers(),
-                    oauthCredential == null ? null : oauthCredential.accessToken());
-        }
+        CircuitSettlement circuit = new CircuitSettlement(governance, gateway.id());
+        try {
+            UpstreamResponse response = sendGoverned(gateway.id(), builder, outboundBody, method);
+            boolean tokenExchangeRetried = false;
+            if (oauth && response.statusCode() == 401
+                    && oauthTokenProvider.invalidateTokenExchange(oauthCredential)) {
+                finishResponseObservation(response, true);
+                // A 401 means the exchanged credential was rejected before the MCP request could be authorized.
+                // Evict the cache and perform exactly one fresh exchange/retry; never forward the original user JWT.
+                tokenExchangeRetried = true;
+                oauthTokenProvider.metrics().upstream401Retry();
+                oauthCredential = oauthTokenProvider.resolveAccessToken(gateway, upstreamPrincipal, inboundAuthorization);
+                builder.setHeader("authorization", "Bearer " + oauthCredential.accessToken());
+                response = sendGoverned(gateway.id(), builder, outboundBody, method, Map.of(
+                        "retry.reason", "oauth_token_exchange_401",
+                        "retry.attempt", 2));
+            }
+            if (tokenExchangeRetried && response.statusCode() == 401) {
+                finishResponseObservation(response, true);
+                oauthTokenProvider.metrics().upstream401Failure();
+                oauthTokenProvider.invalidateTokenExchange(oauthCredential);
+                throw new McpServiceException(-32001,
+                        "Upstream Gateway rejected a freshly exchanged OAuth token with HTTP 401");
+            }
+            if (oauth && response.statusCode() == 401) {
+                finishResponseObservation(response, true);
+                // RFC 9728 challenges must be processed before JSON-RPC parsing because an OAuth 401 body need not be
+                // a JSON-RPC envelope. A resource_metadata challenge also invalidates the rejected local credential.
+                oauthTokenProvider.handleUnauthorizedChallenge(
+                        gateway, upstreamPrincipal, response.headers(),
+                        oauthCredential == null ? null : oauthCredential.accessToken());
+            }
 
-        if (governance != null) {
-            governance.recordCall(gateway.id(), !GatewayGovernanceService.circuitFailureStatus(response.statusCode()));
-        }
+            JsonNode envelope;
+            JsonNode result = null;
+            try {
+                envelope = parseResponseEnvelope(response, response.body(), requestId);
+                if (envelope.has("result")) {
+                    result = envelope.get("result");
+                    validateResultShape(method, requestParams, result);
+                }
+            } catch (McpServiceException protocolFailure) {
+                finishResponseObservation(response, false);
+                throw protocolFailure;
+            }
 
-        JsonNode envelope = parseResponseEnvelope(response, response.body(), requestId);
-        JsonNode error = envelope.path("error");
-        if (error.isObject()) {
-            int code = error.path("code").canConvertToInt() ? error.path("code").asInt() : -32000;
-            String message = error.path("message").asText("Upstream MCP error");
-            throw new McpServiceException(code, message, error.get("data"));
+            finishResponseObservation(response, true);
+            circuit.settle(circuitSuccessStatus(response.statusCode()));
+
+            JsonNode error = envelope.path("error");
+            if (error.isObject()) {
+                int code = error.path("code").asInt();
+                String message = error.path("message").asText();
+                throw new McpServiceException(code, message, error.get("data"));
+            }
+            if (response.statusCode() < 200 || response.statusCode() >= 300) {
+                throw new McpServiceException(-32001,
+                        "Upstream gateway returned HTTP " + response.statusCode());
+            }
+            return result;
+        } catch (Exception | Error failure) {
+            circuit.failIfOpen(failure);
+            throw failure;
         }
-        if (response.statusCode() < 200 || response.statusCode() >= 300) {
-            throw new McpServiceException(-32001,
-                    "Upstream gateway returned HTTP " + response.statusCode());
-        }
-        if (!envelope.has("result")) {
-            throw new McpServiceException(-32603, "Upstream JSON-RPC response has no result");
-        }
-        JsonNode result = envelope.get("result");
-        if (!result.isObject() || !result.path("resultType").isTextual()) {
-            throw new McpServiceException(-32603, "Upstream MCP 2026-07-28 result has no resultType");
-        }
-        String resultType = result.path("resultType").asText();
-        if (!("complete".equals(resultType) || ("task".equals(resultType) && "tools/call".equals(method)))) {
-            throw new McpServiceException(-32603, "Upstream returned invalid resultType for " + method);
-        }
-        return result;
+    }
+
+    private static boolean circuitSuccessStatus(int status) {
+        return status != 401 && status != 403 && !GatewayGovernanceService.circuitFailureStatus(status);
+    }
+
+    private static void validateResultShape(String method, JsonNode requestParams, JsonNode result)
+            throws McpServiceException {
+        McpResultSemantics.validateResultMeta(result);
+        McpResultSemantics.validateCacheableResult(method, result);
+        McpResultSemantics.validateMethodResultShape(method, result);
+        McpResultSemantics.requireResultCapabilities(method, requestParams, result);
     }
 
     public JsonNode invoke(GatewayRecord gateway, String method) throws Exception {
@@ -352,18 +401,7 @@ public final class McpUpstreamClient {
     private UpstreamResponse sendGoverned(String gatewayId, HttpRequest.Builder builder,
                                           String body, String method,
                                           java.util.Map<String, ?> retryEventAttributes) throws Exception {
-        try {
-            return send(builder, body, method, retryEventAttributes);
-        } catch (Exception | Error failure) {
-            if (governance != null) {
-                try {
-                    governance.recordCall(gatewayId, false);
-                } catch (Exception governanceFailure) {
-                    failure.addSuppressed(governanceFailure);
-                }
-            }
-            throw failure;
-        }
+        return send(builder, body, method, retryEventAttributes);
     }
 
     private UpstreamResponse send(HttpRequest.Builder builder, String body, String method) throws Exception {
@@ -395,33 +433,47 @@ public final class McpUpstreamClient {
                 throw failure;
             }
             String responseBody = new String(response.body(), StandardCharsets.UTF_8);
-            metrics.observeUpstreamMcp(method, response.statusCode(),
-                    response.statusCode() >= 200 && response.statusCode() < 300 ? "success" : "upstream_error", started);
-            span.setHttpStatus(response.statusCode(), true);
-            return new UpstreamResponse(response.statusCode(), response.headers(), responseBody);
+            return new UpstreamResponse(response.statusCode(), response.headers(), responseBody,
+                    method, started, span, new AtomicBoolean());
         } catch (Exception | Error failure) {
             span.addEvent("exception", Map.of("exception.type", failure.getClass().getName()));
             span.markError();
             metrics.observeUpstreamMcp(method, 0, "upstream_error", started);
-            throw failure;
-        } finally {
             span.close();
+            throw failure;
         }
+    }
+
+    private void finishResponseObservation(UpstreamResponse response, boolean protocolValid) {
+        if (response == null || !response.observed().compareAndSet(false, true)) return;
+        boolean httpSuccess = response.statusCode() >= 200 && response.statusCode() < 300;
+        String outcome = protocolValid && httpSuccess ? "success" : "upstream_error";
+        metrics.observeUpstreamMcp(response.method(), response.statusCode(), outcome, response.startedNanos());
+        response.span().setHttpStatus(response.statusCode(), true);
+        if (!protocolValid) {
+            response.span().addEvent("exception", Map.of("exception.type", McpServiceException.class.getName()));
+            response.span().markError();
+        }
+        response.span().close();
     }
 
     private static JsonNode parseResponseEnvelope(UpstreamResponse response, String responseBody, String requestId)
             throws McpServiceException {
-        String contentType = response.headers().firstValue("content-type").orElse("");
-        String mediaType = mediaType(contentType);
+        List<String> contentTypes = response.headers().allValues("content-type");
+        if (contentTypes.size() != 1) {
+            String problem = contentTypes.isEmpty() ? "missing" : "ambiguous";
+            throw new McpServiceException(-32603, "Upstream returned " + problem + " Content-Type");
+        }
+        String contentType = contentTypes.getFirst();
         JsonNode envelope;
         try {
-            if ("text/event-stream".equals(mediaType)) {
+            if (HttpMediaTypes.isTextEventStream(contentType)) {
                 envelope = finalSseResponse(responseBody, requestId);
-            } else if ("application/json".equals(mediaType) || mediaType.isEmpty()) {
+            } else if (HttpMediaTypes.isApplicationJson(contentType)) {
                 envelope = JSON.readTree(responseBody);
             } else {
                 throw new McpServiceException(-32603,
-                        "Upstream returned unsupported Content-Type " + contentType);
+                        "Upstream returned unsupported or malformed Content-Type " + contentType);
             }
         } catch (McpServiceException e) {
             throw e;
@@ -432,8 +484,23 @@ public final class McpUpstreamClient {
             throw new McpServiceException(-32603, "Upstream returned invalid JSON-RPC envelope");
         }
         JsonNode id = envelope.get("id");
-        if (id == null || !(id.isTextual() || id.isNumber()) || !requestId.equals(id.asText())) {
+        // Clever sends a JSON string id. JSON-RPC requires the response id to be the same value; a numeric 1 is not
+        // interchangeable with string "1" even though JsonNode.asText() would make them look equal.
+        if (id == null || !id.isTextual() || !requestId.equals(id.asText())) {
             throw new McpServiceException(-32603, "Upstream JSON-RPC response id mismatch");
+        }
+        boolean hasResult = envelope.has("result");
+        boolean hasError = envelope.has("error");
+        if (hasResult == hasError) {
+            throw new McpServiceException(-32603,
+                    "Upstream JSON-RPC response must contain exactly one of result or error");
+        }
+        if (hasError) {
+            JsonNode error = envelope.get("error");
+            if (error == null || !error.isObject() || !error.path("code").isIntegralNumber()
+                    || !error.path("code").canConvertToInt() || !error.path("message").isTextual()) {
+                throw new McpServiceException(-32603, "Upstream JSON-RPC error object is invalid");
+            }
         }
         return envelope;
     }
@@ -466,9 +533,17 @@ public final class McpUpstreamClient {
             if (line.isEmpty()) {
                 if (data.length() != 0) {
                     JsonNode event = JSON.readTree(data.toString());
-                    if (event != null && event.isObject() && event.has("id")
-                            && requestId.equals(event.path("id").asText())
-                            && (event.has("result") || event.has("error"))) {
+                    validateSseJsonRpcMessage(event);
+                    if (event.has("id")) {
+                        JsonNode eventId = event.get("id");
+                        if (!eventId.isTextual() || !requestId.equals(eventId.asText())) {
+                            throw new McpServiceException(-32603,
+                                    "Upstream request-scoped SSE response id mismatch");
+                        }
+                        if (finalResponse != null) {
+                            throw new McpServiceException(-32603,
+                                    "Upstream SSE stream returned multiple final JSON-RPC responses");
+                        }
                         finalResponse = event;
                     }
                     data.setLength(0);
@@ -488,9 +563,29 @@ public final class McpUpstreamClient {
         return finalResponse;
     }
 
-    private static String mediaType(String value) {
-        int semicolon = value.indexOf(';');
-        return (semicolon < 0 ? value : value.substring(0, semicolon)).trim().toLowerCase(Locale.ROOT);
+    private static void validateSseJsonRpcMessage(JsonNode event) throws McpServiceException {
+        if (event == null || !event.isObject() || !"2.0".equals(event.path("jsonrpc").asText())) {
+            throw new McpServiceException(-32603, "Upstream SSE data is not a JSON-RPC 2.0 message");
+        }
+        JsonNode method = event.get("method");
+        JsonNode id = event.get("id");
+        boolean hasResult = event.has("result");
+        boolean hasError = event.has("error");
+        if (method != null) {
+            // MCP 2026-07-28 has no server-to-client request channel. Related messages emitted before the terminal
+            // response may be notifications, but any method-bearing message with an id is a protocol-era violation.
+            if (!method.isTextual() || method.asText().isBlank() || id != null || hasResult || hasError) {
+                throw new McpServiceException(-32603, "Upstream SSE data is not a valid JSON-RPC notification");
+            }
+            JsonNode params = event.get("params");
+            if (params != null && !params.isObject()) {
+                throw new McpServiceException(-32603, "Upstream SSE JSON-RPC params must be an object");
+            }
+            return;
+        }
+        if (id == null || !(id.isTextual() || id.isNumber()) || hasResult == hasError) {
+            throw new McpServiceException(-32603, "Upstream SSE data is not a valid JSON-RPC response");
+        }
     }
 
     private static Set<String> lowerSet(Iterable<String> values) {
@@ -499,5 +594,36 @@ public final class McpUpstreamClient {
         return result;
     }
 
-    private record UpstreamResponse(int statusCode, HttpHeaders headers, String body) { }
+    private static final class CircuitSettlement {
+        private final GatewayGovernanceService governance;
+        private final String gatewayId;
+        private boolean settled;
+
+        private CircuitSettlement(GatewayGovernanceService governance, String gatewayId) {
+            this.governance = governance;
+            this.gatewayId = gatewayId;
+            this.settled = governance == null;
+        }
+
+        private void settle(boolean success) throws Exception {
+            if (settled) return;
+            // Mark first: recordCall may persist the transition and then throw. Retrying from a catch/finally path
+            // could otherwise consume the same HALF_OPEN probe twice.
+            settled = true;
+            governance.recordCall(gatewayId, success);
+        }
+
+        private void failIfOpen(Throwable failure) {
+            if (settled) return;
+            try {
+                settle(false);
+            } catch (Exception governanceFailure) {
+                failure.addSuppressed(governanceFailure);
+            }
+        }
+    }
+
+    private record UpstreamResponse(int statusCode, HttpHeaders headers, String body,
+                                    String method, long startedNanos, TelemetryTracer.SpanScope span,
+                                    AtomicBoolean observed) { }
 }

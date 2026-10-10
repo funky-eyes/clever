@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.auth.Principal;
+import icu.funkye.clever.mcp.McpResultSemantics;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
 import java.net.InetSocketAddress;
@@ -127,6 +128,7 @@ public final class PluginPipeline implements AutoCloseable {
     public JsonNode afterTool(String name, JsonNode arguments, JsonNode result, Principal principal,
                               String serverId, String audience, String activeTeamId) throws PluginExecutionException {
         JsonNode current = result == null ? null : result.deepCopy();
+        if (McpResultSemantics.isInputRequired(current)) return current;
         TaskEnvelope taskEnvelope = TaskEnvelope.capture(current);
         if (executor == null) return current;
         long stageDeadline = deadlineAfter(stageTimeout);
@@ -152,7 +154,7 @@ public final class PluginPipeline implements AutoCloseable {
             }
             JsonNode candidate = decision.value().deepCopy();
             if (!taskEnvelope.accepts(candidate)) {
-                handleInvalid(runtime, "tool post-invoke plugin changed the Clever task envelope identity");
+                handleInvalid(runtime, "tool post-invoke plugin changed the Clever task operational envelope");
                 continue;
             }
             current = candidate;
@@ -164,6 +166,7 @@ public final class PluginPipeline implements AutoCloseable {
     public ToolRetryDirective retryAfterTool(String name, JsonNode arguments, JsonNode result, Principal principal,
                                              String serverId, String audience, String activeTeamId, int attempt)
             throws PluginExecutionException {
+        if (McpResultSemantics.isInputRequired(result)) return ToolRetryDirective.none();
         if (executor == null) return ToolRetryDirective.none();
         long stageDeadline = deadlineAfter(stageTimeout);
         for (ToolExecution execution : toolExecutions(PluginHook.TOOL_POST_INVOKE, activeTeamId, name)) {
@@ -280,6 +283,7 @@ public final class PluginPipeline implements AutoCloseable {
     public JsonNode afterPrompt(String name, JsonNode arguments, JsonNode result, Principal principal,
                                 String serverId, String audience) throws PluginExecutionException {
         JsonNode current = requireObject(result == null ? null : result.deepCopy(), "prompt result");
+        if (McpResultSemantics.isInputRequired(current)) return current;
         if (executor == null) return current;
         long stageDeadline = deadlineAfter(stageTimeout);
         for (PluginRegistry.RuntimePlugin runtime : registry.runtimePlugins(PluginHook.PROMPT_POST_FETCH)) {
@@ -341,11 +345,13 @@ public final class PluginPipeline implements AutoCloseable {
     public JsonNode afterResource(String uri, JsonNode result, Principal principal, String serverId, String audience)
             throws PluginExecutionException {
         JsonNode copied = requireObject(result == null ? null : result.deepCopy(), "resource result");
+        if (McpResultSemantics.isInputRequired(copied)) return copied;
         ObjectNode current = (ObjectNode) copied;
         JsonNode rawContents = current.get("contents");
         if (rawContents == null || !rawContents.isArray()) {
             throw new IllegalArgumentException("resource result.contents must be a JSON array");
         }
+        validateResourceContents((ArrayNode) rawContents);
         if (executor == null) return current;
         long stageDeadline = deadlineAfter(stageTimeout);
         for (PluginRegistry.RuntimePlugin runtime : registry.runtimePlugins(PluginHook.RESOURCE_POST_FETCH)) {
@@ -380,7 +386,16 @@ public final class PluginPipeline implements AutoCloseable {
             }
             current.set("contents", nextContents);
         }
+        validateResourceContents(current.withArray("contents"));
         return current;
+    }
+
+    private static void validateResourceContents(ArrayNode contents) {
+        try {
+            McpResultSemantics.validateResourceContents(contents);
+        } catch (icu.funkye.clever.mcp.McpServiceException e) {
+            throw new IllegalArgumentException(e.getMessage(), e);
+        }
     }
 
     private static final Set<String> HTTP_REQUEST_PROTECTED = Set.of(
@@ -848,17 +863,31 @@ public final class PluginPipeline implements AutoCloseable {
         }
     }
 
-    private record TaskEnvelope(boolean task, String taskId) {
+    private record TaskEnvelope(
+            boolean task,
+            String taskId,
+            JsonNode status,
+            JsonNode createdAt,
+            JsonNode lastUpdatedAt,
+            JsonNode ttlMs,
+            JsonNode pollIntervalMs) {
         private static TaskEnvelope capture(JsonNode value) {
             if (value == null || !"task".equals(value.path("resultType").asText())) {
-                return new TaskEnvelope(false, null);
+                return new TaskEnvelope(false, null, null, null, null, null, null);
             }
             JsonNode id = value.get("taskId");
             if (id == null || !id.isTextual() || id.asText().isBlank()) {
                 // A malformed task should already have been rejected by the task proxy; fail safe if it reaches plugins.
-                return new TaskEnvelope(true, null);
+                return new TaskEnvelope(true, null, null, null, null, null, null);
             }
-            return new TaskEnvelope(true, id.asText());
+            return new TaskEnvelope(
+                    true,
+                    id.asText(),
+                    copy(value.get("status")),
+                    copy(value.get("createdAt")),
+                    copy(value.get("lastUpdatedAt")),
+                    copy(value.get("ttlMs")),
+                    copy(value.get("pollIntervalMs")));
         }
 
         private boolean accepts(JsonNode candidate) {
@@ -866,7 +895,18 @@ public final class PluginPipeline implements AutoCloseable {
             if (!task) return !candidateTask;
             if (!candidateTask || taskId == null) return false;
             JsonNode id = candidate.get("taskId");
-            return id != null && id.isTextual() && taskId.equals(id.asText());
+            return id != null
+                    && id.isTextual()
+                    && taskId.equals(id.asText())
+                    && java.util.Objects.equals(status, candidate.get("status"))
+                    && java.util.Objects.equals(createdAt, candidate.get("createdAt"))
+                    && java.util.Objects.equals(lastUpdatedAt, candidate.get("lastUpdatedAt"))
+                    && java.util.Objects.equals(ttlMs, candidate.get("ttlMs"))
+                    && java.util.Objects.equals(pollIntervalMs, candidate.get("pollIntervalMs"));
+        }
+
+        private static JsonNode copy(JsonNode value) {
+            return value == null ? null : value.deepCopy();
         }
     }
 
