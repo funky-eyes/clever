@@ -27,7 +27,8 @@ These are external Oracle sources, not locally installed or vendored Skills. The
 
 - Use `distribution/package.py` to assemble distinct `jvm` and `aot` linux-amd64 tarballs from **already verified** candidate binaries; the packaging tool must not compile either payload.
 - Preserve a common `bin/clever` run/start/stop/restart/status interface, `conf/`, `lib/`, `meta/`, `data/`, `logs/`, and `run/` layout. Do not embed plaintext secrets or user production configuration.
-- Every candidate tarball must carry frozen version, exact Git SHA/tree, runtime and binary checksum provenance, deterministic archive metadata, and a fail-closed verifier. The AOT tarball must never masquerade as a JVM package or vice versa.
+- Every candidate tarball must carry frozen version, exact Git SHA/tree, runtime and binary checksum provenance, deterministic archive metadata, and a fail-closed verifier.
+- Exact-candidate real protocol smoke must exercise the **unpacked installer** through `bin/clever run` (JVM and AOT respectively), with no duplicated full smoke. JVM restart persistence must use the same installed JVM payload and MySQL database. The AOT tarball must never masquerade as a JVM package or vice versa.
 - Do not consider a distribution public-GA publishable until the project's own LICENSE and required third-party notices are included. The repo does not currently have such legal material.
 - Packaging tests belong to the stdlib JVM contract gate; no routine JVM/Storage Matrix job may build Native Image.
 

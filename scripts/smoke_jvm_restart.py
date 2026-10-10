@@ -9,6 +9,7 @@ This is intentionally not part of the routine Storage Matrix.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -119,7 +120,29 @@ def check_port_absent(port: int) -> None:
         pass
 
 
-def restart(jar: Path, log: Path) -> None:
+def validate_distribution_launcher(launcher: Path, jar: Path) -> tuple[Path, Path]:
+    """Fail closed unless the unpacked JVM distribution carries the SAME JAR."""
+    if (launcher.name != "clever" or launcher.parent.name != "bin"
+            or launcher.is_symlink() or not launcher.is_file()
+            or not (launcher.stat().st_mode & 0o111)):
+        raise RestartEvidenceError("JVM restart requires a regular executable bin/clever")
+    root = launcher.parent.parent
+    metadata = root / "meta/runtime"
+    packaged = root / "lib/clever-core.jar"
+    if (metadata.is_symlink() or packaged.is_symlink()
+            or not metadata.is_file() or metadata.read_text() != "jvm\n"
+            or not packaged.is_file()):
+        raise RestartEvidenceError("JVM restart distribution has invalid runtime metadata")
+    if not jar.is_file() or jar.is_symlink():
+        raise RestartEvidenceError("original JVM candidate JAR is unavailable")
+    with packaged.open("rb") as source, jar.open("rb") as reference:
+        if (hashlib.file_digest(source, "sha256").digest()
+                != hashlib.file_digest(reference, "sha256").digest()):
+            raise RestartEvidenceError("JVM distribution JAR differs from smoke-tested candidate")
+    return launcher.resolve(), root.resolve()
+
+
+def restart(jar: Path, log: Path, launcher: Path | None = None) -> None:
     if not jar.is_file() or jar.suffix != ".jar":
         raise RestartEvidenceError("JVM restart requires the previously tested packaged JAR")
     base = os.environ["CLEVER_SMOKE_BASE_URL"].rstrip("/")
@@ -143,11 +166,17 @@ def restart(jar: Path, log: Path) -> None:
         request.ProxyHandler({}),
         request.HTTPSHandler(context=ssl.create_default_context(cafile=str(tls_cert))),
     )
+    if launcher is not None:
+        command_launcher, run_cwd = validate_distribution_launcher(launcher, jar)
+        command = [str(command_launcher), "run"]
+    else:
+        command = ["java", "-jar", str(jar.resolve())]
+        run_cwd = Path(__file__).resolve().parents[1]
     log.parent.mkdir(parents=True, exist_ok=True)
     with log.open("wb") as output:
         process = subprocess.Popen(
-            ["java", "-jar", str(jar.resolve())],
-            cwd=Path(__file__).resolve().parents[1],
+            command,
+            cwd=run_cwd,
             stdout=output, stderr=subprocess.STDOUT, close_fds=True,
         )
         try:
@@ -193,10 +222,11 @@ def restart(jar: Path, log: Path) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description="JVM RC-only MySQL restart acceptance")
     parser.add_argument("--jar", type=Path, required=True)
+    parser.add_argument("--launcher", type=Path)
     parser.add_argument("--log", type=Path, required=True)
     args = parser.parse_args()
     try:
-        restart(args.jar, args.log)
+        restart(args.jar, args.log, launcher=args.launcher)
     except (RestartEvidenceError, KeyError, OSError) as exc:
         print(f"JVM restart acceptance FAILED: {exc}", file=sys.stderr)
         if args.log.is_file():

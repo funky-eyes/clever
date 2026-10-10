@@ -43,7 +43,11 @@ The workflow **must not run Native Image** or package any native executable. The
 
 A Seata-style `distribution/` facility assembles **two distinct** Linux-amd64
 installable archives from exact candidate inputs, preserving the same launch
-script, non-secret configuration template and operations layout. JVM ships its
+script, non-secret configuration template and operations layout.
+The JVM RC unpacks the *actual* JVM tarball and runs its required strict
+Logback/MySQL/QUIC/HTTP3/MCP smoke through `bin/clever run`. The same
+installed package is then restarted against the populated database after
+verifying its bundled JAR matches the exact original candidate. JVM ships its
 Java 25 shaded JAR under `lib/`; AOT ships the platform-specific executable
 under `bin/`, without requiring a Java runtime. See
 `distribution/README.md` for packaging, independent verification and operator

@@ -1,6 +1,7 @@
 """Deterministic contracts for the standalone JVM RC persistence restart gate."""
 
 import json
+import tempfile
 from pathlib import Path
 import sys
 import unittest
@@ -9,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 from smoke_jvm_restart import (EXPECTED_MYSQL_URL, RestartEvidenceError,
                                require_names, strict_json, validate_base_url,
-                               validate_release_mysql_url)
+                               validate_release_mysql_url, validate_distribution_launcher)
 
 
 class JvmRestartEvidenceTest(unittest.TestCase):
@@ -58,9 +59,34 @@ class JvmRestartEvidenceTest(unittest.TestCase):
             with self.subTest(url=url), self.assertRaises(RestartEvidenceError):
                 validate_release_mysql_url(url)
 
+    def test_packaged_jvm_restart_requires_identical_candidate_bytes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for folder in ("bin", "lib", "meta"):
+                (root / folder).mkdir()
+            (root / "meta/runtime").write_text("jvm\n")
+            source = root / "source.jar"
+            source.write_bytes(b"original-JVM-candidate")
+            packaged = root / "lib/clever-core.jar"
+            packaged.write_bytes(source.read_bytes())
+            launcher = root / "bin/clever"
+            launcher.write_text("#!/bin/sh\nexit 0\n")
+            launcher.chmod(0o755)
+            validated, base = validate_distribution_launcher(launcher, source)
+            self.assertEqual(launcher.resolve(), validated)
+            self.assertEqual(root.resolve(), base)
+            packaged.write_bytes(b"different-but-not-matching")
+            with self.assertRaisesRegex(RestartEvidenceError, "differs"):
+                validate_distribution_launcher(launcher, source)
+            packaged.write_bytes(source.read_bytes())
+            (root / "meta/runtime").write_text("aot\n")
+            with self.assertRaisesRegex(RestartEvidenceError, "invalid runtime"):
+                validate_distribution_launcher(launcher, source)
+
     def test_jvm_only_rc_invokes_restart_on_same_database_after_full_smoke(self):
         workflow = (ROOT / ".github/workflows/jvm-release-candidate.yml").read_text()
-        smoke = workflow.index('smoke-native.sh "$jar"')
+        smoke = workflow.index('smoke-native.sh "$launcher"')
+        self.assertIn("--launcher", workflow)
         restart = workflow.index("python3 scripts/smoke_jvm_restart.py")
         attest = workflow.index("      - name: Verify tracked source remained unchanged")
         self.assertLess(smoke, restart)

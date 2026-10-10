@@ -81,63 +81,12 @@ jobs:
         env:
           REQUESTED_SHA: ${{ inputs.expected_sha }}
           REQUESTED_VERSION: ${{ inputs.expected_version }}
+          CLEVER_RC_CANDIDATE_KIND: native
         run: |
           python3 scripts/check-native-transport-dependencies.py
-          actual_sha=$(git rev-parse HEAD)
-          actual_version=$(mvn -q -Dstyle.color=never -DforceStdout help:evaluate -Dexpression=project.version)
-          actual_netty_version=$(mvn -q -Dstyle.color=never -DforceStdout help:evaluate -Dexpression=netty.version)
-
-          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
-            expected_sha="$REQUESTED_SHA"
-            expected_version="$REQUESTED_VERSION"
-          else
-            expected_sha="$actual_sha"
-            expected_version="$actual_version"
-            expected_tag="rc-$actual_version-$actual_sha"
-            if [ "$GITHUB_REF_NAME" != "$expected_tag" ]; then
-              echo "release-candidate tag mismatch: expected=$expected_tag actual=$GITHUB_REF_NAME" >&2
-              exit 1
-            fi
-          fi
-
-          case "$expected_sha" in
-            ''|*[!0-9a-f]*) echo "expected SHA must be lowercase hexadecimal" >&2; exit 2 ;;
-          esac
-          if [ "${#expected_sha}" -ne 40 ]; then
-            echo "expected SHA must contain exactly 40 hexadecimal characters" >&2
-            exit 2
-          fi
-          if [ "$actual_sha" != "$expected_sha" ]; then
-            echo "candidate SHA mismatch: expected=$expected_sha actual=$actual_sha" >&2
-            exit 1
-          fi
-          if [ "$actual_version" != "$expected_version" ]; then
-            echo "candidate version mismatch: expected=$expected_version actual=$actual_version" >&2
-            exit 1
-          fi
-          case "$actual_version" in
-            *SNAPSHOT*) echo "release candidate version must not be a SNAPSHOT: $actual_version" >&2; exit 1 ;;
-          esac
-
-          for pom in pom.xml dependencies/pom.xml console/pom.xml core/pom.xml; do
-            if grep -q -- '-SNAPSHOT' "$pom"; then
-              echo "release candidate POM still contains SNAPSHOT: $pom" >&2
-              exit 1
-            fi
-          done
-          for module_pom in dependencies/pom.xml console/pom.xml core/pom.xml; do
-            module_version=$(mvn -q -f "$module_pom" \
-              -Dstyle.color=never -DforceStdout \
-              help:evaluate -Dexpression=project.version)
-            if [ "$module_version" != "$actual_version" ]; then
-              echo "reactor version mismatch: $module_pom=$module_version root=$actual_version" >&2
-              exit 1
-            fi
-          done
-
-          echo "sha=$actual_sha" >> "$GITHUB_OUTPUT"
-          echo "version=$actual_version" >> "$GITHUB_OUTPUT"
-          echo "netty_version=$actual_netty_version" >> "$GITHUB_OUTPUT"
+          # Network-independent POM/SHA/branch-tag preflight. JVM and Native
+          # share the exact frozen reactor identity; only Native may use rc-*.
+          python3 scripts/verify_jvm_rc_identity.py
 
       - name: Run full JVM and real-database acceptance suite
         run: mvn -B -ntp test
@@ -225,8 +174,39 @@ jobs:
           CLEVER_REUSE_JVM_TEST_OUTPUT: '1'
         run: ./scripts/build-native.sh
 
+      # Assemble the exact payloads BEFORE native protocol smoke so the
+      # already-required runtime gate exercises the unpacked AOT distribution.
+      # No additional Native build and no duplicate full protocol run.
+      - name: Prepare verified JVM and AOT archives for Native smoke
+        env:
+          EXPECTED_SHA: ${{ steps.candidate.outputs.sha }}
+          EXPECTED_VERSION: ${{ steps.candidate.outputs.version }}
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          tree=$(git rev-parse HEAD^{tree})
+          for runtime in jvm aot; do
+            if [ "$runtime" = jvm ]; then
+              payload="release-artifacts/clever-core-$EXPECTED_VERSION.jar"
+            else
+              payload=core/target/clever
+            fi
+            python3 distribution/package.py build --runtime "$runtime" \
+              --platform linux-amd64 --version "$EXPECTED_VERSION" \
+              --sha "$EXPECTED_SHA" --tree "$tree" \
+              --payload "$payload" --out-dir dist-artifacts
+            python3 distribution/package.py verify --runtime "$runtime" \
+              --platform linux-amd64 --version "$EXPECTED_VERSION" \
+              --sha "$EXPECTED_SHA" --tree "$tree" \
+              --payload "$payload" \
+              --archive "dist-artifacts/clever-$EXPECTED_VERSION-$runtime-linux-amd64.tar.gz"
+          done
+
       - name: Smoke Native Image against fresh MySQL
         env:
+          EXPECTED_VERSION: ${{ steps.candidate.outputs.version }}
+          CLEVER_SMOKE_RUNTIME: native
+          CLEVER_SMOKE_DISTRIBUTION: 'true'
           CLEVER_DB_DIALECT: mysql
           CLEVER_DB_URL: jdbc:mysql://127.0.0.1:3306/clever_native?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
           CLEVER_DB_USER: root
@@ -247,7 +227,10 @@ jobs:
             -keyout "$CLEVER_TLS_KEY" -out "$CLEVER_TLS_CERT" \
             -subj '/CN=localhost' \
             -addext 'subjectAltName=DNS:localhost,IP:127.0.0.1'
-          ./scripts/smoke-native.sh core/target/clever
+          tar -C "$RUNNER_TEMP" -xzf             "dist-artifacts/clever-$EXPECTED_VERSION-aot-linux-amd64.tar.gz"
+          launcher="$RUNNER_TEMP/clever-$EXPECTED_VERSION-aot-linux-amd64/bin/clever"
+          test -x "$launcher"
+          ./scripts/smoke-native.sh "$launcher"
 
       - name: Verify build did not mutate tracked source
         run: git diff --exit-code
@@ -309,6 +292,8 @@ jobs:
             --version "$EXPECTED_VERSION" \
             --netty-version "$NETTY_VERSION"
 
+      # Revalidate the already exercised distribution bytes AFTER raw
+      # provenance verification, then stage the six exact candidate assets.
       - name: Assemble and verify JVM and AOT deployment distributions
         env:
           EXPECTED_SHA: ${{ steps.candidate.outputs.sha }}
@@ -316,17 +301,12 @@ jobs:
         run: |
           set -euo pipefail
           tree=$(git rev-parse HEAD^{tree})
-          mkdir -p dist-artifacts
           for runtime in jvm aot; do
             if [ "$runtime" = jvm ]; then
               payload="release-artifacts/clever-core-$EXPECTED_VERSION.jar"
             else
               payload=core/target/clever
             fi
-            python3 distribution/package.py build --runtime "$runtime" \
-              --platform linux-amd64 --version "$EXPECTED_VERSION" \
-              --sha "$EXPECTED_SHA" --tree "$tree" \
-              --payload "$payload" --out-dir dist-artifacts
             python3 distribution/package.py verify --runtime "$runtime" \
               --platform linux-amd64 --version "$EXPECTED_VERSION" \
               --sha "$EXPECTED_SHA" --tree "$tree" \

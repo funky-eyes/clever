@@ -2,34 +2,75 @@
 set -eu
 
 EXE=${1:-core/target/clever}
-# One strict runtime protocol suite, two explicit launch strategies.
-# The exact-candidate Native path remains the default and retains strict
-# missing-registration reporting. The JVM path must opt in with a JAR file.
-case "${CLEVER_SMOKE_RUNTIME:-native}" in
-  native)
-    if [ ! -x "$EXE" ]; then
-      echo "Native executable is missing or not executable: $EXE" >&2
-      exit 2
-    fi
-    set -- "$EXE" -XX:MissingRegistrationReportingMode=Exit
-    ;;
-  jvm)
+# At exact release-candidate time, exercise the *installed* distribution.
+# It must launch the same shaded JAR or Native binary that was independently
+# verified. This replaces rather than duplicates the full protocol suite.
+case "${CLEVER_SMOKE_DISTRIBUTION:-false}" in
+  true)
     case "$EXE" in
-      *.jar) ;;
-      *) echo "JVM runtime smoke requires a .jar artifact: $EXE" >&2; exit 2 ;;
+      */bin/clever) ;;
+      *) echo "Distribution smoke requires the extracted bin/clever launcher" >&2; exit 2 ;;
     esac
-    if [ ! -f "$EXE" ] || [ ! -r "$EXE" ]; then
-      echo "JVM runtime JAR is missing or unreadable: $EXE" >&2
+    if [ ! -x "$EXE" ]; then
+      echo "Distribution launcher is missing or not executable: $EXE" >&2
       exit 2
     fi
-    if ! command -v java >/dev/null 2>&1; then
-      echo "java is required for the packaged JVM runtime smoke" >&2
+    base=$(CDPATH= cd -- "$(dirname -- "$EXE")/.." && pwd -P)
+    if [ ! -r "$base/meta/runtime" ]; then
+      echo "Distribution runtime metadata is missing" >&2
       exit 2
     fi
-    set -- java -jar "$EXE"
+    read -r package_kind < "$base/meta/runtime"
+    case "${CLEVER_SMOKE_RUNTIME:-native}" in
+      jvm)
+        if [ "$package_kind" != jvm ] || [ ! -s "$base/lib/clever-core.jar" ]; then
+          echo "Distribution JVM runtime/payload mismatch" >&2
+          exit 2
+        fi
+        set -- "$EXE" run
+        ;;
+      native)
+        if [ "$package_kind" != aot ] || [ ! -x "$base/bin/clever-server" ]; then
+          echo "Distribution Native runtime/payload mismatch" >&2
+          exit 2
+        fi
+        # Never drop strict Native metadata error reporting in the package path.
+        set -- "$EXE" run -XX:MissingRegistrationReportingMode=Exit
+        ;;
+      *) echo "CLEVER_SMOKE_RUNTIME must be native or jvm" >&2; exit 2 ;;
+    esac
+    ;;
+  false)
+    # Historical raw-payload diagnostics remain available. JVM tests require a
+    # .jar and strict Native diagnostics require a runnable executable.
+    case "${CLEVER_SMOKE_RUNTIME:-native}" in
+      native)
+        if [ ! -x "$EXE" ]; then
+          echo "Native executable is missing or not executable: $EXE" >&2
+          exit 2
+        fi
+        set -- "$EXE" -XX:MissingRegistrationReportingMode=Exit
+        ;;
+      jvm)
+        case "$EXE" in
+          *.jar) ;;
+          *) echo "JVM runtime smoke requires a .jar artifact: $EXE" >&2; exit 2 ;;
+        esac
+        if [ ! -f "$EXE" ] || [ ! -r "$EXE" ]; then
+          echo "JVM runtime JAR is missing or unreadable: $EXE" >&2
+          exit 2
+        fi
+        if ! command -v java >/dev/null 2>&1; then
+          echo "java is required for the packaged JVM runtime smoke" >&2
+          exit 2
+        fi
+        set -- java -jar "$EXE"
+        ;;
+      *) echo "CLEVER_SMOKE_RUNTIME must be native or jvm" >&2; exit 2 ;;
+    esac
     ;;
   *)
-    echo "CLEVER_SMOKE_RUNTIME must be native or jvm" >&2
+    echo "CLEVER_SMOKE_DISTRIBUTION must be true or false" >&2
     exit 2
     ;;
 esac

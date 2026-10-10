@@ -41,6 +41,10 @@ The launcher changes to the extracted installation directory before starting,
 so relative H2 paths resolve into its data/ directory regardless of cwd.
 The managed start/stop commands fence Linux PID reuse using the process start
 time AND the expected executable path. Do not move a running installation.
+If the archive is unpacked by root but the service runs as a non-root user,
+assign ownership of the installation or bind-mount the writable `data/`,
+`logs/`, and `run/` paths to that user. The packaged directories default
+to 0750; `root` ownership is not a deployment privilege grant.
 
 Supply secrets through a secure service environment or a trusted locally
 created conf/clever.env file (POSIX shell syntax, 0600, administrator owned).
@@ -73,6 +77,18 @@ Use a new empty out-dir per candidate; the builder refuses overwrite.
 Builds are deterministic: gzip mtime, tar metadata, path order, permission
 bits and root folder names are stable. Verification compares all archive bytes
 to the matching immutable raw candidate without extracting any tar contents.
+
+**Actual runtime acceptance:** the JVM exact-candidate workflow now extracts
+the generated JVM distribution and performs the existing full
+Logback/MySQL/QUIC JNI/HTTP/3/MCP protocol smoke through `bin/clever run`.
+The persistence restart also relaunches that same installed JVM package,
+checking that its shaded JAR exactly matches the previously verified bytes.
+The Native exact-candidate workflow compiles the real binary once, builds
+both packages, and executes the existing strict Native Image protocol smoke
+through the unpacked AOT `bin/clever run`. Distribution smoke replaces
+rather than duplicates the raw-payload protocol run. After each full
+acceptance, the archives and released SHA-256 manifests are verified again.
+
 
 **Legal/public GA blocker:** the Clever repository currently has no root
 LICENSE/NOTICE, while Seata explicitly distributes legal files. We must not

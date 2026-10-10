@@ -117,7 +117,11 @@ Verify the uploaded manifest SHA/tree/version against the canonical commit befor
 
 The exact-candidate JVM and Native Image binaries are inputs to
 `distribution/package.py`, which creates versioned, deterministic Linux-amd64
-JVM and AOT deployment tarballs. Both contain `bin/clever`, configuration
+JVM and AOT deployment tarballs. The release workflow unpacks the AOT
+tarball before its existing full native runtime protocol smoke, so the
+strict JNI/QUIC/HTTP3/MySQL/MCP gate exercises the exact installed package
+rather than an unpackaged binary. The JVM RC similarly exercises the
+unpacked JVM tarball and restarts that installed package. Both contain `bin/clever`, configuration
 templates and the same operational directories. The JVM variant needs Java 25;
 the AOT variant needs a compatible Linux amd64 system but no Java runtime.
 Independent `distribution/package.py verify` compares every tar entry and

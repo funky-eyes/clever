@@ -227,7 +227,10 @@ class WorkflowActionIntegrityTest(unittest.TestCase):
         self.assertIn("CLEVER_REUSE_JVM_TEST_OUTPUT: '1'", build)
 
         native_smoke = step("Smoke Native Image against fresh MySQL")
-        self.assertIn("./scripts/smoke-native.sh core/target/clever", native_smoke)
+        self.assertIn('./scripts/smoke-native.sh "$launcher"', native_smoke)
+        self.assertIn("CLEVER_SMOKE_DISTRIBUTION: 'true'", native_smoke)
+        self.assertLess(release.index("Prepare verified JVM and AOT archives for Native smoke"),
+                        release.index("Smoke Native Image against fresh MySQL"))
         for required in (
             "CLEVER_DB_DIALECT: mysql",
             "CLEVER_HTTP3_ENABLED: 'true'",

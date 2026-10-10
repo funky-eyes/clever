@@ -218,7 +218,10 @@ class FrontendAntDesignContractTest(unittest.TestCase):
         self.assertIn("npm", (ROOT / "console/pom.xml").read_text())
         self.assertIn("CLEVER_SMOKE_RUNTIME: jvm", workflow)
         self.assertIn("CLEVER_DB_DIALECT: mysql", workflow)
-        self.assertIn('smoke-native.sh "$jar"', workflow)
+        self.assertIn('smoke-native.sh "$launcher"', workflow)
+        self.assertIn("CLEVER_SMOKE_DISTRIBUTION: 'true'", workflow)
+        self.assertLess(workflow.index("Prepare verified JVM deployment archive for runtime smoke"),
+                        workflow.index("Smoke packaged JVM artifact on GraalVM 25"))
         self.assertNotIn("build-native.sh", workflow)
         self.assertNotIn("native-image", workflow.lower())
         self.assertNotIn("core/target/clever\n", workflow)
