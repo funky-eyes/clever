@@ -197,6 +197,21 @@ class FrontendAntDesignContractTest(unittest.TestCase):
         self.assertLess(workflow.index("      - name: Preserve exact JVM candidate as draft Release assets"),
                         workflow.index("      - name: Verify downloaded draft Release assets and SHA-256"))
 
+    def test_jvm_rc_builds_and_revalidates_installable_distribution(self):
+        workflow = (ROOT / ".github/workflows/jvm-release-candidate.yml").read_text()
+        package_step = "      - name: Assemble and verify JVM deployment distribution"
+        self.assertIn(package_step, workflow)
+        self.assertIn("python3 distribution/package.py build --runtime jvm", workflow)
+        self.assertIn("--with-distribution --artifacts release-artifacts", workflow)
+        self.assertIn("--expect-distribution", workflow)
+        self.assertIn('clever-$EXPECTED_VERSION-jvm-linux-amd64.tar.gz', workflow)
+        self.assertLess(workflow.index("      - name: Independently verify JVM-only candidate"),
+                        workflow.index(package_step))
+        self.assertLess(workflow.index(package_step),
+                        workflow.index("      - name: Preserve exact JVM candidate as draft Release assets"))
+        self.assertIn("gh release download", workflow)
+        self.assertNotIn("distribution/package.py build --runtime aot", workflow)
+
     def test_jvm_rc_has_no_native_build_or_native_artifact(self):
         workflow = (ROOT / ".github/workflows/jvm-release-candidate.yml").read_text()
         self.assertIn("scripts/verify_jvm_release_artifacts.py", workflow)

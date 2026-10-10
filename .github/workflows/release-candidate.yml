@@ -16,7 +16,8 @@ on:
         type: string
 
 permissions:
-  contents: read
+  # Only an exact Native RC creates an unpublished SHA-bound draft release.
+  contents: write
 
 concurrency:
   group: release-candidate-${{ github.ref }}-${{ inputs.expected_sha || github.sha }}
@@ -308,23 +309,113 @@ jobs:
             --version "$EXPECTED_VERSION" \
             --netty-version "$NETTY_VERSION"
 
-      - name: Upload exact candidate artifacts
-        id: candidate_upload
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6 (Node 24)
-        with:
-          name: clever-${{ steps.candidate.outputs.version }}-${{ steps.candidate.outputs.sha }}
-          path: release-artifacts/
-          if-no-files-found: error
-          retention-days: 14
-
-      - name: Record GitHub artifact digest for exact candidate
+      - name: Assemble and verify JVM and AOT deployment distributions
         env:
-          ARTIFACT_DIGEST: ${{ steps.candidate_upload.outputs.artifact-digest }}
-          ARTIFACT_URL: ${{ steps.candidate_upload.outputs.artifact-url }}
+          EXPECTED_SHA: ${{ steps.candidate.outputs.sha }}
+          EXPECTED_VERSION: ${{ steps.candidate.outputs.version }}
         run: |
-          test -n "$ARTIFACT_DIGEST"
-          test -n "$ARTIFACT_URL"
+          set -euo pipefail
+          tree=$(git rev-parse HEAD^{tree})
+          mkdir -p dist-artifacts
+          for runtime in jvm aot; do
+            if [ "$runtime" = jvm ]; then
+              payload="release-artifacts/clever-core-$EXPECTED_VERSION.jar"
+            else
+              payload=core/target/clever
+            fi
+            python3 distribution/package.py build --runtime "$runtime" \
+              --platform linux-amd64 --version "$EXPECTED_VERSION" \
+              --sha "$EXPECTED_SHA" --tree "$tree" \
+              --payload "$payload" --out-dir dist-artifacts
+            python3 distribution/package.py verify --runtime "$runtime" \
+              --platform linux-amd64 --version "$EXPECTED_VERSION" \
+              --sha "$EXPECTED_SHA" --tree "$tree" \
+              --payload "$payload" \
+              --archive "dist-artifacts/clever-$EXPECTED_VERSION-$runtime-linux-amd64.tar.gz"
+          done
+          mkdir -p candidate-upload
+          cp release-artifacts/* dist-artifacts/* candidate-upload/
+          test "$(find candidate-upload -maxdepth 1 -type f | wc -l)" -eq 6
+
+      - name: Preserve exact Native RC as unpublished draft Release
+        id: native_draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_SHA: ${{ steps.candidate.outputs.sha }}
+          EXPECTED_VERSION: ${{ steps.candidate.outputs.version }}
+        run: |
+          set -euo pipefail
+          tag="candidate-aot-$EXPECTED_VERSION-$EXPECTED_SHA"
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" >/dev/null 2>&1; then
+            echo "Native RC tag already exists; refusing overwrite" >&2
+            exit 1
+          fi
+          gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" \
+            --field "ref=refs/tags/$tag" --field "sha=$EXPECTED_SHA" \
+            > "$RUNNER_TEMP/native-created-tag.json"
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --draft --prerelease \
+            --title "Clever $EXPECTED_VERSION JVM+AOT candidate $EXPECTED_SHA" \
+            --notes "Unpublished exact candidate, NOT the formal GA version." \
+            candidate-upload/*
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Verify downloaded six-file Native candidate Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_SHA: ${{ steps.candidate.outputs.sha }}
+          EXPECTED_VERSION: ${{ steps.candidate.outputs.version }}
+          NETTY_VERSION: ${{ steps.candidate.outputs.netty_version }}
+          CANDIDATE_TAG: ${{ steps.native_draft.outputs.tag }}
+        run: |
+          set -euo pipefail
+          rid=$(gh release view "$CANDIDATE_TAG" --repo "$GITHUB_REPOSITORY" \
+            --json databaseId --jq '.databaseId')
+          test -n "$rid"
+          gh api "repos/$GITHUB_REPOSITORY/releases/$rid" > "$RUNNER_TEMP/native-release.json"
+          gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$CANDIDATE_TAG" \
+            > "$RUNNER_TEMP/native-release-ref.json"
+          python3 scripts/verify_native_draft_release.py \
+            --release-json "$RUNNER_TEMP/native-release.json" \
+            --tag-ref-json "$RUNNER_TEMP/native-release-ref.json" \
+            --artifacts candidate-upload --sha "$EXPECTED_SHA" --version "$EXPECTED_VERSION"
+          mkdir -p "$RUNNER_TEMP/native-downloaded"
+          gh release download "$CANDIDATE_TAG" --repo "$GITHUB_REPOSITORY" \
+            --dir "$RUNNER_TEMP/native-downloaded"
+          python3 scripts/verify_native_draft_release.py \
+            --release-json "$RUNNER_TEMP/native-release.json" \
+            --tag-ref-json "$RUNNER_TEMP/native-release-ref.json" \
+            --artifacts "$RUNNER_TEMP/native-downloaded" \
+            --sha "$EXPECTED_SHA" --version "$EXPECTED_VERSION"
+          for original in candidate-upload/*; do
+            cmp -s "$original" "$RUNNER_TEMP/native-downloaded/$(basename "$original")"
+          done
+          mkdir -p "$RUNNER_TEMP/native-raw"
+          for name in "clever-core-$EXPECTED_VERSION.jar" \
+                      "clever-$EXPECTED_VERSION-linux-amd64.tar.gz" \
+                      release-candidate.txt release-checksums.sha256; do
+            cp "$RUNNER_TEMP/native-downloaded/$name" "$RUNNER_TEMP/native-raw/"
+          done
+          python3 scripts/verify_release_artifacts.py \
+            --artifacts "$RUNNER_TEMP/native-raw" \
+            --sha "$EXPECTED_SHA" --tree "$(git rev-parse HEAD^{tree})" \
+            --version "$EXPECTED_VERSION" --netty-version "$NETTY_VERSION"
+          tar -xOzf "$RUNNER_TEMP/native-raw/clever-$EXPECTED_VERSION-linux-amd64.tar.gz" clever \
+            > "$RUNNER_TEMP/native-downloaded-executable"
+          for runtime in jvm aot; do
+            if [ "$runtime" = jvm ]; then
+              payload="$RUNNER_TEMP/native-raw/clever-core-$EXPECTED_VERSION.jar"
+            else
+              payload="$RUNNER_TEMP/native-downloaded-executable"
+            fi
+            python3 distribution/package.py verify --runtime "$runtime" \
+              --platform linux-amd64 --version "$EXPECTED_VERSION" \
+              --sha "$EXPECTED_SHA" --tree "$(git rev-parse HEAD^{tree})" \
+              --payload "$payload" \
+              --archive "$RUNNER_TEMP/native-downloaded/clever-$EXPECTED_VERSION-$runtime-linux-amd64.tar.gz"
+          done
           {
-            echo "Exact RC artifact URL: $ARTIFACT_URL"
-            echo "Exact RC Actions artifact SHA-256: $ARTIFACT_DIGEST"
+            echo "Exact Native RC: https://github.com/$GITHUB_REPOSITORY/releases/tag/$CANDIDATE_TAG"
+            echo "Six source-bound JVM/AOT assets re-downloaded and verified."
+            echo "Release remains DRAFT; no production GA publication."
           } >> "$GITHUB_STEP_SUMMARY"

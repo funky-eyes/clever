@@ -38,6 +38,20 @@ class DraftReleaseAcceptanceTest(unittest.TestCase):
     def test_exact_unpublished_release_is_accepted(self):
         self.verify()
 
+    def test_distribution_asset_is_mandatory_when_requested(self):
+        with self.assertRaises(DraftReleaseError):
+            verify_draft_release(self.release, self.ref, self.root,
+                                 sha=SHA, version=VERSION, expect_distribution=True)
+        name = f"clever-{VERSION}-jvm-linux-amd64.tar.gz"
+        target = self.root / name
+        target.write_bytes(b"candidate-distribution")
+        self.release["assets"].append({
+            "name": name, "state": "uploaded", "size": target.stat().st_size,
+            "digest": "sha256:" + hashlib.sha256(target.read_bytes()).hexdigest(),
+        })
+        verify_draft_release(self.release, self.ref, self.root,
+                             sha=SHA, version=VERSION, expect_distribution=True)
+
     def test_publication_or_wrong_ref_is_rejected(self):
         for name, value in (("draft", False), ("prerelease", False),
                             ("tag_name", "v0.3.41")):

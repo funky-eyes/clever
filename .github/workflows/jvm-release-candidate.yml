@@ -241,6 +241,27 @@ jobs:
             --version "$EXPECTED_VERSION" \
             --netty-version "$NETTY_VERSION"
 
+      - name: Assemble and verify JVM deployment distribution
+        env:
+          EXPECTED_SHA: ${{ steps.candidate.outputs.sha }}
+          EXPECTED_VERSION: ${{ steps.candidate.outputs.version }}
+          NETTY_VERSION: ${{ steps.candidate.outputs.netty_version }}
+        run: |
+          python3 distribution/package.py build --runtime jvm --platform linux-amd64 \
+            --version "$EXPECTED_VERSION" --sha "$EXPECTED_SHA" \
+            --tree "$(git rev-parse HEAD^{tree})" \
+            --payload "release-artifacts/clever-core-$EXPECTED_VERSION.jar" \
+            --out-dir release-artifacts
+          (
+            cd release-artifacts
+            sha256sum "clever-core-$EXPECTED_VERSION.jar" jvm-candidate.txt \
+              "clever-$EXPECTED_VERSION-jvm-linux-amd64.tar.gz" > jvm-checksums.sha256
+          )
+          python3 scripts/verify_jvm_release_artifacts.py \
+            --with-distribution --artifacts release-artifacts \
+            --sha "$EXPECTED_SHA" --tree "$(git rev-parse HEAD^{tree})" \
+            --version "$EXPECTED_VERSION" --netty-version "$NETTY_VERSION"
+
       # A distinct GitHub Draft Release preserves the exact RC bytes without
       # using the exhausted Actions/Packages artifact storage allowance.
       # Create an exact-SHA lightweight tag only after all runtime gates pass.
@@ -268,7 +289,8 @@ jobs:
             --notes "Unpublished JVM RC. Exact SHA: $EXPECTED_SHA. Native GA not validated." \
             "release-artifacts/clever-core-$EXPECTED_VERSION.jar" \
             release-artifacts/jvm-candidate.txt \
-            release-artifacts/jvm-checksums.sha256
+            release-artifacts/jvm-checksums.sha256 \
+            "release-artifacts/clever-$EXPECTED_VERSION-jvm-linux-amd64.tar.gz"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
       - name: Verify downloaded draft Release assets and SHA-256
@@ -291,12 +313,12 @@ jobs:
             --release-json "$RUNNER_TEMP/jvm-draft-release.json" \
             --tag-ref-json "$RUNNER_TEMP/jvm-draft-tag.json" \
             --artifacts release-artifacts \
-            --sha "$EXPECTED_SHA" --version "$EXPECTED_VERSION"
+            --sha "$EXPECTED_SHA" --version "$EXPECTED_VERSION" --expect-distribution
           mkdir -p "$RUNNER_TEMP/jvm-candidate-downloaded"
           gh release download "$CANDIDATE_TAG" --repo "$GITHUB_REPOSITORY" \
             --dir "$RUNNER_TEMP/jvm-candidate-downloaded"
           python3 scripts/verify_jvm_release_artifacts.py \
-            --artifacts "$RUNNER_TEMP/jvm-candidate-downloaded" \
+            --with-distribution --artifacts "$RUNNER_TEMP/jvm-candidate-downloaded" \
             --sha "$EXPECTED_SHA" \
             --tree "$(git rev-parse HEAD^{tree})" \
             --version "$EXPECTED_VERSION" \
@@ -305,10 +327,10 @@ jobs:
             --release-json "$RUNNER_TEMP/jvm-draft-release.json" \
             --tag-ref-json "$RUNNER_TEMP/jvm-draft-tag.json" \
             --artifacts "$RUNNER_TEMP/jvm-candidate-downloaded" \
-            --sha "$EXPECTED_SHA" --version "$EXPECTED_VERSION"
+            --sha "$EXPECTED_SHA" --version "$EXPECTED_VERSION" --expect-distribution
           {
             echo "JVM RC draft release: https://github.com/$GITHUB_REPOSITORY/releases/tag/$CANDIDATE_TAG"
             echo "JVM RC canonical SHA: $EXPECTED_SHA"
-            echo "JVM RC draft assets: 3 (independently verified after re-download)"
+            echo "JVM RC draft assets: 4 (JAR, provenance, checksums, deployment tar)"
             echo "JVM RC remains DRAFT; no GA or Native Image is published."
           } >> "$GITHUB_STEP_SUMMARY"
