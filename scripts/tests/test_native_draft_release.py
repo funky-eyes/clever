@@ -58,7 +58,9 @@ class NativeDraftReleaseTest(unittest.TestCase):
         with self.assertRaises(NativeDraftError):
             self.check()
         self.release["assets"].pop()
-        (self.root / self.names[0]).write_bytes(b"changed" + self.names[0].encode())
+        target = self.root / self.names[0]
+        original = target.read_bytes()
+        target.write_bytes(b"X" + original[1:])  # same length; test digest, not size
         with self.assertRaisesRegex(NativeDraftError, "SHA-256"):
             self.check()
         (self.root / self.names[2]).unlink()
