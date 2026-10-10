@@ -1,0 +1,215 @@
+"""Standalone JVM GA artifact identity, integrity, and frontend regressions."""
+import hashlib
+import json
+from pathlib import Path
+import re
+import struct
+import sys
+import tempfile
+import unittest
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
+from verify_release_artifacts import EvidenceError
+from verify_jvm_release_artifacts import verify_jvm_artifacts
+
+SHA = "a" * 40
+TREE = "b" * 40
+VERSION = "0.3.41"
+NETTY = "4.2.19.Final"
+JAR = f"clever-core-{VERSION}.jar"
+
+
+class JvmArtifactEvidenceTest(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        with zipfile.ZipFile(self.root / JAR, "w") as jar:
+            jar.writestr("META-INF/MANIFEST.MF",
+                         "Manifest-Version: 1.0\r\nMain-Class: icu.funkye.clever.CleverApplication\r\n\r\n")
+            jar.writestr("icu/funkye/clever/CleverApplication.class",
+                         b"\xca\xfe\xba\xbe" + struct.pack(">HH", 0, 69) + b"\x00\x01")
+            jar.writestr("static/index.html",
+                         '<!doctype html><html><head>'
+                         '<script type="module" src="/console/assets/index-123.js"></script>'
+                         '<link rel="stylesheet" href="/console/assets/index-123.css">'
+                         '</head><body></body></html>')
+            jar.writestr("static/assets/index-123.js", "console.log('test');")
+            jar.writestr("static/assets/index-123.css", "body{}")
+        self.provenance = {
+            "sha": SHA, "tree": TREE, "version": VERSION,
+            "runtime": "graalvm-25-jvm", "netty_version": NETTY,
+            "antd_version": "6.6.5", "http3_probe_aioquic": "1.3.0",
+            "java": "GraalVM 25", "maven": "Maven 3.9",
+            "runner_image": "ubuntu-24.04", "postgres_image": "digest",
+            "mysql_image": "digest"
+        }
+        self.write_manifest()
+        self.write_checksums()
+
+    def write_manifest(self):
+        (self.root / "jvm-candidate.txt").write_text(
+            "".join(f"{key}={value}\n" for key, value in self.provenance.items()))
+
+    def write_checksums(self):
+        (self.root / "jvm-checksums.sha256").write_text(
+            "".join(hashlib.sha256((self.root / name).read_bytes()).hexdigest() + "  " + name + "\n"
+                    for name in [JAR, "jvm-candidate.txt"]))
+
+    def verify(self):
+        verify_jvm_artifacts(self.root, sha=SHA, tree=TREE,
+                             version=VERSION, netty_version=NETTY)
+
+    def test_valid_frozen_jvm_candidate(self):
+        self.verify()
+
+    def test_tampered_jar_is_rejected(self):
+        (self.root / JAR).write_bytes(b"tampered")
+        with self.assertRaisesRegex(EvidenceError, "SHA-256 mismatch"):
+            self.verify()
+
+    def test_wrong_antd_version_even_with_matching_checksum_is_rejected(self):
+        self.provenance["antd_version"] = "6.6.4"
+        self.write_manifest()
+        self.write_checksums()
+        with self.assertRaisesRegex(EvidenceError, "provenance mismatch: antd_version"):
+            self.verify()
+
+    def test_wrong_sha_tree_version_and_missing_field_are_rejected(self):
+        for field, value in [("sha", "c" * 40), ("tree", "c" * 40),
+                             ("version", "0.3.42"), ("runtime", ""),
+                             ("http3_probe_aioquic", "1.2.0")]:
+            with self.subTest(field=field):
+                previous = self.provenance[field]
+                self.provenance[field] = value
+                self.write_manifest()
+                self.write_checksums()
+                with self.assertRaises(EvidenceError):
+                    self.verify()
+                self.provenance[field] = previous
+
+    def test_unexpected_files_and_symlinks_are_rejected(self):
+        extra = self.root / "extra.txt"
+        extra.write_text("not a candidate")
+        with self.assertRaisesRegex(EvidenceError, "artifact directory mismatch"):
+            self.verify()
+        extra.unlink()
+        jar = self.root / JAR
+        jar.unlink()
+        jar.symlink_to(self.root / "jvm-candidate.txt")
+        with self.assertRaisesRegex(EvidenceError, "non-symlink"):
+            self.verify()
+
+    def test_missing_frontend_in_jar_is_rejected(self):
+        jar = self.root / JAR
+        with zipfile.ZipFile(jar, "w") as archive:
+            archive.writestr("META-INF/MANIFEST.MF",
+                             "Manifest-Version: 1.0\r\nMain-Class: icu.funkye.clever.CleverApplication\r\n\r\n")
+            archive.writestr("icu/funkye/clever/CleverApplication.class",
+                             b"\xca\xfe\xba\xbe" + struct.pack(">HH", 0, 69) + b"\x00\x01")
+        self.write_checksums()
+        with self.assertRaisesRegex(EvidenceError, "management console"):
+            self.verify()
+
+    def test_jar_with_missing_referenced_js_asset_is_rejected(self):
+        jar = self.root / JAR
+        with zipfile.ZipFile(jar) as archive:
+            contents = {name: archive.read(name) for name in archive.namelist()}
+        contents["static/index.html"] = contents["static/index.html"].replace(
+            b"/console/assets/index-123.js", b"/console/assets/missing-999.js"
+        )
+        with zipfile.ZipFile(jar, "w") as archive:
+            for name, data in contents.items():
+                archive.writestr(name, data)
+        self.write_checksums()
+        with self.assertRaisesRegex(EvidenceError, "referenced frontend asset missing"):
+            self.verify()
+
+    def test_snapshot_identity_and_untrusted_antd_override_rejected(self):
+        with self.assertRaisesRegex(EvidenceError, "frozen"):
+            verify_jvm_artifacts(self.root, sha=SHA, tree=TREE, version="0.3.41-SNAPSHOT",
+                                 netty_version=NETTY)
+        with self.assertRaisesRegex(EvidenceError, "Ant Design 6.6.5"):
+            verify_jvm_artifacts(self.root, sha=SHA, tree=TREE, version=VERSION,
+                                 netty_version=NETTY, antd_version="6.6.4")
+
+
+class FrontendAntDesignContractTest(unittest.TestCase):
+    def test_console_pins_antd_and_all_direct_dependencies(self):
+        path = ROOT / "console/src/main/frontend"
+        package = json.loads((path / "package.json").read_text())
+        self.assertEqual("6.6.5", package["dependencies"]["antd"])
+        self.assertEqual("19.2.8", package["dependencies"]["react"])
+        self.assertEqual("19.2.8", package["dependencies"]["react-dom"])
+        for section in ("dependencies", "devDependencies"):
+            self.assertTrue(all(re.fullmatch(r"\d+\.\d+\.\d+", version)
+                                for version in package[section].values()))
+        self.assertIn("verify:antd", package["scripts"]["build"])
+        lock = json.loads((path / "package-lock.json").read_text())
+        self.assertEqual(3, lock["lockfileVersion"])
+        self.assertEqual("clever-console", lock["packages"][""]["name"])
+        self.assertEqual("6.6.5", lock["packages"][""]["dependencies"]["antd"])
+        for name, pinned in {**package["dependencies"], **package["devDependencies"]}.items():
+            self.assertEqual(pinned, lock["packages"]["node_modules/" + name]["version"], name)
+        for name, metadata in lock["packages"].items():
+            if name and "resolved" in metadata:
+                self.assertTrue(metadata.get("integrity"), name)
+        pom = (ROOT / "console/pom.xml").read_text()
+        self.assertIn("<arguments>ci --no-audit --no-fund</arguments>", pom)
+        self.assertNotIn("<arguments>install --no-audit --no-fund</arguments>", pom)
+        source = (path / "src/main.tsx").read_text()
+        self.assertIn("from 'antd'", source)
+        for component in ("Form", "Table", "Input", "Select", "Popconfirm", "Card", "ConfigProvider"):
+            self.assertIn(component, source)
+        self.assertNotRegex(source, r"<(button|input|form|select|table|textarea)\b")
+        self.assertNotIn("localStorage", source)
+        self.assertNotIn("sessionStorage", source)
+        self.assertIn("Clear credentials", source)
+        self.assertIn("setGateways([])", source)
+
+    def test_jvm_rc_branch_ref_binds_frozen_version_and_exact_sha(self):
+        workflow = (ROOT / ".github/workflows/jvm-release-candidate.yml").read_text()
+        preflight = (ROOT / "scripts/verify_jvm_rc_identity.py").read_text()
+        self.assertIn("    tags:\n      - 'jvm-rc-*'", workflow)
+        self.assertIn("    branches:\n      - 'jvm-rc-*'", workflow)
+        self.assertIn("python3 scripts/verify_jvm_rc_identity.py", workflow)
+        self.assertIn('expected_ref = f"jvm-rc-{version}-{sha}"', preflight)
+        self.assertIn('if ref_name != expected_ref:', preflight)
+        self.assertIn('if ref_type not in ("branch", "tag"):', preflight)
+        self.assertIn('requested_sha != sha or requested_version != version', preflight)
+        self.assertIn("  cancel-in-progress: false", workflow)
+        self.assertNotIn("  pull_request:", workflow)
+        self.assertNotIn("help:evaluate", workflow)
+        self.assertNotIn("scripts/build-native.sh", workflow)
+
+    def test_jvm_rc_stores_only_verified_draft_release_assets(self):
+        workflow = (ROOT / ".github/workflows/jvm-release-candidate.yml").read_text()
+        self.assertIn("contents: write", workflow)
+        self.assertNotIn("actions/upload-artifact@", workflow)
+        self.assertIn("--verify-tag --draft --prerelease", workflow)
+        self.assertIn("candidate-jvm-$EXPECTED_VERSION-$EXPECTED_SHA", workflow)
+        self.assertIn("gh release download", workflow)
+        self.assertIn("scripts/verify_jvm_draft_release.py", workflow)
+        self.assertLess(workflow.index("      - name: Independently verify JVM-only candidate"),
+                        workflow.index("      - name: Preserve exact JVM candidate as draft Release assets"))
+        self.assertLess(workflow.index("      - name: Preserve exact JVM candidate as draft Release assets"),
+                        workflow.index("      - name: Verify downloaded draft Release assets and SHA-256"))
+
+    def test_jvm_rc_has_no_native_build_or_native_artifact(self):
+        workflow = (ROOT / ".github/workflows/jvm-release-candidate.yml").read_text()
+        self.assertIn("scripts/verify_jvm_release_artifacts.py", workflow)
+        self.assertIn("npm", (ROOT / "console/pom.xml").read_text())
+        self.assertIn("CLEVER_SMOKE_RUNTIME: jvm", workflow)
+        self.assertIn("CLEVER_DB_DIALECT: mysql", workflow)
+        self.assertIn('smoke-native.sh "$jar"', workflow)
+        self.assertNotIn("build-native.sh", workflow)
+        self.assertNotIn("native-image", workflow.lower())
+        self.assertNotIn("core/target/clever\n", workflow)
+        self.assertIn("--netty-version", workflow)
+        self.assertIn("jvm-candidate.txt", workflow)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -6,7 +6,7 @@
 
   <groupId>icu.funkye.clever</groupId>
   <artifactId>clever-parent</artifactId>
-  <version>0.3.0-SNAPSHOT</version>
+  <version>0.3.41</version>
   <packaging>pom</packaging>
   <name>Clever</name>
   <description>Java-native MCP gateway inspired by ContextForge v1.0.7, targeting MCP 2026-07-28.</description>
@@ -19,9 +19,9 @@
 
   <properties>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
-    <maven.compiler.release>21</maven.compiler.release>
+    <maven.compiler.release>25</maven.compiler.release>
     <maven.compiler.parameters>true</maven.compiler.parameters>
-    <netty.version>4.2.17.Final</netty.version>
+    <netty.version>4.2.19.Final</netty.version>
     <jackson.version>2.20.0</jackson.version>
     <jackson-jq.version>1.6.2</jackson-jq.version>
     <slf4j.version>2.0.17</slf4j.version>
@@ -86,6 +86,27 @@
         </plugin>
       </plugins>
     </pluginManagement>
+    <plugins>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-enforcer-plugin</artifactId>
+        <version>3.6.3</version>
+        <executions>
+          <execution>
+            <id>require-jdk-25</id>
+            <goals><goal>enforce</goal></goals>
+            <configuration>
+              <rules>
+                <requireJavaVersion>
+                  <version>[25,26)</version>
+                  <message>Clever requires GraalVM JDK 25 for development, tests and packaging; JDK 21 is unsupported.</message>
+                </requireJavaVersion>
+              </rules>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin>
+    </plugins>
   </build>
 
   <profiles>

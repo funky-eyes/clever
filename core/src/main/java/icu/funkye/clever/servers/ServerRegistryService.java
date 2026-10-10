@@ -10,12 +10,15 @@ import icu.funkye.clever.localcatalog.LocalCatalogStore;
 import icu.funkye.clever.localcatalog.LocalPromptRecord;
 import icu.funkye.clever.localcatalog.LocalResourceRecord;
 import icu.funkye.clever.localcatalog.LocalToolRecord;
+import icu.funkye.clever.registry.GatewayRecord;
 import icu.funkye.clever.registry.PromptRecord;
 import icu.funkye.clever.registry.RegistryStore;
 import icu.funkye.clever.registry.ResourceRecord;
 import icu.funkye.clever.registry.ToolRecord;
 import icu.funkye.clever.registry.Visibility;
+import java.util.ArrayList;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 
@@ -56,8 +59,8 @@ public final class ServerRegistryService {
     }
 
     public ServerRecord create(ServerRecord candidate, Principal caller) throws Exception {
-        validate(candidate, caller, "servers.create");
-        return servers.create(candidate);
+        List<ServerAssociationSnapshot> snapshots = validate(candidate, caller, "servers.create");
+        return servers.create(candidate, snapshots);
     }
 
     public ServerRecord update(ServerRecord candidate, Principal caller) throws Exception {
@@ -68,34 +71,42 @@ public final class ServerRegistryService {
         PermissionPolicy.requireForTarget(caller, "servers.update", existing.visibility(),
                 existing.teamId(), existing.ownerId());
 
-        validate(candidate, caller, "servers.update");
-        return servers.update(candidate);
+        List<ServerAssociationSnapshot> snapshots = validate(candidate, caller, "servers.update");
+        return servers.update(candidate, snapshots);
     }
 
-    private void validate(ServerRecord server, Principal caller, String permission) throws Exception {
+    private List<ServerAssociationSnapshot> validate(
+            ServerRecord server, Principal caller, String permission) throws Exception {
         validateScope(server.visibility(), server.teamId(), server.ownerId());
         validateUniqueName(server);
         PermissionPolicy.requireForTarget(caller, permission, server.visibility(), server.teamId(), server.ownerId());
+        ArrayList<ServerAssociationSnapshot> snapshots = new ArrayList<>();
         for (String id : server.toolIds()) {
             ScopedEntity child = toolScope(id).orElseThrow(() -> new IllegalArgumentException("Unknown tool id: " + id));
             validateChild(server, caller, "tools.read", child, "tool", id);
+            snapshots.add(child.snapshot());
         }
         for (String id : server.resourceIds()) {
             ScopedEntity child = resourceScope(id).orElseThrow(() -> new IllegalArgumentException("Unknown resource id: " + id));
             validateChild(server, caller, "resources.read", child, "resource", id);
+            snapshots.add(child.snapshot());
         }
         for (String id : server.promptIds()) {
             ScopedEntity child = promptScope(id).orElseThrow(() -> new IllegalArgumentException("Unknown prompt id: " + id));
             validateChild(server, caller, "prompts.read", child, "prompt", id);
+            snapshots.add(child.snapshot());
         }
         for (String id : server.a2aAgentIds()) {
             ScopedEntity child = a2aScope(id).orElseThrow(() -> new IllegalArgumentException("Unknown A2A agent id: " + id));
             validateChild(server, caller, "a2a.read", child, "A2A agent", id);
+            snapshots.add(child.snapshot());
         }
         for (String id : server.grpcServiceIds()) {
             ScopedEntity child = grpcScope(id).orElseThrow(() -> new IllegalArgumentException("Unknown gRPC service id: " + id));
             validateChild(server, caller, "grpc.read", child, "gRPC service", id);
+            snapshots.add(child.snapshot());
         }
+        return List.copyOf(snapshots);
     }
 
     private void validateUniqueName(ServerRecord candidate) throws Exception {
@@ -149,49 +160,91 @@ public final class ServerRegistryService {
     }
 
     private Optional<ScopedEntity> toolScope(String id) throws Exception {
-        Optional<ToolRecord> federated = registry.getTool(id);
-        Optional<LocalToolRecord> local = localCatalog == null ? Optional.empty() : localCatalog.getTool(id);
+        Optional<ToolRecord> federated = registry.getTool(id).filter(ToolRecord::enabled);
+        if (federated.isPresent() && !gatewayEnabled(federated.get().gatewayId())) federated = Optional.empty();
+        Optional<LocalToolRecord> local = localCatalog == null
+                ? Optional.empty() : localCatalog.getTool(id).filter(LocalToolRecord::enabled);
         rejectAmbiguousProviderId("tool", id, federated.isPresent(), local.isPresent());
         if (federated.isPresent()) {
             ToolRecord value = federated.get();
-            return Optional.of(new ScopedEntity(value.visibility(), value.teamId(), value.ownerId()));
+            return Optional.of(new ScopedEntity(
+                    value.visibility(), value.teamId(), value.ownerId(),
+                    snapshot(ServerAssociationSnapshot.EntityType.TOOL, id,
+                            ServerAssociationSnapshot.Provider.FEDERATED, value.version(),
+                            value.visibility(), value.teamId(), value.ownerId(), value.gatewayId())));
         }
-        return local.map(value -> new ScopedEntity(value.visibility(), value.teamId(), value.ownerId()));
+        return local.map(value -> new ScopedEntity(
+                value.visibility(), value.teamId(), value.ownerId(),
+                snapshot(ServerAssociationSnapshot.EntityType.TOOL, id,
+                        ServerAssociationSnapshot.Provider.LOCAL, value.version(),
+                        value.visibility(), value.teamId(), value.ownerId())));
     }
 
     private Optional<ScopedEntity> resourceScope(String id) throws Exception {
-        Optional<ResourceRecord> federated = registry.getResource(id);
-        Optional<LocalResourceRecord> local = localCatalog == null ? Optional.empty() : localCatalog.getResource(id);
+        Optional<ResourceRecord> federated = registry.getResource(id).filter(ResourceRecord::enabled);
+        if (federated.isPresent() && !gatewayEnabled(federated.get().gatewayId())) federated = Optional.empty();
+        Optional<LocalResourceRecord> local = localCatalog == null
+                ? Optional.empty() : localCatalog.getResource(id).filter(LocalResourceRecord::enabled);
         rejectAmbiguousProviderId("resource", id, federated.isPresent(), local.isPresent());
         if (federated.isPresent()) {
             ResourceRecord value = federated.get();
-            return Optional.of(new ScopedEntity(value.visibility(), value.teamId(), value.ownerId()));
+            return Optional.of(new ScopedEntity(
+                    value.visibility(), value.teamId(), value.ownerId(),
+                    snapshot(ServerAssociationSnapshot.EntityType.RESOURCE, id,
+                            ServerAssociationSnapshot.Provider.FEDERATED, value.version(),
+                            value.visibility(), value.teamId(), value.ownerId(), value.gatewayId())));
         }
-        return local.map(value -> new ScopedEntity(value.visibility(), value.teamId(), value.ownerId()));
+        return local.map(value -> new ScopedEntity(
+                value.visibility(), value.teamId(), value.ownerId(),
+                snapshot(ServerAssociationSnapshot.EntityType.RESOURCE, id,
+                        ServerAssociationSnapshot.Provider.LOCAL, value.version(),
+                        value.visibility(), value.teamId(), value.ownerId())));
     }
 
     private Optional<ScopedEntity> promptScope(String id) throws Exception {
-        Optional<PromptRecord> federated = registry.getPrompt(id);
-        Optional<LocalPromptRecord> local = localCatalog == null ? Optional.empty() : localCatalog.getPrompt(id);
+        Optional<PromptRecord> federated = registry.getPrompt(id).filter(PromptRecord::enabled);
+        if (federated.isPresent() && !gatewayEnabled(federated.get().gatewayId())) federated = Optional.empty();
+        Optional<LocalPromptRecord> local = localCatalog == null
+                ? Optional.empty() : localCatalog.getPrompt(id).filter(LocalPromptRecord::enabled);
         rejectAmbiguousProviderId("prompt", id, federated.isPresent(), local.isPresent());
         if (federated.isPresent()) {
             PromptRecord value = federated.get();
-            return Optional.of(new ScopedEntity(value.visibility(), value.teamId(), value.ownerId()));
+            return Optional.of(new ScopedEntity(
+                    value.visibility(), value.teamId(), value.ownerId(),
+                    snapshot(ServerAssociationSnapshot.EntityType.PROMPT, id,
+                            ServerAssociationSnapshot.Provider.FEDERATED, value.version(),
+                            value.visibility(), value.teamId(), value.ownerId(), value.gatewayId())));
         }
-        return local.map(value -> new ScopedEntity(value.visibility(), value.teamId(), value.ownerId()));
+        return local.map(value -> new ScopedEntity(
+                value.visibility(), value.teamId(), value.ownerId(),
+                snapshot(ServerAssociationSnapshot.EntityType.PROMPT, id,
+                        ServerAssociationSnapshot.Provider.LOCAL, value.version(),
+                        value.visibility(), value.teamId(), value.ownerId())));
     }
 
 
     private Optional<ScopedEntity> a2aScope(String id) throws Exception {
         if (a2aAgents == null) return Optional.empty();
-        Optional<A2AAgentRecord> agent = a2aAgents.get(id);
-        return agent.map(value -> new ScopedEntity(value.visibility(), value.teamId(), value.ownerId()));
+        Optional<A2AAgentRecord> agent = a2aAgents.get(id).filter(A2AAgentRecord::enabled);
+        return agent.map(value -> new ScopedEntity(
+                value.visibility(), value.teamId(), value.ownerId(),
+                snapshot(ServerAssociationSnapshot.EntityType.A2A, id,
+                        ServerAssociationSnapshot.Provider.A2A, value.version(),
+                        value.visibility(), value.teamId(), value.ownerId())));
     }
 
     private Optional<ScopedEntity> grpcScope(String id) throws Exception {
         if (grpcServices == null) return Optional.empty();
-        Optional<GrpcServiceRecord> service = grpcServices.get(id);
-        return service.map(value -> new ScopedEntity(value.visibility(), value.teamId(), value.ownerId()));
+        Optional<GrpcServiceRecord> service = grpcServices.get(id).filter(GrpcServiceRecord::enabled);
+        return service.map(value -> new ScopedEntity(
+                value.visibility(), value.teamId(), value.ownerId(),
+                snapshot(ServerAssociationSnapshot.EntityType.GRPC, id,
+                        ServerAssociationSnapshot.Provider.GRPC, value.version(),
+                        value.visibility(), value.teamId(), value.ownerId())));
+    }
+
+    private boolean gatewayEnabled(String gatewayId) throws Exception {
+        return registry.getGateway(gatewayId).map(GatewayRecord::enabled).orElse(false);
     }
 
     private static void rejectAmbiguousProviderId(String type, String id, boolean federated, boolean local) {
@@ -201,30 +254,19 @@ public final class ServerRegistryService {
     }
 
     private static void validateChild(ServerRecord server, Principal caller, String permission,
-                                      ScopedEntity child, String type, String id) {
+                                      ScopedEntity child, String type, String id) throws Exception {
         if (!PermissionPolicy.can(caller, permission, child.visibility(), child.teamId(), child.ownerId())) {
             throw new IllegalArgumentException("Cannot associate inaccessible " + type + ": " + id);
         }
-        if (!audienceContained(server, caller, child.visibility(), child.teamId(), child.ownerId())) {
+        boolean contained = ServerAssociationPolicy.audienceContained(
+                server.visibility(), server.teamId(), server.ownerId(),
+                child.visibility(), child.teamId(), child.ownerId(),
+                (teamId, userId) -> userId.equals(caller.subject())
+                        && caller.teams() != null
+                        && caller.teams().contains(teamId));
+        if (!contained) {
             throw new IllegalArgumentException("Server visibility would broaden associated " + type + ": " + id);
         }
-    }
-
-    /** Returns true when every subject that can see the Server can also see the child. */
-    private static boolean audienceContained(ServerRecord server, Principal caller,
-                                             Visibility child, String childTeamId, String childOwnerId) {
-        return switch (server.visibility()) {
-            case PUBLIC -> child == Visibility.PUBLIC;
-            case TEAM -> child == Visibility.PUBLIC
-                    || (child == Visibility.TEAM && server.teamId() != null && server.teamId().equals(childTeamId));
-            case PRIVATE -> switch (child) {
-                case PUBLIC -> true;
-                case PRIVATE -> server.ownerId() != null && server.ownerId().equals(childOwnerId);
-                case TEAM -> server.ownerId() != null
-                        && server.ownerId().equals(caller.subject())
-                        && caller.teams() != null && caller.teams().contains(childTeamId);
-            };
-        };
     }
 
     public static void validateScope(Visibility visibility, String teamId, String ownerId) {
@@ -242,6 +284,34 @@ public final class ServerRegistryService {
         return Set.copyOf(result);
     }
 
+    private static ServerAssociationSnapshot snapshot(
+            ServerAssociationSnapshot.EntityType type,
+            String id,
+            ServerAssociationSnapshot.Provider provider,
+            long version,
+            Visibility visibility,
+            String teamId,
+            String ownerId) {
+        return snapshot(type, id, provider, version, visibility, teamId, ownerId, null);
+    }
+
+    private static ServerAssociationSnapshot snapshot(
+            ServerAssociationSnapshot.EntityType type,
+            String id,
+            ServerAssociationSnapshot.Provider provider,
+            long version,
+            Visibility visibility,
+            String teamId,
+            String ownerId,
+            String gatewayId) {
+        return new ServerAssociationSnapshot(
+                type, id, provider, version, visibility, teamId, ownerId, gatewayId);
+    }
+
     private enum EntityKind { TOOL, RESOURCE, PROMPT, A2A, GRPC }
-    private record ScopedEntity(Visibility visibility, String teamId, String ownerId) {}
+    private record ScopedEntity(
+            Visibility visibility,
+            String teamId,
+            String ownerId,
+            ServerAssociationSnapshot snapshot) {}
 }

@@ -30,6 +30,17 @@ class JdbcServerStoreGrpcAssociationTest {
                       server_id VARCHAR(64) NOT NULL,entity_type VARCHAR(32) NOT NULL,entity_id VARCHAR(128) NOT NULL,
                       PRIMARY KEY(server_id,entity_type,entity_id))
                     """);
+            s.execute("""
+                    CREATE TABLE clever_grpc_service(
+                      id VARCHAR(64) PRIMARY KEY,enabled BOOLEAN NOT NULL,version BIGINT NOT NULL,
+                      visibility VARCHAR(32) NOT NULL,team_id VARCHAR(64),owner_id VARCHAR(64))
+                    """);
+            s.execute("""
+                    INSERT INTO clever_grpc_service(id,enabled,version,visibility,team_id,owner_id) VALUES
+                      ('grpc-a',TRUE,1,'private',NULL,'owner'),
+                      ('grpc-b',TRUE,1,'private',NULL,'owner'),
+                      ('grpc-c',TRUE,1,'private',NULL,'owner')
+                    """);
         }
         JdbcServerStore store = new JdbcServerStore(dataSource);
         ServerRecord initial = new ServerRecord("s1", "server", null, null, List.of(), true, Visibility.PRIVATE,

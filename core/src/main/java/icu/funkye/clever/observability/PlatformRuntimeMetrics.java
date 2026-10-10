@@ -11,6 +11,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.DoubleAdder;
 import java.util.concurrent.atomic.LongAdder;
 import java.util.function.Supplier;
@@ -32,6 +33,9 @@ public final class PlatformRuntimeMetrics {
             "message/send", "tasks/get", "tasks/list", "tasks/cancel", "tasks/resubscribe",
             "agent/getauthenticatedextendedcard");
     private static final Set<String> TASK_OPERATIONS = Set.of("bind", "get", "update", "cancel", "poll");
+    private static final Set<String> TASK_RUNTIME_SOURCES = Set.of("explicit", "poll");
+    private static final Set<String> TASK_RUNTIME_REJECTION_REASONS =
+            Set.of("stale_version", "active_lease", "lease_lost", "version_fence", "other");
     private static final Set<String> OUTCOMES = Set.of(
             "success", "client_error", "upstream_error", "internal_error", "rejected", "cancelled", "closed");
     private static final Set<String> JDBC_OPERATIONS = Set.of(
@@ -53,6 +57,10 @@ public final class PlatformRuntimeMetrics {
     private final Map<String, Histogram> restToolLatency = new ConcurrentHashMap<>();
     private final Map<OperationKey, LongAdder> taskOperations = new ConcurrentHashMap<>();
     private final Map<String, Histogram> taskLatency = new ConcurrentHashMap<>();
+    private final Map<TaskRuntimeRejectionKey, LongAdder> taskRuntimeObservationsRejected = new ConcurrentHashMap<>();
+    private final Map<String, LongAdder> taskCleanupRuns = new ConcurrentHashMap<>();
+    private final LongAdder taskCleanupDeleted = new LongAdder();
+    private final Histogram taskCleanupLatency = new Histogram();
 
     private final LongAdder restToolOutputSchemaFailures = new LongAdder();
     private final LongAdder restToolOauthCacheHits = new LongAdder();
@@ -68,7 +76,35 @@ public final class PlatformRuntimeMetrics {
     private final LongAdder subscriptionsCompleted = new LongAdder();
     private final LongAdder subscriptionEvents = new LongAdder();
     private final LongAdder subscriptionHeartbeats = new LongAdder();
+    private final LongAdder subscriptionStaleTaskEventsSuppressed = new LongAdder();
     private final AtomicInteger activeSubscriptions = new AtomicInteger();
+    private final Histogram subscriptionCursorSnapshotLatency = new Histogram();
+    private final LongAdder subscriptionCursorSnapshotFailures = new LongAdder();
+    private final LongAdder notificationOutboxDispatched = new LongAdder();
+    private final LongAdder notificationOutboxDispatchFailures = new LongAdder();
+    private final LongAdder notificationOutboxProcessed = new LongAdder();
+    private final Histogram notificationOutboxDispatchLatency = new Histogram();
+    private final Map<String, LongAdder> notificationOutboxDispatchAttempts = new ConcurrentHashMap<>();
+    private final Map<String, Histogram> notificationOutboxDispatchAttemptLatency = new ConcurrentHashMap<>();
+    private final Histogram notificationOutboxPublishFenceWaitLatency = new Histogram();
+    private final Histogram notificationOutboxPublishFenceHoldLatency = new Histogram();
+    private final Histogram notificationOutboxDispatchOutsideFenceLatency = new Histogram();
+    private final Histogram notificationOutboxDispatchRunLatency = new Histogram();
+    private final Histogram notificationOutboxDispatchScheduleLagLatency = new Histogram();
+    private final Map<String, Histogram> notificationOutboxPublishFencePhaseLatency = new ConcurrentHashMap<>();
+    private final LongAdder notificationOutboxPublishFenceBatches = new LongAdder();
+    private final LongAdder notificationOutboxPublishFenceProcessedRows = new LongAdder();
+    private final LongAdder notificationOutboxPublishFencePromotedRows = new LongAdder();
+    private final Map<String, LongAdder> notificationOutboxPublishFenceOccupancy = new ConcurrentHashMap<>();
+    private final Map<String, LongAdder> notificationOutboxDispatchRuns = new ConcurrentHashMap<>();
+    private final Map<String, LongAdder> notificationOutboxDispatchBudgetExhaustions = new ConcurrentHashMap<>();
+    private final AtomicLong notificationOutboxDispatchBatchSize = new AtomicLong();
+    private final AtomicLong notificationOutboxMaxBatchesPerRun = new AtomicLong();
+    private volatile double notificationOutboxDispatchIntervalSeconds;
+    private volatile NotificationOutboxStatusSnapshot notificationOutboxStatus = NotificationOutboxStatusSnapshot.empty();
+    private final LongAdder notificationOutboxStatusSampleFailures = new LongAdder();
+    private final Map<String, Histogram> notificationOutboxStatusSampleLatency = new ConcurrentHashMap<>();
+    private volatile double notificationOutboxStatusSampleIntervalSeconds;
 
     private final LongAdder executorSubmitted = new LongAdder();
     private final LongAdder executorCompleted = new LongAdder();
@@ -196,6 +232,26 @@ public final class PlatformRuntimeMetrics {
         taskLatency.computeIfAbsent(safeOperation, ignored -> new Histogram()).observe(elapsedSeconds(startedNanos));
     }
 
+    public void taskRuntimeObservationRejected(String source) {
+        taskRuntimeObservationRejected(source, "other");
+    }
+
+    public void taskRuntimeObservationRejected(String source, String reason) {
+        if (!enabled) return;
+        String safeSource = TASK_RUNTIME_SOURCES.contains(source) ? source : "other";
+        String safeReason = TASK_RUNTIME_REJECTION_REASONS.contains(reason) ? reason : "other";
+        taskRuntimeObservationsRejected
+                .computeIfAbsent(new TaskRuntimeRejectionKey(safeSource, safeReason), ignored -> new LongAdder())
+                .increment();
+    }
+
+    public void observeTaskCleanup(boolean success, int deleted, long startedNanos) {
+        if (!enabled) return;
+        taskCleanupRuns.computeIfAbsent(success ? "success" : "failure", ignored -> new LongAdder()).increment();
+        if (deleted > 0) taskCleanupDeleted.add(deleted);
+        taskCleanupLatency.observe(elapsedSeconds(startedNanos));
+    }
+
     public void subscriptionOpened() {
         if (!enabled) return;
         subscriptionsOpened.increment();
@@ -218,6 +274,215 @@ public final class PlatformRuntimeMetrics {
 
     public void subscriptionHeartbeat() {
         if (enabled) subscriptionHeartbeats.increment();
+    }
+
+    public void subscriptionStaleTaskEventSuppressed() {
+        if (enabled) subscriptionStaleTaskEventsSuppressed.increment();
+    }
+
+    public void observeSubscriptionCursorSnapshot(long startedNanos, boolean success) {
+        if (!enabled) return;
+        subscriptionCursorSnapshotLatency.observe(elapsedSeconds(startedNanos));
+        if (!success) subscriptionCursorSnapshotFailures.increment();
+    }
+
+    public void notificationOutboxDispatched(int count) {
+        if (enabled && count > 0) notificationOutboxDispatched.add(count);
+    }
+
+    public void notificationOutboxDispatchFailed() {
+        if (enabled) notificationOutboxDispatchFailures.increment();
+    }
+
+    public void observeNotificationOutboxDispatch(long startedNanos) {
+        if (enabled) notificationOutboxDispatchLatency.observe(elapsedSeconds(startedNanos));
+    }
+
+    public void observeNotificationOutboxDispatch(int dispatched, int processed, long startedNanos) {
+        if (!enabled) return;
+        observeNotificationOutboxDispatchElapsed(
+                dispatched, processed, elapsedNanos(startedNanos));
+    }
+
+    public void observeNotificationOutboxDispatch(
+            int dispatched,
+            int processed,
+            long startedNanos,
+            boolean publishFenceAcquired,
+            long publishFenceWaitNanos,
+            long publishFenceHoldNanos) {
+        if (!enabled) return;
+        long elapsedNanos = elapsedNanos(startedNanos);
+        observeNotificationOutboxDispatchElapsed(dispatched, processed, elapsedNanos);
+        if (publishFenceAcquired) {
+            observeNotificationOutboxDispatchOutsideFenceElapsed(
+                    elapsedNanos, publishFenceWaitNanos, publishFenceHoldNanos);
+        }
+    }
+
+    private void observeNotificationOutboxDispatchElapsed(
+            int dispatched, int processed, long elapsedNanos) {
+        double elapsed = nanosToSeconds(elapsedNanos);
+        notificationOutboxDispatchLatency.observe(elapsed);
+        if (processed > 0) notificationOutboxProcessed.add(processed);
+        String outcome = notificationOutboxDispatchOutcome(dispatched, processed);
+        notificationOutboxDispatchAttempts.computeIfAbsent(outcome, ignored -> new LongAdder()).increment();
+        notificationOutboxDispatchAttemptLatency.computeIfAbsent(outcome, ignored -> new Histogram()).observe(elapsed);
+    }
+
+    public void observeNotificationOutboxDispatchFailure(long startedNanos) {
+        if (!enabled) return;
+        double elapsed = elapsedSeconds(startedNanos);
+        notificationOutboxDispatchLatency.observe(elapsed);
+        notificationOutboxDispatchAttempts.computeIfAbsent("failure", ignored -> new LongAdder()).increment();
+        notificationOutboxDispatchAttemptLatency.computeIfAbsent("failure", ignored -> new Histogram()).observe(elapsed);
+    }
+
+    public void notificationOutboxDispatchSettings(
+            int batchSize, int maxBatchesPerRun, double intervalSeconds) {
+        if (!enabled) return;
+        if (batchSize > 0) notificationOutboxDispatchBatchSize.set(batchSize);
+        if (maxBatchesPerRun > 0) notificationOutboxMaxBatchesPerRun.set(maxBatchesPerRun);
+        if (Double.isFinite(intervalSeconds) && intervalSeconds > 0.0d) {
+            notificationOutboxDispatchIntervalSeconds = intervalSeconds;
+        }
+    }
+
+    public void notificationOutboxStatusSampleInterval(double intervalSeconds) {
+        if (enabled && Double.isFinite(intervalSeconds) && intervalSeconds > 0.0d) {
+            notificationOutboxStatusSampleIntervalSeconds = intervalSeconds;
+        }
+    }
+
+    public void notificationOutboxStatusSampleFailed() {
+        if (enabled) notificationOutboxStatusSampleFailures.increment();
+    }
+
+    public void observeNotificationOutboxStatusSample(String outcome, long startedNanos) {
+        if (!enabled) return;
+        String safeOutcome = "success".equals(outcome) ? "success" : "failure";
+        notificationOutboxStatusSampleLatency
+                .computeIfAbsent(safeOutcome, ignored -> new Histogram())
+                .observe(elapsedSeconds(startedNanos));
+    }
+
+    public void observeNotificationOutboxDispatchRunDuration(long elapsedNanos) {
+        if (enabled) {
+            notificationOutboxDispatchRunLatency.observe(nanosToSeconds(elapsedNanos));
+        }
+    }
+
+    public void observeNotificationOutboxDispatchScheduleLag(
+            long actualInterRunDelayNanos, long configuredDelayNanos) {
+        if (!enabled) return;
+        long safeActual = Math.max(0L, actualInterRunDelayNanos);
+        long safeConfigured = Math.max(0L, configuredDelayNanos);
+        long lagNanos = safeActual <= safeConfigured ? 0L : safeActual - safeConfigured;
+        notificationOutboxDispatchScheduleLagLatency.observe(nanosToSeconds(lagNanos));
+    }
+
+    public void notificationOutboxDispatchRunCompleted(boolean batchBudgetExhausted) {
+        if (!enabled) return;
+        String outcome = batchBudgetExhausted ? "batch_budget_exhausted" : "drained";
+        notificationOutboxDispatchRuns.computeIfAbsent(outcome, ignored -> new LongAdder()).increment();
+    }
+
+    public void notificationOutboxDispatchRunFailed() {
+        if (enabled) {
+            notificationOutboxDispatchRuns.computeIfAbsent("failure", ignored -> new LongAdder()).increment();
+        }
+    }
+
+    public void notificationOutboxDispatchBudgetExhausted(int dispatched, int processed) {
+        if (!enabled) return;
+        String composition = notificationOutboxBudgetComposition(dispatched, processed);
+        notificationOutboxDispatchBudgetExhaustions
+                .computeIfAbsent(composition, ignored -> new LongAdder())
+                .increment();
+    }
+
+    public void observeNotificationOutboxDispatchOutsideFence(
+            long startedNanos, long waitNanos, long holdNanos) {
+        if (!enabled) return;
+        observeNotificationOutboxDispatchOutsideFenceElapsed(
+                elapsedNanos(startedNanos), waitNanos, holdNanos);
+    }
+
+    private void observeNotificationOutboxDispatchOutsideFenceElapsed(
+            long elapsedNanos, long waitNanos, long holdNanos) {
+        long afterWaitNanos = waitNanos >= elapsedNanos ? 0L : elapsedNanos - Math.max(0L, waitNanos);
+        long outsideNanos = holdNanos >= afterWaitNanos ? 0L : afterWaitNanos - Math.max(0L, holdNanos);
+        notificationOutboxDispatchOutsideFenceLatency.observe(nanosToSeconds(outsideNanos));
+    }
+
+    public void observeNotificationOutboxPublishFence(
+            int dispatched, int processed, int batchSize, long waitNanos, long holdNanos) {
+        if (!enabled) return;
+        notificationOutboxPublishFenceWaitLatency.observe(nanosToSeconds(waitNanos));
+        notificationOutboxPublishFenceHoldLatency.observe(nanosToSeconds(holdNanos));
+        notificationOutboxPublishFenceBatches.increment();
+        if (processed > 0) notificationOutboxPublishFenceProcessedRows.add(processed);
+        if (dispatched > 0) notificationOutboxPublishFencePromotedRows.add(dispatched);
+        String occupancy = notificationOutboxFenceOccupancy(processed, batchSize);
+        notificationOutboxPublishFenceOccupancy.computeIfAbsent(occupancy, ignored -> new LongAdder()).increment();
+    }
+
+    public void observeNotificationOutboxPublishFencePhases(
+            long prepareNanos, long journalMutationNanos, long finalizeNanos) {
+        if (!enabled) return;
+        notificationOutboxPublishFencePhaseLatency
+                .computeIfAbsent("prepare", ignored -> new Histogram())
+                .observe(nanosToSeconds(prepareNanos));
+        notificationOutboxPublishFencePhaseLatency
+                .computeIfAbsent("journal_mutation", ignored -> new Histogram())
+                .observe(nanosToSeconds(journalMutationNanos));
+        notificationOutboxPublishFencePhaseLatency
+                .computeIfAbsent("finalize", ignored -> new Histogram())
+                .observe(nanosToSeconds(finalizeNanos));
+    }
+
+    public void notificationOutboxStatus(
+            long pending,
+            long deferred,
+            long maxDispatchAttempts,
+            Long oldestCreatedAt,
+            long sampledAt) {
+        notificationOutboxStatus(
+                pending,
+                deferred,
+                maxDispatchAttempts,
+                oldestCreatedAt,
+                deferred == 0 ? oldestCreatedAt : null,
+                sampledAt);
+    }
+
+    public void notificationOutboxStatus(
+            long pending,
+            long deferred,
+            long maxDispatchAttempts,
+            Long oldestCreatedAt,
+            Long oldestReadySince,
+            long sampledAt) {
+        if (!enabled) return;
+        long normalizedPending = Math.max(0L, pending);
+        long normalizedDeferred = Math.max(0L, Math.min(normalizedPending, deferred));
+        long ready = normalizedPending - normalizedDeferred;
+        long normalizedMaxDispatchAttempts =
+                normalizedPending == 0 ? 0L : Math.max(0L, maxDispatchAttempts);
+        long ageMillis = normalizedPending <= 0 || oldestCreatedAt == null
+                ? 0L : Math.max(0L, sampledAt - oldestCreatedAt);
+        boolean oldestReadyAgeAvailable = ready == 0 || oldestReadySince != null;
+        long readyAgeMillis = ready == 0 || oldestReadySince == null
+                ? 0L : Math.max(0L, sampledAt - oldestReadySince);
+        notificationOutboxStatus = new NotificationOutboxStatusSnapshot(
+                normalizedPending,
+                normalizedDeferred,
+                ready,
+                normalizedMaxDispatchAttempts,
+                ageMillis,
+                readyAgeMillis,
+                oldestReadyAgeAvailable ? 1L : 0L,
+                Math.max(0L, sampledAt));
     }
 
     public void executorSubmitted() {
@@ -330,6 +595,7 @@ public final class PlatformRuntimeMetrics {
         appendRestToolOauth(out);
         appendTasks(out);
         appendSubscriptions(out);
+        appendNotificationOutbox(out);
         appendExecutor(out);
         appendAudit(out);
         appendTelemetry(out);
@@ -393,6 +659,22 @@ public final class PlatformRuntimeMetrics {
         });
         histogramFamily(out, "clever_task_operation_duration_seconds", "Task operation latency in seconds.",
                 taskLatency, key -> "operation=\"" + key + "\"");
+        helpType(out, "clever_task_runtime_observations_rejected_total",
+                "Task runtime snapshots rejected by the upstream-version or poll-lease fence.", "counter");
+        sortedEntries(taskRuntimeObservationsRejected).forEach(entry -> {
+            TaskRuntimeRejectionKey key = entry.getKey();
+            out.append("clever_task_runtime_observations_rejected_total{source=\"")
+                    .append(key.source()).append("\",reason=\"").append(key.reason())
+                    .append("\"} ").append(entry.getValue().sum()).append('\n');
+        });
+        helpType(out, "clever_task_cleanup_runs_total", "Task cleanup runs by outcome.", "counter");
+        sortedEntries(taskCleanupRuns).forEach(entry -> out
+                .append("clever_task_cleanup_runs_total{outcome=\"")
+                .append(entry.getKey()).append("\"} ").append(entry.getValue().sum()).append('\n'));
+        scalarCounter(out, "clever_task_cleanup_deleted_total",
+                "Expired durable Task bindings deleted by cleanup runs.", taskCleanupDeleted.sum());
+        histogram(out, "clever_task_cleanup_duration_seconds",
+                "Task cleanup run latency in seconds.", taskCleanupLatency);
     }
 
     private void appendRestToolOauth(StringBuilder out) {
@@ -421,7 +703,124 @@ public final class PlatformRuntimeMetrics {
         scalarCounter(out, "clever_subscriptions_completed_total", "Subscription streams released or completed.", subscriptionsCompleted.sum());
         scalarCounter(out, "clever_subscription_events_delivered_total", "Subscription notification events delivered.", subscriptionEvents.sum());
         scalarCounter(out, "clever_subscription_heartbeats_total", "Subscription keepalive heartbeats emitted.", subscriptionHeartbeats.sum());
+        scalarCounter(out, "clever_subscription_stale_task_events_suppressed_total",
+                "Durable Task events suppressed because their upstream lastUpdatedAt is older than persisted Task state.",
+                subscriptionStaleTaskEventsSuppressed.sum());
         scalarGauge(out, "clever_subscriptions_active", "Currently active subscription streams.", activeSubscriptions.get());
+        histogram(out, "clever_subscription_cursor_snapshot_duration_seconds",
+                "Time spent establishing the durable notification cursor boundary, including JDBC connection, publication-fence wait, cursor query, and commit.",
+                subscriptionCursorSnapshotLatency);
+        scalarCounter(out, "clever_subscription_cursor_snapshot_failures_total",
+                "Subscription cursor snapshot attempts that failed before a stream was admitted.",
+                subscriptionCursorSnapshotFailures.sum());
+    }
+
+    private void appendNotificationOutbox(StringBuilder out) {
+        scalarCounter(out, "clever_notification_outbox_dispatched_total",
+                "Durable notification outbox rows promoted into the ordered journal.",
+                notificationOutboxDispatched.sum());
+        scalarCounter(out, "clever_notification_outbox_dispatch_failures_total",
+                "Notification outbox dispatch cycles that failed before successful completion.",
+                notificationOutboxDispatchFailures.sum());
+        histogram(out, "clever_notification_outbox_dispatch_duration_seconds",
+                "Notification outbox promotion batch attempt latency in seconds.",
+                notificationOutboxDispatchLatency);
+        scalarCounter(out, "clever_notification_outbox_processed_total",
+                "Due notification outbox rows processed by dispatch attempts, including durably deferred poison rows.",
+                notificationOutboxProcessed.sum());
+        helpType(out, "clever_notification_outbox_dispatch_attempts_total",
+                "Notification outbox dispatch attempts by bounded result class.", "counter");
+        sortedEntries(notificationOutboxDispatchAttempts).forEach(entry -> out
+                .append("clever_notification_outbox_dispatch_attempts_total{outcome=\"")
+                .append(entry.getKey()).append("\"} ").append(entry.getValue().sum()).append('\n'));
+        histogramFamily(out, "clever_notification_outbox_dispatch_attempt_duration_seconds",
+                "Notification outbox dispatch attempt latency by bounded result class.",
+                notificationOutboxDispatchAttemptLatency, outcome -> "outcome=\"" + outcome + "\"");
+        histogram(out, "clever_notification_outbox_dispatch_outside_fence_duration_seconds",
+                "Notification outbox fenced dispatch-attempt time spent outside publication-fence wait/hold.",
+                notificationOutboxDispatchOutsideFenceLatency);
+        histogram(out, "clever_notification_outbox_dispatch_run_duration_seconds",
+                "Wall-clock duration of one notification outbox dispatcher run, including best-effort status sampling.",
+                notificationOutboxDispatchRunLatency);
+        histogram(out, "clever_notification_outbox_dispatch_schedule_lag_seconds",
+                "Delay beyond the configured fixed-delay interval between one completed dispatcher run and the next start.",
+                notificationOutboxDispatchScheduleLagLatency);
+        histogram(out, "clever_notification_outbox_publish_fence_wait_duration_seconds",
+                "Time notification outbox promotion waits to acquire the global publication fence.",
+                notificationOutboxPublishFenceWaitLatency);
+        histogram(out, "clever_notification_outbox_publish_fence_hold_duration_seconds",
+                "Time notification outbox promotion holds the global publication fence through commit.",
+                notificationOutboxPublishFenceHoldLatency);
+        histogramFamily(out, "clever_notification_outbox_publish_fence_phase_duration_seconds",
+                "Notification outbox publication-fence hold time by bounded critical-section phase.",
+                notificationOutboxPublishFencePhaseLatency, phase -> "phase=\"" + phase + "\"");
+        scalarCounter(out, "clever_notification_outbox_publish_fence_batches_total",
+                "Notification outbox dispatch attempts that acquired the global publication fence.",
+                notificationOutboxPublishFenceBatches.sum());
+        scalarCounter(out, "clever_notification_outbox_publish_fence_processed_rows_total",
+                "Due notification outbox rows processed while holding the global publication fence.",
+                notificationOutboxPublishFenceProcessedRows.sum());
+        scalarCounter(out, "clever_notification_outbox_publish_fence_promoted_rows_total",
+                "Notification outbox rows promoted into the journal while holding the global publication fence.",
+                notificationOutboxPublishFencePromotedRows.sum());
+        helpType(out, "clever_notification_outbox_publish_fence_batch_occupancy_total",
+                "Notification outbox fenced dispatch batches by bounded occupancy class.", "counter");
+        sortedEntries(notificationOutboxPublishFenceOccupancy).forEach(entry -> out
+                .append("clever_notification_outbox_publish_fence_batch_occupancy_total{occupancy=\"")
+                .append(entry.getKey()).append("\"} ").append(entry.getValue().sum()).append('\n'));
+        scalarGauge(out, "clever_notification_outbox_dispatch_batch_size",
+                "Configured maximum notification outbox rows processed by one bounded dispatch attempt.",
+                notificationOutboxDispatchBatchSize.get());
+        scalarGauge(out, "clever_notification_outbox_dispatch_max_batches_per_run",
+                "Configured maximum notification outbox batches processed by one dispatcher run.",
+                notificationOutboxMaxBatchesPerRun.get());
+        scalarGauge(out, "clever_notification_outbox_dispatch_interval_seconds",
+                "Configured delay between completed notification outbox dispatcher runs.",
+                notificationOutboxDispatchIntervalSeconds);
+        helpType(out, "clever_notification_outbox_dispatch_runs_total",
+                "Notification outbox dispatcher runs by bounded completion outcome.", "counter");
+        sortedEntries(notificationOutboxDispatchRuns).forEach(entry -> out
+                .append("clever_notification_outbox_dispatch_runs_total{outcome=\"")
+                .append(entry.getKey()).append("\"} ").append(entry.getValue().sum()).append('\n'));
+        helpType(out, "clever_notification_outbox_dispatch_budget_exhaustions_total",
+                "Notification outbox batch-budget exhaustion by rows processed across the whole run.", "counter");
+        sortedEntries(notificationOutboxDispatchBudgetExhaustions).forEach(entry -> out
+                .append("clever_notification_outbox_dispatch_budget_exhaustions_total{composition=\"")
+                .append(entry.getKey()).append("\"} ").append(entry.getValue().sum()).append('\n'));
+        NotificationOutboxStatusSnapshot status = notificationOutboxStatus;
+        scalarGauge(out, "clever_notification_outbox_pending",
+                "Durable notification outbox rows pending journal promotion.",
+                status.pending());
+        scalarGauge(out, "clever_notification_outbox_deferred",
+                "Pending notification outbox rows currently deferred after a decode failure.",
+                status.deferred());
+        scalarGauge(out, "clever_notification_outbox_ready",
+                "Due notification outbox rows eligible for immediate dispatch.",
+                status.ready());
+        scalarGauge(out, "clever_notification_outbox_max_dispatch_attempts",
+                "Highest dispatch attempt count among currently pending notification outbox rows.",
+                status.maxDispatchAttempts());
+        scalarGauge(out, "clever_notification_outbox_oldest_age_seconds",
+                "Age in seconds of the oldest pending durable notification outbox row, including deferred rows.",
+                status.oldestAgeMillis() / 1000.0d);
+        scalarGauge(out, "clever_notification_outbox_oldest_ready_age_seconds",
+                "Time in seconds that the oldest due notification outbox row has been continuously eligible for immediate dispatch.",
+                status.oldestReadyAgeMillis() / 1000.0d);
+        scalarGauge(out, "clever_notification_outbox_oldest_ready_age_available",
+                "Whether oldest-ready notification outbox age is known exactly for the latest status sample.",
+                status.oldestReadyAgeAvailable());
+        scalarGauge(out, "clever_notification_outbox_status_sample_interval_seconds",
+                "Configured interval between notification outbox status samples.",
+                notificationOutboxStatusSampleIntervalSeconds);
+        scalarCounter(out, "clever_notification_outbox_status_sample_failures_total",
+                "Best-effort notification outbox status samples that failed.",
+                notificationOutboxStatusSampleFailures.sum());
+        histogramFamily(out, "clever_notification_outbox_status_sample_duration_seconds",
+                "Notification outbox status-sample query latency by bounded outcome.",
+                notificationOutboxStatusSampleLatency, outcome -> "outcome=\"" + outcome + "\"");
+        scalarGauge(out, "clever_notification_outbox_status_last_success_unixtime_seconds",
+                "Unix time of the latest successful notification outbox status sample, or zero before the first success.",
+                status.lastSuccessMillis() / 1000.0d);
     }
 
     private void appendExecutor(StringBuilder out) {
@@ -490,6 +889,25 @@ public final class PlatformRuntimeMetrics {
                         .append(Math.max(0L, snapshot.pendingTasks())).append('\n');
             }
         }
+    }
+
+    private static String notificationOutboxDispatchOutcome(int dispatched, int processed) {
+        if (processed == 0) return "empty";
+        if (dispatched == 0) return "poison_only";
+        return dispatched == processed ? "promoted" : "mixed";
+    }
+
+    private static String notificationOutboxBudgetComposition(int dispatched, int processed) {
+        if (processed <= 0 || dispatched < 0 || dispatched > processed) return "mixed";
+        if (dispatched == 0) return "poison_only";
+        return dispatched == processed ? "promoted_only" : "mixed";
+    }
+
+    private static String notificationOutboxFenceOccupancy(int processed, int batchSize) {
+        if (processed <= 0) return "empty";
+        if (processed == 1) return "singleton";
+        if (batchSize > 0 && processed >= batchSize) return "full";
+        return "partial";
     }
 
     private static void appendNettyCounter(StringBuilder out, String name, String help, Map<String, LongAdder> values) {
@@ -658,9 +1076,17 @@ public final class PlatformRuntimeMetrics {
         return status >= 100 && status <= 999 ? (status / 100) + "xx" : "other";
     }
 
+    private static long elapsedNanos(long startedNanos) {
+        if (startedNanos <= 0) return 0L;
+        return Math.max(0L, System.nanoTime() - startedNanos);
+    }
+
     private static double elapsedSeconds(long startedNanos) {
-        if (startedNanos <= 0) return 0.0;
-        return Math.max(0L, System.nanoTime() - startedNanos) / 1_000_000_000.0;
+        return nanosToSeconds(elapsedNanos(startedNanos));
+    }
+
+    private static double nanosToSeconds(long nanos) {
+        return Math.max(0L, nanos) / 1_000_000_000.0;
     }
 
     private static String escapeLabel(String value) {
@@ -683,10 +1109,25 @@ public final class PlatformRuntimeMetrics {
         return entries;
     }
 
+    private record NotificationOutboxStatusSnapshot(
+            long pending,
+            long deferred,
+            long ready,
+            long maxDispatchAttempts,
+            long oldestAgeMillis,
+            long oldestReadyAgeMillis,
+            long oldestReadyAgeAvailable,
+            long lastSuccessMillis) {
+        private static NotificationOutboxStatusSnapshot empty() {
+            return new NotificationOutboxStatusSnapshot(0L, 0L, 0L, 0L, 0L, 0L, 1L, 0L);
+        }
+    }
+
     private record HttpKey(String method, String route, String statusClass) {}
     private record RouteKey(String method, String route) {}
     private record OperationKey(String operation, String outcome) {}
     private record UpstreamKey(String method, String outcome, String statusClass) {}
+    private record TaskRuntimeRejectionKey(String source, String reason) {}
 
     public record JdbcPoolSnapshot(int active, int idle, int total, int pending) {}
 

@@ -14,6 +14,8 @@ import icu.funkye.clever.audit.AuditTrailService;
 import icu.funkye.clever.audit.ManagementAuditSupport;
 import icu.funkye.clever.auth.UserRecord;
 import icu.funkye.clever.registry.Visibility;
+import icu.funkye.clever.mcp.McpResultSemantics;
+import icu.funkye.clever.mcp.McpServiceException;
 import icu.funkye.clever.mcpapps.McpAppsPolicy;
 import icu.funkye.clever.routing.GatewayHandler;
 import icu.funkye.clever.routing.GatewayRequest;
@@ -31,6 +33,7 @@ import java.util.UUID;
 /** ContextForge-compatible CRUD for locally-authored REST Tools, Resources and Prompts. */
 public final class LocalCatalogManagementApi {
     private static final ObjectMapper JSON = new ObjectMapper();
+    private static final BoundedJsonSchemaValidator SCHEMA_VALIDATOR = new BoundedJsonSchemaValidator();
     private final LocalCatalogStore catalog;
     private final ServerStore servers;
     private final AuthService auth;
@@ -161,8 +164,12 @@ public final class LocalCatalogManagementApi {
                 allowlist, pluginChainPre, pluginChainPost,
                 bool(body, "enabled", bool(body, "is_active", true)),
                 scope.visibility(), scope.teamId(), scope.ownerId(), now, now, 0L);
-        LocalToolRecord created = catalog.createTool(record);
-        publishTool(created);
+        validateMcpToolRecord(record);
+        boolean transactionalNotification = changes != null && catalog.supportsTransactionalToolNotifications();
+        LocalToolRecord created = transactionalNotification
+                ? catalog.createToolAndEnqueueNotification(record)
+                : catalog.createTool(record);
+        if (!transactionalNotification) publishTool(created);
         return GatewayResponse.json(201, toolJson(created, false).toString());
     }
 
@@ -230,8 +237,12 @@ public final class LocalCatalogManagementApi {
                 allowlist, pluginChainPre, pluginChainPost,
                 body.has("enabled") ? bool(body, "enabled", existing.enabled()) : bool(body, "is_active", existing.enabled()),
                 scope.visibility(), scope.teamId(), scope.ownerId(), existing.createdAt(), System.currentTimeMillis(), existing.version());
-        LocalToolRecord written = catalog.updateTool(update, existing.version());
-        publishTool(written);
+        validateMcpToolRecord(update);
+        boolean transactionalNotification = changes != null && catalog.supportsTransactionalToolNotifications();
+        LocalToolRecord written = transactionalNotification
+                ? catalog.updateToolAndEnqueueNotification(update, existing.version())
+                : catalog.updateTool(update, existing.version());
+        if (!transactionalNotification) publishToolUpdate(existing, written);
         return GatewayResponse.json(200, toolJson(written, false).toString());
     }
 
@@ -240,8 +251,18 @@ public final class LocalCatalogManagementApi {
         if (existing == null) return error(404, "Tool not found");
         PermissionPolicy.requireForTarget(request.principal(), "tools.delete", existing.visibility(), existing.teamId(), existing.ownerId());
         if (associated(EntityKind.TOOL, existing.id())) return error(409, "Tool is associated with a Virtual Server");
-        catalog.deleteTool(existing.id());
-        publishTool(existing);
+        boolean transactionalNotification = changes != null && catalog.supportsTransactionalToolNotifications();
+        boolean deleted = transactionalNotification
+                ? catalog.deleteToolIfVersionAndEnqueueNotification(existing)
+                : catalog.deleteToolIfVersion(existing.id(), existing.version());
+        if (!deleted) {
+            if (catalog.getTool(existing.id()).isPresent()) {
+                throw new IllegalStateException(
+                        "Tool was modified concurrently before delete: " + existing.id());
+            }
+            return error(404, "Tool not found");
+        }
+        if (!transactionalNotification) publishTool(existing);
         return GatewayResponse.empty(204);
     }
 
@@ -373,8 +394,9 @@ public final class LocalCatalogManagementApi {
                 String id = UUID.randomUUID().toString();
                 LocalToolRecord value = importedTool(id, definition, authConfig, usable, createScope,
                         now, now, 0L, null, controls);
+                validateMcpToolRecord(value);
                 if (!usable) disabled++;
-                plans.add(new OpenApiImportPlan(true, value, -1));
+                plans.add(new OpenApiImportPlan(true, value, -1, null));
             } else {
                 PermissionPolicy.requireForTarget(request.principal(), "tools.update", existing.visibility(),
                         existing.teamId(), existing.ownerId());
@@ -386,12 +408,14 @@ public final class LocalCatalogManagementApi {
                 boolean enabled = usable && (existing.enabled() || enableOnUpdate);
                 LocalToolRecord value = importedTool(existing.id(), definition, authConfig, enabled, updateScope,
                         existing.createdAt(), now, existing.version(), existing, controls);
+                validateMcpToolRecord(value);
                 if (!enabled) disabled++;
-                plans.add(new OpenApiImportPlan(false, value, existing.version()));
+                plans.add(new OpenApiImportPlan(false, value, existing.version(), existing));
             }
         }
 
         boolean atomicApplied = dryRun || plans.size() <= 1;
+        boolean batchNotificationsQueued = false;
         java.util.List<LocalToolRecord> committed = null;
         if (!dryRun && plans.size() > 1 && catalog instanceof LocalCatalogBatchStore batchStore) {
             java.util.ArrayList<LocalCatalogBatchStore.ToolWrite> writes = new java.util.ArrayList<>(plans.size());
@@ -400,7 +424,11 @@ public final class LocalCatalogManagementApi {
                         ? LocalCatalogBatchStore.ToolWrite.create(plan.value())
                         : LocalCatalogBatchStore.ToolWrite.update(plan.value(), plan.expectedVersion()));
             }
-            committed = batchStore.writeToolsAtomically(java.util.List.copyOf(writes));
+            boolean transactionalBatch = changes != null && batchStore.supportsTransactionalBatchNotifications();
+            committed = transactionalBatch
+                    ? batchStore.writeToolsAtomicallyAndEnqueueNotifications(java.util.List.copyOf(writes))
+                    : batchStore.writeToolsAtomically(java.util.List.copyOf(writes));
+            batchNotificationsQueued = transactionalBatch;
             if (committed.size() != plans.size()) {
                 throw new IllegalStateException("Atomic LocalCatalogStore returned an unexpected Tool count");
             }
@@ -415,10 +443,27 @@ public final class LocalCatalogManagementApi {
             OpenApiImportPlan plan = plans.get(index);
             LocalToolRecord value = plan.value();
             if (!dryRun) {
-                if (committed != null) value = committed.get(index);
-                else if (plan.create()) value = catalog.createTool(value);
-                else value = catalog.updateTool(value, plan.expectedVersion());
-                publishTool(value);
+                boolean singleNotificationQueued = false;
+                if (committed != null) {
+                    value = committed.get(index);
+                    singleNotificationQueued = batchNotificationsQueued;
+                } else {
+                    boolean transactionalSingle = changes != null && catalog.supportsTransactionalToolNotifications();
+                    if (plan.create()) {
+                        value = transactionalSingle
+                                ? catalog.createToolAndEnqueueNotification(value)
+                                : catalog.createTool(value);
+                    } else {
+                        value = transactionalSingle
+                                ? catalog.updateToolAndEnqueueNotification(value, plan.expectedVersion())
+                                : catalog.updateTool(value, plan.expectedVersion());
+                    }
+                    singleNotificationQueued = transactionalSingle;
+                }
+                if (!singleNotificationQueued) {
+                    if (plan.create()) publishTool(value);
+                    else publishToolUpdate(plan.previous(), value);
+                }
             }
             if (plan.create()) {
                 created++;
@@ -660,11 +705,17 @@ public final class LocalCatalogManagementApi {
         String mimeType = firstText(body, "mime_type", "mimeType");
         JsonNode extensionMetadata = objectOrNull(first(body, "extensionMetadata", "extension_metadata"));
         mcpApps.validateUiResource(uri, mimeType, extensionMetadata);
-        LocalResourceRecord created = catalog.createResource(new LocalResourceRecord(UUID.randomUUID().toString(), uri,
+        LocalResourceRecord candidate = new LocalResourceRecord(UUID.randomUUID().toString(), uri,
                 requiredText(body, "name"), nullableText(body, "description"), mimeType,
-                nullableText(body, "content"), extensionMetadata, arrayOrEmpty(body.get("tags")), bool(body, "enabled", bool(body, "is_active", true)),
-                scope.visibility(), scope.teamId(), scope.ownerId(), now, now, 0L));
-        publishResource(created);
+                nullableText(body, "content"), extensionMetadata, arrayOrEmpty(body.get("tags")),
+                bool(body, "enabled", bool(body, "is_active", true)),
+                scope.visibility(), scope.teamId(), scope.ownerId(), now, now, 0L);
+        validateMcpResourceRecord(candidate);
+        boolean transactionalNotification = changes != null && catalog.supportsTransactionalResourceNotifications();
+        LocalResourceRecord created = transactionalNotification
+                ? catalog.createResourceAndEnqueueNotification(candidate)
+                : catalog.createResource(candidate);
+        if (!transactionalNotification) publishResource(created);
         return GatewayResponse.json(201, resourceJson(created, false).toString());
     }
 
@@ -689,7 +740,7 @@ public final class LocalCatalogManagementApi {
         mcpApps.validateUiResource(uri, mimeType, extensionMetadata);
         Optional<LocalResourceRecord> conflict = catalog.findResourceByUri(uri);
         if (conflict.isPresent() && !conflict.get().id().equals(existing.id())) return error(409, "Resource URI already exists: " + uri);
-        LocalResourceRecord written = catalog.updateResource(new LocalResourceRecord(existing.id(), uri,
+        LocalResourceRecord update = new LocalResourceRecord(existing.id(), uri,
                 body.has("name") ? requiredText(body, "name") : existing.name(),
                 body.has("description") ? nullableText(body, "description") : existing.description(),
                 mimeType,
@@ -697,8 +748,13 @@ public final class LocalCatalogManagementApi {
                 extensionMetadata,
                 body.has("tags") ? arrayOrEmpty(body.get("tags")) : existing.tags(),
                 body.has("enabled") ? bool(body, "enabled", existing.enabled()) : bool(body, "is_active", existing.enabled()),
-                scope.visibility(), scope.teamId(), scope.ownerId(), existing.createdAt(), System.currentTimeMillis(), existing.version()), existing.version());
-        publishResource(written);
+                scope.visibility(), scope.teamId(), scope.ownerId(), existing.createdAt(), System.currentTimeMillis(), existing.version());
+        validateMcpResourceRecord(update);
+        boolean transactionalNotification = changes != null && catalog.supportsTransactionalResourceNotifications();
+        LocalResourceRecord written = transactionalNotification
+                ? catalog.updateResourceAndEnqueueNotification(update, existing.version())
+                : catalog.updateResource(update, existing.version());
+        if (!transactionalNotification) publishResourceUpdate(existing, written);
         return GatewayResponse.json(200, resourceJson(written, false).toString());
     }
 
@@ -707,18 +763,36 @@ public final class LocalCatalogManagementApi {
         if (existing == null) return error(404, "Resource not found");
         PermissionPolicy.requireForTarget(request.principal(), "resources.delete", existing.visibility(), existing.teamId(), existing.ownerId());
         if (associated(EntityKind.RESOURCE, existing.id())) return error(409, "Resource is associated with a Virtual Server");
-        catalog.deleteResource(existing.id()); publishResource(existing); return GatewayResponse.empty(204);
+        boolean transactionalNotification = changes != null && catalog.supportsTransactionalResourceNotifications();
+        boolean deleted = transactionalNotification
+                ? catalog.deleteResourceIfVersionAndEnqueueNotification(existing)
+                : catalog.deleteResourceIfVersion(existing.id(), existing.version());
+        if (!deleted) {
+            if (catalog.getResource(existing.id()).isPresent()) {
+                throw new IllegalStateException(
+                        "Resource was modified concurrently before delete: " + existing.id());
+            }
+            return error(404, "Resource not found");
+        }
+        if (!transactionalNotification) publishResource(existing);
+        return GatewayResponse.empty(204);
     }
 
     private GatewayResponse createPrompt(GatewayRequest request) throws Exception {
         ObjectNode body = objectBody(request); String name = requiredText(body, "name");
         if (catalog.findPromptByName(name).isPresent()) return error(409, "Prompt name already exists: " + name);
         Scope scope = createScope(request.principal(), body, "prompts.create"); long now = System.currentTimeMillis();
-        LocalPromptRecord created = catalog.createPrompt(new LocalPromptRecord(UUID.randomUUID().toString(), name,
-                firstText(body, "display_name", "displayName"), nullableText(body, "description"), requiredText(body, "template"),
-                arrayOrEmpty(body.get("arguments")), arrayOrEmpty(body.get("tags")), bool(body, "enabled", bool(body, "is_active", true)),
-                scope.visibility(), scope.teamId(), scope.ownerId(), now, now, 0L));
-        publishPrompt(created);
+        LocalPromptRecord candidate = new LocalPromptRecord(UUID.randomUUID().toString(), name,
+                firstText(body, "display_name", "displayName"), nullableText(body, "description"),
+                requiredText(body, "template"), arrayOrEmpty(body.get("arguments")),
+                arrayOrEmpty(body.get("tags")), bool(body, "enabled", bool(body, "is_active", true)),
+                scope.visibility(), scope.teamId(), scope.ownerId(), now, now, 0L);
+        validateMcpPromptRecord(candidate);
+        boolean transactionalNotification = changes != null && catalog.supportsTransactionalPromptNotifications();
+        LocalPromptRecord created = transactionalNotification
+                ? catalog.createPromptAndEnqueueNotification(candidate)
+                : catalog.createPrompt(candidate);
+        if (!transactionalNotification) publishPrompt(created);
         return GatewayResponse.json(201, promptJson(created, false).toString());
     }
 
@@ -739,15 +813,20 @@ public final class LocalCatalogManagementApi {
         String name = body.has("name") ? requiredText(body, "name") : existing.name();
         Optional<LocalPromptRecord> conflict = catalog.findPromptByName(name);
         if (conflict.isPresent() && !conflict.get().id().equals(existing.id())) return error(409, "Prompt name already exists: " + name);
-        LocalPromptRecord written = catalog.updatePrompt(new LocalPromptRecord(existing.id(), name,
+        LocalPromptRecord update = new LocalPromptRecord(existing.id(), name,
                 hasAny(body, "display_name", "displayName") ? firstText(body, "display_name", "displayName") : existing.displayName(),
                 body.has("description") ? nullableText(body, "description") : existing.description(),
                 body.has("template") ? requiredText(body, "template") : existing.template(),
                 body.has("arguments") ? arrayOrEmpty(body.get("arguments")) : existing.arguments(),
                 body.has("tags") ? arrayOrEmpty(body.get("tags")) : existing.tags(),
                 body.has("enabled") ? bool(body, "enabled", existing.enabled()) : bool(body, "is_active", existing.enabled()),
-                scope.visibility(), scope.teamId(), scope.ownerId(), existing.createdAt(), System.currentTimeMillis(), existing.version()), existing.version());
-        publishPrompt(written);
+                scope.visibility(), scope.teamId(), scope.ownerId(), existing.createdAt(), System.currentTimeMillis(), existing.version());
+        validateMcpPromptRecord(update);
+        boolean transactionalNotification = changes != null && catalog.supportsTransactionalPromptNotifications();
+        LocalPromptRecord written = transactionalNotification
+                ? catalog.updatePromptAndEnqueueNotification(update, existing.version())
+                : catalog.updatePrompt(update, existing.version());
+        if (!transactionalNotification) publishPromptUpdate(existing, written);
         return GatewayResponse.json(200, promptJson(written, false).toString());
     }
 
@@ -756,7 +835,19 @@ public final class LocalCatalogManagementApi {
         if (existing == null) return error(404, "Prompt not found");
         PermissionPolicy.requireForTarget(request.principal(), "prompts.delete", existing.visibility(), existing.teamId(), existing.ownerId());
         if (associated(EntityKind.PROMPT, existing.id())) return error(409, "Prompt is associated with a Virtual Server");
-        catalog.deletePrompt(existing.id()); publishPrompt(existing); return GatewayResponse.empty(204);
+        boolean transactionalNotification = changes != null && catalog.supportsTransactionalPromptNotifications();
+        boolean deleted = transactionalNotification
+                ? catalog.deletePromptIfVersionAndEnqueueNotification(existing)
+                : catalog.deletePromptIfVersion(existing.id(), existing.version());
+        if (!deleted) {
+            if (catalog.getPrompt(existing.id()).isPresent()) {
+                throw new IllegalStateException(
+                        "Prompt was modified concurrently before delete: " + existing.id());
+            }
+            return error(404, "Prompt not found");
+        }
+        if (!transactionalNotification) publishPrompt(existing);
+        return GatewayResponse.empty(204);
     }
 
     private boolean associated(EntityKind type, String id) throws Exception {
@@ -802,6 +893,33 @@ public final class LocalCatalogManagementApi {
         return fallback;
     }
 
+    static void validateMcpToolRecord(LocalToolRecord value) {
+        ObjectNode descriptor = JSON.createObjectNode();
+        descriptor.put("name", value.name());
+        if (value.description() != null) descriptor.put("description", value.description());
+        descriptor.set("inputSchema",
+                value.inputSchema() == null ? defaultInputSchema() : value.inputSchema().deepCopy());
+        if (value.outputSchema() != null) descriptor.set("outputSchema", value.outputSchema().deepCopy());
+        if (value.annotations() != null) descriptor.set("annotations", value.annotations().deepCopy());
+        try {
+            McpResultSemantics.validateToolDescriptor(descriptor);
+        } catch (McpServiceException invalid) {
+            throw new IllegalArgumentException("Invalid MCP Tool definition: " + invalid.getMessage(), invalid);
+        }
+
+        BoundedJsonSchemaValidator.Validation input = SCHEMA_VALIDATOR.validateSchema(descriptor.get("inputSchema"));
+        if (!input.valid()) {
+            throw new IllegalArgumentException("Invalid MCP Tool inputSchema: " + input.summary());
+        }
+        JsonNode outputSchema = descriptor.get("outputSchema");
+        if (outputSchema != null) {
+            BoundedJsonSchemaValidator.Validation output = SCHEMA_VALIDATOR.validateSchema(outputSchema);
+            if (!output.valid()) {
+                throw new IllegalArgumentException("Invalid MCP Tool outputSchema: " + output.summary());
+            }
+        }
+    }
+
     private ObjectNode toolJson(LocalToolRecord value, boolean revealSecrets) throws Exception {
         ObjectNode node = JSON.createObjectNode(); node.put("id", value.id()); node.put("name", value.name());
         node.put("integration_type", "REST"); node.put("request_type", value.requestType()); node.put("url", value.url());
@@ -830,6 +948,31 @@ public final class LocalCatalogManagementApi {
         node.set("plugin_chain_post", value.pluginChainPost() == null ? JSON.createArrayNode() : value.pluginChainPost());
         appendScope(node, value.enabled(), value.visibility(), value.teamId(), value.ownerId(), value.createdAt(), value.updatedAt(), value.version());
         return node;
+    }
+
+    static void validateMcpResourceRecord(LocalResourceRecord value) {
+        ObjectNode descriptor = JSON.createObjectNode();
+        descriptor.put("uri", value.uri());
+        descriptor.put("name", value.name() == null ? value.uri() : value.name());
+        if (value.description() != null) descriptor.put("description", value.description());
+        if (value.mimeType() != null) descriptor.put("mimeType", value.mimeType());
+        try {
+            McpResultSemantics.validateResourceDescriptor(descriptor);
+        } catch (McpServiceException invalid) {
+            throw new IllegalArgumentException("Invalid MCP Resource definition: " + invalid.getMessage(), invalid);
+        }
+    }
+
+    static void validateMcpPromptRecord(LocalPromptRecord value) {
+        ObjectNode descriptor = JSON.createObjectNode();
+        descriptor.put("name", value.name());
+        if (value.description() != null) descriptor.put("description", value.description());
+        if (value.arguments() != null) descriptor.set("arguments", value.arguments().deepCopy());
+        try {
+            McpResultSemantics.validatePromptDescriptor(descriptor);
+        } catch (McpServiceException invalid) {
+            throw new IllegalArgumentException("Invalid MCP Prompt definition: " + invalid.getMessage(), invalid);
+        }
     }
 
     private ObjectNode resourceJson(LocalResourceRecord value, boolean revealContent) throws Exception {
@@ -863,6 +1006,28 @@ public final class LocalCatalogManagementApi {
         node.put("created_at", createdAt); node.put("updated_at", updatedAt); node.put("version", version);
     }
 
+    private void publishToolUpdate(LocalToolRecord before, LocalToolRecord after) {
+        if (scopeChanged(before.visibility(), before.teamId(), before.ownerId(),
+                after.visibility(), after.teamId(), after.ownerId())) publishTool(before);
+        publishTool(after);
+    }
+    private void publishResourceUpdate(LocalResourceRecord before, LocalResourceRecord after) {
+        if (scopeChanged(before.visibility(), before.teamId(), before.ownerId(),
+                after.visibility(), after.teamId(), after.ownerId())) publishResource(before);
+        publishResource(after);
+    }
+    private void publishPromptUpdate(LocalPromptRecord before, LocalPromptRecord after) {
+        if (scopeChanged(before.visibility(), before.teamId(), before.ownerId(),
+                after.visibility(), after.teamId(), after.ownerId())) publishPrompt(before);
+        publishPrompt(after);
+    }
+    private static boolean scopeChanged(
+            Visibility beforeVisibility, String beforeTeamId, String beforeOwnerId,
+            Visibility afterVisibility, String afterTeamId, String afterOwnerId) {
+        return beforeVisibility != afterVisibility
+                || !java.util.Objects.equals(beforeTeamId, afterTeamId)
+                || !java.util.Objects.equals(beforeOwnerId, afterOwnerId);
+    }
     private void publishTool(LocalToolRecord value) { if (changes != null) try { changes.localToolChanged(value); } catch (Exception ignored) { } }
     private void publishResource(LocalResourceRecord value) { if (changes != null) try { changes.localResourceChanged(value); } catch (Exception ignored) { } }
     private void publishPrompt(LocalPromptRecord value) { if (changes != null) try { changes.localPromptChanged(value); } catch (Exception ignored) { } }
@@ -983,5 +1148,6 @@ public final class LocalCatalogManagementApi {
     private record Scope(Visibility visibility, String teamId, String ownerId) { }
     private record OpenApiRequest(JsonNode document, ObjectNode controls, OpenApiToolImportService.Options options,
                                   String sourceUrl) { }
-    private record OpenApiImportPlan(boolean create, LocalToolRecord value, long expectedVersion) { }
+    private record OpenApiImportPlan(
+            boolean create, LocalToolRecord value, long expectedVersion, LocalToolRecord previous) { }
 }

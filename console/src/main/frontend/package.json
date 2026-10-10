@@ -5,17 +5,19 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc -b && vite build"
+    "verify:antd": "node -e \"if (require('./node_modules/antd/package.json').version !== '6.6.5') throw Error('Ant Design 6.6.5 is required')\"",
+    "build": "npm run verify:antd && tsc -b && vite build"
   },
   "dependencies": {
-    "@vitejs/plugin-react": "latest",
+    "antd": "6.6.5",
+    "@vitejs/plugin-react": "6.1.2",
     "vite": "8.2.2",
     "typescript": "7.0.2",
     "react": "19.2.8",
     "react-dom": "19.2.8"
   },
   "devDependencies": {
-    "@types/react": "latest",
-    "@types/react-dom": "latest"
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0"
   }
 }

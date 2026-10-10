@@ -21,15 +21,15 @@ The JDBC layer includes MySQL-oriented dialect/migration behavior, refreshable r
 | Capability | Clever status | Notes |
 | --- | --- | --- |
 | Plugin discovery `/v1/plugins` | **Implemented foundation** | `plugins.read`, search/mode/hook/tag filters, priority ordering, config redaction and Java `ServiceLoader` SPI. Native dynamic-feature inventory explicitly tracks service loading. |
-| Plugin execution hook pipeline | **Pending** | Next layer will execute typed pre/post hooks with deterministic ordering, failure modes and audit/metrics. |
-| Runtime/external MCP plugins | **Pending** | Java SPI is build-time/native-safe. Runtime extensibility will use an external MCP plugin adapter rather than dynamic JAR loading in a closed-world native image. |
-| MCP Apps / AppBridge | **Pending** | Must be feature-flagged off by default, use JDBC-backed short-lived bridge sessions, strict `ui://` CSP/sandbox validation, audience separation and an explicit RPC allowlist. |
-| Non-admin catalog register endpoint | **Pending** | Must reuse existing catalog RBAC/team visibility rather than create an independent registration store. |
+| Plugin execution hook pipeline | **Implemented** | `PluginPipeline` executes bounded deterministic MCP, Tool, Prompt, Resource, Agent and HTTP hooks with enforce/permissive behavior, deadlines, binding-aware configuration and low-cardinality failure handling. |
+| Runtime/external MCP plugins | **Implemented** | `ExternalMcpPlugin` invokes configured remote MCP plugins through the governed upstream client, strips protected credentials/session headers and keeps dynamic JAR loading out of the Native Image contract. |
+| MCP Apps / AppBridge | **Implemented** | JDBC-backed short-lived bridge sessions, strict `ui://` resource policy, audience/association reauthorization, explicit RPC lifecycle validation and data-plane audit are implemented and covered by E2E tests. |
+| Non-admin catalog register endpoint | **Implemented** | `POST /v1/catalog/{id}/register` requires explicit `servers.create` + `gateways.create`, does not use admin bypass, and reuses existing Gateway visibility/team/owner and discovery paths. |
 | Centralized layer-1 visibility filtering | **Partial** | Existing token/team filtering exists across catalog surfaces; v1.0.8 parity requires consolidating all entity visibility through one policy path. |
-| Sandboxed jq filter execution | **Pending / evaluate** | Any implementation must avoid shell execution and preserve Native compatibility. |
-| Login CSRF cookie binding | **Needs parity review** | Keep management login defenses aligned without changing MCP bearer-token semantics. |
+| Sandboxed jq filter execution | **Implemented** | `JqFilterSandbox` uses a bounded worker process protocol with startup/execution deadlines and input/output limits; Native mode launches the same executable in internal worker mode rather than shelling out to jq. |
+| Login CSRF cookie binding | **Not applicable by architecture** | Clever interactive login returns a no-store JSON Bearer session token and does not authenticate management requests with cookies. Session APIs require `Authorization: Bearer`, so ContextForge's cookie-CSRF binding is not part of Clever's trust boundary. |
 | Vault plugin including A2A credentials | **Pending on plugin runtime** | Credential storage must remain JDBC/external-secret compatible and must not introduce Redis. |
-| Auth-encryption secret migration tooling | **Pending** | Migration must be explicit, restart-safe and auditable. |
+| Auth-encryption secret migration tooling | **Implemented** | `JdbcSecretReencryptionService` provides CAS-fenced batch re-encryption, integrity verification and keyring/current-key write fences; `SecretMaintenanceApi` exposes RBAC-protected, audited rotation operations. |
 
 ## MCP 2026-07-28 data plane
 
@@ -52,6 +52,18 @@ Clever is not limited to MCP proxying. The target architecture is a protocol-neu
 Clever exposes low-cardinality Prometheus metrics for registered HTTP routes, logical MCP requests, actual upstream MCP attempts, A2A, tasks, subscriptions, the virtual-thread executor, audit persistence, JDBC latency/pools, Netty and JVM/process state. Runtime entity identifiers, SQL text/bind values and credentials are excluded from labels.
 
 The JDBC audit trail supports RBAC-protected queries, bounded export, archive acknowledgement, recursive secret redaction and management-plane mutation coverage. W3C Trace Context and an asynchronous OTLP/HTTP JSON exporter provide request and outbound-attempt traces without embedding credentials, bodies or target URLs in default attributes.
+
+## Resource file-type compatibility mode
+
+`FileTypeAllowlistPlugin` keeps ContextForge's optional-evidence behavior by default: a configured extension or MIME allowlist rejects an explicitly present disallowed value, while a missing extension or MIME value is not rejected solely because the evidence is absent. Clever still rejects malformed or conflicting `mimeType` / `mime_type` aliases because accepting contradictory representations would make authorization parser-dependent.
+
+Enterprise deployments that require positive evidence for every configured file-type dimension can opt into fail-closed enforcement:
+
+```text
+CLEVER_RESOURCE_FILETYPE_STRICT=true
+```
+
+The default is `false` for ContextForge compatibility. In strict mode, every configured extension and MIME dimension must be present and allowed on the final `ResourceContent` returned to the client. Compound extensions such as `.tar.gz` are matched as complete configured suffixes rather than being reduced to the final `.gz` component.
 
 ## Promotion rule
 

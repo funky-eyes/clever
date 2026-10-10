@@ -2,7 +2,7 @@
 
 Clever is a Java-native MCP gateway intended to replace the operational role of IBM ContextForge while using a Netty/JVM data plane and MCP `2026-07-28` natively.
 
-The current source is a **0.3 development line**, not a production compatibility release.
+The current source is a **0.3 development line**, not a production compatibility release. JVM GA and Native Image GA are separate deliverables; a passing JVM test suite alone does not promote either artifact.
 
 ## Architecture
 
@@ -47,21 +47,23 @@ Redis is not required. Durable control-plane and extension state use JDBC.
 
 ## Build
 
-The project version is `0.3.0-SNAPSHOT`.
+The Maven reactor version is frozen at `0.3.41` for JVM release-candidate validation. The release is not GA until the exact JVM RC artifact gate passes.
 
 ```bash
 mvn clean test
 mvn clean package
-java -jar core/target/clever-core-0.3.0-SNAPSHOT.jar
+java -jar core/target/clever-core-0.3.41.jar
 ```
 
-Native Image is a release gate, not an optional afterthought. The strict path keeps Java source compatibility at release 21 while using a current GraalVM (JDK 23+, CI uses 25) for exact reachability diagnostics:
+Clever requires **GraalVM JDK 25** for development, compilation, JVM tests, and Native Image (CI uses the GraalVM **25.4** innovation release line). Maven compiles with `--release 25`; JDK 21 is no longer supported. Native Image remains mandatory **only for the separate Native binary GA**; standalone JVM GA uses an exact-JAR release gate and does not require Native compilation:
 
 ```bash
 ./scripts/build-native.sh
 ```
 
 See `docs/NATIVE_IMAGE.md`. A source change that adds reflection, dynamic proxies, ServiceLoader use, runtime class loading, JNI or runtime bytecode generation must update/review the native reachability contract in the same change.
+
+**CI policy:** Normal PR and `main` commits run the GraalVM 25.4 full JVM suite once, focused real-database acceptance, and fast Native metadata checks. They do not compile Native Image. The standalone `JVM Release Candidate` workflow packages the exact GraalVM 25 JAR, runs real MySQL/QUIC/HTTP3/MCP acceptance and independently verifies provenance. The original `Release Candidate` workflow retains the later Native binary GA gate. See `docs/jvm-ga.md`, `docs/release-candidate.md` and `AGENTS.md`.
 
 ## Important runtime configuration
 
@@ -102,7 +104,7 @@ Successful REST Tool responses with an `outputSchema` are validated before they 
 
 ## Frontend toolchain
 
-The build currently pins Node `v26.7.0`, TypeScript `7.0.2`, Vite `8.2.2`, React `19.2.8`, and `frontend-maven-plugin` `2.0.2`.
+The management console uses **Ant Design 6.6.5** for its existing interactive UI components (forms, inputs, selection, tables, confirmations, alerts, layout and theme). Node `v26.7.0`, TypeScript `7.0.2`, Vite `8.2.2`, React `19.2.8`, and `frontend-maven-plugin` `2.0.2` remain pinned. All direct npm dependencies are exact-version pinned. The committed npm lockfile resolves the complete dependency tree and Maven uses `npm ci` for reproducible JVM GA console builds.
 
 
 ## Configuration export/import

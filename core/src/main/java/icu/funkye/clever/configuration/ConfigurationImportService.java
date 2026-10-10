@@ -750,13 +750,21 @@ public final class ConfigurationImportService {
                 || existing.visibility() != candidate.visibility()
                 || !java.util.Objects.equals(existing.teamId(), candidate.teamId())
                 || !java.util.Objects.equals(existing.ownerId(), candidate.ownerId());
-        RegistryChangePublisher.GatewayImpact oldImpact = audienceChanged && changes != null
-                ? changes.captureGatewayImpact(existing.id()) : null;
+        boolean transactionalNotification =
+                changes != null && registry.supportsTransactionalNotificationOutbox();
+        RegistryChangePublisher.GatewayImpact oldImpact =
+                audienceChanged && changes != null && !transactionalNotification
+                        ? changes.captureGatewayImpact(existing.id()) : null;
         gatewayRegistry.validateConfiguration(candidate);
-        GatewayRecord written = registry.updateGateway(candidate);
+        GatewayRecord written = transactionalNotification
+                ? registry.updateGatewayAndEnqueueNotifications(candidate)
+                : registry.updateGateway(candidate);
         try {
             GatewayRecord refreshed = gatewayRegistry.refresh(written.id());
-            if (oldImpact != null) publishGatewayImpactBestEffort(refreshed, oldImpact, warnings);
+            if (oldImpact != null) {
+                publishGatewayImpactBestEffort(existing, oldImpact, warnings);
+                publishGatewayImpactBestEffort(refreshed, oldImpact, warnings);
+            }
             return new GatewayApply(refreshed, ApplyAction.UPDATED, renamedFrom);
         } catch (Exception failure) {
             rollbackGateway(existing);
@@ -771,7 +779,11 @@ public final class ConfigurationImportService {
                 previous.authType(), previous.oauthConfig(), previous.enabled(), previous.visibility(), previous.teamId(),
                 previous.ownerId(), previous.addHeaders(), previous.removeHeaders(), previous.createdAt(),
                 System.currentTimeMillis(), current.version(), current.toolCount(), current.promptCount(), current.resourceCount());
-        registry.updateGateway(rollback);
+        if (changes != null && registry.supportsTransactionalNotificationOutbox()) {
+            registry.updateGatewayAndEnqueueNotifications(rollback);
+        } else {
+            registry.updateGateway(rollback);
+        }
     }
 
     private LocalApply applyLocalTool(Principal principal, JsonNode item, ConflictStrategy strategy,
@@ -841,8 +853,12 @@ public final class ConfigurationImportService {
                     bodyMode, bodyArgument, bodyContentType, exposePassthrough,
                     copyOrNull(allowlist), copyOrNull(pluginChainPre), copyOrNull(pluginChainPost),
                     enabled, Visibility.PRIVATE, null, ownerId, now, now, 0L);
-            LocalToolRecord written = localCatalog.createTool(created);
-            publishLocalToolBestEffort(written, warnings);
+            boolean transactionalNotification =
+                    changes != null && localCatalog.supportsTransactionalToolNotifications();
+            LocalToolRecord written = transactionalNotification
+                    ? localCatalog.createToolAndEnqueueNotification(created)
+                    : localCatalog.createTool(created);
+            if (!transactionalNotification) publishLocalToolBestEffort(written, warnings);
             return new LocalApply(written.id(), ApplyAction.CREATED);
         }
         LocalToolRecord update = new LocalToolRecord(existing.id(), name,
@@ -856,8 +872,19 @@ public final class ConfigurationImportService {
                 bodyMode, bodyArgument, bodyContentType, exposePassthrough,
                 copyOrNull(allowlist), copyOrNull(pluginChainPre), copyOrNull(pluginChainPost),
                 enabled, Visibility.PRIVATE, null, ownerId, existing.createdAt(), now, existing.version());
-        LocalToolRecord written = localCatalog.updateTool(update, existing.version());
-        publishLocalToolBestEffort(written, warnings);
+        boolean transactionalNotification =
+                changes != null && localCatalog.supportsTransactionalToolNotifications();
+        LocalToolRecord written = transactionalNotification
+                ? localCatalog.updateToolAndEnqueueNotification(update, existing.version())
+                : localCatalog.updateTool(update, existing.version());
+        if (!transactionalNotification) {
+            if (notificationScopeChanged(
+                    existing.visibility(), existing.teamId(), existing.ownerId(),
+                    written.visibility(), written.teamId(), written.ownerId())) {
+                publishLocalToolBestEffort(existing, warnings);
+            }
+            publishLocalToolBestEffort(written, warnings);
+        }
         return new LocalApply(written.id(), ApplyAction.UPDATED);
     }
 
@@ -884,21 +911,38 @@ public final class ConfigurationImportService {
         long now = System.currentTimeMillis();
         boolean enabled = booleanValue(item, existing == null || existing.enabled(), "enabled", "is_active");
         if (existing == null) {
-            LocalResourceRecord written = localCatalog.createResource(new LocalResourceRecord(
+            LocalResourceRecord candidate = new LocalResourceRecord(
                     importLocalId(item, LocalKind.RESOURCE), uri, requiredText(item, "name"),
                     nullableText(item, "description"), firstText(item, "mime_type", "mimeType"),
                     nullableText(item, "content"), tags.deepCopy(), enabled, Visibility.PRIVATE, null, ownerId,
-                    now, now, 0L));
-            publishLocalResourceBestEffort(written, warnings);
+                    now, now, 0L);
+            boolean transactionalNotification =
+                    changes != null && localCatalog.supportsTransactionalResourceNotifications();
+            LocalResourceRecord written = transactionalNotification
+                    ? localCatalog.createResourceAndEnqueueNotification(candidate)
+                    : localCatalog.createResource(candidate);
+            if (!transactionalNotification) publishLocalResourceBestEffort(written, warnings);
             return new LocalApply(written.id(), ApplyAction.CREATED);
         }
-        LocalResourceRecord written = localCatalog.updateResource(new LocalResourceRecord(existing.id(), uri,
+        LocalResourceRecord candidate = new LocalResourceRecord(existing.id(), uri,
                 item.has("name") ? requiredText(item, "name") : existing.name(),
                 item.has("description") ? nullableText(item, "description") : existing.description(),
                 hasAny(item, "mime_type", "mimeType") ? firstText(item, "mime_type", "mimeType") : existing.mimeType(),
                 item.has("content") ? nullableText(item, "content") : existing.content(), tags.deepCopy(), enabled,
-                Visibility.PRIVATE, null, ownerId, existing.createdAt(), now, existing.version()), existing.version());
-        publishLocalResourceBestEffort(written, warnings);
+                Visibility.PRIVATE, null, ownerId, existing.createdAt(), now, existing.version());
+        boolean transactionalNotification =
+                changes != null && localCatalog.supportsTransactionalResourceNotifications();
+        LocalResourceRecord written = transactionalNotification
+                ? localCatalog.updateResourceAndEnqueueNotification(candidate, existing.version())
+                : localCatalog.updateResource(candidate, existing.version());
+        if (!transactionalNotification) {
+            if (notificationScopeChanged(
+                    existing.visibility(), existing.teamId(), existing.ownerId(),
+                    written.visibility(), written.teamId(), written.ownerId())) {
+                publishLocalResourceBestEffort(existing, warnings);
+            }
+            publishLocalResourceBestEffort(written, warnings);
+        }
         return new LocalApply(written.id(), ApplyAction.UPDATED);
     }
 
@@ -931,19 +975,36 @@ public final class ConfigurationImportService {
         long now = System.currentTimeMillis();
         boolean enabled = booleanValue(item, existing == null || existing.enabled(), "enabled", "is_active");
         if (existing == null) {
-            LocalPromptRecord written = localCatalog.createPrompt(new LocalPromptRecord(
+            LocalPromptRecord candidate = new LocalPromptRecord(
                     importLocalId(item, LocalKind.PROMPT), name, firstText(item, "display_name", "displayName"),
                     nullableText(item, "description"), requiredText(item, "template"), arguments.deepCopy(),
-                    tags.deepCopy(), enabled, Visibility.PRIVATE, null, ownerId, now, now, 0L));
-            publishLocalPromptBestEffort(written, warnings);
+                    tags.deepCopy(), enabled, Visibility.PRIVATE, null, ownerId, now, now, 0L);
+            boolean transactionalNotification =
+                    changes != null && localCatalog.supportsTransactionalPromptNotifications();
+            LocalPromptRecord written = transactionalNotification
+                    ? localCatalog.createPromptAndEnqueueNotification(candidate)
+                    : localCatalog.createPrompt(candidate);
+            if (!transactionalNotification) publishLocalPromptBestEffort(written, warnings);
             return new LocalApply(written.id(), ApplyAction.CREATED);
         }
-        LocalPromptRecord written = localCatalog.updatePrompt(new LocalPromptRecord(existing.id(), name,
+        LocalPromptRecord candidate = new LocalPromptRecord(existing.id(), name,
                 hasAny(item, "display_name", "displayName") ? firstText(item, "display_name", "displayName") : existing.displayName(),
                 item.has("description") ? nullableText(item, "description") : existing.description(),
                 item.has("template") ? requiredText(item, "template") : existing.template(), arguments.deepCopy(), tags.deepCopy(),
-                enabled, Visibility.PRIVATE, null, ownerId, existing.createdAt(), now, existing.version()), existing.version());
-        publishLocalPromptBestEffort(written, warnings);
+                enabled, Visibility.PRIVATE, null, ownerId, existing.createdAt(), now, existing.version());
+        boolean transactionalNotification =
+                changes != null && localCatalog.supportsTransactionalPromptNotifications();
+        LocalPromptRecord written = transactionalNotification
+                ? localCatalog.updatePromptAndEnqueueNotification(candidate, existing.version())
+                : localCatalog.updatePrompt(candidate, existing.version());
+        if (!transactionalNotification) {
+            if (notificationScopeChanged(
+                    existing.visibility(), existing.teamId(), existing.ownerId(),
+                    written.visibility(), written.teamId(), written.ownerId())) {
+                publishLocalPromptBestEffort(existing, warnings);
+            }
+            publishLocalPromptBestEffort(written, warnings);
+        }
         return new LocalApply(written.id(), ApplyAction.UPDATED);
     }
 
@@ -979,8 +1040,12 @@ public final class ConfigurationImportService {
                     text(item, "agent_type", "jsonrpc"), text(item, "protocol_version", "1.0"), nullableText(item, "description"),
                     passthrough, authType, copyOrNull(authConfig), tags, timeout, enabled, Visibility.PRIVATE, null, ownerId,
                     now, now, 0L);
-            A2AAgentRecord written = a2aAgents.create(created);
-            publishA2ABestEffort(written, warnings);
+            boolean transactionalNotification =
+                    changes != null && a2aAgents.supportsTransactionalNotifications();
+            A2AAgentRecord written = transactionalNotification
+                    ? a2aAgents.createAndEnqueueNotification(created)
+                    : a2aAgents.create(created);
+            if (!transactionalNotification) publishA2ABestEffort(written, warnings);
             return new A2AApply(written.id(), ApplyAction.CREATED);
         }
         A2AAgentRecord update = new A2AAgentRecord(existing.id(), name,
@@ -990,8 +1055,19 @@ public final class ConfigurationImportService {
                 item.has("description") ? nullableText(item, "description") : existing.description(), passthrough, authType,
                 copyOrNull(authConfig), tags, timeout, enabled, Visibility.PRIVATE, null, ownerId, existing.createdAt(), now,
                 existing.version());
-        A2AAgentRecord written = a2aAgents.update(update, existing.version());
-        publishA2ABestEffort(written, warnings);
+        boolean transactionalNotification =
+                changes != null && a2aAgents.supportsTransactionalNotifications();
+        A2AAgentRecord written = transactionalNotification
+                ? a2aAgents.updateAndEnqueueNotification(update, existing.version())
+                : a2aAgents.update(update, existing.version());
+        if (!transactionalNotification) {
+            if (notificationScopeChanged(
+                    existing.visibility(), existing.teamId(), existing.ownerId(),
+                    written.visibility(), written.teamId(), written.ownerId())) {
+                publishA2ABestEffort(existing, warnings);
+            }
+            publishA2ABestEffort(written, warnings);
+        }
         return new A2AApply(written.id(), ApplyAction.UPDATED);
     }
 
@@ -1029,17 +1105,34 @@ public final class ConfigurationImportService {
         String cert = item.has("tls_cert_path") ? nullableText(item, "tls_cert_path") : existing == null ? null : existing.tlsCertPath();
         String key = item.has("tls_key_path") ? nullableText(item, "tls_key_path") : existing == null ? null : existing.tlsKeyPath();
         long now = System.currentTimeMillis();
+        GrpcServiceRecord candidate = existing == null
+                ? new GrpcServiceRecord(importGrpcId(item), name, target.authority(), description,
+                        reflectionEnabled, tlsEnabled, cert, key, copyOrNull(metadata), tags, timeout, maxMessage, enabled,
+                        Visibility.PRIVATE, null, ownerId, now, now, 0L)
+                : new GrpcServiceRecord(existing.id(), name, target.authority(), description,
+                        reflectionEnabled, tlsEnabled, cert, key, copyOrNull(metadata), tags, timeout, maxMessage, enabled,
+                        Visibility.PRIVATE, null, ownerId, existing.createdAt(), now, existing.version());
+        boolean transactionalNotification =
+                changes != null && grpcServices.supportsTransactionalNotifications();
         GrpcServiceRecord written;
         if (existing == null) {
-            written = grpcServices.create(new GrpcServiceRecord(importGrpcId(item), name, target.authority(), description,
-                    reflectionEnabled, tlsEnabled, cert, key, copyOrNull(metadata), tags, timeout, maxMessage, enabled,
-                    Visibility.PRIVATE, null, ownerId, now, now, 0L));
+            written = transactionalNotification
+                    ? grpcServices.createAndEnqueueNotification(candidate)
+                    : grpcServices.create(candidate);
         } else {
-            written = grpcServices.update(new GrpcServiceRecord(existing.id(), name, target.authority(), description,
-                    reflectionEnabled, tlsEnabled, cert, key, copyOrNull(metadata), tags, timeout, maxMessage, enabled,
-                    Visibility.PRIVATE, null, ownerId, existing.createdAt(), now, existing.version()), existing.version());
+            written = transactionalNotification
+                    ? grpcServices.updateAndEnqueueNotification(candidate, existing.version())
+                    : grpcServices.update(candidate, existing.version());
         }
         if (grpcReflection != null) grpcReflection.refreshBestEffort(written);
+        if (!transactionalNotification) {
+            if (existing != null && notificationScopeChanged(
+                    existing.visibility(), existing.teamId(), existing.ownerId(),
+                    written.visibility(), written.teamId(), written.ownerId())) {
+                publishGrpcBestEffort(existing, warnings);
+            }
+            publishGrpcBestEffort(written, warnings);
+        }
         return new GrpcApply(written.id(), existing == null ? ApplyAction.CREATED : ApplyAction.UPDATED);
     }
 
@@ -1089,7 +1182,9 @@ public final class ConfigurationImportService {
                 item.has("icon") ? nullableText(item, "icon") : existing.icon(), tags, enabled, Visibility.PRIVATE, null,
                 ownerId, tools, resources, prompts, agents, grpc, existing.createdAt(), now, existing.version());
         ServerRecord updated = serverRegistry.update(candidate, principal);
-        publishServerImpactBestEffort(existing, updated, warnings);
+        if (!servers.supportsTransactionalNotificationOutbox()) {
+            publishServerImpactBestEffort(existing, updated, warnings);
+        }
         return new ServerApply(updated, ApplyAction.UPDATED, renamedFrom);
     }
 
@@ -1630,6 +1725,21 @@ public final class ConfigurationImportService {
                 + agent.name() + ": " + safeMessage(e)); }
     }
 
+    private void publishGrpcBestEffort(GrpcServiceRecord service, List<String> warnings) {
+        if (changes == null) return;
+        try { changes.grpcServiceChanged(service); }
+        catch (Exception e) { warnings.add("gRPC Service change committed but tools/list_changed publication failed for "
+                + service.name() + ": " + safeMessage(e)); }
+    }
+
+    private static boolean notificationScopeChanged(
+            Visibility beforeVisibility, String beforeTeamId, String beforeOwnerId,
+            Visibility afterVisibility, String afterTeamId, String afterOwnerId) {
+        return beforeVisibility != afterVisibility
+                || !java.util.Objects.equals(beforeTeamId, afterTeamId)
+                || !java.util.Objects.equals(beforeOwnerId, afterOwnerId);
+    }
+
     private void publishGatewayImpactBestEffort(GatewayRecord gateway, RegistryChangePublisher.GatewayImpact impact,
                                                 List<String> warnings) {
         try {
@@ -1647,7 +1757,8 @@ public final class ConfigurationImportService {
                 || !java.util.Objects.equals(before.ownerId(), after.ownerId());
         try {
             if (scopeChanged || !before.toolIds().equals(after.toolIds())
-                    || !before.a2aAgentIds().equals(after.a2aAgentIds())) changes.serverToolsChanged(after);
+                    || !before.a2aAgentIds().equals(after.a2aAgentIds())
+                    || !before.grpcServiceIds().equals(after.grpcServiceIds())) changes.serverToolsChanged(after);
             if (scopeChanged || !before.resourceIds().equals(after.resourceIds())) changes.serverResourcesChanged(after);
             if (scopeChanged || !before.promptIds().equals(after.promptIds())) changes.serverPromptsChanged(after);
         } catch (Exception e) {

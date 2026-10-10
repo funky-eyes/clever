@@ -59,3 +59,50 @@ Runtime metrics are process-local and exported through the RBAC-protected `/metr
 Distributed traces are also process-local until exported and do not add a JDBC tracing table. The optional OTLP/HTTP JSON exporter uses a bounded in-memory queue; collector headers are configuration-only secrets and are never written to the audit store or metric labels. Trace/span IDs and low-cardinality protocol/route/status attributes are exported, while user/gateway/task identifiers, request bodies, response bodies, credentials and target URLs are excluded by the core span sanitizer. Export failure never changes database or business-request semantics.
 
 Compliance audit records are durable in `clever_audit_trail`. JDBC provides bounded prepared-statement search by actor/action/resource/result/time and uses indexes on timestamp, actor+timestamp, resource+timestamp and action+timestamp. Audit context is recursively secret-redacted before append. Retention/archival is not automated yet and remains a release-hardening item for high-volume deployments.
+
+
+## Federated Task runtime ordering
+
+Federated MCP Task routing state stores the upstream Task `lastUpdatedAt` as the full-precision
+`(upstream_updated_at_seconds, upstream_updated_at_nanos)` tuple. The older `upstream_updated_at` epoch-millisecond
+column remains for migration compatibility, backfill, and rolling-upgrade fencing. Runtime comparison requires both
+the compatibility millisecond clock and the full-precision tuple not to move backward; tuple-missing rows fall back to
+the millisecond fence. The version is a provider-version fence, not a Clever wall-clock timestamp. Runtime `ttlMs` and
+`pollIntervalMs` are allowed to change over a Task lifetime, so they are applied when the upstream version is equal
+or newer and rejected when a strictly older Task snapshot arrives later.
+
+Subscription polling owns a durable poll lease. While that lease is active, only its owner may advance shared Task
+runtime state; an explicit `tasks/get` can still return its upstream response to the caller but cannot race the
+subscription's notification/fingerprint transaction boundary. The poll owner does not pre-seed `next_poll_at`;
+`completePoll` schedules from the final observed hint or the configured fallback interval. An explicit GET outside a
+lease may only tighten an already-pending deadline, never push it later.
+
+Rejected shared-state refreshes are exported as
+`clever_task_runtime_observations_rejected_total{source="explicit|poll",reason="stale_version|active_lease|lease_lost"}`.
+`stale_version` means the upstream snapshot is older than durable provider state; `active_lease` is an explicit GET
+that arrived while a background poll owned the Task; `lease_lost` means a poll response arrived after its owner fence
+was no longer valid. These reasons separate upstream ordering faults from expected contention and insufficient lease
+duration.
+
+Durable `TASK_UPDATED` delivery also re-checks the payload's upstream `lastUpdatedAt` against the persisted
+`upstream_updated_at`. This is the final fence for a lease-steal race where an old poll owner entered journal
+publication before noticing that a new owner had advanced the Task. A journal event is suppressed only when its
+upstream version is strictly older; equal versions remain idempotently deliverable.
+
+Suppressed stale Task journal events are counted by
+`clever_subscription_stale_task_events_suppressed_total`. This is distinct from malformed-event drops: it is direct
+evidence that concurrent poll owners produced durable observations in an order different from upstream
+`lastUpdatedAt` ordering.
+
+After a non-stale terminal `TASK_UPDATED` notification is successfully written to a listen stream, that Task ID is
+removed from the stream's active polling set. Terminal Tasks therefore stop incurring authorization/lease lookups for
+the rest of the subscription lifetime; stale or malformed terminal events do not retire polling.
+
+Authorized request expiry uses the same TTL/lease fence as scheduled cleanup. An expired Task may be reported as
+expired while a poll lease is active, but its routing row is not deleted until that lease is released or expires. This
+prevents an explicit `tasks/get` (or the poll owner's second authorization check) from deleting state underneath an
+in-flight notification publication.
+
+Poll-owner mutations require both owner equality and an unexpired `poll_lease_until`. An owner whose lease deadline has
+already elapsed cannot update runtime versions, fingerprints, retry deadlines, or completion state even if no other
+replica has stolen the lease yet; only a subsequent lease acquisition may resume mutation.

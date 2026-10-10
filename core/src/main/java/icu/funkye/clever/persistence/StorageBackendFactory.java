@@ -10,6 +10,11 @@ import java.util.ServiceLoader;
 
 /** Resolves built-in and externally supplied storage providers without coupling services to an implementation. */
 public final class StorageBackendFactory {
+    private static final String GRAAL_IMAGE_CODE_PROPERTY = "org.graalvm.nativeimage.imagecode";
+    private static final String GRAAL_RUNTIME_IMAGE_CODE = "runtime";
+    private static final String MYSQL_DISABLE_ABANDONED_CONNECTION_CLEANUP_PROPERTY =
+            "com.mysql.cj.disableAbandonedConnectionCleanup";
+
     private StorageBackendFactory() {
     }
 
@@ -19,6 +24,7 @@ public final class StorageBackendFactory {
 
     public static StorageBackend open(CleverConfig config, SecretCipher secretCipher, PlatformRuntimeMetrics metrics)
             throws Exception {
+        configureNativeMysqlRuntime();
         String requested = config.storageBackend().trim().toLowerCase(Locale.ROOT);
         Map<String, StorageBackendProvider> providers = providers();
         StorageBackendProvider provider = providers.get(requested);
@@ -27,6 +33,22 @@ public final class StorageBackendFactory {
                     + ". Available backends: " + String.join(", ", providers.keySet()));
         }
         return provider.open(config, secretCipher, metrics == null ? PlatformRuntimeMetrics.disabled() : metrics);
+    }
+
+    static void configureNativeMysqlRuntime() {
+        if (!GRAAL_RUNTIME_IMAGE_CODE.equals(System.getProperty(GRAAL_IMAGE_CODE_PROPERTY))) {
+            return;
+        }
+        String configured = System.getProperty(MYSQL_DISABLE_ABANDONED_CONNECTION_CLEANUP_PROPERTY);
+        if (configured == null) {
+            System.setProperty(MYSQL_DISABLE_ABANDONED_CONNECTION_CLEANUP_PROPERTY, "true");
+            return;
+        }
+        if (!Boolean.parseBoolean(configured)) {
+            throw new IllegalStateException("Native Image requires -D"
+                    + MYSQL_DISABLE_ABANDONED_CONNECTION_CLEANUP_PROPERTY
+                    + "=true because the Connector/J cleanup thread performs an unsupported classpath-root lookup");
+        }
     }
 
     static Map<String, StorageBackendProvider> providers() {

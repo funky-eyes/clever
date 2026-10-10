@@ -225,17 +225,46 @@ public final class ServerManagementApi {
                 System.currentTimeMillis(),
                 existing.version());
         ServerRecord updated = registry.update(candidate, request.principal());
-        if (changes != null) {
-            boolean scopeChanged = existing.enabled() != updated.enabled()
-                    || existing.visibility() != updated.visibility()
-                    || !Objects.equals(existing.teamId(), updated.teamId())
-                    || !Objects.equals(existing.ownerId(), updated.ownerId());
-            if (scopeChanged || !existing.toolIds().equals(updated.toolIds())
-                    || !existing.grpcServiceIds().equals(updated.grpcServiceIds())) changes.serverToolsChanged(updated);
-            if (scopeChanged || !existing.resourceIds().equals(updated.resourceIds())) changes.serverResourcesChanged(updated);
-            if (scopeChanged || !existing.promptIds().equals(updated.promptIds())) changes.serverPromptsChanged(updated);
+        if (changes != null && !store.supportsTransactionalNotificationOutbox()) {
+            boolean scopeChanged = serverScopeChanged(existing, updated);
+            if (toolsViewChanged(existing, updated)) {
+                publishServerChangeBestEffort(() -> changes.serverToolsChanged(updated));
+            }
+            if (scopeChanged || !existing.resourceIds().equals(updated.resourceIds())) {
+                publishServerChangeBestEffort(() -> changes.serverResourcesChanged(updated));
+            }
+            if (scopeChanged || !existing.promptIds().equals(updated.promptIds())) {
+                publishServerChangeBestEffort(() -> changes.serverPromptsChanged(updated));
+            }
         }
         return GatewayResponse.json(200, serverJson(updated, request.principal()).toString());
+    }
+
+    static boolean toolsViewChanged(ServerRecord before, ServerRecord after) {
+        return serverScopeChanged(before, after)
+                || !before.toolIds().equals(after.toolIds())
+                || !before.a2aAgentIds().equals(after.a2aAgentIds())
+                || !before.grpcServiceIds().equals(after.grpcServiceIds());
+    }
+
+    private static boolean serverScopeChanged(ServerRecord before, ServerRecord after) {
+        return before.enabled() != after.enabled()
+                || before.visibility() != after.visibility()
+                || !Objects.equals(before.teamId(), after.teamId())
+                || !Objects.equals(before.ownerId(), after.ownerId());
+    }
+
+    private static void publishServerChangeBestEffort(CheckedChange change) {
+        try {
+            change.publish();
+        } catch (Exception ignored) {
+            // The Server mutation is already committed; journal failure must not manufacture a false 5xx.
+        }
+    }
+
+    @FunctionalInterface
+    private interface CheckedChange {
+        void publish() throws Exception;
     }
 
     private GatewayResponse deleteServer(GatewayRequest request) throws Exception {
@@ -251,7 +280,13 @@ public final class ServerManagementApi {
         if (workloads != null && workloads.referencesServer(existing.id())) {
             return error(409, "Server is referenced by a Workload; remove the Workload Server assignment before deletion");
         }
-        if (!store.delete(existing.id())) return error(404, "Server not found");
+        if (!store.deleteIfVersion(existing.id(), existing.version())) {
+            if (store.get(existing.id()).isPresent()) {
+                throw new OptimisticLockException(
+                        "Server was modified concurrently before delete: " + existing.id());
+            }
+            return error(404, "Server not found");
+        }
         ObjectNode result = JSON.createObjectNode();
         result.put("message", "Server deleted successfully");
         return GatewayResponse.json(200, result.toString());

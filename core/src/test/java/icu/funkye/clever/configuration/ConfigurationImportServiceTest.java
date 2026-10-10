@@ -5,6 +5,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.zaxxer.hikari.HikariConfig;
+import com.zaxxer.hikari.HikariDataSource;
 import icu.funkye.clever.a2a.A2AAgentRecord;
 import icu.funkye.clever.auth.CredentialType;
 import icu.funkye.clever.auth.Principal;
@@ -12,6 +14,12 @@ import icu.funkye.clever.grpc.GrpcDiscoverySnapshot;
 import icu.funkye.clever.grpc.GrpcServiceRecord;
 import icu.funkye.clever.grpc.GrpcServiceStore;
 import icu.funkye.clever.localcatalog.LocalToolRecord;
+import icu.funkye.clever.persistence.JdbcSchemaMigrator;
+import icu.funkye.clever.persistence.JdbcSchemaMigratorTestAccess;
+import icu.funkye.clever.persistence.LocalCatalogJdbcModule;
+import icu.funkye.clever.persistence.StandardDatabaseDialect;
+import icu.funkye.clever.persistence.jdbc.JdbcLocalCatalogStore;
+import icu.funkye.clever.persistence.jdbc.JdbcNotificationJournal;
 import icu.funkye.clever.registry.GatewayRecord;
 import icu.funkye.clever.registry.GatewayRegistryService;
 import icu.funkye.clever.registry.PromptRecord;
@@ -19,12 +27,18 @@ import icu.funkye.clever.registry.RegistryStore;
 import icu.funkye.clever.registry.ResourceRecord;
 import icu.funkye.clever.registry.ToolRecord;
 import icu.funkye.clever.registry.Visibility;
+import icu.funkye.clever.security.SecretCipher;
 import icu.funkye.clever.servers.ServerRecord;
 import icu.funkye.clever.servers.ServerRegistryService;
 import icu.funkye.clever.servers.ServerStore;
+import icu.funkye.clever.subscriptions.RegistryChangePublisher;
 import icu.funkye.clever.testsupport.InMemoryA2AAgentStore;
 import icu.funkye.clever.testsupport.InMemoryLocalCatalogStore;
+import java.sql.Connection;
+import java.sql.ResultSet;
+import java.sql.Statement;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -467,6 +481,60 @@ class ConfigurationImportServiceTest {
             assertThat(value.teamId()).isNull();
             assertThat(value.ownerId()).isEqualTo("bootstrap");
         });
+    }
+
+    @Test
+    void applyRoutesJdbcLocalToolThroughTransactionalOutboxWithoutDirectJournalPublish() throws Exception {
+        HikariConfig config = new HikariConfig();
+        config.setJdbcUrl("jdbc:h2:mem:configuration-import-outbox;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE");
+        config.setUsername("sa");
+        config.setPassword("");
+        config.setMaximumPoolSize(2);
+
+        try (HikariDataSource dataSource = new HikariDataSource(config)) {
+            JdbcSchemaMigratorTestAccess.create(
+                    dataSource, StandardDatabaseDialect.POSTGRESQL, List.of(new LocalCatalogJdbcModule())).migrate();
+            SecretCipher cipher = SecretCipher.fromBase64(
+                    Optional.of(Base64.getEncoder().encodeToString(new byte[32])));
+            JdbcLocalCatalogStore local = new JdbcLocalCatalogStore(dataSource, cipher);
+            TestRegistry registry = new TestRegistry();
+            TestServers servers = new TestServers();
+            RegistryChangePublisher changes = new RegistryChangePublisher(
+                    new JdbcNotificationJournal(dataSource, cipher), registry, servers);
+            ConfigurationImportService service = new ConfigurationImportService(
+                    registry, servers, null, null, Optional.of("secret"),
+                    new GatewayRegistryService(registry, null),
+                    new ServerRegistryService(servers, registry, local),
+                    changes, null, local);
+
+            ObjectNode data = base();
+            ObjectNode tool = data.with("entities").withArray("tools").addObject();
+            tool.put("name", "outbox-tool");
+            tool.put("url", "https://api.example/outbox");
+            tool.put("integration_type", "REST");
+            tool.put("request_type", "GET");
+
+            var result = service.apply(
+                    Principal.bootstrap(), data, ConfigurationImportService.ConflictStrategy.UPDATE, null);
+
+            assertThat(result.status()).isEqualTo("completed");
+            assertThat(local.findToolByName("outbox-tool")).isPresent();
+            try (Connection connection = dataSource.getConnection(); Statement statement = connection.createStatement()) {
+                try (ResultSet rs = statement.executeQuery(
+                        "SELECT event_type,entity_id FROM clever_notification_outbox")) {
+                    assertThat(rs.next()).isTrue();
+                    assertThat(rs.getString("event_type")).isEqualTo("TOOLS_LIST_CHANGED");
+                    assertThat(rs.getString("entity_id")).isEqualTo(
+                            local.findToolByName("outbox-tool").orElseThrow().id());
+                    assertThat(rs.next()).isFalse();
+                }
+                try (ResultSet rs = statement.executeQuery(
+                        "SELECT COUNT(*) FROM clever_notification_event")) {
+                    assertThat(rs.next()).isTrue();
+                    assertThat(rs.getInt(1)).isZero();
+                }
+            }
+        }
     }
 
     private static ObjectNode base() {

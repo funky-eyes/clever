@@ -1,0 +1,47 @@
+# Clever agent development instructions
+
+## Runtime and build baseline
+
+- Develop, compile, and test only on **GraalVM JDK 25**. The CI toolchain is the **GraalVM 25.4** release line. Never add a JDK 21 compatibility matrix or lower `maven.compiler.release=25`.
+- Keep protocol, authentication, TLS, storage and HTTP/3 behavior identical between JVM and eventual Native Image. Do not hide or disable production functionality to make native checks pass.
+
+## Oracle GraalVM official guidance
+
+Follow the [Oracle GraalVM Skill](https://github.com/oracle/skills/blob/6c57a52588c2a68e261ff0542b8fde80fd2b9c42/graal/SKILL.md) at pinned upstream commit `6c57a52588c2a68e261ff0542b8fde80fd2b9c42` when developing features that may affect Native Image.
+
+Route to the specific official reference before changing a subsystem:
+
+- [Native Build Tools](https://github.com/oracle/skills/blob/6c57a52588c2a68e261ff0542b8fde80fd2b9c42/graal/native-image/native-build-tools.md): Maven profile, plugin and build-tool semantics
+- [Reachability Metadata](https://github.com/oracle/skills/blob/6c57a52588c2a68e261ff0542b8fde80fd2b9c42/graal/native-image/reachability-metadata.md): reflection, dynamic proxies, JNI, resources and serialization
+- [Troubleshooting](https://github.com/oracle/skills/blob/6c57a52588c2a68e261ff0542b8fde80fd2b9c42/graal/native-image/troubleshooting.md): class initialization, metadata and runtime failures
+- [Native Image CLI](https://github.com/oracle/skills/blob/6c57a52588c2a68e261ff0542b8fde80fd2b9c42/graal/native-image/build-native-image.md): flags and binary configuration
+
+These are external Oracle sources, not locally installed or vendored Skills. Their contents can change upstream; review before updating the pinned commit. For repository-specific rules consult `docs/NATIVE_IMAGE.md`.
+
+## Reproducible management console
+
+- Use Ant Design `6.6.5` for every existing interactive console widget; do not reintroduce handwritten native HTML controls or competing component libraries.
+- Keep `console/src/main/frontend/package-lock.json` committed. Never replace Maven `npm ci` with `npm install` in release builds; validate the installed Ant Design version at build time.
+
+## Everyday changes — no native binary build
+
+1. Prefer static dispatch, explicit registries and `ServiceLoader`; avoid unconstrained runtime class loading, reflection or bytecode generation.
+2. Review every new reflection, proxy, JNI, resource, serialization and class-initialization call. Own the matching metadata in the same change; do not use blanket registrations merely to silence a warning.
+3. Check the GraalVM-compatible metadata and reviewed dynamic-call-site inventory:
+   ```sh
+   ./scripts/check-native-image-metadata.sh
+   ./scripts/check-native-image-dynamic-features.py
+   python3 scripts/check-native-transport-dependencies.py
+   ```
+4. Run focused Maven/JUnit tests locally on GraalVM JDK 25 when available. The automatic **GraalVM 25 JVM and Native Static Checks** workflow runs the full JVM test suite once. **Storage Matrix** alone tests real PostgreSQL/MySQL contracts.
+5. **Do not run `native-image`, `mvn -Pnative package`, or `./scripts/build-native.sh` on routine development commits or on PR/main auto triggers.** Preserve this separation when editing workflows.
+
+## GA-only binary evidence
+
+- The standalone **JVM Release Candidate** workflow may promote only the exact GraalVM 25 shaded JAR after version freeze, MySQL/QUIC/HTTP3/MCP acceptance and independent SHA-256/provenance validation; it must not compile Native Image. See `docs/jvm-ga.md`.
+- Only the original exact-candidate **Release Candidate** workflow may produce promoted **Native** GA binaries after version freeze and canonical SHA verification.
+- `Native Image (Manual Diagnostics)` is optional and manually invoked for release investigation. Its artifacts are **not** promoted as GA artifacts.
+- The release candidate must pass strict Native Image with `MissingRegistrationReportingMode=Exit`, real MySQL, TLS/HTTP/3/QUIC, MCP and tool smoke. Do not bypass the gates or rebuild binaries after successful RC verification.
+- A prior Native smoke hit Netty QUIC JNI `Inet4Address.getByAddress(byte[])` lookup failure. Treat this as **an unresolved GA blocker until a fresh exact-candidate run passes**; metadata inventory success is not equivalent to binary runtime proof.
+- Follow `docs/release-candidate.md` for same-tree canonical commit, exact RC tag, checksums, provenance and promotion. The RC artifact verifier is `scripts/verify_release_artifacts.py`: its stdlib tests run during everyday JVM CI, while verification of the actual JAR and Native binary occurs only after exact-candidate build.
+- Keep GitHub Action references pinned to reviewed 40-character SHA revisions using their Node 24 runtimes; do not use mutable major tags or reintroduce Node 20 actions.

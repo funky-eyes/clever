@@ -14,6 +14,7 @@ import icu.funkye.clever.routing.GatewayHandler;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.subscriptions.SubscriptionService;
+import icu.funkye.clever.tasks.TaskCapability;
 
 public final class McpGatewayHandler implements GatewayHandler {
     public static final String PROTOCOL_VERSION = "2026-07-28";
@@ -82,8 +83,6 @@ public final class McpGatewayHandler implements GatewayHandler {
         Principal principal = request.principal();
         if (principal.workloadIdentity() != null && serverId == null
                 && !principal.workloadIdentity().unrestrictedServers()) {
-            // A scoped workload must enter through /servers/{id}/mcp so the Virtual Server association boundary
-            // is evaluated before any global catalog operation. Otherwise the global endpoint would bypass its allowlist.
             return observed("other", "client_error", started,
                     forbidden("Workload is restricted to authorized Virtual Server endpoints"));
         }
@@ -102,7 +101,6 @@ public final class McpGatewayHandler implements GatewayHandler {
         } catch (PluginExecutionException e) {
             String outcome = e.kind() == PluginExecutionException.Kind.DENIED ? "client_error" : "internal_error";
             if (envelope.notification()) {
-                // JSON-RPC notifications never receive an error body; policy still prevents dispatch.
                 return observed(method, outcome, started, GatewayResponse.empty(202));
             }
             if (e.kind() == PluginExecutionException.Kind.DENIED) {
@@ -135,21 +133,31 @@ public final class McpGatewayHandler implements GatewayHandler {
             }
         }
 
+        if (!methodAdvertised(method, service.capabilities(request))) {
+            return observed(method, "client_error", started, GatewayResponse.json(404,
+                    rpcError(envelope.id(), -32601, "Method not found: " + method).toString()));
+        }
+
         try {
             ObjectNode response = switch (method) {
                 case "server/discover" -> discover(envelope.id(), request);
-                case "tools/list" -> list(envelope.id(), "tools", service.listTools(request));
-                case "resources/list" -> list(envelope.id(), "resources", service.listResources(request));
-                case "prompts/list" -> list(envelope.id(), "prompts", service.listPrompts(request));
-                case "tools/call" -> result(envelope.id(), service.callTool(
-                        envelope.params().path("name").asText(), envelope.params(), request));
-                case "resources/read" -> cacheableResult(envelope.id(), service.readResource(
-                        envelope.params().path("uri").asText(), envelope.params(), request));
-                case "prompts/get" -> result(envelope.id(), service.getPrompt(
-                        envelope.params().path("name").asText(), envelope.params(), request));
-                case "tasks/get" -> result(envelope.id(), service.getTask(envelope.params(), request));
-                case "tasks/update" -> result(envelope.id(), service.updateTask(envelope.params(), request));
-                case "tasks/cancel" -> result(envelope.id(), service.cancelTask(envelope.params(), request));
+                case "tools/list" -> list(envelope.id(), method, "tools", service.listTools(request));
+                case "resources/list" -> list(envelope.id(), method, "resources", service.listResources(request));
+                case "resources/templates/list" -> list(
+                        envelope.id(), method, "resourceTemplates", service.listResourceTemplates(request));
+                case "prompts/list" -> list(envelope.id(), method, "prompts", service.listPrompts(request));
+                case "tools/call" -> result(envelope.id(), protocolResult(method, envelope.params(), service.callTool(
+                        envelope.params().path("name").asText(), envelope.params(), request)));
+                case "resources/read" -> cacheableResult(envelope.id(), protocolResult(method, envelope.params(),
+                        service.readResource(envelope.params().path("uri").asText(), envelope.params(), request)));
+                case "prompts/get" -> result(envelope.id(), protocolResult(method, envelope.params(), service.getPrompt(
+                        envelope.params().path("name").asText(), envelope.params(), request)));
+                case "tasks/get" -> result(envelope.id(), protocolResult(
+                        method, envelope.params(), service.getTask(envelope.params(), request)));
+                case "tasks/update" -> result(envelope.id(), protocolResult(
+                        method, envelope.params(), service.updateTask(envelope.params(), request)));
+                case "tasks/cancel" -> result(envelope.id(), protocolResult(
+                        method, envelope.params(), service.cancelTask(envelope.params(), request)));
                 default -> null;
             };
             if (response == null) {
@@ -173,6 +181,26 @@ public final class McpGatewayHandler implements GatewayHandler {
         }
     }
 
+    static boolean methodAdvertised(String method, JsonNode capabilities) {
+        if (method == null) return false;
+        if ("server/discover".equals(method) || "subscriptions/listen".equals(method)) return true;
+        if (method.startsWith("tools/")) {
+            return capabilities != null && capabilities.path("tools").isObject();
+        }
+        if (method.startsWith("resources/")) {
+            return capabilities != null && capabilities.path("resources").isObject();
+        }
+        if (method.startsWith("prompts/")) {
+            return capabilities != null && capabilities.path("prompts").isObject();
+        }
+        if (method.startsWith("tasks/")) {
+            JsonNode tasks = capabilities == null ? null
+                    : capabilities.path("extensions").path(TaskCapability.EXTENSION_ID);
+            return tasks != null && tasks.isObject() && tasks.isEmpty();
+        }
+        return true;
+    }
+
     private GatewayResponse observed(String method, String outcome, long started, GatewayResponse response) {
         metrics.observeMcp(method, outcome, started);
         return response;
@@ -188,7 +216,7 @@ public final class McpGatewayHandler implements GatewayHandler {
         return "internal_error";
     }
 
-    private ObjectNode discover(JsonNode id, GatewayRequest request) {
+    private ObjectNode discover(JsonNode id, GatewayRequest request) throws McpServiceException {
         ObjectNode response = rpcResult(id);
         ObjectNode result = (ObjectNode) response.get("result");
         result.putArray("supportedVersions").add(PROTOCOL_VERSION);
@@ -196,27 +224,56 @@ public final class McpGatewayHandler implements GatewayHandler {
         result.put("instructions", "Clever MCP gateway: stateless 2026-07-28 data plane");
         result.put("ttlMs", CACHE_TTL_MS);
         result.put("cacheScope", "private");
-        ObjectNode serverInfo = result.putObject("_meta").putObject("io.modelcontextprotocol/serverInfo");
+        ObjectNode serverInfo = result.withObject("_meta").withObject("io.modelcontextprotocol/serverInfo");
         serverInfo.put("name", "clever");
         serverInfo.put("version", "0.3.0-SNAPSHOT");
+        McpResultSemantics.validateResultMeta(result);
+        McpResultSemantics.validateCacheableResult("server/discover", result);
+        McpResultSemantics.validateMethodResultShape("server/discover", result);
         return response;
     }
 
-    private static ObjectNode list(JsonNode id, String field, ArrayNode values) {
+    private static ObjectNode list(JsonNode id, String method, String field, ArrayNode values)
+            throws McpServiceException {
         ObjectNode response = rpcResult(id);
         ObjectNode result = (ObjectNode) response.get("result");
         result.set(field, values);
         result.put("ttlMs", CACHE_TTL_MS);
         result.put("cacheScope", "private");
+        McpResultSemantics.validateResultMeta(result);
+        McpResultSemantics.validateCacheableResult(method, result);
+        McpResultSemantics.validateMethodResultShape(method, result);
         return response;
+    }
+
+    private static JsonNode protocolResult(String method, JsonNode params, JsonNode value)
+            throws McpServiceException {
+        JsonNode normalized = value;
+        if (value instanceof ObjectNode object && !object.has("resultType")) {
+            ObjectNode copy = object.deepCopy();
+            copy.put("resultType", "complete");
+            normalized = copy;
+        }
+        McpResultSemantics.validateResultMeta(normalized);
+        McpResultSemantics.validateMethodResultShape(method, normalized);
+        McpResultSemantics.requireResultCapabilities(method, params, normalized);
+        return normalized;
     }
 
     private static ObjectNode cacheableResult(JsonNode id, JsonNode value) {
         ObjectNode response = result(id, value);
         JsonNode result = response.get("result");
-        if (result instanceof ObjectNode object) {
-            if (!object.has("ttlMs")) object.put("ttlMs", CACHE_TTL_MS);
-            if (!object.has("cacheScope")) object.put("cacheScope", "private");
+        if (result instanceof ObjectNode object
+                && "complete".equals(object.path("resultType").asText())) {
+            JsonNode ttlMs = object.get("ttlMs");
+            if (ttlMs == null || !ttlMs.isIntegralNumber() || ttlMs.bigIntegerValue().signum() < 0) {
+                object.put("ttlMs", CACHE_TTL_MS);
+            }
+            JsonNode cacheScope = object.get("cacheScope");
+            if (cacheScope == null || !cacheScope.isTextual()
+                    || !("private".equals(cacheScope.asText()) || "public".equals(cacheScope.asText()))) {
+                object.put("cacheScope", "private");
+            }
         }
         return response;
     }
@@ -246,8 +303,6 @@ public final class McpGatewayHandler implements GatewayHandler {
     private static void stampServerInfo(JsonNode result) {
         if (!(result instanceof ObjectNode object)) return;
         ObjectNode meta = object.withObject("_meta");
-        // This result crosses Clever's downstream trust boundary. The immediate server identity is Clever,
-        // never an arbitrary upstream serverInfo value returned by a federated backend.
         ObjectNode serverInfo = meta.putObject("io.modelcontextprotocol/serverInfo");
         serverInfo.put("name", "clever");
         serverInfo.put("version", "0.3.0-SNAPSHOT");

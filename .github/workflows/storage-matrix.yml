@@ -1,0 +1,142 @@
+name: Storage Matrix
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  cross-database:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: clever
+          POSTGRES_PASSWORD: clever
+          POSTGRES_DB: clever_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U clever -d clever_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: clever
+          MYSQL_DATABASE: clever_test
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -pclever"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      CLEVER_TEST_POSTGRES_URL: jdbc:postgresql://127.0.0.1:5432/clever_test
+      CLEVER_TEST_POSTGRES_USER: clever
+      CLEVER_TEST_POSTGRES_PASSWORD: clever
+      CLEVER_TEST_MYSQL_URL: jdbc:mysql://127.0.0.1:3306/clever_test?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
+      CLEVER_TEST_MYSQL_USER: root
+      CLEVER_TEST_MYSQL_PASSWORD: clever
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6 (Node 24)
+        with:
+          persist-credentials: false
+
+      - name: Set up GraalVM 25.4
+        uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173 # v1
+        with:
+          version: '25.4'
+          distribution: graalvm
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          cache: maven
+
+      - name: Run real PostgreSQL and MySQL acceptance tests
+        run: |
+          mvn -B -ntp -pl core -am \
+            -Dtest=JdbcCrossDatabaseIntegrationTest,JdbcCredentialFenceCrossDatabaseTest,JdbcLoginProtectionCrossDatabaseTest,JdbcPasswordResetCrossDatabaseTest,JdbcSessionTokenCrossDatabaseTest \
+            -Dsurefire.failIfNoSpecifiedTests=false \
+            test
+
+      # Only the database matrix performs packaged JVM runtime acceptance.
+      # This reuses the existing MySQL service and does not repeat the full JVM
+      # unit suite, nor build a Native Image.
+      - name: Prepare pinned HTTP/3 client for JVM runtime acceptance
+        run: |
+          python3 -m venv "$RUNNER_TEMP/clever-jvm-http3-probe"
+          "$RUNNER_TEMP/clever-jvm-http3-probe/bin/python" -m pip install \
+            --disable-pip-version-check --only-binary=:all: 'aioquic==1.3.0'
+          "$RUNNER_TEMP/clever-jvm-http3-probe/bin/python" -c "import aioquic; assert aioquic.__version__ == '1.3.0'"
+          echo "CLEVER_SMOKE_PYTHON=$RUNNER_TEMP/clever-jvm-http3-probe/bin/python" >> "$GITHUB_ENV"
+
+      - name: Package JVM JAR without repeating tests
+        run: >-
+          mvn -B -ntp
+          -DskipTests
+          -Dskip.installnodenpm
+          -Dskip.npm
+          package
+
+      - name: Prepare fresh MySQL runtime database and ephemeral credentials
+        env:
+          CLEVER_TLS_CERT: ${{ runner.temp }}/clever-jvm-http3.crt
+          CLEVER_TLS_KEY: ${{ runner.temp }}/clever-jvm-http3.key
+        run: |
+          docker exec "${{ job.services.mysql.id }}" mysql -uroot -pclever \
+            -e 'DROP DATABASE IF EXISTS clever_jvm_runtime; CREATE DATABASE clever_jvm_runtime'
+          for name in CLEVER_JWT_SECRET CLEVER_BOOTSTRAP_ADMIN_PASSWORD CLEVER_MANAGEMENT_BOOTSTRAP_TOKEN CLEVER_QUIC_TOKEN_SECRET; do
+            case "$name" in
+              CLEVER_QUIC_TOKEN_SECRET) value=$(openssl rand -base64 32) ;;
+              CLEVER_BOOTSTRAP_ADMIN_PASSWORD) value=$(openssl rand -hex 24) ;;
+              *) value=$(openssl rand -hex 32) ;;
+            esac
+            echo "::add-mask::$value"
+            printf '%s=%s\n' "$name" "$value" >> "$GITHUB_ENV"
+          done
+          openssl req -x509 -newkey rsa:2048 -sha256 -days 1 -nodes \
+            -keyout "$CLEVER_TLS_KEY" -out "$CLEVER_TLS_CERT" \
+            -subj '/CN=localhost' \
+            -addext 'subjectAltName=DNS:localhost,IP:127.0.0.1' >/dev/null 2>&1
+
+      - name: Smoke packaged JVM JAR on real MySQL with Logback QUIC HTTP3 and MCP
+        env:
+          CLEVER_SMOKE_RUNTIME: jvm
+          CLEVER_SMOKE_DURATION_SECONDS: '90'
+          CLEVER_PORT: '18080'
+          CLEVER_SMOKE_BASE_URL: https://127.0.0.1:18080
+          CLEVER_DB_DIALECT: mysql
+          CLEVER_DB_URL: jdbc:mysql://127.0.0.1:3306/clever_jvm_runtime?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
+          CLEVER_DB_USER: root
+          CLEVER_DB_PASSWORD: clever
+          CLEVER_AUTH_REQUIRED: 'true'
+          CLEVER_SMOKE_SESSION_LOGIN: 'true'
+          CLEVER_BOOTSTRAP_ADMIN_USERNAME: release_smoke_admin
+          CLEVER_UPSTREAM_ALLOWED_PRIVATE_HOSTS: 127.0.0.1
+          CLEVER_SMOKE_LOCAL_TOOL: 'true'
+          CLEVER_SMOKE_LOG: ${{ runner.temp }}/clever-jvm-runtime.log
+          CLEVER_TLS_CERT: ${{ runner.temp }}/clever-jvm-http3.crt
+          CLEVER_TLS_KEY: ${{ runner.temp }}/clever-jvm-http3.key
+          CLEVER_HTTP3_ENABLED: 'true'
+          CLEVER_HTTP3_PORT: '18443'
+          CLEVER_SMOKE_HTTP3_PORT: '18443'
+          CLEVER_SMOKE_HTTP3_HOST: 127.0.0.1
+        run: |
+          version=$(mvn -q -Dstyle.color=never -DforceStdout help:evaluate -Dexpression=project.version)
+          jar="core/target/clever-core-$version.jar"
+          test -s "$jar"
+          ./scripts/smoke-native.sh "$jar"
+          echo "GraalVM 25 packaged JVM JAR PASSED real MySQL, Logback, QUIC JNI/HTTP3, JWT session, Local/Federated MCP and OpenAPI smoke" >> "$GITHUB_STEP_SUMMARY"

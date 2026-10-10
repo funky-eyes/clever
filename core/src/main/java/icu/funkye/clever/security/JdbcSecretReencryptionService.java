@@ -42,7 +42,9 @@ public final class JdbcSecretReencryptionService implements SecretMaintenance {
             new SecretColumn("clever_provider_task_binding", List.of("id"), "provider_task_id_enc"),
             new SecretColumn("clever_task_binding", List.of("id"), "upstream_task_id_enc"),
             new SecretColumn("clever_notification_event", List.of("sequence"), "entity_key_enc"),
-            new SecretColumn("clever_notification_event", List.of("sequence"), "payload_enc")
+            new SecretColumn("clever_notification_event", List.of("sequence"), "payload_enc"),
+            new SecretColumn("clever_notification_outbox", List.of("id"), "entity_key_enc"),
+            new SecretColumn("clever_notification_outbox", List.of("id"), "payload_enc")
     );
 
     private final DataSource dataSource;
@@ -246,7 +248,13 @@ public final class JdbcSecretReencryptionService implements SecretMaintenance {
 
     private static String updateSql(SecretColumn spec) {
         StringBuilder sql = new StringBuilder("UPDATE ").append(spec.table()).append(" SET ")
-                .append(spec.column()).append("=? WHERE ");
+                .append(spec.column()).append("=?");
+        if ("clever_notification_outbox".equals(spec.table())) {
+            // A successful ciphertext rewrite repairs one concrete outbox row. Make it immediately eligible for
+            // dispatch again instead of forcing operators to wait for the prior poison backoff to expire.
+            sql.append(",next_attempt_at=0,last_error=NULL");
+        }
+        sql.append(" WHERE ");
         for (int i = 0; i < spec.keyColumns().size(); i++) {
             if (i > 0) sql.append(" AND ");
             sql.append(spec.keyColumns().get(i)).append("=?");

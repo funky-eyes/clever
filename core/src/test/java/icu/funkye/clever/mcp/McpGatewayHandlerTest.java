@@ -4,6 +4,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.auth.CredentialType;
 import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.auth.WorkloadIdentity;
@@ -18,6 +20,7 @@ import icu.funkye.clever.plugins.PluginPipeline;
 import icu.funkye.clever.plugins.PluginRegistry;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
+import icu.funkye.clever.tasks.TaskCapability;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.LinkedHashMap;
@@ -140,6 +143,513 @@ class McpGatewayHandlerTest {
     }
 
     @Test
+    void relayedMissingRequiredClientCapabilityUsesHttp400() throws Exception {
+        ObjectNode data = JSON.createObjectNode();
+        data.putObject("requiredCapabilities")
+                .putObject("extensions")
+                .putObject("com.example/relay-capability");
+        McpServiceException failure = new McpServiceException(
+                TaskCapability.MISSING_REQUIRED_CLIENT_CAPABILITY,
+                "Missing required client capability: com.example/relay-capability",
+                data);
+        McpGatewayHandler handler = new McpGatewayHandler(failingListService(failure));
+
+        GatewayResponse response = handler.handle(request(
+                "tools/list", Map.of(), Map.of(), "2026-07-28"));
+
+        JsonNode body = JSON.readTree(response.body());
+        assertThat(response.status()).isEqualTo(400);
+        assertThat(body.path("error").path("code").asInt()).isEqualTo(-32021);
+        assertThat(body.path("error").path("data").path("requiredCapabilities")
+                .path("extensions").has("com.example/relay-capability")).isTrue();
+    }
+
+    @Test
+    void missingClientCapabilitiesUsesInvalidParams() throws Exception {
+        ObjectNode meta = JSON.createObjectNode();
+        meta.put("io.modelcontextprotocol/protocolVersion", McpGatewayHandler.PROTOCOL_VERSION);
+
+        GatewayResponse response = new McpGatewayHandler().handle(requestWithMeta("tools/list", meta));
+
+        assertThat(response.status()).isEqualTo(400);
+        assertThat(JSON.readTree(response.body()).path("error").path("code").asInt()).isEqualTo(-32602);
+    }
+
+    @Test
+    void nonObjectClientExtensionCapabilityUsesInvalidParams() throws Exception {
+        ObjectNode meta = JSON.createObjectNode();
+        meta.put("io.modelcontextprotocol/protocolVersion", McpGatewayHandler.PROTOCOL_VERSION);
+        meta.putObject("io.modelcontextprotocol/clientCapabilities")
+                .putObject("extensions")
+                .putNull("io.modelcontextprotocol/tasks");
+
+        GatewayResponse response = new McpGatewayHandler().handle(requestWithMeta("tools/list", meta));
+
+        assertThat(response.status()).isEqualTo(400);
+        assertThat(JSON.readTree(response.body()).path("error").path("code").asInt()).isEqualTo(-32602);
+    }
+
+    @Test
+    void nonEmptyTasksExtensionCapabilityUsesInvalidParams() throws Exception {
+        ObjectNode meta = modernMeta();
+        ((ObjectNode) meta.get("io.modelcontextprotocol/clientCapabilities"))
+                .putObject("extensions")
+                .putObject("io.modelcontextprotocol/tasks")
+                .put("unsupported", true);
+
+        GatewayResponse response = new McpGatewayHandler().handle(requestWithMeta("tools/list", meta));
+
+        assertThat(response.status()).isEqualTo(400);
+        JsonNode body = JSON.readTree(response.body());
+        assertThat(body.path("error").path("code").asInt()).isEqualTo(-32602);
+        assertThat(body.path("error").path("message").asText()).contains("must be an empty object");
+    }
+
+    @Test
+    void malformedKnownClientCapabilitiesUseInvalidParams() throws Exception {
+        ObjectNode scalarRootMeta = modernMeta();
+        ((ObjectNode) scalarRootMeta.get("io.modelcontextprotocol/clientCapabilities"))
+                .put("roots", "yes");
+
+        ObjectNode malformedSamplingMeta = modernMeta();
+        ((ObjectNode) malformedSamplingMeta.get("io.modelcontextprotocol/clientCapabilities"))
+                .putObject("sampling")
+                .putNull("tools");
+
+        ObjectNode malformedElicitationMeta = modernMeta();
+        ((ObjectNode) malformedElicitationMeta.get("io.modelcontextprotocol/clientCapabilities"))
+                .putObject("elicitation")
+                .put("url", true);
+
+        ObjectNode malformedExperimentalMeta = modernMeta();
+        ((ObjectNode) malformedExperimentalMeta.get("io.modelcontextprotocol/clientCapabilities"))
+                .putObject("experimental")
+                .put("com.example/flag", "enabled");
+
+        for (ObjectNode meta : List.of(
+                scalarRootMeta, malformedSamplingMeta, malformedElicitationMeta, malformedExperimentalMeta)) {
+            GatewayResponse response = new McpGatewayHandler().handle(requestWithMeta("tools/list", meta));
+            assertThat(response.status()).isEqualTo(400);
+            assertThat(JSON.readTree(response.body()).path("error").path("code").asInt()).isEqualTo(-32602);
+        }
+    }
+
+    @Test
+    void malformedClientInfoUsesInvalidParams() throws Exception {
+        ObjectNode meta = JSON.createObjectNode();
+        meta.put("io.modelcontextprotocol/protocolVersion", McpGatewayHandler.PROTOCOL_VERSION);
+        meta.putObject("io.modelcontextprotocol/clientCapabilities");
+        meta.putObject("io.modelcontextprotocol/clientInfo").put("name", "client-without-version");
+
+        GatewayResponse response = new McpGatewayHandler().handle(requestWithMeta("tools/list", meta));
+
+        assertThat(response.status()).isEqualTo(400);
+        assertThat(JSON.readTree(response.body()).path("error").path("code").asInt()).isEqualTo(-32602);
+    }
+
+    @Test
+    void clientInfoUsesFullImplementationWireShape() throws Exception {
+        ObjectNode validMeta = modernMeta();
+        ObjectNode valid = validMeta.putObject("io.modelcontextprotocol/clientInfo");
+        valid.put("name", "client");
+        valid.put("version", "1.0");
+        valid.put("websiteUrl", "https://example.test/client");
+        valid.putArray("icons").addObject()
+                .put("src", "data:image/png;base64,AQID")
+                .put("theme", "dark");
+        GatewayResponse validResponse = new McpGatewayHandler().handle(requestWithMeta("tools/list", validMeta));
+        assertThat(validResponse.status()).isEqualTo(200);
+
+        ObjectNode badWebsiteMeta = modernMeta();
+        badWebsiteMeta.putObject("io.modelcontextprotocol/clientInfo")
+                .put("name", "client")
+                .put("version", "1.0")
+                .put("websiteUrl", "relative/client");
+
+        ObjectNode badIconMeta = modernMeta();
+        ObjectNode badIconClient = badIconMeta.putObject("io.modelcontextprotocol/clientInfo");
+        badIconClient.put("name", "client");
+        badIconClient.put("version", "1.0");
+        badIconClient.putArray("icons").addObject()
+                .put("src", "https://example.test/icon.png")
+                .put("theme", "auto");
+
+        for (ObjectNode meta : List.of(badWebsiteMeta, badIconMeta)) {
+            GatewayResponse response = new McpGatewayHandler().handle(requestWithMeta("tools/list", meta));
+            assertThat(response.status()).isEqualTo(400);
+            assertThat(JSON.readTree(response.body()).path("error").path("code").asInt())
+                    .isEqualTo(-32602);
+        }
+    }
+
+    @Test
+    void inputRequiredMissingClientCapabilityUsesHttp400() throws Exception {
+        ObjectNode inputRequired = JSON.createObjectNode().put("resultType", "input_required");
+        ObjectNode elicitationParams = inputRequired.putObject("inputRequests")
+                .putObject("confirm")
+                .put("method", "elicitation/create")
+                .putObject("params");
+        elicitationParams.put("message", "continue?");
+        ObjectNode requestedSchema = elicitationParams.putObject("requestedSchema");
+        requestedSchema.put("type", "object");
+        requestedSchema.putObject("properties");
+        McpGatewayHandler handler = new McpGatewayHandler(toolResultService(inputRequired));
+
+        GatewayResponse response = handler.handle(request(
+                "tools/call",
+                Map.of("name", "helper", "arguments", Map.of()),
+                Map.of("mcp-name", List.of("helper")),
+                "2026-07-28"));
+
+        JsonNode body = JSON.readTree(response.body());
+        assertThat(response.status()).isEqualTo(400);
+        assertThat(body.path("error").path("code").asInt()).isEqualTo(-32021);
+        assertThat(body.path("error").path("data").path("requiredCapabilities")
+                .path("elicitation").path("form").isObject()).isTrue();
+    }
+
+    @Test
+    void malformedLocalResultMetaIsRejectedBeforeServerInfoStamp() throws Exception {
+        ObjectNode scalarMeta = JSON.createObjectNode().put("resultType", "complete");
+        scalarMeta.put("_meta", "invalid");
+
+        ObjectNode invalidKey = JSON.createObjectNode().put("resultType", "complete");
+        invalidKey.putObject("_meta").put("bad//key", true);
+
+        for (ObjectNode result : List.of(scalarMeta, invalidKey)) {
+            McpGatewayHandler handler = new McpGatewayHandler(toolResultService(result));
+
+            GatewayResponse response = handler.handle(request(
+                    "tools/call",
+                    Map.of("name", "helper", "arguments", Map.of()),
+                    Map.of("mcp-name", List.of("helper")),
+                    "2026-07-28"));
+
+            JsonNode body = JSON.readTree(response.body());
+            assertThat(response.status()).isEqualTo(200);
+            assertThat(body.path("error").path("code").asInt()).isEqualTo(-32603);
+            assertThat(body.path("error").path("message").asText()).contains("result _meta");
+        }
+    }
+
+    @Test
+    void resourceReadNormalizesMalformedCacheHintsConservatively() throws Exception {
+        ObjectNode value = JSON.createObjectNode().put("resultType", "complete");
+        value.putArray("contents");
+        value.put("ttlMs", -1);
+        value.put("cacheScope", "shared");
+        McpGatewayHandler handler = new McpGatewayHandler(resourceResultService(value));
+
+        GatewayResponse response = handler.handle(request(
+                "resources/read",
+                Map.of("uri", "file:///safe.txt"),
+                Map.of("mcp-name", List.of("file:///safe.txt")),
+                "2026-07-28"));
+
+        JsonNode result = JSON.readTree(response.body()).path("result");
+        assertThat(response.status()).isEqualTo(200);
+        assertThat(result.path("ttlMs").asLong()).isZero();
+        assertThat(result.path("cacheScope").asText()).isEqualTo("private");
+    }
+
+    @Test
+    void inputRequiredResourceReadDoesNotReceiveCacheHints() throws Exception {
+        ObjectNode value = JSON.createObjectNode().put("resultType", "input_required");
+        value.put("requestState", "opaque-state");
+        McpGatewayHandler handler = new McpGatewayHandler(resourceResultService(value));
+
+        GatewayResponse response = handler.handle(request(
+                "resources/read",
+                Map.of("uri", "file:///safe.txt"),
+                Map.of("mcp-name", List.of("file:///safe.txt")),
+                "2026-07-28"));
+
+        JsonNode result = JSON.readTree(response.body()).path("result");
+        assertThat(response.status()).isEqualTo(200);
+        assertThat(result.path("resultType").asText()).isEqualTo("input_required");
+        assertThat(result.has("ttlMs")).isFalse();
+        assertThat(result.has("cacheScope")).isFalse();
+    }
+
+    @Test
+    void explicitNullClientInfoUsesInvalidParams() throws Exception {
+        ObjectNode meta = modernMeta();
+        meta.putNull("io.modelcontextprotocol/clientInfo");
+
+        GatewayResponse response = new McpGatewayHandler().handle(requestWithMeta("tools/list", meta));
+
+        assertThat(response.status()).isEqualTo(400);
+        assertThat(JSON.readTree(response.body()).path("error").path("code").asInt()).isEqualTo(-32602);
+    }
+
+    @Test
+    void emptyClientInfoStringsRemainSchemaValid() throws Exception {
+        ObjectNode meta = modernMeta();
+        meta.putObject("io.modelcontextprotocol/clientInfo")
+                .put("name", "")
+                .put("version", "");
+
+        GatewayResponse response = new McpGatewayHandler().handle(requestWithMeta("tools/list", meta));
+
+        assertThat(response.status()).isEqualTo(200);
+    }
+
+    @Test
+    void malformedProgressTokenAndLogLevelUseInvalidParams() throws Exception {
+        ObjectNode badProgress = modernMeta();
+        badProgress.putObject("progressToken");
+
+        ObjectNode fractionalProgress = modernMeta();
+        fractionalProgress.put("progressToken", 1.5);
+
+        ObjectNode badLogLevel = modernMeta();
+        badLogLevel.put("io.modelcontextprotocol/logLevel", "verbose");
+
+        ObjectNode nullLogLevel = modernMeta();
+        nullLogLevel.putNull("io.modelcontextprotocol/logLevel");
+
+        for (ObjectNode meta : List.of(badProgress, fractionalProgress, badLogLevel, nullLogLevel)) {
+            GatewayResponse response = new McpGatewayHandler().handle(requestWithMeta("tools/list", meta));
+            assertThat(response.status()).isEqualTo(400);
+            assertThat(JSON.readTree(response.body()).path("error").path("code").asInt()).isEqualTo(-32602);
+        }
+    }
+
+    @Test
+    void malformedMetaAndExtensionKeysUseInvalidParams() throws Exception {
+        ObjectNode badMetaKey = modernMeta();
+        badMetaKey.put("bad//key", "value");
+
+        ObjectNode unprefixedExtension = modernMeta();
+        ((ObjectNode) unprefixedExtension.get("io.modelcontextprotocol/clientCapabilities"))
+                .putObject("extensions")
+                .putObject("tasks");
+
+        ObjectNode malformedExtensionPrefix = modernMeta();
+        ((ObjectNode) malformedExtensionPrefix.get("io.modelcontextprotocol/clientCapabilities"))
+                .putObject("extensions")
+                .putObject("9example/tasks");
+
+        for (ObjectNode meta : List.of(badMetaKey, unprefixedExtension, malformedExtensionPrefix)) {
+            GatewayResponse response = new McpGatewayHandler().handle(requestWithMeta("tools/list", meta));
+            assertThat(response.status()).isEqualTo(400);
+            assertThat(JSON.readTree(response.body()).path("error").path("code").asInt()).isEqualTo(-32602);
+        }
+    }
+
+    @Test
+    void prefixedExtensionCapabilityKeyRemainsValid() throws Exception {
+        ObjectNode meta = modernMeta();
+        ((ObjectNode) meta.get("io.modelcontextprotocol/clientCapabilities"))
+                .putObject("extensions")
+                .putObject("com.example/tasks");
+
+        GatewayResponse response = new McpGatewayHandler().handle(requestWithMeta("tools/list", meta));
+
+        assertThat(response.status()).isEqualTo(200);
+    }
+
+    @Test
+    void internalProviderCompleteResultIsNormalizedBeforeStrictWireValidation() throws Exception {
+        ObjectNode value = JSON.createObjectNode();
+        value.putArray("content").addObject().put("type", "text").put("text", "ok");
+        McpGatewayHandler handler = new McpGatewayHandler(toolResultService(value));
+
+        GatewayResponse response = handler.handle(request(
+                "tools/call",
+                Map.of("name", "helper", "arguments", Map.of()),
+                Map.of("mcp-name", List.of("helper")),
+                "2026-07-28"));
+
+        JsonNode result = JSON.readTree(response.body()).path("result");
+        assertThat(response.status()).isEqualTo(200);
+        assertThat(result.path("resultType").asText()).isEqualTo("complete");
+        assertThat(result.path("content").path(0).path("text").asText()).isEqualTo("ok");
+    }
+
+    @Test
+    void malformedLocalListDescriptorIsRejectedAtFinalMcpBoundary() throws Exception {
+        ArrayNode tools = JSON.createArrayNode().add("not-a-tool");
+        McpGatewayHandler handler = new McpGatewayHandler(toolListService(tools));
+
+        GatewayResponse response = handler.handle(request(
+                "tools/list", Map.of(), Map.of(), "2026-07-28"));
+
+        JsonNode body = JSON.readTree(response.body());
+        assertThat(response.status()).isEqualTo(200);
+        assertThat(body.path("error").path("code").asInt()).isEqualTo(-32603);
+        assertThat(body.path("error").path("message").asText()).contains("tools entries");
+    }
+
+    @Test
+    void methodSpecificParamsFailBeforeBusinessOrPluginExecution() throws Exception {
+        GatewayResponse badToolArguments = new McpGatewayHandler().handle(request(
+                "tools/call",
+                Map.of("name", "helper", "arguments", List.of("bad")),
+                Map.of("mcp-name", List.of("helper")),
+                "2026-07-28"));
+        assertThat(badToolArguments.status()).isEqualTo(400);
+        assertThat(JSON.readTree(badToolArguments.body()).path("error").path("code").asInt())
+                .isEqualTo(-32602);
+
+        GatewayResponse badPromptArguments = new McpGatewayHandler().handle(request(
+                "prompts/get",
+                Map.of("name", "prompt", "arguments", Map.of("city", 42)),
+                Map.of("mcp-name", List.of("prompt")),
+                "2026-07-28"));
+        assertThat(badPromptArguments.status()).isEqualTo(400);
+        assertThat(JSON.readTree(badPromptArguments.body()).path("error").path("message").asText())
+                .contains("values must be strings");
+
+        GatewayResponse badCursor = new McpGatewayHandler().handle(request(
+                "tools/list", Map.of("cursor", 42), Map.of(), "2026-07-28"));
+        assertThat(badCursor.status()).isEqualTo(400);
+        assertThat(JSON.readTree(badCursor.body()).path("error").path("message").asText())
+                .contains("cursor");
+
+        GatewayResponse badResourceUri = new McpGatewayHandler().handle(request(
+                "resources/read",
+                Map.of("uri", "relative/path"),
+                Map.of("mcp-name", List.of("relative/path")),
+                "2026-07-28"));
+        assertThat(badResourceUri.status()).isEqualTo(400);
+        assertThat(JSON.readTree(badResourceUri.body()).path("error").path("message").asText())
+                .contains("absolute URI");
+
+        GatewayResponse badSubscription = new McpGatewayHandler().handle(request(
+                "subscriptions/listen",
+                Map.of("notifications", Map.of("toolsListChanged", "yes")),
+                Map.of(),
+                "2026-07-28"));
+        assertThat(badSubscription.status()).isEqualTo(400);
+        assertThat(JSON.readTree(badSubscription.body()).path("error").path("message").asText())
+                .contains("toolsListChanged");
+    }
+
+    @Test
+    void taskMethodsAndNonEmptyTaskSubscriptionsRequireNegotiatedExtensionAtIngress() throws Exception {
+        GatewayResponse taskGet = new McpGatewayHandler().handle(request(
+                "tasks/get",
+                Map.of("taskId", "task-1"),
+                Map.of("mcp-name", List.of("task-1")),
+                "2026-07-28"));
+        JsonNode taskError = JSON.readTree(taskGet.body());
+        assertThat(taskGet.status()).isEqualTo(400);
+        assertThat(taskError.path("error").path("code").asInt()).isEqualTo(-32021);
+        assertThat(taskError.path("error").path("data").path("requiredCapabilities")
+                .path("extensions").path("io.modelcontextprotocol/tasks").isObject()).isTrue();
+
+        GatewayResponse taskSubscription = new McpGatewayHandler().handle(request(
+                "subscriptions/listen",
+                Map.of("notifications", Map.of("taskIds", List.of("task-1"))),
+                Map.of(),
+                "2026-07-28"));
+        assertThat(taskSubscription.status()).isEqualTo(400);
+        assertThat(JSON.readTree(taskSubscription.body()).path("error").path("code").asInt())
+                .isEqualTo(-32021);
+
+        GatewayResponse emptyTaskSubscription = new McpGatewayHandler().handle(request(
+                "subscriptions/listen",
+                Map.of("notifications", Map.of("taskIds", List.of())),
+                Map.of(),
+                "2026-07-28"));
+        // No task capability is required for an empty task filter; this handler simply has no subscription service.
+        assertThat(emptyTaskSubscription.status()).isEqualTo(404);
+        assertThat(JSON.readTree(emptyTaskSubscription.body()).path("error").path("code").asInt())
+                .isEqualTo(-32601);
+    }
+
+    @Test
+    void coreRequestsRequireIdAndRequestIdsMustBeIntegral() throws Exception {
+        ObjectNode missingId = JSON.createObjectNode();
+        missingId.put("jsonrpc", "2.0");
+        missingId.put("method", "tools/list");
+        missingId.putObject("params");
+
+        GatewayResponse missing = new McpGatewayHandler().handle(rawRequest("tools/list", missingId));
+        assertThat(missing.status()).isEqualTo(400);
+        assertThat(JSON.readTree(missing.body()).path("error").path("code").asInt()).isEqualTo(-32600);
+        assertThat(JSON.readTree(missing.body()).path("error").path("message").asText()).contains("requires a JSON-RPC id");
+
+        ObjectNode fractionalId = JSON.createObjectNode();
+        fractionalId.put("jsonrpc", "2.0");
+        fractionalId.put("id", 1.5);
+        fractionalId.put("method", "tools/list");
+        fractionalId.putObject("params");
+
+        GatewayResponse fractional = new McpGatewayHandler().handle(rawRequest("tools/list", fractionalId));
+        assertThat(fractional.status()).isEqualTo(400);
+        assertThat(JSON.readTree(fractional.body()).path("error").path("code").asInt()).isEqualTo(-32600);
+        assertThat(JSON.readTree(fractional.body()).path("error").path("message").asText())
+                .contains("string or integer");
+    }
+
+    @Test
+    void cancellationNotificationValidatesRequestIdReasonAndMeta() throws Exception {
+        ObjectNode valid = JSON.createObjectNode();
+        valid.put("jsonrpc", "2.0");
+        valid.put("method", "notifications/cancelled");
+        ObjectNode params = valid.putObject("params");
+        params.put("requestId", "req-1");
+        params.put("reason", "no longer needed");
+        params.putObject("_meta").put("io.modelcontextprotocol/subscriptionId", 7);
+
+        GatewayResponse accepted = new McpGatewayHandler().handle(rawRequest("notifications/cancelled", valid));
+        assertThat(accepted.status()).isEqualTo(202);
+
+        ObjectNode fractionalRequestId = valid.deepCopy();
+        ((ObjectNode) fractionalRequestId.path("params")).put("requestId", 1.5);
+        GatewayResponse badRequestId = new McpGatewayHandler().handle(
+                rawRequest("notifications/cancelled", fractionalRequestId));
+        assertThat(badRequestId.status()).isEqualTo(400);
+        assertThat(JSON.readTree(badRequestId.body()).path("error").path("message").asText())
+                .contains("requestId");
+
+        ObjectNode badReason = valid.deepCopy();
+        ((ObjectNode) badReason.path("params")).put("reason", 42);
+        GatewayResponse badReasonResponse = new McpGatewayHandler().handle(
+                rawRequest("notifications/cancelled", badReason));
+        assertThat(badReasonResponse.status()).isEqualTo(400);
+        assertThat(JSON.readTree(badReasonResponse.body()).path("error").path("message").asText())
+                .contains("reason");
+
+        ObjectNode badSubscriptionId = valid.deepCopy();
+        ((ObjectNode) badSubscriptionId.path("params").path("_meta"))
+                .put("io.modelcontextprotocol/subscriptionId", 2.5);
+        GatewayResponse badSubscription = new McpGatewayHandler().handle(
+                rawRequest("notifications/cancelled", badSubscriptionId));
+        assertThat(badSubscription.status()).isEqualTo(400);
+        assertThat(JSON.readTree(badSubscription.body()).path("error").path("message").asText())
+                .contains("subscriptionId");
+    }
+
+    @Test
+    void methodsBehindUnadvertisedCapabilitiesUseMethodNotFound() throws Exception {
+        ObjectNode none = JSON.createObjectNode();
+        assertThat(McpGatewayHandler.methodAdvertised("tools/list", none)).isFalse();
+        assertThat(McpGatewayHandler.methodAdvertised("resources/read", none)).isFalse();
+        assertThat(McpGatewayHandler.methodAdvertised("prompts/get", none)).isFalse();
+        assertThat(McpGatewayHandler.methodAdvertised("tasks/get", none)).isFalse();
+
+        ObjectNode advertised = JSON.createObjectNode();
+        advertised.putObject("tools");
+        advertised.putObject("resources");
+        advertised.putObject("prompts");
+        advertised.putObject("extensions").putObject(TaskCapability.EXTENSION_ID);
+        assertThat(McpGatewayHandler.methodAdvertised("tools/call", advertised)).isTrue();
+        assertThat(McpGatewayHandler.methodAdvertised("resources/templates/list", advertised)).isTrue();
+        assertThat(McpGatewayHandler.methodAdvertised("prompts/list", advertised)).isTrue();
+        assertThat(McpGatewayHandler.methodAdvertised("tasks/cancel", advertised)).isTrue();
+
+        McpGatewayService hidden = withCapabilities(testService(null, null, null), JSON.createObjectNode());
+        GatewayResponse response = new McpGatewayHandler(hidden).handle(request(
+                "tools/list", Map.of(), Map.of(), "2026-07-28"));
+
+        assertThat(response.status()).isEqualTo(404);
+        assertThat(JSON.readTree(response.body()).path("error").path("code").asInt()).isEqualTo(-32601);
+    }
+
+    @Test
     void unknownMethodUsesHttp404AndJsonRpcMethodNotFound() throws Exception {
         GatewayResponse response = new McpGatewayHandler().handle(request(
                 "clever/unknown", Map.of(), Map.of(), "2026-07-28"));
@@ -195,6 +705,131 @@ class McpGatewayHandlerTest {
         assertThat(exposition).contains(
                 "clever_mcp_requests_total{method=\"other\",outcome=\"client_error\"} 1");
         assertThat(exposition).doesNotContain("attacker/method/");
+    }
+
+    private static McpGatewayService failingListService(McpServiceException failure) {
+        return testService(failure, null, null);
+    }
+
+    private static McpGatewayService toolResultService(JsonNode result) {
+        return testService(null, result, null);
+    }
+
+    private static McpGatewayService resourceResultService(JsonNode result) {
+        return testService(null, null, result);
+    }
+
+    private static McpGatewayService toolListService(ArrayNode result) {
+        return testService(null, null, null, result);
+    }
+
+    private static McpGatewayService testService(
+            McpServiceException listFailure, JsonNode toolResult, JsonNode resourceResult) {
+        return testService(listFailure, toolResult, resourceResult, null);
+    }
+
+    private static McpGatewayService testService(
+            McpServiceException listFailure, JsonNode toolResult, JsonNode resourceResult, ArrayNode toolListResult) {
+        McpGatewayService delegate = McpGatewayService.empty(JSON);
+        return new McpGatewayService() {
+            @Override public ObjectNode capabilities() { return delegate.capabilities(); }
+            @Override public ArrayNode listTools(GatewayRequest request) throws Exception {
+                if (listFailure != null) throw listFailure;
+                return toolListResult == null ? delegate.listTools(request) : toolListResult.deepCopy();
+            }
+            @Override public ArrayNode listResources(GatewayRequest request) throws Exception {
+                return delegate.listResources(request);
+            }
+            @Override public ArrayNode listPrompts(GatewayRequest request) throws Exception {
+                return delegate.listPrompts(request);
+            }
+            @Override public JsonNode callTool(String name, JsonNode params, GatewayRequest request) throws Exception {
+                return toolResult == null ? delegate.callTool(name, params, request) : toolResult.deepCopy();
+            }
+            @Override public JsonNode readResource(String uri, JsonNode params, GatewayRequest request) throws Exception {
+                return resourceResult == null ? delegate.readResource(uri, params, request) : resourceResult.deepCopy();
+            }
+            @Override public JsonNode getPrompt(String name, JsonNode params, GatewayRequest request) throws Exception {
+                return delegate.getPrompt(name, params, request);
+            }
+            @Override public JsonNode getTask(JsonNode params, GatewayRequest request) throws Exception {
+                return delegate.getTask(params, request);
+            }
+            @Override public JsonNode updateTask(JsonNode params, GatewayRequest request) throws Exception {
+                return delegate.updateTask(params, request);
+            }
+            @Override public JsonNode cancelTask(JsonNode params, GatewayRequest request) throws Exception {
+                return delegate.cancelTask(params, request);
+            }
+        };
+    }
+
+    private static McpGatewayService withCapabilities(McpGatewayService delegate, ObjectNode capabilities) {
+        return new McpGatewayService() {
+            @Override public ObjectNode capabilities() { return capabilities.deepCopy(); }
+            @Override public ObjectNode capabilities(GatewayRequest request) { return capabilities.deepCopy(); }
+            @Override public ArrayNode listTools(GatewayRequest request) throws Exception {
+                return delegate.listTools(request);
+            }
+            @Override public ArrayNode listResources(GatewayRequest request) throws Exception {
+                return delegate.listResources(request);
+            }
+            @Override public ArrayNode listResourceTemplates(GatewayRequest request) throws Exception {
+                return delegate.listResourceTemplates(request);
+            }
+            @Override public ArrayNode listPrompts(GatewayRequest request) throws Exception {
+                return delegate.listPrompts(request);
+            }
+            @Override public JsonNode callTool(String name, JsonNode params, GatewayRequest request) throws Exception {
+                return delegate.callTool(name, params, request);
+            }
+            @Override public JsonNode readResource(String uri, JsonNode params, GatewayRequest request) throws Exception {
+                return delegate.readResource(uri, params, request);
+            }
+            @Override public JsonNode getPrompt(String name, JsonNode params, GatewayRequest request) throws Exception {
+                return delegate.getPrompt(name, params, request);
+            }
+            @Override public JsonNode getTask(JsonNode params, GatewayRequest request) throws Exception {
+                return delegate.getTask(params, request);
+            }
+            @Override public JsonNode updateTask(JsonNode params, GatewayRequest request) throws Exception {
+                return delegate.updateTask(params, request);
+            }
+            @Override public JsonNode cancelTask(JsonNode params, GatewayRequest request) throws Exception {
+                return delegate.cancelTask(params, request);
+            }
+        };
+    }
+
+    private static ObjectNode modernMeta() {
+        ObjectNode meta = JSON.createObjectNode();
+        meta.put("io.modelcontextprotocol/protocolVersion", McpGatewayHandler.PROTOCOL_VERSION);
+        meta.putObject("io.modelcontextprotocol/clientCapabilities");
+        return meta;
+    }
+
+    private static GatewayRequest rawRequest(String method, ObjectNode rpc) {
+        return new GatewayRequest(
+                "POST",
+                "/mcp",
+                "",
+                baseHeaders(method),
+                rpc.toString().getBytes(StandardCharsets.UTF_8),
+                null);
+    }
+
+    private static GatewayRequest requestWithMeta(String method, ObjectNode meta) {
+        ObjectNode params = JSON.createObjectNode();
+        params.set("_meta", meta);
+        ObjectNode rpc = JSON.createObjectNode();
+        rpc.put("jsonrpc", "2.0");
+        rpc.put("id", 1);
+        rpc.put("method", method);
+        rpc.set("params", params);
+
+        Map<String, List<String>> headers = baseHeaders(method);
+        return new GatewayRequest("POST", "/mcp", "", headers,
+                rpc.toString().getBytes(StandardCharsets.UTF_8), null);
     }
 
     private static GatewayRequest request(String method, Map<String, ?> params,

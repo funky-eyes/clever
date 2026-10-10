@@ -47,6 +47,17 @@ final class JsonSchemaOutputValidator {
         this.maxViolations = maxViolations;
     }
 
+    Result validateSchema(JsonNode schema) {
+        if (schema == null || schema.isNull()) return new Result(false,
+                List.of(new Violation("$schema", "schema", "schema must be an object or boolean")));
+        State state = new State(schema, maxEvaluations, maxDepth, maxViolations);
+        boolean valid = preflightSchema(schema, "$schema", state, 0,
+                java.util.Collections.newSetFromMap(new IdentityHashMap<>()));
+        return valid && state.violations.isEmpty()
+                ? Result.success()
+                : new Result(false, List.copyOf(state.violations));
+    }
+
     Result validate(JsonNode schema, JsonNode value) {
         if (schema == null || schema.isNull()) return Result.success();
         JsonNode instance = value == null ? com.fasterxml.jackson.databind.node.NullNode.getInstance() : value;
@@ -70,6 +81,7 @@ final class JsonSchemaOutputValidator {
         if (!schema.isObject()) return state.fail(schemaPath, "schema", "schema must be an object or boolean", true);
         if (!visited.add(schema)) return true;
         if (!validateSchemaShape(schema, schemaPath, state, true)) return false;
+        if (!preflightCollectionWork(schema, schemaPath, state)) return false;
 
         JsonNode ref = schema.get("$ref");
         if (ref != null) {
@@ -95,6 +107,15 @@ final class JsonSchemaOutputValidator {
             if (child != null && !preflightSchema(child, schemaPath + "." + keyword, state, depth + 1, visited)) return false;
         }
         return true;
+    }
+
+    private boolean preflightCollectionWork(JsonNode schema, String path, State state) {
+        JsonNode enumValues = schema.get("enum");
+        if (enumValues != null && enumValues.isArray()
+                && !state.reserveSchemaWork(path + ".enum", enumValues.size())) return false;
+        JsonNode required = schema.get("required");
+        return required == null || !required.isArray()
+                || state.reserveSchemaWork(path + ".required", required.size());
     }
 
     private boolean preflightSchemaMap(JsonNode map, String path, State state, int depth, Set<JsonNode> visited) {
@@ -171,6 +192,7 @@ final class JsonSchemaOutputValidator {
             if (enumValues != null && enumValues.isArray()) {
                 boolean found = false;
                 for (JsonNode allowed : enumValues) {
+                    if (!state.consumeWork(instancePath)) return false;
                     if (allowed.equals(value)) { found = true; break; }
                 }
                 if (!found) return state.fail(instancePath, "enum", "value is not in enum", recordErrors);
@@ -227,6 +249,9 @@ final class JsonSchemaOutputValidator {
         if (schema.has("required")) {
             JsonNode required = schema.get("required");
             if (!required.isArray()) return state.fail(path, "required", "required must be an array", recordErrors);
+            if (required.size() > state.maxEvaluations) {
+                return state.fail(path, "schemaBudget", "outputSchema evaluation limit exceeded", recordErrors);
+            }
             Set<String> names = new HashSet<>();
             for (JsonNode name : required) {
                 if (!name.isTextual() || !names.add(name.asText())) {
@@ -257,12 +282,36 @@ final class JsonSchemaOutputValidator {
                 return state.fail(path, keyword, keyword + " must be a non-negative integer", recordErrors);
             }
         }
-        if (schema.has("pattern") && !schema.get("pattern").isTextual()) {
-            return state.fail(path, "pattern", "pattern must be a string", recordErrors);
+        if (schema.has("pattern")) {
+            JsonNode pattern = schema.get("pattern");
+            if (!pattern.isTextual()) {
+                return state.fail(path, "pattern", "pattern must be a string", recordErrors);
+            }
+            String expression = pattern.asText();
+            if (expression.length() > MAX_REGEX_LENGTH) {
+                return state.fail(path, "pattern", "pattern exceeds validation limit", recordErrors);
+            }
+            try {
+                Pattern.compile(expression);
+            } catch (PatternSyntaxException invalid) {
+                return state.fail(path, "pattern", "schema contains an invalid regular expression", recordErrors);
+            }
+            if (!safeRegexSubset(expression)) {
+                return state.fail(path, "pattern", "pattern uses a regex construct that is not allowed by the bounded validator", recordErrors);
+            }
         }
-        for (String keyword : List.of("minimum", "maximum", "multipleOf")) {
+        for (String keyword : List.of("minimum", "maximum")) {
             if (schema.has(keyword) && !schema.get(keyword).isNumber()) {
                 return state.fail(path, keyword, keyword + " must be numeric", recordErrors);
+            }
+        }
+        if (schema.has("multipleOf")) {
+            JsonNode multipleOf = schema.get("multipleOf");
+            if (!multipleOf.isNumber()) {
+                return state.fail(path, "multipleOf", "multipleOf must be numeric", recordErrors);
+            }
+            if (multipleOf.decimalValue().signum() <= 0) {
+                return state.fail(path, "multipleOf", "multipleOf must be positive", recordErrors);
             }
         }
         for (String keyword : List.of("exclusiveMinimum", "exclusiveMaximum")) {
@@ -304,6 +353,7 @@ final class JsonSchemaOutputValidator {
         JsonNode required = schema.get("required");
         if (required != null && required.isArray()) {
             for (JsonNode name : required) {
+                if (!state.consumeWork(path)) return false;
                 if (name.isTextual() && !value.has(name.asText())) {
                     return state.fail(path, "required", "missing required property '" + name.asText() + "'", recordErrors);
                 }
@@ -315,6 +365,7 @@ final class JsonSchemaOutputValidator {
         if (properties != null && properties.isObject()) {
             Iterator<Map.Entry<String, JsonNode>> fields = properties.fields();
             while (fields.hasNext()) {
+                if (!state.consumeWork(path)) return false;
                 Map.Entry<String, JsonNode> field = fields.next();
                 declared.add(field.getKey());
                 JsonNode child = value.get(field.getKey());
@@ -327,6 +378,7 @@ final class JsonSchemaOutputValidator {
         if (additional != null) {
             Iterator<String> names = value.fieldNames();
             while (names.hasNext()) {
+                if (!state.consumeWork(path)) return false;
                 String name = names.next();
                 if (declared.contains(name)) continue;
                 if (additional.isBoolean() && !additional.asBoolean()) {
@@ -347,6 +399,7 @@ final class JsonSchemaOutputValidator {
         if (schema.path("uniqueItems").asBoolean(false)) {
             Set<JsonNode> seen = new HashSet<>();
             for (JsonNode item : value) {
+                if (!state.consumeWork(path)) return false;
                 if (!seen.add(item)) return state.fail(path, "uniqueItems", "array items must be unique", recordErrors);
             }
         }
@@ -615,7 +668,14 @@ final class JsonSchemaOutputValidator {
         }
 
         private boolean enterSchemaEvaluation(String path) {
-            if (++schemaEvaluations <= maxEvaluations) return true;
+            return reserveSchemaWork(path, 1);
+        }
+
+        private boolean reserveSchemaWork(String path, int units) {
+            if (units <= maxEvaluations - schemaEvaluations) {
+                schemaEvaluations += units;
+                return true;
+            }
             if (!schemaBudgetReported) {
                 schemaBudgetReported = true;
                 fail(path, "schemaBudget", "outputSchema evaluation limit exceeded", true);
@@ -624,8 +684,12 @@ final class JsonSchemaOutputValidator {
         }
 
         private boolean enterEvaluation(String path, boolean recordErrors) {
+            return consumeWork(path);
+        }
+
+        private boolean consumeWork(String path) {
             if (++evaluations <= maxEvaluations) return true;
-            if (!budgetReported && recordErrors) {
+            if (!budgetReported) {
                 budgetReported = true;
                 fail(path, "budget", "validation evaluation limit exceeded", true);
             }

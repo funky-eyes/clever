@@ -14,6 +14,7 @@ import icu.funkye.clever.grpc.GrpcMcpToolProvider;
 import icu.funkye.clever.localcatalog.LocalCatalogStore;
 import icu.funkye.clever.localcatalog.LocalPromptRecord;
 import icu.funkye.clever.localcatalog.LocalResourceRecord;
+import icu.funkye.clever.localcatalog.BoundedJsonSchemaValidator;
 import icu.funkye.clever.localcatalog.LocalToolExecutor;
 import icu.funkye.clever.localcatalog.LocalToolRecord;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
@@ -33,9 +34,11 @@ import icu.funkye.clever.registry.ToolRecord;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.servers.ServerRecord;
 import icu.funkye.clever.servers.ServerStore;
+import icu.funkye.clever.tasks.TaskCapability;
 import icu.funkye.clever.tasks.TaskProxyService;
 import icu.funkye.clever.tasks.TaskStore;
 import icu.funkye.clever.upstream.McpUpstreamClient;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -44,6 +47,7 @@ import java.util.Set;
 /** Aggregates federated and locally-authored entities into one stateless MCP data plane. */
 public final class RegistryMcpGatewayService implements McpGatewayService, AppBridgeScopedMcpService {
     private static final ObjectMapper JSON = new ObjectMapper();
+    private static final BoundedJsonSchemaValidator LOCAL_SCHEMA_VALIDATOR = new BoundedJsonSchemaValidator();
     private final RegistryStore store;
     private final McpUpstreamClient upstream;
     private final TaskProxyService tasks;
@@ -129,15 +133,52 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
     }
 
     @Override
+    public void beforeAppRequest(String method, boolean notification, GatewayRequest request) throws Exception {
+        if (!mcpApps.enabled()) throw new McpServiceException(-32601, "MCP Apps support is disabled");
+        try {
+            plugins.beforeMcp(method, notification, request.principal(), serverScopeId(), "app");
+        } catch (PluginExecutionException failure) {
+            throw pluginFailure(failure);
+        }
+    }
+
+    @Override
+    public void validateAppResourceAccess(String uri, GatewayRequest request) throws Exception {
+        if (!mcpApps.enabled()) throw new McpServiceException(-32601, "MCP Apps support is disabled");
+        requirePermission(request.principal(), "resources.read");
+        resolveAppResource(uri, request);
+        ResourceFetchInput input;
+        try {
+            input = plugins.beforeResource(uri, JSON.createObjectNode(), request.principal(), serverScopeId(), "app");
+        } catch (PluginExecutionException failure) {
+            throw pluginFailure(failure);
+        }
+        if (!input.uri().equals(uri)) {
+            // AppBridge sessions are bound to one exact ui:// identity. A transform is valid for ordinary MCP reads,
+            // but allowing it here would silently move an already-authorized View/session to another resource.
+            throw new McpServiceException(-32003, "AppBridge resource identity changed by plugin policy");
+        }
+    }
+
+    @Override
     public ObjectNode capabilities() {
         ObjectNode capabilities = JSON.createObjectNode();
         if (serverScope == null || !serverScope.toolIds().isEmpty() || !serverScope.a2aAgentIds().isEmpty()
                 || !serverScope.grpcServiceIds().isEmpty()) {
             capabilities.putObject("tools").put("listChanged", true);
-            if (tasksAvailable) capabilities.putObject("extensions").putObject("io.modelcontextprotocol/tasks");
         }
-        if (serverScope == null || !serverScope.resourceIds().isEmpty()) {
-            capabilities.putObject("resources").put("listChanged", true);
+        // Tasks are a server-level protocol capability, not a property of the current tools catalog.
+        // Actual task operations still re-authorize the bound Tool and Virtual Server on every request.
+        if (tasksAvailable) {
+            capabilities.withObject("extensions").putObject(TaskCapability.EXTENSION_ID);
+        }
+        boolean resourceListChanges = serverScope == null || !serverScope.resourceIds().isEmpty();
+        if (resourceListChanges || (mcpApps.enabled() && !serverScope.toolIds().isEmpty())) {
+            // MCP Apps permits UI-only resources to be omitted from resources/list and discovered exclusively through
+            // Tool _meta.ui.resourceUri. Such a Server supports resources/read, but its empty resources/list has no
+            // catalog to invalidate, so listChanged is advertised only for an actual resource list.
+            ObjectNode resources = capabilities.putObject("resources");
+            if (resourceListChanges) resources.put("listChanged", true);
         }
         if (serverScope == null || !serverScope.promptIds().isEmpty()) {
             capabilities.putObject("prompts").put("listChanged", true);
@@ -160,9 +201,10 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
     public ArrayNode listTools(GatewayRequest request) throws Exception {
         ArrayNode result = JSON.createArrayNode();
         requirePermission(request.principal(), "tools.read");
-        Set<String> enabledGateways = enabledGatewayIds();
+        Map<String, GatewayRecord> enabledGateways = enabledGateways();
         for (ToolRecord tool : store.listTools()) {
-            if (!enabledGateways.contains(tool.gatewayId())) continue;
+            if (!tool.enabled()) continue;
+            if (!gatewayAllows(enabledGateways, tool.gatewayId(), request.principal(), "tools.read")) continue;
             if (!inServer(tool.id(), EntityKind.TOOL)) continue;
             if (!PermissionPolicy.can(request.principal(), "tools.read", tool.visibility(), tool.teamId(), tool.ownerId())) continue;
             ObjectNode node = toolJson(tool);
@@ -193,16 +235,47 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
                 if (McpHeaderCodec.validToolDefinition(node)) result.add(node);
             }
         }
-        return result;
+        return withoutAmbiguous(result, "name");
+    }
+
+    @Override
+    public ArrayNode listAppTools(GatewayRequest request) throws Exception {
+        if (!mcpApps.enabled()) throw new McpServiceException(-32601, "MCP Apps support is disabled");
+        ArrayNode result = JSON.createArrayNode();
+        requirePermission(request.principal(), "tools.read");
+        Map<String, GatewayRecord> enabledGateways = enabledGateways();
+        for (ToolRecord tool : store.listTools()) {
+            if (!tool.enabled()) continue;
+            if (!gatewayAllows(enabledGateways, tool.gatewayId(), request.principal(), "tools.read")
+                    || !gatewayAllows(enabledGateways, tool.gatewayId(), request.principal(), "tools.execute")) continue;
+            if (!inServer(tool.id(), EntityKind.TOOL)) continue;
+            if (!PermissionPolicy.can(request.principal(), "tools.read", tool.visibility(), tool.teamId(), tool.ownerId())) continue;
+            if (!PermissionPolicy.can(request.principal(), "tools.execute", tool.visibility(), tool.teamId(), tool.ownerId())) continue;
+            ObjectNode node = toolJson(tool);
+            if (!audienceVisible(ToolAudience.APP, node.path("extensionMetadata"))) continue;
+            if (McpHeaderCodec.validToolDefinition(node)) result.add(node);
+        }
+        if (localCatalog != null) {
+            for (LocalToolRecord tool : localCatalog.listTools(false)) {
+                if (!inServer(tool.id(), EntityKind.TOOL)) continue;
+                if (!PermissionPolicy.can(request.principal(), "tools.read", tool.visibility(), tool.teamId(), tool.ownerId())) continue;
+                if (!PermissionPolicy.can(request.principal(), "tools.execute", tool.visibility(), tool.teamId(), tool.ownerId())) continue;
+                ObjectNode node = toolJson(tool);
+                if (!audienceVisible(ToolAudience.APP, node.path("extensionMetadata"))) continue;
+                if (McpHeaderCodec.validToolDefinition(node)) result.add(node);
+            }
+        }
+        return withoutAmbiguous(result, "name");
     }
 
     @Override
     public ArrayNode listResources(GatewayRequest request) throws Exception {
         ArrayNode result = JSON.createArrayNode();
         requirePermission(request.principal(), "resources.read");
-        Set<String> enabledGateways = enabledGatewayIds();
+        Map<String, GatewayRecord> enabledGateways = enabledGateways();
         for (ResourceRecord resource : store.listResources()) {
-            if (!enabledGateways.contains(resource.gatewayId())) continue;
+            if (!resource.enabled()) continue;
+            if (!gatewayAllows(enabledGateways, resource.gatewayId(), request.principal(), "resources.read")) continue;
             if (!inServer(resource.id(), EntityKind.RESOURCE)) continue;
             if (PermissionPolicy.can(request.principal(), "resources.read", resource.visibility(), resource.teamId(), resource.ownerId())) {
                 result.add(resourceJson(resource));
@@ -216,16 +289,17 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
                 }
             }
         }
-        return result;
+        return withoutAmbiguous(result, "uri");
     }
 
     @Override
     public ArrayNode listPrompts(GatewayRequest request) throws Exception {
         ArrayNode result = JSON.createArrayNode();
         requirePermission(request.principal(), "prompts.read");
-        Set<String> enabledGateways = enabledGatewayIds();
+        Map<String, GatewayRecord> enabledGateways = enabledGateways();
         for (PromptRecord prompt : store.listPrompts()) {
-            if (!enabledGateways.contains(prompt.gatewayId())) continue;
+            if (!prompt.enabled()) continue;
+            if (!gatewayAllows(enabledGateways, prompt.gatewayId(), request.principal(), "prompts.read")) continue;
             if (!inServer(prompt.id(), EntityKind.PROMPT)) continue;
             if (PermissionPolicy.can(request.principal(), "prompts.read", prompt.visibility(), prompt.teamId(), prompt.ownerId())) {
                 result.add(promptJson(prompt));
@@ -239,7 +313,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
                 }
             }
         }
-        return result;
+        return withoutAmbiguous(result, "name");
     }
 
     @Override
@@ -256,15 +330,26 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
     private JsonNode callToolForAudience(String name, JsonNode params, GatewayRequest request, ToolAudience audience)
             throws Exception {
         requirePermission(request.principal(), "tools.execute");
+        if (audience == ToolAudience.APP) requirePermission(request.principal(), "tools.read");
+        Map<String, GatewayRecord> enabledGateways = enabledGateways();
         List<ToolRecord> federated = store.findToolsByName(name).stream()
+                .filter(ToolRecord::enabled)
+                .filter(value -> gatewayAllows(
+                        enabledGateways, value.gatewayId(), request.principal(), "tools.execute"))
+                .filter(value -> audience != ToolAudience.APP || gatewayAllows(
+                        enabledGateways, value.gatewayId(), request.principal(), "tools.read"))
                 .filter(value -> inServer(value.id(), EntityKind.TOOL))
                 .filter(value -> PermissionPolicy.can(request.principal(), "tools.execute", value.visibility(), value.teamId(), value.ownerId()))
-                .filter(value -> audienceVisible(audience, McpAppsMetadataNormalizer.normalize(null, value.meta())))
+                .filter(value -> audience != ToolAudience.APP
+                        || PermissionPolicy.can(request.principal(), "tools.read", value.visibility(), value.teamId(), value.ownerId()))
+                .filter(value -> audienceVisible(audience, federatedExtensionMetadata(value)))
                 .toList();
         Optional<LocalToolRecord> local = localCatalog == null ? Optional.empty() : localCatalog.findToolByName(name)
                 .filter(LocalToolRecord::enabled)
                 .filter(value -> inServer(value.id(), EntityKind.TOOL))
                 .filter(value -> PermissionPolicy.can(request.principal(), "tools.execute", value.visibility(), value.teamId(), value.ownerId()))
+                .filter(value -> audience != ToolAudience.APP
+                        || PermissionPolicy.can(request.principal(), "tools.read", value.visibility(), value.teamId(), value.ownerId()))
                 .filter(value -> audienceVisible(audience, value.extensionMetadata()));
         Optional<A2AAgentRecord> a2a = Optional.empty();
         if (audience == ToolAudience.MODEL && a2aAgents != null && name != null && name.startsWith("a2a_")
@@ -282,6 +367,15 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
                 + (grpc.isPresent() ? 1 : 0), "tool", name);
         JsonNode arguments = params.path("arguments");
         if (!arguments.isObject()) arguments = JSON.createObjectNode();
+        if (audience == ToolAudience.MODEL) {
+            ObjectNode definition = grpc.isPresent() ? grpcTools.toolJson(grpc.get())
+                    : a2a.isPresent() ? a2aToolJson(a2a.get())
+                    : local.isPresent() ? toolJson(local.get())
+                    : toolJson(federated.getFirst());
+            // Validate the wire pair before TOOL_PRE_INVOKE. Policy is allowed to transform arguments, but it must
+            // not turn an originally inconsistent client body/header pair into an apparently trusted request.
+            McpHeaderCodec.validateToolCall(definition, arguments, request);
+        }
         String audienceName = audience.name().toLowerCase(java.util.Locale.ROOT);
         String activeTeamId = toolBindingTeamId(federated, local, a2a, grpc);
         try {
@@ -307,15 +401,35 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
             result = tasks.bindToolResultIfTask(federated.getFirst(), result, request, serverScopeId());
         }
         try {
-            return plugins.afterTool(
+            JsonNode finalResult = plugins.afterTool(
                     name, arguments, result, request.principal(), serverScopeId(), audienceName, activeTeamId);
-        } catch (PluginExecutionException e) {
-            try {
-                tasks.discardBoundTaskIfPresent(result);
-            } catch (Exception cleanupFailure) {
-                throw new McpServiceException(-32603, "Plugin policy cleanup failed");
+            if (grpc.isPresent()) {
+                validateGeneratedToolOutput(grpc.get().method().outputSchema(), finalResult, "gRPC");
+            } else if (local.isPresent()) {
+                validateLocalToolOutput(local.get(), finalResult);
+            } else if (!federated.isEmpty()) {
+                validateFederatedToolOutput(federated.getFirst(), result, finalResult);
             }
-            throw pluginFailure(e);
+            // A federated CreateTaskResult is durably bound before post-invoke policy so plugins only ever see the
+            // Clever-owned opaque task id. Validate the complete wire-visible result before returning from the
+            // service; otherwise the outer handler could reject a malformed plugin transform after persistence,
+            // leaving a task binding that the client never successfully received.
+            McpResultSemantics.validateResultMeta(finalResult);
+            McpResultSemantics.validateMethodResultShape("tools/call", finalResult);
+            return finalResult;
+        } catch (Exception | Error failure) {
+            try {
+                tasks.discardBoundTaskIfPresent(result, request);
+            } catch (Exception cleanupFailure) {
+                failure.addSuppressed(cleanupFailure);
+            }
+            if (failure instanceof PluginExecutionException pluginFailure) {
+                throw pluginFailure(pluginFailure);
+            }
+            if (failure instanceof Exception exception) {
+                throw exception;
+            }
+            throw failure;
         }
     }
 
@@ -325,7 +439,8 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
                                        List<ToolRecord> federated) throws Exception {
         if (grpc.isPresent()) {
             ObjectNode definition = grpcTools.toolJson(grpc.get());
-            McpHeaderCodec.validateToolCall(definition, arguments, request);
+            validateToolCallForAudience(definition, arguments, request, audienceName);
+            validateGeneratedToolArguments(definition, arguments, "gRPC");
             try {
                 return grpcToolResult(grpcTools.invoke(grpc.get(), arguments));
             } catch (GrpcInvocationException failure) {
@@ -340,7 +455,8 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
             if (a2aExecutor == null) throw new McpServiceException(-32603, "A2A runtime is unavailable");
             A2AAgentRecord agent = a2a.get();
             ObjectNode definition = a2aToolJson(agent);
-            McpHeaderCodec.validateToolCall(definition, arguments, request);
+            validateToolCallForAudience(definition, arguments, request, audienceName);
+            validateGeneratedToolArguments(definition, arguments, "A2A");
             JsonNode rawAgentParams = arguments.get("params");
             ObjectNode agentParams = rawAgentParams != null && rawAgentParams.isObject()
                     ? (ObjectNode) rawAgentParams.deepCopy() : JSON.createObjectNode();
@@ -370,45 +486,102 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         if (local.isPresent()) {
             if (localToolExecutor == null) throw new McpServiceException(-32603, "Local Tool runtime is unavailable");
             ObjectNode definition = toolJson(local.get());
-            McpHeaderCodec.validateToolCall(definition, arguments, request);
+            validateToolCallForAudience(definition, arguments, request, audienceName);
             return localToolExecutor.execute(local.get(), arguments);
         }
         ToolRecord tool = federated.getFirst();
         ObjectNode definition = toolJson(tool);
-        McpHeaderCodec.validateToolCall(definition, arguments, request);
+        GatewayRequest toolRequest = validateToolCallForAudience(definition, arguments, request, audienceName);
         ObjectNode forwarded = params.deepCopy();
         forwarded.set("arguments", arguments.deepCopy());
-        return upstream.invoke(gateway(tool.gatewayId()), "tools/call", name, forwarded, request);
+        return upstream.invoke(gateway(tool.gatewayId()), "tools/call", name, forwarded, toolRequest);
+    }
+
+    private static GatewayRequest validateToolCallForAudience(ObjectNode definition, JsonNode arguments,
+                                                               GatewayRequest request, String audienceName)
+            throws McpServiceException {
+        if ("app".equals(audienceName)) {
+            return McpHeaderCodec.prepareAppToolCall(definition, arguments, request);
+        }
+        return McpHeaderCodec.prepareModelToolCall(definition, arguments, request);
+    }
+
+    private static void validateResourcePluginMetadata(JsonNode original, JsonNode transformed)
+            throws McpServiceException {
+        if (!McpMetadataSemantics.validMetaObject(transformed)) {
+            throw new McpServiceException(-32602, "Resource plugin produced invalid MCP _meta");
+        }
+        java.util.LinkedHashSet<String> keys = new java.util.LinkedHashSet<>();
+        original.fieldNames().forEachRemaining(keys::add);
+        transformed.fieldNames().forEachRemaining(keys::add);
+        for (String key : keys) {
+            if (McpMetadataSemantics.protocolReservedKey(key)
+                    && !java.util.Objects.equals(original.get(key), transformed.get(key))) {
+                throw new McpServiceException(-32602,
+                        "Resource plugin must not modify MCP-reserved _meta key: " + key);
+            }
+        }
     }
 
     @Override
     public JsonNode readResource(String uri, JsonNode params, GatewayRequest request) throws Exception {
+        return readResourceForAudience(uri, params, request, "model");
+    }
+
+    @Override
+    public JsonNode readAppResource(String uri, JsonNode params, GatewayRequest request) throws Exception {
+        if (!mcpApps.enabled()) throw new McpServiceException(-32601, "MCP Apps support is disabled");
+        return readResourceForAudience(uri, params, request, "app");
+    }
+
+    private JsonNode readResourceForAudience(String uri, JsonNode params, GatewayRequest request, String audience)
+            throws Exception {
         requirePermission(request.principal(), "resources.read");
-        ResolvedResource original = resolveResource(uri, request);
+        AppResourceRoute appRoute = "app".equals(audience) ? resolveAppResource(uri, request) : null;
+        ResolvedResource original = appRoute == null ? resolveResource(uri, request) : appRoute.resource();
         JsonNode rawMetadata = params == null ? null : params.get("_meta");
         if (rawMetadata != null && !rawMetadata.isNull() && !rawMetadata.isObject()) {
             throw new McpServiceException(-32602, "Resource _meta must be an object");
         }
         ObjectNode metadata = rawMetadata != null && rawMetadata.isObject()
                 ? (ObjectNode) rawMetadata.deepCopy() : JSON.createObjectNode();
+        ObjectNode originalMetadata = metadata.deepCopy();
         ResourceFetchInput input;
         try {
-            input = plugins.beforeResource(uri, metadata, request.principal(), serverScopeId(), "model");
+            input = plugins.beforeResource(uri, metadata, request.principal(), serverScopeId(), audience);
         } catch (PluginExecutionException e) {
             throw pluginFailure(e);
         }
 
-        // A plugin may rewrite the URI, but never the authorization decision: a changed URI is resolved again
-        // through the same Layer-1 visibility and server-scope policy before any local/upstream content is read.
+        validateResourcePluginMetadata(originalMetadata, input.metadata());
+
+        if ("app".equals(audience) && !input.uri().equals(uri)) {
+            // The View/app session is authorized for the exact resource URI that minted it. Rebinding a read here
+            // would make discovery/session validation and content execution disagree about the resource identity.
+            throw new McpServiceException(-32003, "AppBridge resource identity changed by plugin policy");
+        }
+        // Model-facing MCP reads may rewrite the URI, but never the authorization decision: a changed URI is resolved
+        // again through the same Layer-1 visibility and server-scope policy before any local/upstream content is read.
         ResolvedResource effective = input.uri().equals(uri) ? original : resolveResource(input.uri(), request);
         ObjectNode forwarded = params != null && params.isObject() ? (ObjectNode) params.deepCopy() : JSON.createObjectNode();
         forwarded.put("uri", input.uri());
         forwarded.set("_meta", input.metadata().deepCopy());
-        JsonNode result = effective.local() != null
-                ? readLocalResource(effective.local())
-                : upstream.invoke(gateway(effective.federated().gatewayId()), "resources/read", input.uri(), forwarded, request);
+        JsonNode result;
+        if (appRoute != null && appRoute.linkedGateway() != null) {
+            result = upstream.invoke(appRoute.linkedGateway(), "resources/read", input.uri(), forwarded, request);
+        } else {
+            result = effective.local() != null
+                    ? readLocalResource(effective.local())
+                    : upstream.invoke(gateway(effective.federated().gatewayId()), "resources/read", input.uri(), forwarded, request);
+        }
+        JsonNode upstreamOrLocal = result == null ? null : result.deepCopy();
         try {
-            return plugins.afterResource(input.uri(), result, request.principal(), serverScopeId(), "model");
+            JsonNode finalResult = plugins.afterResource(
+                    input.uri(), result, request.principal(), serverScopeId(), audience);
+            boolean requestTransformed = !input.uri().equals(uri) || !input.metadata().equals(originalMetadata);
+            boolean resultTransformed = !java.util.Objects.equals(upstreamOrLocal, finalResult);
+            return privateCacheIfTransformed(
+                    finalResult, requestTransformed || resultTransformed || "app".equals(audience));
         } catch (PluginExecutionException e) {
             throw pluginFailure(e);
         }
@@ -417,7 +590,11 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
     @Override
     public JsonNode getPrompt(String name, JsonNode params, GatewayRequest request) throws Exception {
         requirePermission(request.principal(), "prompts.read");
+        Map<String, GatewayRecord> enabledGateways = enabledGateways();
         List<PromptRecord> federated = store.findPromptsByName(name).stream()
+                .filter(PromptRecord::enabled)
+                .filter(value -> gatewayAllows(
+                        enabledGateways, value.gatewayId(), request.principal(), "prompts.read"))
                 .filter(value -> inServer(value.id(), EntityKind.PROMPT))
                 .filter(value -> PermissionPolicy.can(request.principal(), "prompts.read", value.visibility(), value.teamId(), value.ownerId()))
                 .toList();
@@ -431,11 +608,16 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
             throw new McpServiceException(-32602, "Prompt arguments must be an object");
         }
         JsonNode arguments = rawArguments != null && rawArguments.isObject() ? rawArguments : JSON.createObjectNode();
+        JsonNode promptArguments = local.isPresent() ? local.get().arguments() : federated.getFirst().arguments();
+        validatePromptInvocationArguments(arguments, promptArguments, -32602,
+                "Prompt arguments do not satisfy the advertised prompt definition");
         try {
             arguments = plugins.beforePrompt(name, arguments, request.principal(), serverScopeId(), "model");
         } catch (PluginExecutionException e) {
             throw pluginFailure(e);
         }
+        validatePromptInvocationArguments(arguments, promptArguments, -32603,
+                "Prompt plugin produced arguments that violate the advertised prompt definition");
         ObjectNode forwarded = params != null && params.isObject() ? (ObjectNode) params.deepCopy() : JSON.createObjectNode();
         forwarded.put("name", name);
         forwarded.set("arguments", arguments.deepCopy());
@@ -449,8 +631,112 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         }
     }
 
+    static void validatePromptInvocationArguments(
+            JsonNode arguments, JsonNode promptArguments, int errorCode, String prefix) throws McpServiceException {
+        if (arguments == null || !arguments.isObject()) {
+            throw new McpServiceException(errorCode, prefix + ": arguments must be an object");
+        }
+        Iterator<Map.Entry<String, JsonNode>> values = arguments.fields();
+        while (values.hasNext()) {
+            Map.Entry<String, JsonNode> entry = values.next();
+            if (!entry.getValue().isTextual()) {
+                throw new McpServiceException(
+                        errorCode, prefix + ": argument " + entry.getKey() + " must be a string");
+            }
+        }
+        if (promptArguments == null || !promptArguments.isArray()) return;
+        for (JsonNode definition : promptArguments) {
+            if (definition == null || !definition.isObject()
+                    || !definition.path("required").asBoolean(false)) continue;
+            String requiredName = definition.path("name").asText("");
+            if (!requiredName.isEmpty() && !arguments.has(requiredName)) {
+                throw new McpServiceException(
+                        errorCode, prefix + ": missing required argument " + requiredName);
+            }
+        }
+    }
+
+    static JsonNode privateCacheIfTransformed(JsonNode result, boolean transformed) {
+        if (!transformed || !(result instanceof ObjectNode object)
+                || !"complete".equals(object.path("resultType").asText("complete"))
+                || !"public".equals(object.path("cacheScope").asText())) {
+            return result;
+        }
+        ObjectNode copy = object.deepCopy();
+        copy.put("cacheScope", "private");
+        return copy;
+    }
+
+    private AppResourceRoute resolveAppResource(String uri, GatewayRequest request) throws Exception {
+        ResolvedResource explicit = null;
+        try {
+            explicit = resolveResource(uri, request);
+        } catch (McpServiceException missing) {
+            if (missing.code() != -32602) throw missing;
+        }
+
+        // Tool linkage is only a compatibility route for resources genuinely omitted from that Gateway's catalog.
+        // If a Gateway has any ResourceRecord for this URI (including disabled/inactive rows), normal explicit
+        // resource/server association remains authoritative and the Tool must not bypass it.
+        java.util.HashSet<String> cataloguedGatewayIds = new java.util.HashSet<>();
+        for (ResourceRecord known : store.findResourcesByUri(uri, true)) {
+            cataloguedGatewayIds.add(known.gatewayId());
+        }
+
+        Map<String, GatewayRecord> enabledGateways = enabledGateways();
+        java.util.LinkedHashSet<String> candidateGatewayIds = new java.util.LinkedHashSet<>();
+        for (ToolRecord tool : appResourceLinkTools()) {
+            if (!tool.enabled()
+                    || !gatewayAllows(enabledGateways, tool.gatewayId(), request.principal(), "resources.read")) continue;
+            if (cataloguedGatewayIds.contains(tool.gatewayId())) continue;
+            if (!inServer(tool.id(), EntityKind.TOOL)) continue;
+            if (!PermissionPolicy.can(request.principal(), "resources.read",
+                    tool.visibility(), tool.teamId(), tool.ownerId())) continue;
+            ObjectNode extensionMetadata = federatedExtensionMetadata(tool);
+            try {
+                mcpApps.validateToolExtensionMetadata(extensionMetadata);
+            } catch (IllegalArgumentException malformed) {
+                continue;
+            }
+            JsonNode ui = extensionMetadata.get(McpAppsPolicy.EXTENSION_ID);
+            if (ui == null || !ui.isObject()) continue;
+            JsonNode resourceUri = ui.get("resourceUri");
+            if (resourceUri == null || !resourceUri.isTextual() || !uri.equals(resourceUri.asText())) continue;
+            candidateGatewayIds.add(tool.gatewayId());
+        }
+
+        java.util.LinkedHashMap<String, GatewayRecord> linkedGateways = new java.util.LinkedHashMap<>();
+        for (String gatewayId : candidateGatewayIds) {
+            GatewayRecord candidate = gateway(gatewayId);
+            if (PermissionPolicy.can(request.principal(), "resources.read",
+                    candidate.visibility(), candidate.teamId(), candidate.ownerId())) {
+                linkedGateways.put(gatewayId, candidate);
+            }
+        }
+
+        if (explicit != null) {
+            requireExactlyOne(1 + linkedGateways.size(), "resource", uri);
+            return new AppResourceRoute(explicit, null);
+        }
+        requireExactlyOne(linkedGateways.size(), "resource", uri);
+        return new AppResourceRoute(null, linkedGateways.values().iterator().next());
+    }
+
+    private Iterable<ToolRecord> appResourceLinkTools() throws Exception {
+        if (serverScope == null) return store.listTools();
+        java.util.ArrayList<ToolRecord> result = new java.util.ArrayList<>(serverScope.toolIds().size());
+        for (String toolId : serverScope.toolIds()) {
+            store.getTool(toolId).ifPresent(result::add);
+        }
+        return result;
+    }
+
     private ResolvedResource resolveResource(String uri, GatewayRequest request) throws Exception {
+        Map<String, GatewayRecord> enabledGateways = enabledGateways();
         List<ResourceRecord> federated = store.findResourcesByUri(uri).stream()
+                .filter(ResourceRecord::enabled)
+                .filter(value -> gatewayAllows(
+                        enabledGateways, value.gatewayId(), request.principal(), "resources.read"))
                 .filter(value -> inServer(value.id(), EntityKind.RESOURCE))
                 .filter(value -> PermissionPolicy.can(request.principal(), "resources.read", value.visibility(), value.teamId(), value.ownerId()))
                 .toList();
@@ -472,6 +758,9 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         content.put("uri", resource.uri());
         if (resource.mimeType() != null) content.put("mimeType", resource.mimeType());
         content.put("text", resource.content() == null ? "" : resource.content());
+        ObjectNode extensionMetadata = McpAppsMetadataNormalizer.normalize(resource.extensionMetadata(), null);
+        JsonNode ui = extensionMetadata.get(McpAppsPolicy.EXTENSION_ID);
+        if (ui != null && ui.isObject()) content.putObject("_meta").set("ui", ui.deepCopy());
         return result;
     }
 
@@ -545,16 +834,109 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
     }
     private String serverScopeId() { return serverScope == null ? null : serverScope.id(); }
 
-    private Set<String> enabledGatewayIds() throws Exception {
-        java.util.LinkedHashSet<String> result = new java.util.LinkedHashSet<>();
-        for (GatewayRecord gateway : store.listGateways()) if (gateway.enabled()) result.add(gateway.id());
-        return Set.copyOf(result);
+    private Map<String, GatewayRecord> enabledGateways() throws Exception {
+        java.util.LinkedHashMap<String, GatewayRecord> result = new java.util.LinkedHashMap<>();
+        for (GatewayRecord gateway : store.listGateways()) {
+            if (gateway.enabled()) result.put(gateway.id(), gateway);
+        }
+        return Map.copyOf(result);
+    }
+
+    static boolean gatewayAllows(
+            Map<String, GatewayRecord> enabledGateways, String gatewayId, Principal principal, String permission) {
+        GatewayRecord gateway = enabledGateways == null ? null : enabledGateways.get(gatewayId);
+        return gateway != null && PermissionPolicy.can(
+                principal, permission, gateway.visibility(), gateway.teamId(), gateway.ownerId());
     }
 
     private GatewayRecord gateway(String gatewayId) throws Exception {
         GatewayRecord gateway = store.getGateway(gatewayId).orElseThrow(() -> new McpServiceException(-32603, "Registered backend no longer exists"));
         if (!gateway.enabled()) throw new McpServiceException(-32601, "Backend gateway is disabled");
         return gateway;
+    }
+
+    static ArrayNode withoutAmbiguous(ArrayNode candidates, String key) {
+        java.util.HashMap<String, Integer> counts = new java.util.HashMap<>();
+        for (JsonNode candidate : candidates) {
+            JsonNode value = candidate == null ? null : candidate.get(key);
+            if (value != null && value.isTextual()) counts.merge(value.asText(), 1, Integer::sum);
+        }
+        ArrayNode result = JSON.createArrayNode();
+        for (JsonNode candidate : candidates) {
+            JsonNode value = candidate == null ? null : candidate.get(key);
+            if (value != null && value.isTextual() && counts.getOrDefault(value.asText(), 0) == 1) {
+                result.add(candidate.deepCopy());
+            }
+        }
+        return result;
+    }
+
+    static void validateGeneratedToolArguments(
+            ObjectNode definition, JsonNode arguments, String provider) throws McpServiceException {
+        JsonNode schema = definition == null ? null : definition.get("inputSchema");
+        BoundedJsonSchemaValidator.Validation validation = LOCAL_SCHEMA_VALIDATOR.validate(schema, arguments);
+        if (!validation.valid()) {
+            throw new McpServiceException(-32602,
+                    provider + " tool arguments do not satisfy inputSchema: " + validation.summary());
+        }
+    }
+
+    static void validateFederatedToolOutput(
+            ToolRecord tool, JsonNode upstreamResult, JsonNode finalResult) throws McpServiceException {
+        JsonNode schema = tool == null ? null : tool.outputSchema();
+        if (schema == null || schema.isNull()) return;
+        if (finalResult == null || !finalResult.isObject()) {
+            throw new McpServiceException(-32603, "Federated Tool result must be an object");
+        }
+        String resultType = finalResult.path("resultType").asText("complete");
+        if (!"complete".equals(resultType) || finalResult.path("isError").asBoolean(false)) return;
+
+        JsonNode structured = finalResult.get("structuredContent");
+        if (structured == null) {
+            throw new McpServiceException(-32603,
+                    "Federated Tool result with outputSchema must contain structuredContent");
+        }
+
+        BoundedJsonSchemaValidator.Validation schemaSupport = LOCAL_SCHEMA_VALIDATOR.validateSchema(schema);
+        if (!schemaSupport.valid()) {
+            JsonNode original = upstreamResult == null ? null : upstreamResult.get("structuredContent");
+            if (!java.util.Objects.equals(original, structured)) {
+                throw new McpServiceException(-32603,
+                        "Plugin transformed federated structuredContent but Clever cannot safely validate the "
+                                + "declared outputSchema: " + schemaSupport.summary());
+            }
+            return;
+        }
+
+        BoundedJsonSchemaValidator.Validation validation = LOCAL_SCHEMA_VALIDATOR.validate(schema, structured);
+        if (!validation.valid()) {
+            throw new McpServiceException(-32603,
+                    "Federated Tool result violates outputSchema: " + validation.summary());
+        }
+    }
+
+    static void validateLocalToolOutput(LocalToolRecord tool, JsonNode result) throws McpServiceException {
+        JsonNode schema = tool == null ? null : tool.outputSchema();
+        validateGeneratedToolOutput(schema, result, "Local");
+    }
+
+    static void validateGeneratedToolOutput(JsonNode schema, JsonNode result, String provider)
+            throws McpServiceException {
+        if (schema == null || schema.isNull()) return;
+        if (result == null || !result.isObject()) {
+            throw new McpServiceException(-32603, provider + " Tool result must be an object");
+        }
+        if (result.path("isError").asBoolean(false)) return;
+        if (!result.has("structuredContent")) {
+            throw new McpServiceException(-32603,
+                    provider + " Tool result with outputSchema must contain structuredContent");
+        }
+        BoundedJsonSchemaValidator.Validation validation =
+                LOCAL_SCHEMA_VALIDATOR.validate(schema, result.get("structuredContent"));
+        if (!validation.valid()) {
+            throw new McpServiceException(-32603,
+                    provider + " Tool result violates outputSchema: " + validation.summary());
+        }
     }
 
     private static void requirePermission(Principal principal, String permission) throws McpServiceException {
@@ -567,18 +949,20 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
     }
 
     private static ObjectNode toolJson(ToolRecord tool) {
-        ObjectNode node = JSON.createObjectNode(); node.put("name", tool.name());
-        if (tool.description() != null) node.put("description", tool.description()); node.set("inputSchema", tool.inputSchema());
-        if (tool.outputSchema() != null) node.set("outputSchema", tool.outputSchema());
-        if (tool.annotations() != null) node.set("annotations", tool.annotations());
-        if (tool.meta() != null) node.set("_meta", tool.meta());
-        setExtensionMetadata(node, null, tool.meta());
+        ObjectNode node = descriptorBase(tool.descriptor());
+        node.put("name", tool.name());
+        putOrRemoveText(node, "description", tool.description());
+        node.set("inputSchema", tool.inputSchema().deepCopy());
+        setOrRemove(node, "outputSchema", tool.outputSchema());
+        setOrRemove(node, "annotations", tool.annotations());
+        setOrRemove(node, "_meta", tool.meta());
+        setExtensionMetadata(node, node.get("extensionMetadata"), tool.meta());
         return node;
     }
 
     private static ObjectNode grpcToolResult(JsonNode payload) {
         JsonNode value = payload == null ? JSON.nullNode() : payload;
-        ObjectNode result = JSON.createObjectNode();
+        ObjectNode result = JSON.createObjectNode().put("resultType", "complete");
         ObjectNode content = result.putArray("content").addObject();
         content.put("type", "text");
         String text = value.isTextual() ? value.asText() : value.toString();
@@ -590,7 +974,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
 
     private static ObjectNode grpcToolFailure(String statusCode) {
         String status = statusCode == null || statusCode.isBlank() ? "UNKNOWN" : statusCode;
-        ObjectNode result = JSON.createObjectNode();
+        ObjectNode result = JSON.createObjectNode().put("resultType", "complete");
         ObjectNode content = result.putArray("content").addObject();
         content.put("type", "text");
         content.put("text", "gRPC call failed with status " + status);
@@ -614,7 +998,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         JsonNode parsed;
         try { parsed = raw.isBlank() ? JSON.nullNode() : JSON.readTree(raw); }
         catch (Exception e) { parsed = JSON.getNodeFactory().textNode(raw); }
-        ObjectNode result = JSON.createObjectNode();
+        ObjectNode result = JSON.createObjectNode().put("resultType", "complete");
         ObjectNode content = result.putArray("content").addObject();
         content.put("type", "text");
         content.put("text", parsed.isTextual() ? parsed.asText() : parsed.toString());
@@ -677,18 +1061,43 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
     }
 
     private static ObjectNode resourceJson(ResourceRecord resource) {
-        ObjectNode node = JSON.createObjectNode(); node.put("uri", resource.uri()); if (resource.name() != null) node.put("name", resource.name());
-        if (resource.description() != null) node.put("description", resource.description()); if (resource.mimeType() != null) node.put("mimeType", resource.mimeType());
-        if (resource.meta() != null) node.set("_meta", resource.meta());
-        setExtensionMetadata(node, null, resource.meta());
+        ObjectNode node = descriptorBase(resource.descriptor());
+        node.put("uri", resource.uri());
+        node.put("name", resource.name() == null ? resource.uri() : resource.name());
+        putOrRemoveText(node, "description", resource.description());
+        putOrRemoveText(node, "mimeType", resource.mimeType());
+        setOrRemove(node, "_meta", resource.meta());
+        setExtensionMetadata(node, node.get("extensionMetadata"), resource.meta());
         return node;
     }
 
     private static ObjectNode resourceJson(LocalResourceRecord resource) {
-        ObjectNode node = JSON.createObjectNode(); node.put("uri", resource.uri()); if (resource.name() != null) node.put("name", resource.name());
+        ObjectNode node = JSON.createObjectNode();
+        node.put("uri", resource.uri());
+        node.put("name", resource.name() == null ? resource.uri() : resource.name());
         if (resource.description() != null) node.put("description", resource.description()); if (resource.mimeType() != null) node.put("mimeType", resource.mimeType());
         setExtensionMetadata(node, resource.extensionMetadata(), null);
         return node;
+    }
+
+    private static ObjectNode federatedExtensionMetadata(ToolRecord tool) {
+        JsonNode existing = tool != null && tool.descriptor() instanceof ObjectNode object
+                ? object.get("extensionMetadata") : null;
+        return McpAppsMetadataNormalizer.normalize(existing, tool == null ? null : tool.meta());
+    }
+
+    private static ObjectNode descriptorBase(JsonNode descriptor) {
+        return descriptor instanceof ObjectNode object ? object.deepCopy() : JSON.createObjectNode();
+    }
+
+    private static void setOrRemove(ObjectNode object, String field, JsonNode value) {
+        if (value == null || value.isNull() || value.isMissingNode()) object.remove(field);
+        else object.set(field, value.deepCopy());
+    }
+
+    private static void putOrRemoveText(ObjectNode object, String field, String value) {
+        if (value == null) object.remove(field);
+        else object.put(field, value);
     }
 
     private static void setExtensionMetadata(ObjectNode descriptor, JsonNode existing, JsonNode meta) {
@@ -697,8 +1106,16 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
     }
 
     private static ObjectNode promptJson(PromptRecord prompt) {
-        ObjectNode node = JSON.createObjectNode(); node.put("name", prompt.name()); if (prompt.description() != null) node.put("description", prompt.description());
-        node.set("arguments", prompt.arguments()); if (prompt.meta() != null) node.set("_meta", prompt.meta()); return node;
+        ObjectNode node = descriptorBase(prompt.descriptor());
+        node.put("name", prompt.name());
+        putOrRemoveText(node, "description", prompt.description());
+        if (prompt.arguments() != null && prompt.arguments().isArray()) {
+            node.set("arguments", prompt.arguments().deepCopy());
+        } else {
+            node.remove("arguments");
+        }
+        setOrRemove(node, "_meta", prompt.meta());
+        return node;
     }
 
     private static ObjectNode promptJson(LocalPromptRecord prompt) {
@@ -715,6 +1132,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
     }
 
     private record ResolvedResource(ResourceRecord federated, LocalResourceRecord local) {}
+    private record AppResourceRoute(ResolvedResource resource, GatewayRecord linkedGateway) {}
 
     private enum ToolAudience { MODEL, APP }
     private enum EntityKind { TOOL, RESOURCE, PROMPT, A2A, GRPC }
