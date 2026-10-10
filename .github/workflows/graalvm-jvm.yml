@@ -1,0 +1,66 @@
+name: GraalVM 25 JVM and Native Static Checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  jvm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6 (Node 24)
+        with:
+          persist-credentials: false
+
+      - name: Set up GraalVM 25.4
+        uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173 # v1
+        with:
+          version: '25.4'
+          distribution: graalvm
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          cache: maven
+
+      - name: Verify GraalVM JVM toolchain
+        run: |
+          java -version
+          mvn -version
+
+      - name: Validate executable script modes
+        run: |
+          for script in \
+            scripts/check-native-image-metadata.sh \
+            scripts/check-native-image-dynamic-features.py \
+            scripts/build-native.sh \
+            scripts/smoke-native.sh; do
+            mode=$(git ls-files --stage -- "$script" | cut -d ' ' -f 1)
+            if [ "$mode" != "100755" ] || [ ! -x "$script" ]; then
+              echo "::error file=$script::expected git mode 100755 (executable), got ${mode:-missing}"
+              exit 1
+            fi
+          done
+
+      # Closed-world preflight does not compile a native executable.
+      - name: Check Native Image metadata and dynamic-feature inventory
+        run: |
+          ./scripts/check-native-image-metadata.sh
+          ./scripts/check-native-image-dynamic-features.py
+          python3 scripts/check-native-transport-dependencies.py
+
+      - name: Verify HTTP/3 and RC release contracts (stdlib only)
+        run: |
+          python3 -m unittest discover -s scripts/tests -p 'test_*.py'
+          sh -n scripts/smoke-native.sh
+      - name: Run full JVM suite on GraalVM 25
+        run: mvn -B -ntp test

@@ -97,7 +97,72 @@ public final class JdbcSchemaMigrator {
                                 JdbcSchemaMigrator.this::createAppBridgeSessionTable),
                         new JdbcMigration(9, "MCP Apps AppBridge expiry index", connection ->
                                 ensureIndex(connection, "idx_clever_appbridge_expiry",
-                                        "clever_appbridge_session", false, "expires_at")));
+                                        "clever_appbridge_session", false, "expires_at")),
+                        new JdbcMigration(10, "expired Task cleanup indexes", connection -> {
+                            ensureIndex(connection, "idx_clever_provider_task_expiry",
+                                    "clever_provider_task_binding", false, "expires_at", "id");
+                            ensureIndex(connection, "idx_clever_task_expiry",
+                                    "clever_task_binding", false, "expires_at", "id");
+                        }),
+                        new JdbcMigration(11, "complete federated MCP catalog descriptors", connection -> {
+                            ensureColumn(connection, "clever_tool", "descriptor_json", dialect.largeTextType());
+                            ensureColumn(connection, "clever_resource", "descriptor_json", dialect.largeTextType());
+                            ensureColumn(connection, "clever_prompt", "descriptor_json", dialect.largeTextType());
+                        }),
+                        new JdbcMigration(12, "MySQL federated MCP catalog large JSON payloads",
+                                JdbcSchemaMigrator.this::widenFederatedCatalogJsonColumns),
+                        new JdbcMigration(13, "pin asynchronous task source entity versions", connection -> {
+                            ensureColumn(connection, "clever_task_binding", "source_entity_version", "BIGINT");
+                            ensureColumn(connection, "clever_provider_task_binding", "source_entity_version", "BIGINT");
+                        }),
+                        new JdbcMigration(14, "serialize notification journal publication",
+                                JdbcSchemaMigrator::createNotificationPublishFenceTable),
+                        new JdbcMigration(15, "transactional notification outbox",
+                                JdbcSchemaMigrator.this::createNotificationOutboxTable),
+                        new JdbcMigration(16, "journal retention tracks publication time", connection -> {
+                            ensureColumn(connection, "clever_notification_event", "published_at",
+                                    "BIGINT NOT NULL DEFAULT 0");
+                            try (PreparedStatement ps = connection.prepareStatement(
+                                    "UPDATE clever_notification_event SET published_at=created_at WHERE published_at=0")) {
+                                ps.executeUpdate();
+                            }
+                            ensureIndex(connection, "idx_clever_notification_published",
+                                    "clever_notification_event", false, "published_at");
+                        }),
+                        new JdbcMigration(17, "defer poison notification outbox rows", connection -> {
+                            ensureColumn(connection, "clever_notification_outbox", "dispatch_attempts",
+                                    "INTEGER NOT NULL DEFAULT 0");
+                            ensureColumn(connection, "clever_notification_outbox", "next_attempt_at",
+                                    "BIGINT NOT NULL DEFAULT 0");
+                            ensureColumn(connection, "clever_notification_outbox", "last_error",
+                                    "VARCHAR(1024)");
+                            try (PreparedStatement ps = connection.prepareStatement(
+                                    "UPDATE clever_notification_outbox "
+                                            + "SET next_attempt_at=created_at WHERE next_attempt_at=0")) {
+                                ps.executeUpdate();
+                            }
+                            ensureIndex(connection, "idx_clever_notification_outbox_due",
+                                    "clever_notification_outbox", false, "next_attempt_at", "id");
+                        }),
+                        new JdbcMigration(18, "optimize notification journal retention batches", connection ->
+                                ensureIndex(connection, "idx_clever_notification_retention_due",
+                                        "clever_notification_event", false, "published_at", "sequence")),
+                        new JdbcMigration(19, "redact historical notification poison details", connection -> {
+                            try (PreparedStatement ps = connection.prepareStatement(
+                                    "UPDATE clever_notification_outbox "
+                                            + "SET last_error='redacted' "
+                                            + "WHERE last_error IS NOT NULL AND last_error<>''")) {
+                                ps.executeUpdate();
+                            }
+                        }),
+                        new JdbcMigration(20, "fence asynchronous task runtime snapshots", connection -> {
+                            ensureColumn(connection, "clever_task_binding", "upstream_updated_at", "BIGINT");
+                            ensureColumn(connection, "clever_provider_task_binding", "upstream_updated_at", "BIGINT");
+                        }),
+                        new JdbcMigration(21, "preserve asynchronous task runtime version precision", connection -> {
+                            addTaskRuntimeVersionPrecision(connection, "clever_task_binding");
+                            addTaskRuntimeVersionPrecision(connection, "clever_provider_task_binding");
+                        }));
             }
         };
     }
@@ -238,6 +303,46 @@ public final class JdbcSchemaMigrator {
         }
     }
 
+    private static void createNotificationPublishFenceTable(Connection connection) throws SQLException {
+        execute(connection, """
+                CREATE TABLE IF NOT EXISTS clever_notification_publish_fence (
+                  id INTEGER PRIMARY KEY
+                )
+                """);
+        insertHistoryRow(connection,
+                "INSERT INTO clever_notification_publish_fence(id) VALUES (?)",
+                ps -> ps.setInt(1, 1),
+                () -> notificationPublishFenceExists(connection));
+    }
+
+    private static boolean notificationPublishFenceExists(Connection connection) throws SQLException {
+        try (PreparedStatement ps = connection.prepareStatement(
+                "SELECT id FROM clever_notification_publish_fence WHERE id=1");
+             ResultSet rs = ps.executeQuery()) {
+            return rs.next();
+        }
+    }
+
+    private void createNotificationOutboxTable(Connection connection) throws SQLException {
+        execute(connection, ("""
+                CREATE TABLE IF NOT EXISTS clever_notification_outbox (
+                  id %s,
+                  event_type VARCHAR(64) NOT NULL,
+                  required_permission VARCHAR(128) NOT NULL,
+                  visibility VARCHAR(16) NOT NULL,
+                  team_id VARCHAR(64),
+                  owner_id VARCHAR(64),
+                  subject_id VARCHAR(512),
+                  gateway_id VARCHAR(36),
+                  entity_id VARCHAR(64),
+                  entity_key_enc TEXT,
+                  server_ids_json TEXT NOT NULL,
+                  payload_enc TEXT,
+                  created_at BIGINT NOT NULL
+                )
+                """).formatted(dialect.generatedBigintPrimaryKey()));
+    }
+
     private void createAppBridgeSessionTable(Connection connection) throws SQLException {
         execute(connection, """
                 CREATE TABLE IF NOT EXISTS clever_appbridge_session (
@@ -330,17 +435,18 @@ public final class JdbcSchemaMigrator {
                   version BIGINT NOT NULL
                 )
                 """);
-        sql.add("""
+        sql.add(("""
                 CREATE TABLE IF NOT EXISTS clever_tool (
                   id VARCHAR(36) PRIMARY KEY,
                   gateway_id VARCHAR(36) NOT NULL,
                   name VARCHAR(512) NOT NULL,
                   name_hash CHAR(64) NOT NULL,
                   description TEXT,
-                  input_schema TEXT NOT NULL,
-                  output_schema TEXT,
-                  annotations TEXT,
-                  meta TEXT,
+                  input_schema %s NOT NULL,
+                  output_schema %s,
+                  annotations %s,
+                  meta %s,
+                  descriptor_json %s,
                   enabled BOOLEAN NOT NULL,
                   visibility VARCHAR(16) NOT NULL,
                   team_id VARCHAR(64),
@@ -350,8 +456,9 @@ public final class JdbcSchemaMigrator {
                   version BIGINT NOT NULL,
                   FOREIGN KEY(gateway_id) REFERENCES clever_gateway(id) ON DELETE CASCADE
                 )
-                """);
-        sql.add("""
+                """).formatted(dialect.largeTextType(), dialect.largeTextType(), dialect.largeTextType(),
+                        dialect.largeTextType(), dialect.largeTextType()));
+        sql.add(("""
                 CREATE TABLE IF NOT EXISTS clever_resource (
                   id VARCHAR(36) PRIMARY KEY,
                   gateway_id VARCHAR(36) NOT NULL,
@@ -360,7 +467,8 @@ public final class JdbcSchemaMigrator {
                   name VARCHAR(512),
                   description TEXT,
                   mime_type VARCHAR(255),
-                  meta TEXT,
+                  meta %s,
+                  descriptor_json %s,
                   enabled BOOLEAN NOT NULL,
                   visibility VARCHAR(16) NOT NULL,
                   team_id VARCHAR(64),
@@ -370,16 +478,17 @@ public final class JdbcSchemaMigrator {
                   version BIGINT NOT NULL,
                   FOREIGN KEY(gateway_id) REFERENCES clever_gateway(id) ON DELETE CASCADE
                 )
-                """);
-        sql.add("""
+                """).formatted(dialect.largeTextType(), dialect.largeTextType()));
+        sql.add(("""
                 CREATE TABLE IF NOT EXISTS clever_prompt (
                   id VARCHAR(36) PRIMARY KEY,
                   gateway_id VARCHAR(36) NOT NULL,
                   name VARCHAR(512) NOT NULL,
                   name_hash CHAR(64) NOT NULL,
                   description TEXT,
-                  arguments_json TEXT NOT NULL,
-                  meta TEXT,
+                  arguments_json %s NOT NULL,
+                  meta %s,
+                  descriptor_json %s,
                   enabled BOOLEAN NOT NULL,
                   visibility VARCHAR(16) NOT NULL,
                   team_id VARCHAR(64),
@@ -389,7 +498,7 @@ public final class JdbcSchemaMigrator {
                   version BIGINT NOT NULL,
                   FOREIGN KEY(gateway_id) REFERENCES clever_gateway(id) ON DELETE CASCADE
                 )
-                """);
+                """).formatted(dialect.largeTextType(), dialect.largeTextType(), dialect.largeTextType()));
         sql.add("""
                 CREATE TABLE IF NOT EXISTS clever_server (
                   id VARCHAR(36) PRIMARY KEY,
@@ -530,6 +639,7 @@ public final class JdbcSchemaMigrator {
                   source_method VARCHAR(128) NOT NULL,
                   source_name VARCHAR(512),
                   source_entity_id VARCHAR(36),
+                  source_entity_version BIGINT,
                   required_permission VARCHAR(128) NOT NULL,
                   visibility VARCHAR(16) NOT NULL,
                   team_id VARCHAR(64),
@@ -538,6 +648,9 @@ public final class JdbcSchemaMigrator {
                   created_at BIGINT NOT NULL,
                   expires_at BIGINT,
                   updated_at BIGINT NOT NULL,
+                  upstream_updated_at BIGINT,
+                  upstream_updated_at_seconds BIGINT,
+                  upstream_updated_at_nanos INTEGER,
                   poll_interval_ms BIGINT,
                   next_poll_at BIGINT,
                   status_fingerprint VARCHAR(128),
@@ -611,6 +724,64 @@ public final class JdbcSchemaMigrator {
         return List.copyOf(sql);
     }
 
+    private static void addTaskRuntimeVersionPrecision(Connection connection, String table)
+            throws SQLException {
+        ensureColumn(connection, table, "upstream_updated_at_seconds", "BIGINT");
+        ensureColumn(connection, table, "upstream_updated_at_nanos", "INTEGER");
+
+        ArrayList<String> ids = new ArrayList<>();
+        ArrayList<Long> millisValues = new ArrayList<>();
+        try (PreparedStatement select = connection.prepareStatement(
+                     "SELECT id,upstream_updated_at FROM " + table
+                             + " WHERE upstream_updated_at IS NOT NULL"
+                             + " AND (upstream_updated_at_seconds IS NULL OR upstream_updated_at_nanos IS NULL)");
+             ResultSet rows = select.executeQuery()) {
+            while (rows.next()) {
+                ids.add(rows.getString("id"));
+                millisValues.add(rows.getLong("upstream_updated_at"));
+            }
+        }
+
+        try (PreparedStatement update = connection.prepareStatement(
+                "UPDATE " + table
+                        + " SET upstream_updated_at_seconds=?,upstream_updated_at_nanos=?"
+                        + " WHERE id=?"
+                        + " AND (upstream_updated_at_seconds IS NULL OR upstream_updated_at_nanos IS NULL)")) {
+            for (int i = 0; i < ids.size(); i++) {
+                long millis = millisValues.get(i);
+                update.setLong(1, Math.floorDiv(millis, 1_000L));
+                update.setInt(2, (int) (Math.floorMod(millis, 1_000L) * 1_000_000L));
+                update.setString(3, ids.get(i));
+                update.addBatch();
+            }
+            update.executeBatch();
+        }
+    }
+
+    private void widenFederatedCatalogJsonColumns(Connection connection) throws SQLException {
+        // PostgreSQL TEXT is already an unbounded large-value type for Clever's bounded payload sizes.
+        // H2's TEXT is also large enough for development/test use. MySQL TEXT is limited to 64 KiB, while
+        // CLEVER_UPSTREAM_MAX_RESPONSE_BYTES defaults to 16 MiB, so the federated JSON columns must be LONGTEXT.
+        if (!"mysql".equalsIgnoreCase(dialect.id())) return;
+        String large = dialect.largeTextType();
+        alterMysqlColumn(connection, "clever_tool", "input_schema", large, false);
+        alterMysqlColumn(connection, "clever_tool", "output_schema", large, true);
+        alterMysqlColumn(connection, "clever_tool", "annotations", large, true);
+        alterMysqlColumn(connection, "clever_tool", "meta", large, true);
+        alterMysqlColumn(connection, "clever_tool", "descriptor_json", large, true);
+        alterMysqlColumn(connection, "clever_resource", "meta", large, true);
+        alterMysqlColumn(connection, "clever_resource", "descriptor_json", large, true);
+        alterMysqlColumn(connection, "clever_prompt", "arguments_json", large, false);
+        alterMysqlColumn(connection, "clever_prompt", "meta", large, true);
+        alterMysqlColumn(connection, "clever_prompt", "descriptor_json", large, true);
+    }
+
+    private static void alterMysqlColumn(
+            Connection connection, String table, String column, String type, boolean nullable) throws SQLException {
+        execute(connection, "ALTER TABLE " + table + " MODIFY COLUMN " + column + " " + type
+                + (nullable ? "" : " NOT NULL"));
+    }
+
     private void createProviderTaskBindingTable(Connection connection) throws SQLException {
         execute(connection, """
                 CREATE TABLE IF NOT EXISTS clever_provider_task_binding (
@@ -622,6 +793,7 @@ public final class JdbcSchemaMigrator {
                   source_method VARCHAR(128) NOT NULL,
                   source_name VARCHAR(1024),
                   source_entity_id VARCHAR(128),
+                  source_entity_version BIGINT,
                   required_permission VARCHAR(128) NOT NULL,
                   visibility VARCHAR(16) NOT NULL,
                   team_id VARCHAR(64),
@@ -630,6 +802,9 @@ public final class JdbcSchemaMigrator {
                   created_at BIGINT NOT NULL,
                   expires_at BIGINT,
                   updated_at BIGINT NOT NULL,
+                  upstream_updated_at BIGINT,
+                  upstream_updated_at_seconds BIGINT,
+                  upstream_updated_at_nanos INTEGER,
                   poll_interval_ms BIGINT,
                   next_poll_at BIGINT,
                   status_fingerprint VARCHAR(128),
@@ -818,8 +993,8 @@ public final class JdbcSchemaMigrator {
         }
     }
 
-    private static void ensureIndex(Connection connection, String index, String table, boolean unique,
-                                    String... columns) throws SQLException {
+    static void ensureIndex(Connection connection, String index, String table, boolean unique,
+                            String... columns) throws SQLException {
         if (indexExists(connection, table, index)) return;
         String sql = "CREATE " + (unique ? "UNIQUE " : "") + "INDEX " + index + " ON " + table
                 + "(" + String.join(",", columns) + ")";

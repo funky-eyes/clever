@@ -1,0 +1,132 @@
+#!/usr/bin/env python3
+"""Independent JVM-only GA artifact verification; never builds Native Image."""
+
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+import re
+import struct
+import sys
+import zipfile
+
+from verify_release_artifacts import EvidenceError, jar_main_class, read_manifest, sha256
+from verify_console_assets import AssetError, extract_assets
+
+EXPECTED_ANTD = "6.6.5"
+
+
+def verify_jvm_artifacts(directory: Path, *, sha: str, tree: str, version: str,
+                         netty_version: str, antd_version: str = EXPECTED_ANTD) -> None:
+    if not re.fullmatch(r"[0-9a-f]{40}", sha) or not re.fullmatch(r"[0-9a-f]{40}", tree):
+        raise EvidenceError("JVM RC SHA/tree must be exact lowercase 40-character hexadecimal")
+    if not re.fullmatch(r"[0-9A-Za-z][0-9A-Za-z.+-]{0,63}", version) or "SNAPSHOT" in version:
+        raise EvidenceError("JVM RC version must be frozen and path-safe")
+    if not re.fullmatch(r"4\.2\.\d+\.Final", netty_version):
+        raise EvidenceError("invalid Netty 4.2 release version")
+    if antd_version != EXPECTED_ANTD:
+        raise EvidenceError("JVM GA requires Ant Design 6.6.5")
+    jar_name = f"clever-core-{version}.jar"
+    manifest_name = "jvm-candidate.txt"
+    checksum_name = "jvm-checksums.sha256"
+    expected_files = {jar_name, manifest_name}
+    required = expected_files | {checksum_name}
+    actual = {entry.name for entry in directory.iterdir()}
+    if actual != required:
+        raise EvidenceError(f"JVM artifact directory mismatch: missing={sorted(required - actual)} "
+                            f"unexpected={sorted(actual - required)}")
+    for name in required:
+        file = directory / name
+        if file.is_symlink() or not file.is_file():
+            raise EvidenceError(f"JVM artifact must be a regular non-symlink file: {name}")
+
+    recorded: dict[str, str] = {}
+    for line in (directory / checksum_name).read_text(encoding="ascii").splitlines():
+        match = re.fullmatch(r"([0-9a-f]{64})  ([^/\\\r\n]+)", line)
+        if match is None:
+            raise EvidenceError("malformed JVM SHA-256 entry")
+        digest, name = match.groups()
+        if name in recorded:
+            raise EvidenceError("duplicate JVM checksum entry")
+        recorded[name] = digest
+    if set(recorded) != expected_files:
+        raise EvidenceError("JVM checksums must cover exactly the JAR and provenance")
+    for name, digest in recorded.items():
+        if sha256(directory / name) != digest:
+            raise EvidenceError(f"JVM SHA-256 mismatch: {name}")
+
+    provenance = read_manifest(directory / manifest_name)
+    identity = {
+        "sha": sha, "tree": tree, "version": version,
+        "runtime": "graalvm-25-jvm",
+        "netty_version": netty_version, "antd_version": antd_version,
+        "http3_probe_aioquic": "1.3.0",
+    }
+    for key, value in identity.items():
+        if provenance.get(key) != value:
+            raise EvidenceError(f"JVM release provenance mismatch: {key}")
+    for key in ("java", "maven", "runner_image", "postgres_image", "mysql_image"):
+        if not provenance.get(key):
+            raise EvidenceError(f"missing JVM release provenance: {key}")
+
+    try:
+        with zipfile.ZipFile(directory / jar_name) as archive:
+            if archive.testzip() is not None:
+                raise EvidenceError("JVM JAR CRC failure")
+            infos = archive.infolist()
+            manifest_entries = [entry for entry in infos
+                                if entry.filename.upper() == "META-INF/MANIFEST.MF"]
+            if (len(manifest_entries) != 1
+                    or manifest_entries[0].filename != "META-INF/MANIFEST.MF"):
+                raise EvidenceError("JVM JAR has ambiguous executable manifest")
+            if jar_main_class(archive.read(manifest_entries[0])) != "icu.funkye.clever.CleverApplication":
+                raise EvidenceError("JVM JAR has wrong Main-Class")
+            main_class = "icu/funkye/clever/CleverApplication.class"
+            classes = [entry for entry in infos if entry.filename == main_class and not entry.is_dir()]
+            if len(classes) != 1:
+                raise EvidenceError("JVM JAR is missing one main class")
+            with archive.open(classes[0]) as stream:
+                bytecode = stream.read(10)
+            if (len(bytecode) != 10 or bytecode[:4] != b"\xca\xfe\xba\xbe"
+                    or struct.unpack_from(">H", bytecode, 6)[0] != 69):
+                raise EvidenceError("JVM JAR main class is not Java 25 bytecode")
+            html = [entry for entry in infos if entry.filename == "static/index.html" and not entry.is_dir()]
+            if len(html) != 1:
+                raise EvidenceError("JVM JAR must embed the built management console")
+            source = archive.read(html[0])
+            if not source.startswith(b"<!doctype html>"):
+                raise EvidenceError("JVM JAR must embed the built management console")
+            try:
+                referenced = extract_assets(source)
+            except AssetError as exc:
+                raise EvidenceError("JVM JAR console asset manifest is invalid") from exc
+            for url in referenced:
+                filename = "static/" + url.removeprefix("/console/")
+                matches = [entry for entry in infos
+                           if entry.filename == filename and not entry.is_dir()]
+                if len(matches) != 1:
+                    raise EvidenceError(f"JVM JAR referenced frontend asset missing: {filename}")
+    except (zipfile.BadZipFile, KeyError, EOFError) as exc:
+        raise EvidenceError("JVM JAR is not a readable executable ZIP") from exc
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Verify standalone JVM RC artifacts")
+    parser.add_argument("--artifacts", type=Path, required=True)
+    parser.add_argument("--sha", required=True)
+    parser.add_argument("--tree", required=True)
+    parser.add_argument("--version", required=True)
+    parser.add_argument("--netty-version", required=True)
+    args = parser.parse_args()
+    try:
+        verify_jvm_artifacts(args.artifacts, sha=args.sha, tree=args.tree,
+                             version=args.version, netty_version=args.netty_version)
+    except (OSError, UnicodeError, EvidenceError) as exc:
+        print(f"JVM RC artifact verification FAILED: {exc}", file=sys.stderr)
+        return 1
+    print("JVM RC artifact verification PASSED: " + args.sha)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

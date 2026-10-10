@@ -1,0 +1,65 @@
+# JVM GA Release Runbook
+
+This document governs **GraalVM 25 JVM / shaded JAR GA only**. It does not claim Native Image GA.
+The independent `JVM Release Candidate` and original `Release Candidate` workflows guard different deliverables.
+
+**UI scope:** The current console exposes interactive login, bearer credentials and Gateway management. Migrating all of these widgets to Ant Design does not imply that every backend MCP/OAuth/A2A/Plugin API has a corresponding graphical page. Other management capabilities remain API-first until explicitly implemented and accepted.
+
+## Prerequisites
+
+1. Migrate the existing management console fully to Ant Design **6.6.5**.
+2. Commit the npm-generated `console/src/main/frontend/package-lock.json` and switch Maven's frontend install to `npm ci`. Verify a clean install with the exact Node/npm toolchain.
+3. Require both automatic jobs green on one exact SHA: `GraalVM 25 JVM and Native Static Checks` and `Storage Matrix`.
+4. Inspect **real runtime logs**, not just green workflow headings: MySQL 8.4/PostgreSQL, packaged GraalVM 25 `java -jar`, Netty QUIC/JNI, TLS + ALPN `h3`, HTTP/3 authenticated/anonymous behavior, JWT revocation, Local/Federated MCP and OpenAPI Tool calls.
+5. Finish and document release-grade upgrade, restart/recovery, failure-mode and configuration compatibility checks.
+
+## Freeze the version
+
+After these prerequisites, freeze the four Maven reactor POMs (root, dependencies, console and core) at `0.3.41`. Update README development version examples. No reactor POM may retain `-SNAPSHOT`.
+Create a canonical single-parent commit from the final validated tree as specified in `docs/release-candidate.md`. Re-run both automatic JVM workflows on the canonical SHA.
+
+Start the independent JVM RC gate **only after both automatic checks are green on the canonical SHA**. Prefer an annotated `jvm-rc-0.3.41-<SHA>` tag on that exact canonical commit. Do not tag an unverified development SHA or attempt RC with a SNAPSHOT Maven version.
+
+If the GitHub integration cannot create annotated tags, the JVM RC workflow also supports a **one-shot candidate branch** named `jvm-rc-0.3.41-<CANONICAL_SHA>`, created at the exact canonical commit. It verifies both the frozen Maven version and the exact checked-out commit against the ref name. A branch repointed to any other SHA fails the identity check. Use **either** the tag **or** the branch for a candidate, never both, to avoid duplicate full JVM acceptance. The branch is an RC execution ref, **not** a release tag; an annotated `v0.3.41` tag is still required for GA publication.
+
+The RC identity preflight reads checked-out POM XML and Git ref metadata using Python's standard library, avoiding network-dependent Maven Help Plugin resolution before acceptance. The later full Maven test and package steps still validate the real GraalVM 25 reactor.
+
+## Exact JVM candidate gate
+
+`.github/workflows/jvm-release-candidate.yml` performs:
+
+- Exact SHA, tag identity, frozen Maven version and Netty dependency-policy validation
+- Full GraalVM 25 Maven tests against real PostgreSQL and MySQL services
+- Reuse of packaged shaded JVM JAR built from the exact candidate
+- A fresh MySQL database and ephemeral JWT/QUIC/bootstrap credentials
+- `scripts/smoke-native.sh` with `CLEVER_SMOKE_RUNTIME=jvm`, exercising HTTPS, QUIC/JNI, HTTP/3 ALPN h3, JWT revocation, authenticated and anonymous MCP, Local/Federated MCP Tool execution and OpenAPI
+- Real HTTPS 200 /console/ plus independently fetched Vite JS/CSS assets with correct MIME types
+- **Release-only restart** of the same JAR against the same populated MySQL schema, confirming persisted Gateway, Local Tool and OpenAPI Tool records and a 401 for anonymous management requests
+- Unchanged tracked sources and independent JAR/checksum/provenance verification
+
+The workflow **must not run Native Image** or package any native executable. The later Native GA workflow stays separate.
+
+## Artifacts and promotion
+
+Exact uploaded JVM RC artifacts consist of only:
+
+- `clever-core-0.3.41.jar`
+- `jvm-candidate.txt` — SHA, tree, frozen Maven version, JVM runtime, Netty and Ant Design 6.6.5 versions, pinned HTTP/3 probe and toolchains/DB images
+- `jvm-checksums.sha256` — digests for the JAR and provenance
+
+After downloading the exact run's files, independently verify:
+
+```bash
+python3 scripts/verify_jvm_release_artifacts.py \
+  --artifacts release-artifacts \
+  --sha "$CANONICAL_SHA" \
+  --tree "$CANONICAL_TREE" \
+  --version 0.3.41 \
+  --netty-version 4.2.19.Final
+```
+
+The verifier rejects unexpected files, symlinks, missing checksums, wrong identity, duplicate provenance, invalid Java 25 entry point, missing bundled console assets and frontend-version mismatch. Offline checks **supplement** live JVM runtime acceptance.
+
+Verify the Actions artifact SHA-256 digest. Only after all checks pass, fast-forward `main` to the exact canonical SHA, tag `v0.3.41`, and publish the **same uploaded JVM JAR without rebuilding it**.
+
+Native Image ships only after its separate exact-candidate Native build and runtime gate passes. The JVM GA release must not claim that evidence.

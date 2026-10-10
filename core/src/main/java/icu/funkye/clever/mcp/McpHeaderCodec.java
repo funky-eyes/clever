@@ -2,6 +2,7 @@ package icu.funkye.clever.mcp;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import icu.funkye.clever.routing.GatewayRequest;
+import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
@@ -10,6 +11,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -45,7 +47,13 @@ public final class McpHeaderCodec {
         }
         for (Binding binding : bindings) {
             JsonNode value = valueAt(arguments, binding.path());
-            String rawActual = request.header("mcp-param-" + binding.headerName());
+            String headerName = "mcp-param-" + binding.headerName();
+            List<String> actualValues = request.headerValues(headerName);
+            if (actualValues.size() > 1) {
+                throw new McpServiceException(McpRequestValidator.HEADER_MISMATCH,
+                        "Mcp-Param-" + binding.headerName() + " must appear at most once");
+            }
+            String rawActual = actualValues.isEmpty() ? null : actualValues.getFirst();
             if (value == null || value.isNull()) {
                 if (rawActual != null) {
                     throw new McpServiceException(McpRequestValidator.HEADER_MISMATCH,
@@ -71,6 +79,80 @@ public final class McpHeaderCodec {
         }
     }
 
+    /**
+     * Build the trusted transport view for an AppBridge-originated tool call.
+     *
+     * <p>The View sends JSON-RPC arguments to the Host; it is not the MCP HTTP transport peer and therefore must
+     * not be trusted to provide SEP-2243 {@code Mcp-Param-*} headers. Strip every caller-supplied parameter header,
+     * derive only schema-declared headers from the final effective arguments, then run the normal header/body
+     * consistency validator. The returned immutable request can safely be passed to the normal upstream path.</p>
+     */
+    public static GatewayRequest prepareAppToolCall(JsonNode tool, JsonNode arguments, GatewayRequest request)
+            throws McpServiceException {
+        List<Binding> bindings;
+        try {
+            bindings = headerBindings(tool.path("inputSchema"));
+        } catch (IllegalArgumentException e) {
+            throw new McpServiceException(-32602, "Invalid tool x-mcp-header schema: " + e.getMessage());
+        }
+        if (arguments == null || !arguments.isObject()) {
+            throw new McpServiceException(-32602, "tools/call arguments must be an object");
+        }
+        if (request == null) throw new McpServiceException(-32603, "App tool request context is unavailable");
+
+        LinkedHashMap<String, List<String>> headers = new LinkedHashMap<>();
+        request.headers().forEach((name, values) -> {
+            if (!name.toLowerCase(Locale.ROOT).startsWith("mcp-param-")) headers.put(name, values);
+        });
+        for (Binding binding : bindings) {
+            JsonNode value = valueAt(arguments, binding.path());
+            if (value == null || value.isNull()) continue;
+            String plain = primitiveHeaderValue(value, binding.type());
+            headers.put("mcp-param-" + binding.headerName().toLowerCase(Locale.ROOT),
+                    List.of(encodeHeaderValue(plain)));
+        }
+
+        GatewayRequest prepared = request.withHeaders(headers);
+        validateToolCall(tool, arguments, prepared);
+        return prepared;
+    }
+
+    /**
+     * Rebuild schema-declared parameter headers after MODEL-side policy transforms while preserving unknown
+     * {@code Mcp-Param-*} fields for SEP-2243 intermediary forward compatibility.
+     *
+     * <p>The caller must validate the original client arguments/header pair before applying policy. This method then
+     * replaces only bindings declared by the selected Tool schema with values derived from the final effective
+     * arguments. Unknown parameter headers and unrelated transport metadata are left untouched.</p>
+     */
+    public static GatewayRequest prepareModelToolCall(JsonNode tool, JsonNode arguments, GatewayRequest request)
+            throws McpServiceException {
+        List<Binding> bindings;
+        try {
+            bindings = headerBindings(tool.path("inputSchema"));
+        } catch (IllegalArgumentException e) {
+            throw new McpServiceException(-32602, "Invalid tool x-mcp-header schema: " + e.getMessage());
+        }
+        if (arguments == null || !arguments.isObject()) {
+            throw new McpServiceException(-32602, "tools/call arguments must be an object");
+        }
+        if (request == null) throw new McpServiceException(-32603, "Tool request context is unavailable");
+
+        LinkedHashMap<String, List<String>> headers = new LinkedHashMap<>(request.headers());
+        for (Binding binding : bindings) {
+            String headerName = "mcp-param-" + binding.headerName().toLowerCase(Locale.ROOT);
+            headers.remove(headerName);
+            JsonNode value = valueAt(arguments, binding.path());
+            if (value == null || value.isNull()) continue;
+            String plain = primitiveHeaderValue(value, binding.type());
+            headers.put(headerName, List.of(encodeHeaderValue(plain)));
+        }
+
+        GatewayRequest prepared = request.withHeaders(headers);
+        validateToolCall(tool, arguments, prepared);
+        return prepared;
+    }
+
     /** Encode a body value for an SEP-2243 mirrored HTTP header. */
     public static String encodeHeaderValue(String value) {
         if (value == null) return null;
@@ -86,12 +168,16 @@ public final class McpHeaderCodec {
         if (value == null) return null;
         if (value.startsWith(BASE64_PREFIX) && value.endsWith(BASE64_SUFFIX)) {
             String encoded = value.substring(BASE64_PREFIX.length(), value.length() - BASE64_SUFFIX.length());
-            if (encoded.isEmpty()) throw new IllegalArgumentException("empty Base64 sentinel");
             byte[] bytes;
             try {
                 bytes = Base64.getDecoder().decode(encoded);
             } catch (IllegalArgumentException e) {
                 throw new IllegalArgumentException("invalid Base64 sentinel", e);
+            }
+            // java.util.Base64.Decoder intentionally accepts omitted padding and non-zero discarded trailing bits.
+            // SEP-2243 conformance requires canonical RFC 4648 encoding, so round-trip before trusting the payload.
+            if (!Base64.getEncoder().encodeToString(bytes).equals(encoded)) {
+                throw new IllegalArgumentException("non-canonical Base64 sentinel");
             }
             try {
                 return StandardCharsets.UTF_8.newDecoder()
@@ -112,7 +198,6 @@ public final class McpHeaderCodec {
         // half-sentinel is ordinary ASCII and is compared literally.
         return value;
     }
-
 
     private static boolean requiresBase64(String value) {
         if (!value.equals(value.strip())) return true;
@@ -187,6 +272,28 @@ public final class McpHeaderCodec {
         return current;
     }
 
+    private static String primitiveHeaderValue(JsonNode value, String type) throws McpServiceException {
+        return switch (type) {
+            case "string" -> {
+                if (!value.isTextual()) throw invalidType(type);
+                yield value.asText();
+            }
+            case "boolean" -> {
+                if (!value.isBoolean()) throw invalidType(type);
+                yield Boolean.toString(value.asBoolean());
+            }
+            case "integer" -> {
+                if (!value.isIntegralNumber()) throw invalidType(type);
+                BigInteger expected = value.bigIntegerValue();
+                if (expected.compareTo(MIN_SAFE_INTEGER) < 0 || expected.compareTo(MAX_SAFE_INTEGER) > 0) {
+                    throw new McpServiceException(-32602, "MCP header integer exceeds JavaScript safe integer range");
+                }
+                yield expected.toString();
+            }
+            default -> throw invalidType(type);
+        };
+    }
+
     private static boolean matchesPrimitive(JsonNode value, String type, String actual) throws McpServiceException {
         return switch (type) {
             case "string" -> {
@@ -204,7 +311,9 @@ public final class McpHeaderCodec {
                     throw new McpServiceException(-32602, "MCP header integer exceeds JavaScript safe integer range");
                 }
                 try {
-                    yield expected.equals(new BigInteger(actual));
+                    // SEP-2243 recommends numeric comparison for integer parameter headers
+                    // (for example, body 42 and header "42.0" are equivalent).
+                    yield new BigDecimal(expected).compareTo(new BigDecimal(actual)) == 0;
                 } catch (NumberFormatException e) {
                     yield false;
                 }

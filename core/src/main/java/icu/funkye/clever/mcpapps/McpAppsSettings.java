@@ -38,8 +38,15 @@ public record McpAppsSettings(
     }
 
     private static boolean bool(String name, boolean fallback) {
-        String value = System.getenv(name);
-        return value == null || value.isBlank() ? fallback : Boolean.parseBoolean(value.trim());
+        return parseBooleanSetting(name, System.getenv(name), fallback);
+    }
+
+    static boolean parseBooleanSetting(String name, String value, boolean fallback) {
+        if (value == null || value.isBlank()) return fallback;
+        String normalized = value.trim();
+        if ("true".equalsIgnoreCase(normalized)) return true;
+        if ("false".equalsIgnoreCase(normalized)) return false;
+        throw new IllegalArgumentException(name + " must be true or false");
     }
 
     private static int integer(String name, int fallback) {

@@ -32,7 +32,8 @@ final class CleartextHttp2Initializer {
         HttpServerCodec sourceCodec = new HttpServerCodec();
         HttpServerUpgradeHandler.UpgradeCodecFactory factory = protocol -> {
             if (!AsciiString.contentEquals(Http2CodecUtil.HTTP_UPGRADE_PROTOCOL_NAME, protocol)) return null;
-            Http2MultiplexCodec codec = Http2Pipeline.newMultiplexCodec(config, businessExecutor, securityGuard, router, metrics);
+            Http2MultiplexCodec codec = Http2Pipeline.newMultiplexCodec(
+                    config, businessExecutor, securityGuard, router, metrics);
             return new Http2ServerUpgradeCodec(codec);
         };
         HttpServerUpgradeHandler upgradeHandler = new HttpServerUpgradeHandler(sourceCodec, factory);
@@ -50,7 +51,7 @@ final class CleartextHttp2Initializer {
                     installed = true;
                     ctx.pipeline().addAfter(ctx.name(), "http1-aggregate", new HttpObjectAggregator(config.maxRequestBytes()));
                     ctx.pipeline().addAfter("http1-aggregate", "dispatch",
-                            new HttpRequestDispatcher(businessExecutor, securityGuard, router));
+                            new HttpRequestDispatcher(businessExecutor, securityGuard, router, "http"));
                     ctx.pipeline().remove(this);
                 }
                 ctx.fireChannelRead(ReferenceCountUtil.retain(msg));

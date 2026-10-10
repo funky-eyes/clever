@@ -114,7 +114,7 @@ class GatewayCredentialResolverE2ETest {
                 apiKey.set(exchange.getRequestHeaders().getFirst("X-API-Key"));
                 String request = new String(exchange.getRequestBody().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
                 String id = new com.fasterxml.jackson.databind.ObjectMapper().readTree(request).path("id").asText();
-                byte[] response = ("{\"jsonrpc\":\"2.0\",\"id\":\"" + id + "\",\"result\":{\"resultType\":\"complete\",\"tools\":[]}}")
+                byte[] response = ("{\"jsonrpc\":\"2.0\",\"id\":\"" + id + "\",\"result\":{\"resultType\":\"complete\",\"ttlMs\":0,\"cacheScope\":\"private\",\"tools\":[]}}")
                         .getBytes(java.nio.charset.StandardCharsets.UTF_8);
                 exchange.getResponseHeaders().set("content-type", "application/json");
                 exchange.sendResponseHeaders(200, response.length);

@@ -9,10 +9,10 @@ import icu.funkye.clever.routing.RouteMatch;
 import icu.funkye.clever.routing.Router;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.ChannelHandlerContext;
-import io.netty.handler.codec.http.QueryStringDecoder;
 import io.netty.handler.codec.http3.DefaultHttp3DataFrame;
 import io.netty.handler.codec.http3.DefaultHttp3HeadersFrame;
 import io.netty.handler.codec.http3.Http3DataFrame;
+import io.netty.handler.codec.http3.Http3Headers;
 import io.netty.handler.codec.http3.Http3HeadersFrame;
 import io.netty.handler.codec.http3.Http3RequestStreamInboundHandler;
 import io.netty.handler.codec.quic.QuicStreamChannel;
@@ -37,6 +37,8 @@ final class Http3RequestDispatcher extends Http3RequestStreamInboundHandler {
     private final Map<String, List<String>> headers = new LinkedHashMap<>();
     private String method;
     private String uri;
+    private String requestScheme;
+    private boolean initialHeadersReceived;
     private boolean tooLarge;
 
     Http3RequestDispatcher(int maxRequestBytes, BusinessExecutor businessExecutor,
@@ -49,15 +51,59 @@ final class Http3RequestDispatcher extends Http3RequestStreamInboundHandler {
 
     @Override
     protected void channelRead(ChannelHandlerContext ctx, Http3HeadersFrame frame) {
-        if (frame.headers().method() != null) method = frame.headers().method().toString();
-        if (frame.headers().path() != null) uri = frame.headers().path().toString();
-        if (frame.headers().authority() != null) {
-            headers.put("host", List.of(frame.headers().authority().toString()));
+        Http3Headers source = frame.headers();
+        if (mergeInitialRequestHeaders(headers, source, initialHeadersReceived)) {
+            initialHeadersReceived = true;
+            if (source.method() != null) method = source.method().toString();
+            if (source.path() != null) uri = source.path().toString();
+            if (source.scheme() != null) requestScheme = source.scheme().toString();
         }
-        frame.headers().forEach(entry -> headers.computeIfAbsent(
-                entry.getKey().toString().toLowerCase(Locale.ROOT), ignored -> new ArrayList<>())
-                .add(entry.getValue().toString()));
         ReferenceCountUtil.release(frame);
+    }
+
+    /**
+     * Only the first HEADERS frame defines the request head. Later HEADERS frames are request trailers and must not
+     * become authentication, routing, representation, or MCP metadata. HTTP/1.1 and HTTP/2 adapters likewise expose
+     * only the initial request headers through GatewayRequest, so ignoring trailers here keeps the transports aligned.
+     */
+    static boolean mergeInitialRequestHeaders(
+            Map<String, List<String>> target, Http3Headers source, boolean initialHeadersReceived) {
+        if (initialHeadersReceived) return false;
+        mergeRequestHeaders(target, source);
+        return true;
+    }
+
+    /**
+     * Normalize HTTP/3 control data into the same application-header view used by the other transports.
+     * A single regular Host that agrees with :authority is redundant and is collapsed. Conflicting Host values or
+     * duplicate regular Host fields remain as multiple values so HttpSecurityGuard can reject them before routing.
+     */
+    static void mergeRequestHeaders(Map<String, List<String>> target, Http3Headers source) {
+        String authority = source.authority() == null ? null : source.authority().toString();
+        if (authority != null) {
+            target.computeIfAbsent("host", ignored -> new ArrayList<>()).add(authority);
+        }
+        boolean regularHostSeen = false;
+        for (var entry : source) {
+            String name = entry.getKey().toString().toLowerCase(Locale.ROOT);
+            // Pseudo-headers and Netty's x-http2-* conversion namespace are transport control data, never application
+            // headers. Reserve the same namespace on HTTP/3 so clients cannot create protocol-dependent metadata.
+            if (name.startsWith(":") || !TransportHeaderPolicy.exposeToApplication(name)) continue;
+            String value = entry.getValue().toString();
+            if ("host".equals(name) && authority != null) {
+                if (!regularHostSeen && sameAuthority(authority, value)) {
+                    // RFC 9114 permits both fields when they contain the same value. Keep one canonical Host view.
+                    regularHostSeen = true;
+                    continue;
+                }
+                regularHostSeen = true;
+            }
+            target.computeIfAbsent(name, ignored -> new ArrayList<>()).add(value);
+        }
+    }
+
+    private static boolean sameAuthority(String authority, String host) {
+        return authority != null && host != null && authority.trim().equalsIgnoreCase(host.trim());
     }
 
     @Override
@@ -79,23 +125,49 @@ final class Http3RequestDispatcher extends Http3RequestStreamInboundHandler {
             write(ctx, GatewayResponse.text(413, "request too large"));
             return;
         }
-        if (method == null || uri == null) {
-            write(ctx, GatewayResponse.text(400, "missing method or path"));
+        if (method == null) {
+            write(ctx, GatewayResponse.text(400, "missing method"));
             return;
         }
-        QueryStringDecoder decoder = new QueryStringDecoder(uri);
-        String query = uri.contains("?") ? uri.substring(uri.indexOf('?') + 1) : "";
-        GatewayRequest request = new GatewayRequest(method, decoder.path(), query, headers,
+        // RFC 9114 regular CONNECT intentionally omits :scheme and :path. Clever does not implement tunneling, so
+        // classify it as a supported HTTP method with an unavailable feature (405), not as malformed pseudo-headers.
+        if (RequestMethodPolicy.unsupportedConnect(method)) {
+            write(ctx, GatewayResponse.text(405, "method not allowed"));
+            return;
+        }
+        if (uri == null) {
+            write(ctx, GatewayResponse.text(400, "missing path"));
+            return;
+        }
+        String effectiveScheme = RequestSchemePolicy.normalize(requestScheme);
+        if (effectiveScheme == null) {
+            write(ctx, GatewayResponse.text(400, "invalid request scheme"));
+            return;
+        }
+        RequestTargetParser.Parsed target;
+        try {
+            target = RequestTargetParser.parse(uri);
+        } catch (IllegalArgumentException invalidTarget) {
+            write(ctx, GatewayResponse.text(400, "invalid request target"));
+            return;
+        }
+        GatewayRequest request = new GatewayRequest(method, target.path(), target.query(), headers,
                 body.toByteArray(), ctx.channel().remoteAddress());
-        businessExecutor.submit(() -> dispatch(request))
+        businessExecutor.submit(() -> dispatch(request, effectiveScheme))
                 .whenComplete((response, error) -> executeOnEventLoop(ctx, () ->
                         write(ctx, error == null ? response : GatewayResponse.text(500, "internal server error"))));
     }
 
-    private GatewayResponse dispatch(GatewayRequest original) throws Exception {
+    private GatewayResponse dispatch(GatewayRequest original, String effectiveScheme) throws Exception {
+        // Match HTTP/1.1 and HTTP/2: reject wire-level routing/origin/credential ambiguity before any HTTP plugin
+        // observes the request, then validate the allowed transformed request again before route dispatch. :scheme is
+        // captured from the initial HTTP/3 HEADERS frame and cannot be rewritten by application-header plugins.
+        GatewayResponse rawRejected = securityGuard.validate(original, effectiveScheme);
+        if (rawRejected != null) return router.afterHttp(original, rawRejected);
+
         GatewayRequest request = router.beforeHttp(original);
-        GatewayResponse rejected = securityGuard.validate(request);
-        if (rejected != null) return router.afterHttp(request, rejected);
+        GatewayResponse transformedRejected = securityGuard.validate(request, effectiveScheme);
+        if (transformedRejected != null) return router.afterHttp(request, transformedRejected);
         RouteMatch route = router.lookup(request.method(), request.path());
         if (route == null) return router.afterHttp(request, GatewayResponse.text(404, "not found"));
         GatewayResponse response = route.handler().handle(request.withPathParams(route.pathParams()));

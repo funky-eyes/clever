@@ -7,6 +7,8 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import icu.funkye.clever.mcp.McpResultSemantics;
+import icu.funkye.clever.mcp.McpServiceException;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.observability.TelemetryTracer;
 import icu.funkye.clever.plugins.*;
@@ -69,8 +71,16 @@ class ExternalMcpPluginHttpE2ETest {
     @Test void taskResultIsRejectedAndPipelineStageDeadlineBoundsSlowRemotePlugin() throws Exception {
         try (TestServer task = new TestServer((e,b) -> taskResult(b.path("id")))) {
             assertThatThrownBy(() -> plugin(task.url(), PluginMode.ENFORCE, Set.of(PluginHook.TOOL_PRE_INVOKE))
-                    .onToolPreInvoke(pre())).isInstanceOf(IllegalArgumentException.class)
-                    .hasMessageContaining("complete MCP result");
+                    .onToolPreInvoke(pre()))
+                    .isInstanceOfSatisfying(IllegalStateException.class, failure ->
+                            assertThat(failure.getCause()).isInstanceOfSatisfying(
+                                    McpServiceException.class,
+                                    protocolFailure -> {
+                                        assertThat(protocolFailure.code())
+                                                .isEqualTo(McpResultSemantics.MISSING_REQUIRED_CLIENT_CAPABILITY);
+                                        assertThat(protocolFailure.getMessage())
+                                                .contains("capabilities required by result");
+                                    }));
         }
         try (TestServer slow = new TestServer((e,b) -> {
             Thread.sleep(180);
@@ -265,12 +275,18 @@ class ExternalMcpPluginHttpE2ETest {
     private static String taskResult(JsonNode id) throws Exception {
         var root = JSON.createObjectNode(); root.put("jsonrpc", "2.0"); root.set("id", id.deepCopy());
         var result = root.putObject("result"); result.put("resultType", "task"); result.put("taskId", "remote-task");
-        result.put("status", "working"); result.put("createdAt", "2026-08-30T00:00:00Z");
+        result.put("status", "working");
+        result.put("createdAt", "2026-08-30T00:00:00Z");
+        result.put("lastUpdatedAt", "2026-08-30T00:00:00Z");
+        result.putNull("ttlMs");
         return JSON.writeValueAsString(root);
     }
     private static String complete(JsonNode id, Map<String,Object> structured) throws Exception {
         var root = JSON.createObjectNode(); root.put("jsonrpc", "2.0"); root.set("id", id.deepCopy());
-        var result = root.putObject("result"); result.put("resultType", "complete"); result.set("structuredContent", JSON.valueToTree(structured));
+        var result = root.putObject("result");
+        result.put("resultType", "complete");
+        result.putArray("content");
+        result.set("structuredContent", JSON.valueToTree(structured));
         return JSON.writeValueAsString(root);
     }
     private interface Responder { String respond(HttpExchange exchange, JsonNode body) throws Exception; }

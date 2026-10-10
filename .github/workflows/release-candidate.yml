@@ -1,0 +1,330 @@
+name: Release Candidate
+
+on:
+  push:
+    tags:
+      - 'rc-*'
+  workflow_dispatch:
+    inputs:
+      expected_sha:
+        description: Exact 40-character commit SHA to validate
+        required: true
+        type: string
+      expected_version:
+        description: Exact non-SNAPSHOT Maven version to package
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-candidate-${{ github.ref }}-${{ inputs.expected_sha || github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  exact-candidate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: clever
+          POSTGRES_PASSWORD: clever
+          POSTGRES_DB: clever_release
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U clever -d clever_release"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: clever
+          MYSQL_DATABASE: clever_release
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -pclever"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      CLEVER_TEST_POSTGRES_URL: jdbc:postgresql://127.0.0.1:5432/clever_release
+      CLEVER_TEST_POSTGRES_USER: clever
+      CLEVER_TEST_POSTGRES_PASSWORD: clever
+      CLEVER_TEST_MYSQL_URL: jdbc:mysql://127.0.0.1:3306/clever_release?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
+      CLEVER_TEST_MYSQL_USER: root
+      CLEVER_TEST_MYSQL_PASSWORD: clever
+
+    steps:
+      - name: Checkout exact candidate
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6 (Node 24)
+        with:
+          ref: ${{ inputs.expected_sha || github.ref }}
+          persist-credentials: false
+
+      - name: Set up GraalVM 25.4
+        uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173 # v1
+        with:
+          version: '25.4'
+          distribution: graalvm
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          cache: maven
+
+      - name: Verify exact SHA and frozen release version
+        id: candidate
+        env:
+          REQUESTED_SHA: ${{ inputs.expected_sha }}
+          REQUESTED_VERSION: ${{ inputs.expected_version }}
+        run: |
+          python3 scripts/check-native-transport-dependencies.py
+          actual_sha=$(git rev-parse HEAD)
+          actual_version=$(mvn -q -Dstyle.color=never -DforceStdout help:evaluate -Dexpression=project.version)
+          actual_netty_version=$(mvn -q -Dstyle.color=never -DforceStdout help:evaluate -Dexpression=netty.version)
+
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            expected_sha="$REQUESTED_SHA"
+            expected_version="$REQUESTED_VERSION"
+          else
+            expected_sha="$actual_sha"
+            expected_version="$actual_version"
+            expected_tag="rc-$actual_version-$actual_sha"
+            if [ "$GITHUB_REF_NAME" != "$expected_tag" ]; then
+              echo "release-candidate tag mismatch: expected=$expected_tag actual=$GITHUB_REF_NAME" >&2
+              exit 1
+            fi
+          fi
+
+          case "$expected_sha" in
+            ''|*[!0-9a-f]*) echo "expected SHA must be lowercase hexadecimal" >&2; exit 2 ;;
+          esac
+          if [ "${#expected_sha}" -ne 40 ]; then
+            echo "expected SHA must contain exactly 40 hexadecimal characters" >&2
+            exit 2
+          fi
+          if [ "$actual_sha" != "$expected_sha" ]; then
+            echo "candidate SHA mismatch: expected=$expected_sha actual=$actual_sha" >&2
+            exit 1
+          fi
+          if [ "$actual_version" != "$expected_version" ]; then
+            echo "candidate version mismatch: expected=$expected_version actual=$actual_version" >&2
+            exit 1
+          fi
+          case "$actual_version" in
+            *SNAPSHOT*) echo "release candidate version must not be a SNAPSHOT: $actual_version" >&2; exit 1 ;;
+          esac
+
+          for pom in pom.xml dependencies/pom.xml console/pom.xml core/pom.xml; do
+            if grep -q -- '-SNAPSHOT' "$pom"; then
+              echo "release candidate POM still contains SNAPSHOT: $pom" >&2
+              exit 1
+            fi
+          done
+          for module_pom in dependencies/pom.xml console/pom.xml core/pom.xml; do
+            module_version=$(mvn -q -f "$module_pom" \
+              -Dstyle.color=never -DforceStdout \
+              help:evaluate -Dexpression=project.version)
+            if [ "$module_version" != "$actual_version" ]; then
+              echo "reactor version mismatch: $module_pom=$module_version root=$actual_version" >&2
+              exit 1
+            fi
+          done
+
+          echo "sha=$actual_sha" >> "$GITHUB_OUTPUT"
+          echo "version=$actual_version" >> "$GITHUB_OUTPUT"
+          echo "netty_version=$actual_netty_version" >> "$GITHUB_OUTPUT"
+
+      - name: Run full JVM and real-database acceptance suite
+        run: mvn -B -ntp test
+
+      - name: Retire PostgreSQL and prepare fresh JVM and Native MySQL databases
+        run: |
+          docker stop "${{ job.services.postgres.id }}"
+          docker exec "${{ job.services.mysql.id }}" mysql -uroot -pclever -e \
+            'DROP DATABASE IF EXISTS clever_release_jvm; CREATE DATABASE clever_release_jvm; DROP DATABASE IF EXISTS clever_native; CREATE DATABASE clever_native'
+
+      - name: Package JVM release artifact
+        run: >-
+          mvn -B -ntp
+          -DskipTests
+          -Dskip.installnodenpm
+          -Dskip.npm
+          package
+
+      - name: Stage JVM release artifact before Native package pass
+        env:
+          EXPECTED_VERSION: ${{ steps.candidate.outputs.version }}
+        run: |
+          mkdir -p release-artifacts
+          jar="core/target/clever-core-$EXPECTED_VERSION.jar"
+          test -f "$jar"
+          cp "$jar" "release-artifacts/clever-core-$EXPECTED_VERSION.jar"
+
+      # Generate one-time release credentials; mask secrets before exposing them
+      # to subsequent JVM and Native smoke steps through GITHUB_ENV.
+      - name: Prepare ephemeral release smoke credentials
+        run: |
+          set -eu
+          for name in CLEVER_JWT_SECRET CLEVER_BOOTSTRAP_ADMIN_PASSWORD CLEVER_MANAGEMENT_BOOTSTRAP_TOKEN CLEVER_QUIC_TOKEN_SECRET; do
+            case "$name" in
+              CLEVER_QUIC_TOKEN_SECRET) value=$(openssl rand -base64 32) ;;
+              CLEVER_BOOTSTRAP_ADMIN_PASSWORD) value=$(openssl rand -hex 24) ;;
+              *) value=$(openssl rand -hex 32) ;;
+            esac
+            echo "::add-mask::$value"
+            printf '%s=%s\n' "$name" "$value" >> "$GITHUB_ENV"
+          done
+
+      # Release-only dependency: do not install or build an HTTP/3 probe in daily CI.
+      - name: Prepare pinned HTTP/3 client for strict Native smoke
+        run: |
+          python3 -m venv "$RUNNER_TEMP/clever-http3-probe"
+          "$RUNNER_TEMP/clever-http3-probe/bin/python" -m pip install \
+            --disable-pip-version-check --only-binary=:all: 'aioquic==1.3.0'
+          "$RUNNER_TEMP/clever-http3-probe/bin/python" -c "import aioquic; assert aioquic.__version__ == '1.3.0'"
+          echo "CLEVER_SMOKE_PYTHON=$RUNNER_TEMP/clever-http3-probe/bin/python" >> "$GITHUB_ENV"
+      - name: Smoke packaged JVM artifact on GraalVM 25
+        env:
+          EXPECTED_VERSION: ${{ steps.candidate.outputs.version }}
+          CLEVER_SMOKE_RUNTIME: jvm
+          CLEVER_SMOKE_DURATION_SECONDS: '90'
+          CLEVER_PORT: '18080'
+          CLEVER_SMOKE_BASE_URL: https://127.0.0.1:18080
+          CLEVER_DB_DIALECT: mysql
+          CLEVER_DB_URL: jdbc:mysql://127.0.0.1:3306/clever_release_jvm?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
+          CLEVER_DB_USER: root
+          CLEVER_DB_PASSWORD: clever
+          CLEVER_AUTH_REQUIRED: 'true'
+          CLEVER_SMOKE_SESSION_LOGIN: 'true'
+          CLEVER_BOOTSTRAP_ADMIN_USERNAME: release_smoke_admin
+          CLEVER_UPSTREAM_ALLOWED_PRIVATE_HOSTS: 127.0.0.1
+          CLEVER_SMOKE_LOCAL_TOOL: 'true'
+          CLEVER_SMOKE_LOG: ${{ runner.temp }}/clever-release-jvm-runtime.log
+          CLEVER_TLS_CERT: ${{ runner.temp }}/clever-release-jvm-http3.crt
+          CLEVER_TLS_KEY: ${{ runner.temp }}/clever-release-jvm-http3.key
+          CLEVER_HTTP3_ENABLED: 'true'
+          CLEVER_HTTP3_PORT: '18443'
+          CLEVER_SMOKE_HTTP3_PORT: '18443'
+          CLEVER_SMOKE_HTTP3_HOST: 127.0.0.1
+        run: |
+          jar="release-artifacts/clever-core-$EXPECTED_VERSION.jar"
+          test -s "$jar"
+          openssl req -x509 -newkey rsa:2048 -sha256 -days 1 -nodes \
+            -keyout "$CLEVER_TLS_KEY" -out "$CLEVER_TLS_CERT" \
+            -subj '/CN=localhost' \
+            -addext 'subjectAltName=DNS:localhost,IP:127.0.0.1' >/dev/null 2>&1
+          ./scripts/smoke-native.sh "$jar"
+
+      - name: Build exact Native Image
+        env:
+          CLEVER_REUSE_JVM_TEST_OUTPUT: '1'
+        run: ./scripts/build-native.sh
+
+      - name: Smoke Native Image against fresh MySQL
+        env:
+          CLEVER_DB_DIALECT: mysql
+          CLEVER_DB_URL: jdbc:mysql://127.0.0.1:3306/clever_native?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
+          CLEVER_DB_USER: root
+          CLEVER_DB_PASSWORD: clever
+          CLEVER_AUTH_REQUIRED: 'true'
+          CLEVER_SMOKE_SESSION_LOGIN: 'true'
+          CLEVER_BOOTSTRAP_ADMIN_USERNAME: release_smoke_admin
+          CLEVER_UPSTREAM_ALLOWED_PRIVATE_HOSTS: 127.0.0.1
+          CLEVER_SMOKE_LOCAL_TOOL: 'true'
+          CLEVER_TLS_CERT: /tmp/clever-native-smoke.crt
+          CLEVER_TLS_KEY: /tmp/clever-native-smoke.key
+          CLEVER_HTTP3_ENABLED: 'true'
+          CLEVER_HTTP3_PORT: '8443'
+          CLEVER_SMOKE_BASE_URL: https://127.0.0.1:8080
+          CLEVER_SMOKE_HTTP3_PORT: '8443'
+        run: |
+          openssl req -x509 -newkey rsa:2048 -sha256 -days 1 -nodes \
+            -keyout "$CLEVER_TLS_KEY" -out "$CLEVER_TLS_CERT" \
+            -subj '/CN=localhost' \
+            -addext 'subjectAltName=DNS:localhost,IP:127.0.0.1'
+          ./scripts/smoke-native.sh core/target/clever
+
+      - name: Verify build did not mutate tracked source
+        run: git diff --exit-code
+
+      - name: Record exact candidate identity and checksums
+        env:
+          EXPECTED_SHA: ${{ steps.candidate.outputs.sha }}
+          EXPECTED_VERSION: ${{ steps.candidate.outputs.version }}
+          NETTY_VERSION: ${{ steps.candidate.outputs.netty_version }}
+        run: |
+          jar="release-artifacts/clever-core-$EXPECTED_VERSION.jar"
+          test -f "$jar"
+          test -x core/target/clever
+          arch=$(uname -m)
+          if [ "$arch" != "x86_64" ]; then
+            echo "release workflow currently packages linux-amd64 only; runner architecture=$arch" >&2
+            exit 1
+          fi
+          cp core/target/clever release-artifacts/clever
+          chmod +x release-artifacts/clever
+          tar -C release-artifacts -czf "release-artifacts/clever-$EXPECTED_VERSION-linux-amd64.tar.gz" clever
+          rm release-artifacts/clever
+          postgres_image=$(docker inspect --format '{{.Image}}' "${{ job.services.postgres.id }}")
+          mysql_image=$(docker inspect --format '{{.Image}}' "${{ job.services.mysql.id }}")
+          {
+            echo "sha=$EXPECTED_SHA"
+            echo "tree=$(git rev-parse HEAD^{tree})"
+            echo "version=$EXPECTED_VERSION"
+            echo "netty_version=$NETTY_VERSION"
+            echo "platform=linux-amd64"
+            echo "runner_image=${ImageOS:-unknown}/${ImageVersion:-unknown}"
+            echo "java=$(java -version 2>&1 | head -n 1)"
+            echo "http3_probe_aioquic=$("$CLEVER_SMOKE_PYTHON" -c 'import aioquic; print(aioquic.__version__)')"
+            echo "native_image=$(native-image --version 2>&1 | head -n 1)"
+            echo "maven=$(mvn -version 2>&1 | head -n 1)"
+            echo "postgres_image=$postgres_image"
+            echo "mysql_image=$mysql_image"
+          } > release-artifacts/release-candidate.txt
+          (
+            cd release-artifacts
+            sha256sum \
+              "clever-core-$EXPECTED_VERSION.jar" \
+              "clever-$EXPECTED_VERSION-linux-amd64.tar.gz" \
+              release-candidate.txt \
+              > release-checksums.sha256
+          )
+
+      # Independent stdlib verification before any candidate artifact can be uploaded.
+      - name: Verify exact RC artifacts and provenance
+        env:
+          EXPECTED_SHA: ${{ steps.candidate.outputs.sha }}
+          EXPECTED_VERSION: ${{ steps.candidate.outputs.version }}
+          NETTY_VERSION: ${{ steps.candidate.outputs.netty_version }}
+        run: |
+          python3 scripts/verify_release_artifacts.py \
+            --artifacts release-artifacts \
+            --sha "$EXPECTED_SHA" \
+            --tree "$(git rev-parse HEAD^{tree})" \
+            --version "$EXPECTED_VERSION" \
+            --netty-version "$NETTY_VERSION"
+
+      - name: Upload exact candidate artifacts
+        id: candidate_upload
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6 (Node 24)
+        with:
+          name: clever-${{ steps.candidate.outputs.version }}-${{ steps.candidate.outputs.sha }}
+          path: release-artifacts/
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Record GitHub artifact digest for exact candidate
+        env:
+          ARTIFACT_DIGEST: ${{ steps.candidate_upload.outputs.artifact-digest }}
+          ARTIFACT_URL: ${{ steps.candidate_upload.outputs.artifact-url }}
+        run: |
+          test -n "$ARTIFACT_DIGEST"
+          test -n "$ARTIFACT_URL"
+          {
+            echo "Exact RC artifact URL: $ARTIFACT_URL"
+            echo "Exact RC Actions artifact SHA-256: $ARTIFACT_DIGEST"
+          } >> "$GITHUB_STEP_SUMMARY"

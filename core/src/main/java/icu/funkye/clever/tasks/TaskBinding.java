@@ -15,6 +15,7 @@ public record TaskBinding(
         String sourceMethod,
         String sourceName,
         String sourceEntityId,
+        Long sourceEntityVersion,
         String requiredPermission,
         Visibility visibility,
         String teamId,
@@ -50,6 +51,19 @@ public record TaskBinding(
         if (visibility == null) throw new IllegalArgumentException("Task visibility is required");
     }
 
+    /** Compatibility constructor for callers created before source-entity contract version pinning. */
+    public TaskBinding(
+            String id, String providerType, String gatewayId, String upstreamTaskId, String creatorSubject,
+            String creatorWorkloadId, String sourceMethod, String sourceName, String sourceEntityId,
+            String requiredPermission, Visibility visibility, String teamId, String ownerId, String serverId,
+            long createdAt, Long expiresAt, long updatedAt, Long pollIntervalMs, Long nextPollAt,
+            String statusFingerprint, String pollLeaseOwner, Long pollLeaseUntil) {
+        this(id, providerType, gatewayId, upstreamTaskId, creatorSubject, creatorWorkloadId,
+                sourceMethod, sourceName, sourceEntityId, null, requiredPermission, visibility,
+                teamId, ownerId, serverId, createdAt, expiresAt, updatedAt, pollIntervalMs,
+                nextPollAt, statusFingerprint, pollLeaseOwner, pollLeaseUntil);
+    }
+
     /** Compatibility constructor for provider-aware callers that predate workload ownership. */
     public TaskBinding(String id, String providerType, String gatewayId, String upstreamTaskId, String creatorSubject,
                        String sourceMethod, String sourceName, String sourceEntityId, String requiredPermission,
@@ -57,7 +71,7 @@ public record TaskBinding(
                        Long expiresAt, long updatedAt, Long pollIntervalMs, Long nextPollAt,
                        String statusFingerprint, String pollLeaseOwner, Long pollLeaseUntil) {
         this(id, providerType, gatewayId, upstreamTaskId, creatorSubject, null, sourceMethod, sourceName,
-                sourceEntityId, requiredPermission, visibility, teamId, ownerId, serverId, createdAt, expiresAt,
+                sourceEntityId, null, requiredPermission, visibility, teamId, ownerId, serverId, createdAt, expiresAt,
                 updatedAt, pollIntervalMs, nextPollAt, statusFingerprint, pollLeaseOwner, pollLeaseUntil);
     }
 
@@ -68,7 +82,7 @@ public record TaskBinding(
                        Long expiresAt, long updatedAt, Long pollIntervalMs, Long nextPollAt,
                        String statusFingerprint, String pollLeaseOwner, Long pollLeaseUntil) {
         this(id, PROVIDER_MCP_GATEWAY, gatewayId, upstreamTaskId, creatorSubject, null, sourceMethod, sourceName,
-                sourceEntityId, requiredPermission, visibility, teamId, ownerId, serverId, createdAt, expiresAt,
+                sourceEntityId, null, requiredPermission, visibility, teamId, ownerId, serverId, createdAt, expiresAt,
                 updatedAt, pollIntervalMs, nextPollAt, statusFingerprint, pollLeaseOwner, pollLeaseUntil);
     }
 

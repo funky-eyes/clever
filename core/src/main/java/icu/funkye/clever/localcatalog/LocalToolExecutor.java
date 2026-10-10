@@ -44,6 +44,7 @@ public final class LocalToolExecutor implements AutoCloseable {
     private final LocalToolOAuthTokenProvider oauthTokens;
     private final PlatformRuntimeMetrics metrics;
     private final JqFilterSandbox jqFilters;
+    private final BoundedJsonSchemaValidator inputValidator = new BoundedJsonSchemaValidator();
     private final JsonSchemaOutputValidator outputValidator = new JsonSchemaOutputValidator();
 
     public LocalToolExecutor(CleverConfig config) {
@@ -112,6 +113,12 @@ public final class LocalToolExecutor implements AutoCloseable {
         rejectUnsupportedPluginChains(tool);
         ObjectNode args = arguments != null && arguments.isObject()
                 ? ((ObjectNode) arguments).deepCopy() : JSON.createObjectNode();
+        BoundedJsonSchemaValidator.Validation inputValidation =
+                inputValidator.validate(tool.inputSchema(), args);
+        if (!inputValidation.valid()) {
+            throw new McpServiceException(-32602,
+                    "Tool arguments do not satisfy inputSchema: " + inputValidation.summary());
+        }
         TargetPlan plan = target(tool, args);
         URI target = targetPolicy.validate(plan.uri().toString());
         requireAllowlisted(tool.allowlist(), target);
@@ -174,12 +181,13 @@ public final class LocalToolExecutor implements AutoCloseable {
                     validation);
         }
 
-        ObjectNode result = JSON.createObjectNode();
+        ObjectNode result = JSON.createObjectNode().put("resultType", "complete");
         ArrayNode content = result.putArray("content");
         ObjectNode text = content.addObject();
         text.put("type", "text");
         text.put("text", renderText(selected, body));
-        if (selected != null && !selected.isMissingNode() && !selected.isNull()) {
+        if (selected != null && !selected.isMissingNode()
+                && (!selected.isNull() || (tool.outputSchema() != null && !tool.outputSchema().isNull()))) {
             result.set("structuredContent", selected.deepCopy());
         }
         result.put("isError", !success);
@@ -192,7 +200,7 @@ public final class LocalToolExecutor implements AutoCloseable {
 
     private static ObjectNode outputSchemaError(int httpStatus, String contentType,
                                                 JsonSchemaOutputValidator.Result validation) {
-        ObjectNode result = JSON.createObjectNode();
+        ObjectNode result = JSON.createObjectNode().put("resultType", "complete");
         ObjectNode text = result.putArray("content").addObject();
         text.put("type", "text");
         text.put("text", "Tool output failed outputSchema validation: " + validation.summary());

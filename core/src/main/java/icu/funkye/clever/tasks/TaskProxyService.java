@@ -5,7 +5,9 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.auth.PermissionPolicy;
 import icu.funkye.clever.auth.Principal;
+import icu.funkye.clever.mcp.McpResultSemantics;
 import icu.funkye.clever.mcp.McpServiceException;
+import icu.funkye.clever.localcatalog.BoundedJsonSchemaValidator;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.registry.GatewayRecord;
 import icu.funkye.clever.registry.RegistryStore;
@@ -17,7 +19,6 @@ import icu.funkye.clever.upstream.McpUpstreamClient;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.Objects;
-import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -26,9 +27,7 @@ import java.util.UUID;
  */
 public final class TaskProxyService {
     private static final ObjectMapper JSON = new ObjectMapper();
-    private static final Set<String> VALID_STATUSES = Set.of(
-            "working", "input_required", "completed", "failed", "cancelled");
-
+    private static final BoundedJsonSchemaValidator SCHEMA_VALIDATOR = new BoundedJsonSchemaValidator();
     private final RegistryStore registry;
     private final TaskStore tasks;
     private final McpUpstreamClient upstream;
@@ -67,7 +66,10 @@ public final class TaskProxyService {
             }
             validateTaskShape(object, true);
             String upstreamTaskId = object.path("taskId").asText();
-            long createdAt = parseCreatedAt(object.path("createdAt").asText());
+            Instant createdInstant = parseTaskInstant(object.path("createdAt").asText());
+            Instant upstreamUpdatedAt = parseTaskInstant(object.path("lastUpdatedAt").asText());
+            requireTaskTimestampOrder(createdInstant, upstreamUpdatedAt);
+            long createdAt = createdInstant.toEpochMilli();
             Long expiresAt = expiry(createdAt, object.get("ttlMs"));
             Long pollIntervalMs = pollInterval(object.get("pollIntervalMs"));
             long now = System.currentTimeMillis();
@@ -86,6 +88,7 @@ public final class TaskProxyService {
                     "tools/call",
                     tool.name(),
                     tool.id(),
+                    tool.version(),
                     "tools.execute",
                     tool.visibility(),
                     tool.teamId(),
@@ -99,7 +102,7 @@ public final class TaskProxyService {
                     TaskStatusFingerprint.of(rewritten),
                     null,
                     null);
-            tasks.create(binding);
+            tasks.create(binding, upstreamUpdatedAt);
             metrics.observeTask("bind", "success", started);
             return rewritten;
         } catch (Exception | Error failure) {
@@ -118,13 +121,84 @@ public final class TaskProxyService {
      * Clever task envelope, so synchronous tool results cannot be accidentally deleted.
      */
     public boolean discardBoundTaskIfPresent(JsonNode result) throws Exception {
+        return discardBoundTaskIfPresent(result, null);
+    }
+
+    public boolean discardBoundTaskIfPresent(JsonNode result, GatewayRequest request) throws Exception {
         if (result == null || !"task".equals(result.path("resultType").asText())) return false;
         JsonNode id = result.get("taskId");
         if (id == null || !id.isTextual() || id.asText().isBlank()) return false;
-        return tasks.delete(id.asText());
+        String cleverTaskId = id.asText();
+        TaskBinding binding = tasks.get(cleverTaskId).orElse(null);
+        if (binding != null && request != null && TaskBinding.PROVIDER_MCP_GATEWAY.equals(binding.providerType())) {
+            cancelUpstreamBestEffort(binding, request);
+        }
+        return tasks.delete(cleverTaskId);
+    }
+
+    void validateCompletedToolOutput(TaskBinding binding, JsonNode task) throws Exception {
+        if (binding == null || task == null || !"completed".equals(task.path("status").asText())) return;
+        if (!"tools/call".equals(binding.sourceMethod()) || binding.sourceEntityId() == null) return;
+        ToolRecord tool = registry.getTool(binding.sourceEntityId())
+                .orElseThrow(() -> new McpServiceException(-32602, "Task source Tool no longer exists"));
+        // The task must be checked against the Tool contract that was advertised when it was created.
+        // Clever intentionally does not copy potentially large outputSchema JSON into every task row, so a
+        // catalog version drift disables this additional schema check instead of applying a newer contract
+        // retroactively to an older task. Protocol shape and authorization checks still apply independently.
+        if (binding.sourceEntityVersion() == null || binding.sourceEntityVersion() != tool.version()) return;
+        JsonNode schema = tool.outputSchema();
+        if (schema == null || schema.isNull()) return;
+
+        JsonNode toolResult = task.get("result");
+        if (toolResult == null || !toolResult.isObject()) {
+            throw new McpServiceException(-32603, "Completed Tool task result must be an object");
+        }
+        if (toolResult.path("isError").asBoolean(false)) return;
+
+        BoundedJsonSchemaValidator.Validation schemaSupport = SCHEMA_VALIDATOR.validateSchema(schema);
+        if (!schemaSupport.valid()) {
+            // The upstream owns this result and Clever has not transformed it. Do not reject protocol-valid
+            // JSON Schema features outside the bounded Native-Image-safe validator's supported assertion subset.
+            return;
+        }
+        JsonNode structured = toolResult.get("structuredContent");
+        if (structured == null) {
+            throw new McpServiceException(-32603,
+                    "Completed Tool task with outputSchema must contain structuredContent");
+        }
+        BoundedJsonSchemaValidator.Validation validation = SCHEMA_VALIDATOR.validate(schema, structured);
+        if (!validation.valid()) {
+            throw new McpServiceException(-32603,
+                    "Completed Tool task result violates outputSchema: " + validation.summary());
+        }
+    }
+
+    private void cancelUpstreamBestEffort(TaskBinding binding, GatewayRequest request) {
+        if (upstream == null || registry == null || binding == null || request == null) return;
+        try {
+            ObjectNode params = JSON.createObjectNode();
+            params.put("taskId", binding.upstreamTaskId());
+            JsonNode originalParams = requestParams(request);
+            JsonNode meta = originalParams.get("_meta");
+            if (meta != null && meta.isObject()) params.set("_meta", meta.deepCopy());
+            JsonNode result = upstream.invoke(requireGateway(binding.gatewayId()), "tasks/cancel",
+                    binding.upstreamTaskId(), params, request);
+            requireCompleteAck(result, "tasks/cancel");
+        } catch (Exception ignored) {
+            // The client will never receive this task handle after policy rejection. Cancellation is best-effort;
+            // local routing state must still be deleted so a failed upstream cancel cannot resurrect the task.
+        }
     }
 
     public JsonNode get(JsonNode params, GatewayRequest request, String serverId) throws Exception {
+        return getObservation(params, request, serverId, null).task();
+    }
+
+    public TaskObservation getObservation(
+            JsonNode params,
+            GatewayRequest request,
+            String serverId,
+            String leaseOwner) throws Exception {
         long started = metrics.startTimer();
         try {
             TaskCapability.require(params);
@@ -133,14 +207,47 @@ public final class TaskProxyService {
             JsonNode result = upstream.invoke(requireGateway(binding.gatewayId()), "tasks/get",
                     binding.upstreamTaskId(), forwarded, request);
             ObjectNode task = requireTaskResult(result, binding);
+            TaskStatusFingerprint.requireNoTerminalRegression(
+                    binding.statusFingerprint(), task.path("status").asText());
+            validateCompletedToolOutput(binding, task);
+            Instant upstreamUpdatedAt = parseTaskInstant(task.path("lastUpdatedAt").asText());
             Long expiresAt = expiry(binding.createdAt(), task.get("ttlMs"));
             Long pollIntervalMs = pollInterval(task.get("pollIntervalMs"));
-            tasks.updateRuntimeHints(binding.id(), expiresAt, pollIntervalMs, System.currentTimeMillis());
+            boolean runtimeStateAccepted = tasks.updateRuntimeHintsIfNewer(
+                    binding.id(),
+                    upstreamUpdatedAt,
+                    expiresAt,
+                    pollIntervalMs,
+                    System.currentTimeMillis(),
+                    leaseOwner);
+            if (!runtimeStateAccepted) {
+                boolean stale = tasks.runtimeObservationIsStale(binding.id(), upstreamUpdatedAt);
+                String source = leaseOwner == null ? "explicit" : "poll";
+                String reason;
+                if (leaseOwner == null && !stale) {
+                    // An explicit GET may race a background poll lease. It cannot mutate hints/scheduling while the
+                    // lease is active, but it must still advance the durable upstream version so the older in-flight
+                    // poll response cannot commit after this newer observation.
+                    boolean advanced = tasks.advanceRuntimeVersionIfNewer(
+                            binding.id(),
+                            upstreamUpdatedAt,
+                            TaskStatusFingerprint.terminal(task.path("status").asText()),
+                            System.currentTimeMillis());
+                    stale = !advanced || tasks.runtimeObservationIsStale(binding.id(), upstreamUpdatedAt);
+                    reason = stale ? "version_fence" : "active_lease";
+                } else {
+                    reason = stale ? "stale_version" : "lease_lost";
+                }
+                metrics.taskRuntimeObservationRejected(source, reason);
+                if (leaseOwner == null) {
+                    requireExplicitObservationNotStale(stale);
+                }
+            }
             task.put("taskId", binding.id());
             metrics.observeTask("get", "success", started);
-            return task;
+            return new TaskObservation(task, runtimeStateAccepted, upstreamUpdatedAt);
         } catch (Exception | Error failure) {
-            metrics.observeTask("get", taskOutcome(failure), started);
+            metrics.observeTask("get", taskOutcome(failure, true), started);
             throw failure;
         }
     }
@@ -149,22 +256,45 @@ public final class TaskProxyService {
         return get(params, request, null);
     }
 
+    public record TaskObservation(JsonNode task, boolean runtimeStateAccepted, Instant upstreamUpdatedAt) {}
+
+    static void requireExplicitObservationNotStale(boolean stale) throws McpServiceException {
+        if (stale) {
+            throw new McpServiceException(-32603, "Upstream tasks/get returned a stale task snapshot");
+        }
+    }
+
     public JsonNode update(JsonNode params, GatewayRequest request, String serverId) throws Exception {
         long started = metrics.startTimer();
         try {
             TaskCapability.require(params);
             TaskBinding binding = requireAuthorized(params, request, serverId);
-            if (!params.path("inputResponses").isObject()) {
+            JsonNode inputResponses = params.get("inputResponses");
+            if (inputResponses == null || !inputResponses.isObject()) {
                 throw new McpServiceException(-32602, "tasks/update requires object inputResponses");
             }
+
+            ObjectNode probe = JSON.createObjectNode();
+            probe.put("taskId", binding.id());
+            JsonNode meta = params.get("_meta");
+            if (meta != null && meta.isObject()) probe.set("_meta", meta.deepCopy());
+            JsonNode current = get(probe, request, serverId);
+            ObjectNode filtered = McpResultSemantics.filterTaskInputResponses(
+                    current.get("inputRequests"), inputResponses);
+            if (filtered.isEmpty()) {
+                metrics.observeTask("update", "success", started);
+                return JSON.createObjectNode();
+            }
+
             ObjectNode forwarded = rewriteTaskId(params, binding.upstreamTaskId());
+            forwarded.set("inputResponses", filtered);
             JsonNode result = upstream.invoke(requireGateway(binding.gatewayId()), "tasks/update",
                     binding.upstreamTaskId(), forwarded, request);
             requireCompleteAck(result, "tasks/update");
             metrics.observeTask("update", "success", started);
             return result;
         } catch (Exception | Error failure) {
-            metrics.observeTask("update", taskOutcome(failure), started);
+            metrics.observeTask("update", taskOutcome(failure, true), started);
             throw failure;
         }
     }
@@ -185,7 +315,7 @@ public final class TaskProxyService {
             metrics.observeTask("cancel", "success", started);
             return result;
         } catch (Exception | Error failure) {
-            metrics.observeTask("cancel", taskOutcome(failure), started);
+            metrics.observeTask("cancel", taskOutcome(failure, true), started);
             throw failure;
         }
     }
@@ -212,10 +342,6 @@ public final class TaskProxyService {
             // endpoint or a different Virtual Server, where a different association boundary would apply.
             throw new McpServiceException(-32602, "Task not found");
         }
-        if (binding.expiresAt() != null && System.currentTimeMillis() >= binding.expiresAt()) {
-            tasks.delete(binding.id());
-            throw new McpServiceException(-32602, "Task has expired");
-        }
         Principal principal = request.principal();
         if (binding.creatorSubject() != null && !binding.creatorSubject().equals(principal.subject())) {
             throw new McpServiceException(-32602, "Task not found");
@@ -227,6 +353,17 @@ public final class TaskProxyService {
         }
         if (!PermissionPolicy.can(principal, binding.requiredPermission(), binding.visibility(),
                 binding.teamId(), binding.ownerId())) {
+            throw new McpServiceException(-32602, "Task not found");
+        }
+
+        if (registry == null) {
+            throw new McpServiceException(-32602, "Task not found");
+        }
+        GatewayRecord currentGateway = registry.getGateway(binding.gatewayId())
+                .orElseThrow(() -> new McpServiceException(-32602, "Task not found"));
+        if (!currentGateway.enabled()
+                || !PermissionPolicy.can(principal, binding.requiredPermission(),
+                currentGateway.visibility(), currentGateway.teamId(), currentGateway.ownerId())) {
             throw new McpServiceException(-32602, "Task not found");
         }
 
@@ -244,12 +381,29 @@ public final class TaskProxyService {
             if (servers == null) throw new McpServiceException(-32602, "Task not found");
             ServerRecord server = servers.get(binding.serverId())
                     .orElseThrow(() -> new McpServiceException(-32602, "Task not found"));
-            if (!server.enabled() || !PermissionPolicy.can(principal, "servers.use", server.visibility(),
+            if (!server.enabled()
+                    || (principal.workloadIdentity() != null
+                    && !principal.workloadIdentity().allowsServer(server.id()))
+                    || !PermissionPolicy.can(principal, "servers.use", server.visibility(),
                     server.teamId(), server.ownerId())) {
                 throw new McpServiceException(-32602, "Task not found");
             }
             if (current != null && !server.toolIds().contains(current.id())) {
                 throw new McpServiceException(-32602, "Task not found");
+            }
+        }
+
+        // Expiry is task state, not authorization. Check it only after every ownership/ACL/scope
+        // boundary so an unauthorized caller cannot distinguish an expired task from an unknown task
+        // or trigger deletion of another caller's routing state.
+        if (binding.expiresAt() != null) {
+            long now = System.currentTimeMillis();
+            if (now >= binding.expiresAt()) {
+                // Do not tear routing state out from under an in-flight subscription poll. Cleanup and authorized
+                // request expiry use the same TTL + inactive-lease fence; the active owner will release/expire its
+                // lease before a later cleanup can remove the row.
+                tasks.deleteExpiredIfUnleased(binding.id(), now);
+                throw new McpServiceException(-32602, "Task has expired");
             }
         }
         return binding;
@@ -264,11 +418,18 @@ public final class TaskProxyService {
     }
 
     private static String taskOutcome(Throwable failure) {
+        return taskOutcome(failure, false);
+    }
+
+    static String taskOutcome(Throwable failure, boolean upstreamProtocolErrors) {
         if (failure instanceof McpServiceException service) {
-            if (service.code() == -32600 || service.code() == -32601 || service.code() == -32602) {
+            if (service.code() == -32600 || service.code() == -32601 || service.code() == -32602
+                    || service.code() == TaskCapability.MISSING_REQUIRED_CLIENT_CAPABILITY) {
                 return "client_error";
             }
-            if (service.code() == -32001) return "upstream_error";
+            if (service.code() == -32001 || (upstreamProtocolErrors && service.code() == -32603)) {
+                return "upstream_error";
+            }
         }
         return "internal_error";
     }
@@ -298,82 +459,44 @@ public final class TaskProxyService {
         if (!binding.upstreamTaskId().equals(object.path("taskId").asText())) {
             throw new McpServiceException(-32603, "Upstream taskId changed unexpectedly");
         }
-        long createdAt = parseCreatedAt(object.path("createdAt").asText());
-        if (createdAt != binding.createdAt()) {
+        Instant createdAt = parseTaskInstant(object.path("createdAt").asText());
+        Instant lastUpdatedAt = parseTaskInstant(object.path("lastUpdatedAt").asText());
+        requireTaskTimestampOrder(createdAt, lastUpdatedAt);
+        if (createdAt.toEpochMilli() != binding.createdAt()) {
             throw new McpServiceException(-32603, "Upstream task createdAt changed unexpectedly");
         }
         return object.deepCopy();
     }
 
     private static void requireCompleteAck(JsonNode value, String method) throws McpServiceException {
-        if (!value.isObject() || !"complete".equals(value.path("resultType").asText())) {
-            throw new McpServiceException(-32603, "Upstream " + method + " returned invalid acknowledgement");
-        }
+        McpResultSemantics.validateMethodResultShape(method, value);
     }
 
     static void validateTaskShape(ObjectNode task, boolean createResult) throws McpServiceException {
-        String taskId = task.path("taskId").asText();
-        String status = task.path("status").asText();
-        String createdAt = task.path("createdAt").asText();
-        if (taskId.isBlank()) throw new McpServiceException(-32603, "Upstream task has no taskId");
-        if (!VALID_STATUSES.contains(status)) throw new McpServiceException(-32603, "Upstream task has invalid status");
-        if (createdAt.isBlank()) throw new McpServiceException(-32603, "Upstream task has no createdAt");
-        parseCreatedAt(createdAt);
-        JsonNode lastUpdatedAt = task.get("lastUpdatedAt");
-        if (lastUpdatedAt == null || !lastUpdatedAt.isTextual() || lastUpdatedAt.asText().isBlank()) {
-            throw new McpServiceException(-32603, "Upstream task has no lastUpdatedAt");
-        }
-        parseCreatedAt(lastUpdatedAt.asText());
-        JsonNode ttlMs = task.get("ttlMs");
-        if (ttlMs == null) {
-            throw new McpServiceException(-32603, "Upstream task has no ttlMs");
-        }
-        if (!ttlMs.isNull()) {
-            if (!ttlMs.isIntegralNumber() || !ttlMs.canConvertToLong() || ttlMs.asLong() < 0) {
-                throw new McpServiceException(-32603, "Upstream task ttlMs must be a non-negative integer or null");
-            }
-        }
-        if (task.has("pollIntervalMs") && !task.get("pollIntervalMs").isNull()) {
-            if (!task.get("pollIntervalMs").isIntegralNumber() || !task.get("pollIntervalMs").canConvertToLong()
-                    || task.get("pollIntervalMs").asLong() < 0) {
-                throw new McpServiceException(-32603, "Upstream task pollIntervalMs must be a non-negative integer");
-            }
-        }
-        if (createResult && !"task".equals(task.path("resultType").asText())) {
-            throw new McpServiceException(-32603, "CreateTaskResult must use resultType=task");
-        }
-        if (task.has("statusMessage") && !task.get("statusMessage").isNull()
-                && !task.get("statusMessage").isTextual()) {
-            throw new McpServiceException(-32603, "Upstream task statusMessage must be a string");
-        }
-        switch (status) {
-            case "input_required" -> {
-                if (!task.path("inputRequests").isObject()) {
-                    throw new McpServiceException(-32603, "input_required task must include object inputRequests");
-                }
-            }
-            case "completed" -> {
-                if (!task.path("result").isObject()) {
-                    throw new McpServiceException(-32603, "completed task must include object result");
-                }
-            }
-            case "failed" -> {
-                if (!task.path("error").isObject()) {
-                    throw new McpServiceException(-32603, "failed task must include object error");
-                }
-            }
-            default -> {
-                // working/cancelled have no additional required payload fields.
-            }
+        McpResultSemantics.validateTaskState(task, createResult);
+    }
+
+    static void requireTaskTimestampOrder(Instant createdAt, Instant lastUpdatedAt)
+            throws McpServiceException {
+        if (lastUpdatedAt.isBefore(createdAt)) {
+            throw new McpServiceException(-32603, "Upstream task lastUpdatedAt precedes createdAt");
         }
     }
 
-    private static long parseCreatedAt(String value) throws McpServiceException {
+    public static Instant parseTaskInstant(String value) throws McpServiceException {
         try {
-            return Instant.parse(value).toEpochMilli();
-        } catch (DateTimeParseException e) {
-            throw new McpServiceException(-32603, "Upstream task timestamp is not ISO-8601 UTC time");
+            Instant instant = Instant.parse(value);
+            // createdAt/TTL and the compatibility version column still use epoch milliseconds. Validate the shared
+            // representable range while preserving the Instant's nanosecond fraction for ordering.
+            instant.toEpochMilli();
+            return instant;
+        } catch (DateTimeParseException | ArithmeticException e) {
+            throw new McpServiceException(-32603, "Upstream task timestamp is not representable as epoch milliseconds");
         }
+    }
+
+    public static long parseTaskTimestamp(String value) throws McpServiceException {
+        return parseTaskInstant(value).toEpochMilli();
     }
 
     private static Long expiry(long createdAt, JsonNode ttl) throws McpServiceException {

@@ -1,34 +1,37 @@
-import React, { FormEvent, useCallback, useState } from 'react';
+import { useCallback, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import {
+  Alert, App as AntApp, Button, Card, ConfigProvider, Form, Input,
+  Layout, Popconfirm, Select, Space, Table, Tag, Typography, theme
+} from 'antd';
+import type { TableProps } from 'antd';
 import './style.css';
 
+type Visibility = 'public' | 'private' | 'team';
 type Gateway = {
-  id: string;
-  name: string;
-  url: string;
-  transport: string;
-  enabled: boolean;
-  visibility: 'public' | 'private' | 'team';
-  team_id: string | null;
-  version: number;
-  tool_count: number;
-  prompt_count: number;
-  resource_count: number;
+  id: string; name: string; url: string; transport: string;
+  enabled: boolean; visibility: Visibility; team_id: string | null;
+  version: number; tool_count: number; prompt_count: number; resource_count: number;
+};
+type LoginFields = { username: string; password: string };
+type CreateFields = { name: string; url: string; visibility: Visibility; team_id?: string };
+type LoginResponse = { access_token: string; token_type: string; token_use: 'session'; expires_in: number };
+type Status = { type: 'info' | 'success' | 'error'; text: string };
+const visibilityColors: Record<Visibility, string> = {
+  public: 'green', private: 'gold', team: 'blue'
 };
 
-type LoginResponse = { access_token: string; token_type: string; token_use: 'session'; expires_in: number };
-
-function App() {
+function Console() {
+  const [loginForm] = Form.useForm<LoginFields>();
+  const [createForm] = Form.useForm<CreateFields>();
+  const visibility = Form.useWatch('visibility', createForm);
   const [token, setToken] = useState('');
-  const [username, setUsername] = useState('');
-  const [password, setPassword] = useState('');
   const [gateways, setGateways] = useState<Gateway[]>([]);
-  const [name, setName] = useState('');
-  const [url, setUrl] = useState('');
-  const [visibility, setVisibility] = useState<Gateway['visibility']>('public');
-  const [teamId, setTeamId] = useState('');
   const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState('Use an interactive session or paste an existing bearer credential. Credentials stay in page memory only.');
+  const [status, setStatus] = useState<Status>({
+    type: 'info',
+    text: 'Authenticate to manage MCP gateways. Credentials remain in page memory only.'
+  });
 
   const api = useCallback(async (path: string, init: RequestInit = {}) => {
     if (!token) throw new Error('Authenticate or enter a bearer credential first.');
@@ -36,143 +39,236 @@ function App() {
       ...init,
       headers: {
         'content-type': 'application/json',
-        authorization: `Bearer ${token}`,
+        authorization: 'Bearer ' + token,
         ...(init.headers ?? {})
       }
     });
     if (response.status === 204) return null;
-    const text = await response.text();
+    const raw = await response.text();
     let body: unknown = null;
-    try { body = text ? JSON.parse(text) : null; } catch { body = text; }
+    try { body = raw ? JSON.parse(raw) : null; } catch { body = raw; }
     if (!response.ok) {
-      const detail = typeof body === 'object' && body && 'detail' in body
-        ? String((body as { detail: unknown }).detail) : `${response.status} ${response.statusText}`;
+      const detail = body && typeof body === 'object' && 'detail' in body
+        ? String((body as { detail: unknown }).detail)
+        : response.status + ' ' + response.statusText;
       throw new Error(detail);
     }
     return body;
   }, [token]);
 
-  const load = useCallback(async () => {
+  const refresh = useCallback(async () => {
     setBusy(true);
     try {
       setGateways(await api('/gateways') as Gateway[]);
-      setMessage('Registry refreshed from Clever.');
+      setStatus({ type: 'success', text: 'Registry refreshed from Clever.' });
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : String(error));
+      setStatus({ type: 'error', text: error instanceof Error ? error.message : String(error) });
     } finally {
       setBusy(false);
     }
   }, [api]);
 
-  async function login(event: FormEvent) {
-    event.preventDefault();
+  async function login(fields: LoginFields) {
     setBusy(true);
     try {
       const response = await fetch('/auth/login', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ username, password })
+        body: JSON.stringify(fields)
       });
       const body = await response.json() as LoginResponse | { detail?: string };
-      if (!response.ok || !('access_token' in body)) throw new Error('detail' in body ? body.detail ?? 'Login failed' : 'Login failed');
+      if (!response.ok || !('access_token' in body)) {
+        throw new Error('detail' in body ? body.detail ?? 'Login failed' : 'Login failed');
+      }
       setToken(body.access_token);
-      setPassword('');
-      setMessage(`Interactive ${body.token_use} established. Authorization is re-resolved from JDBC on every request.`);
+      setGateways([]);
+      loginForm.setFieldValue('password', '');
+      setStatus({
+        type: 'success',
+        text: 'Interactive session established. Authorization is re-resolved from JDBC per request.'
+      });
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : String(error));
+      setStatus({ type: 'error', text: error instanceof Error ? error.message : String(error) });
     } finally {
       setBusy(false);
     }
   }
 
-  async function create(event: FormEvent) {
-    event.preventDefault();
+  async function create(fields: CreateFields) {
     setBusy(true);
     try {
-      const payload: Record<string, unknown> = { name, url, transport: 'streamable-http', enabled: true, visibility };
-      if (visibility === 'team') payload.team_id = teamId;
+      const payload: Record<string, unknown> = {
+        name: fields.name, url: fields.url, transport: 'streamable-http',
+        enabled: true, visibility: fields.visibility
+      };
+      if (fields.visibility === 'team') payload.team_id = fields.team_id;
       await api('/gateways', { method: 'POST', body: JSON.stringify(payload) });
-      setName(''); setUrl('');
+      createForm.resetFields(['name', 'url', 'team_id']);
       setGateways(await api('/gateways') as Gateway[]);
-      setMessage('Gateway registered and its MCP snapshot was discovered.');
+      setStatus({ type: 'success', text: 'Gateway registered and its MCP snapshot discovered.' });
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : String(error));
+      setStatus({ type: 'error', text: error instanceof Error ? error.message : String(error) });
     } finally {
       setBusy(false);
     }
   }
 
-  async function mutate(path: string, method: string) {
+  async function mutate(path: string, method: 'POST' | 'DELETE') {
     setBusy(true);
     try {
       await api(path, { method, body: method === 'POST' ? '{}' : undefined });
       setGateways(await api('/gateways') as Gateway[]);
-      setMessage('Operation completed.');
+      setStatus({ type: 'success', text: 'Operation completed.' });
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : String(error));
+      setStatus({ type: 'error', text: error instanceof Error ? error.message : String(error) });
     } finally {
       setBusy(false);
     }
   }
 
+  const columns: TableProps<Gateway>['columns'] = [
+    {
+      title: 'Gateway', key: 'name',
+      render: (_value: unknown, gateway: Gateway) => (
+        <Space orientation="vertical" size={0} className="gateway-identity">
+          <Typography.Text strong>{gateway.name}</Typography.Text>
+          <Typography.Text type="secondary" ellipsis={{ tooltip: gateway.url }} className="gateway-url">
+            {gateway.url}
+          </Typography.Text>
+        </Space>
+      )
+    },
+    {
+      title: 'Visibility', dataIndex: 'visibility', key: 'visibility',
+      render: (value: Visibility) => <Tag color={visibilityColors[value]}>{value}</Tag>
+    },
+    { title: 'Tools', dataIndex: 'tool_count', key: 'tools' },
+    { title: 'Prompts', dataIndex: 'prompt_count', key: 'prompts' },
+    { title: 'Resources', dataIndex: 'resource_count', key: 'resources' },
+    {
+      title: 'Actions', key: 'actions',
+      render: (_value: unknown, gateway: Gateway) => (
+        <Space size="small">
+          <Button disabled={busy || !token}
+            onClick={() => { void mutate('/gateways/' + gateway.id + '/refresh', 'POST'); }}>
+            Discover
+          </Button>
+          <Popconfirm title="Delete gateway?" description="Remove this registered MCP gateway?"
+            okText="Delete" cancelText="Cancel" okButtonProps={{ danger: true, loading: busy }}
+            onConfirm={() => mutate('/gateways/' + gateway.id, 'DELETE')}>
+            <Button danger disabled={busy || !token}>Delete</Button>
+          </Popconfirm>
+        </Space>
+      )
+    }
+  ];
+
   return (
-    <main className="shell">
-      <header className="hero">
-        <div>
-          <p className="eyebrow">CLEVER · MCP 2026-07-28</p>
-          <h1>Gateway control plane</h1>
-          <p>Netty 4.2 · io_uring/epoll/NIO · HTTP/1.1/2/3 · virtual-thread business execution</p>
+    <Layout className="console-layout">
+      <Layout.Header className="console-header">
+        <Space align="center">
+          <Typography.Text strong className="brand">CLEVER</Typography.Text>
+          <Tag color="cyan">MCP 2026-07-28</Tag>
+        </Space>
+        <Typography.Text type="secondary">Stateless data plane</Typography.Text>
+      </Layout.Header>
+      <Layout.Content className="console-content">
+        <div className="page-heading">
+          <Typography.Title level={1}>Gateway control plane</Typography.Title>
+          <Typography.Paragraph type="secondary">
+            Netty 4.2 · io_uring/epoll/NIO · HTTP/1.1/2/3 · virtual-thread execution
+          </Typography.Paragraph>
         </div>
-        <div className="protocol-pill">Stateless data plane</div>
-      </header>
-
-      <section className="panel auth-stack">
-        <div className="section-title"><div><p className="eyebrow">IDENTITY</p><h2>Interactive management session</h2></div></div>
-        <form className="login-grid" onSubmit={login}>
-          <label><span>Username / email</span><input value={username} autoComplete="username" onChange={event => setUsername(event.target.value)} /></label>
-          <label><span>Password</span><input type="password" value={password} autoComplete="current-password" onChange={event => setPassword(event.target.value)} /></label>
-          <button disabled={busy || !username || !password}>Sign in</button>
-        </form>
-        <div className="credential-divider"><span>or use a bearer credential</span></div>
-        <div className="auth">
-          <label><span>Session / API / bootstrap bearer</span><input type="password" value={token} autoComplete="off" onChange={event => setToken(event.target.value)} placeholder="Bearer token value" /></label>
-          <button className="secondary" disabled={busy || !token} onClick={load}>Load registry</button>
-        </div>
-      </section>
-
-      <section className="panel">
-        <div className="section-title">
-          <div><p className="eyebrow">BACKENDS</p><h2>Registered MCP gateways</h2></div>
-          <button className="secondary" disabled={busy || !token} onClick={load}>Refresh view</button>
-        </div>
-        <div className="table-wrap"><table>
-          <thead><tr><th>Gateway</th><th>Visibility</th><th>Tools</th><th>Prompts</th><th>Resources</th><th>Actions</th></tr></thead>
-          <tbody>
-            {gateways.map(gateway => <tr key={gateway.id}>
-              <td><strong>{gateway.name}</strong><span className="url">{gateway.url}</span></td>
-              <td><span className={`badge ${gateway.visibility}`}>{gateway.visibility}</span></td>
-              <td>{gateway.tool_count}</td><td>{gateway.prompt_count}</td><td>{gateway.resource_count}</td>
-              <td className="actions"><button className="secondary" disabled={busy} onClick={() => mutate(`/gateways/${gateway.id}/refresh`, 'POST')}>Discover</button><button className="danger" disabled={busy} onClick={() => mutate(`/gateways/${gateway.id}`, 'DELETE')}>Delete</button></td>
-            </tr>)}
-            {!gateways.length && <tr><td className="empty" colSpan={6}>No registry data loaded.</td></tr>}
-          </tbody>
-        </table></div>
-      </section>
-
-      <section className="panel">
-        <div className="section-title"><div><p className="eyebrow">REGISTER</p><h2>Add MCP backend</h2></div></div>
-        <form className="create-grid" onSubmit={create}>
-          <label><span>Name</span><input required value={name} onChange={event => setName(event.target.value)} placeholder="payments-mcp" /></label>
-          <label className="wide"><span>MCP endpoint</span><input required type="url" value={url} onChange={event => setUrl(event.target.value)} placeholder="https://mcp.example.com/mcp" /></label>
-          <label><span>Visibility</span><select value={visibility} onChange={event => setVisibility(event.target.value as Gateway['visibility'])}><option value="public">public</option><option value="private">private</option><option value="team">team</option></select></label>
-          {visibility === 'team' && <label><span>Team ID</span><input required value={teamId} onChange={event => setTeamId(event.target.value)} /></label>}
-          <button disabled={busy || !token}>Register + discover</button>
-        </form>
-      </section>
-
-      <footer className={message.toLowerCase().includes('error') || message.toLowerCase().includes('failed') ? 'status error' : 'status'}>{message}</footer>
-    </main>
+        <Card title="Interactive management session" className="console-card">
+          <Form<LoginFields> form={loginForm} layout="vertical" onFinish={login}>
+            <div className="login-grid">
+              <Form.Item name="username" label="Username / email"
+                rules={[{ required: true, message: 'Enter your username.' }]}>
+                <Input autoComplete="username" />
+              </Form.Item>
+              <Form.Item name="password" label="Password"
+                rules={[{ required: true, message: 'Enter your password.' }]}>
+                <Input.Password autoComplete="current-password" />
+              </Form.Item>
+              <Form.Item className="form-action">
+                <Button htmlType="submit" type="primary" loading={busy}>Sign in</Button>
+              </Form.Item>
+            </div>
+          </Form>
+          <Typography.Text type="secondary" className="credential-caption">
+            Or use an existing session, API or bootstrap bearer credential.
+          </Typography.Text>
+          <div className="token-grid">
+            <Input.Password aria-label="Session / API / bootstrap bearer" value={token}
+              autoComplete="off" onChange={event => {
+                setToken(event.target.value);
+                setGateways([]);
+              }}
+              placeholder="Bearer token value" />
+            <Button onClick={() => { void refresh(); }} disabled={busy || !token}>Load registry</Button>
+            <Button disabled={busy || !token} onClick={() => {
+              setToken('');
+              setGateways([]);
+              setStatus({ type: 'info', text: 'Credentials cleared from this page.' });
+            }}>Clear credentials</Button>
+          </div>
+        </Card>
+        <Card title="Registered MCP gateways" className="console-card"
+          extra={<Button onClick={() => { void refresh(); }} disabled={busy || !token}>Refresh view</Button>}>
+          <Table<Gateway> rowKey="id" columns={columns} dataSource={gateways} loading={busy}
+            pagination={{ pageSize: 10, hideOnSinglePage: true }} scroll={{ x: 780 }}
+            locale={{ emptyText: 'No registry data loaded.' }} />
+        </Card>
+        <Card title="Add MCP backend" className="console-card">
+          <Form<CreateFields> form={createForm} layout="vertical"
+            initialValues={{ visibility: 'public' }} onFinish={create}>
+            <div className="create-grid">
+              <Form.Item name="name" label="Name"
+                rules={[{ required: true, message: 'Enter a gateway name.' }]}>
+                <Input placeholder="payments-mcp" />
+              </Form.Item>
+              <Form.Item name="url" label="MCP endpoint" rules={[
+                { required: true, message: 'Enter an MCP endpoint.' },
+                { type: 'url', message: 'Enter a valid URL.' }
+              ]}>
+                <Input placeholder="https://mcp.example.com/mcp" />
+              </Form.Item>
+              <Form.Item name="visibility" label="Visibility" rules={[{ required: true }]}>
+                <Select options={[
+                  { label: 'Public', value: 'public' },
+                  { label: 'Private', value: 'private' },
+                  { label: 'Team', value: 'team' }
+                ]} />
+              </Form.Item>
+              {visibility === 'team' && (
+                <Form.Item name="team_id" label="Team ID"
+                  rules={[{ required: true, message: 'Team ID is required.' }]}>
+                  <Input placeholder="Team identifier" />
+                </Form.Item>
+              )}
+            </div>
+            <Button htmlType="submit" type="primary" loading={busy} disabled={!token}>
+              Register + discover
+            </Button>
+          </Form>
+        </Card>
+        <Alert showIcon type={status.type} message={status.text} />
+      </Layout.Content>
+      <Layout.Footer className="console-footer">
+        <Typography.Text type="secondary">Clever · MCP control plane</Typography.Text>
+      </Layout.Footer>
+    </Layout>
   );
 }
 
-createRoot(document.getElementById('root')!).render(<App />);
+createRoot(document.getElementById('root')!).render(
+  <ConfigProvider theme={{
+    algorithm: theme.darkAlgorithm,
+    token: {
+      colorPrimary: '#59d5b2', colorBgBase: '#090d14',
+      colorTextBase: '#e8edf7', borderRadius: 10
+    }
+  }}>
+    <AntApp><Console /></AntApp>
+  </ConfigProvider>
+);

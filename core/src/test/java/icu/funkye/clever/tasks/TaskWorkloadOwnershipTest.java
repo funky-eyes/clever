@@ -11,8 +11,14 @@ import icu.funkye.clever.auth.UserIdentity;
 import icu.funkye.clever.auth.WorkloadIdentity;
 import icu.funkye.clever.auth.WorkloadKind;
 import icu.funkye.clever.mcp.McpServiceException;
+import icu.funkye.clever.registry.GatewayRecord;
+import icu.funkye.clever.registry.PromptRecord;
+import icu.funkye.clever.registry.RegistryStore;
+import icu.funkye.clever.registry.ResourceRecord;
+import icu.funkye.clever.registry.ToolRecord;
 import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.routing.GatewayRequest;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -65,7 +71,38 @@ class TaskWorkloadOwnershipTest {
     }
 
     private static TaskProxyService service(TaskBinding binding) {
-        return new TaskProxyService(null, new SingleTaskStore(binding), null);
+        return new TaskProxyService(liveRegistry(), new SingleTaskStore(binding), null);
+    }
+
+    private static RegistryStore liveRegistry() {
+        GatewayRecord gateway = new GatewayRecord(
+                "gateway-1", "gateway", "https://example.test/mcp", "STREAMABLEHTTP", "open", null,
+                true, Visibility.PUBLIC, null, null, Map.of(), List.of(), 1L, 1L, 1L, 0, 0, 0);
+        return new RegistryStore() {
+            @Override public List<GatewayRecord> listGateways() { return List.of(gateway); }
+            @Override public Optional<GatewayRecord> getGateway(String id) {
+                return gateway.id().equals(id) ? Optional.of(gateway) : Optional.empty();
+            }
+            @Override public GatewayRecord createGateway(GatewayRecord value) { throw new UnsupportedOperationException(); }
+            @Override public GatewayRecord updateGateway(GatewayRecord value) { throw new UnsupportedOperationException(); }
+            @Override public boolean deleteGateway(String id) { throw new UnsupportedOperationException(); }
+            @Override public void replaceSnapshot(String id, List<ToolRecord> tools,
+                                                  List<ResourceRecord> resources, List<PromptRecord> prompts) {
+                throw new UnsupportedOperationException();
+            }
+            @Override public List<ToolRecord> listTools() { return List.of(); }
+            @Override public List<ToolRecord> listTools(boolean includeInactive) { return List.of(); }
+            @Override public Optional<ToolRecord> getTool(String id) { return Optional.empty(); }
+            @Override public List<ResourceRecord> listResources() { return List.of(); }
+            @Override public Optional<ResourceRecord> getResource(String id) { return Optional.empty(); }
+            @Override public List<ResourceRecord> listResources(boolean includeInactive) { return List.of(); }
+            @Override public List<PromptRecord> listPrompts() { return List.of(); }
+            @Override public Optional<PromptRecord> getPrompt(String id) { return Optional.empty(); }
+            @Override public List<PromptRecord> listPrompts(boolean includeInactive) { return List.of(); }
+            @Override public List<ToolRecord> findToolsByName(String name) { return List.of(); }
+            @Override public List<ResourceRecord> findResourcesByUri(String uri) { return List.of(); }
+            @Override public List<PromptRecord> findPromptsByName(String name) { return List.of(); }
+        };
     }
 
     private static TaskBinding binding(String subject, String workloadId) {
@@ -109,7 +146,7 @@ class TaskWorkloadOwnershipTest {
         @Override public boolean delete(String id) { return false; }
         @Override public boolean acquirePollLease(String id, String owner, long leaseUntil, long now) { return false; }
         @Override public void updateRuntimeHints(String id, Long expiresAt, Long pollIntervalMs, long now) {}
-        @Override public void completePoll(String id, String owner, Long pollIntervalMs, Long nextPollAt, long now) {}
+        @Override public void completePoll(String id, String owner, Long nextPollAt, long now) {}
         @Override public void failPoll(String id, String owner, Long nextPollAt, long now) {}
         @Override public void updateStatusFingerprint(String id, String fingerprint, long now) {}
     }

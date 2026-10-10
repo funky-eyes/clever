@@ -32,6 +32,9 @@ class AppBridgeSessionCleanupServiceTest {
         private RecordingStore(Integer... values) { java.util.Collections.addAll(results, values); }
         @Override public AppBridgeSession create(AppBridgeSession session) { return session; }
         @Override public Optional<AppBridgeSession> findActive(String id, String subject, String host, long now) { return Optional.empty(); }
+        @Override public boolean transitionLifecycle(String id, String subject, String host,
+                                                     AppBridgeLifecycleState expected,
+                                                     AppBridgeLifecycleState target, long now) { return false; }
         @Override public boolean deleteOwned(String id, String subject) { return false; }
         @Override public int deleteExpired(long now, int limit) {
             calls++;

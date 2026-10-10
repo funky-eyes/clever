@@ -80,6 +80,54 @@ class RegistryA2APluginE2ETest {
     }
 
     @Test
+    void a2aToolRejectsArgumentsThatViolateAdvertisedInputSchemaBeforeNetwork() throws Exception {
+        AtomicInteger network = new AtomicInteger();
+        HttpServer http = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        http.createContext("/a2a", exchange -> {
+            network.incrementAndGet();
+            exchange.sendResponseHeaders(500, -1);
+            exchange.close();
+        });
+        http.start();
+        try {
+            A2AAgentRecord agent = new A2AAgentRecord(
+                    "a1", "planner", "http://127.0.0.1:" + http.getAddress().getPort() + "/a2a",
+                    "jsonrpc", "1.0", null, List.of(), "none", null, List.of(), 2_000L,
+                    true, Visibility.PUBLIC, null, null, 1, 1, 0);
+            A2AExecutor executor = new A2AExecutor(
+                    HttpClient.newHttpClient(), Duration.ofSeconds(2), 64 * 1024,
+                    new UpstreamTargetPolicy(Set.of("127.0.0.1"), false));
+            try (PluginPipeline pipeline = PluginPipeline.disabled()) {
+                RegistryMcpGatewayService service = service(agent, executor, pipeline);
+
+                ObjectNode missingParams = JSON.createObjectNode();
+                missingParams.put("method", "SendMessage");
+                ObjectNode request = JSON.createObjectNode();
+                request.set("arguments", missingParams);
+                assertThatThrownBy(() -> service.callTool("a2a_planner", request, request()))
+                        .isInstanceOf(McpServiceException.class)
+                        .satisfies(error -> assertThat(((McpServiceException) error).code()).isEqualTo(-32602))
+                        .hasMessageContaining("inputSchema")
+                        .hasMessageContaining("required");
+
+                ObjectNode badMethod = JSON.createObjectNode();
+                badMethod.put("method", 42);
+                badMethod.putObject("params");
+                ObjectNode second = JSON.createObjectNode();
+                second.set("arguments", badMethod);
+                assertThatThrownBy(() -> service.callTool("a2a_planner", second, request()))
+                        .isInstanceOf(McpServiceException.class)
+                        .hasMessageContaining("inputSchema")
+                        .hasMessageContaining("type");
+
+                assertThat(network).hasValue(0);
+            }
+        } finally {
+            http.stop(0);
+        }
+    }
+
+    @Test
     void agentHooksTransformParamsRefilterHeadersAndPostFailureIsFailOpen() throws Exception {
         AtomicInteger network = new AtomicInteger();
         AtomicReference<JsonNode> receivedBody = new AtomicReference<>();
@@ -155,5 +203,5 @@ class RegistryA2APluginE2ETest {
     private static GatewayRequest request(){return new GatewayRequest("POST","/mcp",null,Map.of(),new byte[0],new InetSocketAddress("127.0.0.1",1)).withPrincipal(Principal.bootstrap());}
     private static A2AAgentStore fixedAgents(A2AAgentRecord a){return new A2AAgentStore(){public List<A2AAgentRecord> list(boolean x){return List.of(a);} public Optional<A2AAgentRecord> get(String id){return Optional.of(a);} public Optional<A2AAgentRecord> findByName(String n){return a.name().equals(n)?Optional.of(a):Optional.empty();} public A2AAgentRecord create(A2AAgentRecord v){throw new UnsupportedOperationException();} public A2AAgentRecord update(A2AAgentRecord v,long e){throw new UnsupportedOperationException();} public boolean delete(String id){return false;}};}
     private static RegistryStore emptyRegistry(){return new RegistryStore(){public List<GatewayRecord> listGateways(){return List.of();} public Optional<GatewayRecord> getGateway(String id){return Optional.empty();} public GatewayRecord createGateway(GatewayRecord v){throw new UnsupportedOperationException();} public GatewayRecord updateGateway(GatewayRecord v){throw new UnsupportedOperationException();} public boolean deleteGateway(String id){return false;} public void replaceSnapshot(String id,List<ToolRecord> t,List<ResourceRecord> r,List<PromptRecord> p){} public List<ToolRecord> listTools(){return List.of();} public List<ToolRecord> listTools(boolean x){return List.of();} public Optional<ToolRecord> getTool(String id){return Optional.empty();} public List<ResourceRecord> listResources(){return List.of();} public List<ResourceRecord> listResources(boolean x){return List.of();} public Optional<ResourceRecord> getResource(String id){return Optional.empty();} public List<PromptRecord> listPrompts(){return List.of();} public List<PromptRecord> listPrompts(boolean x){return List.of();} public Optional<PromptRecord> getPrompt(String id){return Optional.empty();} public List<ToolRecord> findToolsByName(String n){return List.of();} public List<ResourceRecord> findResourcesByUri(String u){return List.of();} public List<PromptRecord> findPromptsByName(String n){return List.of();}};}
-    private static TaskStore disabledTasks(){return new TaskStore(){public boolean available(){return false;} public TaskBinding create(TaskBinding v){throw new UnsupportedOperationException();} public Optional<TaskBinding> get(String id){return Optional.empty();} public boolean delete(String id){return false;} public boolean acquirePollLease(String id,String o,long l,long n){return false;} public void updateRuntimeHints(String id,Long e,Long p,long n){} public void completePoll(String id,String o,Long p,Long next,long n){} public void failPoll(String id,String o,Long next,long n){} public void updateStatusFingerprint(String id,String f,long n){}};}
+    private static TaskStore disabledTasks(){return new TaskStore(){public boolean available(){return false;} public TaskBinding create(TaskBinding v){throw new UnsupportedOperationException();} public Optional<TaskBinding> get(String id){return Optional.empty();} public boolean delete(String id){return false;} public boolean acquirePollLease(String id,String o,long l,long n){return false;} public void updateRuntimeHints(String id,Long e,Long p,long n){} public void completePoll(String id, String o, Long next, long n){} public void failPoll(String id,String o,Long next,long n){} public void updateStatusFingerprint(String id,String f,long n){}};}
 }

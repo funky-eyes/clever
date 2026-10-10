@@ -8,8 +8,9 @@ import java.util.Set;
 /** Runtime boundary for circuit breaking and caller-header disclosure policy. */
 public final class GatewayGovernanceService {
     private static final Set<String> PROTECTED_HEADERS = Set.of(
-            "host", "content-length", "content-type", "accept", "authorization", "clever-workload-authorization",
-            "mcp-protocol-version", "mcp-method", "mcp-name", "mcp-session-id", "last-event-id");
+            "host", "content-length", "content-type", "accept", "authorization", "proxy-authorization", "cookie",
+            "clever-workload-authorization", "mcp-protocol-version", "mcp-method", "mcp-name", "mcp-session-id",
+            "last-event-id");
     private static final Set<String> DEFAULT_PASSTHROUGH = Set.of("traceparent", "tracestate", "baggage");
 
     private final GatewayGovernanceStore store;

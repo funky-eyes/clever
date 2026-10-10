@@ -22,11 +22,17 @@ class JdbcSchemaMigratorTest {
         migrator.migrate();
         migrator.migrate();
         assertPortableHashColumns(ds);
+        assertCatalogDescriptorColumns(ds);
         assertProviderNeutralServerAssociation(ds);
         assertAuditArchiveReceiptSchema(ds);
         assertProviderAwareTaskBinding(ds);
         assertProviderNeutralTaskBinding(ds);
+        assertTaskRuntimeVersionColumns(ds);
+        assertTaskExpiryIndexes(ds);
         assertPasswordResetSchema(ds);
+        assertNotificationPublishFence(ds);
+        assertNotificationOutbox(ds);
+        assertNotificationJournalRetentionClock(ds);
         assertMigrationHistory(ds);
     }
 
@@ -37,12 +43,175 @@ class JdbcSchemaMigratorTest {
         migrator.migrate();
         migrator.migrate();
         assertPortableHashColumns(ds);
+        assertCatalogDescriptorColumns(ds);
+        assertFederatedCatalogJsonColumnsExceedMysqlTextLimit(ds);
         assertProviderNeutralServerAssociation(ds);
         assertAuditArchiveReceiptSchema(ds);
         assertProviderAwareTaskBinding(ds);
         assertProviderNeutralTaskBinding(ds);
+        assertTaskRuntimeVersionColumns(ds);
+        assertTaskExpiryIndexes(ds);
         assertPasswordResetSchema(ds);
+        assertNotificationPublishFence(ds);
+        assertNotificationOutbox(ds);
+        assertNotificationJournalRetentionClock(ds);
         assertMigrationHistory(ds);
+    }
+
+    @Test
+    void oauthStateBindingMigrationFailsClosedAndEnforcesNotNullAcrossSupportedDialects() throws Exception {
+        for (StandardDatabaseDialect dialect : StandardDatabaseDialect.values()) {
+            String url = switch (dialect) {
+                case POSTGRESQL -> "jdbc:h2:mem:oauth-issuer-pg;MODE=PostgreSQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE";
+                case MYSQL -> "jdbc:h2:mem:oauth-issuer-mysql;MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE";
+                case H2 -> "jdbc:h2:mem:oauth-issuer-h2;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE";
+            };
+            DataSource ds = dataSource(url);
+            try (Connection c1 = ds.getConnection(); Statement s = c1.createStatement()) {
+                s.execute("""
+                        CREATE TABLE clever_oauth_state (
+                          id INTEGER PRIMARY KEY,
+                          client_id VARCHAR(4096),
+                          authorization_response_iss_required BOOLEAN
+                        )
+                        """);
+                s.executeUpdate("""
+                        INSERT INTO clever_oauth_state
+                        (id,client_id,authorization_response_iss_required)
+                        VALUES (1,NULL,NULL)
+                        """);
+                s.executeUpdate("""
+                        INSERT INTO clever_oauth_state
+                        (id,client_id,authorization_response_iss_required)
+                        VALUES (2,'client-2',FALSE)
+                        """);
+            }
+
+            JdbcMigration migration = new OAuthJdbcModule().migrations(dialect).stream()
+                    .filter(candidate -> candidate.version() == 6)
+                    .findFirst()
+                    .orElseThrow();
+            try (Connection c1 = ds.getConnection()) {
+                migration.step().apply(c1);
+            }
+
+            try (Connection c1 = ds.getConnection(); Statement s = c1.createStatement();
+                 ResultSet rs = s.executeQuery(
+                         "SELECT id,client_id,authorization_response_iss_required "
+                                 + "FROM clever_oauth_state ORDER BY id")) {
+                assertThat(rs.next()).isTrue();
+                assertThat(rs.getInt("id")).isEqualTo(2);
+                assertThat(rs.getString("client_id")).isEqualTo("client-2");
+                assertThat(rs.getBoolean("authorization_response_iss_required")).isFalse();
+                assertThat(rs.wasNull()).isFalse();
+                assertThat(rs.next()).isFalse();
+            }
+            try (Connection c1 = ds.getConnection(); Statement s = c1.createStatement()) {
+                assertThatThrownBy(() -> s.executeUpdate("""
+                        INSERT INTO clever_oauth_state
+                        (id,client_id,authorization_response_iss_required)
+                        VALUES (3,NULL,FALSE)
+                        """)).isInstanceOf(SQLException.class);
+                assertThatThrownBy(() -> s.executeUpdate("""
+                        INSERT INTO clever_oauth_state
+                        (id,client_id,authorization_response_iss_required)
+                        VALUES (4,'client-4',NULL)
+                        """)).isInstanceOf(SQLException.class);
+            }
+        }
+    }
+
+    @Test
+    void migration19RedactsPreviouslyPersistedNotificationFailureMessages() throws Exception {
+        DataSource ds = dataSource(
+                "jdbc:h2:mem:schema-notification-redaction;MODE=PostgreSQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE");
+        JdbcSchemaMigrator migrator = new JdbcSchemaMigrator(ds, StandardDatabaseDialect.POSTGRESQL);
+        migrator.migrate();
+
+        try (Connection c = ds.getConnection(); Statement s = c.createStatement()) {
+            s.executeUpdate("""
+                    INSERT INTO clever_notification_outbox
+                    (event_type,required_permission,visibility,server_ids_json,created_at,next_attempt_at,last_error)
+                    VALUES ('TOOLS_LIST_CHANGED','tools.read','public','[]',1,1,
+                            'JsonParseException: super-secret-payload')
+                    """);
+            assertThat(s.executeUpdate(
+                    "DELETE FROM clever_schema_migration WHERE module_id='core' AND version=19")).isEqualTo(1);
+            assertThat(s.executeUpdate(
+                    "DELETE FROM clever_schema_version WHERE version=19")).isEqualTo(1);
+        }
+
+        migrator.migrate();
+
+        try (Connection c = ds.getConnection(); Statement s = c.createStatement();
+             ResultSet rs = s.executeQuery(
+                     "SELECT last_error FROM clever_notification_outbox")) {
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getString(1)).isEqualTo("redacted");
+            assertThat(rs.next()).isFalse();
+        }
+    }
+
+    @Test
+    void migration21BackfillsTaskRuntimeVersionWithFloorSemantics() throws Exception {
+        DataSource ds = dataSource(
+                "jdbc:h2:mem:schema-task-runtime-precision;MODE=PostgreSQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE");
+        JdbcSchemaMigrator migrator = new JdbcSchemaMigrator(ds, StandardDatabaseDialect.POSTGRESQL);
+        migrator.migrate();
+
+        try (Connection c = ds.getConnection(); Statement s = c.createStatement()) {
+            s.executeUpdate("""
+                    INSERT INTO clever_provider_task_binding
+                    (id,provider_type,provider_id,provider_task_id_enc,source_method,required_permission,visibility,
+                     created_at,updated_at,upstream_updated_at)
+                    VALUES ('task-positive','mcp_gateway','g1','opaque','tools/call','tools.execute','public',
+                            1,1,1001)
+                    """);
+            s.executeUpdate("""
+                    INSERT INTO clever_provider_task_binding
+                    (id,provider_type,provider_id,provider_task_id_enc,source_method,required_permission,visibility,
+                     created_at,updated_at,upstream_updated_at)
+                    VALUES ('task-negative','mcp_gateway','g1','opaque','tools/call','tools.execute','public',
+                            1,1,-1)
+                    """);
+            s.executeUpdate("""
+                    INSERT INTO clever_provider_task_binding
+                    (id,provider_type,provider_id,provider_task_id_enc,source_method,required_permission,visibility,
+                     created_at,updated_at,upstream_updated_at,upstream_updated_at_seconds,upstream_updated_at_nanos)
+                    VALUES ('task-partial','mcp_gateway','g1','opaque','tools/call','tools.execute','public',
+                            1,1,2501,2,NULL)
+                    """);
+            assertThat(s.executeUpdate(
+                    "DELETE FROM clever_schema_migration WHERE module_id='core' AND version=21")).isEqualTo(1);
+            assertThat(s.executeUpdate(
+                    "DELETE FROM clever_schema_version WHERE version=21")).isEqualTo(1);
+        }
+
+        migrator.migrate();
+
+        try (Connection c = ds.getConnection();
+             var ps = c.prepareStatement(
+                     "SELECT upstream_updated_at_seconds,upstream_updated_at_nanos"
+                             + " FROM clever_provider_task_binding WHERE id=?")) {
+            ps.setString(1, "task-positive");
+            try (ResultSet rs = ps.executeQuery()) {
+                assertThat(rs.next()).isTrue();
+                assertThat(rs.getLong(1)).isEqualTo(1L);
+                assertThat(rs.getInt(2)).isEqualTo(1_000_000);
+            }
+            ps.setString(1, "task-negative");
+            try (ResultSet rs = ps.executeQuery()) {
+                assertThat(rs.next()).isTrue();
+                assertThat(rs.getLong(1)).isEqualTo(-1L);
+                assertThat(rs.getInt(2)).isEqualTo(999_000_000);
+            }
+            ps.setString(1, "task-partial");
+            try (ResultSet rs = ps.executeQuery()) {
+                assertThat(rs.next()).isTrue();
+                assertThat(rs.getLong(1)).isEqualTo(2L);
+                assertThat(rs.getInt(2)).isEqualTo(501_000_000);
+            }
+        }
     }
 
     @Test
@@ -83,6 +252,34 @@ class JdbcSchemaMigratorTest {
             }
             try (ResultSet rs = s.executeQuery("SELECT identifier_hash,window_started_at,request_count,updated_at FROM clever_password_reset_rate WHERE 1=0")) {
                 assertThat(rs.getMetaData().getColumnCount()).isEqualTo(4);
+            }
+        }
+    }
+
+    private static void assertCatalogDescriptorColumns(DataSource ds) throws Exception {
+        try (Connection c = ds.getConnection(); Statement s = c.createStatement()) {
+            for (String table : java.util.List.of("clever_tool", "clever_resource", "clever_prompt")) {
+                try (ResultSet rs = s.executeQuery("SELECT descriptor_json FROM " + table + " WHERE 1=0")) {
+                    assertThat(rs.getMetaData().getColumnCount()).isEqualTo(1);
+                }
+            }
+        }
+    }
+
+    private static void assertFederatedCatalogJsonColumnsExceedMysqlTextLimit(DataSource ds) throws Exception {
+        try (Connection c = ds.getConnection(); Statement s = c.createStatement()) {
+            for (String[] target : java.util.List.of(
+                    new String[] {"clever_tool", "input_schema"},
+                    new String[] {"clever_tool", "descriptor_json"},
+                    new String[] {"clever_resource", "descriptor_json"},
+                    new String[] {"clever_prompt", "arguments_json"},
+                    new String[] {"clever_prompt", "descriptor_json"})) {
+                try (ResultSet rs = s.executeQuery(
+                        "SELECT " + target[1] + " FROM " + target[0] + " WHERE 1=0")) {
+                    assertThat(rs.getMetaData().getColumnDisplaySize(1))
+                            .as(target[0] + "." + target[1] + " capacity")
+                            .isGreaterThan(65_535);
+                }
             }
         }
     }
@@ -148,8 +345,103 @@ class JdbcSchemaMigratorTest {
             assertThat(rs.getInt(1)).isEqualTo(8);
             assertThat(rs.next()).isTrue();
             assertThat(rs.getInt(1)).isEqualTo(9);
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getInt(1)).isEqualTo(10);
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getInt(1)).isEqualTo(11);
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getInt(1)).isEqualTo(12);
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getInt(1)).isEqualTo(13);
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getInt(1)).isEqualTo(14);
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getInt(1)).isEqualTo(15);
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getInt(1)).isEqualTo(16);
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getInt(1)).isEqualTo(17);
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getInt(1)).isEqualTo(18);
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getInt(1)).isEqualTo(19);
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getInt(1)).isEqualTo(20);
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getInt(1)).isEqualTo(21);
             assertThat(rs.next()).isFalse();
         }
+    }
+
+    private static void assertNotificationOutbox(DataSource ds) throws Exception {
+        try (Connection c = ds.getConnection(); Statement s = c.createStatement();
+             ResultSet rs = s.executeQuery("SELECT * FROM clever_notification_outbox WHERE 1=0")) {
+            java.util.ArrayList<String> columns = new java.util.ArrayList<>();
+            for (int i = 1; i <= rs.getMetaData().getColumnCount(); i++) {
+                columns.add(rs.getMetaData().getColumnLabel(i).toLowerCase(java.util.Locale.ROOT));
+            }
+            assertThat(columns).contains(
+                    "id", "event_type", "required_permission", "visibility",
+                    "server_ids_json", "created_at");
+            assertThat(columns).doesNotContain("published_at");
+            assertThat(columns).contains("dispatch_attempts", "next_attempt_at", "last_error");
+        }
+        assertIndex(ds, "clever_notification_outbox", "idx_clever_notification_outbox_due");
+    }
+
+    private static void assertNotificationJournalRetentionClock(DataSource ds) throws Exception {
+        try (Connection c = ds.getConnection(); Statement s = c.createStatement();
+             ResultSet rs = s.executeQuery(
+                     "SELECT created_at,published_at FROM clever_notification_event WHERE 1=0")) {
+            assertThat(rs.getMetaData().getColumnCount()).isEqualTo(2);
+        }
+        assertIndex(ds, "clever_notification_event", "idx_clever_notification_published");
+        assertIndex(ds, "clever_notification_event", "idx_clever_notification_retention_due");
+    }
+
+
+    private static void assertNotificationPublishFence(DataSource ds) throws Exception {
+        try (Connection c = ds.getConnection(); Statement s = c.createStatement();
+             ResultSet rs = s.executeQuery(
+                     "SELECT COUNT(*) FROM clever_notification_publish_fence WHERE id=1")) {
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getInt(1)).isEqualTo(1);
+        }
+    }
+
+    private static void assertTaskRuntimeVersionColumns(DataSource ds) throws Exception {
+        try (Connection c = ds.getConnection(); Statement s = c.createStatement();
+             ResultSet provider = s.executeQuery(
+                     "SELECT upstream_updated_at,upstream_updated_at_seconds,upstream_updated_at_nanos"
+                             + " FROM clever_provider_task_binding WHERE 1=0")) {
+            assertThat(provider.getMetaData().getColumnCount()).isEqualTo(3);
+        }
+        try (Connection c = ds.getConnection(); Statement s = c.createStatement();
+             ResultSet legacy = s.executeQuery(
+                     "SELECT upstream_updated_at,upstream_updated_at_seconds,upstream_updated_at_nanos"
+                             + " FROM clever_task_binding WHERE 1=0")) {
+            assertThat(legacy.getMetaData().getColumnCount()).isEqualTo(3);
+        }
+    }
+
+    private static void assertTaskExpiryIndexes(DataSource ds) throws Exception {
+        assertIndex(ds, "clever_provider_task_binding", "idx_clever_provider_task_expiry");
+        assertIndex(ds, "clever_task_binding", "idx_clever_task_expiry");
+    }
+
+    private static void assertIndex(DataSource ds, String table, String expectedIndex) throws Exception {
+        boolean found = false;
+        try (Connection c = ds.getConnection();
+             ResultSet rs = c.getMetaData().getIndexInfo(null, null, table, false, false)) {
+            while (rs.next()) {
+                String name = rs.getString("INDEX_NAME");
+                if (name != null && expectedIndex.equalsIgnoreCase(name)) {
+                    found = true;
+                    break;
+                }
+            }
+        }
+        assertThat(found).as("index %s on %s", expectedIndex, table).isTrue();
     }
 
     private static void assertProviderNeutralTaskBinding(DataSource ds) throws Exception {
@@ -162,8 +454,9 @@ class JdbcSchemaMigratorTest {
 
     private static void assertProviderAwareTaskBinding(DataSource ds) throws Exception {
         try (Connection c = ds.getConnection(); Statement s = c.createStatement();
-             ResultSet rs = s.executeQuery("SELECT provider_type FROM clever_task_binding WHERE 1=0")) {
-            assertThat(rs.getMetaData().getColumnCount()).isEqualTo(1);
+             ResultSet rs = s.executeQuery(
+                     "SELECT provider_type,source_entity_version FROM clever_task_binding WHERE 1=0")) {
+            assertThat(rs.getMetaData().getColumnCount()).isEqualTo(2);
         }
     }
 
@@ -237,6 +530,30 @@ class JdbcSchemaMigratorTest {
         assertThat(StandardDatabaseDialect.MYSQL.largeTextType()).isEqualTo("LONGTEXT");
         assertThat(StandardDatabaseDialect.POSTGRESQL.largeTextType()).isEqualTo("TEXT");
         assertThat(StandardDatabaseDialect.H2.largeTextType()).isEqualTo("CLOB");
+    }
+
+    @Test
+    void federatedCatalogJsonPayloadColumnsUseDialectLargeTextType() {
+        for (StandardDatabaseDialect dialect : StandardDatabaseDialect.values()) {
+            String large = dialect.largeTextType();
+            String catalogDdl = String.join("\n", new JdbcSchemaMigrator(null, dialect).tableDdls());
+            for (String column : java.util.List.of(
+                    "input_schema", "output_schema", "annotations", "meta", "descriptor_json", "arguments_json")) {
+                assertThat(catalogDdl).contains(column + " " + large);
+            }
+        }
+    }
+
+    @Test
+    void federatedDescriptorColumnsUseDialectLargeTextType() {
+        for (StandardDatabaseDialect dialect : StandardDatabaseDialect.values()) {
+            JdbcSchemaMigrator migrator = new JdbcSchemaMigrator(null, dialect);
+            long descriptorTables = migrator.tableDdls().stream()
+                    .filter(ddl -> ddl.contains("descriptor_json"))
+                    .peek(ddl -> assertThat(ddl).contains("descriptor_json " + dialect.largeTextType()))
+                    .count();
+            assertThat(descriptorTables).isEqualTo(3);
+        }
     }
 
     @Test
