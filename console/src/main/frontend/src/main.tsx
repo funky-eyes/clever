@@ -9,6 +9,7 @@ import enUS from 'antd/locale/en_US';
 import zhCN from 'antd/locale/zh_CN';
 import { resolveLocale, translate, type ConsoleLocale, type MessageKey } from './i18n';
 import { AuditPage } from './pages/AuditPage';
+import { IdentityPage } from './pages/IdentityPage';
 import './style.css';
 
 type Visibility = 'public' | 'private' | 'team';
@@ -35,7 +36,7 @@ function Console({ locale, onLocaleChange }: {
   const visibility = Form.useWatch('visibility', createForm);
   const [token, setToken] = useState('');
   const [gateways, setGateways] = useState<Gateway[]>([]);
-  const [activeSection, setActiveSection] = useState<'gateways' | 'audit'>('gateways');
+  const [activeSection, setActiveSection] = useState<'gateways' | 'audit' | 'identity'>('gateways');
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<Status>({ type: 'info', key: 'authIntro' });
 
@@ -226,11 +227,12 @@ function Console({ locale, onLocaleChange }: {
         </Card>
         <Tabs className="console-navigation" activeKey={activeSection}
           onChange={key => {
-            if (key === 'gateways' || key === 'audit') setActiveSection(key);
+            if (key === 'gateways' || key === 'audit' || key === 'identity') setActiveSection(key);
           }}
           items={[
             { key: 'gateways', label: t('navGateways') },
-            { key: 'audit', label: t('navAudit'), disabled: !token }
+            { key: 'audit', label: t('navAudit'), disabled: !token },
+            { key: 'identity', label: t('navIdentity'), disabled: !token }
           ]} />
         {activeSection === 'gateways' ? (
           <>
@@ -274,8 +276,10 @@ function Console({ locale, onLocaleChange }: {
           </Form>
         </Card>
           </>
-        ) : (
+        ) : activeSection === 'audit' ? (
           <AuditPage api={api} authenticated={Boolean(token)} locale={locale} t={t} />
+        ) : (
+          <IdentityPage api={api} authenticated={Boolean(token)} locale={locale} t={t} />
         )}
         <Alert showIcon type={status.type} message={status.key ? t(status.key) : status.text ?? ''} />
       </Layout.Content>

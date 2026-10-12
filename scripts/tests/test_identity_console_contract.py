@@ -1,0 +1,58 @@
+"""Fail-closed identity console contract; no browser storage of secret fields."""
+from pathlib import Path
+import re
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+FRONT = ROOT / "console/src/main/frontend"
+
+
+class IdentityConsoleContractTest(unittest.TestCase):
+    def test_identity_routes_follow_backend_and_authorization(self):
+        page = (FRONT / "src/pages/IdentityPage.tsx").read_text()
+        api = (ROOT / "core/src/main/java/icu/funkye/clever/auth/IdentityAdminApi.java").read_text()
+        main = (FRONT / "src/main.tsx").read_text()
+        parser = (FRONT / "src/identity-data.ts").read_text()
+        self.assertIn('router.get("/users", secure("users.read", this::listUsers))', api)
+        self.assertIn('router.get("/teams", secure("teams.read", this::listTeams))', api)
+        self.assertIn('router.post("/users", secure("users.create"', api)
+        self.assertIn('router.post("/teams", secure("teams.create"', api)
+        self.assertIn('if (!request.principal().adminBypass())', api)
+        self.assertIn('principal.teams().contains(team.id())', api)
+        for path in ('/users', '/teams'):
+            self.assertIn(f"api('{path}', {{ signal: controller.signal }})", page)
+            self.assertIn(f"await api('{path}', {{", page)
+        self.assertIn('controller.abort()', page)
+        self.assertIn('if (controller.signal.aborted) return', page)
+        self.assertIn('setUserReadable(false)', page)
+        self.assertIn('setTeamReadable(false)', page)
+        self.assertIn('readUsers(body)', page)
+        self.assertIn('readTeams(body)', page)
+        self.assertIn('readList(response,', parser)
+        self.assertIn('is_admin: false,', parser)
+        self.assertIn("setFieldValue('password', undefined)", page)
+        self.assertIn('autoComplete="new-password"', page)
+        self.assertNotIn('localStorage', page)
+        self.assertNotIn('sessionStorage', page)
+        self.assertNotRegex(page, r'<(input|button|form|select|table|textarea)\b')
+        self.assertIn("import { IdentityPage }", main)
+        self.assertIn("{ key: 'identity', label: t('navIdentity'), disabled: !token }", main)
+        self.assertIn("<IdentityPage api={api}", main)
+        self.assertEqual(3, main.count("setActiveSection('gateways')"))
+
+    def test_complete_bilingual_strings_and_node_data_contract(self):
+        locale = (FRONT / "src/i18n.ts").read_text()
+        package = (FRONT / "package.json").read_text()
+        for key in ('navIdentity', 'identityTitle', 'identityDescription', 'identityUsers',
+                    'identityTeams', 'identityUsersRestricted', 'identityCreateUser',
+                    'identityCreateTeam', 'identityNoAdminGrant', 'identityEmailInvalid',
+                    'identityInitialPassword', 'identityUserCreated', 'identityTeamCreated'):
+            with self.subTest(key=key):
+                self.assertEqual(2, len(re.findall(r'^\s*' + key + r':', locale, re.M)))
+        self.assertIn('node --test tests/*.test.mjs', package)
+        self.assertTrue((FRONT / "tests/identity-data.test.mjs").is_file())
+        self.assertEqual('6.6.5', __import__('json').loads(package)['dependencies']['antd'])
+
+
+if __name__ == "__main__":
+    unittest.main()

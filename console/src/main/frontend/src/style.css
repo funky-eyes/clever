@@ -43,3 +43,9 @@ body { margin: 0; min-width: 320px; min-height: 100vh; background: #090d14; }
   .audit-filters { grid-template-columns: 1fr; }
   .audit-filters .ant-input-search { grid-column: auto; }
 }
+
+.identity-toolbar { width: 100%; justify-content: flex-end; margin-bottom: 16px; }
+.identity-error { margin-bottom: 16px; }
+@media (max-width: 600px) {
+  .identity-toolbar { justify-content: flex-start; flex-wrap: wrap; }
+}
