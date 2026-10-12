@@ -278,8 +278,13 @@ public final class JdbcIdentityStore implements IdentityStore {
         if (members == null || members.isEmpty()) throw new IllegalArgumentException("members must not be empty");
         return inTransaction(connection -> {
             requireTeam(connection, teamId);
-            for (MemberSeed seed : members) addSeed(connection, teamId, seed);
-            return listMembers(connection, teamId);
+            LinkedHashSet<String> affectedUserIds = new LinkedHashSet<>();
+            for (MemberSeed seed : members) affectedUserIds.add(addSeed(connection, teamId, seed));
+            List<TeamMemberRecord> affected = new ArrayList<>();
+            for (TeamMemberRecord member : listMembers(connection, teamId)) {
+                if (affectedUserIds.contains(member.userId())) affected.add(member);
+            }
+            return List.copyOf(affected);
         });
     }
 
@@ -438,12 +443,13 @@ public final class JdbcIdentityStore implements IdentityStore {
         }
     }
 
-    private static void addSeed(Connection connection, String teamId, MemberSeed seed) throws Exception {
+    private static String addSeed(Connection connection, String teamId, MemberSeed seed) throws Exception {
         UserRecord user = findByLogin(connection, seed.identifier()).orElse(null);
         if (user == null) user = findById(connection, seed.identifier()).orElse(null);
         if (user == null) throw new IllegalArgumentException("Unknown team member: " + seed.identifier());
         addMembership(connection, teamId, user.id());
         ensureRoleAssignment(connection, user.id(), seed.role(), RoleCatalog.Scope.TEAM, teamId);
+        return user.id();
     }
 
     private static void addMembership(Connection connection, String teamId, String userId) throws SQLException {

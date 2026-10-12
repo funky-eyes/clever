@@ -18,6 +18,7 @@ public interface IdentityStore {
     Optional<TeamRecord> findTeam(String id) throws Exception;
     TeamRecord createTeam(String name, String description, String creatorUserId, List<MemberSeed> members) throws Exception;
     List<TeamMemberRecord> listTeamMembers(String teamId) throws Exception;
+    /** Add or update members and return only records referenced by the request, not the whole team. */
     List<TeamMemberRecord> addTeamMembers(String teamId, List<MemberSeed> members) throws Exception;
     boolean removeTeamMember(String teamId, String userId) throws Exception;
     List<PendingExternalTeamMemberRecord> listPendingExternalTeamMembers(String teamId) throws Exception;
