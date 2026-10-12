@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
-import { Alert, Button, Form, Input, Modal, Popconfirm, Select, Space, Table, Tag, Typography } from 'antd';
+import { Alert, Button, Collapse, Form, Input, Modal, Popconfirm, Select, Space, Table, Tag, Typography } from 'antd';
 import type { TableProps } from 'antd';
 import {
   addTeamMemberPayload, readTeamMembers,
   type AssignableTeamRole, type TeamMemberRecord, type TeamRecord,
 } from '../identity-data';
 import type { ConsoleLocale, MessageKey } from '../i18n';
+import { PendingExternalMembersPanel } from './PendingExternalMembersPanel';
 
 type Api = (path: string, init?: RequestInit) => Promise<unknown>;
 type AddFields = { identifier: string; role: AssignableTeamRole };
@@ -177,6 +178,12 @@ export function TeamMembersModal({ api, team, locale, t, onClose, onChanged }: P
       ) : (
         <Typography.Paragraph type="secondary">{t('identityMembersReadOnly')}</Typography.Paragraph>
       )}
+      <Collapse items={[{
+        key: 'external',
+        label: t('identityExternalTitle'),
+        children: <PendingExternalMembersPanel api={api} teamId={team.id}
+          locale={locale} canManage={canManage} t={t} />,
+      }]} />
     </Modal>
   );
 }

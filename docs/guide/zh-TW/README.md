@@ -70,6 +70,8 @@ unset CLEVER_TOKEN
 
 新增團隊成員的 API 僅回傳本次請求影響的使用者紀錄。新增或移除成員時，若使用者 ID 與其他人的名稱或電子郵件衝突，優先使用精確且不變的使用者 ID，避免操作錯誤的帳號。團隊清單、詳細資料、成員及待加入外部成員的查詢都會驗證**目標團隊**的 `teams.read` 權限，僅有團隊成員身分或其他團隊的讀取權限仍不足以存取。
 
+**OIDC 外部待加入成員：**在團隊成員畫面展開「Pending external OIDC members」，透過 `GET /teams/{id}/external-members` 查看規則；具備 `teams.manage_members` 權限後，使用 `POST /teams/{id}/external-members` 新增、`DELETE /teams/{id}/external-members/{pending}` 移除。每條規則綁定可信任的 HTTPS issuer，並且只能選擇區分大小寫的 `sub` 或由 IdP 確認 `email_verified=true` 的電子郵件之一。不得僅憑電子郵件自動連結既有本地使用者，介面僅允許 `viewer`、`developer` 角色。
+
 ### 身分與 API Token 安全
 
 身分與 API Token 管理回應（包括驗證失敗）會設定 `Cache-Control: no-store`、`Pragma: no-cache`，避免快取敏感資料。由使用者委託簽發的 API Token 在**每次驗證**時，都會重新向 JDBC 確認帳戶啟用狀態、團隊成員資格與角色權限。移除成員、撤銷權限或停用帳戶後，舊 Token 即使 JWT 尚未過期也不得繼續使用已撤銷權限；維運上仍應明確撤銷並重新簽發。過去由 bootstrap 身分簽發的 Token 只在管理初始化憑證仍設定時有效。清單的 `is_active` 僅代表 Token 目錄的過期／撤銷狀態，不表示目前的授權仍有效。

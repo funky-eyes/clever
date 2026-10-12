@@ -70,6 +70,8 @@ unset CLEVER_TOKEN
 
 팀 구성원 추가 API는 이번 요청에서 영향을 받은 사용자만 반환합니다. 추가/삭제 요청의 식별자가 다른 사용자의 이름이나 이메일과 충돌하면 불변 사용자 ID를 우선하여 잘못된 계정 변경을 방지합니다. 팀 목록/상세/구성원/외부 대기 구성원 조회는 해당 팀의 `teams.read` 권한까지 확인합니다. 단순한 팀 소속이나 다른 팀의 읽기 권한으로는 조회할 수 없습니다.
 
+**OIDC 외부 대기 구성원:** 팀 구성원 화면에서 **Pending external OIDC members**를 펼치면 `GET /teams/{id}/external-members` 목록이 표시됩니다. `teams.manage_members` 권한이 있을 때만 `POST /teams/{id}/external-members`로 추가하거나 `DELETE /teams/{id}/external-members/{pending}`로 삭제할 수 있습니다. 각 규칙은 신뢰하는 HTTPS issuer와 정확한 대소문자를 보존하는 `sub` 또는 IdP가 `email_verified=true`로 표시한 이메일 중 하나만 연결합니다. 이메일만으로 기존 로컬 사용자를 자동 연결하지 않으며 UI 역할은 `viewer`, `developer`로 제한합니다.
+
 ### ID 및 API 토큰 보안
 
 ID/API 토큰 관리 응답에는 인증 실패를 포함하여 `Cache-Control: no-store`, `Pragma: no-cache`가 적용됩니다. 사용자가 위임한 API 토큰은 **요청마다** JDBC의 계정 활성 상태, 팀 소속, 역할 권한을 다시 검증합니다. 팀에서 제거하거나 권한을 회수하거나 계정을 비활성화하면 과거 JWT는 만료 전이라도 해당 권한으로 사용할 수 없습니다. 운영자는 영향받은 토큰을 명시적으로 폐기하고 재발급해야 합니다. bootstrap 주체로 발급된 기존 토큰은 bootstrap 관리 자격 증명이 계속 설정된 경우에만 유효합니다. `is_active`는 토큰 카탈로그의 만료/폐기 상태일 뿐 현재 권한을 보장하지 않습니다.

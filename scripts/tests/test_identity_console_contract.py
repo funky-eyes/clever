@@ -18,7 +18,8 @@ class IdentityConsoleContractTest(unittest.TestCase):
         self.assertIn('router.post("/users", secure("users.create"', api)
         self.assertIn('router.post("/teams", secure("teams.create"', api)
         self.assertIn('if (!request.principal().adminBypass())', api)
-        self.assertIn('principal.teams().contains(team.id())', api)
+        self.assertIn('hasTeamPermission(principal, "teams.read", team.id())', api)
+        self.assertGreaterEqual(api.count('hasTeamPermission(request.principal(), "teams.read", teamId)'), 2)
         for path in ('/users', '/teams'):
             self.assertIn(f"api('{path}', {{ signal: controller.signal }})", page)
             self.assertIn(f"await api('{path}', {{", page)
@@ -65,6 +66,30 @@ class IdentityConsoleContractTest(unittest.TestCase):
         self.assertNotIn('localStorage', modal)
         self.assertNotIn('sessionStorage', modal)
 
+    def test_pending_external_oidc_requires_exact_team_and_verified_identity(self):
+        panel = (FRONT / "src/pages/PendingExternalMembersPanel.tsx").read_text()
+        modal = (FRONT / "src/pages/TeamMembersModal.tsx").read_text()
+        parser = (FRONT / "src/identity-data.ts").read_text()
+        api = (ROOT / "core/src/main/java/icu/funkye/clever/auth/IdentityAdminApi.java").read_text()
+        seed = (ROOT / "core/src/main/java/icu/funkye/clever/auth/PendingExternalMemberSeed.java").read_text()
+        self.assertIn('readPendingExternalMembers(body, teamId)', panel)
+        self.assertIn('pendingExternalPayload(values)', panel)
+        self.assertIn('mayMutate = canManage && loaded', panel)
+        self.assertIn('controller.abort()', panel)
+        self.assertIn("cache: 'no-store'", panel)
+        self.assertIn('encodeURIComponent(record.id)', panel)
+        self.assertIn("member.role !== 'team_admin'", panel)
+        self.assertIn('PendingExternalMembersPanel', modal)
+        self.assertIn('row.team_id !== teamId', parser)
+        self.assertIn("fields.role !== 'viewer' && fields.role !== 'developer'", parser)
+        self.assertIn("row.match_type === 'subject'", parser)
+        self.assertIn('Exactly one of subject or verified_email is required', seed)
+        self.assertIn('router.get("/teams/{id}/external-members", secure("teams.read", this::listExternalMembers))', api)
+        self.assertIn('router.post("/teams/{id}/external-members",', api)
+        self.assertIn('router.delete("/teams/{id}/external-members/{pending}",', api)
+        self.assertNotIn('localStorage', panel)
+        self.assertNotIn('sessionStorage', panel)
+
     def test_complete_bilingual_strings_and_node_data_contract(self):
         locale = (FRONT / "src/i18n.ts").read_text()
         package = (FRONT / "package.json").read_text()
@@ -73,7 +98,9 @@ class IdentityConsoleContractTest(unittest.TestCase):
                     'identityCreateTeam', 'identityNoAdminGrant', 'identityEmailInvalid',
                     'identityInitialPassword', 'identityUserCreated', 'identityTeamCreated',
                     'identityViewMembers', 'identityMemberList', 'identityMemberRole',
-                    'identityAddMember', 'identityRemoveMember', 'identityMembersReadOnly'):
+                    'identityAddMember', 'identityRemoveMember', 'identityMembersReadOnly',
+                    'identityExternalTitle', 'identityExternalIssuer', 'identityExternalSubject',
+                    'identityExternalVerifiedEmail', 'identityExternalAdd', 'identityExternalHint'):
             with self.subTest(key=key):
                 self.assertEqual(2, len(re.findall(r'^\s*' + key + r':', locale, re.M)))
         self.assertIn('node --test tests/*.test.mjs', package)

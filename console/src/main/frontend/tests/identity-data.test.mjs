@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  addTeamMemberPayload, newUserPayload, readTeamMembers, readTeams, readUsers,
+  addTeamMemberPayload, newUserPayload, pendingExternalPayload,
+  readPendingExternalMembers, readTeamMembers, readTeams, readUsers,
 } from '../src/identity-data.ts';
 
 const user = { id: 'u-1', username: 'alice', enabled: true, is_admin: false,
@@ -64,4 +65,47 @@ test('team capability, membership response isolation, and safe role assignments'
     { identifier: 'alice@example.com', role: 'viewer' });
   assert.throws(() => addTeamMemberPayload({ identifier: 'bob', role: 'team_admin' }), TypeError);
   assert.throws(() => addTeamMemberPayload({ identifier: '  ', role: 'developer' }), TypeError);
+});
+
+test('OIDC pending member parser rejects cross-team and ambiguous identity representations', () => {
+  const subject = { id: 'pending-1', team_id: team.id, issuer: 'https://idp.example.com/realms/acme',
+    match_type: 'subject', subject: 'User/Opaque-Sub', role: 'viewer', created_at: 1700000000000 };
+  const email = { id: 'pending-2', team_id: team.id, issuer: 'https://idp.example.com/realms/acme',
+    match_type: 'verified_email', verified_email: 'person@example.com',
+    role: 'developer', created_at: 1700000000000 };
+  assert.deepEqual(readPendingExternalMembers({ external_members: [subject, email], total: 2 }, team.id),
+    [subject, email]);
+  assert.deepEqual(readPendingExternalMembers({ external_members: [], total: 0 }, team.id), []);
+  for (const row of [
+    { ...subject, team_id: 'other-team' },
+    { ...subject, match_type: 'verified_email' },
+    { ...subject, verified_email: 'person@example.com' },
+    { ...email, subject: 'forged' },
+    { ...email, created_at: '1700000000000' },
+    { ...email, issuer: null },
+  ]) assert.throws(() => readPendingExternalMembers({ external_members: [row], total: 1 }, team.id),
+    TypeError);
+  for (const response of [null, [], { external_members: [], total: 1 },
+    { external_members: {}, total: 0 }, { external_members: [subject], total: '1' }]) {
+    assert.throws(() => readPendingExternalMembers(response, team.id), TypeError);
+  }
+});
+
+test('pending OIDC invitations require HTTPS issuer, exactly one match rule and safe role', () => {
+  const issuer = 'https://idp.example.com/realms/acme';
+  assert.deepEqual(pendingExternalPayload({
+    issuer: ' ' + issuer + ' ', match_type: 'subject', identifier: 'Opaque Sub/123 ', role: 'viewer',
+  }), { issuer, subject: 'Opaque Sub/123 ', role: 'viewer' });
+  assert.deepEqual(pendingExternalPayload({
+    issuer, match_type: 'verified_email', identifier: ' PERSON@EXAMPLE.COM ', role: 'developer',
+  }), { issuer, verified_email: 'person@example.com', role: 'developer' });
+  for (const invalid of [
+    { issuer: 'http://idp.example.com', match_type: 'subject', identifier: 'sub', role: 'viewer' },
+    { issuer: 'https://user@idp.example.com', match_type: 'subject', identifier: 'sub', role: 'viewer' },
+    { issuer: issuer + '?x=1', match_type: 'subject', identifier: 'sub', role: 'viewer' },
+    { issuer, match_type: 'subject', identifier: ' ', role: 'viewer' },
+    { issuer, match_type: 'verified_email', identifier: 'not-an-email', role: 'viewer' },
+    { issuer, match_type: 'subject', identifier: 'sub', role: 'team_admin' },
+    { issuer, match_type: 'unknown', identifier: 'sub', role: 'viewer' },
+  ]) assert.throws(() => pendingExternalPayload(invalid), TypeError);
 });

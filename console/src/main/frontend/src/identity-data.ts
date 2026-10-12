@@ -101,6 +101,76 @@ export function addTeamMemberPayload(fields: { identifier: string; role: Assigna
   return { identifier, role: fields.role };
 }
 
+/** Pending external assignments are identity-provider-scoped; they are not local-user invitations. */
+export type PendingExternalMemberRecord = {
+  id: string;
+  team_id: string;
+  issuer: string;
+  match_type: 'subject' | 'verified_email';
+  subject?: string;
+  verified_email?: string;
+  role: string;
+  created_at: number;
+};
+export type PendingExternalForm = {
+  issuer: string;
+  match_type: 'subject' | 'verified_email';
+  identifier: string;
+  role: AssignableTeamRole;
+};
+
+export function readPendingExternalMembers(response: unknown, teamId: string): PendingExternalMemberRecord[] {
+  if (!object(response) || !Array.isArray(response.external_members)
+      || response.external_members.length > 50_000
+      || !Number.isSafeInteger(response.total)
+      || response.total !== response.external_members.length || !teamId) {
+    throw new TypeError('Invalid pending external membership list');
+  }
+  for (const row of response.external_members) {
+    if (!object(row) || row.team_id !== teamId
+        || typeof row.id !== 'string' || !row.id
+        || typeof row.issuer !== 'string' || !row.issuer
+        || typeof row.role !== 'string' || !row.role
+        || !positiveTime(row.created_at)
+        || (row.match_type === 'subject'
+            ? typeof row.subject !== 'string' || !row.subject || row.verified_email !== undefined
+            : row.match_type === 'verified_email'
+              ? typeof row.verified_email !== 'string' || !row.verified_email || row.subject !== undefined
+              : true)) {
+      throw new TypeError('Invalid pending external membership record');
+    }
+  }
+  return response.external_members as PendingExternalMemberRecord[];
+}
+
+/** Preserve OIDC subject bytes verbatim, because sub is a case-sensitive opaque identifier. */
+export function pendingExternalPayload(fields: PendingExternalForm) {
+  const issuer = fields.issuer.trim();
+  let url: URL;
+  try { url = new URL(issuer); } catch { throw new TypeError('OIDC issuer must be a valid URL'); }
+  if (!issuer || issuer.length > 1024 || url.protocol !== 'https:' || !url.hostname
+      || url.username || url.password || url.search || url.hash) {
+    throw new TypeError('OIDC issuer must be an HTTPS URL without credentials, query or fragment');
+  }
+  if (fields.role !== 'viewer' && fields.role !== 'developer') {
+    throw new TypeError('Only non-administrative roles can be provisioned');
+  }
+  if (fields.match_type === 'subject') {
+    if (!fields.identifier.trim() || fields.identifier.length > 1024) {
+      throw new TypeError('OIDC subject is required');
+    }
+    return { issuer, subject: fields.identifier, role: fields.role };
+  }
+  if (fields.match_type === 'verified_email') {
+    const email = fields.identifier.trim().toLowerCase();
+    if (!email || email.length > 512 || !email.includes('@')) {
+      throw new TypeError('Verified email must be valid');
+    }
+    return { issuer, verified_email: email, role: fields.role };
+  }
+  throw new TypeError('Unknown external match type');
+}
+
 /** No UI-mediated platform-admin grants. Explicit role elevation needs a separate reviewed flow. */
 export function newUserPayload(fields: {
   username: string; email?: string; display_name?: string; password: string;

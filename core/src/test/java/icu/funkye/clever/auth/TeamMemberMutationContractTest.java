@@ -157,6 +157,57 @@ class TeamMemberMutationContractTest {
         return match.handler().handle(request.withPathParams(match.pathParams()));
     }
 
+    @Test
+    void externalOidcInvitationsHaveCorrectEnvelopeAndSafeLifecycle() throws Exception {
+        Fixture f = fixture();
+        UserRecord owner = f.create("external-owner", true);
+        TeamRecord team = f.identities().createTeam("sso-users", null, owner.id(), List.of());
+        String token = f.session(owner);
+        Router router = new Router();
+        new IdentityAdminApi(f.auth(), f.identities()).register(router);
+        String path = "/teams/" + team.id() + "/external-members";
+
+        assertThat(JSON.readTree(get(router, path, token).body()).path("external_members").size()).isZero();
+
+        RouteMatch add = router.lookup("POST", path);
+        assertThat(add).isNotNull();
+        GatewayRequest post = new GatewayRequest("POST", path, null,
+                Map.of("authorization", List.of("Bearer " + token),
+                        "content-type", List.of("application/json")),
+                "{\"issuer\":\"https://login.example.com/oidc\",\"subject\":\"person-123\",\"role\":\"viewer\"}"
+                        .getBytes(StandardCharsets.UTF_8), null);
+        GatewayResponse created = add.handler().handle(post.withPathParams(add.pathParams()));
+        assertThat(created.status()).isEqualTo(201);
+        assertThat(created.headers()).containsEntry("cache-control", "no-store");
+        JsonNode record = JSON.readTree(created.body());
+        assertThat(record.path("team_id").asText()).isEqualTo(team.id());
+        assertThat(record.path("match_type").asText()).isEqualTo("subject");
+        assertThat(record.path("subject").asText()).isEqualTo("person-123");
+        assertThat(record.has("verified_email")).isFalse();
+
+        JsonNode list = JSON.readTree(get(router, path, token).body());
+        assertThat(list.path("total").asInt()).isEqualTo(1);
+        assertThat(list.path("external_members").get(0).path("id").asText())
+                .isEqualTo(record.path("id").asText());
+
+        GatewayRequest invalid = new GatewayRequest("POST", path, null,
+                Map.of("authorization", List.of("Bearer " + token)),
+                "{\"issuer\":\"https://login.example.com/oidc\",\"subject\":\"person-123\","
+                        + "\"verified_email\":\"person@example.com\",\"role\":\"viewer\"}"
+                        .getBytes(StandardCharsets.UTF_8), null);
+        GatewayResponse rejected = add.handler().handle(invalid.withPathParams(add.pathParams()));
+        assertThat(rejected.status()).isEqualTo(400);
+        assertThat(rejected.headers()).containsEntry("cache-control", "no-store");
+
+        String deletePath = path + "/" + record.path("id").asText();
+        RouteMatch delete = router.lookup("DELETE", deletePath);
+        assertThat(delete).isNotNull();
+        GatewayRequest del = new GatewayRequest("DELETE", deletePath, null,
+                Map.of("authorization", List.of("Bearer " + token)), new byte[0], null);
+        assertThat(delete.handler().handle(del.withPathParams(delete.pathParams())).status()).isEqualTo(200);
+        assertThat(JSON.readTree(get(router, path, token).body()).path("total").asInt()).isZero();
+    }
+
     private static Fixture fixture() throws Exception {
         JdbcDataSource ds = new JdbcDataSource();
         ds.setURL("jdbc:h2:mem:member_mutation_" + UUID.randomUUID().toString().replace("-", "")
