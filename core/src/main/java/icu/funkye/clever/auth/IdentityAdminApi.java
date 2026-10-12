@@ -219,8 +219,9 @@ public final class IdentityAdminApi {
             return error(403, "Missing permission for team scope");
         }
         String identifier = request.pathParam("user");
-        UserRecord user = identities.findUserByLogin(identifier).orElse(null);
-        if (user == null) user = identities.findUserById(identifier).orElse(null);
+        // Route values may be either IDs or aliases. An exact immutable ID wins over a colliding username.
+        UserRecord user = identities.findUserById(identifier).orElse(null);
+        if (user == null) user = identities.findUserByLogin(identifier).orElse(null);
         if (user == null) return error(404, "User not found");
         return identities.removeTeamMember(teamId, user.id())
                 ? GatewayResponse.json(200, "{\"message\":\"Team member removed\"}")

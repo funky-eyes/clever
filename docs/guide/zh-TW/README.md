@@ -68,6 +68,8 @@ unset CLEVER_TOKEN
 
 **團隊**分頁透過 `GET /teams` 顯示伺服器授權的可見團隊。建立團隊使用 `POST /teams`，必須具備 `teams.create` 權限；權限不足會得到 HTTP 403，介面不會繞過權限。點選**查看成員**以 `GET /teams/{id}/members` 讀取可見團隊的成員。只有伺服器傳回 `can_manage_members=true` 才顯示新增/移除功能，`POST /teams/{id}/members` 與 `DELETE /teams/{id}/members/{user}` 仍須通過指定團隊的 `teams.manage_members` 授權。此介面僅允許指派 `viewer`、`developer`，不得授予管理員角色。
 
+新增團隊成員的 API 僅回傳本次請求影響的使用者紀錄。新增或移除成員時，若使用者 ID 與其他人的名稱或電子郵件衝突，優先使用精確且不變的使用者 ID，避免操作錯誤的帳號。
+
 ### 身分與 API Token 安全
 
 身分與 API Token 管理回應（包括驗證失敗）會設定 `Cache-Control: no-store`、`Pragma: no-cache`，避免快取敏感資料。由使用者委託簽發的 API Token 在**每次驗證**時，都會重新向 JDBC 確認帳戶啟用狀態、團隊成員資格與角色權限。移除成員、撤銷權限或停用帳戶後，舊 Token 即使 JWT 尚未過期也不得繼續使用已撤銷權限；維運上仍應明確撤銷並重新簽發。過去由 bootstrap 身分簽發的 Token 只在管理初始化憑證仍設定時有效。清單的 `is_active` 僅代表 Token 目錄的過期／撤銷狀態，不表示目前的授權仍有效。

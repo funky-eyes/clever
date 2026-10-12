@@ -79,6 +79,37 @@ class TeamMemberMutationContractTest {
                 .extracting(TeamMemberRecord::userId).containsExactlyInAnyOrder(owner.id(), added.id());
     }
 
+    @Test
+    void exactUserIdBeatsCollidingUsernameForAddAndRemove() throws Exception {
+        Fixture f = fixture();
+        UserRecord owner = f.create("principal-owner", true);
+        UserRecord target = f.create("intended-user", false);
+        UserRecord collision = f.create(target.id(), false);
+        TeamRecord team = f.identities().createTeam("security", null, owner.id(), List.of());
+
+        List<TeamMemberRecord> added = f.identities().addTeamMembers(team.id(),
+                List.of(new MemberSeed(target.id(), "viewer")));
+        assertThat(added).extracting(TeamMemberRecord::userId).containsExactly(target.id());
+        assertThat(f.identities().listTeamMembers(team.id()))
+                .extracting(TeamMemberRecord::userId)
+                .containsExactlyInAnyOrder(owner.id(), target.id());
+        assertThat(f.identities().listTeamMembers(team.id()))
+                .extracting(TeamMemberRecord::userId).doesNotContain(collision.id());
+
+        Router router = new Router();
+        new IdentityAdminApi(f.auth(), f.identities()).register(router);
+        String path = "/teams/" + team.id() + "/members/" + target.id();
+        RouteMatch match = router.lookup("DELETE", path);
+        assertThat(match).isNotNull();
+        GatewayRequest request = new GatewayRequest("DELETE", path, null,
+                Map.of("authorization", List.of("Bearer " + f.session(owner))), new byte[0], null);
+        GatewayResponse response = match.handler().handle(request.withPathParams(match.pathParams()));
+        assertThat(response.status()).isEqualTo(200);
+        assertThat(response.headers()).containsEntry("cache-control", "no-store");
+        assertThat(f.identities().listTeamMembers(team.id()))
+                .extracting(TeamMemberRecord::userId).containsExactly(owner.id());
+    }
+
     private static Fixture fixture() throws Exception {
         JdbcDataSource ds = new JdbcDataSource();
         ds.setURL("jdbc:h2:mem:member_mutation_" + UUID.randomUUID().toString().replace("-", "")

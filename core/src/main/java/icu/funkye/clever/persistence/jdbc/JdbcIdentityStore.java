@@ -444,8 +444,9 @@ public final class JdbcIdentityStore implements IdentityStore {
     }
 
     private static String addSeed(Connection connection, String teamId, MemberSeed seed) throws Exception {
-        UserRecord user = findByLogin(connection, seed.identifier()).orElse(null);
-        if (user == null) user = findById(connection, seed.identifier()).orElse(null);
+        // Canonical IDs win over aliases: a username may legally equal another user's UUID.
+        UserRecord user = findById(connection, seed.identifier()).orElse(null);
+        if (user == null) user = findByLogin(connection, seed.identifier()).orElse(null);
         if (user == null) throw new IllegalArgumentException("Unknown team member: " + seed.identifier());
         addMembership(connection, teamId, user.id());
         ensureRoleAssignment(connection, user.id(), seed.role(), RoleCatalog.Scope.TEAM, teamId);

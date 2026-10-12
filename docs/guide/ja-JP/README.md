@@ -68,6 +68,8 @@ unset CLEVER_TOKEN
 
 **チーム**タブの `GET /teams` は、サーバーが許可した可視範囲のチームだけを返します。`POST /teams` には `teams.create` 権限が必要です。権限がない場合は HTTP 403 となり、UI は認可を回避しません。**View members** から可視チームの `GET /teams/{id}/members` を表示します。サーバーが `can_manage_members=true` を返した場合にのみ追加・削除 UI を表示し、`POST /teams/{id}/members` と `DELETE /teams/{id}/members/{user}` は対象チームの `teams.manage_members` 権限をサーバー側で再確認します。UI で付与できるロールは `viewer` と `developer` のみで、管理者への昇格はできません。
 
+チームメンバー追加 API は今回対象となったユーザーのみを返します。追加・削除時にユーザー ID と別ユーザーの名前やメールが衝突した場合は、正確な不変ユーザー ID を優先し、誤ったアカウントへの操作を防ぎます。
+
 ### ID と API トークンの安全性
 
 ID 管理と API トークン管理の応答（認証失敗を含む）には `Cache-Control: no-store` と `Pragma: no-cache` が付与されます。ユーザーが委任した API トークンは**リクエストごとに** JDBC のアカウント状態、チーム所属、ロール権限を再確認します。メンバー削除、権限取り消し、アカウント無効化後、古い JWT が有効期限まで以前の権限を保持することはありません。運用では対象トークンを明示的に失効させて再発行してください。bootstrap 身分で発行された旧トークンは bootstrap 管理資格情報が設定されている間に限り有効です。`is_active` はトークン記録の期限・失効状態であり、現在のユーザー権限の保証ではありません。
