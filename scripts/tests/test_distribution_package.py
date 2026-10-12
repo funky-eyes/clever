@@ -289,12 +289,25 @@ class DualDistributionTest(unittest.TestCase):
         binary.chmod(0o755)
         redirected = self.root / "other data"
         redirected.mkdir()
-        (base / "run").symlink_to(redirected)
-        result = subprocess.run([str(launcher), "start"],
-                                capture_output=True, text=True, timeout=8)
-        self.assertEqual(2, result.returncode)
-        self.assertIn("runtime directory must be a real directory", result.stderr)
-        self.assertFalse((redirected / "clever.pid").exists())
+        for directory in ("run", "data", "logs"):
+            with self.subTest(directory=directory):
+                link = base / directory
+                if link.is_dir() and not link.is_symlink():
+                    link.rmdir()  # previously created by foreground/managed guards
+                link.symlink_to(redirected)
+                try:
+                    for operation in ("run", "start", "stop", "restart"):
+                        with self.subTest(operation=operation):
+                            result = subprocess.run([str(launcher), operation],
+                                                    capture_output=True, text=True,
+                                                    timeout=8)
+                            self.assertEqual(2, result.returncode, result.stderr)
+                            self.assertIn("runtime directory must be a real directory",
+                                          result.stderr)
+                            self.assertFalse((redirected / "clever.pid").exists())
+                finally:
+                    link.unlink()
+
 
     def test_shell_syntax_and_no_native_build_in_distribution_tooling(self):
         subprocess.run(["sh", "-n", str(ROOT / "distribution/bin/clever")], check=True)

@@ -71,7 +71,19 @@ load_environment() {
   fi
 }
 
+ensure_runtime_directories() {
+  mkdir -p "$RUN_DIR" "$LOG_DIR" "$ROOT/data"
+  # Apply the same symlink fence to systemd/Docker foreground operation.
+  for path in "$RUN_DIR" "$LOG_DIR" "$ROOT/data"; do
+    if [ -L "$path" ] || [ ! -d "$path" ]; then
+      echo "Clever runtime directory must be a real directory: $path" >&2
+      exit 2
+    fi
+  done
+}
+
 run_foreground() {
+  ensure_runtime_directories
   load_environment
   cd "$ROOT"
   if [ "$KIND" = jvm ]; then
@@ -82,14 +94,7 @@ run_foreground() {
 }
 
 lock_lifecycle() {
-  mkdir -p "$RUN_DIR" "$LOG_DIR" "$ROOT/data"
-  # Treat unexpected writable directory redirects as a hard deployment error.
-  for path in "$RUN_DIR" "$LOG_DIR" "$ROOT/data"; do
-    if [ -L "$path" ] || [ ! -d "$path" ]; then
-      echo "Clever runtime directory must be a real directory: $path" >&2
-      exit 2
-    fi
-  done
+  ensure_runtime_directories
   if ! mkdir "$LOCK" 2>/dev/null; then
     echo "another Clever lifecycle operation is in progress; inspect $LOCK" >&2
     exit 2

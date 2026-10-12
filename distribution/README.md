@@ -51,6 +51,9 @@ If the archive is unpacked by root but the service runs as a non-root user,
 assign ownership of the installation or bind-mount the writable `data/`,
 `logs/`, and `run/` paths to that user. The packaged directories default
 to 0750; `root` ownership is not a deployment privilege grant.
+Both foreground `run` and managed lifecycle commands reject symlinked
+`data/`, `logs/`, and `run/` directories before starting the process;
+configure real directories or trusted bind mounts instead.
 
 Supply secrets through a secure service environment or a trusted locally
 created conf/clever.env file (POSIX shell syntax, 0600, administrator owned).
