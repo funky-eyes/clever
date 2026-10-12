@@ -93,6 +93,48 @@ class ReleaseEvidenceTest(unittest.TestCase):
     def test_valid_complete_release(self):
         self.verify()
 
+    def test_native_checksums_cover_both_downloadable_distributions(self):
+        # The public checksum file must verify BOTH installable tarballs in
+        # addition to raw candidate files, not only GitHub API asset digests.
+        with tempfile.TemporaryDirectory() as temp:
+            packaged = Path(temp)
+            names = (f"clever-{VERSION}-jvm-linux-amd64.tar.gz",
+                     f"clever-{VERSION}-aot-linux-amd64.tar.gz")
+            for name in names:
+                (packaged / name).write_bytes(("signed:" + name).encode())
+            with self.assertRaisesRegex(EvidenceError, "cover exactly raw evidence"):
+                verify_artifacts(self.root, sha=SHA, tree=TREE,
+                                 version=VERSION, netty_version=NETTY_VERSION,
+                                 distributions_dir=packaged)
+            checksums = self.root / "release-checksums.sha256"
+            checksums.write_text(checksums.read_text() + "".join(
+                f"{hashlib.sha256((packaged / name).read_bytes()).hexdigest()}  {name}\n"
+                for name in names
+            ))
+            verify_artifacts(self.root, sha=SHA, tree=TREE,
+                             version=VERSION, netty_version=NETTY_VERSION,
+                             distributions_dir=packaged)
+            # Fail closed if the caller omits the distribution inventory.
+            with self.assertRaisesRegex(EvidenceError, "cover exactly JAR"):
+                self.verify()
+            original = (packaged / names[0]).read_bytes()
+            (packaged / names[0]).write_bytes(b"X" + original[1:])
+            with self.assertRaisesRegex(EvidenceError, "SHA-256 mismatch"):
+                verify_artifacts(self.root, sha=SHA, tree=TREE,
+                                 version=VERSION, netty_version=NETTY_VERSION,
+                                 distributions_dir=packaged)
+            (packaged / names[0]).write_bytes(original)
+            (packaged / names[1]).unlink()
+            with self.assertRaisesRegex(EvidenceError, "missing or symlinked"):
+                verify_artifacts(self.root, sha=SHA, tree=TREE,
+                                 version=VERSION, netty_version=NETTY_VERSION,
+                                 distributions_dir=packaged)
+            (packaged / names[1]).symlink_to(packaged / names[0])
+            with self.assertRaisesRegex(EvidenceError, "missing or symlinked"):
+                verify_artifacts(self.root, sha=SHA, tree=TREE,
+                                 version=VERSION, netty_version=NETTY_VERSION,
+                                 distributions_dir=packaged)
+
     def test_archive_checksum_tampering(self):
         with (self.root / NATIVE).open("ab") as output:
             output.write(b"modified")

@@ -93,21 +93,42 @@ The workflow produces six exact-candidate assets: the four raw evidence files be
 - shaded `clever-core-<version>.jar`
 - `clever-<version>-linux-amd64.tar.gz` containing the executable Native binary
 - `release-candidate.txt` with SHA, tree, version, platform, and toolchain provenance
-- `release-checksums.sha256` — SHA-256 for the JAR, Native archive **and the provenance manifest**
+- `release-checksums.sha256` — portable SHA-256 manifest covering the raw JAR,
+  raw Native archive, provenance, **JVM deployment tarball and AOT deployment tarball**.
+  Its five entries use basenames, so users can verify all payloads after downloading
+  the six Release assets together with `sha256sum -c release-checksums.sha256`.
 
 Before the SHA-bound draft release is staged, the exact-candidate workflow runs `scripts/verify_release_artifacts.py` and fails if any checksum, SHA/tree/version, pinned HTTP/3 probe identity, shaded JAR entry point, archive filename/path/mode or linux-amd64 ELF architecture disagrees. The workflow stores six assets in an unpublished Draft GitHub Release, verifies
 the SHA-bound candidate tag and all GitHub SHA-256 digests, re-downloads the
 exact assets, and rechecks both the raw evidence and JVM/AOT deployment tarballs. The release-artifacts directory must contain **exactly four regular files** (JAR, Native tar.gz, provenance manifest and checksum file). Extra files/directories, symbolic links and SNAPSHOT version identities fail closed, even if checksums otherwise match. This prevents unverified files from entering the single artifact upload. These offline structural checks supplement, rather than replace, the earlier executable JVM/Native smoke. The verifier reads the JAR's actual main manifest section (including folded attributes) instead of searching for a `Main-Class` byte substring. Duplicate or case-ambiguous manifest entries, duplicate attributes, or a `Main-Class` found only in a named sub-section fail closed. Native archives must contain one executable regular-file member with a valid ELF64 little-endian x86-64 header, a bounded program-header table, and a completely readable member. This is **structural evidence only**: passing it is not a substitute for exact-candidate Native startup, Logback reflection, QUIC JNI and HTTP/3 protocol smoke.
 
-After downloading the exact run's four **raw evidence** files into `release-artifacts/`, reproduce the raw verification with the same canonical identity. Independently verify the two additional deployment tarballs against their source payloads:
+Download **all six** candidate assets into a single local `candidate-files/`
+directory. From that directory, verify the checksum manifest directly:
+
+```bash
+(cd candidate-files && sha256sum -c release-checksums.sha256)
+```
+
+For the stricter independent provenance/ELF/JAR verifier, keep the four
+raw assets in `release-artifacts/` and reference both deployable archives
+from the downloaded candidate directory:
 
 ```bash
 python3 scripts/verify_release_artifacts.py \
   --artifacts release-artifacts \
+  --distributions-dir candidate-files \
   --sha "$CANONICAL_SHA" \
   --tree "$CANONICAL_TREE" \
-  --version 0.3.41
+  --version "$VERSION" \
+  --netty-version "$NETTY_VERSION"
 ```
+
+Here `CANONICAL_SHA`, `CANONICAL_TREE`, `VERSION` and `NETTY_VERSION`
+must be taken from the verified exact RC provenance and source tree. The
+four raw files are the JAR, Native archive, provenance and the checksum manifest.
+This verifier requires **exactly** those four files under `release-artifacts/`
+but additionally requires the two matching distribution tarballs and their
+checksums when `--distributions-dir` is supplied.
 
 Compare `CANONICAL_TREE` with `git rev-parse "$CANONICAL_SHA^{tree}"` and verify each of the six Draft Release asset SHA-256 digests from the successful run. Manual diagnostic artifacts are deliberately prefixed `diagnostic-only-` and must never be promoted as GA artifacts.
 

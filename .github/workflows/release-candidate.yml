@@ -277,6 +277,15 @@ jobs:
               release-candidate.txt \
               > release-checksums.sha256
           )
+          # A single public manifest covers all five payloads; generate
+          # basename-only entries so 'sha256sum -c' works after downloading
+          # the six GitHub Release assets into one directory.
+          (
+            cd dist-artifacts
+            sha256sum \
+              "clever-$EXPECTED_VERSION-jvm-linux-amd64.tar.gz" \
+              "clever-$EXPECTED_VERSION-aot-linux-amd64.tar.gz"
+          ) >> release-artifacts/release-checksums.sha256
 
       # Independent stdlib verification before any candidate artifact can be uploaded.
       - name: Verify exact RC artifacts and provenance
@@ -287,6 +296,7 @@ jobs:
         run: |
           python3 scripts/verify_release_artifacts.py \
             --artifacts release-artifacts \
+            --distributions-dir dist-artifacts \
             --sha "$EXPECTED_SHA" \
             --tree "$(git rev-parse HEAD^{tree})" \
             --version "$EXPECTED_VERSION" \
@@ -378,6 +388,7 @@ jobs:
           done
           python3 scripts/verify_release_artifacts.py \
             --artifacts "$RUNNER_TEMP/native-raw" \
+            --distributions-dir "$RUNNER_TEMP/native-downloaded" \
             --sha "$EXPECTED_SHA" --tree "$(git rev-parse HEAD^{tree})" \
             --version "$EXPECTED_VERSION" --netty-version "$NETTY_VERSION"
           tar -xOzf "$RUNNER_TEMP/native-raw/clever-$EXPECTED_VERSION-linux-amd64.tar.gz" clever \

@@ -177,6 +177,17 @@ class WorkflowActionIntegrityTest(unittest.TestCase):
         self.assertIn("release-candidate.txt \\", workflow)
         self.assertIn("scripts/verify_native_draft_release.py", workflow)
         self.assertIn("gh release download", workflow)
+        # Native RC checksum file covers the two deployable tarballs as well
+        # as raw evidence. Validate it both locally and after Release download.
+        self.assertIn(") >> release-artifacts/release-checksums.sha256", workflow)
+        self.assertIn('"clever-$EXPECTED_VERSION-jvm-linux-amd64.tar.gz"', workflow)
+        self.assertIn('"clever-$EXPECTED_VERSION-aot-linux-amd64.tar.gz"', workflow)
+        self.assertIn("--distributions-dir dist-artifacts", workflow)
+        self.assertIn('--distributions-dir "$RUNNER_TEMP/native-downloaded"', workflow)
+        self.assertLess(
+            workflow.index("Prepare verified JVM and AOT archives for Native smoke"),
+            workflow.index("Record exact candidate identity and checksums"),
+        )
 
     def test_release_candidate_keeps_jvm_and_native_runtime_smoke_gates(self):
         release = (WORKFLOWS / "release-candidate.yml").read_text()
