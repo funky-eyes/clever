@@ -22,3 +22,11 @@ body { margin: 0; min-width: 320px; min-height: 100vh; background: #090d14; }
   .console-header { padding: 0 18px; }
   .console-content { width: calc(100% - 28px); padding-top: 28px; }
 }
+
+.header-actions { display: flex; align-items: center; }
+.language-selector { width: 135px; flex-shrink: 0; }
+@media (max-width: 640px) {
+  .console-header { min-height: 72px; gap: 8px; }
+  .header-actions .ant-typography { display: none; }
+  .language-selector { width: 118px; }
+}

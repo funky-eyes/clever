@@ -1,0 +1,102 @@
+# Clever 部署與使用指南
+
+[English](../en-US/README.md) | [简体中文](../zh-CN/README.md) | [繁體中文](../zh-TW/README.md) | [日本語](../ja-JP/README.md) | [한국어](../ko-KR/README.md)
+
+Clever 是採用 Java/GraalVM 資料平面及 JDBC 持久化控制平面的 MCP 閘道。本文介紹 JVM 與 AOT（Native Image）兩種完整部署套件；兩者共用目錄結構與管理腳本。
+
+## 選擇發行套件
+
+| Runtime | Package | Notes |
+| --- | --- | --- |
+| JVM | `clever-0.3.41-jvm-linux-amd64.tar.gz` | 需要相容的 Java 25 執行環境（建置驗證採用 GraalVM JDK 25），套件不包含 JDK。 |
+| AOT | `clever-0.3.41-aot-linux-amd64.tar.gz` | 以 Linux amd64 原生執行檔運作，不需要 Java，但仍須具備相容的系統函式庫，並通過獨立的 Native Image 發行驗證。 |
+
+> 目前仍屬候選發行格式。JVM RC 通過不代表 Native GA，也不表示可以立即公開發行；正式發布之前必須補齊經專案核准的 LICENSE 與 NOTICE。
+
+## 解壓縮與啟動
+
+下載適合目標平台且已通過驗證的壓縮檔。若使用 Native 套件，請將指令中的 `jvm` 改成 `aot`。
+
+```bash
+VERSION=0.3.41
+tar -xzf "clever-$VERSION-jvm-linux-amd64.tar.gz"
+cd "clever-$VERSION-jvm-linux-amd64"
+./bin/clever run
+```
+
+## 安全設定
+
+複製範例設定檔，在部署環境中提供真正的密鑰。此檔案會以可信任的 POSIX Shell 程式碼載入，務必由管理員維護並限制權限；不得直接使用不可信來源的檔案。正式環境建議使用外部密鑰管理及 MySQL/PostgreSQL，預設 H2 檔案資料庫不適合作為叢集正式部署。
+
+```bash
+cp conf/clever.env.example conf/clever.env
+chmod 600 conf/clever.env
+# Edit conf/clever.env: protect real passwords, signing/encryption keys,
+# and configure CLEVER_DB_URL/CLEVER_DB_USER/CLEVER_DB_PASSWORD.
+# Typical production: CLEVER_AUTH_REQUIRED=true
+```
+
+## 管理主控台與登入
+
+開啟服務 HTTP(S) 位址下的 `/console/`。前端僅提供**簡體中文和英文**介面；繁體中文支援限於文件。介面只儲存語言偏好，Bearer 憑證只留在頁面記憶體。以合法帳戶或受限範圍的 Bearer Token 操作，授權與團隊可見性由伺服器執行。
+
+```text
+https://your-clever-host.example/console/
+```
+
+## 註冊 MCP 後端
+
+驗證身分後，可在主控台或管理 API 註冊可存取的 MCP 後端。某些後端另需完成 OAuth 授權；探索與存取受到 RBAC、可見範圍、OAuth 及對外網路政策限制。
+
+```bash
+# Read a scoped token interactively to avoid shell command history exposure.
+read -rs CLEVER_TOKEN
+echo
+curl --fail-with-body -H "Authorization: Bearer $CLEVER_TOKEN" \
+  https://your-clever-host.example/gateways
+curl --fail-with-body -X POST \
+  -H "Authorization: Bearer $CLEVER_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"my-mcp","url":"https://mcp.example.com/mcp","transport":"streamable-http","enabled":true,"visibility":"private"}' \
+  https://your-clever-host.example/gateways
+unset CLEVER_TOKEN
+```
+
+## 維運指令
+
+建議在 systemd/Docker 使用前景 `run`；手動背景管理可使用 `start`、`status`、`stop` 與 `restart`。停止時 `status` 可能回傳結束碼 3；啟動失敗請檢查 `logs/clever.log`。啟動腳本驗證 PID 身分以避免誤殺其他程序。
+
+```bash
+./bin/clever run
+./bin/clever start
+./bin/clever status
+./bin/clever stop
+./bin/clever restart
+```
+
+## MCP 協定
+
+下游資料平面**僅支援 MCP `2026-07-28`**，不支援舊版握手與舊式工作階段 ID。客戶端必須使用相符的協定版本。
+
+## 安全與上線檢查
+
+- 正式環境啟用 TLS 與身分驗證，不可將 Token 提交到程式庫。
+- 保護資料庫密碼、JWT 簽章密鑰及加密金鑰；只有在無法安全注入環境變數時才使用管理員控制的私有 `conf/clever.env`。
+- 僅在必要時開放特定內網後端主機，以維持 SSRF 防護。
+- JVM 與 Native 必須分別驗收，上線前確認精確 SHA、套件摘要與實際執行證據。
+- 公開發布 GA 二進位套件前，須確認 LICENSE、NOTICE 及第三方授權聲明。
+
+## 疑難排解
+
+- 找不到 `java`：JVM 套件需要 Java 25，請設定 `JAVA_HOME` 或 `CLEVER_JAVA`。
+- 出現 401/403：檢查 Token、RBAC 權限與團隊範圍，不應關閉驗證來迴避問題。
+- 無法連線內網後端：檢查允許清單、網路及 TLS 設定。
+- HTTP/3 失敗：確認憑證、主機名稱驗證與 UDP 連接埠。
+- `start` 遇到鎖定或符號連結路徑：先檢查運行狀態，使用實際目錄且不可任意移除有效鎖定。
+
+## 相關技術文件
+
+- [Clever distribution](../../../distribution/README.md)
+- [JVM release gate](../../jvm-ga.md)
+- [JVM/AOT release candidate](../../release-candidate.md)
+- [ContextForge capability baseline](../../CONTEXTFORGE_V1_0_11_PARITY.md)

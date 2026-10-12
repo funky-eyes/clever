@@ -1,10 +1,13 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
   Alert, App as AntApp, Button, Card, ConfigProvider, Form, Input,
   Layout, Popconfirm, Select, Space, Table, Tag, Typography, theme
 } from 'antd';
 import type { TableProps } from 'antd';
+import enUS from 'antd/locale/en_US';
+import zhCN from 'antd/locale/zh_CN';
+import { resolveLocale, translate, type ConsoleLocale, type MessageKey } from './i18n';
 import './style.css';
 
 type Visibility = 'public' | 'private' | 'team';
@@ -16,25 +19,26 @@ type Gateway = {
 type LoginFields = { username: string; password: string };
 type CreateFields = { name: string; url: string; visibility: Visibility; team_id?: string };
 type LoginResponse = { access_token: string; token_type: string; token_use: 'session'; expires_in: number };
-type Status = { type: 'info' | 'success' | 'error'; text: string };
+type Status = { type: 'info' | 'success' | 'error'; key?: MessageKey; text?: string };
 const visibilityColors: Record<Visibility, string> = {
   public: 'green', private: 'gold', team: 'blue'
 };
 
-function Console() {
+function Console({ locale, onLocaleChange }: {
+  locale: ConsoleLocale;
+  onLocaleChange: (value: ConsoleLocale) => void;
+}) {
+  const t = useCallback((key: MessageKey) => translate(locale, key), [locale]);
   const [loginForm] = Form.useForm<LoginFields>();
   const [createForm] = Form.useForm<CreateFields>();
   const visibility = Form.useWatch('visibility', createForm);
   const [token, setToken] = useState('');
   const [gateways, setGateways] = useState<Gateway[]>([]);
   const [busy, setBusy] = useState(false);
-  const [status, setStatus] = useState<Status>({
-    type: 'info',
-    text: 'Authenticate to manage MCP gateways. Credentials remain in page memory only.'
-  });
+  const [status, setStatus] = useState<Status>({ type: 'info', key: 'authIntro' });
 
   const api = useCallback(async (path: string, init: RequestInit = {}) => {
-    if (!token) throw new Error('Authenticate or enter a bearer credential first.');
+    if (!token) throw new Error(t('authRequired'));
     const response = await fetch(path, {
       ...init,
       headers: {
@@ -54,13 +58,13 @@ function Console() {
       throw new Error(detail);
     }
     return body;
-  }, [token]);
+  }, [token, t]);
 
   const refresh = useCallback(async () => {
     setBusy(true);
     try {
       setGateways(await api('/gateways') as Gateway[]);
-      setStatus({ type: 'success', text: 'Registry refreshed from Clever.' });
+      setStatus({ type: 'success', key: 'registryRefreshed' });
     } catch (error) {
       setStatus({ type: 'error', text: error instanceof Error ? error.message : String(error) });
     } finally {
@@ -78,15 +82,12 @@ function Console() {
       });
       const body = await response.json() as LoginResponse | { detail?: string };
       if (!response.ok || !('access_token' in body)) {
-        throw new Error('detail' in body ? body.detail ?? 'Login failed' : 'Login failed');
+        throw new Error('detail' in body ? body.detail ?? t('loginFailed') : t('loginFailed'));
       }
       setToken(body.access_token);
       setGateways([]);
       loginForm.setFieldValue('password', '');
-      setStatus({
-        type: 'success',
-        text: 'Interactive session established. Authorization is re-resolved from JDBC per request.'
-      });
+      setStatus({ type: 'success', key: 'sessionEstablished' });
     } catch (error) {
       setStatus({ type: 'error', text: error instanceof Error ? error.message : String(error) });
     } finally {
@@ -105,7 +106,7 @@ function Console() {
       await api('/gateways', { method: 'POST', body: JSON.stringify(payload) });
       createForm.resetFields(['name', 'url', 'team_id']);
       setGateways(await api('/gateways') as Gateway[]);
-      setStatus({ type: 'success', text: 'Gateway registered and its MCP snapshot discovered.' });
+      setStatus({ type: 'success', key: 'gatewayRegistered' });
     } catch (error) {
       setStatus({ type: 'error', text: error instanceof Error ? error.message : String(error) });
     } finally {
@@ -118,7 +119,7 @@ function Console() {
     try {
       await api(path, { method, body: method === 'POST' ? '{}' : undefined });
       setGateways(await api('/gateways') as Gateway[]);
-      setStatus({ type: 'success', text: 'Operation completed.' });
+      setStatus({ type: 'success', key: 'operationCompleted' });
     } catch (error) {
       setStatus({ type: 'error', text: error instanceof Error ? error.message : String(error) });
     } finally {
@@ -128,7 +129,7 @@ function Console() {
 
   const columns: TableProps<Gateway>['columns'] = [
     {
-      title: 'Gateway', key: 'name',
+      title: t('gateway'), key: 'name',
       render: (_value: unknown, gateway: Gateway) => (
         <Space orientation="vertical" size={0} className="gateway-identity">
           <Typography.Text strong>{gateway.name}</Typography.Text>
@@ -139,24 +140,24 @@ function Console() {
       )
     },
     {
-      title: 'Visibility', dataIndex: 'visibility', key: 'visibility',
-      render: (value: Visibility) => <Tag color={visibilityColors[value]}>{value}</Tag>
+      title: t('visibility'), dataIndex: 'visibility', key: 'visibility',
+      render: (value: Visibility) => <Tag color={visibilityColors[value]}>{t(value)}</Tag>
     },
-    { title: 'Tools', dataIndex: 'tool_count', key: 'tools' },
-    { title: 'Prompts', dataIndex: 'prompt_count', key: 'prompts' },
-    { title: 'Resources', dataIndex: 'resource_count', key: 'resources' },
+    { title: t('tools'), dataIndex: 'tool_count', key: 'tools' },
+    { title: t('prompts'), dataIndex: 'prompt_count', key: 'prompts' },
+    { title: t('resources'), dataIndex: 'resource_count', key: 'resources' },
     {
-      title: 'Actions', key: 'actions',
+      title: t('actions'), key: 'actions',
       render: (_value: unknown, gateway: Gateway) => (
         <Space size="small">
           <Button disabled={busy || !token}
             onClick={() => { void mutate('/gateways/' + gateway.id + '/refresh', 'POST'); }}>
-            Discover
+            {t('discover')}
           </Button>
-          <Popconfirm title="Delete gateway?" description="Remove this registered MCP gateway?"
-            okText="Delete" cancelText="Cancel" okButtonProps={{ danger: true, loading: busy }}
+          <Popconfirm title={t('deleteGateway')} description={t('deleteGatewayDescription')}
+            okText={t('delete')} cancelText={t('cancel')} okButtonProps={{ danger: true, loading: busy }}
             onConfirm={() => mutate('/gateways/' + gateway.id, 'DELETE')}>
-            <Button danger disabled={busy || !token}>Delete</Button>
+            <Button danger disabled={busy || !token}>{t('delete')}</Button>
           </Popconfirm>
         </Space>
       )
@@ -170,105 +171,127 @@ function Console() {
           <Typography.Text strong className="brand">CLEVER</Typography.Text>
           <Tag color="cyan">MCP 2026-07-28</Tag>
         </Space>
-        <Typography.Text type="secondary">Stateless data plane</Typography.Text>
+        <Space size="middle" className="header-actions">
+          <Typography.Text type="secondary">{t('subtitle')}</Typography.Text>
+          <Select<ConsoleLocale> aria-label={t('language')} className="language-selector"
+            value={locale} onChange={onLocaleChange}
+            options={[{ label: '简体中文', value: 'zh-CN' }, { label: 'English', value: 'en-US' }]} />
+        </Space>
       </Layout.Header>
       <Layout.Content className="console-content">
         <div className="page-heading">
-          <Typography.Title level={1}>Gateway control plane</Typography.Title>
+          <Typography.Title level={1}>{t('pageTitle')}</Typography.Title>
           <Typography.Paragraph type="secondary">
-            Netty 4.2 · io_uring/epoll/NIO · HTTP/1.1/2/3 · virtual-thread execution
+            {t('pageDescription')}
           </Typography.Paragraph>
         </div>
-        <Card title="Interactive management session" className="console-card">
+        <Card title={t('loginTitle')} className="console-card">
           <Form<LoginFields> form={loginForm} layout="vertical" onFinish={login}>
             <div className="login-grid">
-              <Form.Item name="username" label="Username / email"
-                rules={[{ required: true, message: 'Enter your username.' }]}>
+              <Form.Item name="username" label={t('username')}
+                rules={[{ required: true, message: t('usernameRequired') }]}>
                 <Input autoComplete="username" />
               </Form.Item>
-              <Form.Item name="password" label="Password"
-                rules={[{ required: true, message: 'Enter your password.' }]}>
+              <Form.Item name="password" label={t('password')}
+                rules={[{ required: true, message: t('passwordRequired') }]}>
                 <Input.Password autoComplete="current-password" />
               </Form.Item>
               <Form.Item className="form-action">
-                <Button htmlType="submit" type="primary" loading={busy}>Sign in</Button>
+                <Button htmlType="submit" type="primary" loading={busy}>{t('signIn')}</Button>
               </Form.Item>
             </div>
           </Form>
           <Typography.Text type="secondary" className="credential-caption">
-            Or use an existing session, API or bootstrap bearer credential.
+            {t('credentialsHint')}
           </Typography.Text>
           <div className="token-grid">
-            <Input.Password aria-label="Session / API / bootstrap bearer" value={token}
+            <Input.Password aria-label={t('tokenAria')} value={token}
               autoComplete="off" onChange={event => {
                 setToken(event.target.value);
                 setGateways([]);
               }}
-              placeholder="Bearer token value" />
-            <Button onClick={() => { void refresh(); }} disabled={busy || !token}>Load registry</Button>
+              placeholder={t('tokenPlaceholder')} />
+            <Button onClick={() => { void refresh(); }} disabled={busy || !token}>{t('loadRegistry')}</Button>
             <Button disabled={busy || !token} onClick={() => {
               setToken('');
               setGateways([]);
-              setStatus({ type: 'info', text: 'Credentials cleared from this page.' });
-            }}>Clear credentials</Button>
+              setStatus({ type: 'info', key: 'credentialsCleared' });
+            }}>{t('clearCredentials')}</Button>
           </div>
         </Card>
-        <Card title="Registered MCP gateways" className="console-card"
-          extra={<Button onClick={() => { void refresh(); }} disabled={busy || !token}>Refresh view</Button>}>
+        <Card title={t('registryTitle')} className="console-card"
+          extra={<Button onClick={() => { void refresh(); }} disabled={busy || !token}>{t('refreshView')}</Button>}>
           <Table<Gateway> rowKey="id" columns={columns} dataSource={gateways} loading={busy}
             pagination={{ pageSize: 10, hideOnSinglePage: true }} scroll={{ x: 780 }}
-            locale={{ emptyText: 'No registry data loaded.' }} />
+            locale={{ emptyText: t('emptyRegistry') }} />
         </Card>
-        <Card title="Add MCP backend" className="console-card">
+        <Card title={t('addBackend')} className="console-card">
           <Form<CreateFields> form={createForm} layout="vertical"
             initialValues={{ visibility: 'public' }} onFinish={create}>
             <div className="create-grid">
-              <Form.Item name="name" label="Name"
-                rules={[{ required: true, message: 'Enter a gateway name.' }]}>
+              <Form.Item name="name" label={t('name')}
+                rules={[{ required: true, message: t('nameRequired') }]}>
                 <Input placeholder="payments-mcp" />
               </Form.Item>
-              <Form.Item name="url" label="MCP endpoint" rules={[
-                { required: true, message: 'Enter an MCP endpoint.' },
-                { type: 'url', message: 'Enter a valid URL.' }
+              <Form.Item name="url" label={t('endpoint')} rules={[
+                { required: true, message: t('endpointRequired') },
+                { type: 'url', message: t('endpointInvalid') }
               ]}>
                 <Input placeholder="https://mcp.example.com/mcp" />
               </Form.Item>
-              <Form.Item name="visibility" label="Visibility" rules={[{ required: true }]}>
+              <Form.Item name="visibility" label={t('visibility')} rules={[{ required: true }]}>
                 <Select options={[
-                  { label: 'Public', value: 'public' },
-                  { label: 'Private', value: 'private' },
-                  { label: 'Team', value: 'team' }
+                  { label: t('public'), value: 'public' },
+                  { label: t('private'), value: 'private' },
+                  { label: t('team'), value: 'team' }
                 ]} />
               </Form.Item>
               {visibility === 'team' && (
-                <Form.Item name="team_id" label="Team ID"
-                  rules={[{ required: true, message: 'Team ID is required.' }]}>
-                  <Input placeholder="Team identifier" />
+                <Form.Item name="team_id" label={t('teamId')}
+                  rules={[{ required: true, message: t('teamIdRequired') }]}>
+                  <Input placeholder={t('teamIdentifier')} />
                 </Form.Item>
               )}
             </div>
             <Button htmlType="submit" type="primary" loading={busy} disabled={!token}>
-              Register + discover
+              {t('registerDiscover')}
             </Button>
           </Form>
         </Card>
-        <Alert showIcon type={status.type} message={status.text} />
+        <Alert showIcon type={status.type} message={status.key ? t(status.key) : status.text ?? ''} />
       </Layout.Content>
       <Layout.Footer className="console-footer">
-        <Typography.Text type="secondary">Clever · MCP control plane</Typography.Text>
+        <Typography.Text type="secondary">{t('footer')}</Typography.Text>
       </Layout.Footer>
     </Layout>
   );
 }
 
-createRoot(document.getElementById('root')!).render(
-  <ConfigProvider theme={{
-    algorithm: theme.darkAlgorithm,
-    token: {
-      colorPrimary: '#59d5b2', colorBgBase: '#090d14',
-      colorTextBase: '#e8edf7', borderRadius: 10
-    }
-  }}>
-    <AntApp><Console /></AntApp>
-  </ConfigProvider>
-);
+function Root() {
+  const [locale, setLocale] = useState<ConsoleLocale>(() => {
+    let preference: string | null = null;
+    try { preference = window.localStorage.getItem('clever.console.locale'); }
+    catch { /* Browser storage may be disabled; use browser language. */ }
+    return resolveLocale(preference, window.navigator.languages);
+  });
+
+  useEffect(() => {
+    document.documentElement.lang = locale;
+    try { window.localStorage.setItem('clever.console.locale', locale); }
+    catch { /* Never block the console if browser storage is disabled. */ }
+  }, [locale]);
+
+  return (
+    <ConfigProvider locale={locale === 'zh-CN' ? zhCN : enUS} theme={{
+      algorithm: theme.darkAlgorithm,
+      token: {
+        colorPrimary: '#59d5b2', colorBgBase: '#090d14',
+        colorTextBase: '#e8edf7', borderRadius: 10
+      }
+    }}>
+      <AntApp><Console locale={locale} onLocaleChange={setLocale} /></AntApp>
+    </ConfigProvider>
+  );
+}
+
+createRoot(document.getElementById('root')!).render(<Root />);

@@ -1,0 +1,102 @@
+# Clever デプロイと利用ガイド
+
+[English](../en-US/README.md) | [简体中文](../zh-CN/README.md) | [繁體中文](../zh-TW/README.md) | [日本語](../ja-JP/README.md) | [한국어](../ko-KR/README.md)
+
+Clever は Java/GraalVM のデータプレーンと JDBC 永続化コントロールプレーンを備えた MCP ゲートウェイです。JVM 版と AOT（Native Image）版は、共通のディレクトリ構成と運用スクリプトを使用します。
+
+## 配布パッケージの選択
+
+| Runtime | Package | Notes |
+| --- | --- | --- |
+| JVM | `clever-0.3.41-jvm-linux-amd64.tar.gz` | 互換性のある Java 25 ランタイムが必要です（ビルド検証には GraalVM JDK 25 を使用）。JDK は同梱されません。 |
+| AOT | `clever-0.3.41-aot-linux-amd64.tar.gz` | Java を必要としない Linux amd64 向けネイティブ実行ファイルです。互換性のあるシステムライブラリと、独立した Native Image リリース検証が必要です。 |
+
+> 現在はリリース候補の配布形式です。JVM RC の成功は Native GA や正式公開の承認を意味しません。公開前にプロジェクトで承認された LICENSE と NOTICE が必要です。
+
+## 展開と起動
+
+対象プラットフォーム向けの検証済みアーカイブを取得します。Native 版の場合は、以下の `jvm` を `aot` に置き換えてください。
+
+```bash
+VERSION=0.3.41
+tar -xzf "clever-$VERSION-jvm-linux-amd64.tar.gz"
+cd "clever-$VERSION-jvm-linux-amd64"
+./bin/clever run
+```
+
+## 安全な設定
+
+設定テンプレートをコピーし、運用環境で秘密情報を指定してください。このファイルは信頼済みの POSIX シェルコードとして読み込まれるため、管理者が所有し、アクセスを制限する必要があります。不審なソースの設定ファイルを実行しないでください。本番環境では外部のシークレット管理と MySQL/PostgreSQL を推奨します。デフォルトの H2 ファイル DB はクラスタ運用向けではありません。
+
+```bash
+cp conf/clever.env.example conf/clever.env
+chmod 600 conf/clever.env
+# Edit conf/clever.env: protect real passwords, signing/encryption keys,
+# and configure CLEVER_DB_URL/CLEVER_DB_USER/CLEVER_DB_PASSWORD.
+# Typical production: CLEVER_AUTH_REQUIRED=true
+```
+
+## 管理コンソールと認証
+
+サービスの HTTP(S) アドレスの `/console/` を開きます。UI は**簡体字中国語と英語のみ**に対応し、日本語はドキュメントで提供します。画面は言語設定だけを保存し、Bearer 認証情報はページメモリ内に保持します。RBAC とチームの可視性はサーバー側で検証されます。
+
+```text
+https://your-clever-host.example/console/
+```
+
+## MCP バックエンドの登録
+
+認証後、コンソールまたは管理 API から到達可能な MCP バックエンドを登録します。バックエンドによっては別途 OAuth 認可が必要です。検出とアクセスには RBAC、可視性、OAuth、およびアウトバウンドのネットワーク制限が適用されます。
+
+```bash
+# Read a scoped token interactively to avoid shell command history exposure.
+read -rs CLEVER_TOKEN
+echo
+curl --fail-with-body -H "Authorization: Bearer $CLEVER_TOKEN" \
+  https://your-clever-host.example/gateways
+curl --fail-with-body -X POST \
+  -H "Authorization: Bearer $CLEVER_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"my-mcp","url":"https://mcp.example.com/mcp","transport":"streamable-http","enabled":true,"visibility":"private"}' \
+  https://your-clever-host.example/gateways
+unset CLEVER_TOKEN
+```
+
+## 運用コマンド
+
+systemd/Docker ではフォアグラウンドの `run` を推奨します。手動のバックグラウンド運用では `start`、`status`、`stop`、`restart` を使用します。停止中の `status` は終了コード 3 を返すことがあります。起動エラーは `logs/clever.log` を確認してください。PID の再利用による誤停止を防止します。
+
+```bash
+./bin/clever run
+./bin/clever start
+./bin/clever status
+./bin/clever stop
+./bin/clever restart
+```
+
+## MCP プロトコル
+
+下流データプレーンは **MCP `2026-07-28` のみ**をサポートします。旧版の初期化ハンドシェイクやセッション ID はサポートしません。クライアントのプロトコル版を合わせてください。
+
+## セキュリティと本番チェック
+
+- 本番では TLS と認証を必須にし、Bearer Token をリポジトリへ保存しないでください。
+- DB パスワード、JWT 署名鍵、暗号鍵を保護してください。`conf/clever.env` は管理者管理の非公開ファイルとしてのみ使用してください。
+- SSRF 対策を維持するため、必要な内部ホストだけを許可してください。
+- JVM と Native の検証は独立して行い、正確な SHA、アーカイブのダイジェスト、実行結果を確認してください。
+- 公開 GA バイナリの前に LICENSE、NOTICE、サードパーティーのライセンス表記を承認してください。
+
+## トラブルシューティング
+
+- `java` が見つからない場合：Java 25 をインストールし、`JAVA_HOME` または `CLEVER_JAVA` を指定します。
+- 401/403：セッション/API Token、RBAC 権限、チーム範囲を確認します。認証を無効化して回避しないでください。
+- 内部バックエンドに接続できない：許可ホスト、ネットワーク、TLS 設定を確認します。
+- HTTP/3 の失敗：証明書、ホスト名の検証、UDP ポートを確認します。
+- 起動ロックやシンボリックリンクの警告：実行状態と実ディレクトリを確認し、有効なロックを無断で削除しないでください。
+
+## 関連技術資料
+
+- [Clever distribution](../../../distribution/README.md)
+- [JVM release gate](../../jvm-ga.md)
+- [JVM/AOT release candidate](../../release-candidate.md)
+- [ContextForge capability baseline](../../CONTEXTFORGE_V1_0_11_PARITY.md)

@@ -1,0 +1,102 @@
+# Clever 部署与使用指南
+
+[English](../en-US/README.md) | [简体中文](../zh-CN/README.md) | [繁體中文](../zh-TW/README.md) | [日本語](../ja-JP/README.md) | [한국어](../ko-KR/README.md)
+
+Clever 是使用 Java/GraalVM 数据平面、JDBC 持久化控制面的 MCP 网关。本文介绍 JVM 和 AOT（Native Image）两种完整部署包，它们采用统一目录与运维脚本。
+
+## 选择发行包
+
+| Runtime | Package | Notes |
+| --- | --- | --- |
+| JVM | `clever-0.3.41-jvm-linux-amd64.tar.gz` | 需要兼容的 Java 25 运行时（构建验证采用 GraalVM JDK 25）；安装包不捆绑 JDK。 |
+| AOT | `clever-0.3.41-aot-linux-amd64.tar.gz` | 以 Linux amd64 原生可执行文件运行，无需 Java，但仍要求兼容的系统库并完成独立 Native Image 发行验收。 |
+
+> 目前是候选发行包格式。JVM RC 通过不代表 Native GA，也不自动允许公开发布；正式公开发行前还必须获得项目批准的 LICENSE 和 NOTICE。
+
+## 解压与启动
+
+下载适用于目标平台、已通过校验的压缩包。使用 Native 版本时，将下面命令中的 `jvm` 改为 `aot`。
+
+```bash
+VERSION=0.3.41
+tar -xzf "clever-$VERSION-jvm-linux-amd64.tar.gz"
+cd "clever-$VERSION-jvm-linux-amd64"
+./bin/clever run
+```
+
+## 安全配置
+
+复制示例配置，在部署机器上写入真实凭证。环境文件会作为可信的 POSIX Shell 脚本加载，因此必须由管理员维护、严格限制权限，不得从不可信渠道直接复制执行。生产环境优先使用外部密钥管理和 MySQL/PostgreSQL；默认 H2 文件数据库不适合直接用于集群生产环境。
+
+```bash
+cp conf/clever.env.example conf/clever.env
+chmod 600 conf/clever.env
+# Edit conf/clever.env: protect real passwords, signing/encryption keys,
+# and configure CLEVER_DB_URL/CLEVER_DB_USER/CLEVER_DB_PASSWORD.
+# Typical production: CLEVER_AUTH_REQUIRED=true
+```
+
+## 管理控制台与登录
+
+访问服务 HTTP(S) 地址下的 `/console/`。前端支持**简体中文和英文**切换，只持久化语言偏好；Bearer 凭证仅存在于页面内存中。使用有效账户登录，或输入有权限范围的 Bearer Token。团队可见性和授权由服务端强制执行。
+
+```text
+https://your-clever-host.example/console/
+```
+
+## 注册 MCP 后端
+
+完成身份验证后，可在控制台注册可访问的 MCP 后端，也可调用管理 API。后端可能还需要单独完成 OAuth 授权；发现和访问受到 RBAC、可见性、OAuth 以及出站网络策略的限制。
+
+```bash
+# Read a scoped token interactively to avoid shell command history exposure.
+read -rs CLEVER_TOKEN
+echo
+curl --fail-with-body -H "Authorization: Bearer $CLEVER_TOKEN" \
+  https://your-clever-host.example/gateways
+curl --fail-with-body -X POST \
+  -H "Authorization: Bearer $CLEVER_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"my-mcp","url":"https://mcp.example.com/mcp","transport":"streamable-http","enabled":true,"visibility":"private"}' \
+  https://your-clever-host.example/gateways
+unset CLEVER_TOKEN
+```
+
+## 运维命令
+
+systemd/Docker 建议使用前台 `run`；需要后台管理时可使用 `start`、`status`、`stop`、`restart`。服务未运行时 `status` 可返回退出码 3；启动失败查看 `logs/clever.log`。脚本检查 PID 身份，避免误杀无关进程。
+
+```bash
+./bin/clever run
+./bin/clever start
+./bin/clever status
+./bin/clever stop
+./bin/clever restart
+```
+
+## MCP 协议
+
+下游数据面**仅支持 MCP `2026-07-28`**；不支持旧版初始化握手或旧式会话 ID。客户端需使用对应协议版本；不提供旧协议兼容不等于其他网关功能已完全对齐。
+
+## 安全与生产检查
+
+- 生产环境启用 TLS 与身份验证，禁止将 Token 提交进代码仓库。
+- 保护数据库密码、JWT 签名密钥与加密密钥；只有无法通过外部环境安全注入时才使用管理员维护的私有 `conf/clever.env`。
+- 仅在确有必要时允许内网后端主机，避免降低 SSRF 防护能力。
+- JVM 与 Native 发行分别验收，上线前核对精确 SHA、压缩包摘要及真实运行证据。
+- 公开发布 GA 二进制之前确认 LICENSE、NOTICE 与第三方依赖声明合规。
+
+## 故障排查
+
+- 提示缺少 `java`：JVM 包需安装 Java 25，并设置 `JAVA_HOME` 或 `CLEVER_JAVA`。
+- 返回 401/403：检查会话/API Token、RBAC 权限及团队范围，不能通过关闭鉴权绕过。
+- 内网后端不可访问：检查后端主机白名单、网络及 TLS 配置。
+- HTTP/3 失败：检查证书、主机名信任和 UDP 监听端口。
+- `start` 报锁冲突或运行目录为符号链接：先调查运行状态并使用真实目录，切勿盲目删除活动锁。
+
+## 相关技术资料
+
+- [Clever distribution](../../../distribution/README.md)
+- [JVM release gate](../../jvm-ga.md)
+- [JVM/AOT release candidate](../../release-candidate.md)
+- [ContextForge capability baseline](../../CONTEXTFORGE_V1_0_11_PARITY.md)

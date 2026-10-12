@@ -1,0 +1,51 @@
+# Clever vs. ContextForge v1.0.11 — non-MCP-protocol capability audit
+
+**Audit date:** 2026-10-12. **Upstream released baseline:** [ContextForge v1.0.11](https://github.com/IBM/mcp-context-forge/releases/tag/v1.0.11), published 2026-09-28. **Clever inspected baseline:** PR #54, `61a1f3566ddd2b5e3e103f10132c7f6bb7079f1c` and its existing [v1.0.8 matrix](./CONTEXTFORGE_V1_0_8_BASELINE.md). This audit is not a promise of complete compatibility.
+
+## Scope and rules
+
+- Exclude only **legacy MCP protocol compatibility**. Clever intentionally supports downstream MCP **2026-07-28 only**. Protocol compatibility must never be used to mark an unrelated feature as implemented.
+- Evaluate externally observable capabilities, authorization semantics and error handling—not Python/Java or Redis/JDBC implementation identity.
+- **Implemented** requires a reachable code path and associated contract tests. **Partial** means a related endpoint exists but some v1.0.11 semantics differ. **Missing** means no corresponding documented/public route or integration was found in this source audit. **Unverified** requires targeted code or runtime evidence.
+- Existing JVM gates cannot establish Native Image equivalence. Every Native-reachability-sensitive change requires exact-SHA compiled Native runtime evidence.
+
+## v1.0.11 delta matrix
+
+| Capability outside legacy MCP | Clever status | Source evidence and gap |
+| --- | --- | --- |
+| Gateway, virtual servers, tool/prompt/resource registry, RBAC, team-scoped visibility | **Implemented foundation** | `ManagementApi`, `GatewayRegistryService`, `RegistryMcpGatewayService`, `AuthService`, `IdentityAdminApi`; advanced edge cases still need conformance comparisons |
+| Stateless 2026-07-28 MCP only | **Intentional difference — excluded** | `McpGatewayHandler`; never add a legacy-protocol fallback simply for parity |
+| JDBC-backed configuration, Gateway OAuth, protected resource metadata | **Implemented foundation** | `GatewayOAuthApi` and `JdbcGatewayOAuthStore`; different credential-storage technology is acceptable |
+| OAuth token status scoped to the caller (v1.0.11) | **Partial** | `GET /oauth/status/{id}` in `GatewayOAuthApi` is caller-authenticated and gateway-scoped; **not** the same unqualified `/oauth/status` contract |
+| Remote upstream pagination with `nextCursor` | **Implemented foundation** | `GatewayRegistryService` iterates catalog pages with cursor and budget guards; maintain regression coverage for loops and mixed types |
+| Tool preview / dry-run (v1.0.9–v1.0.11) | **Missing** | No equivalent `POST /tools/preview/{name}`, no `tools.preview` permission or `preview_safe` hook contract in management API/Plugin registry; must avoid executing a real tool in preview |
+| Live Tool input-schema validation before invocation | **Partial / not proven for all paths** | `BoundedJsonSchemaValidator` / `JsonSchemaOutputValidator` exist for local REST tools; a uniform pre-dispatch policy for federated MCP/gRPC/A2A must be verified |
+| OIDC identity, RS256 JWT/JWKS verification | **Implemented foundation** | `OidcAuthenticator`; local JDBC authorization differs from ContextForge's multi-provider SSO UX |
+| Fail-closed cross-provider SSO linking, claims/role mapping and passwordless SSO-only users | **Missing / unverified** | No documented equivalent of `SSO_ALLOW_PROVIDER_LINKING` or multi-provider relinking rules; `OidcAuthenticator` alone is not feature parity |
+| Inbound client certificate authentication (mTLS, v1.0.9) | **Unverified** | TLS and HTTP/3 exist, but client-certificate identity binding and mTLS auth mapping have no demonstrated acceptance evidence |
+| Vault-backed OAuth credential store and A2A Vault injection | **Missing** | JDBC encrypted token storage and `A2AExecutor` exist; v1.0.8 baseline already marks Vault integration pending |
+| Rich plugin ecosystem and plugin cross-hook context | **Partial** | `PluginPipeline`, Java ServiceLoader, external MCP plugins and built-ins exist; ContextForge's plugin breadth and cross-hook context propagation not demonstrated equivalent |
+| Team search (`GET /v1/teams?search_query`) | **Missing route/parameter contract** | `IdentityAdminApi` exposes `GET /teams` without the v1.0.11 named filter; compatibility needs a separate design/review |
+| Recent activity feed and dashboard durable metrics | **Partial** | `AuditApi` and Prometheus/`MetricsApi` exist, but the unified recent activity and dashboard APIs/UX are not evidenced |
+| API catalog registration and OAuth metadata | **Partial** | `CatalogApi` supports governed registration; catalog OAuth credential persistence and public URL construction behind ingress need explicit conformance tests |
+| Cross-tenant lookup isolation, strict CORS origin allowlist, local-only schema refs | **Partial / security review required** | Scoped visibility and `CLEVER_ALLOWED_ORIGINS` exist; not sufficient to claim identical cache-key isolation, CORS and every schema validator's network behavior |
+| Full administration UI: tools/resources/prompts/teams/users/tokens/catalog/plugins/audit | **Missing UX parity** | Current React/Ant Design 6.6.5 console manages login and Gateway registration/refresh/delete. Broader backend APIs are **not** exposed as complete frontend management screens |
+| Managed deployment targets (OCP/Helm, FedRAMP/FIPS, TLS profiles) | **Unverified / partial** | JVM/AOT Linux amd64 archives exist as RC format; no evidence of ContextForge's full Helm/OCP PGO lifecycle equivalence |
+| REST/OpenAPI, gRPC and A2A adapters | **Implemented foundation** | `OpenApiToolImportService`, `GrpcManagementApi`, `A2AManagementApi`; platform-specific behavior remains intentionally different |
+| Internationalization | **This PR adds** | Five-language **usage guides** (`en-US`, `zh-CN`, `ja-JP`, `ko-KR`, `zh-TW`); Simplified Chinese/English UI with Ant Design locale + type-checked dictionaries |
+
+## Recommended priority (not automatically implemented)
+
+1. **P0: Authorization/conformance.** Isolate per-caller OAuth status and tool lookup caches; validate remote schema refs and tool input schemas on every execution path; test TLS/mTLS claims and SSO account-link security boundaries. Fail-closed defaults are mandatory.
+2. **P1: Tool preview.** Separate schema validation and target resolution from execution; preview must never dispatch tools or unsafe hooks. Implement a dedicated `tools.preview` permission and `preview_safe` plugin contract with tests.
+3. **P1: SSO/Vault/Teams.** Add passwordless users and explicit SSO account-linking policy, Vault credential providers without introducing Redis, and team search with caller-scoped filtering.
+4. **P1: Administration UI.** Expand beyond Gateway CRUD into managed Tools/Resources/Prompts, Catalog, Virtual Servers, API Tokens, Teams/RBAC, OAuth, A2A and observability. Each page must support English and Simplified Chinese; never expose credentials in UI logs/storage.
+5. **P2: Operational parity.** Complete supported platform matrix, ingress public URL semantics, mTLS/TLS controls, activity views, autoscaling and real HA/upgrade/rollback scenarios.
+
+## References
+
+- [ContextForge v1.0.9 release](https://github.com/IBM/mcp-context-forge/releases/tag/v1.0.9)
+- [ContextForge v1.0.10 release](https://github.com/IBM/mcp-context-forge/releases/tag/v1.0.10)
+- [ContextForge v1.0.11 release](https://github.com/IBM/mcp-context-forge/releases/tag/v1.0.11)
+- [Clever v1.0.8 coverage audit](./CONTEXTFORGE_V1_0_8_BASELINE.md)
+- [Five-language user guides](./guide/README.md)

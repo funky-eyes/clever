@@ -22,6 +22,8 @@ These are external Oracle sources, not locally installed or vendored Skills. The
 
 - Use Ant Design `6.6.5` for every existing interactive console widget; do not reintroduce handwritten native HTML controls or competing component libraries.
 - Keep `console/src/main/frontend/package-lock.json` committed. Never replace Maven `npm ci` with `npm install` in release builds; validate the installed Ant Design version at build time.
+- Console text must use the typed `src/i18n.ts` dictionary with complete `zh-CN` / `en-US` coverage; Ant Design's matching `ConfigProvider.locale` drives component-localized labels. Never persist auth tokens as part of locale preference.
+- Keep the operator-facing usage guide synchronized in `docs/guide/{zh-CN,en-US,ja-JP,ko-KR,zh-TW}/README.md`; the React console itself deliberately supports only Simplified Chinese and English.
 
 ## Distribution contract
 
