@@ -53,7 +53,7 @@ Image runtime GA gate.
 
 The operator guide is available in **five languages**: [简体中文](docs/guide/zh-CN/README.md) · [English](docs/guide/en-US/README.md) · [日本語](docs/guide/ja-JP/README.md) · [한국어](docs/guide/ko-KR/README.md) · [繁體中文](docs/guide/zh-TW/README.md).
 
-The Ant Design **6.6.5** admin console supports **Simplified Chinese and English** with a persistent locale preference and matching Ant Design component locales; credentials are never stored alongside language preferences. All release-critical deployment commands remain consistent across the five guides.
+The Ant Design **6.6.5** admin console supports **Simplified Chinese and English** with a persistent locale preference and matching Ant Design component locales; credentials are never stored alongside language preferences. The gateway registry and read-only audit trail share the same in-memory authorization boundary; audit queries require server-side `audit.read` permission and abort when credentials change. All release-critical deployment commands remain consistent across the five guides.
 
 **ContextForge parity:** see [v1.0.11 capability audit](docs/CONTEXTFORGE_V1_0_11_PARITY.md). Full non-protocol functional parity is **not yet established**; missing Tool Preview, advanced SSO/Vault controls and administration UX require separate work. Only downstream MCP 2026-07-28 support is an intentional protocol exclusion.
 

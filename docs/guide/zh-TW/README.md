@@ -62,6 +62,10 @@ curl --fail-with-body -X POST \
 unset CLEVER_TOKEN
 ```
 
+## 稽核日誌
+
+登入 `/console/` 後，開啟**稽核日誌**分頁。此介面僅供讀取，伺服器必須授予 `audit.read` 權限；已登入但未取得權限的使用者會收到 HTTP 403。可依使用者 ID、操作類型及成功或失敗篩選。每頁 20 筆記錄時使用 `/audit?limit=21&offset=0`；API 的 `count` 是**本次回傳的數量**，不是總筆數。切換或清除憑證時會卸載列表並取消未完成的請求。完整稽核匯出需要額外的 `audit.export` 權限，本唯讀頁面不提供匯出。
+
 ## 維運指令
 
 建議在 systemd/Docker 使用前景 `run`；手動背景管理可使用 `start`、`status`、`stop` 與 `restart`。停止時 `status` 可能回傳結束碼 3；啟動失敗請檢查 `logs/clever.log`。啟動腳本驗證 PID 身分以避免誤殺其他程序。

@@ -62,6 +62,10 @@ curl --fail-with-body -X POST \
 unset CLEVER_TOKEN
 ```
 
+## Audit trail
+
+After signing in at `/console/`, open the **Audit Trail** tab. The page is read-only and requires server-side `audit.read` permission; a logged-in user without that permission receives HTTP 403. Filters support user ID, action, and success/failure. Pagination uses `/audit?limit=21&offset=0` for a page of 20 items: the API's `count` is **the returned count**, not the total number of records. Switching or clearing credentials unmounts the audit view and cancels in-flight requests. Full audit export requires a separate `audit.export` permission and is intentionally not exposed by this read-only screen.
+
 ## Operations
 
 Use `run` in the foreground under systemd/Docker; `start`, `status`, `stop` and `restart` are provided for operator-managed background use. A stopped service can return status code 3 from `status`; inspect `logs/clever.log` on startup failures. The launcher verifies PID identity to avoid terminating an unrelated process.

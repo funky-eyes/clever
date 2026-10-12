@@ -62,6 +62,10 @@ curl --fail-with-body -X POST \
 unset CLEVER_TOKEN
 ```
 
+## 审计日志
+
+登录 `/console/` 后，打开**审计日志**页。该页面为只读操作，服务端必须授予 `audit.read` 权限；仅登录但缺少权限的用户会收到 HTTP 403。支持按用户 ID、操作类型与成功/失败状态筛选。每页展示 20 条记录时使用 `/audit?limit=21&offset=0`：接口的 `count` 是**本次返回数量**，不能当作全量总数。切换或清除凭证时，页面会卸载审计列表并取消未完成请求。完整审计导出需要单独的 `audit.export` 权限，此只读页面不提供该操作。
+
 ## 运维命令
 
 systemd/Docker 建议使用前台 `run`；需要后台管理时可使用 `start`、`status`、`stop`、`restart`。服务未运行时 `status` 可返回退出码 3；启动失败查看 `logs/clever.log`。脚本检查 PID 身份，避免误杀无关进程。
