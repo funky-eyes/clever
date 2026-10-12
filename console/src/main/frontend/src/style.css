@@ -30,3 +30,16 @@ body { margin: 0; min-width: 320px; min-height: 100vh; background: #090d14; }
   .header-actions .ant-typography { display: none; }
   .language-selector { width: 118px; }
 }
+
+.console-navigation { margin: 0 0 16px; }
+.audit-filters { display: grid; grid-template-columns: minmax(190px, 1fr) 170px 170px auto; gap: 12px; margin: 0 0 20px; }
+.audit-pagination { display: flex; justify-content: flex-end; gap: 14px; align-items: center; margin-top: 18px; }
+.audit-error { margin-bottom: 16px; }
+@media (max-width: 760px) {
+  .audit-filters { grid-template-columns: 1fr 1fr; }
+  .audit-filters .ant-input-search { grid-column: 1 / -1; }
+}
+@media (max-width: 460px) {
+  .audit-filters { grid-template-columns: 1fr; }
+  .audit-filters .ant-input-search { grid-column: auto; }
+}

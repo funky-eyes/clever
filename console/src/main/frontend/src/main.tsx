@@ -2,12 +2,13 @@ import { useCallback, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
   Alert, App as AntApp, Button, Card, ConfigProvider, Form, Input,
-  Layout, Popconfirm, Select, Space, Table, Tag, Typography, theme
+  Layout, Popconfirm, Select, Space, Table, Tabs, Tag, Typography, theme
 } from 'antd';
 import type { TableProps } from 'antd';
 import enUS from 'antd/locale/en_US';
 import zhCN from 'antd/locale/zh_CN';
 import { resolveLocale, translate, type ConsoleLocale, type MessageKey } from './i18n';
+import { AuditPage } from './pages/AuditPage';
 import './style.css';
 
 type Visibility = 'public' | 'private' | 'team';
@@ -34,6 +35,7 @@ function Console({ locale, onLocaleChange }: {
   const visibility = Form.useWatch('visibility', createForm);
   const [token, setToken] = useState('');
   const [gateways, setGateways] = useState<Gateway[]>([]);
+  const [activeSection, setActiveSection] = useState<'gateways' | 'audit'>('gateways');
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<Status>({ type: 'info', key: 'authIntro' });
 
@@ -86,6 +88,7 @@ function Console({ locale, onLocaleChange }: {
       }
       setToken(body.access_token);
       setGateways([]);
+      setActiveSection('gateways');
       loginForm.setFieldValue('password', '');
       setStatus({ type: 'success', key: 'sessionEstablished' });
     } catch (error) {
@@ -209,16 +212,28 @@ function Console({ locale, onLocaleChange }: {
               autoComplete="off" onChange={event => {
                 setToken(event.target.value);
                 setGateways([]);
+                setActiveSection('gateways');
               }}
               placeholder={t('tokenPlaceholder')} />
             <Button onClick={() => { void refresh(); }} disabled={busy || !token}>{t('loadRegistry')}</Button>
             <Button disabled={busy || !token} onClick={() => {
               setToken('');
               setGateways([]);
+              setActiveSection('gateways');
               setStatus({ type: 'info', key: 'credentialsCleared' });
             }}>{t('clearCredentials')}</Button>
           </div>
         </Card>
+        <Tabs className="console-navigation" activeKey={activeSection}
+          onChange={key => {
+            if (key === 'gateways' || key === 'audit') setActiveSection(key);
+          }}
+          items={[
+            { key: 'gateways', label: t('navGateways') },
+            { key: 'audit', label: t('navAudit'), disabled: !token }
+          ]} />
+        {activeSection === 'gateways' ? (
+          <>
         <Card title={t('registryTitle')} className="console-card"
           extra={<Button onClick={() => { void refresh(); }} disabled={busy || !token}>{t('refreshView')}</Button>}>
           <Table<Gateway> rowKey="id" columns={columns} dataSource={gateways} loading={busy}
@@ -258,6 +273,10 @@ function Console({ locale, onLocaleChange }: {
             </Button>
           </Form>
         </Card>
+          </>
+        ) : (
+          <AuditPage api={api} authenticated={Boolean(token)} locale={locale} t={t} />
+        )}
         <Alert showIcon type={status.type} message={status.key ? t(status.key) : status.text ?? ''} />
       </Layout.Content>
       <Layout.Footer className="console-footer">
