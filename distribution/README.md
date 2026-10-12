@@ -1,5 +1,8 @@
 # Clever binary distributions (JVM / GraalVM AOT)
 
+Usage guides: [简体中文](../docs/guide/zh-CN/README.md) · [English](../docs/guide/en-US/README.md) · [日本語](../docs/guide/ja-JP/README.md) · [한국어](../docs/guide/ko-KR/README.md) · [繁體中文](../docs/guide/zh-TW/README.md).
+
+
 The layout borrows Apache Seata 2.x distribution concepts: scripts, config,
 runtime payload and versioned archive belong to one install directory.
 Do not copy Seata's bundled NOTICE or third-party licenses verbatim.
@@ -28,6 +31,11 @@ No Java runtime is bundled in JVM distributions. Supply a Java 25 runtime via
 JAVA_HOME or CLEVER_JAVA. The AOT distribution does not require Java but must
 run on a compatible Linux amd64 machine with required system libraries.
 No Native binary is built by this distribution generator.
+
+**Offline multilingual guides:** Both packages embed `docs/guide/README.md`
+and `docs/guide/{en-US,zh-CN,ja-JP,ko-KR,zh-TW}/README.md`. They
+also embed technical release and parity references. The packager verifies
+their bytes, just like its runtime payload; missing guides fail the build.
 
 ## Operator commands
 

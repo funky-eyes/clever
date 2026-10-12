@@ -25,7 +25,21 @@ sys.path.insert(0, str(ROOT / "scripts"))
 from verify_release_artifacts import EvidenceError, jar_main_class, verify_elf64
 
 PAYLOADS = {"jvm": "lib/clever-core.jar", "aot": "bin/clever-server"}
-DIRECTORIES = ("bin", "conf", "lib", "meta", "data", "logs", "run")
+LANGUAGES = ("en-US", "zh-CN", "ja-JP", "ko-KR", "zh-TW")
+GUIDE_FILES = (
+    "docs/guide/README.md",
+    *(f"docs/guide/{language}/README.md" for language in LANGUAGES),
+    "docs/jvm-ga.md",
+    "docs/release-candidate.md",
+    "docs/CONTEXTFORGE_V1_0_11_PARITY.md",
+    "docs/CONTEXTFORGE_V1_0_8_BASELINE.md",
+    "distribution/README.md",
+)
+DIRECTORIES = (
+    "bin", "conf", "lib", "meta", "data", "logs", "run",
+    "docs", "docs/guide", *(f"docs/guide/{language}" for language in LANGUAGES),
+    "distribution",
+)
 
 
 class DistributionError(ValueError):
@@ -88,10 +102,26 @@ def expected_files(runtime: str, version: str, platform: str, sha: str, tree: st
     files: dict[str, bytes] = {
         "bin/clever": (ROOT / "distribution/bin/clever").read_bytes(),
         "conf/clever.env.example": (ROOT / "distribution/conf/clever.env.example").read_bytes(),
-        "README.md": (ROOT / "distribution/README.md").read_bytes(),
+        "README.md": (
+            "# Clever JVM/AOT distribution\n\n"
+            "Usage guides / 使用文档 / 利用ガイド / 사용 가이드 / 使用文件:\n\n"
+            "- [English](docs/guide/en-US/README.md)\n"
+            "- [简体中文](docs/guide/zh-CN/README.md)\n"
+            "- [日本語](docs/guide/ja-JP/README.md)\n"
+            "- [한국어](docs/guide/ko-KR/README.md)\n"
+            "- [繁體中文](docs/guide/zh-TW/README.md)\n\n"
+            "Operator instructions: [distribution/README.md](distribution/README.md)\n"
+        ).encode("utf-8"),
         "meta/runtime": (runtime + "\n").encode("ascii"),
         PAYLOADS[runtime]: payload,
     }
+    # Users must be able to read all five guides after extracting the binary.
+    # These members are verified byte-for-byte just like the runtime payload.
+    for name in GUIDE_FILES:
+        document = ROOT / name
+        if document.is_symlink() or not document.is_file():
+            raise DistributionError(f"missing or unsafe multilingual guide: {name}")
+        files[name] = document.read_bytes()
     # NEVER borrow Seata's NOTICE or license. Include only Clever-owned sources.
     for legal in ("LICENSE", "NOTICE"):
         path = ROOT / legal

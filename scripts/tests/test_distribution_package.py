@@ -82,6 +82,11 @@ class DualDistributionTest(unittest.TestCase):
                     self.assertIn("conf/clever.env.example", names)
                     self.assertIn("meta/runtime", names)
                     self.assertIn("data", names)
+                    self.assertIn("docs/guide/README.md", names)
+                    for language in ("en-US", "zh-CN", "ja-JP", "ko-KR", "zh-TW"):
+                        self.assertIn(f"docs/guide/{language}/README.md", names)
+                    self.assertIn("docs/CONTEXTFORGE_V1_0_11_PARITY.md", names)
+                    self.assertIn("distribution/README.md", names)
                     if runtime == "jvm":
                         self.assertIn("lib/clever-core.jar", names)
                         self.assertNotIn("bin/clever-server", names)
