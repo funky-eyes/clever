@@ -68,6 +68,10 @@ unset CLEVER_TOKEN
 
 **팀** 탭의 `GET /teams`는 서버가 현재 사용자에게 허용한 팀만 반환합니다. 팀을 만들려면 `POST /teams`와 `teams.create` 권한이 필요하며 권한이 없으면 HTTP 403을 반환합니다. UI는 인가를 우회하지 않습니다. **View members**에서 보이는 팀의 `GET /teams/{id}/members`를 조회합니다. 서버가 `can_manage_members=true`를 반환하는 경우에만 추가/삭제 UI가 표시되며, `POST /teams/{id}/members`와 `DELETE /teams/{id}/members/{user}` 요청에는 해당 팀의 `teams.manage_members` 인가가 다시 적용됩니다. UI에서 지정할 수 있는 역할은 `viewer`, `developer`뿐이며 관리자 권한은 부여할 수 없습니다.
 
+### ID 및 API 토큰 보안
+
+ID/API 토큰 관리 응답에는 인증 실패를 포함하여 `Cache-Control: no-store`, `Pragma: no-cache`가 적용됩니다. 사용자가 위임한 API 토큰은 **요청마다** JDBC의 계정 활성 상태, 팀 소속, 역할 권한을 다시 검증합니다. 팀에서 제거하거나 권한을 회수하거나 계정을 비활성화하면 과거 JWT는 만료 전이라도 해당 권한으로 사용할 수 없습니다. 운영자는 영향받은 토큰을 명시적으로 폐기하고 재발급해야 합니다. bootstrap 주체로 발급된 기존 토큰은 bootstrap 관리 자격 증명이 계속 설정된 경우에만 유효합니다. `is_active`는 토큰 카탈로그의 만료/폐기 상태일 뿐 현재 권한을 보장하지 않습니다.
+
 ## 감사 로그
 
 `/console/`에 로그인한 뒤 **감사 로그** 탭을 엽니다. 이 화면은 읽기 전용이며 서버의 `audit.read` 권한이 필요합니다. 로그인했더라도 권한이 없으면 HTTP 403이 반환됩니다. 사용자 ID, 작업 종류, 성공/실패로 필터링할 수 있습니다. 페이지당 20건은 `/audit?limit=21&offset=0`으로 조회합니다. API의 `count`는 **이번 응답의 항목 수**이며 전체 레코드 수가 아닙니다. 인증 정보를 변경하거나 지우면 기존 목록을 제거하고 진행 중인 요청을 취소합니다. 전체 감사 내보내기에는 별도의 `audit.export` 권한이 필요하며 읽기 전용 화면에서는 제공하지 않습니다.

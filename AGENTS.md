@@ -24,6 +24,7 @@ These are external Oracle sources, not locally installed or vendored Skills. The
 - Keep `console/src/main/frontend/package-lock.json` committed. Never replace Maven `npm ci` with `npm install` in release builds; validate the installed Ant Design version at build time.
 - Console text must use the typed `src/i18n.ts` dictionary with complete `zh-CN` / `en-US` coverage; Ant Design's matching `ConfigProvider.locale` drives component-localized labels. Never persist auth tokens as part of locale preference.
 - Identity admin UI must never infer global access from authentication: `/users` remains platform-admin-only; `/teams` uses server-side team scoping. Do not auto-grant admin roles or persist newly created user passwords. Abort in-flight reads on unmount/credential changes.
+- All Identity and API Token administration responses, including 401/403/5xx and one-time access tokens, must be HTTP `no-store`. Human-delegated API Tokens must revalidate JDBC account status, team membership and role grants on every request; do not reintroduce JWT-only stale authorization. Transitional bootstrap-subject tokens must fail when the configured bootstrap trust anchor is removed.
 - Keep the operator-facing usage guide synchronized in `docs/guide/{zh-CN,en-US,ja-JP,ko-KR,zh-TW}/README.md`; the React console itself deliberately supports only Simplified Chinese and English.
 
 ## Distribution contract

@@ -67,13 +67,13 @@ public final class IdentityAdminApi {
         return request -> {
             Principal principal;
             try { principal = auth.authenticate(request); }
-            catch (AuthenticationException e) { return unauthorized(e.getMessage()); }
-            if (!principal.authenticated()) return unauthorized("Authentication required");
+            catch (AuthenticationException e) { return unauthorized(e.getMessage()).withNoStore(); }
+            if (!principal.authenticated()) return unauthorized("Authentication required").withNoStore();
             GatewayRequest authenticated = request.withPrincipal(principal);
             if (!principal.hasPermission(permission)) {
                 GatewayResponse denied = error(403, "Missing permission: " + permission);
                 ManagementAuditSupport.record(audit, authenticated, auditAction, resourceType, permission, denied);
-                return denied;
+                return denied.withNoStore();
             }
             GatewayResponse response;
             try { response = delegate.handle(authenticated); }
@@ -81,7 +81,7 @@ public final class IdentityAdminApi {
             catch (IdentityConflictException e) { response = error(409, e.getMessage()); }
             catch (Exception e) { response = error(500, "Identity operation failed"); }
             ManagementAuditSupport.record(audit, authenticated, auditAction, resourceType, permission, response);
-            return response;
+            return response.withNoStore();
         };
     }
 

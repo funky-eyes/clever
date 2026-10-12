@@ -42,6 +42,14 @@ public final class GatewayResponse {
         return new GatewayResponse(status, value, body, stream, streamAbort);
     }
 
+    /** Avoid storing identity, credential and authorization responses in HTTP caches. */
+    public GatewayResponse withNoStore() {
+        java.util.LinkedHashMap<String, String> safeHeaders = new java.util.LinkedHashMap<>(headers);
+        safeHeaders.put("cache-control", "no-store");
+        safeHeaders.put("pragma", "no-cache");
+        return withHeaders(safeHeaders);
+    }
+
     public static GatewayResponse empty(int status) {
         return new GatewayResponse(status, Map.of(), new byte[0]);
     }

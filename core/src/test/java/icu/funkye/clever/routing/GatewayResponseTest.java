@@ -19,6 +19,22 @@ class GatewayResponseTest {
     }
 
     @Test
+    void noStorePreservesAuthChallengeAndExistingResponseBody() {
+        byte[] body = "{\"detail\":\"Authentication required\"}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        GatewayResponse original = new GatewayResponse(401,
+                Map.of("content-type", "application/json", "www-authenticate", "Bearer realm=\"clever\""), body);
+        GatewayResponse safe = original.withNoStore();
+
+        assertThat(safe.status()).isEqualTo(401);
+        assertThat(safe.body()).isEqualTo(body);
+        assertThat(safe.headers()).containsEntry("content-type", "application/json")
+                .containsEntry("www-authenticate", "Bearer realm=\"clever\"")
+                .containsEntry("cache-control", "no-store")
+                .containsEntry("pragma", "no-cache");
+        assertThat(original.headers()).doesNotContainKey("cache-control");
+    }
+
+    @Test
     void abortHookCanReleaseResourcesWhenStreamNeverStarts() {
         AtomicInteger aborts = new AtomicInteger();
         GatewayResponse response = GatewayResponse.stream(200,

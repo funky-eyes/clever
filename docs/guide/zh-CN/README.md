@@ -68,6 +68,10 @@ unset CLEVER_TOKEN
 
 **团队**标签通过 `GET /teams` 展示服务端判定当前账号可见的团队。创建团队调用 `POST /teams`，需要服务端授予 `teams.create` 权限；没有权限时返回 403，前端不会绕过。点击**查看成员**可通过 `GET /teams/{id}/members` 查询可见团队的成员。仅当服务端返回 `can_manage_members=true` 时，页面才显示添加和移除入口；`POST /teams/{id}/members` 和 `DELETE /teams/{id}/members/{user}` 仍会对该团队执行 `teams.manage_members` 权限校验。页面仅允许分配 `viewer` 和 `developer`，不能在此授予管理员角色，敏感响应不写入浏览器存储。
 
+### 身份与 API Token 安全
+
+身份和 API Token 管理接口（含认证失败响应）会返回 `Cache-Control: no-store`、`Pragma: no-cache`，避免浏览器或代理缓存敏感信息。用户委托签发的 API Token **每次鉴权** 都会通过 JDBC 重新校验账号是否启用、团队成员关系和角色权限。移除成员、撤销权限或禁用账号后，受影响的旧 Token 不会一直有效到 JWT 过期；运维时仍建议显式撤销并重新签发。历史 bootstrap 身份签发的 Token 仅在初始化管理凭证仍有配置时有效。Token 列表的 `is_active` 仅表示目录中的过期/撤销状态，不保证当前用户授权仍有效。
+
 ## 审计日志
 
 登录 `/console/` 后，打开**审计日志**页。该页面为只读操作，服务端必须授予 `audit.read` 权限；仅登录但缺少权限的用户会收到 HTTP 403。支持按用户 ID、操作类型与成功/失败状态筛选。每页展示 20 条记录时使用 `/audit?limit=21&offset=0`：接口的 `count` 是**本次返回数量**，不能当作全量总数。切换或清除凭证时，页面会卸载审计列表并取消未完成请求。完整审计导出需要单独的 `audit.export` 权限，此只读页面不提供该操作。
