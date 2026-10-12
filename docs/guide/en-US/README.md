@@ -62,6 +62,12 @@ curl --fail-with-body -X POST \
 unset CLEVER_TOKEN
 ```
 
+## Users and teams
+
+Open **Identity & Teams** under `/console/`. The **Users** tab uses `GET /users`, which is restricted to platform administrators even when a caller has a valid token; creating a user uses `POST /users` and the backend's password policy. Newly created users are **not** granted platform administrator privileges by the UI. Passwords are never persisted in browser storage and are cleared from the form after submission succeeds or fails.
+
+The **Teams** tab uses `GET /teams`, returning only teams visible under the caller's server-side scopes. `POST /teams` requires the backend's `teams.create` permission. A missing permission results in 403 and is not worked around by the console. Managing memberships or assigning elevated roles requires additional reviewed functionality and is not part of this initial screen.
+
 ## Audit trail
 
 After signing in at `/console/`, open the **Audit Trail** tab. The page is read-only and requires server-side `audit.read` permission; a logged-in user without that permission receives HTTP 403. Filters support user ID, action, and success/failure. Pagination uses `/audit?limit=21&offset=0` for a page of 20 items: the API's `count` is **the returned count**, not the total number of records. Switching or clearing credentials unmounts the audit view and cancels in-flight requests. Full audit export requires a separate `audit.export` permission and is intentionally not exposed by this read-only screen.
