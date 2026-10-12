@@ -81,14 +81,26 @@ run_foreground() {
   fi
 }
 
-start_background() {
-  [ "$#" -eq 0 ] || { echo "start does not accept application arguments; use 'run'" >&2; exit 2; }
+lock_lifecycle() {
   mkdir -p "$RUN_DIR" "$LOG_DIR" "$ROOT/data"
+  # Treat unexpected writable directory redirects as a hard deployment error.
+  for path in "$RUN_DIR" "$LOG_DIR" "$ROOT/data"; do
+    if [ -L "$path" ] || [ ! -d "$path" ]; then
+      echo "Clever runtime directory must be a real directory: $path" >&2
+      exit 2
+    fi
+  done
   if ! mkdir "$LOCK" 2>/dev/null; then
     echo "another Clever lifecycle operation is in progress; inspect $LOCK" >&2
     exit 2
   fi
-  trap 'rmdir "$LOCK" 2>/dev/null || true' EXIT HUP INT TERM
+  trap 'rmdir "$LOCK" 2>/dev/null || true' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+}
+
+start_background() {
+  [ "$#" -eq 0 ] || { echo "start does not accept application arguments; use 'run'" >&2; exit 2; }
   if owned_pid; then
     echo "Clever is already running (pid $pid)"
     return 0
@@ -138,9 +150,27 @@ stop_background() {
 
 case "$operation" in
   run) run_foreground "$@";;
-  start) start_background "$@";;
-  stop) stop_background "$@";;
-  restart) stop_background "$@" || { [ "$?" -eq 3 ] || exit 1; }; start_background;;
+  start)
+    [ "$#" -eq 0 ] || usage
+    lock_lifecycle
+    start_background
+    ;;
+  stop)
+    [ "$#" -eq 0 ] || usage
+    lock_lifecycle
+    stop_background
+    ;;
+  restart)
+    [ "$#" -eq 0 ] || usage
+    lock_lifecycle
+    if stop_background; then
+      :
+    else
+      code=$?
+      [ "$code" -eq 3 ] || exit "$code"
+    fi
+    start_background
+    ;;
   status)
     [ "$#" -eq 0 ] || usage
     if owned_pid; then echo "Clever running (pid $pid)"; else echo "Clever not running"; exit 3; fi

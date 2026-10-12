@@ -40,7 +40,13 @@ No Native binary is built by this distribution generator.
 The launcher changes to the extracted installation directory before starting,
 so relative H2 paths resolve into its data/ directory regardless of cwd.
 The managed start/stop commands fence Linux PID reuse using the process start
-time AND the expected executable path. Do not move a running installation.
+time AND the expected executable path. `start`, `stop` and `restart` now
+share one lifecycle lock under `run/.clever.lock`: concurrent lifecycle
+operations fail closed rather than terminating a process while it starts.
+A leftover lock after a crash must be investigated before manual removal.
+`status` checks the process identity but is not an HTTP health/readiness
+probe. Run the service under an external supervisor for automatic recovery.
+Do not move a running installation.
 If the archive is unpacked by root but the service runs as a non-root user,
 assign ownership of the installation or bind-mount the writable `data/`,
 `logs/`, and `run/` paths to that user. The packaged directories default

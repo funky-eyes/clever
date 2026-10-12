@@ -114,6 +114,16 @@ class DualDistributionTest(unittest.TestCase):
                   platform="linux-amd64", version=VERSION + "-SNAPSHOT",
                   sha=SHA, tree=TREE)
 
+    def test_rejects_case_variant_executable_jar_manifest(self):
+        # Some ZIP consumers handle case-folded names differently. Only one
+        # canonical main section is safe for an installable Java distribution.
+        with zipfile.ZipFile(self.jvm_file, "a") as jar:
+            jar.writestr("META-INF/manifest.mf",
+                         "Manifest-Version: 1.0\\n"
+                         "Main-Class: icu.funkye.clever.CleverApplication\\n\\n")
+        with self.assertRaisesRegex(DistributionError, "not a Clever executable JAR"):
+            self.package("jvm", "ambiguous-jvm")
+
     def test_refuses_overwrite_or_symlink_payload(self):
         self.package("jvm")
         with self.assertRaisesRegex(DistributionError, "replace"):
@@ -210,6 +220,81 @@ class DualDistributionTest(unittest.TestCase):
                         os.kill(int(pid), 15)
                     except ProcessLookupError:
                         pass
+
+    def test_start_stop_and_restart_share_one_lifecycle_lock(self):
+        base = self.root / "serialized lifecycle"
+        for name in ("bin", "conf", "meta", "run"):
+            (base / name).mkdir(parents=True)
+        launcher = base / "bin/clever"
+        launcher.write_bytes((ROOT / "distribution/bin/clever").read_bytes())
+        launcher.chmod(0o755)
+        (base / "meta/runtime").write_text("aot\n")
+        server = base / "bin/clever-server"
+        server.write_text("#!/bin/sh\nwhile :; do sleep 1; done\n")
+        server.chmod(0o755)
+        lock = base / "run/.clever.lock"
+        result = subprocess.run([str(launcher), "start"], capture_output=True,
+                                text=True, timeout=10)
+        self.assertEqual(0, result.returncode, result.stderr)
+        try:
+            pid_before = (base / "run/clever.pid").read_text()
+            lock.mkdir()
+            try:
+                for operation in ("start", "stop", "restart"):
+                    with self.subTest(operation=operation):
+                        blocked = subprocess.run([str(launcher), operation],
+                                                 capture_output=True, text=True, timeout=6)
+                        self.assertEqual(2, blocked.returncode, blocked.stderr)
+                        self.assertIn("another Clever lifecycle operation",
+                                      blocked.stderr)
+                        self.assertEqual(pid_before,
+                                         (base / "run/clever.pid").read_text())
+                        alive = subprocess.run([str(launcher), "status"],
+                                               capture_output=True, text=True, timeout=6)
+                        self.assertEqual(0, alive.returncode, alive.stderr)
+            finally:
+                lock.rmdir()
+            restart = subprocess.run([str(launcher), "restart"],
+                                     capture_output=True, text=True, timeout=12)
+            self.assertEqual(0, restart.returncode, restart.stderr)
+            self.assertNotEqual(pid_before, (base / "run/clever.pid").read_text())
+            stopped = subprocess.run([str(launcher), "stop"],
+                                     capture_output=True, text=True, timeout=35)
+            self.assertEqual(0, stopped.returncode, stopped.stderr)
+            self.assertEqual(3, subprocess.run([str(launcher), "status"],
+                                               capture_output=True, timeout=6).returncode)
+            self.assertFalse(lock.exists(), "lifecycle lock leaked on success")
+        finally:
+            if lock.exists():
+                lock.rmdir()
+            pid_file = base / "run/clever.pid"
+            if pid_file.is_file():
+                pid = pid_file.read_text().split()[0]
+                if pid.isdecimal():
+                    try:
+                        os.kill(int(pid), 15)
+                    except ProcessLookupError:
+                        pass
+
+    def test_launcher_rejects_symlinked_runtime_directories(self):
+        base = self.root / "redirected runtime"
+        for name in ("bin", "meta", "conf"):
+            (base / name).mkdir(parents=True)
+        launcher = base / "bin/clever"
+        launcher.write_bytes((ROOT / "distribution/bin/clever").read_bytes())
+        launcher.chmod(0o755)
+        (base / "meta/runtime").write_text("aot\n")
+        binary = base / "bin/clever-server"
+        binary.write_text("#!/bin/sh\nexit 0\n")
+        binary.chmod(0o755)
+        redirected = self.root / "other data"
+        redirected.mkdir()
+        (base / "run").symlink_to(redirected)
+        result = subprocess.run([str(launcher), "start"],
+                                capture_output=True, text=True, timeout=8)
+        self.assertEqual(2, result.returncode)
+        self.assertIn("runtime directory must be a real directory", result.stderr)
+        self.assertFalse((redirected / "clever.pid").exists())
 
     def test_shell_syntax_and_no_native_build_in_distribution_tooling(self):
         subprocess.run(["sh", "-n", str(ROOT / "distribution/bin/clever")], check=True)

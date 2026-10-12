@@ -51,10 +51,16 @@ def validate_payload(runtime: str, payload: bytes) -> None:
         if runtime == "jvm":
             with zipfile.ZipFile(io.BytesIO(payload)) as jar:
                 entries = jar.infolist()
-                manifests = [i for i in entries if i.filename == "META-INF/MANIFEST.MF"]
+                # Case-variant manifest entries are ambiguous: consumers may
+                # disagree on which main section to load. Match case-insensitively
+                # but require exactly one canonical META-INF/MANIFEST.MF member.
+                manifests = [i for i in entries
+                             if i.filename.upper() == "META-INF/MANIFEST.MF"]
                 classes = [i for i in entries
                            if i.filename == "icu/funkye/clever/CleverApplication.class"]
-                if (len(manifests) != 1 or manifests[0].is_dir()
+                if (len(manifests) != 1
+                        or manifests[0].filename != "META-INF/MANIFEST.MF"
+                        or manifests[0].is_dir()
                         or len(classes) != 1 or classes[0].is_dir()):
                     raise DistributionError("JVM candidate is not a Clever executable JAR")
                 if jar_main_class(jar.read(manifests[0])) != "icu.funkye.clever.CleverApplication":
