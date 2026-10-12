@@ -90,11 +90,12 @@ function Console({ locale, onLocaleChange }: {
       setToken(body.access_token);
       setGateways([]);
       setActiveSection('gateways');
-      loginForm.setFieldValue('password', '');
       setStatus({ type: 'success', key: 'sessionEstablished' });
     } catch (error) {
       setStatus({ type: 'error', text: error instanceof Error ? error.message : String(error) });
     } finally {
+      // Never retain the submitted login password on either success or failure.
+      loginForm.setFieldValue('password', '');
       setBusy(false);
     }
   }
