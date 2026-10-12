@@ -164,10 +164,16 @@ class FrontendAntDesignContractTest(unittest.TestCase):
         for component in ("Form", "Table", "Input", "Select", "Popconfirm", "Card", "ConfigProvider"):
             self.assertIn(component, source)
         self.assertNotRegex(source, r"<(button|input|form|select|table|textarea)\b")
-        self.assertNotIn("localStorage", source)
+        # Only a non-sensitive locale preference may survive a page reload.
+        # Credential material remains in React memory and is explicitly cleared.
+        storage_keys = re.findall(r"localStorage\.(?:getItem|setItem)\('([^']+)'", source)
+        self.assertEqual(["clever.console.locale", "clever.console.locale"], storage_keys)
+        self.assertEqual(2, source.count("localStorage."))
         self.assertNotIn("sessionStorage", source)
-        self.assertIn("Clear credentials", source)
+        self.assertIn("{t('clearCredentials')}", source)
+        self.assertIn("setToken('')", source)
         self.assertIn("setGateways([])", source)
+        self.assertIn("verify:i18n", package["scripts"]["build"])
 
     def test_jvm_rc_branch_ref_binds_frozen_version_and_exact_sha(self):
         workflow = (ROOT / ".github/workflows/jvm-release-candidate.yml").read_text()
