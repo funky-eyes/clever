@@ -110,6 +110,53 @@ class TeamMemberMutationContractTest {
                 .extracting(TeamMemberRecord::userId).containsExactly(owner.id());
     }
 
+    @Test
+    void teamReadGrantForOneTeamNeverOpensAnotherMembership() throws Exception {
+        Fixture f = fixture();
+        UserRecord scopedReader = f.create("scoped-reader", false);
+        TeamRecord allowed = f.identities().createTeam("allowed", null, null, List.of());
+        TeamRecord restricted = f.identities().createTeam("restricted", null, null, List.of());
+        f.identities().addTeamMembers(allowed.id(), List.of(new MemberSeed(scopedReader.id(), "viewer")));
+        f.identities().addTeamMembers(restricted.id(), List.of(new MemberSeed(scopedReader.id(), "viewer")));
+
+        // A user may remain a member without retaining that team's role. Remove the default global
+        // platform_viewer role as well, leaving only team-A's teams.read authorization.
+        try (java.sql.Connection connection = f.dataSource().getConnection();
+             java.sql.PreparedStatement ps = connection.prepareStatement(
+                     "DELETE FROM clever_user_role WHERE user_id=? AND (scope_type=? OR scope_id=?)")) {
+            ps.setString(1, scopedReader.id());
+            ps.setString(2, RoleCatalog.Scope.GLOBAL.name());
+            ps.setString(3, restricted.id());
+            assertThat(ps.executeUpdate()).isEqualTo(2);
+        }
+        Principal granted = f.identities().resolveSessionPrincipal(scopedReader.id(), null, false);
+        assertThat(granted.hasPermission("teams.read", allowed.id())).isTrue();
+        assertThat(granted.hasPermission("teams.read", restricted.id())).isFalse();
+        assertThat(granted.teams()).contains(allowed.id(), restricted.id());
+
+        Router router = new Router();
+        new IdentityAdminApi(f.auth(), f.identities()).register(router);
+        String session = f.session(scopedReader);
+        GatewayResponse visible = get(router, "/teams", session);
+        assertThat(visible.status()).isEqualTo(200);
+        JsonNode returned = JSON.readTree(visible.body()).path("teams");
+        assertThat(returned.size()).isEqualTo(1);
+        assertThat(returned.get(0).path("id").asText()).isEqualTo(allowed.id());
+        assertThat(get(router, "/teams/" + allowed.id(), session).status()).isEqualTo(200);
+        assertThat(get(router, "/teams/" + restricted.id(), session).status()).isEqualTo(403);
+        assertThat(get(router, "/teams/" + restricted.id() + "/members", session).status()).isEqualTo(403);
+        assertThat(get(router, "/teams/" + restricted.id() + "/external-members", session).status())
+                .isEqualTo(403);
+    }
+
+    private static GatewayResponse get(Router router, String path, String token) throws Exception {
+        RouteMatch match = router.lookup("GET", path);
+        assertThat(match).isNotNull();
+        GatewayRequest request = new GatewayRequest("GET", path, null,
+                Map.of("authorization", List.of("Bearer " + token)), new byte[0], null);
+        return match.handler().handle(request.withPathParams(match.pathParams()));
+    }
+
     private static Fixture fixture() throws Exception {
         JdbcDataSource ds = new JdbcDataSource();
         ds.setURL("jdbc:h2:mem:member_mutation_" + UUID.randomUUID().toString().replace("-", "")
@@ -121,10 +168,10 @@ class TeamMemberMutationContractTest {
         SessionTokenService sessions = new SessionTokenService(new JdbcSessionTokenStore(ds));
         AuthService auth = new AuthService(CleverConfig.fromSystem(), jwt,
                 new JdbcApiTokenStore(ds), identities, sessions);
-        return new Fixture(identities, jwt, sessions, auth);
+        return new Fixture(ds, identities, jwt, sessions, auth);
     }
 
-    private record Fixture(JdbcIdentityStore identities, LocalJwtService jwt,
+    private record Fixture(JdbcDataSource dataSource, JdbcIdentityStore identities, LocalJwtService jwt,
                            SessionTokenService sessions, AuthService auth) {
         UserRecord create(String name, boolean admin) throws Exception {
             return identities.createUser(name, null, null, "unused-hash", admin, List.of());

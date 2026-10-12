@@ -68,7 +68,7 @@ Open **Identity & Teams** under `/console/`. The **Users** tab uses `GET /users`
 
 The **Teams** tab uses `GET /teams`, returning only teams visible under the caller's server-side scopes. `POST /teams` requires the backend's `teams.create` permission. A missing permission results in 403 and is not worked around by the console. Select **View members** to read `GET /teams/{id}/members` for a visible team. The console shows add/remove controls only if the server sets `can_manage_members=true`; the `POST /teams/{id}/members` and `DELETE /teams/{id}/members/{user}` endpoints still enforce `teams.manage_members` for that exact team. This UI only offers `viewer` and `developer`; elevated roles cannot be assigned here. Sensitive responses are not saved in browser storage.
 
-Team membership writes return only the explicitly affected user records. When resolving an identifier for add/remove, an exact immutable user ID takes precedence over a colliding username or email; this prevents ambiguous identifiers from selecting the wrong account.
+Team membership writes return only the explicitly affected user records. When resolving an identifier for add/remove, an exact immutable user ID takes precedence over a colliding username or email; this prevents ambiguous identifiers from selecting the wrong account. Team listing, details, member and pending-external-member reads also check the caller's **teams.read permission in the exact target team**, not just membership or a permission on another team.
 
 ### Identity and API-token security
 

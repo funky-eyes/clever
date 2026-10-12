@@ -68,7 +68,7 @@ unset CLEVER_TOKEN
 
 **팀** 탭의 `GET /teams`는 서버가 현재 사용자에게 허용한 팀만 반환합니다. 팀을 만들려면 `POST /teams`와 `teams.create` 권한이 필요하며 권한이 없으면 HTTP 403을 반환합니다. UI는 인가를 우회하지 않습니다. **View members**에서 보이는 팀의 `GET /teams/{id}/members`를 조회합니다. 서버가 `can_manage_members=true`를 반환하는 경우에만 추가/삭제 UI가 표시되며, `POST /teams/{id}/members`와 `DELETE /teams/{id}/members/{user}` 요청에는 해당 팀의 `teams.manage_members` 인가가 다시 적용됩니다. UI에서 지정할 수 있는 역할은 `viewer`, `developer`뿐이며 관리자 권한은 부여할 수 없습니다.
 
-팀 구성원 추가 API는 이번 요청에서 영향을 받은 사용자만 반환합니다. 추가/삭제 요청의 식별자가 다른 사용자의 이름이나 이메일과 충돌하면 불변 사용자 ID를 우선하여 잘못된 계정 변경을 방지합니다.
+팀 구성원 추가 API는 이번 요청에서 영향을 받은 사용자만 반환합니다. 추가/삭제 요청의 식별자가 다른 사용자의 이름이나 이메일과 충돌하면 불변 사용자 ID를 우선하여 잘못된 계정 변경을 방지합니다. 팀 목록/상세/구성원/외부 대기 구성원 조회는 해당 팀의 `teams.read` 권한까지 확인합니다. 단순한 팀 소속이나 다른 팀의 읽기 권한으로는 조회할 수 없습니다.
 
 ### ID 및 API 토큰 보안
 

@@ -154,7 +154,7 @@ public final class IdentityAdminApi {
         Principal principal = request.principal();
         ArrayNode teams = JSON.createArrayNode();
         for (TeamRecord team : identities.listTeams()) {
-            if (principal.adminBypass() || (principal.teams() != null && principal.teams().contains(team.id()))) {
+            if (hasTeamPermission(principal, "teams.read", team.id())) {
                 ObjectNode visible = teamJson(team, identities.listTeamMembers(team.id()).size());
                 visible.put("can_manage_members", hasTeamPermission(principal, "teams.manage_members", team.id()));
                 teams.add(visible);
@@ -179,7 +179,9 @@ public final class IdentityAdminApi {
     private GatewayResponse getTeam(GatewayRequest request) throws Exception {
         TeamRecord team = identities.findTeam(request.pathParam("id")).orElse(null);
         if (team == null) return error(404, "Team not found");
-        if (!teamVisible(request.principal(), team.id())) return error(403, "Team access denied");
+        if (!hasTeamPermission(request.principal(), "teams.read", team.id())) {
+            return error(403, "Team access denied");
+        }
         ObjectNode visible = teamJson(team, identities.listTeamMembers(team.id()).size());
         visible.put("can_manage_members",
                 hasTeamPermission(request.principal(), "teams.manage_members", team.id()));
@@ -189,7 +191,9 @@ public final class IdentityAdminApi {
     private GatewayResponse listMembers(GatewayRequest request) throws Exception {
         String teamId = request.pathParam("id");
         if (identities.findTeam(teamId).isEmpty()) return error(404, "Team not found");
-        if (!teamVisible(request.principal(), teamId)) return error(403, "Team access denied");
+        if (!hasTeamPermission(request.principal(), "teams.read", teamId)) {
+            return error(403, "Team access denied");
+        }
         ArrayNode members = JSON.createArrayNode();
         for (TeamMemberRecord member : identities.listTeamMembers(teamId)) members.add(memberJson(member));
         return GatewayResponse.json(200, members.toString());
@@ -231,7 +235,9 @@ public final class IdentityAdminApi {
     private GatewayResponse listExternalMembers(GatewayRequest request) throws Exception {
         String teamId = request.pathParam("id");
         if (identities.findTeam(teamId).isEmpty()) return error(404, "Team not found");
-        if (!teamVisible(request.principal(), teamId)) return error(403, "Team access denied");
+        if (!hasTeamPermission(request.principal(), "teams.read", teamId)) {
+            return error(403, "Team access denied");
+        }
         ArrayNode members = JSON.createArrayNode();
         for (PendingExternalTeamMemberRecord member : identities.listPendingExternalTeamMembers(teamId)) {
             members.add(externalMemberJson(member));
@@ -266,10 +272,6 @@ public final class IdentityAdminApi {
         if (principal.adminBypass()) return true;
         return principal.teams() != null && principal.teams().contains(teamId)
                 && principal.hasPermission(permission, teamId);
-    }
-
-    private static boolean teamVisible(Principal principal, String teamId) {
-        return principal.adminBypass() || (principal.teams() != null && principal.teams().contains(teamId));
     }
 
     private static List<MemberSeed> memberSeeds(JsonNode node) {
