@@ -3,6 +3,7 @@ import { Alert, Button, Card, Form, Input, Modal, Space, Table, Tabs, Tag, Typog
 import type { TableProps } from 'antd';
 import { newUserPayload, readTeams, readUsers, type TeamRecord, type UserRecord } from '../identity-data';
 import type { ConsoleLocale, MessageKey } from '../i18n';
+import { TeamMembersModal } from './TeamMembersModal';
 
 type Api = (path: string, init?: RequestInit) => Promise<unknown>;
 type Props = {
@@ -34,6 +35,7 @@ export function IdentityPage({ api, authenticated, locale, t }: Props) {
   const [teamsBusy, setTeamsBusy] = useState(false);
   const [userOpen, setUserOpen] = useState(false);
   const [teamOpen, setTeamOpen] = useState(false);
+  const [selectedTeam, setSelectedTeam] = useState<TeamRecord | null>(null);
   const [savingUser, setSavingUser] = useState(false);
   const [savingTeam, setSavingTeam] = useState(false);
   const [revision, setRevision] = useState(0);
@@ -180,6 +182,12 @@ export function IdentityPage({ api, authenticated, locale, t }: Props) {
       title: t('identityCreatedAt'), key: 'created_at',
       render: (_value: unknown, record: TeamRecord) => new Date(record.created_at).toLocaleString(locale),
     },
+    {
+      title: t('actions'), key: 'members',
+      render: (_value: unknown, record: TeamRecord) => (
+        <Button onClick={() => setSelectedTeam(record)}>{t('identityViewMembers')}</Button>
+      ),
+    },
   ], [t, locale]);
 
   const userTab = (
@@ -233,6 +241,11 @@ export function IdentityPage({ api, authenticated, locale, t }: Props) {
             { key: 'teams', label: t('identityTeams'), children: teamTab },
             { key: 'users', label: t('identityUsers'), children: userTab },
           ]} />
+          {selectedTeam && (
+            <TeamMembersModal key={selectedTeam.id} api={api} team={selectedTeam}
+              locale={locale} t={t} onClose={() => setSelectedTeam(null)}
+              onChanged={() => setRevision(value => value + 1)} />
+          )}
           <Modal
             title={t('identityCreateUser')} open={userOpen}
             okText={t('identityCreateUser')} cancelText={t('cancel')}

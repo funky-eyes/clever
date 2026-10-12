@@ -155,7 +155,9 @@ public final class IdentityAdminApi {
         ArrayNode teams = JSON.createArrayNode();
         for (TeamRecord team : identities.listTeams()) {
             if (principal.adminBypass() || (principal.teams() != null && principal.teams().contains(team.id()))) {
-                teams.add(teamJson(team, identities.listTeamMembers(team.id()).size()));
+                ObjectNode visible = teamJson(team, identities.listTeamMembers(team.id()).size());
+                visible.put("can_manage_members", hasTeamPermission(principal, "teams.manage_members", team.id()));
+                teams.add(visible);
             }
         }
         ObjectNode body = JSON.createObjectNode(); body.set("teams", teams); body.put("total", teams.size());
@@ -178,7 +180,10 @@ public final class IdentityAdminApi {
         TeamRecord team = identities.findTeam(request.pathParam("id")).orElse(null);
         if (team == null) return error(404, "Team not found");
         if (!teamVisible(request.principal(), team.id())) return error(403, "Team access denied");
-        return GatewayResponse.json(200, teamJson(team, identities.listTeamMembers(team.id()).size()).toString());
+        ObjectNode visible = teamJson(team, identities.listTeamMembers(team.id()).size());
+        visible.put("can_manage_members",
+                hasTeamPermission(request.principal(), "teams.manage_members", team.id()));
+        return GatewayResponse.json(200, visible.toString());
     }
 
     private GatewayResponse listMembers(GatewayRequest request) throws Exception {
@@ -256,7 +261,7 @@ public final class IdentityAdminApi {
                 : error(404, "Pending external Team member not found");
     }
 
-    private static boolean hasTeamPermission(Principal principal, String permission, String teamId) {
+    static boolean hasTeamPermission(Principal principal, String permission, String teamId) {
         if (principal.adminBypass()) return true;
         return principal.teams() != null && principal.teams().contains(teamId)
                 && principal.hasPermission(permission, teamId);

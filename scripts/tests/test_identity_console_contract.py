@@ -40,13 +40,40 @@ class IdentityConsoleContractTest(unittest.TestCase):
         self.assertIn("<IdentityPage api={api}", main)
         self.assertEqual(3, main.count("setActiveSection('gateways')"))
 
+    def test_team_membership_capability_isolation_and_safe_role_contract(self):
+        api = (ROOT / "core/src/main/java/icu/funkye/clever/auth/IdentityAdminApi.java").read_text()
+        page = (FRONT / "src/pages/IdentityPage.tsx").read_text()
+        modal = (FRONT / "src/pages/TeamMembersModal.tsx").read_text()
+        parser = (FRONT / "src/identity-data.ts").read_text()
+        self.assertIn('visible.put("can_manage_members", hasTeamPermission(principal, "teams.manage_members", team.id()))', api)
+        self.assertIn('hasTeamPermission(request.principal(), "teams.manage_members", team.id())', api)
+        self.assertIn('router.get("/teams/{id}/members", secure("teams.read", this::listMembers))', api)
+        self.assertIn('router.post("/teams/{id}/members", secure("teams.manage_members"', api)
+        self.assertIn('router.delete("/teams/{id}/members/{user}", secure("teams.manage_members"', api)
+        self.assertIn('team.can_manage_members === true && loaded', modal)
+        self.assertIn('readTeamMembers(body, team.id)', modal)
+        self.assertIn('encodeURIComponent(team.id)', modal)
+        self.assertIn('encodeURIComponent(userId)', modal)
+        self.assertIn("cache: 'no-store'", modal)
+        self.assertIn('controller.abort()', modal)
+        self.assertIn("selected.role === 'team_admin'", modal)
+        self.assertIn('role: AssignableTeamRole', parser)
+        self.assertIn("fields.role !== 'viewer' && fields.role !== 'developer'", parser)
+        self.assertIn('response.length > 50_000', parser)
+        self.assertIn('row.team_id === teamId', parser)
+        self.assertIn('<TeamMembersModal key={selectedTeam.id} api={api}', page)
+        self.assertNotIn('localStorage', modal)
+        self.assertNotIn('sessionStorage', modal)
+
     def test_complete_bilingual_strings_and_node_data_contract(self):
         locale = (FRONT / "src/i18n.ts").read_text()
         package = (FRONT / "package.json").read_text()
         for key in ('navIdentity', 'identityTitle', 'identityDescription', 'identityUsers',
                     'identityTeams', 'identityUsersRestricted', 'identityCreateUser',
                     'identityCreateTeam', 'identityNoAdminGrant', 'identityEmailInvalid',
-                    'identityInitialPassword', 'identityUserCreated', 'identityTeamCreated'):
+                    'identityInitialPassword', 'identityUserCreated', 'identityTeamCreated',
+                    'identityViewMembers', 'identityMemberList', 'identityMemberRole',
+                    'identityAddMember', 'identityRemoveMember', 'identityMembersReadOnly'):
             with self.subTest(key=key):
                 self.assertEqual(2, len(re.findall(r'^\s*' + key + r':', locale, re.M)))
         self.assertIn('node --test tests/*.test.mjs', package)

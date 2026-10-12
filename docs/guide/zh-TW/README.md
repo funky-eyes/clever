@@ -66,7 +66,7 @@ unset CLEVER_TOKEN
 
 在 `/console/` 的**使用者與團隊**頁面，**使用者**分頁透過 `GET /users` 取得清單，僅限平台管理員；建立使用者使用 `POST /users`，遵守伺服器的密碼政策。新使用者**不會自動取得平台管理員權限**。密碼不會儲存於瀏覽器，無論提交成功或失敗，表單密碼均會清除。
 
-**團隊**分頁透過 `GET /teams` 顯示伺服器授權的可見團隊。建立團隊使用 `POST /teams`，必須具備 `teams.create` 權限；權限不足會得到 HTTP 403，介面不會繞過權限。成員管理與提升角色權限需另行審核，不在此初版畫面範圍內。
+**團隊**分頁透過 `GET /teams` 顯示伺服器授權的可見團隊。建立團隊使用 `POST /teams`，必須具備 `teams.create` 權限；權限不足會得到 HTTP 403，介面不會繞過權限。點選**查看成員**以 `GET /teams/{id}/members` 讀取可見團隊的成員。只有伺服器傳回 `can_manage_members=true` 才顯示新增/移除功能，`POST /teams/{id}/members` 與 `DELETE /teams/{id}/members/{user}` 仍須通過指定團隊的 `teams.manage_members` 授權。此介面僅允許指派 `viewer`、`developer`，不得授予管理員角色。
 
 ## 稽核日誌
 

@@ -66,7 +66,7 @@ unset CLEVER_TOKEN
 
 在 `/console/` 的**用户与团队**页面中，**用户**标签通过 `GET /users` 读取列表，只有平台管理员可以访问；创建用户使用 `POST /users` 并遵守服务端密码策略。前端创建的新用户**默认不授予平台管理员权限**。密码不写入浏览器存储，无论提交成功还是失败都会清除表单中的密码。
 
-**团队**标签通过 `GET /teams` 展示服务端判定当前账号可见的团队。创建团队调用 `POST /teams`，需要服务端授予 `teams.create` 权限；没有权限时返回 403，前端不会绕过。成员管理、角色提权等需要另外审查和实现，不属于当前初版页面。
+**团队**标签通过 `GET /teams` 展示服务端判定当前账号可见的团队。创建团队调用 `POST /teams`，需要服务端授予 `teams.create` 权限；没有权限时返回 403，前端不会绕过。点击**查看成员**可通过 `GET /teams/{id}/members` 查询可见团队的成员。仅当服务端返回 `can_manage_members=true` 时，页面才显示添加和移除入口；`POST /teams/{id}/members` 和 `DELETE /teams/{id}/members/{user}` 仍会对该团队执行 `teams.manage_members` 权限校验。页面仅允许分配 `viewer` 和 `developer`，不能在此授予管理员角色，敏感响应不写入浏览器存储。
 
 ## 审计日志
 

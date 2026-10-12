@@ -66,7 +66,7 @@ unset CLEVER_TOKEN
 
 `/console/`에서 **Identity & Teams**를 선택합니다. **사용자** 탭의 `GET /users`는 플랫폼 관리자에게만 허용됩니다. 사용자 생성은 `POST /users`를 사용하며 서버의 비밀번호 정책을 따릅니다. 새 사용자에게는 **플랫폼 관리자 권한이 자동으로 부여되지 않습니다**. 비밀번호는 브라우저 저장소에 기록하지 않으며 제출 성공과 실패 시 모두 입력 양식에서 제거합니다.
 
-**팀** 탭의 `GET /teams`는 서버가 현재 사용자에게 허용한 팀만 반환합니다. 팀을 만들려면 `POST /teams`와 `teams.create` 권한이 필요하며 권한이 없으면 HTTP 403을 반환합니다. UI는 인가를 우회하지 않습니다. 팀 구성원 관리와 권한 상승 기능은 별도 검토 대상입니다.
+**팀** 탭의 `GET /teams`는 서버가 현재 사용자에게 허용한 팀만 반환합니다. 팀을 만들려면 `POST /teams`와 `teams.create` 권한이 필요하며 권한이 없으면 HTTP 403을 반환합니다. UI는 인가를 우회하지 않습니다. **View members**에서 보이는 팀의 `GET /teams/{id}/members`를 조회합니다. 서버가 `can_manage_members=true`를 반환하는 경우에만 추가/삭제 UI가 표시되며, `POST /teams/{id}/members`와 `DELETE /teams/{id}/members/{user}` 요청에는 해당 팀의 `teams.manage_members` 인가가 다시 적용됩니다. UI에서 지정할 수 있는 역할은 `viewer`, `developer`뿐이며 관리자 권한은 부여할 수 없습니다.
 
 ## 감사 로그
 

@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { newUserPayload, readTeams, readUsers } from '../src/identity-data.ts';
+import {
+  addTeamMemberPayload, newUserPayload, readTeamMembers, readTeams, readUsers,
+} from '../src/identity-data.ts';
 
 const user = { id: 'u-1', username: 'alice', enabled: true, is_admin: false,
   created_at: 1700000000000, email: null };
@@ -36,4 +38,30 @@ test('new users are never implicitly granted platform administrator privileges',
   assert.equal(payload.password, 'correct horse battery staple');
   assert.deepEqual(newUserPayload({ username: 'bob', password: 'opaque' }),
     { username: 'bob', password: 'opaque', is_admin: false });
+});
+
+test('team capability, membership response isolation, and safe role assignments', () => {
+  const scoped = { ...team, can_manage_members: true };
+  assert.deepEqual(readTeams({ teams: [scoped], total: 1 }), [scoped]);
+  assert.deepEqual(readTeams({ teams: [team], total: 1 }), [team]);
+  assert.throws(() => readTeams({
+    teams: [{ ...team, can_manage_members: 'true' }], total: 1,
+  }), TypeError);
+
+  const member = { team_id: team.id, user_id: 'u-1', username: 'alice',
+    email: 'alice@example.com', role: 'viewer', joined_at: 1700000000000 };
+  assert.deepEqual(readTeamMembers([member], team.id), [member]);
+  assert.deepEqual(readTeamMembers([], team.id), []);
+  for (const malformed of [
+    null, {}, { members: [member], total: 1 },
+    [{ ...member, team_id: 'other-team' }],
+    [{ ...member, role: '' }],
+    [{ ...member, joined_at: '1700000000000' }],
+    [{ ...member, user_id: null }],
+  ]) assert.throws(() => readTeamMembers(malformed, team.id), TypeError);
+
+  assert.deepEqual(addTeamMemberPayload({ identifier: ' alice@example.com ', role: 'viewer' }),
+    { identifier: 'alice@example.com', role: 'viewer' });
+  assert.throws(() => addTeamMemberPayload({ identifier: 'bob', role: 'team_admin' }), TypeError);
+  assert.throws(() => addTeamMemberPayload({ identifier: '  ', role: 'developer' }), TypeError);
 });

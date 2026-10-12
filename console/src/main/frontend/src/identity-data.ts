@@ -14,12 +14,26 @@ export type TeamRecord = {
   description?: string | null;
   member_count: number;
   created_at: number;
+  /** Optional to support older responses: absent means read-only. */
+  can_manage_members?: boolean;
 };
+export type TeamMemberRecord = {
+  team_id: string;
+  user_id: string;
+  username: string;
+  email?: string | null;
+  role: string;
+  joined_at: number;
+};
+export type AssignableTeamRole = 'viewer' | 'developer';
 function object(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 function optionalText(value: unknown): boolean {
   return value === undefined || value === null || typeof value === 'string';
+}
+function optionalBoolean(value: unknown): boolean {
+  return value === undefined || typeof value === 'boolean';
 }
 function positiveTime(value: unknown): boolean {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
@@ -40,7 +54,8 @@ function team(value: unknown): value is TeamRecord {
     && Number.isSafeInteger(value.member_count)
     && typeof value.member_count === 'number' && value.member_count >= 0
     && positiveTime(value.created_at)
-    && optionalText(value.description);
+    && optionalText(value.description)
+    && optionalBoolean(value.can_manage_members);
 }
 function readList<T>(response: unknown, field: 'users' | 'teams',
                      validator: (row: unknown) => row is T): T[] {
@@ -61,6 +76,31 @@ export function readUsers(response: unknown): UserRecord[] {
 export function readTeams(response: unknown): TeamRecord[] {
   return readList(response, 'teams', team);
 }
+/** GET /teams/{id}/members returns a bare array, unlike the /teams list envelope. */
+export function readTeamMembers(response: unknown, teamId: string): TeamMemberRecord[] {
+  if (!Array.isArray(response) || response.length > 50_000 || teamId.length === 0
+      || !response.every(row =>
+        object(row)
+        && row.team_id === teamId
+        && typeof row.user_id === 'string' && row.user_id.length > 0
+        && typeof row.username === 'string' && row.username.length > 0
+        && optionalText(row.email)
+        && typeof row.role === 'string' && row.role.length > 0
+        && positiveTime(row.joined_at))) {
+    throw new TypeError('Invalid team membership API response');
+  }
+  return response as TeamMemberRecord[];
+}
+
+/** Restrict the administration UI to explicitly reviewed non-admin roles. */
+export function addTeamMemberPayload(fields: { identifier: string; role: AssignableTeamRole }) {
+  const identifier = fields.identifier.trim();
+  if (!identifier || (fields.role !== 'viewer' && fields.role !== 'developer')) {
+    throw new TypeError('Invalid team member assignment');
+  }
+  return { identifier, role: fields.role };
+}
+
 /** No UI-mediated platform-admin grants. Explicit role elevation needs a separate reviewed flow. */
 export function newUserPayload(fields: {
   username: string; email?: string; display_name?: string; password: string;

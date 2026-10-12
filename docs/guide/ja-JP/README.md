@@ -66,7 +66,7 @@ unset CLEVER_TOKEN
 
 `/console/` の **Identity & Teams** を開きます。**ユーザー**タブの `GET /users` はプラットフォーム管理者のみが使用できます。ユーザーの作成は `POST /users` を使用し、サーバー側のパスワードポリシーが適用されます。UI は新しいユーザーに**管理者権限を自動付与しません**。パスワードはブラウザストレージに保存されず、成功・失敗のいずれの場合もフォームから消去されます。
 
-**チーム**タブの `GET /teams` は、サーバーが許可した可視範囲のチームだけを返します。`POST /teams` には `teams.create` 権限が必要です。権限がない場合は HTTP 403 となり、UI は認可を回避しません。メンバー管理と権限昇格は別途レビューが必要です。
+**チーム**タブの `GET /teams` は、サーバーが許可した可視範囲のチームだけを返します。`POST /teams` には `teams.create` 権限が必要です。権限がない場合は HTTP 403 となり、UI は認可を回避しません。**View members** から可視チームの `GET /teams/{id}/members` を表示します。サーバーが `can_manage_members=true` を返した場合にのみ追加・削除 UI を表示し、`POST /teams/{id}/members` と `DELETE /teams/{id}/members/{user}` は対象チームの `teams.manage_members` 権限をサーバー側で再確認します。UI で付与できるロールは `viewer` と `developer` のみで、管理者への昇格はできません。
 
 ## 監査ログ
 

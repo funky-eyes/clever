@@ -19,6 +19,27 @@ class AuthorizationPolicyTest {
     }
 
     @Test
+    void teamMemberManagementRequiresTargetTeamMembershipAndPermission() {
+        Principal scopedManager = new Principal("user-1", CredentialType.SESSION, Set.of(),
+                Map.of("team-a", Set.of("teams.manage_members")), Set.of("team-a", "team-b"), false);
+        // The coarse route gate permits the action, but the exact team check blocks cross-team writes.
+        assertThat(scopedManager.hasPermission("teams.manage_members")).isTrue();
+        assertThat(IdentityAdminApi.hasTeamPermission(scopedManager, "teams.manage_members", "team-a")).isTrue();
+        assertThat(IdentityAdminApi.hasTeamPermission(scopedManager, "teams.manage_members", "team-b")).isFalse();
+
+        Principal visibleOnly = new Principal("user-2", CredentialType.SESSION, Set.of(),
+                Map.of("team-a", Set.of("teams.read")), Set.of("team-a"), false);
+        assertThat(IdentityAdminApi.hasTeamPermission(visibleOnly, "teams.manage_members", "team-a")).isFalse();
+
+        Principal scopedApi = new Principal("api-1", CredentialType.API_TOKEN,
+                Set.of("teams.manage_members"), Set.of("team-a"), false);
+        assertThat(IdentityAdminApi.hasTeamPermission(scopedApi, "teams.manage_members", "team-a")).isTrue();
+        assertThat(IdentityAdminApi.hasTeamPermission(scopedApi, "teams.manage_members", "team-b")).isFalse();
+        assertThat(IdentityAdminApi.hasTeamPermission(Principal.bootstrap(),
+                "teams.manage_members", "team-b")).isTrue();
+    }
+
+    @Test
     void globalPermissionsRejectTeamAssignmentsAndScopedApiTokens() {
         Principal teamSession = new Principal("user-1", CredentialType.SESSION, Set.of(),
                 Map.of("team-a", Set.of("audit.export")), Set.of("team-a", "team-b"), false);
