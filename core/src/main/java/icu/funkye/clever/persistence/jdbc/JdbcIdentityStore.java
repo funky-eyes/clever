@@ -171,6 +171,12 @@ public final class JdbcIdentityStore implements IdentityStore {
             String verifiedEmail = emailVerified ? normalizeOptional(email) : null;
             List<PendingExternalTeamMemberRecord> pending = matchingPendingExternalMembers(
                     connection, issuer, subject, verifiedEmail);
+            // Pre-existing admin invitations from older versions must not be redeemed by an
+            // unattended OIDC login. Check before ANY user creation or membership mutation.
+            if (pending.stream().anyMatch(member -> !"viewer".equals(member.role())
+                    && !"developer".equals(member.role()))) {
+                throw new AuthenticationException("Privileged pending OIDC membership requires interactive approval");
+            }
             Optional<String> mapped = findExternalUserId(connection, issuer, subject);
             if (mapped.isPresent()) {
                 String userId = mapped.orElseThrow();

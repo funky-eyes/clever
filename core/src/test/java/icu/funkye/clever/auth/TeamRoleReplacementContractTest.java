@@ -292,6 +292,134 @@ class TeamRoleReplacementContractTest {
         return route.handler().handle(request.withPathParams(route.pathParams()));
     }
 
+    @Test
+    void ordinaryTeamAddEndpointsRejectAdminAndOwnerAliasesWithoutPartialWrites() throws Exception {
+        Fixture f = fixture();
+        UserRecord manager = f.user("owner-manager", false);
+        UserRecord target = f.user("ordinary-target", false);
+        TeamRecord team = f.team("privileged-member-boundary", manager);
+        String path = "/teams/" + team.id() + "/members";
+        String session = f.session(manager);
+        String delegated = f.apiToken(manager, Set.of("teams.manage_members"), Set.of(team.id()));
+
+        for (String credential : List.of(session, delegated)) {
+            for (String role : List.of("team_admin", "owner")) {
+                String body = JSON.createObjectNode().put("identifier", target.id())
+                        .put("role", role).toString();
+                GatewayResponse denied = dispatch(f, "POST", path, credential, body);
+                assertThat(denied.status()).isEqualTo(403);
+                assertThat(denied.headers()).containsEntry("cache-control", "no-store");
+            }
+            // A privileged element rejects the entire batch before any members are added.
+            String batch = JSON.createObjectNode().set("members", JSON.createArrayNode()
+                    .add(JSON.createObjectNode().put("identifier", target.id()).put("role", "viewer"))
+                    .add(JSON.createObjectNode().put("identifier", target.id()).put("role", "team_admin")))
+                    .toString();
+            assertThat(dispatch(f, "POST", path, credential, batch).status()).isEqualTo(403);
+            assertThat(f.identities().listTeamMembers(team.id())).hasSize(1);
+        }
+
+        // Existing ordinary automation remains valid and does not require a browser session.
+        String ordinary = JSON.createObjectNode().put("identifier", target.id())
+                .put("role", "developer").toString();
+        assertThat(dispatch(f, "POST", path, delegated, ordinary).status()).isEqualTo(201);
+        assertThat(teamRoles(f, team.id(), target.id())).containsExactly("developer");
+    }
+
+    @Test
+    void externalOidcInvitationsCannotIssueDeferredAdministratorGrants() throws Exception {
+        Fixture f = fixture();
+        UserRecord owner = f.user("oidc-owner", false);
+        TeamRecord team = f.team("oidc-boundary", owner);
+        String path = "/teams/" + team.id() + "/external-members";
+        for (String credential : List.of(f.session(owner),
+                f.apiToken(owner, Set.of("teams.manage_members"), Set.of(team.id())))) {
+            for (String role : List.of("team_admin", "owner")) {
+                String body = JSON.createObjectNode().put("issuer", "https://idp.example.com")
+                        .put("subject", "subject-one").put("role", role).toString();
+                assertThat(dispatch(f, "POST", path, credential, body).status()).isEqualTo(403);
+            }
+        }
+        assertThat(f.identities().listPendingExternalTeamMembers(team.id())).isEmpty();
+        String ordinary = JSON.createObjectNode().put("issuer", "https://idp.example.com")
+                .put("subject", "subject-one").put("role", "viewer").toString();
+        assertThat(dispatch(f, "POST", path, f.session(owner), ordinary).status()).isEqualTo(201);
+        assertThat(f.identities().listPendingExternalTeamMembers(team.id())).hasSize(1);
+        // Legacy Java seed remains readable and revocable; no old privileged invitation can be redeemed.
+        PendingExternalTeamMemberRecord legacy = f.identities().addPendingExternalTeamMember(team.id(),
+                new PendingExternalMemberSeed("https://idp.example.com", "historical-admin", null, "team_admin"));
+        assertThat(dispatch(f, "DELETE", path + "/" + legacy.id(), f.session(owner), "").status())
+                .isEqualTo(200);
+        assertThat(f.identities().listPendingExternalTeamMembers(team.id())).hasSize(1);
+    }
+
+    @Test
+    void teamCreationCannotGrantAdditionalAdministratorsInInitialMemberList() throws Exception {
+        Fixture f = fixture();
+        UserRecord operator = f.user("new-team-operator", true);
+        UserRecord target = f.user("new-team-target", false);
+        String adminToken = f.adminApiToken(operator);
+        for (String credential : List.of(f.session(operator), adminToken)) {
+            for (String role : List.of("team_admin", "owner")) {
+                String body = JSON.createObjectNode().put("name", "unsafe-" + UUID.randomUUID())
+                        .set("members", JSON.createArrayNode()
+                                .add(JSON.createObjectNode().put("identifier", target.id()).put("role", role)))
+                        .toString();
+                assertThat(dispatch(f, "POST", "/teams", credential, body).status()).isEqualTo(403);
+            }
+        }
+        assertThat(f.identities().listTeams()).isEmpty();
+        // The creator's initial ownership on a NEW team is a separate teams.create capability.
+        String ordinary = JSON.createObjectNode().put("name", "safe-automation")
+                .set("members", JSON.createArrayNode()
+                        .add(JSON.createObjectNode().put("identifier", target.id()).put("role", "viewer")))
+                .toString();
+        assertThat(dispatch(f, "POST", "/teams", adminToken, ordinary).status()).isEqualTo(201);
+        TeamRecord created = f.identities().listTeams().getFirst();
+        assertThat(teamRoles(f, created.id(), operator.id())).containsExactly("team_admin");
+        assertThat(teamRoles(f, created.id(), target.id())).containsExactly("viewer");
+    }
+
+    @Test
+    void platformAdminTokensCannotProvisionElevatedRolesButInteractiveAdminCan() throws Exception {
+        Fixture f = fixture();
+        UserRecord operator = f.user("global-operator", true);
+        UserRecord target = f.user("role-target", false);
+        TeamRecord team = f.team("direct-role-boundary", operator);
+        String apiToken = f.adminApiToken(operator);
+        String session = f.session(operator);
+        String path = "/users/" + target.id() + "/roles";
+        String role = JSON.createObjectNode().put("role", "team_admin").put("scope", "team")
+                .put("scope_id", team.id()).toString();
+        assertThat(dispatch(f, "POST", path, apiToken, role).status()).isEqualTo(403);
+        String globalAdmin = JSON.createObjectNode().put("role", "platform_admin")
+                .put("scope", "global").toString();
+        assertThat(dispatch(f, "POST", path, apiToken, globalAdmin).status()).isEqualTo(403);
+        assertThat(teamRoles(f, team.id(), target.id())).isEmpty();
+        assertThat(dispatch(f, "POST", path, session, role).status()).isEqualTo(200);
+        assertThat(teamRoles(f, team.id(), target.id())).containsExactly("team_admin");
+
+        String newAdmin = JSON.createObjectNode().put("username", "forbidden-admin-token")
+                .put("password", "S0me-Long-Secret-For-Tests!").put("is_admin", true).toString();
+        assertThat(dispatch(f, "POST", "/users", apiToken, newAdmin).status()).isEqualTo(403);
+        String assignedAdmin = JSON.createObjectNode().put("username", "forbidden-admin-assignment")
+                .put("password", "S0me-Long-Secret-For-Tests!")
+                .set("role_assignments", JSON.createArrayNode().add(
+                        JSON.createObjectNode().put("role", "team_admin")
+                                .put("scope", "team").put("scope_id", team.id())))
+                .toString();
+        assertThat(dispatch(f, "POST", "/users", apiToken, assignedAdmin).status()).isEqualTo(403);
+        String globalAssignment = JSON.createObjectNode().put("username", "forbidden-global-assignment")
+                .put("password", "S0me-Long-Secret-For-Tests!")
+                .set("role_assignments", JSON.createArrayNode().add(
+                        JSON.createObjectNode().put("role", "platform_admin").put("scope", "global")))
+                .toString();
+        assertThat(dispatch(f, "POST", "/users", apiToken, globalAssignment).status()).isEqualTo(403);
+        assertThat(f.identities().findUserByLogin("forbidden-admin-token")).isEmpty();
+        assertThat(f.identities().findUserByLogin("forbidden-admin-assignment")).isEmpty();
+        assertThat(f.identities().findUserByLogin("forbidden-global-assignment")).isEmpty();
+    }
+
     private static TeamMemberRecord member(Fixture f, String teamId, String userId) throws Exception {
         return f.identities().listTeamMembers(teamId).stream()
                 .filter(record -> record.userId().equals(userId)).findFirst().orElseThrow();
@@ -372,7 +500,16 @@ class TeamRoleReplacementContractTest {
         String apiToken(UserRecord user, Set<String> permissions, Set<String> teams) throws Exception {
             long now = Instant.now().getEpochSecond();
             ApiTokenRecord token = new ApiTokenRecord(UUID.randomUUID().toString(), user.id(),
-                    "role-downgrade-test", permissions, teams, false, now, now + 3600, null);
+                    "role-downgrade-test-" + UUID.randomUUID(), permissions, teams, false, now, now + 3600, null);
+            apiTokens.create(token);
+            return jwt.issueApiToken(token);
+        }
+
+        String adminApiToken(UserRecord administrator) throws Exception {
+            long now = Instant.now().getEpochSecond();
+            ApiTokenRecord token = new ApiTokenRecord(UUID.randomUUID().toString(), administrator.id(),
+                    "admin-privilege-boundary-" + UUID.randomUUID(), Set.of("*"), null, true,
+                    now, now + 3600, null);
             apiTokens.create(token);
             return jwt.issueApiToken(token);
         }

@@ -106,13 +106,18 @@ public final class IdentityAdminApi {
         String displayName = nullableText(body, "display_name");
         JsonNode passwordNode = body.get("password");
         if (passwordNode == null || !passwordNode.isTextual()) throw new IllegalArgumentException("password is required");
-        char[] password = passwordNode.asText().toCharArray();
         List<RoleAssignmentSeed> assignments = roleAssignments(body.get("role_assignments"));
+        boolean createAdmin = booleanValue(body, "is_admin", false);
+        if ((createAdmin || assignments.stream().anyMatch(seed -> privilegedRole(seed.role())))
+                && !request.principal().managementSession()) {
+            return error(403, "Administrator provisioning requires an interactive management session");
+        }
+        char[] password = passwordNode.asText().toCharArray();
         UserRecord user;
         try {
             passwordPolicy.validate(password);
             user = identities.createUser(username, email, displayName, PasswordHasher.hash(password),
-                    booleanValue(body, "is_admin", false), assignments);
+                    createAdmin, assignments);
         } finally {
             Arrays.fill(password, '\0');
         }
@@ -123,12 +128,15 @@ public final class IdentityAdminApi {
         if (!request.principal().adminBypass()) return error(403, "Platform administrator required");
         UserRecord user = identities.findUserById(request.pathParam("id")).orElse(null);
         if (user == null) return error(404, "User not found");
-        applyRoleAssignment(user.id(), objectBody(request));
+        RoleAssignmentSeed seed = roleAssignment(objectBody(request));
+        if (privilegedRole(seed.role()) && !request.principal().managementSession()) {
+            return error(403, "Administrator grants require an interactive platform administrator");
+        }
+        applyRoleAssignment(user.id(), seed);
         return GatewayResponse.json(200, userJson(user).toString());
     }
 
-    private void applyRoleAssignment(String userId, JsonNode assignment) throws Exception {
-        RoleAssignmentSeed seed = roleAssignment(assignment);
+    private void applyRoleAssignment(String userId, RoleAssignmentSeed seed) throws Exception {
         if (seed.scope() == RoleCatalog.Scope.TEAM) {
             identities.addTeamMembers(seed.scopeId(), List.of(new MemberSeed(userId, seed.role())));
         } else {
@@ -171,6 +179,9 @@ public final class IdentityAdminApi {
     private GatewayResponse createTeam(GatewayRequest request) throws Exception {
         ObjectNode body = objectBody(request);
         List<MemberSeed> members = memberSeeds(body.get("members"));
+        if (members.stream().anyMatch(seed -> !ordinaryTeamRole(seed.role()))) {
+            return error(403, "Additional team administrators require interactive platform provisioning");
+        }
         TeamRecord team = identities.createTeam(requiredText(body, "name"), nullableText(body, "description"),
                 request.principal().subject(), members);
         ObjectNode response = teamJson(team, identities.listTeamMembers(team.id()).size());
@@ -219,6 +230,9 @@ public final class IdentityAdminApi {
         }
         ObjectNode body = objectBody(request);
         List<MemberSeed> seeds = body.has("members") ? memberSeeds(body.get("members")) : List.of(memberSeed(body));
+        if (seeds.stream().anyMatch(seed -> !ordinaryTeamRole(seed.role()))) {
+            return error(403, "Team administrator grants require interactive platform provisioning");
+        }
         List<TeamMemberRecord> added = identities.addTeamMembers(teamId, seeds);
         if (seeds.size() == 1) {
             if (added.isEmpty()) throw new IllegalArgumentException("Team member was not added");
@@ -303,6 +317,9 @@ public final class IdentityAdminApi {
             return error(403, "Missing permission for team scope");
         }
         PendingExternalMemberSeed seed = pendingExternalMemberSeed(objectBody(request));
+        if (!ordinaryTeamRole(seed.role())) {
+            return error(403, "External OIDC invitations cannot grant administrator roles");
+        }
         PendingExternalTeamMemberRecord member = identities.addPendingExternalTeamMember(teamId, seed);
         return GatewayResponse.json(201, externalMemberJson(member).toString());
     }
@@ -321,6 +338,14 @@ public final class IdentityAdminApi {
         if (principal.adminBypass()) return true;
         return principal.teams() != null && principal.teams().contains(teamId)
                 && principal.hasPermission(permission, teamId);
+    }
+
+    private static boolean ordinaryTeamRole(String role) {
+        return "viewer".equals(role) || "developer".equals(role);
+    }
+
+    private static boolean privilegedRole(String role) {
+        return "platform_admin".equals(role) || "team_admin".equals(role);
     }
 
     private static List<MemberSeed> memberSeeds(JsonNode node) {
