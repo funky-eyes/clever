@@ -1,0 +1,179 @@
+"""Distribution legal-byte integrity tests. Synthetic texts are NOT a legal license."""
+from io import BytesIO
+from pathlib import Path
+import stat
+import sys
+import tarfile
+import tempfile
+import unittest
+import zipfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from verify_release_legal import VerificationError, verify, digest
+
+LICENSE = ("Example License Text\n" + "Approved sample content for unit tests.\n" * 10).encode()
+NOTICE = "Sample Clever Notice\nCopyright 2026 Example Entity\n".encode()
+
+
+class ReleaseLegalGateTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        (self.root / "LICENSE").write_bytes(LICENSE)
+        (self.root / "NOTICE").write_bytes(NOTICE)
+        self.approved = {"LICENSE": digest(LICENSE), "NOTICE": digest(NOTICE)}
+
+    def archive_zip(self, name="clever-jvm.zip", notice=NOTICE, include_notice=True):
+        path = self.root / name
+        with zipfile.ZipFile(path, "w") as f:
+            f.writestr("clever/LICENSE", LICENSE)
+            if include_notice:
+                f.writestr("clever/NOTICE", notice)
+        return path
+
+    def test_release_grade_succeeds_with_approved_matching_zip_and_tar(self):
+        z = self.archive_zip()
+        tgz = self.root / "clever-native.tar.gz"
+        with tarfile.open(tgz, "w:gz") as f:
+            for name, data in (("LICENSE", LICENSE), ("NOTICE", NOTICE)):
+                item = tarfile.TarInfo("clever/" + name)
+                item.size = len(data)
+                f.addfile(item, BytesIO(data))
+        result = verify(self.root, [z, tgz], self.approved, True)
+        self.assertEqual(result["verdict"], "PACKAGE_CONSISTENCY_PASS")
+        self.assertEqual(result["legal_review"], "external approval required; this gate does not grant approval")
+        self.assertEqual(len(result["archives"]), 2)
+        self.assertEqual(verify(self.root, [z, tgz], self.approved, True, 2)["verdict"],
+                         "PACKAGE_CONSISTENCY_PASS")
+
+    def test_missing_review_signoff_blocks_release_grade(self):
+        with self.assertRaisesRegex(VerificationError, "approved digests"):
+            verify(self.root, [self.archive_zip()], {}, True)
+
+    def test_no_release_grade_without_archives(self):
+        with self.assertRaisesRegex(VerificationError, "at least one archive"):
+            verify(self.root, [], self.approved, True)
+
+    def test_missing_notice_fails_even_if_archive_has_it(self):
+        (self.root / "NOTICE").unlink()
+        with self.assertRaisesRegex(VerificationError, "NOTICE: missing"):
+            verify(self.root, [self.archive_zip()], self.approved, True)
+
+    def test_legal_bytes_must_be_identical_in_archive(self):
+        with self.assertRaisesRegex(VerificationError, "differs byte-for-byte"):
+            verify(self.root, [self.archive_zip(notice=NOTICE + b"changed")], self.approved, True)
+
+    def test_missing_notice_in_archive_fails(self):
+        with self.assertRaisesRegex(VerificationError, "missing root-level legal"):
+            verify(self.root, [self.archive_zip(include_notice=False)], self.approved, True)
+
+    def test_unapproved_legal_bytes_fail(self):
+        (self.root / "NOTICE").write_bytes(NOTICE + b"changed")
+        with self.assertRaisesRegex(VerificationError, "reviewer-approved"):
+            verify(self.root, [], self.approved, False)
+
+    def test_malformed_approval_fails(self):
+        with self.assertRaisesRegex(VerificationError, "Invalid reviewer-approved SHA-256"):
+            verify(self.root, [], {"LICENSE": "bad-hash", "NOTICE": digest(NOTICE)}, False)
+
+    def test_placeholder_notice_fails(self):
+        (self.root / "NOTICE").write_text("TODO fill in legal notice\n")
+        with self.assertRaisesRegex(VerificationError, "placeholder"):
+            verify(self.root, [], {}, False)
+
+    def test_symlink_legal_file_fails(self):
+        (self.root / "LICENSE").unlink()
+        (self.root / "LICENSE").symlink_to(self.root / "NOTICE")
+        with self.assertRaisesRegex(VerificationError, "symlink"):
+            verify(self.root, [], {}, False)
+
+    def test_traversal_entry_fails(self):
+        path = self.root / "traversal.zip"
+        with zipfile.ZipFile(path, "w") as f:
+            f.writestr("../LICENSE", LICENSE)
+            f.writestr("NOTICE", NOTICE)
+        with self.assertRaisesRegex(VerificationError, "Unsafe archive"):
+            verify(self.root, [path], self.approved, True)
+
+    def test_archive_count_must_match_release_manifest(self):
+        with self.assertRaisesRegex(VerificationError, "Archive count differs"):
+            verify(self.root, [self.archive_zip()], self.approved, True, 2)
+
+    def test_legal_files_cannot_be_in_different_archive_roots(self):
+        path = self.root / "disjoint.zip"
+        with zipfile.ZipFile(path, "w") as f:
+            f.writestr("jvm/LICENSE", LICENSE)
+            f.writestr("native/NOTICE", NOTICE)
+        with self.assertRaisesRegex(VerificationError, "different archive roots"):
+            verify(self.root, [path], self.approved, True)
+
+    def test_duplicate_legal_entries_fail(self):
+        path = self.root / "duplicate.zip"
+        with zipfile.ZipFile(path, "w") as f:
+            f.writestr("LICENSE", LICENSE)
+            f.writestr("clever/LICENSE", LICENSE)
+            f.writestr("NOTICE", NOTICE)
+        with self.assertRaisesRegex(VerificationError, "duplicate LICENSE"):
+            verify(self.root, [path], self.approved, True)
+
+    def test_archive_symlink_entry_fails(self):
+        path = self.root / "linked.zip"
+        with zipfile.ZipFile(path, "w") as f:
+            f.writestr("clever/LICENSE", LICENSE)
+            f.writestr("clever/NOTICE", NOTICE)
+            entry = zipfile.ZipInfo("clever/config-link")
+            entry.create_system = 3
+            entry.external_attr = (stat.S_IFLNK | 0o777) << 16
+            f.writestr(entry, "danger")
+        with self.assertRaisesRegex(VerificationError, "non-regular"):
+            verify(self.root, [path], self.approved, True)
+
+    def test_tar_symlink_entry_fails(self):
+        path = self.root / "linked.tar.gz"
+        with tarfile.open(path, "w:gz") as f:
+            for name, data in (("LICENSE", LICENSE), ("NOTICE", NOTICE)):
+                entry = tarfile.TarInfo("clever/" + name)
+                entry.size = len(data)
+                f.addfile(entry, BytesIO(data))
+            entry = tarfile.TarInfo("clever/conf-link")
+            entry.type = tarfile.SYMTYPE
+            entry.linkname = "../../etc/passwd"
+            f.addfile(entry)
+        with self.assertRaisesRegex(VerificationError, "non-regular"):
+            verify(self.root, [path], self.approved, True)
+
+
+class LegalWorkflowContractTest(unittest.TestCase):
+    def test_both_rc_workflows_pin_approval_and_verify_before_draft(self):
+        repo = Path(__file__).resolve().parents[2]
+        for name, count, draft_step in (
+                ('release-candidate.yml', 2, 'Preserve exact Native RC as unpublished draft Release'),
+                ('jvm-release-candidate.yml', 1, 'Preserve exact JVM candidate as draft Release assets')):
+            with self.subTest(name=name):
+                content = (repo / '.github/workflows' / name).read_text()
+                self.assertIn('vars.CLEVER_APPROVED_LICENSE_SHA256', content)
+                self.assertIn('vars.CLEVER_APPROVED_NOTICE_SHA256', content)
+                self.assertIn('scripts/verify_release_legal.py --root . --release-grade', content)
+                self.assertIn('--expected-archive-count ' + str(count), content)
+                self.assertIn('Draft-only: GA legal approval not configured', content)
+                self.assertIn('REVIEWED_LICENSE_SHA256', content)
+                self.assertIn('REVIEWED_NOTICE_SHA256', content)
+                self.assertLess(content.index('scripts/verify_release_legal.py --root . --release-grade'),
+                                content.index('      - name: ' + draft_step))
+                self.assertNotIn('actions/upload-artifact@', content)
+        jvm = (repo / '.github/workflows/jvm-release-candidate.yml').read_text()
+        self.assertNotIn('scripts/build-native.sh', jvm)
+        self.assertNotIn('native-image', jvm.lower())
+
+    def test_routine_ci_only_runs_stdlib_checks_not_release_grade(self):
+        repo = Path(__file__).resolve().parents[2]
+        jvm = (repo / '.github/workflows/graalvm-jvm.yml').read_text()
+        self.assertIn("python3 -m unittest discover -s scripts/tests -p 'test_*.py'", jvm)
+        self.assertNotIn('scripts/verify_release_legal.py --root . --release-grade', jvm)
+        self.assertNotIn('run: ./scripts/build-native.sh', jvm)
+        self.assertNotIn('mvn -Pnative', jvm)
+
+
+if __name__ == "__main__":
+    unittest.main()
