@@ -6,6 +6,7 @@ import {
   type AssignableTeamRole, type TeamMemberRecord, type TeamRecord,
 } from '../identity-data';
 import type { ConsoleLocale, MessageKey } from '../i18n';
+import { isApiHttpErrorStatus } from '../api-error';
 import { PendingExternalMembersPanel } from './PendingExternalMembersPanel';
 
 type Api = (path: string, init?: RequestInit) => Promise<unknown>;
@@ -29,6 +30,7 @@ export function TeamMembersModal({ api, team, locale, t, onClose, onChanged }: P
   const [members, setMembers] = useState<TeamMemberRecord[]>([]);
   const [roleTarget, setRoleTarget] = useState<TeamMemberRecord | null>(null);
   const [requestedRole, setRequestedRole] = useState<AssignableTeamRole>('viewer');
+  const [permissionInvalidated, setPermissionInvalidated] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -37,13 +39,18 @@ export function TeamMembersModal({ api, team, locale, t, onClose, onChanged }: P
   const [revision, setRevision] = useState(0);
   const lifecycle = useRef<AbortController | null>(null);
   const memberPath = '/teams/' + encodeURIComponent(team.id) + '/members';
-  const canManage = team.can_manage_members === true && loaded;
+  const canManage = team.can_manage_members === true && loaded && !permissionInvalidated;
+
+  useEffect(() => {
+    if (team.can_manage_members !== true) setRoleTarget(null);
+  }, [team.can_manage_members]);
 
   useEffect(() => {
     const controller = new AbortController();
     lifecycle.current = controller;
     setMembers([]);
     setLoaded(false);
+    setBusy(false);
     setError(null);
     setLoading(true);
     void api(memberPath, { signal: controller.signal, cache: 'no-store' })
@@ -132,7 +139,23 @@ export function TeamMembersModal({ api, team, locale, t, onClose, onChanged }: P
       setRevision(value => value + 1);
       onChanged();
     } catch (reason) {
-      if (!signal.aborted) setError(reason instanceof Error ? reason.message : String(reason));
+      if (signal.aborted) return;
+      if (isApiHttpErrorStatus(reason, 409)) {
+        // Fail closed on optimistic concurrency conflicts; re-read the exact team before retry.
+        setRoleTarget(null);
+        setNotice('identityRoleConflict');
+        setRevision(value => value + 1);
+        onChanged();
+      } else if (isApiHttpErrorStatus(reason, 403)) {
+        // A stale server capability must not keep showing mutation controls after revocation.
+        setRoleTarget(null);
+        setPermissionInvalidated(true);
+        setNotice('identityRoleAccessChanged');
+        setRevision(value => value + 1);
+        onChanged();
+      } else {
+        setError(reason instanceof Error ? reason.message : String(reason));
+      }
     } finally {
       if (!signal.aborted) setBusy(false);
     }
@@ -167,6 +190,7 @@ export function TeamMembersModal({ api, team, locale, t, onClose, onChanged }: P
           <Button size="small" disabled={busy}
             onClick={() => {
               setRoleTarget(member);
+              setNotice(null);
               setRequestedRole(member.role as AssignableTeamRole);
             }}>{t('identityChangeRole')}</Button>
           <Popconfirm title={t('identityRemoveMemberConfirm')}
@@ -228,6 +252,7 @@ export function TeamMembersModal({ api, team, locale, t, onClose, onChanged }: P
         okText={t('identitySaveRole')} confirmLoading={busy}
         okButtonProps={{ disabled: !canManage || !roleTarget || requestedRole === roleTarget.role }}
         destroyOnHidden>
+        {error && <Alert type="error" showIcon message={error} className="identity-error" />}
         <Typography.Paragraph>{t('identityRoleReplaceWarning')}</Typography.Paragraph>
         <Select<AssignableTeamRole> value={requestedRole}
           onChange={setRequestedRole} style={{ width: '100%' }}

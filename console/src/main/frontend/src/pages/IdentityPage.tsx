@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Button, Card, Form, Input, Modal, Space, Table, Tabs, Tag, Typography } from 'antd';
 import type { TableProps } from 'antd';
-import { newUserPayload, readTeams, readUsers, type TeamRecord, type UserRecord } from '../identity-data';
+import { newUserPayload, readTeams, readUsers, reconcileSelectedTeam,
+  type TeamRecord, type UserRecord } from '../identity-data';
 import type { ConsoleLocale, MessageKey } from '../i18n';
 import { TeamMembersModal } from './TeamMembersModal';
 
@@ -40,8 +41,14 @@ export function IdentityPage({ api, authenticated, locale, t }: Props) {
   const [savingTeam, setSavingTeam] = useState(false);
   const [revision, setRevision] = useState(0);
   const lifecycle = useRef<AbortController | null>(null);
+  const activeApi = useRef(api);
 
   useEffect(() => {
+    // A changed API closure can represent a new bearer credential. Never retain another identity's team.
+    if (activeApi.current !== api) {
+      activeApi.current = api;
+      setSelectedTeam(null);
+    }
     const controller = new AbortController();
     lifecycle.current = controller;
     setUsers([]);
@@ -50,7 +57,10 @@ export function IdentityPage({ api, authenticated, locale, t }: Props) {
     setTeamReadable(false);
     setUserError(null);
     setTeamError(null);
-    if (!authenticated) return () => controller.abort();
+    if (!authenticated) {
+      setSelectedTeam(null);
+      return () => controller.abort();
+    }
 
     setUsersBusy(true);
     setTeamsBusy(true);
@@ -70,12 +80,16 @@ export function IdentityPage({ api, authenticated, locale, t }: Props) {
     void api('/teams', { signal: controller.signal })
       .then(body => {
         if (controller.signal.aborted) return;
-        setTeams(readTeams(body));
+        const visibleTeams = readTeams(body);
+        setTeams(visibleTeams);
+        setSelectedTeam(current => reconcileSelectedTeam(current, visibleTeams));
         setTeamReadable(true);
       })
       .catch(error => {
-        if (!controller.signal.aborted)
+        if (!controller.signal.aborted) {
+          setSelectedTeam(null);
           setTeamError(error instanceof Error ? error.message : String(error));
+        }
       })
       .finally(() => {
         if (!controller.signal.aborted) setTeamsBusy(false);

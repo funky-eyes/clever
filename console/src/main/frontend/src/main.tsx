@@ -8,6 +8,7 @@ import type { TableProps } from 'antd';
 import enUS from 'antd/locale/en_US';
 import zhCN from 'antd/locale/zh_CN';
 import { resolveLocale, translate, type ConsoleLocale, type MessageKey } from './i18n';
+import { ApiHttpError } from './api-error';
 import { AuditPage } from './pages/AuditPage';
 import { IdentityPage } from './pages/IdentityPage';
 import { SessionsPage } from './pages/SessionsPage';
@@ -59,7 +60,7 @@ function Console({ locale, onLocaleChange }: {
       const detail = body && typeof body === 'object' && 'detail' in body
         ? String((body as { detail: unknown }).detail)
         : response.status + ' ' + response.statusText;
-      throw new Error(detail);
+      throw new ApiHttpError(response.status, detail);
     }
     return body;
   }, [token, t]);

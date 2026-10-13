@@ -76,6 +76,14 @@ export function readUsers(response: unknown): UserRecord[] {
 export function readTeams(response: unknown): TeamRecord[] {
   return readList(response, 'teams', team);
 }
+/** Refresh capability from the authoritative /teams response, or close a team that is no longer visible. */
+export function reconcileSelectedTeam(
+  selected: TeamRecord | null, visibleTeams: readonly TeamRecord[],
+): TeamRecord | null {
+  if (!selected) return null;
+  return visibleTeams.find(team => team.id === selected.id) ?? null;
+}
+
 /** GET /teams/{id}/members returns a bare array, unlike the /teams list envelope. */
 export function readTeamMembers(response: unknown, teamId: string): TeamMemberRecord[] {
   if (!Array.isArray(response) || response.length > 50_000 || teamId.length === 0
