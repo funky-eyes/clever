@@ -113,6 +113,32 @@ class IdentityConsoleContractTest(unittest.TestCase):
         self.assertNotIn('localStorage', role_ui)
         self.assertNotIn('sessionStorage', role_ui)
 
+    def test_http_conflict_and_revoked_management_capability_reconcile_from_server(self):
+        main = (FRONT / "src/main.tsx").read_text()
+        page = (FRONT / "src/pages/IdentityPage.tsx").read_text()
+        modal = (FRONT / "src/pages/TeamMembersModal.tsx").read_text()
+        data = (FRONT / "src/identity-data.ts").read_text()
+        error = (FRONT / "src/api-error.ts").read_text()
+        self.assertIn('throw new ApiHttpError(response.status, detail)', main)
+        self.assertIn("reason instanceof ApiHttpError && reason.status === status", error)
+        self.assertIn('reconcileSelectedTeam(current, visibleTeams)', page)
+        self.assertIn('setSelectedTeam(null)', page)
+        self.assertIn('activeApi.current !== api', page)
+        self.assertIn('setSelectedTeam(current => reconcileSelectedTeam(current, visibleTeams))', page)
+        self.assertIn('visibleTeams.find(team => team.id === selected.id) ?? null', data)
+        self.assertIn('isApiHttpErrorStatus(reason, 409)', modal)
+        self.assertIn('isApiHttpErrorStatus(reason, 403)', modal)
+        self.assertIn("setNotice('identityRoleConflict')", modal)
+        self.assertIn("setNotice('identityRoleAccessChanged')", modal)
+        self.assertIn('setPermissionInvalidated(true)', modal)
+        self.assertIn('team.can_manage_members === true && loaded && !permissionInvalidated', modal)
+        self.assertIn('setRoleTarget(null)', modal)
+        self.assertIn('setRevision(value => value + 1)', modal)
+        self.assertIn('onChanged()', modal)
+        self.assertNotIn('localStorage', error)
+        self.assertNotIn('sessionStorage', error)
+        self.assertTrue((FRONT / "tests/api-error.test.mjs").is_file())
+
     def test_complete_bilingual_strings_and_node_data_contract(self):
         locale = (FRONT / "src/i18n.ts").read_text()
         package = (FRONT / "package.json").read_text()
@@ -123,6 +149,7 @@ class IdentityConsoleContractTest(unittest.TestCase):
                     'identityViewMembers', 'identityMemberList', 'identityMemberRole',
                     'identityAddMember', 'identityRemoveMember', 'identityMembersReadOnly',
                     'identityChangeRole', 'identitySaveRole', 'identityRoleUpdated',
+                    'identityRoleConflict', 'identityRoleAccessChanged',
                     'identityRoleReplaceWarning',
                     'identityExternalTitle', 'identityExternalIssuer', 'identityExternalSubject',
                     'identityExternalVerifiedEmail', 'identityExternalAdd', 'identityExternalHint'):

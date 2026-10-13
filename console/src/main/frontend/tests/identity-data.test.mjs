@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   addTeamMemberPayload, newUserPayload, pendingExternalPayload, replaceTeamMemberRolePayload,
-  readPendingExternalMembers, readTeamMembers, readTeams, readUsers,
+  readPendingExternalMembers, readTeamMembers, readTeams, readUsers, reconcileSelectedTeam,
 } from '../src/identity-data.ts';
 
 const user = { id: 'u-1', username: 'alice', enabled: true, is_admin: false,
@@ -123,4 +123,14 @@ test('atomic role replacement uses expected role and rejects privileged or malfo
     { expected_role: 'developer', role: null },
     { expected_role: undefined, role: 'developer' },
   ]) assert.throws(() => replaceTeamMemberRolePayload(invalid), TypeError);
+});
+
+test('selected-team reconciliation uses fresh authoritative capabilities and closes hidden teams', () => {
+  const previouslyGranted = { ...team, can_manage_members: true };
+  const nowReadOnly = { ...team, can_manage_members: false };
+  assert.deepEqual(reconcileSelectedTeam(previouslyGranted, [nowReadOnly]), nowReadOnly);
+  assert.equal(reconcileSelectedTeam(previouslyGranted, []), null);
+  assert.equal(reconcileSelectedTeam(previouslyGranted, [{ ...team, id: 'another' }]), null);
+  assert.equal(reconcileSelectedTeam(null, [previouslyGranted]), null);
+  assert.deepEqual(reconcileSelectedTeam(nowReadOnly, [previouslyGranted]), previouslyGranted);
 });
