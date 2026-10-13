@@ -77,8 +77,11 @@ def checked_root_docs(root: Path) -> dict[str, bytes]:
 def checked_relative_entry(name: str) -> tuple[str, ...]:
     if name.startswith("/") or "\\" in name or "\0" in name:
         raise VerificationError(f"Unsafe archive member: {name!r}")
+    # Only canonical relative paths. A trailing slash is valid solely for a directory.
+    raw = name[:-1] if name.endswith("/") else name
     parts = tuple(PurePosixPath(name).parts)
-    if not parts or ".." in name.split("/") or parts[0] in ("", "."):
+    if (not raw or any(part in ("", ".", "..") for part in raw.split("/"))
+            or str(PurePosixPath(name)) != raw):
         raise VerificationError(f"Unsafe archive member: {name!r}")
     return parts
 
@@ -93,15 +96,26 @@ def legal_entry(parts: tuple[str, ...]) -> str | None:
 def docs_from_zip(path: Path) -> dict[str, bytes]:
     found: dict[str, bytes] = {}
     roots: dict[str, str] = {}
+    seen: set[str] = set()
     with zipfile.ZipFile(path) as archive:
         for info in archive.infolist():
             parts = checked_relative_entry(info.filename)
-            if info.is_dir():
-                continue
+            normalized = "/".join(parts)
+            if normalized in seen:
+                raise VerificationError(f"{path.name}: duplicate archive entry {info.filename}")
+            seen.add(normalized)
+            # File-type validation must precede the is_dir() fast path: a ZIP symlink
+            # may deliberately have a directory-like trailing slash.
             mode = (info.external_attr >> 16) & 0xFFFF
             kind = stat.S_IFMT(mode)
-            if kind not in (0, stat.S_IFREG):
+            if kind not in (0, stat.S_IFREG, stat.S_IFDIR):
                 raise VerificationError(f"{path.name}: non-regular archive entry {info.filename}")
+            if info.is_dir():
+                if kind not in (0, stat.S_IFDIR) or info.file_size != 0:
+                    raise VerificationError(f"{path.name}: invalid directory entry {info.filename}")
+                continue
+            if kind == stat.S_IFDIR:
+                raise VerificationError(f"{path.name}: directory without trailing slash {info.filename}")
             name = legal_entry(parts)
             if name is None:
                 continue
@@ -120,11 +134,19 @@ def docs_from_zip(path: Path) -> dict[str, bytes]:
 def docs_from_tar(path: Path) -> dict[str, bytes]:
     found: dict[str, bytes] = {}
     roots: dict[str, str] = {}
+    seen: set[str] = set()
     with tarfile.open(path, "r:*") as archive:
         for info in archive:
             parts = checked_relative_entry(info.name)
+            normalized = "/".join(parts)
+            if normalized in seen:
+                raise VerificationError(f"{path.name}: duplicate archive entry {info.name}")
+            seen.add(normalized)
             if info.isdir():
+                if info.size != 0:
+                    raise VerificationError(f"{path.name}: invalid directory entry {info.name}")
                 continue
+            # Reject links, devices and FIFOs even when unrelated to LICENSE/NOTICE.
             if not info.isfile():
                 raise VerificationError(f"{path.name}: non-regular archive entry {info.name}")
             name = legal_entry(parts)
