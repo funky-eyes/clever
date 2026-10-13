@@ -39,8 +39,11 @@ For JVM-only GA pass just the JVM archive with `--expected-archive-count 1`.
 Check the emitted `PACKAGE_CONSISTENCY_PASS` JSON, which records approved
 source legal digests, archive SHA-256s, and whether legal bytes match exactly.
 
-Missing/blank/placeholder files, wrong hashes, illegal or duplicate archive
-entries, missing packaged documents and archive-count mismatches fail closed.
+Missing/blank/placeholder files, wrong hashes, unsafe paths, duplicate archive
+entries (including non-legal files), non-regular members (symlinks, devices or
+FIFOs), missing packaged documents and archive-count mismatches fail closed.
+The member-integrity checks cover **every ZIP/TAR entry**, not only LICENSE
+and NOTICE; this is still not a substitute for the full distribution verifier.
 Always also perform the existing independent checksum/provenance/JAR/ELF
 checks, real runtime smoke and third-party legal/attribution audit.
 
@@ -59,7 +62,7 @@ publish them without this gate and all other GA criteria satisfied.
 ## Fast developer regression
 
 ```sh
-python3 -m unittest discover -s scripts/tests -p 'test_release_legal_gate.py' -v
+python3 -m unittest discover -s scripts/tests -p 'test_release_legal*.py' -v
 ```
 
 The tests run within existing stdlib CI discovery. No extra Native Image
