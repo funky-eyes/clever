@@ -72,6 +72,8 @@ unset CLEVER_TOKEN
 
 **OIDC 外部待加入成員：**在團隊成員畫面展開「Pending external OIDC members」，透過 `GET /teams/{id}/external-members` 查看規則；具備 `teams.manage_members` 權限後，使用 `POST /teams/{id}/external-members` 新增、`DELETE /teams/{id}/external-members/{pending}` 移除。每條規則綁定可信任的 HTTPS issuer，並且只能選擇區分大小寫的 `sub` 或由 IdP 確認 `email_verified=true` 的電子郵件之一。不得僅憑電子郵件自動連結既有本地使用者，介面僅允許 `viewer`、`developer` 角色。
 
+**原子化團隊角色變更：**成員列表中的「修改角色」僅適用於一般 `viewer`、`developer`。`PUT /teams/{id}/members/{user}/role` 的 JSON 請求必須包含 `expected_role` 與 `role`。不同於舊版僅追加授權的 `POST /teams/{id}/members`，新接口會在同一資料庫交易內鎖定成員、核對舊角色、刪除舊的一般團隊角色並設定唯一新角色。並行導致舊角色不一致時回應 HTTP 409。不得透過此流程修改 `team_admin`、其他團隊或全域角色。撤銷的權限會在後續 Session/API Token 請求中重新評估；受影響的委託型 Token 可能需重新簽發。
+
 ### 身分與 API Token 安全
 
 身分與 API Token 管理回應（包括驗證失敗）會設定 `Cache-Control: no-store`、`Pragma: no-cache`，避免快取敏感資料。由使用者委託簽發的 API Token 在**每次驗證**時，都會重新向 JDBC 確認帳戶啟用狀態、團隊成員資格與角色權限。移除成員、撤銷權限或停用帳戶後，舊 Token 即使 JWT 尚未過期也不得繼續使用已撤銷權限；維運上仍應明確撤銷並重新簽發。過去由 bootstrap 身分簽發的 Token 只在管理初始化憑證仍設定時有效。清單的 `is_active` 僅代表 Token 目錄的過期／撤銷狀態，不表示目前的授權仍有效。

@@ -72,6 +72,8 @@ unset CLEVER_TOKEN
 
 **OIDC 외부 대기 구성원:** 팀 구성원 화면에서 **Pending external OIDC members**를 펼치면 `GET /teams/{id}/external-members` 목록이 표시됩니다. `teams.manage_members` 권한이 있을 때만 `POST /teams/{id}/external-members`로 추가하거나 `DELETE /teams/{id}/external-members/{pending}`로 삭제할 수 있습니다. 각 규칙은 신뢰하는 HTTPS issuer와 정확한 대소문자를 보존하는 `sub` 또는 IdP가 `email_verified=true`로 표시한 이메일 중 하나만 연결합니다. 이메일만으로 기존 로컬 사용자를 자동 연결하지 않으며 UI 역할은 `viewer`, `developer`로 제한합니다.
 
+**원자적 팀 역할 교체:** 구성원 목록의 **Change role**은 일반 `viewer`, `developer` 역할만 대상으로 합니다. `PUT /teams/{id}/members/{user}/role` 요청에는 `expected_role`과 `role`이 모두 필요합니다. 역할을 추가만 하는 기존 `POST /teams/{id}/members`와 달리, 동일한 트랜잭션에서 구성원을 잠그고 현재 역할을 확인한 뒤 기존 일반 팀 역할을 제거하고 하나의 새 역할만 지정합니다. 경쟁 상태에서 오래된 예상 역할은 HTTP 409로 거부됩니다. `team_admin`, 다른 팀 및 전역 역할은 변경하지 않습니다. 폐기된 권한은 이후 Session/API Token 요청에서 다시 평가하며 위임 토큰을 재발급해야 할 수 있습니다.
+
 ### ID 및 API 토큰 보안
 
 ID/API 토큰 관리 응답에는 인증 실패를 포함하여 `Cache-Control: no-store`, `Pragma: no-cache`가 적용됩니다. 사용자가 위임한 API 토큰은 **요청마다** JDBC의 계정 활성 상태, 팀 소속, 역할 권한을 다시 검증합니다. 팀에서 제거하거나 권한을 회수하거나 계정을 비활성화하면 과거 JWT는 만료 전이라도 해당 권한으로 사용할 수 없습니다. 운영자는 영향받은 토큰을 명시적으로 폐기하고 재발급해야 합니다. bootstrap 주체로 발급된 기존 토큰은 bootstrap 관리 자격 증명이 계속 설정된 경우에만 유효합니다. `is_active`는 토큰 카탈로그의 만료/폐기 상태일 뿐 현재 권한을 보장하지 않습니다.

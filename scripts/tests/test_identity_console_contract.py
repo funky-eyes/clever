@@ -91,6 +91,28 @@ class IdentityConsoleContractTest(unittest.TestCase):
         self.assertNotIn('localStorage', panel)
         self.assertNotIn('sessionStorage', panel)
 
+    def test_atomic_team_role_replacement_requires_current_scope_and_avoids_additive_grants(self):
+        api = (ROOT / "core/src/main/java/icu/funkye/clever/auth/IdentityAdminApi.java").read_text()
+        store = (ROOT / "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcIdentityStore.java").read_text()
+        role_ui = (FRONT / "src/pages/TeamMembersModal.tsx").read_text()
+        parser = (FRONT / "src/identity-data.ts").read_text()
+        self.assertIn('router.put("/teams/{id}/members/{user}/role"', api)
+        self.assertIn('hasTeamPermission(request.principal(), "teams.manage_members", teamId)', api)
+        self.assertIn('identities.replaceTeamMemberRole(', api)
+        self.assertIn('lockMembership(connection, teamId, userId)', store)
+        self.assertIn('Team role has changed; refresh before updating', store)
+        self.assertIn('Elevated team roles require a separate privileged review', store)
+        self.assertIn('DELETE FROM clever_user_role WHERE user_id=? AND scope_type=? AND scope_id=?', store)
+        self.assertIn('ensureRoleAssignment(connection, userId, nextRole, RoleCatalog.Scope.TEAM, teamId)', store)
+        self.assertIn('replaceTeamMemberRolePayload(', role_ui)
+        self.assertIn("method: 'PUT'", role_ui)
+        self.assertIn("expected_role: roleTarget.role", role_ui)
+        self.assertIn('member.role === \'viewer\' || member.role === \'developer\'', role_ui)
+        self.assertIn("fields.expected_role !== 'viewer'", parser)
+        self.assertIn("fields.role !== 'developer'", parser)
+        self.assertNotIn('localStorage', role_ui)
+        self.assertNotIn('sessionStorage', role_ui)
+
     def test_complete_bilingual_strings_and_node_data_contract(self):
         locale = (FRONT / "src/i18n.ts").read_text()
         package = (FRONT / "package.json").read_text()
@@ -100,6 +122,8 @@ class IdentityConsoleContractTest(unittest.TestCase):
                     'identityInitialPassword', 'identityUserCreated', 'identityTeamCreated',
                     'identityViewMembers', 'identityMemberList', 'identityMemberRole',
                     'identityAddMember', 'identityRemoveMember', 'identityMembersReadOnly',
+                    'identityChangeRole', 'identitySaveRole', 'identityRoleUpdated',
+                    'identityRoleReplaceWarning',
                     'identityExternalTitle', 'identityExternalIssuer', 'identityExternalSubject',
                     'identityExternalVerifiedEmail', 'identityExternalAdd', 'identityExternalHint'):
             with self.subTest(key=key):

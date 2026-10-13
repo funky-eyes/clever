@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  addTeamMemberPayload, newUserPayload, pendingExternalPayload,
+  addTeamMemberPayload, newUserPayload, pendingExternalPayload, replaceTeamMemberRolePayload,
   readPendingExternalMembers, readTeamMembers, readTeams, readUsers,
 } from '../src/identity-data.ts';
 
@@ -108,4 +108,19 @@ test('pending OIDC invitations require HTTPS issuer, exactly one match rule and 
     { issuer, match_type: 'subject', identifier: 'sub', role: 'team_admin' },
     { issuer, match_type: 'unknown', identifier: 'sub', role: 'viewer' },
   ]) assert.throws(() => pendingExternalPayload(invalid), TypeError);
+});
+
+test('atomic role replacement uses expected role and rejects privileged or malformed grants', () => {
+  assert.deepEqual(replaceTeamMemberRolePayload({ expected_role: 'developer', role: 'viewer' }),
+    { expected_role: 'developer', role: 'viewer' });
+  assert.deepEqual(replaceTeamMemberRolePayload({ expected_role: 'viewer', role: 'developer' }),
+    { expected_role: 'viewer', role: 'developer' });
+  for (const invalid of [
+    { expected_role: 'team_admin', role: 'viewer' },
+    { expected_role: 'developer', role: 'team_admin' },
+    { expected_role: 'viewer', role: 'platform_admin' },
+    { expected_role: '', role: 'viewer' },
+    { expected_role: 'developer', role: null },
+    { expected_role: undefined, role: 'developer' },
+  ]) assert.throws(() => replaceTeamMemberRolePayload(invalid), TypeError);
 });

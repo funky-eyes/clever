@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Alert, Button, Collapse, Form, Input, Modal, Popconfirm, Select, Space, Table, Tag, Typography } from 'antd';
 import type { TableProps } from 'antd';
 import {
-  addTeamMemberPayload, readTeamMembers,
+  addTeamMemberPayload, readTeamMembers, replaceTeamMemberRolePayload,
   type AssignableTeamRole, type TeamMemberRecord, type TeamRecord,
 } from '../identity-data';
 import type { ConsoleLocale, MessageKey } from '../i18n';
@@ -27,6 +27,8 @@ type Props = {
 export function TeamMembersModal({ api, team, locale, t, onClose, onChanged }: Props) {
   const [form] = Form.useForm<AddFields>();
   const [members, setMembers] = useState<TeamMemberRecord[]>([]);
+  const [roleTarget, setRoleTarget] = useState<TeamMemberRecord | null>(null);
+  const [requestedRole, setRequestedRole] = useState<AssignableTeamRole>('viewer');
   const [loaded, setLoaded] = useState(false);
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -108,6 +110,34 @@ export function TeamMembersModal({ api, team, locale, t, onClose, onChanged }: P
     }
   }
 
+  async function replaceRole() {
+    const signal = lifecycle.current?.signal;
+    if (!canManage || busy || !roleTarget || !signal || signal.aborted
+        || requestedRole === roleTarget.role
+        || !members.some(member => member.user_id === roleTarget.user_id
+          && member.role === roleTarget.role)) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api(memberPath + '/' + encodeURIComponent(roleTarget.user_id) + '/role', {
+        method: 'PUT', signal,
+        body: JSON.stringify(replaceTeamMemberRolePayload({
+          expected_role: roleTarget.role as AssignableTeamRole,
+          role: requestedRole,
+        })),
+      });
+      if (signal.aborted) return;
+      setRoleTarget(null);
+      setNotice('identityRoleUpdated');
+      setRevision(value => value + 1);
+      onChanged();
+    } catch (reason) {
+      if (!signal.aborted) setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      if (!signal.aborted) setBusy(false);
+    }
+  }
+
   const columns: TableProps<TeamMemberRecord>['columns'] = [
     {
       title: t('identityUsername'), key: 'username',
@@ -131,14 +161,22 @@ export function TeamMembersModal({ api, team, locale, t, onClose, onChanged }: P
 
   if (canManage) columns.push({
     title: t('actions'), key: 'actions',
-    render: (_value: unknown, member: TeamMemberRecord) => member.role !== 'team_admin' ? (
-      <Popconfirm title={t('identityRemoveMemberConfirm')}
-        okText={t('delete')} cancelText={t('cancel')}
-        okButtonProps={{ danger: true }}
-        onConfirm={() => removeMember(member.user_id)}>
-        <Button size="small" danger disabled={busy}>{t('identityRemoveMember')}</Button>
-      </Popconfirm>
-    ) : null,
+    render: (_value: unknown, member: TeamMemberRecord) =>
+      (member.role === 'viewer' || member.role === 'developer') ? (
+        <Space size="small">
+          <Button size="small" disabled={busy}
+            onClick={() => {
+              setRoleTarget(member);
+              setRequestedRole(member.role as AssignableTeamRole);
+            }}>{t('identityChangeRole')}</Button>
+          <Popconfirm title={t('identityRemoveMemberConfirm')}
+            okText={t('delete')} cancelText={t('cancel')}
+            okButtonProps={{ danger: true }}
+            onConfirm={() => removeMember(member.user_id)}>
+            <Button size="small" danger disabled={busy}>{t('identityRemoveMember')}</Button>
+          </Popconfirm>
+        </Space>
+      ) : null,
   });
 
   return (
@@ -184,6 +222,20 @@ export function TeamMembersModal({ api, team, locale, t, onClose, onChanged }: P
         children: <PendingExternalMembersPanel api={api} teamId={team.id}
           locale={locale} canManage={canManage} t={t} />,
       }]} />
+      <Modal open={roleTarget !== null} title={t('identityChangeRole')}
+        onCancel={() => { if (!busy) setRoleTarget(null); }}
+        onOk={() => { void replaceRole(); }}
+        okText={t('identitySaveRole')} confirmLoading={busy}
+        okButtonProps={{ disabled: !canManage || !roleTarget || requestedRole === roleTarget.role }}
+        destroyOnHidden>
+        <Typography.Paragraph>{t('identityRoleReplaceWarning')}</Typography.Paragraph>
+        <Select<AssignableTeamRole> value={requestedRole}
+          onChange={setRequestedRole} style={{ width: '100%' }}
+          options={[
+            { value: 'viewer', label: t('identityRoleViewer') },
+            { value: 'developer', label: t('identityRoleDeveloper') },
+          ]} />
+      </Modal>
     </Modal>
   );
 }

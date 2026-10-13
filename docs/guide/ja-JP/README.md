@@ -72,6 +72,8 @@ unset CLEVER_TOKEN
 
 **保留中の OIDC 外部 ID：**チームのメンバー画面で **Pending external OIDC members** を展開し、`GET /teams/{id}/external-members` を確認します。`teams.manage_members` 権限がある場合のみ `POST /teams/{id}/external-members` で追加し、`DELETE /teams/{id}/external-members/{pending}` で削除できます。ルールは信頼された HTTPS issuer と、正確な大文字小文字を保持する `sub` または IdP が `email_verified=true` と確認したメールアドレスのいずれか一つを紐づけます。既存ローカルユーザーへのメールだけによる自動統合は行いません。UI で指定できる役割は `viewer`、`developer` に限定します。
 
+**チームロールの原子的な置き換え：**メンバー一覧の **Change role** は `viewer` と `developer` のみを対象とします。`PUT /teams/{id}/members/{user}/role` の JSON 本文に `expected_role` と `role` の両方が必要です。追加専用の従来の `POST /teams/{id}/members` と異なり、同一トランザクションでメンバー行をロックし、旧ロールを照合してから通常のチームロールを削除・置換します。古い画面からの競合は HTTP 409 となります。`team_admin`、他チーム、グローバルロールは変更できません。失効した権限は後続の Session/API Token リクエストで再評価され、委任トークンの再発行が必要になる場合があります。
+
 ### ID と API トークンの安全性
 
 ID 管理と API トークン管理の応答（認証失敗を含む）には `Cache-Control: no-store` と `Pragma: no-cache` が付与されます。ユーザーが委任した API トークンは**リクエストごとに** JDBC のアカウント状態、チーム所属、ロール権限を再確認します。メンバー削除、権限取り消し、アカウント無効化後、古い JWT が有効期限まで以前の権限を保持することはありません。運用では対象トークンを明示的に失効させて再発行してください。bootstrap 身分で発行された旧トークンは bootstrap 管理資格情報が設定されている間に限り有効です。`is_active` はトークン記録の期限・失効状態であり、現在のユーザー権限の保証ではありません。

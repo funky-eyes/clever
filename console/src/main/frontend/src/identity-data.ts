@@ -101,6 +101,21 @@ export function addTeamMemberPayload(fields: { identifier: string; role: Assigna
   return { identifier, role: fields.role };
 }
 
+/**
+ * Dedicated PUT /teams/{id}/members/{user}/role contract.
+ * Legacy POST /members is additive; never model it as a permission downgrade.
+ */
+export function replaceTeamMemberRolePayload(fields: {
+  expected_role: AssignableTeamRole;
+  role: AssignableTeamRole;
+}) {
+  if ((fields.expected_role !== 'viewer' && fields.expected_role !== 'developer')
+      || (fields.role !== 'viewer' && fields.role !== 'developer')) {
+    throw new TypeError('Only ordinary team roles can be replaced');
+  }
+  return { expected_role: fields.expected_role, role: fields.role };
+}
+
 /** Pending external assignments are identity-provider-scoped; they are not local-user invitations. */
 export type PendingExternalMemberRecord = {
   id: string;
