@@ -54,6 +54,8 @@ public final class IdentityAdminApi {
         router.delete("/teams/{id}/members/{user}", secure("teams.manage_members", AuditAction.UPDATE, "team", this::removeMember));
         router.put("/teams/{id}/members/{user}/role",
                 secure("teams.manage_members", AuditAction.UPDATE, "team", this::replaceMemberRole));
+        router.post("/teams/{id}/admin-transfer",
+                secure("teams.manage_members", AuditAction.UPDATE, "team", this::transferAdministrator));
         router.get("/teams/{id}/external-members", secure("teams.read", this::listExternalMembers));
         router.post("/teams/{id}/external-members",
                 secure("teams.manage_members", AuditAction.UPDATE, "team", this::addExternalMember));
@@ -197,7 +199,16 @@ public final class IdentityAdminApi {
             return error(403, "Team access denied");
         }
         ArrayNode members = JSON.createArrayNode();
-        for (TeamMemberRecord member : identities.listTeamMembers(teamId)) members.add(memberJson(member));
+        for (TeamMemberRecord member : identities.listTeamMembers(teamId)) {
+            ObjectNode visible = memberJson(member);
+            boolean canTransfer = "team_admin".equals(member.role())
+                    && request.principal().managementSession()
+                    && hasTeamPermission(request.principal(), "teams.manage_members", teamId)
+                    && (request.principal().adminBypass()
+                        || member.userId().equals(request.principal().subject()));
+            visible.put("can_transfer_admin", canTransfer);
+            members.add(visible);
+        }
         return GatewayResponse.json(200, members.toString());
     }
 
@@ -235,6 +246,26 @@ public final class IdentityAdminApi {
         return GatewayResponse.json(200, memberJson(updated).toString());
     }
 
+    private GatewayResponse transferAdministrator(GatewayRequest request) throws Exception {
+        String teamId = request.pathParam("id");
+        Principal principal = request.principal();
+        if (!principal.managementSession()
+                || !hasTeamPermission(principal, "teams.manage_members", teamId)) {
+            return error(403, "Interactive team administrator authorization required");
+        }
+        ObjectNode body = objectBody(request);
+        if (body.size() != 2 || !body.has("from_user_id") || !body.has("to_user_id")) {
+            throw new IllegalArgumentException("from_user_id and to_user_id are required");
+        }
+        String fromUserId = requiredText(body, "from_user_id");
+        String toUserId = requiredText(body, "to_user_id");
+        if (!principal.adminBypass() && !fromUserId.equals(principal.subject())) {
+            return error(403, "Only the departing administrator may transfer this role");
+        }
+        TeamMemberRecord newAdmin = identities.transferTeamAdministrator(teamId, fromUserId, toUserId);
+        return GatewayResponse.json(200, memberJson(newAdmin).toString());
+    }
+
     private GatewayResponse removeMember(GatewayRequest request) throws Exception {
         String teamId = request.pathParam("id");
         if (!hasTeamPermission(request.principal(), "teams.manage_members", teamId)) {
@@ -245,7 +276,7 @@ public final class IdentityAdminApi {
         UserRecord user = identities.findUserById(identifier).orElse(null);
         if (user == null) user = identities.findUserByLogin(identifier).orElse(null);
         if (user == null) return error(404, "User not found");
-        return identities.removeTeamMember(teamId, user.id())
+        return identities.removeTeamMemberPreservingAdmin(teamId, user.id())
                 ? GatewayResponse.json(200, "{\"message\":\"Team member removed\"}")
                 : error(404, "Team member not found");
     }

@@ -22,6 +22,23 @@ public interface IdentityStore {
     List<TeamMemberRecord> addTeamMembers(String teamId, List<MemberSeed> members) throws Exception;
     boolean removeTeamMember(String teamId, String userId) throws Exception;
     /**
+     * HTTP-safe removal: fail closed when removing the last team_admin grant.
+     * The legacy removeTeamMember method remains available for internal compatibility.
+     */
+    default boolean removeTeamMemberPreservingAdmin(String teamId, String userId) throws Exception {
+        throw new UnsupportedOperationException("Protected team member removal is not supported");
+    }
+
+    /**
+     * Atomically transfer team_admin to an existing team member and retain the source as a viewer
+     * if they have no other ordinary team role. Callers must enforce privileged actor authorization.
+     */
+    default TeamMemberRecord transferTeamAdministrator(String teamId, String fromUserId,
+                                                       String toUserId) throws Exception {
+        throw new UnsupportedOperationException("Atomic team administrator transfer is not supported");
+    }
+
+    /**
      * Atomically replace ordinary team roles with one viewer/developer grant.
      * Implementations must lock the membership, compare the expected displayed role, and preserve global roles.
      * A default preserves compatibility for alternate IdentityStore providers that do not support replacement.

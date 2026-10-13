@@ -140,6 +140,158 @@ class TeamRoleReplacementContractTest {
         assertThat(teamRoles(f, team.id(), target.id())).containsExactly("viewer");
     }
 
+
+    @Test
+    void httpProtectsLastAdministratorAndSelfTransferPreservesMembership() throws Exception {
+        Fixture f = fixture();
+        UserRecord owner = f.user("owner", false);
+        UserRecord successor = f.user("successor", false);
+        TeamRecord team = f.team("handoff", owner);
+        f.identities().addTeamMembers(team.id(), List.of(new MemberSeed(successor.id(), "developer")));
+
+        String ownerSession = f.session(owner);
+        assertThat(remove(f, ownerSession, team.id(), owner.id()).status()).isEqualTo(409);
+        assertThat(teamRoles(f, team.id(), owner.id())).containsExactly("team_admin");
+        assertThat(member(f, team.id(), owner.id()).role()).isEqualTo("team_admin");
+        assertThat(canTransfer(f, ownerSession, team.id(), owner.id())).isTrue();
+
+        GatewayResponse moved = transfer(f, ownerSession, team.id(), owner.id(), successor.id());
+        assertThat(moved.status()).isEqualTo(200);
+        assertThat(moved.headers()).containsEntry("cache-control", "no-store");
+        JsonNode newAdmin = JSON.readTree(moved.body());
+        assertThat(newAdmin.path("user_id").asText()).isEqualTo(successor.id());
+        assertThat(newAdmin.path("role").asText()).isEqualTo("team_admin");
+        assertThat(teamRoles(f, team.id(), owner.id())).containsExactly("viewer");
+        assertThat(teamRoles(f, team.id(), successor.id())).containsExactly("developer", "team_admin");
+        assertThat(member(f, team.id(), owner.id()).role()).isEqualTo("viewer");
+        assertThat(f.auth().authenticate(bearer(ownerSession))
+                .hasPermission("teams.manage_members", team.id())).isFalse();
+        assertThat(canTransfer(f, ownerSession, team.id(), successor.id())).isFalse();
+
+        String successorSession = f.session(successor);
+        assertThat(canTransfer(f, successorSession, team.id(), successor.id())).isTrue();
+        assertThat(remove(f, successorSession, team.id(), owner.id()).status()).isEqualTo(200);
+        assertThat(remove(f, successorSession, team.id(), successor.id()).status()).isEqualTo(409);
+        assertThat(member(f, team.id(), successor.id()).role()).isEqualTo("team_admin");
+    }
+
+    @Test
+    void adminTransferRejectsThirdPartyAndNoninteractiveDelegatedCredentials() throws Exception {
+        Fixture f = fixture();
+        UserRecord alice = f.user("alice", false);
+        UserRecord bob = f.user("bob", false);
+        UserRecord viewer = f.user("viewer", false);
+        TeamRecord team = f.team("scoped", alice);
+        f.identities().addTeamMembers(team.id(),
+                List.of(new MemberSeed(bob.id(), "team_admin"), new MemberSeed(viewer.id(), "viewer")));
+        String aliceSession = f.session(alice);
+        String bobSession = f.session(bob);
+
+        // A team administrator cannot silently strip another administrator's privilege.
+        assertThat(transfer(f, aliceSession, team.id(), bob.id(), viewer.id()).status()).isEqualTo(403);
+        assertThat(transfer(f, aliceSession, team.id(), alice.id(), bob.id()).status()).isEqualTo(409);
+        assertThat(transfer(f, aliceSession, team.id(), alice.id(), alice.id()).status()).isEqualTo(400);
+        assertThat(transfer(f, aliceSession, team.id(), alice.id(), UUID.randomUUID().toString())
+                .status()).isEqualTo(409);
+        assertThat(transfer(f, bobSession, team.id(), alice.id(), viewer.id()).status()).isEqualTo(403);
+        assertThat(teamRoles(f, team.id(), alice.id())).containsExactly("team_admin");
+        assertThat(teamRoles(f, team.id(), bob.id())).containsExactly("team_admin");
+
+        String apiToken = f.apiToken(alice, Set.of("teams.manage_members"), Set.of(team.id()));
+        assertThat(transfer(f, apiToken, team.id(), alice.id(), viewer.id()).status()).isEqualTo(403);
+        assertThat(remove(f, aliceSession, team.id(), bob.id()).status()).isEqualTo(200);
+        assertThat(teamRoles(f, team.id(), alice.id())).containsExactly("team_admin");
+    }
+
+    @Test
+    void transferRejectsDisabledSuccessorWithoutChangingAdministratorRoles() throws Exception {
+        Fixture f = fixture();
+        UserRecord admin = f.user("admin", true);
+        UserRecord owner = f.user("owner", false);
+        UserRecord disabled = f.user("disabled", false);
+        TeamRecord team = f.team("operating", owner);
+        f.identities().addTeamMembers(team.id(), List.of(new MemberSeed(disabled.id(), "viewer")));
+        try (Connection conn = f.dataSource().getConnection();
+             PreparedStatement ps = conn.prepareStatement("UPDATE clever_user SET enabled=FALSE WHERE id=?")) {
+            ps.setString(1, disabled.id());
+            assertThat(ps.executeUpdate()).isEqualTo(1);
+        }
+        assertThat(transfer(f, f.session(admin), team.id(), owner.id(), disabled.id()).status()).isEqualTo(409);
+        assertThat(teamRoles(f, team.id(), owner.id())).containsExactly("team_admin");
+        assertThat(teamRoles(f, team.id(), disabled.id())).containsExactly("viewer");
+    }
+
+    @Test
+    void concurrentProtectedRemovalsNeverDeleteBothTeamAdministrators() throws Exception {
+        Fixture f = fixture();
+        UserRecord first = f.user("first", false);
+        UserRecord second = f.user("second", false);
+        TeamRecord team = f.team("concurrent", first);
+        f.identities().addTeamMembers(team.id(), List.of(new MemberSeed(second.id(), "team_admin")));
+        CountDownLatch ready = new CountDownLatch(1);
+        try (ExecutorService workers = Executors.newFixedThreadPool(2)) {
+            Future<Boolean> a = workers.submit(() -> {
+                ready.await(10, TimeUnit.SECONDS);
+                return f.identities().removeTeamMemberPreservingAdmin(team.id(), first.id());
+            });
+            Future<Boolean> b = workers.submit(() -> {
+                ready.await(10, TimeUnit.SECONDS);
+                return f.identities().removeTeamMemberPreservingAdmin(team.id(), second.id());
+            });
+            ready.countDown();
+            int removed = 0;
+            int blocked = 0;
+            for (Future<Boolean> future : List.of(a, b)) {
+                try {
+                    if (future.get(15, TimeUnit.SECONDS)) removed++;
+                } catch (java.util.concurrent.ExecutionException ex) {
+                    assertThat(ex.getCause()).isInstanceOf(IdentityConflictException.class)
+                            .hasMessageContaining("last team administrator");
+                    blocked++;
+                }
+            }
+            assertThat(removed).isEqualTo(1);
+            assertThat(blocked).isEqualTo(1);
+        }
+        assertThat(f.identities().listTeamMembers(team.id())).hasSize(1);
+        assertThat(f.identities().listTeamMembers(team.id()).getFirst().role()).isEqualTo("team_admin");
+    }
+
+    private static GatewayResponse remove(Fixture f, String credential, String teamId, String userId)
+            throws Exception {
+        return dispatch(f, "DELETE", "/teams/" + teamId + "/members/" + userId, credential, "");
+    }
+
+    private static GatewayResponse transfer(Fixture f, String credential, String teamId,
+                                            String oldAdminId, String newAdminId) throws Exception {
+        String body = JSON.createObjectNode().put("from_user_id", oldAdminId)
+                .put("to_user_id", newAdminId).toString();
+        return dispatch(f, "POST", "/teams/" + teamId + "/admin-transfer", credential, body);
+    }
+
+    private static boolean canTransfer(Fixture f, String credential, String teamId, String adminId)
+            throws Exception {
+        GatewayResponse response = dispatch(f, "GET", "/teams/" + teamId + "/members", credential, "");
+        assertThat(response.status()).isEqualTo(200);
+        for (JsonNode member : JSON.readTree(response.body())) {
+            if (adminId.equals(member.path("user_id").asText())) {
+                return member.path("can_transfer_admin").asBoolean();
+            }
+        }
+        throw new AssertionError("Expected admin not found in team membership list");
+    }
+
+    private static GatewayResponse dispatch(Fixture f, String method, String path, String credential, String body)
+            throws Exception {
+        RouteMatch route = f.router().lookup(method, path);
+        assertThat(route).isNotNull();
+        GatewayRequest request = new GatewayRequest(method, path, null,
+                Map.of("authorization", List.of("Bearer " + credential),
+                        "content-type", List.of("application/json")),
+                body.getBytes(StandardCharsets.UTF_8), null);
+        return route.handler().handle(request.withPathParams(route.pathParams()));
+    }
+
     private static TeamMemberRecord member(Fixture f, String teamId, String userId) throws Exception {
         return f.identities().listTeamMembers(teamId).stream()
                 .filter(record -> record.userId().equals(userId)).findFirst().orElseThrow();

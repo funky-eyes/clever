@@ -290,29 +290,138 @@ public final class JdbcIdentityStore implements IdentityStore {
 
     @Override
     public boolean removeTeamMember(String teamId, String userId) throws Exception {
+        // Legacy internal contract, retained for existing callers and data migrations.
+        return inTransaction(connection -> removeLockedMember(connection, teamId, userId, false));
+    }
+
+    @Override
+    public boolean removeTeamMemberPreservingAdmin(String teamId, String userId) throws Exception {
         return inTransaction(connection -> {
-            requireTeam(connection, teamId);
-            if (!lockMembership(connection, teamId, userId)) return false;
-
-            MembershipDependency dependency =
-                    findPrivateServerTeamDependency(connection, teamId, userId).orElse(null);
-            if (dependency != null) {
-                throw new IdentityConflictException(
-                        "Team membership is required by private Virtual Server association: server="
-                                + dependency.serverId() + ", entity_type=" + dependency.entityType()
-                                + ", entity_id=" + dependency.entityId());
-            }
-
-            try (PreparedStatement roles = connection.prepareStatement(
-                    "DELETE FROM clever_user_role WHERE user_id=? AND scope_type=? AND scope_id=?")) {
-                roles.setString(1, userId); roles.setString(2, RoleCatalog.Scope.TEAM.name()); roles.setString(3, teamId);
-                roles.executeUpdate();
-            }
-            try (PreparedStatement ps = connection.prepareStatement(
-                    "DELETE FROM clever_team_member WHERE team_id=? AND user_id=?")) {
-                ps.setString(1, teamId); ps.setString(2, userId); return ps.executeUpdate() == 1;
-            }
+            // Serialize all public last-administrator removals and handoffs on the same team row.
+            lockTeamForAdminMutation(connection, teamId);
+            return removeLockedMember(connection, teamId, userId, true);
         });
+    }
+
+    private static boolean removeLockedMember(Connection connection, String teamId, String userId,
+                                              boolean protectLastAdmin) throws Exception {
+        requireTeam(connection, teamId);
+        if (!lockMembership(connection, teamId, userId)) return false;
+        if (protectLastAdmin && hasTeamRole(connection, teamId, userId, "team_admin")
+                && teamAdminCount(connection, teamId) <= 1) {
+            throw new IdentityConflictException(
+                    "Cannot remove the last team administrator; transfer administration first");
+        }
+
+        MembershipDependency dependency =
+                findPrivateServerTeamDependency(connection, teamId, userId).orElse(null);
+        if (dependency != null) {
+            throw new IdentityConflictException(
+                    "Team membership is required by private Virtual Server association: server="
+                            + dependency.serverId() + ", entity_type=" + dependency.entityType()
+                            + ", entity_id=" + dependency.entityId());
+        }
+
+        try (PreparedStatement roles = connection.prepareStatement(
+                "DELETE FROM clever_user_role WHERE user_id=? AND scope_type=? AND scope_id=?")) {
+            roles.setString(1, userId);
+            roles.setString(2, RoleCatalog.Scope.TEAM.name());
+            roles.setString(3, teamId);
+            roles.executeUpdate();
+        }
+        try (PreparedStatement ps = connection.prepareStatement(
+                "DELETE FROM clever_team_member WHERE team_id=? AND user_id=?")) {
+            ps.setString(1, teamId);
+            ps.setString(2, userId);
+            return ps.executeUpdate() == 1;
+        }
+    }
+
+    @Override
+    public TeamMemberRecord transferTeamAdministrator(String teamId, String fromUserId,
+                                                      String toUserId) throws Exception {
+        if (fromUserId == null || fromUserId.isBlank() || toUserId == null || toUserId.isBlank()
+                || fromUserId.equals(toUserId)) {
+            throw new IllegalArgumentException("Transfer requires two distinct user IDs");
+        }
+        return inTransaction(connection -> {
+            lockTeamForAdminMutation(connection, teamId);
+            // Acquire memberships in deterministic order to avoid opposite-direction transfer deadlocks.
+            String first = fromUserId.compareTo(toUserId) < 0 ? fromUserId : toUserId;
+            String second = fromUserId.compareTo(toUserId) < 0 ? toUserId : fromUserId;
+            if (!lockMembership(connection, teamId, first)
+                    || !lockMembership(connection, teamId, second)) {
+                throw new IdentityConflictException("Both administrators must be current team members");
+            }
+            if (!hasTeamRole(connection, teamId, fromUserId, "team_admin")) {
+                throw new IdentityConflictException("Source is no longer a team administrator");
+            }
+            if (hasTeamRole(connection, teamId, toUserId, "team_admin")) {
+                throw new IdentityConflictException("Target is already a team administrator");
+            }
+            if (!requireUser(connection, toUserId).enabled()) {
+                throw new IdentityConflictException("Target administrator account is disabled");
+            }
+
+            // Grant first, revoke second, and publish neither if the transaction rolls back.
+            ensureRoleAssignment(connection, toUserId, "team_admin", RoleCatalog.Scope.TEAM, teamId);
+            try (PreparedStatement ps = connection.prepareStatement(
+                    "DELETE FROM clever_user_role WHERE user_id=? AND scope_type=? AND scope_id=?"
+                            + " AND role_name=?")) {
+                ps.setString(1, fromUserId);
+                ps.setString(2, RoleCatalog.Scope.TEAM.name());
+                ps.setString(3, teamId);
+                ps.setString(4, "team_admin");
+                if (ps.executeUpdate() != 1) {
+                    throw new IdentityConflictException("Source administrator changed during transfer");
+                }
+            }
+            if (!hasTeamRole(connection, teamId, fromUserId, "viewer")
+                    && !hasTeamRole(connection, teamId, fromUserId, "developer")) {
+                ensureRoleAssignment(connection, fromUserId, "viewer", RoleCatalog.Scope.TEAM, teamId);
+            }
+            return findMemberWithRole(connection, teamId, toUserId, "team_admin");
+        });
+    }
+
+    private static void lockTeamForAdminMutation(Connection connection, String teamId) throws SQLException {
+        try (PreparedStatement ps = connection.prepareStatement(
+                "SELECT id FROM clever_team WHERE id=? FOR UPDATE")) {
+            ps.setString(1, teamId);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) throw new IllegalArgumentException("Team not found");
+            }
+        }
+    }
+
+    private static boolean hasTeamRole(Connection connection, String teamId, String userId, String role)
+            throws SQLException {
+        try (PreparedStatement ps = connection.prepareStatement(
+                "SELECT 1 FROM clever_user_role WHERE user_id=? AND scope_type=?"
+                        + " AND scope_id=? AND role_name=?")) {
+            ps.setString(1, userId);
+            ps.setString(2, RoleCatalog.Scope.TEAM.name());
+            ps.setString(3, teamId);
+            ps.setString(4, role);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next();
+            }
+        }
+    }
+
+    private static long teamAdminCount(Connection connection, String teamId) throws SQLException {
+        try (PreparedStatement ps = connection.prepareStatement(
+                "SELECT COUNT(*) FROM clever_user_role ur"
+                        + " JOIN clever_team_member tm ON tm.user_id=ur.user_id AND tm.team_id=ur.scope_id"
+                        + " WHERE ur.scope_type=? AND ur.scope_id=? AND ur.role_name=?")) {
+            ps.setString(1, RoleCatalog.Scope.TEAM.name());
+            ps.setString(2, teamId);
+            ps.setString(3, "team_admin");
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) throw new SQLException("Failed to count team administrators");
+                return rs.getLong(1);
+            }
+        }
     }
 
     /**
