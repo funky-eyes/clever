@@ -77,7 +77,8 @@ export function PendingExternalMembersPanel({ api, teamId, locale, canManage, t 
 
   async function remove(record: PendingExternalMemberRecord) {
     const signal = lifecycle.current?.signal;
-    if (!mayMutate || busy || !signal || signal.aborted || record.role === 'team_admin') return;
+    // Revoking a legacy privileged pending rule is safe; only CREATION of new privileged rules is banned.
+    if (!mayMutate || busy || !signal || signal.aborted) return;
     setBusy(true);
     setError(null);
     setNotice(null);
@@ -111,12 +112,15 @@ export function PendingExternalMembersPanel({ api, teamId, locale, canManage, t 
   ];
   if (mayMutate) columns.push({
     title: t('actions'), key: 'actions',
-    render: (_value: unknown, member: PendingExternalMemberRecord) => member.role !== 'team_admin' ? (
-      <Popconfirm title={t('identityExternalRemoveConfirm')} okButtonProps={{ danger: true }}
+    render: (_value: unknown, member: PendingExternalMemberRecord) => (
+      <Popconfirm
+        title={t(member.role === 'team_admin'
+          ? 'identityExternalLegacyAdminRemoveConfirm' : 'identityExternalRemoveConfirm')}
+        okButtonProps={{ danger: true }}
         okText={t('delete')} cancelText={t('cancel')} onConfirm={() => remove(member)}>
         <Button danger size="small" disabled={busy}>{t('identityRemoveMember')}</Button>
       </Popconfirm>
-    ) : null,
+    ),
   });
 
   return (

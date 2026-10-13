@@ -76,6 +76,8 @@ unset CLEVER_TOKEN
 
 **过期角色与权限撤销：**角色修改返回 HTTP 409 时，控制台关闭过期编辑窗口，重新读取团队成员和权限，要求管理员确认后再操作。返回 HTTP 403 时，当前团队弹窗的成员修改入口立即禁用；必须重新获取服务端权限后才能恢复。若团队已经不可见，会直接关闭对应弹窗。**管理员移交与兼容性：**`DELETE /teams/{id}/members/{user}` 现在禁止移除最后一名 `team_admin`，此时返回 **HTTP 409**。这是公开 HTTP API 的有意安全收紧；此前依赖移除唯一管理员的调用方需先完成移交。`POST /teams/{id}/admin-transfer` 的请求体必须包含 `from_user_id`、`to_user_id`，接任人必须是已有团队成员。仅允许离任管理员通过交互式 Session 自行移交，或者由交互式平台管理员代为移交；API Token 无权执行。事务会锁定团队和两名成员，先授予接任人 `team_admin`，再撤销离任者的管理员角色，保留离任者其他普通角色；如没有其他普通角色，则授予 `viewer`。并发过期、接任人被禁用或已经是管理员均返回 409，不产生部分更新。底层 Java `IdentityStore.removeTeamMember()` 为内部兼容仍保留原有语义，因此该保护适用于 HTTP 安全删除路径，而非直接数据库操作。
 
+**GA 安全变更——管理员权限授予：**常规团队成员添加（`POST /teams/{id}/members`）、创建团队时的 `members` 列表，以及外部 OIDC 待加入成员登记（`POST /teams/{id}/external-members`）现在只接受 `viewer`、`developer`。显式传入 `team_admin` 或旧别名 `owner` 一律返回 **HTTP 403**，即使调用方是管理员 Session 或高权限 API Token；批量添加在写入前整体拒绝。创建新团队时，创建者仍按 `teams.create` 原有契约成为该新团队的初始管理员。为已有本地用户授予管理员角色，须由**交互式平台管理员**通过独立审计的 `POST /users/{id}/roles` 完成；API Token 不得授予 `platform_admin` 或 `team_admin`，也不能通过 `is_admin=true` 或特权 `role_assignments` 创建管理员。普通用户与普通团队角色的自动化操作保持可用。`admin-transfer` 仍要求离任管理员交互式自助移交或交互式平台管理员代办。**迁移说明：**历史数据中的 OIDC 待加入 `team_admin` 记录，在登录兑现和本地用户创建/成员写入前直接拒绝，包括已映射的 OIDC 用户。具备 `teams.manage_members` 权限的管理员应先删除历史待加入记录，改用 `viewer`/`developer` 完成身份登记，再由交互式平台管理员审核提权；系统不会静默降权或自动兑现管理员权限。Java 存储层的可信内部种子接口为兼容保留，不视为公开授权接口。
+
 ### 身份与 API Token 安全
 
 身份和 API Token 管理接口（含认证失败响应）会返回 `Cache-Control: no-store`、`Pragma: no-cache`，避免浏览器或代理缓存敏感信息。用户委托签发的 API Token **每次鉴权** 都会通过 JDBC 重新校验账号是否启用、团队成员关系和角色权限。移除成员、撤销权限或禁用账号后，受影响的旧 Token 不会一直有效到 JWT 过期；运维时仍建议显式撤销并重新签发。历史 bootstrap 身份签发的 Token 仅在初始化管理凭证仍有配置时有效。Token 列表的 `is_active` 仅表示目录中的过期/撤销状态，不保证当前用户授权仍有效。

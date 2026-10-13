@@ -79,7 +79,10 @@ class IdentityConsoleContractTest(unittest.TestCase):
         self.assertIn('controller.abort()', panel)
         self.assertIn("cache: 'no-store'", panel)
         self.assertIn('encodeURIComponent(record.id)', panel)
-        self.assertIn("member.role !== 'team_admin'", panel)
+        # Legacy elevated pending identities cannot be redeemed; removing them is the recovery path.
+        self.assertIn('identityExternalLegacyAdminRemoveConfirm', panel)
+        self.assertIn('onConfirm={() => remove(member)}', panel)
+        self.assertNotIn("record.role === 'team_admin') return", panel)
         self.assertIn('PendingExternalMembersPanel', modal)
         self.assertIn('row.team_id !== teamId', parser)
         self.assertIn("fields.role !== 'viewer' && fields.role !== 'developer'", parser)
@@ -167,6 +170,22 @@ class IdentityConsoleContractTest(unittest.TestCase):
         self.assertNotIn('localStorage', modal)
         self.assertNotIn('sessionStorage', modal)
 
+    def test_privileged_role_routes_require_reviewed_interactive_grants(self):
+        api = (ROOT / "core/src/main/java/icu/funkye/clever/auth/IdentityAdminApi.java").read_text()
+        store = (ROOT / "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcIdentityStore.java").read_text()
+        pending = (FRONT / "src/pages/PendingExternalMembersPanel.tsx").read_text()
+        self.assertIn('seeds.stream().anyMatch(seed -> !ordinaryTeamRole(seed.role()))', api)
+        self.assertIn('members.stream().anyMatch(seed -> !ordinaryTeamRole(seed.role()))', api)
+        self.assertIn('if (!ordinaryTeamRole(seed.role()))', api)
+        self.assertIn('privilegedRole(seed.role()) && !request.principal().managementSession()', api)
+        self.assertIn('assignments.stream().anyMatch(seed -> privilegedRole(seed.role()))', api)
+        self.assertIn('createAdmin ||', api)
+        self.assertIn('"platform_admin".equals(role) || "team_admin".equals(role)', api)
+        self.assertIn('Privileged pending OIDC membership requires interactive approval', store)
+        self.assertIn('pending.stream().anyMatch(member -> !"viewer".equals(member.role())', store)
+        self.assertIn('identityExternalLegacyAdminRemoveConfirm', pending)
+        self.assertNotIn("member.role !== 'team_admin' ? (", pending)
+
     def test_complete_bilingual_strings_and_node_data_contract(self):
         locale = (FRONT / "src/i18n.ts").read_text()
         package = (FRONT / "package.json").read_text()
@@ -182,7 +201,8 @@ class IdentityConsoleContractTest(unittest.TestCase):
                     'identityRoleConflict', 'identityRoleAccessChanged',
                     'identityRoleReplaceWarning',
                     'identityExternalTitle', 'identityExternalIssuer', 'identityExternalSubject',
-                    'identityExternalVerifiedEmail', 'identityExternalAdd', 'identityExternalHint'):
+                    'identityExternalVerifiedEmail', 'identityExternalAdd', 'identityExternalHint',
+                    'identityExternalLegacyAdminRemoveConfirm'):
             with self.subTest(key=key):
                 self.assertEqual(2, len(re.findall(r'^\s*' + key + r':', locale, re.M)))
         self.assertIn('node --test tests/*.test.mjs', package)

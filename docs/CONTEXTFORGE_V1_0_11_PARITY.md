@@ -35,6 +35,10 @@
 | REST/OpenAPI, gRPC and A2A adapters | **Implemented foundation** | `OpenApiToolImportService`, `GrpcManagementApi`, `A2AManagementApi`; platform-specific behavior remains intentionally different |
 | Internationalization | **This PR adds** | Five-language **usage guides** (`en-US`, `zh-CN`, `ja-JP`, `ko-KR`, `zh-TW`); Simplified Chinese/English UI with Ant Design locale + type-checked dictionaries |
 
+## PR #54 GA authorization fence — pending exact-SHA CI
+
+Regular team member additions, initial team member lists and external pending OIDC enrollment now reject administrator role grants, including the legacy `owner` alias and batched mutations. Privileged user and role provisioning requires an interactive platform administrator; API Tokens remain usable for ordinary assignments. Existing OIDC `team_admin` pending records from previous versions are rejected during OIDC login **before** user creation or membership writes, and can be explicitly removed in the console by a team member manager. A new team's creator retains its initial administrator role through `teams.create`. This is a deliberate HTTP compatibility tightening, separate from the privileged interactive administrator transfer flow; verify the new exact HEAD before marking this as released. The Java store's trusted internal seed methods remain callable and are not a global database invariant. Full ContextForge administrative parity is still incomplete.
+
 ## Recommended priority (not automatically implemented)
 
 1. **P0: Authorization/conformance.** Isolate per-caller OAuth status and tool lookup caches; validate remote schema refs and tool input schemas on every execution path; test TLS/mTLS claims and SSO account-link security boundaries. Fail-closed defaults are mandatory.
