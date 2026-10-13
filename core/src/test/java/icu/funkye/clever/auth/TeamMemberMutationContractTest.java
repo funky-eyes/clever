@@ -192,8 +192,8 @@ class TeamMemberMutationContractTest {
 
         GatewayRequest invalid = new GatewayRequest("POST", path, null,
                 Map.of("authorization", List.of("Bearer " + token)),
-                "{\"issuer\":\"https://login.example.com/oidc\",\"subject\":\"person-123\","
-                        + "\"verified_email\":\"person@example.com\",\"role\":\"viewer\"}"
+                ("{\"issuer\":\"https://login.example.com/oidc\",\"subject\":\"person-123\","
+                        + "\"verified_email\":\"person@example.com\",\"role\":\"viewer\"}")
                         .getBytes(StandardCharsets.UTF_8), null);
         GatewayResponse rejected = add.handler().handle(invalid.withPathParams(add.pathParams()));
         assertThat(rejected.status()).isEqualTo(400);
