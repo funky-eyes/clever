@@ -109,9 +109,13 @@ acceptance, the archives and released SHA-256 manifests are verified again.
 
 **Legal/public GA blocker:** the Clever repository currently has no root
 LICENSE/NOTICE, while Seata explicitly distributes legal files. We must not
-assume or fabricate the project's chosen license. Add approved LICENSE and
-the applicable third-party notices before public release; --release-grade
-fails closed unless both approved LICENSE and NOTICE exist. Internal candidate packaging may
+assume or fabricate the project's chosen license. Add reviewed LICENSE and
+the applicable third-party notices before public release; `--release-grade`
+fails closed unless both LICENSE and NOTICE exist. Before publishing, run
+`scripts/verify_release_legal.py --release-grade` with both reviewer-approved
+SHA-256 digests against every exact-candidate tarball; see
+`docs/GA_RELEASE_LEGAL_GATE.md`. A Draft RC built without legal files cannot
+later be promoted just by adding legal files to the Git tree. Internal candidate packaging may
 continue without claiming public GA readiness.
 
 A successful JVM-only Release Candidate never authorizes AOT GA. AOT must

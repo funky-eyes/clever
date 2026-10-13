@@ -54,11 +54,18 @@ under `bin/`, without requiring a Java runtime. See
 commands. Distribution assembly never rebuilds release binaries and cannot
 substitute for the independent JVM or Native Image smoke.
 
-The package format is currently an internal release candidate capability;
-official publication additionally requires an approved Clever LICENSE and
-NOTICE covering applicable dependencies. Neither Seata's NOTICE nor its third-party licenses
-automatically apply to Clever. The `--release-grade` packaging mode enforces
-that at least the root LICENSE exists before public issuance.
+The package format is currently an internal release candidate capability.
+**Public JVM GA** requires the project's reviewed LICENSE and NOTICE, including
+applicable dependency attribution, in the frozen source tree and the *exact*
+JVM archive. Neither Seata's NOTICE nor its license is a substitute.
+The `--release-grade` packaging mode checks legal-file presence, and the
+independent `scripts/verify_release_legal.py --release-grade` checks both
+reviewer-approved SHA-256 digests and packaged bytes. See
+[GA legal release gate](GA_RELEASE_LEGAL_GATE.md) for the JVM-only command
+(`--expected-archive-count 1`) and required human approvals.
+Draft JVM RCs may be created while approval is pending but **must not** be
+published; adding legal files after the RC changes its source tree and
+requires a **fresh exact-SHA RC**, not repackaging old binary evidence.
 
 ## Artifacts and promotion
 

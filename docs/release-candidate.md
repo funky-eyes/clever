@@ -174,7 +174,16 @@ git push origin "refs/tags/v$VERSION"
 
 Publish both deployment tarballs (JVM and AOT), plus exact raw JAR, Native binary tarball,
 candidate manifest and checksum evidence, from the successful RC workflow.
-Only publish with the project's approved LICENSE and NOTICE included; otherwise
-keep the RC assets as Draft and do not declare public GA. Verify `release-checksums.sha256` before publication.
+Only publish with the project's **reviewed** LICENSE and NOTICE included
+in the exact canonical source tree and **both** deployment archives. Before
+publication, independently re-download the six Draft assets, verify
+`release-checksums.sha256`, run `scripts/verify_release_legal.py` with
+`--release-grade --expected-archive-count 2`, supply the two approved SHA-256
+digests, and retain the JSON evidence. See
+[GA legal release gate](GA_RELEASE_LEGAL_GATE.md).
+Both RC workflows allow an unpublished Draft without legal approval, but never
+interpret such a green Draft as public GA authorization. Adding LICENSE/NOTICE
+after building an RC changes the exact source tree/archive identity and
+requires a **fresh exact-SHA candidate run**, not a post-hoc GA promotion.
 
 Do not run a second package/native-image build to create GA binaries. A rebuilt artifact is a different candidate and must go through the full RC gate again.
