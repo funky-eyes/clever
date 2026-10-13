@@ -10,6 +10,7 @@ import zhCN from 'antd/locale/zh_CN';
 import { resolveLocale, translate, type ConsoleLocale, type MessageKey } from './i18n';
 import { AuditPage } from './pages/AuditPage';
 import { IdentityPage } from './pages/IdentityPage';
+import { SessionsPage } from './pages/SessionsPage';
 import './style.css';
 
 type Visibility = 'public' | 'private' | 'team';
@@ -36,7 +37,7 @@ function Console({ locale, onLocaleChange }: {
   const visibility = Form.useWatch('visibility', createForm);
   const [token, setToken] = useState('');
   const [gateways, setGateways] = useState<Gateway[]>([]);
-  const [activeSection, setActiveSection] = useState<'gateways' | 'audit' | 'identity'>('gateways');
+  const [activeSection, setActiveSection] = useState<'gateways' | 'audit' | 'identity' | 'sessions'>('gateways');
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<Status>({ type: 'info', key: 'authIntro' });
 
@@ -62,6 +63,13 @@ function Console({ locale, onLocaleChange }: {
     }
     return body;
   }, [token, t]);
+
+  const onCurrentRevoked = useCallback(() => {
+    setToken('');
+    setGateways([]);
+    setActiveSection('gateways');
+    setStatus({ type: 'info', key: 'sessionsCurrentRevoked' });
+  }, []);
 
   const refresh = useCallback(async () => {
     setBusy(true);
@@ -228,12 +236,13 @@ function Console({ locale, onLocaleChange }: {
         </Card>
         <Tabs className="console-navigation" activeKey={activeSection}
           onChange={key => {
-            if (key === 'gateways' || key === 'audit' || key === 'identity') setActiveSection(key);
+            if (key === 'gateways' || key === 'audit' || key === 'identity' || key === 'sessions') setActiveSection(key);
           }}
           items={[
             { key: 'gateways', label: t('navGateways') },
             { key: 'audit', label: t('navAudit'), disabled: !token },
-            { key: 'identity', label: t('navIdentity'), disabled: !token }
+            { key: 'identity', label: t('navIdentity'), disabled: !token },
+            { key: 'sessions', label: t('navSessions'), disabled: !token }
           ]} />
         {activeSection === 'gateways' ? (
           <>
@@ -279,8 +288,11 @@ function Console({ locale, onLocaleChange }: {
           </>
         ) : activeSection === 'audit' ? (
           <AuditPage api={api} authenticated={Boolean(token)} locale={locale} t={t} />
-        ) : (
+        ) : activeSection === 'identity' ? (
           <IdentityPage api={api} authenticated={Boolean(token)} locale={locale} t={t} />
+        ) : (
+          <SessionsPage api={api} authenticated={Boolean(token)} locale={locale} t={t}
+            onCurrentRevoked={onCurrentRevoked} />
         )}
         <Alert showIcon type={status.type} message={status.key ? t(status.key) : status.text ?? ''} />
       </Layout.Content>

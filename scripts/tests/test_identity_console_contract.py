@@ -39,7 +39,8 @@ class IdentityConsoleContractTest(unittest.TestCase):
         self.assertIn("import { IdentityPage }", main)
         self.assertIn("{ key: 'identity', label: t('navIdentity'), disabled: !token }", main)
         self.assertIn("<IdentityPage api={api}", main)
-        self.assertEqual(3, main.count("setActiveSection('gateways')"))
+        # Login, credential replacement, manual clear and current-session revocation all reset navigation.
+        self.assertEqual(4, main.count("setActiveSection('gateways')"))
 
     def test_team_membership_capability_isolation_and_safe_role_contract(self):
         api = (ROOT / "core/src/main/java/icu/funkye/clever/auth/IdentityAdminApi.java").read_text()
