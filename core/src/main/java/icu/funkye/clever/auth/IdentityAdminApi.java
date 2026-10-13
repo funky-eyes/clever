@@ -52,6 +52,8 @@ public final class IdentityAdminApi {
         router.get("/teams/{id}/members", secure("teams.read", this::listMembers));
         router.post("/teams/{id}/members", secure("teams.manage_members", AuditAction.UPDATE, "team", this::addMembers));
         router.delete("/teams/{id}/members/{user}", secure("teams.manage_members", AuditAction.UPDATE, "team", this::removeMember));
+        router.put("/teams/{id}/members/{user}/role",
+                secure("teams.manage_members", AuditAction.UPDATE, "team", this::replaceMemberRole));
         router.get("/teams/{id}/external-members", secure("teams.read", this::listExternalMembers));
         router.post("/teams/{id}/external-members",
                 secure("teams.manage_members", AuditAction.UPDATE, "team", this::addExternalMember));
@@ -215,6 +217,22 @@ public final class IdentityAdminApi {
         for (TeamMemberRecord member : added) members.add(memberJson(member));
         ObjectNode response = JSON.createObjectNode(); response.set("members", members); response.put("total", members.size());
         return GatewayResponse.json(200, response.toString());
+    }
+
+    private GatewayResponse replaceMemberRole(GatewayRequest request) throws Exception {
+        String teamId = request.pathParam("id");
+        if (!hasTeamPermission(request.principal(), "teams.manage_members", teamId)) {
+            return error(403, "Missing permission for team scope");
+        }
+        ObjectNode body = objectBody(request);
+        if (body.size() != 2 || !body.has("role") || !body.has("expected_role")) {
+            throw new IllegalArgumentException("role and expected_role are required");
+        }
+        String nextRole = requiredText(body, "role");
+        String expectedRole = requiredText(body, "expected_role");
+        TeamMemberRecord updated = identities.replaceTeamMemberRole(
+                teamId, request.pathParam("user"), expectedRole, nextRole);
+        return GatewayResponse.json(200, memberJson(updated).toString());
     }
 
     private GatewayResponse removeMember(GatewayRequest request) throws Exception {

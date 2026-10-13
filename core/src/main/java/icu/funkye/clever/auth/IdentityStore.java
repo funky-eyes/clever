@@ -21,6 +21,15 @@ public interface IdentityStore {
     /** Add or update members and return only records referenced by the request, not the whole team. */
     List<TeamMemberRecord> addTeamMembers(String teamId, List<MemberSeed> members) throws Exception;
     boolean removeTeamMember(String teamId, String userId) throws Exception;
+    /**
+     * Atomically replace ordinary team roles with one viewer/developer grant.
+     * Implementations must lock the membership, compare the expected displayed role, and preserve global roles.
+     * A default preserves compatibility for alternate IdentityStore providers that do not support replacement.
+     */
+    default TeamMemberRecord replaceTeamMemberRole(String teamId, String userId,
+                                                   String expectedRole, String nextRole) throws Exception {
+        throw new UnsupportedOperationException("Atomic team role replacement is not supported");
+    }
     List<PendingExternalTeamMemberRecord> listPendingExternalTeamMembers(String teamId) throws Exception;
     PendingExternalTeamMemberRecord addPendingExternalTeamMember(String teamId, PendingExternalMemberSeed member) throws Exception;
     boolean removePendingExternalTeamMember(String teamId, String pendingMemberId) throws Exception;

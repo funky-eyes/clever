@@ -315,6 +315,74 @@ public final class JdbcIdentityStore implements IdentityStore {
         });
     }
 
+    /**
+     * Serializes a role replacement against member removal, legacy grant and OIDC materialization using the
+     * membership row. A stale expected role fails closed rather than overwriting another administrator's change.
+     * Existing team_admin or unknown grants must be handled by an explicitly reviewed privileged flow.
+     */
+    @Override
+    public TeamMemberRecord replaceTeamMemberRole(String teamId, String userId,
+                                                  String expectedRole, String nextRole) throws Exception {
+        requireOrdinaryTeamRole(expectedRole);
+        requireOrdinaryTeamRole(nextRole);
+        if (userId == null || userId.isBlank()) throw new IllegalArgumentException("user id is required");
+        return inTransaction(connection -> {
+            requireTeam(connection, teamId);
+            if (!lockMembership(connection, teamId, userId)) {
+                throw new IdentityConflictException("Team membership has changed; refresh before updating the role");
+            }
+            Set<String> existing = new LinkedHashSet<>();
+            try (PreparedStatement ps = connection.prepareStatement(
+                    "SELECT role_name FROM clever_user_role WHERE user_id=? AND scope_type=? AND scope_id=?")) {
+                ps.setString(1, userId);
+                ps.setString(2, RoleCatalog.Scope.TEAM.name());
+                ps.setString(3, teamId);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) existing.add(rs.getString("role_name"));
+                }
+            }
+            if (existing.stream().anyMatch(role -> !"viewer".equals(role) && !"developer".equals(role))) {
+                throw new IdentityConflictException("Elevated team roles require a separate privileged review");
+            }
+            String current = existing.contains("developer") ? "developer" : "viewer";
+            if (!current.equals(expectedRole)) {
+                throw new IdentityConflictException("Team role has changed; refresh before updating");
+            }
+            if (!(existing.size() == 1 && existing.contains(nextRole))) {
+                try (PreparedStatement ps = connection.prepareStatement(
+                        "DELETE FROM clever_user_role WHERE user_id=? AND scope_type=? AND scope_id=?")) {
+                    ps.setString(1, userId);
+                    ps.setString(2, RoleCatalog.Scope.TEAM.name());
+                    ps.setString(3, teamId);
+                    ps.executeUpdate();
+                }
+                ensureRoleAssignment(connection, userId, nextRole, RoleCatalog.Scope.TEAM, teamId);
+            }
+            return findMemberWithRole(connection, teamId, userId, nextRole);
+        });
+    }
+
+    private static TeamMemberRecord findMemberWithRole(Connection connection, String teamId,
+                                                       String userId, String role) throws SQLException {
+        try (PreparedStatement ps = connection.prepareStatement(
+                "SELECT u.username,u.email,tm.created_at FROM clever_team_member tm "
+                        + "JOIN clever_user u ON u.id=tm.user_id WHERE tm.team_id=? AND tm.user_id=?")) {
+            ps.setString(1, teamId);
+            ps.setString(2, userId);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) throw new IllegalStateException("Updated team membership disappeared");
+                return new TeamMemberRecord(teamId, userId, rs.getString("username"),
+                        rs.getString("email"), role, rs.getLong("created_at"));
+            }
+        }
+    }
+
+    private static void requireOrdinaryTeamRole(String role) {
+        if (!"viewer".equals(role) && !"developer".equals(role)) {
+            throw new IllegalArgumentException("Only viewer or developer team roles can be replaced here");
+        }
+    }
+
     @Override
     public List<PendingExternalTeamMemberRecord> listPendingExternalTeamMembers(String teamId) throws Exception {
         try (Connection connection = dataSource.getConnection()) {
@@ -379,7 +447,7 @@ public final class JdbcIdentityStore implements IdentityStore {
             requireUser(connection, userId);
             if (scope == RoleCatalog.Scope.TEAM) {
                 requireTeam(connection, scopeId);
-                if (!isMember(connection, scopeId, userId)) {
+                if (!lockMembership(connection, scopeId, userId)) {
                     throw new IllegalArgumentException("User must be a team member before a team-scoped role can be assigned");
                 }
             }
@@ -449,6 +517,9 @@ public final class JdbcIdentityStore implements IdentityStore {
         if (user == null) user = findByLogin(connection, seed.identifier()).orElse(null);
         if (user == null) throw new IllegalArgumentException("Unknown team member: " + seed.identifier());
         addMembership(connection, teamId, user.id());
+        if (!lockMembership(connection, teamId, user.id())) {
+            throw new IllegalStateException("Team membership disappeared before role assignment");
+        }
         ensureRoleAssignment(connection, user.id(), seed.role(), RoleCatalog.Scope.TEAM, teamId);
         return user.id();
     }
@@ -563,6 +634,9 @@ public final class JdbcIdentityStore implements IdentityStore {
             throws SQLException {
         for (PendingExternalTeamMemberRecord member : pending) {
             addMembership(connection, member.teamId(), userId);
+            if (!lockMembership(connection, member.teamId(), userId)) {
+                throw new IllegalStateException("Pending external membership disappeared before role assignment");
+            }
             ensureRoleAssignment(connection, userId, member.role(), RoleCatalog.Scope.TEAM, member.teamId());
             try (PreparedStatement ps = connection.prepareStatement(
                     "DELETE FROM clever_pending_external_team_member WHERE id=?")) {
