@@ -24,6 +24,8 @@ export type TeamMemberRecord = {
   email?: string | null;
   role: string;
   joined_at: number;
+  /** Server-authenticated, per-member, interactive-only admin handoff capability. */
+  can_transfer_admin?: boolean;
 };
 export type AssignableTeamRole = 'viewer' | 'developer';
 function object(value: unknown): value is Record<string, unknown> {
@@ -94,6 +96,7 @@ export function readTeamMembers(response: unknown, teamId: string): TeamMemberRe
         && typeof row.username === 'string' && row.username.length > 0
         && optionalText(row.email)
         && typeof row.role === 'string' && row.role.length > 0
+        && optionalBoolean(row.can_transfer_admin)
         && positiveTime(row.joined_at))) {
     throw new TypeError('Invalid team membership API response');
   }
@@ -122,6 +125,19 @@ export function replaceTeamMemberRolePayload(fields: {
     throw new TypeError('Only ordinary team roles can be replaced');
   }
   return { expected_role: fields.expected_role, role: fields.role };
+}
+
+/**
+ * POST /teams/{id}/admin-transfer is independent of the ordinary role editor.
+ * Only server-authorized interactive administrators may call it.
+ */
+export function transferTeamAdminPayload(fields: { from_user_id: string; to_user_id: string }) {
+  const fromId = fields.from_user_id?.trim();
+  const toId = fields.to_user_id?.trim();
+  if (!fromId || !toId || fromId === toId || fromId.length > 256 || toId.length > 256) {
+    throw new TypeError('Administrator transfer requires two distinct user IDs');
+  }
+  return { from_user_id: fromId, to_user_id: toId };
 }
 
 /** Pending external assignments are identity-provider-scoped; they are not local-user invitations. */

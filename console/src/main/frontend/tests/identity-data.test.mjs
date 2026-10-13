@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   addTeamMemberPayload, newUserPayload, pendingExternalPayload, replaceTeamMemberRolePayload,
+  transferTeamAdminPayload,
   readPendingExternalMembers, readTeamMembers, readTeams, readUsers, reconcileSelectedTeam,
 } from '../src/identity-data.ts';
 
@@ -133,4 +134,34 @@ test('selected-team reconciliation uses fresh authoritative capabilities and clo
   assert.equal(reconcileSelectedTeam(previouslyGranted, [{ ...team, id: 'another' }]), null);
   assert.equal(reconcileSelectedTeam(null, [previouslyGranted]), null);
   assert.deepEqual(reconcileSelectedTeam(nowReadOnly, [previouslyGranted]), previouslyGranted);
+});
+
+test('per-member administrator transfer capability is typed and never inferred from role alone', () => {
+  const admin = { team_id: team.id, user_id: 'u-admin', username: 'owner',
+    role: 'team_admin', joined_at: 1700000000000, can_transfer_admin: true };
+  const readonly = { ...admin, can_transfer_admin: false };
+  assert.deepEqual(readTeamMembers([admin], team.id), [admin]);
+  assert.deepEqual(readTeamMembers([readonly], team.id), [readonly]);
+  assert.deepEqual(readTeamMembers([{ ...admin, can_transfer_admin: undefined }], team.id),
+    [{ ...admin, can_transfer_admin: undefined }]);
+  for (const invalid of [
+    { ...admin, can_transfer_admin: 'true' },
+    { ...admin, can_transfer_admin: 1 },
+    { ...admin, team_id: 'another-team' },
+  ]) assert.throws(() => readTeamMembers([invalid], team.id), TypeError);
+});
+
+test('administrator handoff payload requires two distinct immutable user identifiers', () => {
+  assert.deepEqual(transferTeamAdminPayload({
+    from_user_id: ' owner-id ', to_user_id: 'successor-id ',
+  }), { from_user_id: 'owner-id', to_user_id: 'successor-id' });
+  for (const invalid of [
+    { from_user_id: '', to_user_id: 'next' },
+    { from_user_id: 'owner', to_user_id: 'owner' },
+    { from_user_id: 'owner', to_user_id: ' ' },
+    { from_user_id: 'x'.repeat(257), to_user_id: 'target' },
+    { from_user_id: 'source', to_user_id: 'y'.repeat(257) },
+    { from_user_id: null, to_user_id: 'target' },
+    { from_user_id: 'source', to_user_id: null },
+  ]) assert.throws(() => transferTeamAdminPayload(invalid), TypeError);
 });

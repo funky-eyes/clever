@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Alert, Button, Collapse, Form, Input, Modal, Popconfirm, Select, Space, Table, Tag, Typography } from 'antd';
 import type { TableProps } from 'antd';
 import {
-  addTeamMemberPayload, readTeamMembers, replaceTeamMemberRolePayload,
+  addTeamMemberPayload, readTeamMembers, replaceTeamMemberRolePayload, transferTeamAdminPayload,
   type AssignableTeamRole, type TeamMemberRecord, type TeamRecord,
 } from '../identity-data';
 import type { ConsoleLocale, MessageKey } from '../i18n';
@@ -30,6 +30,8 @@ export function TeamMembersModal({ api, team, locale, t, onClose, onChanged }: P
   const [members, setMembers] = useState<TeamMemberRecord[]>([]);
   const [roleTarget, setRoleTarget] = useState<TeamMemberRecord | null>(null);
   const [requestedRole, setRequestedRole] = useState<AssignableTeamRole>('viewer');
+  const [transferSource, setTransferSource] = useState<TeamMemberRecord | null>(null);
+  const [transferTargetId, setTransferTargetId] = useState<string | undefined>();
   const [permissionInvalidated, setPermissionInvalidated] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -42,7 +44,10 @@ export function TeamMembersModal({ api, team, locale, t, onClose, onChanged }: P
   const canManage = team.can_manage_members === true && loaded && !permissionInvalidated;
 
   useEffect(() => {
-    if (team.can_manage_members !== true) setRoleTarget(null);
+    if (team.can_manage_members !== true) {
+      setRoleTarget(null);
+      setTransferSource(null);
+    }
   }, [team.can_manage_members]);
 
   useEffect(() => {
@@ -50,6 +55,7 @@ export function TeamMembersModal({ api, team, locale, t, onClose, onChanged }: P
     lifecycle.current = controller;
     setMembers([]);
     setLoaded(false);
+    setTransferSource(null);
     setBusy(false);
     setError(null);
     setLoading(true);
@@ -161,6 +167,50 @@ export function TeamMembersModal({ api, team, locale, t, onClose, onChanged }: P
     }
   }
 
+  async function transferAdmin() {
+    const signal = lifecycle.current?.signal;
+    if (!canManage || busy || !transferSource || !transferTargetId || !signal || signal.aborted
+        || transferSource.can_transfer_admin !== true
+        || !members.some(member => member.user_id === transferSource.user_id
+          && member.role === 'team_admin' && member.can_transfer_admin === true)
+        || !members.some(member => member.user_id === transferTargetId
+          && (member.role === 'viewer' || member.role === 'developer'))) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api('/teams/' + encodeURIComponent(team.id) + '/admin-transfer', {
+        method: 'POST', signal,
+        body: JSON.stringify(transferTeamAdminPayload({
+          from_user_id: transferSource.user_id, to_user_id: transferTargetId,
+        })),
+      });
+      if (signal.aborted) return;
+      setTransferSource(null);
+      setTransferTargetId(undefined);
+      setNotice('identityAdminTransferred');
+      setRevision(value => value + 1);
+      onChanged();
+    } catch (reason) {
+      if (signal.aborted) return;
+      if (isApiHttpErrorStatus(reason, 409)) {
+        setTransferSource(null);
+        setNotice('identityRoleConflict');
+        setRevision(value => value + 1);
+        onChanged();
+      } else if (isApiHttpErrorStatus(reason, 403)) {
+        setTransferSource(null);
+        setPermissionInvalidated(true);
+        setNotice('identityRoleAccessChanged');
+        setRevision(value => value + 1);
+        onChanged();
+      } else {
+        setError(reason instanceof Error ? reason.message : String(reason));
+      }
+    } finally {
+      if (!signal.aborted) setBusy(false);
+    }
+  }
+
   const columns: TableProps<TeamMemberRecord>['columns'] = [
     {
       title: t('identityUsername'), key: 'username',
@@ -200,8 +250,20 @@ export function TeamMembersModal({ api, team, locale, t, onClose, onChanged }: P
             <Button size="small" danger disabled={busy}>{t('identityRemoveMember')}</Button>
           </Popconfirm>
         </Space>
+      ) : member.role === 'team_admin' && member.can_transfer_admin === true ? (
+        <Button size="small" disabled={busy} onClick={() => {
+          setTransferSource(member);
+          setTransferTargetId(undefined);
+          setNotice(null);
+          setError(null);
+        }}>{t('identityTransferAdmin')}</Button>
       ) : null,
   });
+
+  const successorOptions = members
+    .filter(member => member.user_id !== transferSource?.user_id
+      && (member.role === 'viewer' || member.role === 'developer'))
+    .map(member => ({ label: member.username, value: member.user_id }));
 
   return (
     <Modal title={t('identityMemberList') + ' · ' + team.name}
@@ -260,6 +322,21 @@ export function TeamMembersModal({ api, team, locale, t, onClose, onChanged }: P
             { value: 'viewer', label: t('identityRoleViewer') },
             { value: 'developer', label: t('identityRoleDeveloper') },
           ]} />
+      </Modal>
+      <Modal title={t('identityTransferAdmin')} open={transferSource !== null}
+        destroyOnHidden confirmLoading={busy}
+        okText={t('identityTransferAdmin')}
+        okButtonProps={{ danger: true, disabled: !canManage || !transferTargetId || successorOptions.length === 0 }}
+        onOk={() => { void transferAdmin(); }}
+        onCancel={() => { if (!busy) setTransferSource(null); }}>
+        {error && <Alert type="error" showIcon message={error} className="identity-error" />}
+        <Typography.Paragraph>{t('identityTransferAdminWarning')}</Typography.Paragraph>
+        {successorOptions.length === 0 && <Alert type="info" showIcon
+          message={t('identityNoSuccessor')} className="identity-error" />}
+        <Select<string> value={transferTargetId} style={{ width: '100%' }}
+          placeholder={t('identityTransferTarget')}
+          onChange={setTransferTargetId}
+          options={successorOptions} />
       </Modal>
     </Modal>
   );

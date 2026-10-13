@@ -139,6 +139,34 @@ class IdentityConsoleContractTest(unittest.TestCase):
         self.assertNotIn('sessionStorage', error)
         self.assertTrue((FRONT / "tests/api-error.test.mjs").is_file())
 
+    def test_last_team_administrator_is_protected_with_interactive_handoff(self):
+        api = (ROOT / "core/src/main/java/icu/funkye/clever/auth/IdentityAdminApi.java").read_text()
+        jdbc = (ROOT / "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcIdentityStore.java").read_text()
+        interface = (ROOT / "core/src/main/java/icu/funkye/clever/auth/IdentityStore.java").read_text()
+        modal = (FRONT / "src/pages/TeamMembersModal.tsx").read_text()
+        data = (FRONT / "src/identity-data.ts").read_text()
+        self.assertIn('router.post("/teams/{id}/admin-transfer"', api)
+        self.assertIn('principal.managementSession()', api)
+        self.assertIn('fromUserId.equals(principal.subject())', api)
+        self.assertIn('can_transfer_admin', api)
+        self.assertIn('identities.removeTeamMemberPreservingAdmin', api)
+        self.assertIn('identities.transferTeamAdministrator', api)
+        self.assertIn('lockTeamForAdminMutation(connection, teamId)', jdbc)
+        self.assertIn('teamAdminCount(connection, teamId) <= 1', jdbc)
+        self.assertIn('Cannot remove the last team administrator', jdbc)
+        self.assertIn('ensureRoleAssignment(connection, toUserId, "team_admin"', jdbc)
+        self.assertIn('removeTeamMemberPreservingAdmin(', interface)
+        self.assertIn('transferTeamAdministrator(', interface)
+        self.assertIn('member.can_transfer_admin === true', modal)
+        self.assertIn('transferTeamAdminPayload({', modal)
+        self.assertIn("method: 'POST'", modal)
+        self.assertIn('admin-transfer', modal)
+        self.assertIn('optionalBoolean(row.can_transfer_admin)', data)
+        self.assertIn('fromId === toId', data)
+        self.assertIn('selected.role === \'team_admin\'', modal)
+        self.assertNotIn('localStorage', modal)
+        self.assertNotIn('sessionStorage', modal)
+
     def test_complete_bilingual_strings_and_node_data_contract(self):
         locale = (FRONT / "src/i18n.ts").read_text()
         package = (FRONT / "package.json").read_text()
@@ -149,6 +177,8 @@ class IdentityConsoleContractTest(unittest.TestCase):
                     'identityViewMembers', 'identityMemberList', 'identityMemberRole',
                     'identityAddMember', 'identityRemoveMember', 'identityMembersReadOnly',
                     'identityChangeRole', 'identitySaveRole', 'identityRoleUpdated',
+                    'identityTransferAdmin', 'identityTransferTarget', 'identityTransferAdminWarning',
+                    'identityNoSuccessor', 'identityAdminTransferred',
                     'identityRoleConflict', 'identityRoleAccessChanged',
                     'identityRoleReplaceWarning',
                     'identityExternalTitle', 'identityExternalIssuer', 'identityExternalSubject',
