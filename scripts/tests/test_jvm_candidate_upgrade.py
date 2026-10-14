@@ -223,6 +223,92 @@ class UpgradeGateTest(unittest.TestCase):
                  "upgrade-candidate-remote-call", 22),
         ])
 
+    def test_historical_session_is_seeded_and_validated(self):
+        base = "https://127.0.0.1:18080"
+        valid = json.dumps({
+            "access_token": "header.payload.signature", "token_type": "bearer",
+            "token_use": "session", "expires_in": 3600,
+        }).encode()
+        listing = json.dumps({"sessions": [{"session_id": "historic", "current": True}]}).encode()
+        with (patch.object(gate, "session_post", return_value=(200, valid)) as post,
+              patch.object(gate, "http_response",
+                           side_effect=[(200, listing), (200, b"[]")]) as get):
+            token = gate.seed_old_session(object(), base, "release_admin", "test-secret")
+        self.assertEqual(token, ("header.payload.signature", "historic"))
+        self.assertEqual(post.call_args.kwargs["payload"],
+                         {"username": "release_admin", "password": "test-secret"})
+        self.assertEqual(get.call_args_list[0].args[1], base + "/auth/sessions")
+        for bad in ({"access_token": "opaque"}, {"token_use": "api"},
+                    {"token_type": "basic"}, {"token_type": None},
+                    {"expires_in": True}, {"expires_in": 1}):
+            malformed = json.loads(valid)
+            malformed.update(bad)
+            with patch.object(gate, "session_post",
+                              return_value=(200, json.dumps(malformed).encode())):
+                with self.assertRaises(gate.UpgradeEvidenceError):
+                    gate.seed_old_session(object(), base, "release_admin", "test-secret")
+
+    def test_historical_jti_requires_one_active_session_and_rejects_revoked(self):
+        base = "https://127.0.0.1:18080"
+        for listing in ({"sessions": []},
+                        {"sessions": [{"current": True}]},
+                        {"sessions": [{"session_id": "one", "current": True},
+                                      {"session_id": "two", "current": True}]}):
+            with patch.object(gate, "http_response",
+                              return_value=(200, json.dumps(listing).encode())):
+                with self.assertRaises(gate.UpgradeEvidenceError):
+                    gate.check_session_active(object(), base, "header.payload.signature")
+        good = json.dumps({"sessions": [{"session_id": "one", "current": True}]}).encode()
+        with patch.object(gate, "http_response",
+                          side_effect=[(200, good), (200, b"[]")]) as get:
+            self.assertEqual(
+                gate.check_session_active(object(), base, "header.payload.signature", "one"),
+                "one")
+        self.assertEqual(get.call_count, 2)
+        with patch.object(gate, "http_response",
+                          side_effect=[(200, good), (200, b"[]")]):
+            with self.assertRaisesRegex(gate.UpgradeEvidenceError, "JTI changed"):
+                gate.check_session_active(object(), base, "header.payload.signature", "different")
+        with (patch.object(gate, "session_post", return_value=(204, b"")) as logout,
+              patch.object(gate, "http_response",
+                           side_effect=[(401, b""), (401, b"")]) as get):
+            gate.revoke_upgraded_session(object(), base, "header.payload.signature")
+        self.assertEqual(logout.call_args.args[2], "/auth/logout")
+        self.assertEqual(get.call_count, 2)
+        with (patch.object(gate, "session_post", return_value=(204, b"")),
+              patch.object(gate, "http_response",
+                           side_effect=[(401, b""), (200, b"[]")])):
+            with self.assertRaisesRegex(gate.UpgradeEvidenceError, "still authorized"):
+                gate.revoke_upgraded_session(object(), base, "header.payload.signature")
+
+    def test_session_transport_rejects_redirect_mime_and_oversized_response(self):
+        base = "https://127.0.0.1:18080"
+        self.assertIsNone(gate.NoRedirects().redirect_request(
+            object(), None, 302, "found", {}, "https://untrusted.example/"))
+        class Response(BytesIO):
+            def __init__(self, *, status=200, mime="application/json",
+                         target=None, body=b'{"ok":true}'):
+                super().__init__(body)
+                self.status = status
+                self.headers = {"content-type": mime}
+                self.target = target or base + "/auth/login"
+            def geturl(self): return self.target
+        opener = Mock()
+        opener.open.return_value = Response()
+        status, _ = gate.session_post(opener, base, "/auth/login",
+                                     payload={"username": "admin", "password": "secret"})
+        self.assertEqual(status, 200)
+        sent = opener.open.call_args.args[0]
+        self.assertEqual(sent.get_method(), "POST")
+        self.assertEqual(sent.full_url, base + "/auth/login")
+        for kwargs in ({"target": "https://untrusted.example/login"},
+                       {"mime": "text/html"},
+                       {"body": b"x" * (gate.MAX_JSON_BYTES + 1)}):
+            with self.subTest(kwargs=list(kwargs)):
+                opener.open.return_value = Response(**kwargs)
+                with self.assertRaises(gate.UpgradeEvidenceError):
+                    gate.session_post(opener, base, "/auth/login", payload={})
+
     def env(self, root):
         cert = root / "cert.pem"
         key = root / "key.pem"
@@ -232,12 +318,16 @@ class UpgradeGateTest(unittest.TestCase):
             "CLEVER_DB_DIALECT": "mysql", "CLEVER_DB_USER": "root",
             "CLEVER_DB_PASSWORD": "secret", "CLEVER_DB_URL": gate.UPGRADE_DB_URL,
             "CLEVER_AUTH_REQUIRED": "true", "CLEVER_MANAGEMENT_BOOTSTRAP_TOKEN": "token",
+            "CLEVER_JWT_SECRET": "test-reproduction-jwt-secret",
+            "CLEVER_BOOTSTRAP_ADMIN_USERNAME": "release_smoke_admin",
+            "CLEVER_BOOTSTRAP_ADMIN_PASSWORD": "dummy-test-password",
             "CLEVER_PORT": "18080", "CLEVER_SMOKE_BASE_URL": "https://127.0.0.1:18080",
             "CLEVER_TLS_CERT": str(cert), "CLEVER_TLS_KEY": str(key),
             "GH_TOKEN": "fake-secret", "RUNNER_TEMP": str(root),
         }
 
-    def exercise_two_builds(self, *, altered_rows=False, lost_history=False):
+    def exercise_two_builds(self, *, altered_rows=False, lost_history=False,
+                            restart_history_drift=False, restart_rows_drift=False):
         class FakeProcess:
             def __init__(self): self.exit_code = None; self.terminated = False
             def poll(self): return self.exit_code
@@ -261,7 +351,13 @@ class UpgradeGateTest(unittest.TestCase):
                        ["core:1", "core:2", "oauth:1"]]
             loss = [["gateway:id-1:upgrade_candidate_gateway", "tool:id-2:upgrade_candidate_tool"],
                     ["core:2", "oauth:1"]]
-            snapshots = [tuple(entries), tuple(altered if altered_rows else loss if lost_history else entries)]
+            upgraded = [entries[0], ["core:1", "core:2", "oauth:1", "new-module:1"]]
+            restart_rows = altered[0] if restart_rows_drift else upgraded[0]
+            restart_history = (upgraded[1] + ["new-module:2"]
+                               if restart_history_drift else upgraded[1])
+            snapshots = [tuple(entries),
+                         tuple(altered if altered_rows else loss if lost_history else upgraded),
+                         (restart_rows, restart_history)]
             processes = []
             commands = []
             def fake_spawn(args, **kwargs):
@@ -280,6 +376,10 @@ class UpgradeGateTest(unittest.TestCase):
                   patch.object(gate, "snapshot", side_effect=snapshots),
                   patch.object(gate, "post_json") as seed,
                   patch.object(gate, "verify_authorization_and_fixtures") as verify,
+                  patch.object(gate, "seed_old_session",
+                               return_value=("historic.payload.signature", "original-jti")) as login,
+                  patch.object(gate, "check_session_active") as active,
+                  patch.object(gate, "revoke_upgraded_session") as revoked,
                   patch.object(gate, "check_port_absent") as port,
                   patch.object(gate, "validate_base_url"),
                   patch.object(gate.ssl, "create_default_context", return_value=None),
@@ -288,19 +388,30 @@ class UpgradeGateTest(unittest.TestCase):
                   patch.object(gate, "ThreadingHTTPServer", return_value=FakeServer()),
                   patch.object(gate, "Thread", FakeThread),
                   patch.object(gate.subprocess, "Popen", side_effect=fake_spawn)):
-                if altered_rows or lost_history:
-                    expected = ("identity changed" if altered_rows else "Migration history lost")
-                    with self.assertRaisesRegex(gate.UpgradeEvidenceError, expected):
+                failed_before_restart = altered_rows or lost_history
+                expected_error = ("identity changed" if altered_rows else
+                                  "Migration history lost" if lost_history else
+                                  "Restart changed persisted identities or migration history"
+                                  if (restart_history_drift or restart_rows_drift) else None)
+                if expected_error:
+                    with self.assertRaisesRegex(gate.UpgradeEvidenceError, expected_error):
                         gate.upgrade(jar, root / "audit.log", "a" * 64)
                 else:
                     sha = gate.upgrade(jar, root / "audit.log", "a" * 64)
                     self.assertEqual(sha, hashlib.sha256(jar.read_bytes()).hexdigest())
-                self.assertEqual(port.call_count, 3)
+                phases = 2 if failed_before_restart else 3
+                self.assertEqual(port.call_count, phases + 1)
                 self.assertEqual(seed.call_count, 2)
-                self.assertEqual(verify.call_count, 1)
-            self.assertEqual(len(commands), 2)
+                self.assertEqual(verify.call_count, phases)
+                self.assertEqual(login.call_count, 1)
+                self.assertEqual(active.call_count, phases - 1)
+                self.assertEqual(active.call_args_list[0].args[-1], "original-jti")
+                self.assertEqual(revoked.call_count, 0 if expected_error else 1)
+            self.assertEqual(len(commands), phases)
             self.assertEqual(commands[0][0][:2], ["java", "-jar"])
             self.assertEqual(commands[1][0], ["java", "-jar", str(jar.resolve())])
+            if not failed_before_restart:
+                self.assertEqual(commands[2][0], commands[1][0])
             self.assertTrue(all(p.terminated for p in processes))
             self.assertTrue(all("GH_TOKEN" not in opts["env"] for _, opts in commands))
             self.assertFalse(list(root.glob("clever-prior-jvm-*")))
@@ -313,6 +424,12 @@ class UpgradeGateTest(unittest.TestCase):
 
     def test_lost_legacy_migration_history_fails_release(self):
         self.exercise_two_builds(lost_history=True)
+
+    def test_restart_changing_migration_history_blocks_release(self):
+        self.exercise_two_builds(restart_history_drift=True)
+
+    def test_restart_changing_persisted_catalog_blocks_release(self):
+        self.exercise_two_builds(restart_rows_drift=True)
 
     def test_workflow_calls_exact_upgrade_without_new_native_build(self):
         for filename in ("jvm-release-candidate.yml", "release-candidate.yml"):

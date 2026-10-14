@@ -6,7 +6,9 @@ b7cf117c...) creates MCP Gateway/Tool fixtures in an isolated MySQL schema.
 The *current* exact-candidate JVM is then booted against that SAME schema.
 It must retain the fixtures, stable database identity and migration history,
 reject unauthenticated management requests, and execute persisted Local and
-Federated MCP tools over authenticated TCP/TLS after the upgrade.
+Federated MCP tools over authenticated TCP/TLS after the upgrade. It also
+verifies that an old JWT session survives the upgrade and one current-binary
+restart, can be revoked afterwards, and that restart is migration-idempotent.
 
 This does NOT prove an older semantic-version binary/schema upgrades, or that
 schema downgrade/automatic rollback is supported. It is never daily CI.
@@ -49,6 +51,7 @@ UPGRADE_DB_URL = (
 GATEWAY_NAME = "upgrade_candidate_gateway"
 TOOL_NAME = "upgrade_candidate_tool"
 CONTAINER_ID = re.compile(r"^[a-f0-9]{12,64}$")
+SESSION_TOKEN = re.compile(r"^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$")
 MCP_META = {
     "io.modelcontextprotocol/protocolVersion": EXPECTED_PROTOCOL,
     "io.modelcontextprotocol/clientCapabilities": {},
@@ -57,6 +60,13 @@ MCP_META = {
 
 class UpgradeEvidenceError(ValueError):
     """Old-candidate identity, seeded schema or new-candidate evidence is invalid."""
+
+
+class NoRedirects(request.HTTPRedirectHandler):
+    """Never forward a bootstrap/JWT Bearer or password to a redirected host."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
 
 
 def verify_previous_release(metadata: dict) -> None:
@@ -271,6 +281,88 @@ def probe_mcp_call(opener, base: str, token: str, name: str,
         raise UpgradeEvidenceError(f"Post-upgrade MCP {name} failed execution continuity")
 
 
+def session_post(opener, base: str, suffix: str, *,
+                 token: str | None = None, payload: dict | None = None) -> tuple[int, bytes]:
+    """No redirects, bounded bodies, and exact loopback destination for auth POSTs."""
+    url = base + suffix
+    headers = {"Accept": "application/json"}
+    if token is not None:
+        headers["Authorization"] = "Bearer " + token
+    data = b"" if payload is None else json.dumps(
+        payload, separators=(",", ":")).encode("utf-8")
+    if payload is not None:
+        headers["Content-Type"] = "application/json"
+    req = request.Request(url, data=data, method="POST", headers=headers)
+    try:
+        response = opener.open(req, timeout=8)
+    except error.HTTPError as exc:
+        response = exc
+    with response:
+        if response.geturl() != url:
+            raise UpgradeEvidenceError("Upgrade session API redirected off loopback")
+        status = response.status
+        raw = response.read(MAX_JSON_BYTES + 1)
+        if len(raw) > MAX_JSON_BYTES:
+            raise UpgradeEvidenceError("Upgrade session API returned oversized body")
+        if status == 200 and "application/json" not in response.headers.get(
+                "content-type", "").lower():
+            raise UpgradeEvidenceError("Upgrade session API returned non-JSON success")
+    return status, raw
+
+
+def check_session_active(opener, base: str, token: str,
+                         expected_jti: str | None = None) -> str:
+    """Require a DB-backed active JTI and authorized management via the exact JWT."""
+    status, raw = http_response(opener, base + "/auth/sessions", token)
+    if status != 200:
+        raise UpgradeEvidenceError("Historical JWT session not active after binary transition")
+    body = strict_json(raw)
+    if not isinstance(body, dict) or not isinstance(body.get("sessions"), list):
+        raise UpgradeEvidenceError("Historical session listing is malformed")
+    current = [s for s in body["sessions"] if isinstance(s, dict)
+               and s.get("current") is True and isinstance(s.get("session_id"), str)
+               and bool(s["session_id"])]
+    if len(current) != 1:
+        raise UpgradeEvidenceError("Historical JWT session JTI is missing or ambiguous")
+    session_id = current[0]["session_id"]
+    if expected_jti is not None and session_id != expected_jti:
+        raise UpgradeEvidenceError("Historical JWT session JTI changed across binaries")
+    status, _ = http_response(opener, base + "/tools", token)
+    if status != 200:
+        raise UpgradeEvidenceError("Historical JWT no longer authorizes management")
+    return session_id
+
+
+def seed_old_session(opener, base: str, username: str, password: str) -> tuple[str, str]:
+    """Create one real historic-login session and prove it is stored before shutdown."""
+    status, raw = session_post(opener, base, "/auth/login",
+                               payload={"username": username, "password": password})
+    if status != 200:
+        raise UpgradeEvidenceError("Historical JVM bootstrap-admin login failed")
+    login = strict_json(raw)
+    if not isinstance(login, dict):
+        raise UpgradeEvidenceError("Historical JVM login returned a malformed response")
+    token = login.get("access_token")
+    token_type = login.get("token_type")
+    if (not isinstance(token, str) or SESSION_TOKEN.fullmatch(token) is None
+            or not isinstance(token_type, str) or token_type.lower() != "bearer"
+            or login.get("token_use") != "session"
+            or type(login.get("expires_in")) is not int or login["expires_in"] < 60):
+        raise UpgradeEvidenceError("Historical JVM login did not produce a valid JWT session")
+    return token, check_session_active(opener, base, token)
+
+
+def revoke_upgraded_session(opener, base: str, token: str) -> None:
+    """Logout must revoke the old JTI in the upgraded database immediately."""
+    status, _ = session_post(opener, base, "/auth/logout", token=token)
+    if status != 204:
+        raise UpgradeEvidenceError("Upgrade JWT logout failed")
+    for route in ("/auth/sessions", "/tools"):
+        status, _ = http_response(opener, base + route, token)
+        if status != 401:
+            raise UpgradeEvidenceError("Revoked historical JWT still authorized " + route)
+
+
 def wait_ready(process: subprocess.Popen, opener, base: str) -> None:
     deadline = time.monotonic() + 70
     while time.monotonic() < deadline:
@@ -316,7 +408,10 @@ def upgrade(new_jar: Path, log: Path, container: str,
         raise UpgradeEvidenceError("Upgrade must use the disposable MySQL service credentials")
     if (os.environ.get("CLEVER_DB_URL") != UPGRADE_DB_URL
             or os.environ.get("CLEVER_AUTH_REQUIRED") != "true"
-            or not os.environ.get("CLEVER_MANAGEMENT_BOOTSTRAP_TOKEN")):
+            or not os.environ.get("CLEVER_MANAGEMENT_BOOTSTRAP_TOKEN")
+            or not os.environ.get("CLEVER_JWT_SECRET")
+            or not os.environ.get("CLEVER_BOOTSTRAP_ADMIN_USERNAME")
+            or not os.environ.get("CLEVER_BOOTSTRAP_ADMIN_PASSWORD")):
         raise UpgradeEvidenceError("Upgrade must use exact isolated database and authentication")
     if (not new_jar.is_file() or new_jar.suffix != ".jar" or new_jar.is_symlink()
             or not os.environ.get("GH_TOKEN")):
@@ -340,7 +435,7 @@ def upgrade(new_jar: Path, log: Path, container: str,
         raise UpgradeEvidenceError("Old and new JARs must be distinct builds")
 
     client = request.build_opener(
-        request.ProxyHandler({}),
+        request.ProxyHandler({}), NoRedirects(),
         request.HTTPSHandler(context=ssl.create_default_context(cafile=str(cert))),
     )
     password = os.environ["CLEVER_DB_PASSWORD"]
@@ -360,9 +455,13 @@ def upgrade(new_jar: Path, log: Path, container: str,
         commands = [
             ("previous-candidate", ["java", "-jar", str(old_jar)], Path(td)),
             ("current-candidate", new_command, new_cwd),
+            ("current-candidate-restart", new_command, new_cwd),
         ]
         old_rows: list[str] | None = None
         old_history: list[str] | None = None
+        upgraded_rows: list[str] | None = None
+        upgraded_history: list[str] | None = None
+        historical_session: tuple[str, str] | None = None
         # The same one-tool MCP fixture used by the existing strict JVM smoke.
         check_port_absent(18081)
         with ThreadingHTTPServer(("127.0.0.1", 18081), UpgradeUpstreamHandler) as upstream:
@@ -397,14 +496,33 @@ def upgrade(new_jar: Path, log: Path, container: str,
                                     "transport": "streamable-http", "auth_type": "open",
                                     "visibility": "public",
                                 }, 200)
+                                # Prove the fixture works on the old binary BEFORE upgrade.
+                                verify_authorization_and_fixtures(client, base, token)
+                                historical_session = seed_old_session(
+                                    client, base,
+                                    os.environ["CLEVER_BOOTSTRAP_ADMIN_USERNAME"],
+                                    os.environ["CLEVER_BOOTSTRAP_ADMIN_PASSWORD"])
                                 old_rows, old_history = snapshot(container, password)
                             else:
                                 verify_authorization_and_fixtures(client, base, token)
+                                if historical_session is None:
+                                    raise UpgradeEvidenceError("No historical session was created")
+                                check_session_active(
+                                    client, base, historical_session[0], historical_session[1])
                                 new_rows, new_history = snapshot(container, password)
-                                if new_rows != old_rows:
-                                    raise UpgradeEvidenceError("Gateway/Tool SQL identity changed across builds")
-                                if not set(old_history or []).issubset(set(new_history)):
-                                    raise UpgradeEvidenceError("Migration history lost across candidate upgrade")
+                                if phase == "current-candidate":
+                                    if new_rows != old_rows:
+                                        raise UpgradeEvidenceError(
+                                            "Gateway/Tool SQL identity changed across builds")
+                                    if not set(old_history or []).issubset(set(new_history)):
+                                        raise UpgradeEvidenceError(
+                                            "Migration history lost across candidate upgrade")
+                                    upgraded_rows, upgraded_history = new_rows, new_history
+                                else:
+                                    if new_rows != upgraded_rows or new_history != upgraded_history:
+                                        raise UpgradeEvidenceError(
+                                            "Restart changed persisted identities or migration history")
+                                    revoke_upgraded_session(client, base, historical_session[0])
                             if process.poll() is not None:
                                 raise UpgradeEvidenceError("Upgrade candidate exited before acceptance")
                         finally:
@@ -420,8 +538,9 @@ def upgrade(new_jar: Path, log: Path, container: str,
                 daemon.join(timeout=5)
     print(f"JVM cross-build MySQL upgrade PASS: previous={PREVIOUS_SHA}; "
           f"old_jar_sha256={PREVIOUS_JAR_SHA256}; new_jar_sha256={new_digest}; "
-          "preserved Gateway/Tool identities, migration history, anonymous HTTP 401 "
-          "and authenticated Local/Federated MCP tool execution")
+          "preserved Gateway/Tool identities, migration history, anonymous HTTP 401, "
+          "authenticated Local/Federated MCP tool execution, historic JWT session "
+          "continuity and revocation, and restart migration idempotence")
     return new_digest
 
 
