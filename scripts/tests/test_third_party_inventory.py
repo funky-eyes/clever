@@ -175,5 +175,49 @@ class ReleaseInventoryWorkflowTest(unittest.TestCase):
                                 source.index("name: Package JVM release artifact"))
 
 
+    def test_rc_audit_report_is_preserved_without_changing_release_assets(self):
+        root = Path(__file__).resolve().parents[2]
+        if not (root / ".github/workflows/jvm-release-candidate.yml").is_file():
+            self.skipTest("release workflows present only in full checkout")
+        action = ("actions/upload-artifact@"
+                  "b7c566a772e6b6bfb58ed0dc250532a479d7789f")
+        for filename in ("jvm-release-candidate.yml", "release-candidate.yml"):
+            with self.subTest(filename=filename):
+                source = (root / ".github/workflows" / filename).read_text()
+                self.assertEqual(
+                    source.count("name: Preserve third-party audit evidence (not a GA asset)"), 1)
+                self.assertEqual(source.count("id: third_party_audit"), 1)
+                action_step = source.split(
+                    "      - name: Preserve third-party audit evidence (not a GA asset)", 1
+                )[1].split("\n      - name:", 1)[0]
+                self.assertIn(action, action_step)
+                self.assertIn("name: third-party-inventory-", action_step)
+                self.assertIn("steps.candidate.outputs.version", action_step)
+                self.assertIn("steps.candidate.outputs.sha", action_step)
+                self.assertIn("if-no-files-found: error", action_step)
+                self.assertIn("retention-days: 30", action_step)
+                for expected in (
+                    "clever-runtime-dependencies.json",
+                    "clever-third-party-inventory.json",
+                    "clever-third-party-inventory.sha256",
+                ):
+                    self.assertIn(expected, action_step)
+                self.assertNotIn("candidate-upload", action_step)
+                self.assertNotIn("release-artifacts/", action_step)
+                self.assertIn("sha256sum", source)
+                self.assertIn("> clever-third-party-inventory.sha256", source)
+                self.assertIn("steps.third_party_audit.outputs.artifact-url", source)
+                self.assertIn("steps.third_party_audit.outputs.artifact-id", source)
+                self.assertIn("steps.third_party_audit.outputs.artifact-digest", source)
+                self.assertLess(
+                    source.index("name: Inventory third-party release dependencies"),
+                    source.index("name: Preserve third-party audit evidence (not a GA asset)"),
+                )
+                self.assertLess(
+                    source.index("name: Preserve third-party audit evidence (not a GA asset)"),
+                    source.index("name: Package JVM release artifact"),
+                )
+
+
 if __name__ == "__main__":
     unittest.main()

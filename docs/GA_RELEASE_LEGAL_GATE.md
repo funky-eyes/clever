@@ -78,10 +78,16 @@ sha256sum "$review_dir/third-party-inventory.json"
 
 The CLI fails closed for missing/duplicate npm metadata, lock/POM drift,
 incomplete or mismatched Maven direct dependencies, missing classifiers,
-invalid provenance and unsafe output replacement. The RC job retains a SHA-256
-of its locally generated evidence in GitHub's job summary; reviewers should
-retain the full report with their sign-off records. The report is not
-automatically shipped in public archives.
+invalid provenance and unsafe output replacement. Both RC workflows
+write a SHA-256 manifest for the complete Maven runtime tree and dependency
+inventory, then upload all three files into a separate SHA-bound **GitHub
+Actions artifact**, using a pinned Node 24 action. The GitHub Actions summary
+records the inventory file's digest, audit artifact URL/ID and ZIP digest.
+The artifact is **not** included in any deployable tarball or four-/six-file
+Draft Release asset set, so existing exact-candidate asset inventories do not
+change. Its retention period is **30 days**; auditors must independently
+download and verify the SHA-256 manifest, and preserve an approved evidence
+copy before expiry. These metadata are not a substitute for license approvals.
 
 **Still required:** authorized reviewers must inspect actual Maven POM license
 files and binary/resource attributions, the real frontend Vite bundle and any

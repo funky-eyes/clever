@@ -158,7 +158,12 @@ automatically acquire Native GA evidence through this change.
 Before publication, independently regenerate the release-only **third-party
 dependency inventory** with `scripts/build_third_party_inventory.py` and the
 resolved Maven runtime JSON tree; the RC step records its SHA-256 in GitHub
-Actions Summary. See [GA legal release gate](GA_RELEASE_LEGAL_GATE.md) for
+Actions Summary and uploads the tree, inventory and checksum manifest as a
+**separate Actions audit artifact**, bound by name to the exact candidate SHA.
+The audit artifact (30-day retention) is not part of the four JVM-only or six
+JVM+AOT Draft Release assets. Its upload must succeed for the RC workflow to
+proceed. Reviewers must verify the checksums and retain an approved evidence
+copy before expiry. See [GA legal release gate](GA_RELEASE_LEGAL_GATE.md) for
 reproduction and reviewer scope. This is metadata inventory, **not** a
 license/NOTICE audit verdict and **not** a waiver of authorized approval.
 
