@@ -88,6 +88,9 @@ unset CLEVER_TOKEN
 
 主控台「我的會話」使用 `GET /auth/sessions` 查詢目前使用者的有效會話。API **僅接受互動式 Session JWT**，不接受 API Token 或初始化管理憑證。最多回傳 100 筆，時間欄位使用 Unix **秒**；`count` 僅代表此次回傳筆數，並非所有會話總數。透過 `DELETE /auth/sessions/{sessionId}` 撤銷自己的單一會話，或透過 `POST /auth/logout-all` 撤銷全部會話。撤銷目前會話或全部登出後，主控台立即清除記憶體中的 Bearer 憑證，不顯示或儲存原始 JWT 或完整 JTI。
 
+**搜尋團隊：**`GET /teams?search_query=engineering` 僅搜尋呼叫者原本可讀取的團隊，依名稱或描述進行不區分大小寫的子字串比對（最多 500 字元）。未指定或空白搜尋詞時保留原有清單；重複參數、控制字元及超長內容會回應 HTTP 400。搜尋不會洩漏無權查看的團隊。尚未支援上游的 `slug`、游標或 `skip`/`limit` 分頁，因此僅為 ContextForge 團隊搜尋的**部分對齊**。
+
+
 ## 稽核日誌
 
 登入 `/console/` 後，開啟**稽核日誌**分頁。此介面僅供讀取，伺服器必須授予 `audit.read` 權限；已登入但未取得權限的使用者會收到 HTTP 403。可依使用者 ID、操作類型及成功或失敗篩選。每頁 20 筆記錄時使用 `/audit?limit=21&offset=0`；API 的 `count` 是**本次回傳的數量**，不是總筆數。切換或清除憑證時會卸載列表並取消未完成的請求。完整稽核匯出需要額外的 `audit.export` 權限，本唯讀頁面不提供匯出。

@@ -88,6 +88,9 @@ Clever sets `Cache-Control: no-store` and `Pragma: no-cache` on identity and API
 
 Open **My Sessions** in the console to list the current user's active sessions using `GET /auth/sessions`. The API accepts **interactive session JWTs only**, not an API Token or bootstrap credential. The response contains at most 100 session records with IDs and issued/expiry times (epoch **seconds**); the `count` field counts returned rows, not every session in the account. Use `DELETE /auth/sessions/{sessionId}` to revoke an owned session, or `POST /auth/logout-all` to revoke every owned session. Revoking the current session or signing out everywhere clears the console's in-memory bearer credential immediately. No raw session JWT or full JTI is displayed or saved in browser storage.
 
+**Search teams:** `GET /teams?search_query=engineering` filters only teams already visible to the caller, matching name or description case-insensitively (up to 500 characters). Missing or blank search returns the original unfiltered list; duplicate parameters, control characters, or overlong values return HTTP 400. Search never grants access to hidden teams. This API does not yet include the upstream team `slug`, cursor, `skip` or `limit` contracts, so it is a **partial** ContextForge team-search alignment.
+
+
 ## Audit trail
 
 After signing in at `/console/`, open the **Audit Trail** tab. The page is read-only and requires server-side `audit.read` permission; a logged-in user without that permission receives HTTP 403. Filters support user ID, action, and success/failure. Pagination uses `/audit?limit=21&offset=0` for a page of 20 items: the API's `count` is **the returned count**, not the total number of records. Switching or clearing credentials unmounts the audit view and cancels in-flight requests. Full audit export requires a separate `audit.export` permission and is intentionally not exposed by this read-only screen.
