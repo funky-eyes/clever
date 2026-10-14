@@ -152,6 +152,7 @@ class NativeAuthenticationContractTest(unittest.TestCase):
         for step_name in (
                 "Smoke packaged JVM artifact on GraalVM 25",
                 "Verify JVM crash recovery before Native compilation",
+                "Verify isolated MySQL backup restoration on JVM archive",
                 "Smoke Native Image against fresh MySQL"):
             with self.subTest(step=step_name):
                 body = required_step(release, step_name)
