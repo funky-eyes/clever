@@ -15,6 +15,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 /** Minimal JDBC user/team/RBAC management surface needed to operate interactive sessions without Redis. */
@@ -164,16 +165,38 @@ public final class IdentityAdminApi {
 
     private GatewayResponse listTeams(GatewayRequest request) throws Exception {
         Principal principal = request.principal();
+        String search = teamSearchQuery(request);
         ArrayNode teams = JSON.createArrayNode();
         for (TeamRecord team : identities.listTeams()) {
-            if (hasTeamPermission(principal, "teams.read", team.id())) {
-                ObjectNode visible = teamJson(team, identities.listTeamMembers(team.id()).size());
-                visible.put("can_manage_members", hasTeamPermission(principal, "teams.manage_members", team.id()));
-                teams.add(visible);
-            }
+            // Apply the caller's exact-team authorization before search, including
+            // before asking the store for membership counts or other team details.
+            if (!hasTeamPermission(principal, "teams.read", team.id())) continue;
+            if (!matchesTeamSearch(team, search)) continue;
+            ObjectNode visible = teamJson(team, identities.listTeamMembers(team.id()).size());
+            visible.put("can_manage_members", hasTeamPermission(principal, "teams.manage_members", team.id()));
+            teams.add(visible);
         }
         ObjectNode body = JSON.createObjectNode(); body.set("teams", teams); body.put("total", teams.size());
         return GatewayResponse.json(200, body.toString());
+    }
+
+    private static String teamSearchQuery(GatewayRequest request) {
+        List<String> terms = request.queryParams().get("search_query");
+        if (terms == null) return "";
+        if (terms.size() != 1) throw new IllegalArgumentException("search_query must be specified only once");
+        String term = terms.getFirst().trim();
+        if (term.codePointCount(0, term.length()) > 500
+                || term.codePoints().anyMatch(Character::isISOControl)) {
+            throw new IllegalArgumentException("search_query must be at most 500 characters without control characters");
+        }
+        return term.toLowerCase(Locale.ROOT);
+    }
+
+    private static boolean matchesTeamSearch(TeamRecord team, String term) {
+        if (term.isEmpty()) return true;
+        return team.name().toLowerCase(Locale.ROOT).contains(term)
+                || (team.description() != null
+                    && team.description().toLowerCase(Locale.ROOT).contains(term));
     }
 
     private GatewayResponse createTeam(GatewayRequest request) throws Exception {

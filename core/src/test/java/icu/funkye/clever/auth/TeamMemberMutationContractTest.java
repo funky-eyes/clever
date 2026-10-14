@@ -150,11 +150,100 @@ class TeamMemberMutationContractTest {
     }
 
     private static GatewayResponse get(Router router, String path, String token) throws Exception {
+        return get(router, path, null, token);
+    }
+
+    private static GatewayResponse get(Router router, String path, String query, String token) throws Exception {
         RouteMatch match = router.lookup("GET", path);
         assertThat(match).isNotNull();
-        GatewayRequest request = new GatewayRequest("GET", path, null,
+        GatewayRequest request = new GatewayRequest("GET", path, query,
                 Map.of("authorization", List.of("Bearer " + token)), new byte[0], null);
         return match.handler().handle(request.withPathParams(match.pathParams()));
+    }
+
+    @Test
+    void caseInsensitiveTeamSearchFiltersOnlyVisibleNamesAndDescriptions() throws Exception {
+        Fixture f = fixture();
+        UserRecord reader = f.create("team-search-scoped-reader", false);
+        UserRecord operator = f.create("team-search-platform-admin", true);
+        TeamRecord engineering = f.identities().createTeam("Engineering", "API Platform", null, List.of());
+        TeamRecord finance = f.identities().createTeam("Finance", "Ledger operations", null, List.of());
+        TeamRecord hidden = f.identities().createTeam("Secret Engineering", "Hidden Platform", null, List.of());
+        for (TeamRecord team : List.of(engineering, finance, hidden)) {
+            f.identities().addTeamMembers(team.id(), List.of(new MemberSeed(reader.id(), "viewer")));
+        }
+        // Membership alone is not authorization. Retain visibility only for
+        // engineering and finance, even though the caller is a member of hidden.
+        try (java.sql.Connection connection = f.dataSource().getConnection();
+             java.sql.PreparedStatement ps = connection.prepareStatement(
+                     "DELETE FROM clever_user_role WHERE user_id=? AND (scope_type=? OR scope_id=?)")) {
+            ps.setString(1, reader.id());
+            ps.setString(2, RoleCatalog.Scope.GLOBAL.name());
+            ps.setString(3, hidden.id());
+            assertThat(ps.executeUpdate()).isEqualTo(2);
+        }
+
+        Router router = new Router();
+        new IdentityAdminApi(f.auth(), f.identities()).register(router);
+        String scoped = f.session(reader);
+        GatewayResponse names = get(router, "/teams", "search_query=eNgInEeR", scoped);
+        assertThat(names.status()).isEqualTo(200);
+        assertThat(names.headers()).containsEntry("cache-control", "no-store");
+        assertThat(JSON.readTree(names.body()).path("total").asInt()).isEqualTo(1);
+        assertThat(JSON.readTree(names.body()).path("teams").get(0).path("id").asText())
+                .isEqualTo(engineering.id());
+
+        GatewayResponse description = get(router, "/teams", "search_query=api%20PLATFORM", scoped);
+        assertThat(description.status()).isEqualTo(200);
+        assertThat(JSON.readTree(description.body()).path("teams").get(0).path("id").asText())
+                .isEqualTo(engineering.id());
+        GatewayResponse financeMatch = get(router, "/teams", "search_query=LEDGER", scoped);
+        assertThat(JSON.readTree(financeMatch.body()).path("teams").get(0).path("id").asText())
+                .isEqualTo(finance.id());
+
+        // Search cannot enumerate hidden team names or descriptions, even
+        // when the caller knows the exact query and is still a member.
+        for (String term : List.of("secret", "hidden")) {
+            GatewayResponse noLeak = get(router, "/teams", "search_query=" + term, scoped);
+            assertThat(noLeak.status()).isEqualTo(200);
+            assertThat(JSON.readTree(noLeak.body()).path("total").asInt()).isZero();
+            assertThat(JSON.readTree(noLeak.body()).path("teams").size()).isZero();
+        }
+        GatewayResponse unfiltered = get(router, "/teams", "search_query=%20%20", scoped);
+        assertThat(JSON.readTree(unfiltered.body()).path("total").asInt()).isEqualTo(2);
+        // A platform administrator can legitimately search all three teams.
+        GatewayResponse elevated = get(router, "/teams", "search_query=secret", f.session(operator));
+        assertThat(JSON.readTree(elevated.body()).path("teams").get(0).path("id").asText())
+                .isEqualTo(hidden.id());
+        assertThat(JSON.readTree(elevated.body()).path("total").asInt()).isEqualTo(1);
+
+        GatewayResponse anonymous = get(router, "/teams", "search_query=secret", "invalid");
+        assertThat(anonymous.status()).isEqualTo(401);
+        assertThat(anonymous.headers()).containsEntry("cache-control", "no-store");
+    }
+
+    @Test
+    void teamSearchRejectsAmbiguousOrOversizedInputWithoutMutatingState() throws Exception {
+        Fixture f = fixture();
+        UserRecord operator = f.create("team-search-validation-admin", true);
+        TeamRecord team = f.identities().createTeam("Search Boundary", null, operator.id(), List.of());
+        Router router = new Router();
+        new IdentityAdminApi(f.auth(), f.identities()).register(router);
+        String token = f.session(operator);
+        for (String query : List.of(
+                "search_query=one&search_query=two",
+                "search_query=" + "x".repeat(501),
+                "search_query=invalid%0Acontrol",
+                "search_query=%")) {
+            GatewayResponse response = get(router, "/teams", query, token);
+            assertThat(response.status()).as(query.substring(0, Math.min(48, query.length()))).isEqualTo(400);
+            assertThat(response.headers()).containsEntry("cache-control", "no-store");
+        }
+        GatewayResponse normal = get(router, "/teams", null, token);
+        assertThat(normal.status()).isEqualTo(200);
+        assertThat(JSON.readTree(normal.body()).path("teams").get(0).path("id").asText())
+                .isEqualTo(team.id());
+        assertThat(JSON.readTree(normal.body()).path("total").asInt()).isEqualTo(1);
     }
 
     @Test
