@@ -92,6 +92,8 @@ unset CLEVER_TOKEN
 
 登录 `/console/` 后，打开**审计日志**页。该页面为只读操作，服务端必须授予 `audit.read` 权限；仅登录但缺少权限的用户会收到 HTTP 403。支持按用户 ID、操作类型与成功/失败状态筛选。每页展示 20 条记录时使用 `/audit?limit=21&offset=0`：接口的 `count` 是**本次返回数量**，不能当作全量总数。切换或清除凭证时，页面会卸载审计列表并取消未完成请求。完整审计导出需要单独的 `audit.export` 权限，此只读页面不提供该操作。
 
+**JVM RC 异常退出恢复验收：**GA 候选使用已填充的 MySQL 数据库启动同一 JVM 发行包，验证 Gateway、Tool 持久化数据及匿名管理请求 HTTP 401，再向已验证进程发送 `SIGKILL`，使用同一发行包重启并重新校验。该检查仅在 JVM RC 与双包 RC 的 Native 编译前执行，日常 CI 不执行；它不能替代跨版本 Schema 降级或回滚验证。参见 [JVM GA](../../jvm-ga.md) 与 [双包 RC](../../release-candidate.md)。
+
 ## 运维命令
 
 systemd/Docker 建议使用前台 `run`；需要后台管理时可使用 `start`、`status`、`stop`、`restart`。服务未运行时 `status` 可返回退出码 3；启动失败查看 `logs/clever.log`。脚本检查 PID 身份，避免误杀无关进程。

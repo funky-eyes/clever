@@ -92,6 +92,8 @@ Open **My Sessions** in the console to list the current user's active sessions u
 
 After signing in at `/console/`, open the **Audit Trail** tab. The page is read-only and requires server-side `audit.read` permission; a logged-in user without that permission receives HTTP 403. Filters support user ID, action, and success/failure. Pagination uses `/audit?limit=21&offset=0` for a page of 20 items: the API's `count` is **the returned count**, not the total number of records. Switching or clearing credentials unmounts the audit view and cancels in-flight requests. Full audit export requires a separate `audit.export` permission and is intentionally not exposed by this read-only screen.
 
+**JVM RC recovery acceptance:** The GA candidate runs the same JVM archive against a populated MySQL database, verifies persisted Gateway/Tool state and anonymous HTTP 401, sends `SIGKILL` to the verified JVM, then restarts the exact candidate and repeats the checks. This runs only in the standalone JVM RC and the pre-Native stage of the dual-runtime RC, not ordinary CI. It does not demonstrate cross-version schema downgrade or rollback; follow [JVM GA](../../jvm-ga.md) and [dual-runtime RC](../../release-candidate.md) for release evidence.
+
 ## Operations
 
 Use `run` in the foreground under systemd/Docker; `start`, `status`, `stop` and `restart` are provided for operator-managed background use. A stopped service can return status code 3 from `status`; inspect `logs/clever.log` on startup failures. The launcher verifies PID identity to avoid terminating an unrelated process.

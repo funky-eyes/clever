@@ -34,7 +34,7 @@ The RC identity preflight reads checked-out POM XML and Git ref metadata using P
 - A fresh MySQL database and ephemeral JWT/QUIC/bootstrap credentials
 - `scripts/smoke-native.sh` with `CLEVER_SMOKE_RUNTIME=jvm`, exercising HTTPS, QUIC/JNI, HTTP/3 ALPN h3, JWT revocation, authenticated and anonymous MCP, Local/Federated MCP Tool execution and OpenAPI
 - Real HTTPS 200 /console/ plus independently fetched Vite JS/CSS assets with correct MIME types
-- **Release-only restart** of the same JAR against the same populated MySQL schema, confirming persisted Gateway, Local Tool and OpenAPI Tool records and a 401 for anonymous management requests
+- **Release-only recovery** of the same installed JVM archive against the same populated MySQL schema: first verify persisted Gateway, Local Tool and OpenAPI Tool records and HTTP 401 for anonymous management, then force-kill the verified JVM with `SIGKILL`, restart the exact same launcher, and repeat persistence/RBAC checks. This proves recovery after abrupt process loss, **not** full upgrade/downgrade or in-flight transaction recovery.
 - Unchanged tracked sources and independent JAR/checksum/provenance verification
 
 The workflow **must not run Native Image** or package any native executable. The later Native GA workflow stays separate.
