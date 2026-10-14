@@ -219,7 +219,8 @@ class ReleaseInventoryWorkflowTest(unittest.TestCase):
             'if gh api "$ref"',
             '--verify-tag --draft --prerelease',
             'gh release download "$tag"',
-            'gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag"',
+            'gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json databaseId',
+            'gh api "repos/$GITHUB_REPOSITORY/releases/$release_id"',
             'sha256sum --status -c clever-third-party-inventory.sha256',
             'cmp -s "$audit_dir/$name" "$download/$name"',
             'GITHUB_STEP_SUMMARY',
@@ -227,6 +228,7 @@ class ReleaseInventoryWorkflowTest(unittest.TestCase):
             with self.subTest(fragment=fragment):
                 self.assertIn(fragment, source)
         self.assertNotIn("actions/upload-artifact", source)
+        self.assertNotIn("releases/tags/$tag", source)
         syntax = subprocess.run(["bash", "-n", str(script)], check=False,
                                 capture_output=True, text=True)
         self.assertEqual(syntax.returncode, 0, syntax.stderr)

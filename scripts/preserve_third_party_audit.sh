@@ -70,7 +70,12 @@ download="$audit_dir/third-party-audit-downloaded"
 }
 mkdir "$download"
 gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir "$download"
-gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" |
+release_id=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json databaseId --jq '.databaseId')
+[[ "$release_id" =~ ^[1-9][0-9]*$ ]] || {
+  echo "audit Draft Release identity is missing" >&2
+  exit 1
+}
+gh api "repos/$GITHUB_REPOSITORY/releases/$release_id" |
   jq -e --arg tag "$tag" '
     (.tag_name == $tag) and (.draft == true) and (.prerelease == true)
     and (([.assets[].name] | sort) ==
