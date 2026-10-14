@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """JVM RC-only restart acceptance against the previously exercised MySQL database.
 
-The first strict smoke creates durable MCP Tools and a Gateway. Restart the
-*same* candidate JAR without resetting MySQL; verify those objects survived.
-This is intentionally not part of the routine Storage Matrix.
+The first strict smoke creates durable MCP Tools and a Gateway. Start the same
+candidate without resetting MySQL, verify persisted management state and RBAC,
+kill that verified JVM with SIGKILL, and restart the identical candidate to
+prove recovery after abrupt process loss. This is release-only acceptance,
+not a database rollback or a substitute for upgrade/downgrade validation.
 """
 
 from __future__ import annotations
@@ -12,6 +14,7 @@ import argparse
 import hashlib
 import json
 import os
+import signal
 from pathlib import Path
 import socket
 import ssl
@@ -142,6 +145,39 @@ def validate_distribution_launcher(launcher: Path, jar: Path) -> tuple[Path, Pat
     return launcher.resolve(), root.resolve()
 
 
+def verify_persisted_state(process, client, base: str, token: str) -> None:
+    deadline = time.monotonic() + 70
+    while time.monotonic() < deadline:
+        if process.poll() is not None:
+            raise RestartEvidenceError("JVM exited before recovery readiness")
+        try:
+            status, raw = http_response(client, base + "/health")
+            data = strict_json(raw) if status == 200 else None
+            if (status == 200 and isinstance(data, dict)
+                    and data.get("status") == "UP"
+                    and data.get("protocol") == EXPECTED_PROTOCOL):
+                break
+        except (error.URLError, TimeoutError, ConnectionError, OSError):
+            pass
+        time.sleep(0.5)
+    else:
+        raise RestartEvidenceError("restarted JVM never became healthy")
+
+    status, _ = http_response(client, base + "/gateways")
+    if status != 401:
+        raise RestartEvidenceError("anonymous Gateway management access was not rejected")
+    status, gateways = http_response(client, base + "/gateways?include_inactive=true", token)
+    if status != 200:
+        raise RestartEvidenceError(f"authenticated Gateway listing returned HTTP {status}")
+    require_names(gateways, (GATEWAY_NAME,), "Gateway")
+    status, tools = http_response(client, base + "/tools?include_inactive=true", token)
+    if status != 200:
+        raise RestartEvidenceError(f"authenticated Tool listing returned HTTP {status}")
+    require_names(tools, TOOL_NAMES, "Tool")
+    if process.poll() is not None:
+        raise RestartEvidenceError("JVM exited after recovery probes")
+
+
 def restart(jar: Path, log: Path, launcher: Path | None = None) -> None:
     if not jar.is_file() or jar.suffix != ".jar":
         raise RestartEvidenceError("JVM restart requires the previously tested packaged JAR")
@@ -160,8 +196,6 @@ def restart(jar: Path, log: Path, launcher: Path | None = None) -> None:
     tls_key = Path(os.environ["CLEVER_TLS_KEY"])
     if not tls_cert.is_file() or not tls_key.is_file():
         raise RestartEvidenceError("JVM restart requires the original TLS identity")
-    check_port_absent(int(port))
-
     client = request.build_opener(
         request.ProxyHandler({}),
         request.HTTPSHandler(context=ssl.create_default_context(cafile=str(tls_cert))),
@@ -174,49 +208,37 @@ def restart(jar: Path, log: Path, launcher: Path | None = None) -> None:
         run_cwd = Path(__file__).resolve().parents[1]
     log.parent.mkdir(parents=True, exist_ok=True)
     with log.open("wb") as output:
-        process = subprocess.Popen(
-            command,
-            cwd=run_cwd,
-            stdout=output, stderr=subprocess.STDOUT, close_fds=True,
-        )
-        try:
-            deadline = time.monotonic() + 70
-            while time.monotonic() < deadline:
-                if process.poll() is not None:
-                    raise RestartEvidenceError("JVM process exited before restart readiness")
-                try:
-                    status, raw = http_response(client, base + "/health")
-                    data = strict_json(raw) if status == 200 else None
-                    if (status == 200 and isinstance(data, dict)
-                            and data.get("status") == "UP"
-                            and data.get("protocol") == EXPECTED_PROTOCOL):
-                        break
-                except (error.URLError, TimeoutError, ConnectionError, OSError):
-                    pass
-                time.sleep(0.5)
-            else:
-                raise RestartEvidenceError("restarted JVM never became healthy")
-
-            status, _ = http_response(client, base + "/gateways")
-            if status != 401:
-                raise RestartEvidenceError("anonymous Gateway management access was not rejected")
-            status, gateways = http_response(client, base + "/gateways?include_inactive=true", token)
-            if status != 200:
-                raise RestartEvidenceError(f"authenticated Gateway listing returned HTTP {status}")
-            require_names(gateways, (GATEWAY_NAME,), "Gateway")
-            status, tools = http_response(client, base + "/tools?include_inactive=true", token)
-            if status != 200:
-                raise RestartEvidenceError(f"authenticated Tool listing returned HTTP {status}")
-            require_names(tools, TOOL_NAMES, "Tool")
-            print("JVM restart acceptance: MySQL Gateway and Tool fixtures persisted, auth enforced")
-        finally:
-            if process.poll() is None:
-                process.terminate()
-                try:
-                    process.wait(timeout=10)
-                except subprocess.TimeoutExpired:
+        for phase in ("restart_after_normal_shutdown", "restart_after_sigkill"):
+            # The forced crash must release the original listener; never accidentally
+            # probe the old process, another deployment, or an unrelated local service.
+            check_port_absent(int(port))
+            output.write(f"\n=== {phase} ===\n".encode("ascii"))
+            output.flush()
+            process = subprocess.Popen(
+                command, cwd=run_cwd, stdout=output, stderr=subprocess.STDOUT, close_fds=True,
+            )
+            try:
+                verify_persisted_state(process, client, base, token)
+                if phase == "restart_after_normal_shutdown":
+                    # A clean first startup is not crash recovery evidence. Force the
+                    # already-healthy process to exit abnormally, wait for SIGKILL,
+                    # then launch the same package against the same persisted MySQL.
+                    if process.poll() is not None:
+                        raise RestartEvidenceError("JVM exited before forced-crash acceptance")
                     process.kill()
-                    process.wait(timeout=5)
+                    if process.wait(timeout=10) != -signal.SIGKILL:
+                        raise RestartEvidenceError("JVM did not exit from expected SIGKILL")
+                else:
+                    print("JVM RC accepted: identical candidate recovered after SIGKILL; "
+                          "persisted MySQL Gateway/Tools and anonymous authorization fence intact")
+            finally:
+                if process.poll() is None:
+                    process.terminate()
+                    try:
+                        process.wait(timeout=10)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait(timeout=5)
 
 
 def main() -> int:

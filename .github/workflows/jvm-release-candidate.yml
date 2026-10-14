@@ -193,9 +193,10 @@ jobs:
           test -x "$launcher"
           ./scripts/smoke-native.sh "$launcher"
 
-      # Release-only durability gate: restart the SAME candidate against the
-      # SAME populated MySQL schema. Do not repeat the full protocol suite.
-      - name: Verify JVM restart and persisted MCP management state
+      # Release-only recovery gate: restart the SAME candidate on the populated
+      # MySQL schema, force SIGKILL, and restart it again with all RBAC checks.
+      # No second Maven build and no repeated full QUIC/HTTP3 protocol suite.
+      - name: Verify JVM restart and SIGKILL recovery with persisted MCP state
         env:
           CLEVER_PORT: '18080'
           CLEVER_SMOKE_BASE_URL: https://127.0.0.1:18080
