@@ -78,6 +78,8 @@ unset CLEVER_TOKEN
 
 **GA 安全變更——管理員權限授予：**一般 `POST /teams/{id}/members`、建立團隊時的初始成員清單及 `POST /teams/{id}/external-members` OIDC 待加入規則只允許 `viewer` 與 `developer`。明確傳入 `team_admin` 或舊別名 `owner` 均回應 **HTTP 403**，管理員 Session 或高權限 API Token 也不例外；批次請求在寫入前整批拒絕。建立新團隊的使用者仍依 `teams.create` 原有契約成為新團隊的初始管理員。對既有本機使用者授予管理員角色，必須由**互動式平台管理員**透過獨立稽核的 `POST /users/{id}/roles` 處理。API Token 不得授予 `platform_admin`、`team_admin`，也不得藉由 `is_admin=true` 或特權 `role_assignments` 建立管理員；一般使用者與一般團隊角色的自動化維持可用。**移轉：**過去已儲存的 OIDC 待加入 `team_admin` 規則，會在登入兌現、使用者建立及成員授權變更之前拒絕，已經對應的 OIDC 使用者亦然。具備 `teams.manage_members` 的管理員須刪除舊規則、以 `viewer`/`developer` 重新登記，然後由互動式平台管理員核准升權。系統不會靜默降權或自動授予管理員；Java 儲存層的內部種子 API 為相容性保留。
 
+**已停用管理員保護：**受保護的 HTTP 成員刪除同時檢查 `team_admin` 授權數量，以及刪除時仍為**啟用狀態**的管理員帳號數。已停用的備援管理員不視為可接任者，刪除唯一可用管理員將回應 HTTP 409。若仍有啟用的管理員，則可清理已停用的備援管理員。若團隊僅剩已停用管理員，互動式平台管理員可透過原子移交，把管理員角色交給既有且啟用的團隊成員。此規則不是禁止直接 SQL 狀態變更或舊版 Java 內部刪除方法的資料庫全域不變條件。
+
 ### 身分與 API Token 安全
 
 身分與 API Token 管理回應（包括驗證失敗）會設定 `Cache-Control: no-store`、`Pragma: no-cache`，避免快取敏感資料。由使用者委託簽發的 API Token 在**每次驗證**時，都會重新向 JDBC 確認帳戶啟用狀態、團隊成員資格與角色權限。移除成員、撤銷權限或停用帳戶後，舊 Token 即使 JWT 尚未過期也不得繼續使用已撤銷權限；維運上仍應明確撤銷並重新簽發。過去由 bootstrap 身分簽發的 Token 只在管理初始化憑證仍設定時有效。清單的 `is_active` 僅代表 Token 目錄的過期／撤銷狀態，不表示目前的授權仍有效。
