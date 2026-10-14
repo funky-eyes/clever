@@ -155,6 +155,13 @@ candidate evidence alongside deployable tarballs to preserve reproducibility
 and traceability. The 0.3.41 historical JVM-only candidate does not
 automatically acquire Native GA evidence through this change.
 
+Before publication, independently regenerate the release-only **third-party
+dependency inventory** with `scripts/build_third_party_inventory.py` and the
+resolved Maven runtime JSON tree; the RC step records its SHA-256 in GitHub
+Actions Summary. See [GA legal release gate](GA_RELEASE_LEGAL_GATE.md) for
+reproduction and reviewer scope. This is metadata inventory, **not** a
+license/NOTICE audit verdict and **not** a waiver of authorized approval.
+
 ## 5. Promote
 
 Only after the exact-candidate workflow is green may `main` move to `CANONICAL_SHA`. Promotion must be a fast-forward from the recorded base.

@@ -47,6 +47,49 @@ and NOTICE; this is still not a substitute for the full distribution verifier.
 Always also perform the existing independent checksum/provenance/JAR/ELF
 checks, real runtime smoke and third-party legal/attribution audit.
 
+## Third-party dependency inventory (auditor input, not a legal verdict)
+
+The release-only JVM and JVM+AOT RC workflows collect a reproducible third-party
+**dependency metadata** report after the full JVM test pass. It includes:
+
+- All npm v3 lockfile packages (including tooling/optional packages), exact
+  versions, the lockfile's **claimed** license metadata and integrity strings.
+  This is a conservative inventory, **not** proof each package is in Vite output
+  or that npm metadata is legally correct.
+- Direct JVM dependencies declared by the frozen Maven POM/BOM, including
+  Linux-native transport classifiers. Test and provided scopes are excluded.
+- The resolved transitive Java dependency tree from
+  maven-dependency-plugin 3.8.1 using the release's real Linux runtime profile.
+
+To reproduce the inventory from the frozen checkout on GraalVM JDK 25:
+
+```sh
+review_dir=$(mktemp -d)
+mvn -B -ntp -pl core -am \
+  org.apache.maven.plugins:maven-dependency-plugin:3.8.1:tree \
+  -Dscope=runtime -DoutputType=json \
+  -DoutputFile="$review_dir/maven-runtime.json"
+python3 scripts/build_third_party_inventory.py --root . \
+  --maven-tree "$review_dir/maven-runtime.json" \
+  --require-runtime-tree \
+  --output "$review_dir/third-party-inventory.json"
+sha256sum "$review_dir/third-party-inventory.json"
+```
+
+The CLI fails closed for missing/duplicate npm metadata, lock/POM drift,
+incomplete or mismatched Maven direct dependencies, missing classifiers,
+invalid provenance and unsafe output replacement. The RC job retains a SHA-256
+of its locally generated evidence in GitHub's job summary; reviewers should
+retain the full report with their sign-off records. The report is not
+automatically shipped in public archives.
+
+**Still required:** authorized reviewers must inspect actual Maven POM license
+files and binary/resource attributions, the real frontend Vite bundle and any
+vendored/native/JNI components, transitive notices, copyright ownership,
+redistribution terms and final LICENSE/NOTICE completeness. A lockfile's
+`license` string or a Maven coordinate is never sufficient legal approval.
+A green inventory check therefore does **not** unblock public GA.
+
 ## Exact-SHA release safety
 
 **Never** take a Draft RC built without LICENSE/NOTICE, add those documents
