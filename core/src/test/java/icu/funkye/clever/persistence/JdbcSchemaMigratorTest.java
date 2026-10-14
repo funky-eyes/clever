@@ -583,6 +583,94 @@ class JdbcSchemaMigratorTest {
     }
 
     @Test
+    void legacyCoreHistoryBridgesWithoutLosingGatewayAndResourceData() throws Exception {
+        // This exercises the old unscoped core-history to module-history
+        // transition. It does NOT emulate an older executable or its schema.
+        for (StandardDatabaseDialect dialect : StandardDatabaseDialect.values()) {
+            String mode = switch (dialect) {
+                case POSTGRESQL -> ";MODE=PostgreSQL";
+                case MYSQL -> ";MODE=MySQL";
+                case H2 -> "";
+            };
+            DataSource ds = dataSource("jdbc:h2:mem:legacy-core-bridge-" + dialect.name()
+                    + ";DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE" + mode);
+            JdbcSchemaMigrator migrator = new JdbcSchemaMigrator(ds, dialect);
+            migrator.migrate();
+            String uri = "https://legacy.example/resource/" + dialect.name();
+            try (Connection connection = ds.getConnection();
+                 var gateway = connection.prepareStatement("""
+                         INSERT INTO clever_gateway
+                         (id,name,url,transport,auth_type,enabled,visibility,remove_headers_json,
+                          created_at,updated_at,version)
+                         VALUES (?,?,?,?,?,?,?,?,?,?,?)
+                         """);
+                 var resource = connection.prepareStatement("""
+                         INSERT INTO clever_resource
+                         (id,gateway_id,uri,uri_hash,enabled,visibility,created_at,updated_at,version)
+                         VALUES (?,?,?,?,?,?,?,?,?)
+                         """)) {
+                gateway.setString(1, "legacy-gateway");
+                gateway.setString(2, "legacy-gateway-name");
+                gateway.setString(3, "https://upstream.example/mcp");
+                gateway.setString(4, "streamable_http");
+                gateway.setString(5, "open");
+                gateway.setBoolean(6, true);
+                gateway.setString(7, "private");
+                gateway.setString(8, "[]");
+                gateway.setLong(9, 1);
+                gateway.setLong(10, 1);
+                gateway.setLong(11, 0);
+                assertThat(gateway.executeUpdate()).isEqualTo(1);
+
+                resource.setString(1, "legacy-resource");
+                resource.setString(2, "legacy-gateway");
+                resource.setString(3, uri);
+                resource.setString(4, StableKeyHash.sha256(uri));
+                resource.setBoolean(5, true);
+                resource.setString(6, "private");
+                resource.setLong(7, 1);
+                resource.setLong(8, 1);
+                resource.setLong(9, 0);
+                assertThat(resource.executeUpdate()).isEqualTo(1);
+            }
+
+            try (Connection connection = ds.getConnection();
+                 Statement statement = connection.createStatement()) {
+                assertThat(statement.executeUpdate("DELETE FROM clever_schema_migration"
+                        + " WHERE module_id='core' AND version BETWEEN 1 AND 8")).isEqualTo(8);
+                try (ResultSet legacy = statement.executeQuery("SELECT COUNT(*) FROM clever_schema_version"
+                        + " WHERE version BETWEEN 1 AND 8")) {
+                    assertThat(legacy.next()).isTrue();
+                    assertThat(legacy.getInt(1)).isEqualTo(8);
+                }
+            }
+
+            migrator.migrate();
+            migrator.migrate();
+            try (Connection connection = ds.getConnection(); Statement statement = connection.createStatement();
+                 ResultSet bridge = statement.executeQuery("SELECT version,description"
+                         + " FROM clever_schema_migration WHERE module_id='core'"
+                         + " AND version BETWEEN 1 AND 8 ORDER BY version")) {
+                for (int version = 1; version <= 8; version++) {
+                    assertThat(bridge.next()).as("legacy bridge %s for %s", version, dialect).isTrue();
+                    assertThat(bridge.getInt(1)).isEqualTo(version);
+                    assertThat(bridge.getString(2)).isEqualTo("bridged legacy core migration");
+                }
+                assertThat(bridge.next()).isFalse();
+            }
+            try (Connection connection = ds.getConnection(); Statement statement = connection.createStatement();
+                 ResultSet row = statement.executeQuery("SELECT g.name,r.uri FROM clever_gateway g"
+                         + " JOIN clever_resource r ON r.gateway_id=g.id"
+                         + " WHERE g.id='legacy-gateway' AND r.id='legacy-resource'")) {
+                assertThat(row.next()).isTrue();
+                assertThat(row.getString(1)).isEqualTo("legacy-gateway-name");
+                assertThat(row.getString(2)).isEqualTo(uri);
+                assertThat(row.next()).isFalse();
+            }
+        }
+    }
+
+    @Test
     void futureCoreHistoryRejectsOlderBinariesAcrossSupportedSqlDialects() throws Exception {
         for (StandardDatabaseDialect dialect : StandardDatabaseDialect.values()) {
             String mode = switch (dialect) {

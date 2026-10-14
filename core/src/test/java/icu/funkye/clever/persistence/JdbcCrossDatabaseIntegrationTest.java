@@ -314,6 +314,7 @@ class JdbcCrossDatabaseIntegrationTest {
 
             verifyOAuthStateBindingUpgrade(
                     dataSource, expected, migrator, gatewayId, userId, secretCipher, suffix);
+            verifyLegacyCoreHistoryBridge(dataSource, migrator, gatewayId, resourceId, suffix, longUri);
         } finally {
             try (Connection connection = dataSource.getConnection()) {
                 if (sequence > 0) {
@@ -338,6 +339,57 @@ class JdbcCrossDatabaseIntegrationTest {
                     deleteUser.setString(1, userId);
                     deleteUser.executeUpdate();
                 }
+            }
+        }
+    }
+
+    /**
+     * Bridge legacy unscoped core migration history to module history on real
+     * PostgreSQL/MySQL while preserving existing Gateway/Resource data.
+     * This is history-format compatibility, NOT an older-binary upgrade test.
+     */
+    private static void verifyLegacyCoreHistoryBridge(
+            DataSource ds, JdbcSchemaMigrator migrator, String gatewayId, String resourceId,
+            String suffix, String originalUri) throws Exception {
+        try (Connection connection = ds.getConnection();
+             Statement statement = connection.createStatement()) {
+            try (ResultSet legacy = statement.executeQuery(
+                    "SELECT COUNT(*) FROM clever_schema_version WHERE version BETWEEN 1 AND 8")) {
+                assertThat(legacy.next()).isTrue();
+                assertThat(legacy.getInt(1)).isEqualTo(8);
+            }
+            assertThat(statement.executeUpdate(
+                    "DELETE FROM clever_schema_migration WHERE module_id='core'"
+                            + " AND version BETWEEN 1 AND 8")).isEqualTo(8);
+        }
+
+        migrator.migrate();
+        migrator.migrate();
+
+        try (Connection connection = ds.getConnection();
+             Statement statement = connection.createStatement();
+             ResultSet bridged = statement.executeQuery(
+                     "SELECT version,description FROM clever_schema_migration"
+                             + " WHERE module_id='core' AND version BETWEEN 1 AND 8 ORDER BY version")) {
+            for (int version = 1; version <= 8; version++) {
+                assertThat(bridged.next()).isTrue();
+                assertThat(bridged.getInt(1)).isEqualTo(version);
+                assertThat(bridged.getString(2)).isEqualTo("bridged legacy core migration");
+            }
+            assertThat(bridged.next()).isFalse();
+        }
+        try (Connection connection = ds.getConnection();
+             PreparedStatement data = connection.prepareStatement(
+                     "SELECT g.name,r.uri FROM clever_gateway g"
+                             + " JOIN clever_resource r ON r.gateway_id=g.id"
+                             + " WHERE g.id=? AND r.id=?")) {
+            data.setString(1, gatewayId);
+            data.setString(2, resourceId);
+            try (ResultSet row = data.executeQuery()) {
+                assertThat(row.next()).isTrue();
+                assertThat(row.getString(1)).isEqualTo("portable-" + suffix);
+                assertThat(row.getString(2)).isEqualTo(originalUri);
+                assertThat(row.next()).isFalse();
             }
         }
     }
