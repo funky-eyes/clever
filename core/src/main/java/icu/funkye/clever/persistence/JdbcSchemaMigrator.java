@@ -8,7 +8,9 @@ import java.sql.SQLException;
 import java.sql.Savepoint;
 import java.sql.Statement;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.Locale;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -46,13 +48,56 @@ public final class JdbcSchemaMigrator {
         try (Connection connection = dataSource.getConnection()) {
             ensureSchemaHistory(connection);
             ensureModuleSchemaHistory(connection);
+            // Fail before performing ANY module's new DDL on a database touched by a
+            // newer Clever binary. Without this preflight, old servers can silently
+            // start against a schema version whose constraints they do not understand.
+            ArrayList<MigrationPlan> plans = new ArrayList<>();
             for (JdbcMigrationModule module : migrationModules()) {
                 String moduleId = normalizeModuleId(module.id());
-                for (JdbcMigration migration : normalizedMigrations(module)) {
-                    if (migrationApplied(connection, moduleId, migration.version())) continue;
-                    runMigration(connection, moduleId, migration);
+                List<JdbcMigration> migrations = normalizedMigrations(module);
+                rejectUnsupportedMigrationHistory(connection, moduleId, migrations);
+                plans.add(new MigrationPlan(moduleId, migrations));
+            }
+            for (MigrationPlan plan : plans) {
+                for (JdbcMigration migration : plan.migrations()) {
+                    if (migrationApplied(connection, plan.moduleId(), migration.version())) continue;
+                    runMigration(connection, plan.moduleId(), migration);
                 }
             }
+        }
+    }
+
+    private record MigrationPlan(String moduleId, List<JdbcMigration> migrations) {}
+
+    private static void rejectUnsupportedMigrationHistory(
+            Connection connection, String moduleId, List<JdbcMigration> supported) throws SQLException {
+        Set<Integer> versions = new HashSet<>();
+        for (JdbcMigration migration : supported) versions.add(migration.version());
+        // The module history is authoritative for independently versioned extensions.
+        try (PreparedStatement ps = connection.prepareStatement(
+                "SELECT version FROM clever_schema_migration WHERE module_id=?")) {
+            ps.setString(1, moduleId);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) rejectUnsupportedVersion(moduleId, rs.getInt(1), versions);
+            }
+        }
+        // Older Clever releases used an unscoped core-only migration history.
+        // That table must be checked as well, even if the bridge is not needed
+        // for any of the declared migration steps in this release.
+        if ("core".equals(moduleId)) {
+            try (Statement statement = connection.createStatement();
+                 ResultSet rs = statement.executeQuery("SELECT version FROM clever_schema_version")) {
+                while (rs.next()) rejectUnsupportedVersion(moduleId, rs.getInt(1), versions);
+            }
+        }
+    }
+
+    private static void rejectUnsupportedVersion(String moduleId, int version, Set<Integer> supported)
+            throws SQLException {
+        if (!supported.contains(version)) {
+            throw new SQLException("Database schema for module '" + moduleId
+                    + "' contains unsupported migration version " + version
+                    + "; refusing to start an incompatible or downgraded Clever binary");
         }
     }
 

@@ -66,6 +66,7 @@ class JdbcCrossDatabaseIntegrationTest {
         migrator.migrate();
         migrator.migrate();
         assertThat(appliedMigrationCount(dataSource)).isGreaterThanOrEqualTo(4);
+        verifyDatabaseDowngradeIsRejected(dataSource, migrator);
 
         String suffix = UUID.randomUUID().toString().replace("-", "");
         verifyLastEnabledAdministratorFence(dataSource, suffix);
@@ -409,6 +410,36 @@ class JdbcCrossDatabaseIntegrationTest {
             delete.setString(1, validStateHash);
             assertThat(delete.executeUpdate()).isEqualTo(1);
         }
+    }
+
+    /** Prove older binaries refuse newer persisted DDL history on real PostgreSQL and MySQL. */
+    private static void verifyDatabaseDowngradeIsRejected(
+            DataSource dataSource, JdbcSchemaMigrator migrator) throws Exception {
+        try (Connection connection = dataSource.getConnection();
+             PreparedStatement insert = connection.prepareStatement(
+                     "INSERT INTO clever_schema_migration"
+                             + "(module_id,version,description,applied_at) VALUES(?,?,?,?)")) {
+            insert.setString(1, "core");
+            insert.setInt(2, 2000000000);
+            insert.setString(3, "future schema preflight acceptance");
+            insert.setLong(4, 1L);
+            assertThat(insert.executeUpdate()).isEqualTo(1);
+        }
+        try {
+            assertThatThrownBy(migrator::migrate)
+                    .isInstanceOf(SQLException.class)
+                    .hasMessageContaining("module 'core'")
+                    .hasMessageContaining("unsupported migration version 2000000000");
+        } finally {
+            try (Connection connection = dataSource.getConnection();
+                 PreparedStatement delete = connection.prepareStatement(
+                         "DELETE FROM clever_schema_migration WHERE module_id=? AND version=?")) {
+                delete.setString(1, "core");
+                delete.setInt(2, 2000000000);
+                assertThat(delete.executeUpdate()).isEqualTo(1);
+            }
+        }
+        migrator.migrate();
     }
 
     /** Exercise the production enabled-admin counting SQL on both real PostgreSQL and MySQL. */

@@ -583,6 +583,84 @@ class JdbcSchemaMigratorTest {
     }
 
     @Test
+    void futureCoreHistoryRejectsOlderBinariesAcrossSupportedSqlDialects() throws Exception {
+        for (StandardDatabaseDialect dialect : StandardDatabaseDialect.values()) {
+            String mode = switch (dialect) {
+                case POSTGRESQL -> ";MODE=PostgreSQL";
+                case MYSQL -> ";MODE=MySQL";
+                case H2 -> "";
+            };
+            DataSource ds = dataSource("jdbc:h2:mem:future-core-" + dialect.name()
+                    + ";DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE" + mode);
+            JdbcSchemaMigrator migrator = new JdbcSchemaMigrator(ds, dialect);
+            migrator.migrate();
+            try (Connection connection = ds.getConnection(); Statement statement = connection.createStatement()) {
+                statement.executeUpdate("INSERT INTO clever_schema_migration"
+                        + "(module_id,version,description,applied_at)"
+                        + " VALUES('core',2000000000,'future binary migration',1)");
+            }
+            assertThatThrownBy(migrator::migrate)
+                    .as("Older binary must reject a newer " + dialect + " schema")
+                    .isInstanceOf(SQLException.class)
+                    .hasMessageContaining("module 'core'")
+                    .hasMessageContaining("unsupported migration version 2000000000");
+        }
+    }
+
+    @Test
+    void legacyCoreHistoryCannotBypassTheDowngradeSafetyFence() throws Exception {
+        DataSource ds = dataSource(
+                "jdbc:h2:mem:future-legacy-core;MODE=PostgreSQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE");
+        JdbcSchemaMigrator migrator = new JdbcSchemaMigrator(ds, StandardDatabaseDialect.POSTGRESQL);
+        migrator.migrate();
+        try (Connection connection = ds.getConnection(); Statement statement = connection.createStatement()) {
+            statement.executeUpdate("INSERT INTO clever_schema_version"
+                    + "(version,description,applied_at) VALUES(2000000000,'future legacy migration',1)");
+        }
+        assertThatThrownBy(migrator::migrate)
+                .isInstanceOf(SQLException.class)
+                .hasMessageContaining("module 'core'")
+                .hasMessageContaining("unsupported migration version 2000000000");
+    }
+
+    @Test
+    void futureExtensionHistoryFailsBeforeAnyNewExtensionDdlIsApplied() throws Exception {
+        DataSource ds = dataSource(
+                "jdbc:h2:mem:future-extension;MODE=PostgreSQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE");
+        new JdbcSchemaMigrator(ds, StandardDatabaseDialect.POSTGRESQL, java.util.List.of()).migrate();
+        try (Connection connection = ds.getConnection(); Statement statement = connection.createStatement()) {
+            statement.executeUpdate("INSERT INTO clever_schema_migration"
+                    + "(module_id,version,description,applied_at)"
+                    + " VALUES('extension.future',2,'newer release',1)");
+        }
+        java.util.concurrent.atomic.AtomicBoolean attempted = new java.util.concurrent.atomic.AtomicBoolean();
+        JdbcMigrationModule extension = new JdbcMigrationModule() {
+            @Override public String id() { return "extension.future"; }
+            @Override public java.util.List<JdbcMigration> migrations(DatabaseDialect ignored) {
+                return java.util.List.of(new JdbcMigration(1, "old extension step", connection -> {
+                    attempted.set(true);
+                    try (Statement statement = connection.createStatement()) {
+                        statement.execute("CREATE TABLE unsafe_downgrade_side_effect (id INTEGER PRIMARY KEY)");
+                    }
+                }));
+            }
+        };
+        JdbcSchemaMigrator older = new JdbcSchemaMigrator(
+                ds, StandardDatabaseDialect.POSTGRESQL, java.util.List.of(extension));
+        assertThatThrownBy(older::migrate)
+                .isInstanceOf(SQLException.class)
+                .hasMessageContaining("module 'extension.future'")
+                .hasMessageContaining("unsupported migration version 2");
+        assertThat(attempted.get()).isFalse();
+        try (Connection connection = ds.getConnection(); Statement statement = connection.createStatement();
+             ResultSet history = statement.executeQuery("SELECT COUNT(*) FROM clever_schema_migration"
+                     + " WHERE module_id='extension.future' AND version=1")) {
+            assertThat(history.next()).isTrue();
+            assertThat(history.getInt(1)).isZero();
+        }
+    }
+
+    @Test
     void extensionMigrationModuleOwnsIndependentHistoryWithoutEditingCoreRunner() throws Exception {
         DataSource ds = dataSource("jdbc:h2:mem:migration_module;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1");
         JdbcMigrationModule extension = new JdbcMigrationModule() {
