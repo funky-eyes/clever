@@ -138,9 +138,10 @@ class UpgradeGateTest(unittest.TestCase):
                                             "lost or mutated"):
                     gate.require_migration_history_upgrade(original, after)
 
-    def test_snapshot_requires_gateway_tool_and_both_migration_histories(self):
-        identities = ["gateway:id-1:upgrade_candidate_gateway",
-                      "tool:id-2:upgrade_candidate_tool"]
+    def test_snapshot_requires_distinct_gateway_local_and_federated_tool_rows(self):
+        identities = ["federated-tool:id-3:remote_upgrade_probe",
+                      "gateway:id-1:upgrade_candidate_gateway",
+                      "local-tool:id-2:upgrade_candidate_tool"]
         module = ["migration:core:1:" + "a" * 64 + ":1"]
         legacy = ["legacy-core:1:" + "b" * 64 + ":2"]
         with patch.object(gate, "mysql_query",
@@ -149,10 +150,38 @@ class UpgradeGateTest(unittest.TestCase):
         self.assertEqual(rows, identities)
         self.assertEqual(history, sorted(module + legacy))
         self.assertEqual(sql.call_count, 3)
+        query = sql.call_args_list[0].args[1]
+        self.assertIn(".clever_local_tool", query)
+        self.assertIn(".clever_tool t JOIN ", query)
+        self.assertIn(".clever_gateway g ON g.id=t.gateway_id", query)
+        self.assertIn("remote_upgrade_probe", query)
+        self.assertIn("upgrade_candidate_tool", query)
+        self.assertIn("ORDER BY 1", query)
         with patch.object(gate, "mysql_query", return_value=[]):
             with self.assertRaisesRegex(gate.UpgradeEvidenceError,
-                                        "Gateway/Tool identities missing"):
+                                        "Gateway/Local/Federated Tool identities missing"):
                 gate.snapshot("a" * 64, "secret")
+
+    def test_snapshot_rejects_registry_tool_substituted_for_local_tool(self):
+        base = ["federated-tool:remote-1:remote_upgrade_probe",
+                "gateway:gateway-1:upgrade_candidate_gateway",
+                "local-tool:local-1:upgrade_candidate_tool"]
+        cases = (
+            ("missing local", base[:-1]),
+            ("local stored under registry identity", base[:2] + [
+                "federated-tool:local-1:upgrade_candidate_tool"]),
+            ("missing federated", base[1:]),
+            ("duplicated local", base + [base[-1]]),
+            ("missing local id", base[:2] + ["local-tool::upgrade_candidate_tool"]),
+            ("wrong local name", base[:2] + ["local-tool:local-1:remote_upgrade_probe"]),
+            ("missing gateway", [base[0], base[2]]),
+        )
+        for reason, rows in cases:
+            with self.subTest(reason=reason), patch.object(
+                    gate, "mysql_query", return_value=rows):
+                with self.assertRaisesRegex(gate.UpgradeEvidenceError,
+                                            "Gateway/Local/Federated Tool identities"):
+                    gate.snapshot("a" * 64, "secret")
 
     def test_mock_mcp_fixture_discovers_one_tool(self):
         with ThreadingHTTPServer(("127.0.0.1", 0), gate.UpgradeUpstreamHandler) as server:
@@ -418,12 +447,13 @@ class UpgradeGateTest(unittest.TestCase):
             root = Path(td)
             jar = root / "candidate.jar"
             jar.write_bytes(b"exact current jar")
-            entries = [["gateway:id-1:upgrade_candidate_gateway", "tool:id-2:upgrade_candidate_tool"],
-                       ["core:1", "core:2", "oauth:1"]]
-            altered = [["gateway:id-3:upgrade_candidate_gateway", "tool:id-2:upgrade_candidate_tool"],
-                       ["core:1", "core:2", "oauth:1"]]
-            loss = [["gateway:id-1:upgrade_candidate_gateway", "tool:id-2:upgrade_candidate_tool"],
-                    ["core:2", "oauth:1"]]
+            identities = ["federated-tool:id-3:remote_upgrade_probe",
+                          "gateway:id-1:upgrade_candidate_gateway",
+                          "local-tool:id-2:upgrade_candidate_tool"]
+            entries = [identities, ["core:1", "core:2", "oauth:1"]]
+            altered = [[identities[0], "gateway:id-4:upgrade_candidate_gateway",
+                        identities[2]], ["core:1", "core:2", "oauth:1"]]
+            loss = [identities, ["core:2", "oauth:1"]]
             upgraded = [entries[0], ["core:1", "core:2", "oauth:1", "new-module:1"]]
             restart_rows = altered[0] if restart_rows_drift else upgraded[0]
             restart_history = (upgraded[1] + ["new-module:2"]

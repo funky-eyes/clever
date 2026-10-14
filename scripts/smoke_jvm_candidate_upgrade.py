@@ -50,6 +50,7 @@ UPGRADE_DB_URL = (
 )
 GATEWAY_NAME = "upgrade_candidate_gateway"
 TOOL_NAME = "upgrade_candidate_tool"
+REMOTE_TOOL_NAME = "remote_upgrade_probe"
 CONTAINER_ID = re.compile(r"^[a-f0-9]{12,64}$")
 SESSION_TOKEN = re.compile(r"^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$")
 HISTORY_ENTRY = re.compile(
@@ -164,14 +165,14 @@ class UpgradeUpstreamHandler(BaseHTTPRequestHandler):
             elif method == "tools/list":
                 result = {
                     "resultType": "complete", "ttlMs": 0, "cacheScope": "private",
-                    "tools": [{"name": "remote_upgrade_probe",
+                    "tools": [{"name": REMOTE_TOOL_NAME,
                                "description": "Release upgrade witness",
                                "inputSchema": {"type": "object", "properties": {},
                                                "additionalProperties": False}}],
                 }
             elif method == "tools/call":
                 params = body.get("params")
-                if not isinstance(params, dict) or params.get("name") != "remote_upgrade_probe":
+                if not isinstance(params, dict) or params.get("name") != REMOTE_TOOL_NAME:
                     self.send_json(200, {"jsonrpc": "2.0", "id": body.get("id"),
                                          "error": {"code": -32601, "message": "unknown tool"}})
                     return
@@ -231,14 +232,36 @@ def migration_history(container: str, password: str) -> list[str]:
 
 
 def snapshot(container: str, password: str) -> tuple[list[str], list[str]]:
-    rows = mysql_query(container,
-        "SELECT CONCAT('gateway:', id, ':', name) FROM " + UPGRADE_SCHEMA
+    """Compare all three persistent catalog entities across the binary transition.
+
+    /tools creates a LOCAL tool in clever_local_tool. The discovered MCP tool
+    belongs to clever_tool and is linked to its parent clever_gateway. Confusing
+    these two tool tables previously caused a false RC upgrade failure.
+    """
+    rows = mysql_query(
+        container,
+        "SELECT CONCAT('federated-tool:', t.id, ':', t.name) FROM " + UPGRADE_SCHEMA
+        + ".clever_tool t JOIN " + UPGRADE_SCHEMA
+        + ".clever_gateway g ON g.id=t.gateway_id"
+        + " WHERE g.name='" + GATEWAY_NAME + "' AND t.name='" + REMOTE_TOOL_NAME + "'"
+        + " UNION ALL SELECT CONCAT('gateway:', id, ':', name) FROM " + UPGRADE_SCHEMA
         + ".clever_gateway WHERE name='" + GATEWAY_NAME + "'"
-        + " UNION ALL SELECT CONCAT('tool:', id, ':', name) FROM " + UPGRADE_SCHEMA
-        + ".clever_tool WHERE name='" + TOOL_NAME + "' ORDER BY 1", password)
-    if len(rows) != 2 or not rows[0].startswith("gateway:") or not rows[1].startswith("tool:"):
-        raise UpgradeEvidenceError("Persisted Gateway/Tool identities missing from upgrade schema")
-    return rows, migration_history(container, password)
+        + " UNION ALL SELECT CONCAT('local-tool:', id, ':', name) FROM " + UPGRADE_SCHEMA
+        + ".clever_local_tool WHERE name='" + TOOL_NAME + "' ORDER BY 1",
+        password,
+    )
+    expected = {"federated-tool": REMOTE_TOOL_NAME, "gateway": GATEWAY_NAME,
+                "local-tool": TOOL_NAME}
+    found: dict[str, str] = {}
+    for row in rows:
+        parts = row.split(":", 2)
+        if (len(parts) != 3 or parts[0] not in expected or parts[0] in found
+                or not parts[1] or parts[2] != expected[parts[0]]):
+            raise UpgradeEvidenceError("Persisted Gateway/Local/Federated Tool identities invalid")
+        found[parts[0]] = parts[1]
+    if len(rows) != 3 or set(found) != set(expected):
+        raise UpgradeEvidenceError("Persisted Gateway/Local/Federated Tool identities missing")
+    return sorted(rows), migration_history(container, password)
 
 
 def require_migration_history_upgrade(old: list[str] | None, current: list[str]) -> None:
@@ -427,7 +450,7 @@ def verify_authorization_and_fixtures(opener, base: str, token: str) -> None:
     # over the upgraded JVM's authenticated TCP/TLS MCP endpoint. HTTP/3 is
     # intentionally left to the existing one-pass release protocol smoke.
     probe_mcp_call(opener, base, token, TOOL_NAME, "upgrade-candidate", 21)
-    probe_mcp_call(opener, base, token, "remote_upgrade_probe",
+    probe_mcp_call(opener, base, token, REMOTE_TOOL_NAME,
                    "upgrade-candidate-remote-call", 22)
 
 
