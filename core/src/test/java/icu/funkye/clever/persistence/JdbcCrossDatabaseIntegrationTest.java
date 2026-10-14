@@ -3,11 +3,16 @@ package icu.funkye.clever.persistence;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import icu.funkye.clever.auth.IdentityConflictException;
+import icu.funkye.clever.auth.MemberSeed;
+import icu.funkye.clever.auth.TeamRecord;
+import icu.funkye.clever.auth.UserRecord;
 import icu.funkye.clever.oauth.GatewayOAuthExchangeToken;
 import icu.funkye.clever.oauth.GatewayOAuthState;
 import icu.funkye.clever.oauth.GatewayOAuthToken;
 import icu.funkye.clever.oauth.RegisteredOAuthClient;
 import icu.funkye.clever.persistence.jdbc.JdbcGatewayOAuthStore;
+import icu.funkye.clever.persistence.jdbc.JdbcIdentityStore;
 import icu.funkye.clever.security.JdbcSecretReencryptionService;
 import icu.funkye.clever.security.SecretCipher;
 import java.io.PrintWriter;
@@ -20,6 +25,7 @@ import java.sql.SQLFeatureNotSupportedException;
 import java.sql.Statement;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.logging.Logger;
@@ -62,6 +68,7 @@ class JdbcCrossDatabaseIntegrationTest {
         assertThat(appliedMigrationCount(dataSource)).isGreaterThanOrEqualTo(4);
 
         String suffix = UUID.randomUUID().toString().replace("-", "");
+        verifyLastEnabledAdministratorFence(dataSource, suffix);
         String gatewayId = UUID.randomUUID().toString();
         String userId = UUID.randomUUID().toString();
         String resourceId = UUID.randomUUID().toString();
@@ -402,6 +409,32 @@ class JdbcCrossDatabaseIntegrationTest {
             delete.setString(1, validStateHash);
             assertThat(delete.executeUpdate()).isEqualTo(1);
         }
+    }
+
+    /** Exercise the production enabled-admin counting SQL on both real PostgreSQL and MySQL. */
+    private static void verifyLastEnabledAdministratorFence(DataSource ds, String suffix) throws Exception {
+        JdbcIdentityStore identities = new JdbcIdentityStore(ds);
+        identities.ensureBuiltInRoles();
+        UserRecord owner = identities.createUser(
+                "portable-active-team-admin-" + suffix, null, null, "test-only-password-hash", false, List.of());
+        UserRecord standby = identities.createUser(
+                "portable-disabled-team-admin-" + suffix, null, null, "test-only-password-hash", false, List.of());
+        TeamRecord team = identities.createTeam(
+                "portable-disabled-backup-" + suffix, null, owner.id(), List.of());
+        identities.addTeamMembers(team.id(), List.of(new MemberSeed(standby.id(), "team_admin")));
+        try (Connection connection = ds.getConnection();
+             PreparedStatement ps = connection.prepareStatement(
+                     "UPDATE clever_user SET enabled=FALSE WHERE id=?")) {
+            ps.setString(1, standby.id());
+            assertThat(ps.executeUpdate()).isEqualTo(1);
+        }
+        assertThatThrownBy(() -> identities.removeTeamMemberPreservingAdmin(team.id(), owner.id()))
+                .isInstanceOf(IdentityConflictException.class)
+                .hasMessageContaining("last enabled team administrator");
+        assertThat(identities.listTeamMembers(team.id())).hasSize(2);
+        // A disabled backup can still be removed when the real administrator is preserved.
+        assertThat(identities.removeTeamMemberPreservingAdmin(team.id(), standby.id())).isTrue();
+        assertThat(identities.listTeamMembers(team.id())).hasSize(1);
     }
 
     private static void insertOAuthUpgradeState(

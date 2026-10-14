@@ -420,6 +420,74 @@ class TeamRoleReplacementContractTest {
         assertThat(f.identities().findUserByLogin("forbidden-global-assignment")).isEmpty();
     }
 
+    @Test
+    void disabledBackupCannotSatisfyTheLastEnabledTeamAdministratorRemovalFence() throws Exception {
+        Fixture f = fixture();
+        UserRecord active = f.user("last-active-admin", false);
+        UserRecord disabledBackup = f.user("disabled-backup-admin", false);
+        TeamRecord team = f.team("disabled-backup-scope", active);
+        f.identities().addTeamMembers(team.id(), List.of(new MemberSeed(disabledBackup.id(), "team_admin")));
+        setUserEnabled(f, disabledBackup.id(), false);
+
+        GatewayResponse denied = remove(f, f.session(active), team.id(), active.id());
+        assertThat(denied.status()).isEqualTo(409);
+        assertThat(denied.headers()).containsEntry("cache-control", "no-store");
+        assertThat(teamRoles(f, team.id(), active.id())).containsExactly("team_admin");
+        assertThat(teamRoles(f, team.id(), disabledBackup.id())).containsExactly("team_admin");
+
+        // Cleanup of the disabled backup remains permitted while an enabled administrator survives.
+        assertThat(remove(f, f.session(active), team.id(), disabledBackup.id()).status()).isEqualTo(200);
+        assertThat(teamRoles(f, team.id(), disabledBackup.id())).isEmpty();
+        assertThat(remove(f, f.session(active), team.id(), active.id()).status()).isEqualTo(409);
+    }
+
+    @Test
+    void protectedRemovalSucceedsWhenAnotherEnabledAdministratorSurvives() throws Exception {
+        Fixture f = fixture();
+        UserRecord departing = f.user("departing-active-admin", false);
+        UserRecord successor = f.user("surviving-active-admin", false);
+        UserRecord disabled = f.user("extra-disabled-admin", false);
+        TeamRecord team = f.team("enabled-standby-scope", departing);
+        f.identities().addTeamMembers(team.id(), List.of(
+                new MemberSeed(successor.id(), "team_admin"), new MemberSeed(disabled.id(), "team_admin")));
+        setUserEnabled(f, disabled.id(), false);
+
+        assertThat(remove(f, f.session(departing), team.id(), departing.id()).status()).isEqualTo(200);
+        assertThat(teamRoles(f, team.id(), departing.id())).isEmpty();
+        assertThat(teamRoles(f, team.id(), successor.id())).containsExactly("team_admin");
+        assertThat(teamRoles(f, team.id(), disabled.id())).containsExactly("team_admin");
+        assertThat(remove(f, f.session(successor), team.id(), successor.id()).status()).isEqualTo(409);
+    }
+
+    @Test
+    void interactivePlatformAdminCanRecoverDisabledOnlyAdministratorThroughTransfer() throws Exception {
+        Fixture f = fixture();
+        UserRecord platform = f.user("interactive-platform-operator", true);
+        UserRecord disabledOwner = f.user("disabled-team-owner", false);
+        UserRecord candidate = f.user("enabled-team-successor", false);
+        TeamRecord team = f.team("disabled-owner-recovery", disabledOwner);
+        f.identities().addTeamMembers(team.id(), List.of(new MemberSeed(candidate.id(), "viewer")));
+        setUserEnabled(f, disabledOwner.id(), false);
+
+        // The last persisted admin grant cannot be deleted, even though the account is disabled.
+        assertThat(remove(f, f.session(platform), team.id(), disabledOwner.id()).status()).isEqualTo(409);
+        GatewayResponse recovery = transfer(f, f.session(platform), team.id(), disabledOwner.id(), candidate.id());
+        assertThat(recovery.status()).isEqualTo(200);
+        assertThat(teamRoles(f, team.id(), disabledOwner.id())).containsExactly("viewer");
+        assertThat(teamRoles(f, team.id(), candidate.id())).containsExactly("team_admin", "viewer");
+        assertThat(f.auth().authenticate(bearer(f.session(candidate)))
+                .hasPermission("teams.manage_members", team.id())).isTrue();
+    }
+
+    private static void setUserEnabled(Fixture f, String userId, boolean enabled) throws Exception {
+        try (Connection conn = f.dataSource().getConnection();
+             PreparedStatement ps = conn.prepareStatement("UPDATE clever_user SET enabled=? WHERE id=?")) {
+            ps.setBoolean(1, enabled);
+            ps.setString(2, userId);
+            assertThat(ps.executeUpdate()).isEqualTo(1);
+        }
+    }
+
     private static TeamMemberRecord member(Fixture f, String teamId, String userId) throws Exception {
         return f.identities().listTeamMembers(teamId).stream()
                 .filter(record -> record.userId().equals(userId)).findFirst().orElseThrow();

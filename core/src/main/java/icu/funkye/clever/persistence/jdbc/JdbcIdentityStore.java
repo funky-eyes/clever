@@ -313,10 +313,17 @@ public final class JdbcIdentityStore implements IdentityStore {
                                               boolean protectLastAdmin) throws Exception {
         requireTeam(connection, teamId);
         if (!lockMembership(connection, teamId, userId)) return false;
-        if (protectLastAdmin && hasTeamRole(connection, teamId, userId, "team_admin")
-                && teamAdminCount(connection, teamId) <= 1) {
-            throw new IdentityConflictException(
-                    "Cannot remove the last team administrator; transfer administration first");
+        if (protectLastAdmin && hasTeamRole(connection, teamId, userId, "team_admin")) {
+            // A disabled administrator still owns a role row, but cannot log in and manage the team.
+            // Refuse to strand the team with only disabled administrators after a protected removal.
+            boolean lastGrant = teamAdminCount(connection, teamId) <= 1;
+            boolean lastEnabled = requireUser(connection, userId).enabled()
+                    && enabledTeamAdminCount(connection, teamId) <= 1;
+            if (lastGrant || lastEnabled) {
+                throw new IdentityConflictException(
+                        "Cannot remove the last team administrator (or last enabled team administrator); "
+                                + "transfer administration first");
+            }
         }
 
         MembershipDependency dependency =
@@ -425,6 +432,22 @@ public final class JdbcIdentityStore implements IdentityStore {
             ps.setString(3, "team_admin");
             try (ResultSet rs = ps.executeQuery()) {
                 if (!rs.next()) throw new SQLException("Failed to count team administrators");
+                return rs.getLong(1);
+            }
+        }
+    }
+
+    private static long enabledTeamAdminCount(Connection connection, String teamId) throws SQLException {
+        try (PreparedStatement ps = connection.prepareStatement(
+                "SELECT COUNT(*) FROM clever_user_role ur"
+                        + " JOIN clever_team_member tm ON tm.user_id=ur.user_id AND tm.team_id=ur.scope_id"
+                        + " JOIN clever_user u ON u.id=ur.user_id"
+                        + " WHERE ur.scope_type=? AND ur.scope_id=? AND ur.role_name=? AND u.enabled=TRUE")) {
+            ps.setString(1, RoleCatalog.Scope.TEAM.name());
+            ps.setString(2, teamId);
+            ps.setString(3, "team_admin");
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) throw new SQLException("Failed to count enabled team administrators");
                 return rs.getLong(1);
             }
         }
