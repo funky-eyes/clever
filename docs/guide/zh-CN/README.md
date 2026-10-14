@@ -103,6 +103,8 @@ unset CLEVER_TOKEN
 
 **RC 阶段的 MySQL 逻辑备份恢复验收：**完成 JVM 崩溃恢复后，候选发布流程会对已填充的测试 MySQL 数据库生成逻辑备份，并恢复到**独立的临时数据库**。随后使用完全相同的 JVM 候选启动一次，再次核验 Gateway/Tool 持久化数据及匿名管理请求 HTTP 401。包含敏感数据的 SQL 备份仅存放于 CI Runner 临时目录，不作为发行资产上传。该验收只证明**同版本 MySQL 逻辑备份恢复**，不等于跨版本升级、数据库回滚或 PostgreSQL 备份恢复已通过。
 
+**JVM 正式 RC 双构建升级验收：**从 GitHub Draft Release 获取提交 `b7cf117c` 对应的历史 **0.3.41 JVM JAR**，严格验证其 SHA-256，先用旧构建在独立 MySQL 数据库创建 Gateway/Tool，再使用新的精确 SHA 候选在**同一数据库**启动，检查实体 ID、迁移历史和匿名访问 HTTP 401 都不变。这属于**同版本、不同构建间的真实 JVM 升级验证**；两个构建版本号都是 0.3.41，不等于跨语义版本升级、Schema 回滚或 AOT 已兼容。不会重新编译旧 JAR，也不会重复完整协议测试。
+
 ## 运维命令
 
 systemd/Docker 建议使用前台 `run`；需要后台管理时可使用 `start`、`status`、`stop`、`restart`。服务未运行时 `status` 可返回退出码 3；启动失败查看 `logs/clever.log`。脚本检查 PID 身份，避免误杀无关进程。

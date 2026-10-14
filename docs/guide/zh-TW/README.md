@@ -103,6 +103,8 @@ unset CLEVER_TOKEN
 
 **RC 階段的 MySQL 邏輯備份還原驗收：**JVM 異常終止復原後，對已有測試資料的 MySQL 資料庫進行邏輯備份，並還原至**另一個獨立的暫存 Schema**。再以完全相同的 JVM 候選啟動一次，重新檢查 Gateway/Tool 的持久化狀態與匿名管理 API 的 HTTP 401。可能包含敏感資訊的 SQL 備份只保留在 CI Runner 暫存目錄，不會上傳為發行資產。此驗收僅證明**同版本 MySQL 邏輯備份還原**，並非跨版本升級、資料庫回滾或 PostgreSQL 還原已通過。
 
+**JVM 正式 RC 雙構建升級驗收：**從 Draft Release 取得提交 `b7cf117c` 的舊版 **0.3.41 JVM JAR**，以固定 SHA-256 驗證後，先用舊構建在獨立 MySQL Schema 建立 Gateway/Tool 資料，再使用最新精確 SHA 候選在**相同資料庫**啟動，確保 ID、遷移歷史以及匿名 HTTP 401 均保持正常。這是**同版本不同構建之間的 JVM 升級驗證**，兩者版本號仍是 0.3.41，並非跨語義版本升級、Schema 回滾或 AOT 相容性已通過。舊 JAR 不會重新編譯，也不重跑完整協定測試。
+
 ## 維運指令
 
 建議在 systemd/Docker 使用前景 `run`；手動背景管理可使用 `start`、`status`、`stop` 與 `restart`。停止時 `status` 可能回傳結束碼 3；啟動失敗請檢查 `logs/clever.log`。啟動腳本驗證 PID 身分以避免誤殺其他程序。

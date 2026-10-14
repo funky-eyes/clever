@@ -103,6 +103,8 @@ After signing in at `/console/`, open the **Audit Trail** tab. The page is read-
 
 **MySQL logical backup recovery in release candidates:** After JVM crash recovery, the RC snapshots the populated, disposable MySQL smoke database and imports the logical backup into a **separate** disposable schema. It launches the identical JVM candidate once against the restored schema and rechecks persisted Gateway/Tool data and anonymous management HTTP 401. The SQL dump is held only in a private temporary Runner directory and is never uploaded as a release artifact. This establishes same-version MySQL backup-restoration evidence, **not** real cross-version upgrade/rollback or PostgreSQL restore compatibility.
 
+**JVM release-only upgrade across two builds:** The RC validates a previously archived Draft 0.3.41 JVM JAR from commit `b7cf117c` against its pinned SHA-256, starts it on a separate MySQL database to create Gateway/Tool data, then boots the new exact candidate against the **same** database. The two builds must preserve stable entity IDs, migration history and anonymous HTTP 401. This is a real **same-version cross-build JVM upgrade**, not an upgrade between two semantic versions, a schema downgrade, or proof of AOT compatibility. The historical binary is not rebuilt and the full protocol suite is not repeated.
+
 ## Operations
 
 Use `run` in the foreground under systemd/Docker; `start`, `status`, `stop` and `restart` are provided for operator-managed background use. A stopped service can return status code 3 from `status`; inspect `logs/clever.log` on startup failures. The launcher verifies PID identity to avoid terminating an unrelated process.
