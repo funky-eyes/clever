@@ -94,6 +94,8 @@ unset CLEVER_TOKEN
 
 **JVM RC 異常終止恢復驗收：**GA 候選以既有 MySQL 資料啟動同一 JVM 發行套件，驗證 Gateway/Tool 持久化狀態與匿名管理 API 的 HTTP 401，再以 `SIGKILL` 強制終止已驗證的 JVM，使用相同套件重啟並再次檢查。僅在 JVM RC 以及雙套件 RC 的 Native 編譯之前執行，日常 CI 不執行；此證據不能取代跨版本 Schema 降級或回滾驗證。
 
+**資料庫降級防護：**啟動時先檢查目前 Clever 已載入的各個遷移模組以及舊版核心遷移紀錄。若資料庫包含此二進位無法識別的遷移版本，將在執行後續 DDL 之前拒絕啟動，避免舊版程式錯誤寫入新版 Schema。這**不代表**已支援自動資料庫回滾、備份還原或尚未載入的選用模組相容性。實際回滾應按照版本計畫還原經過驗證的資料庫備份。
+
 ## 維運指令
 
 建議在 systemd/Docker 使用前景 `run`；手動背景管理可使用 `start`、`status`、`stop` 與 `restart`。停止時 `status` 可能回傳結束碼 3；啟動失敗請檢查 `logs/clever.log`。啟動腳本驗證 PID 身分以避免誤殺其他程序。

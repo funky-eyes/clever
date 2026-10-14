@@ -94,6 +94,8 @@ unset CLEVER_TOKEN
 
 **JVM RC 异常退出恢复验收：**GA 候选使用已填充的 MySQL 数据库启动同一 JVM 发行包，验证 Gateway、Tool 持久化数据及匿名管理请求 HTTP 401，再向已验证进程发送 `SIGKILL`，使用同一发行包重启并重新校验。该检查仅在 JVM RC 与双包 RC 的 Native 编译前执行，日常 CI 不执行；它不能替代跨版本 Schema 降级或回滚验证。参见 [JVM GA](../../jvm-ga.md) 与 [双包 RC](../../release-candidate.md)。
 
+**数据库降级保护：**启动时将先检查当前 Clever 已加载迁移模块和旧版核心模块的迁移历史。若数据库存在该二进制不认识的版本，将在执行后续 DDL 前拒绝启动，避免旧版程序静默写入新版本 Schema。这**不代表**已支持数据库自动回滚、备份恢复或未加载的可选模块兼容性。实际回滚必须按版本兼容方案恢复经过验证的数据库备份。
+
 ## 运维命令
 
 systemd/Docker 建议使用前台 `run`；需要后台管理时可使用 `start`、`status`、`stop`、`restart`。服务未运行时 `status` 可返回退出码 3；启动失败查看 `logs/clever.log`。脚本检查 PID 身份，避免误杀无关进程。

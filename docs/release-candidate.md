@@ -23,7 +23,7 @@ The final release tree must contain no `-SNAPSHOT` Maven version.
 The final development HEAD must pass both **automatic, Native-build-free** gates on the exact SHA:
 
 - **GraalVM 25 JVM and Native Static Checks** — full JVM/JUnit reactor once on GraalVM JDK 25.4, plus checked Native Image metadata and dynamic-feature inventory. No `native-image` compilation.
-- **Storage Matrix** — focused real PostgreSQL/MySQL acceptance and migration coverage, without repeating the JVM full suite.
+- **Storage Matrix** — focused real PostgreSQL/MySQL acceptance and migration coverage, without repeating the JVM full suite. It injects a migration history version newer than the current binary and asserts the JDBC preflight rejects that schema before further DDL; this is a **downgrade refusal gate**, not proof that reverting the application or database is safe.
 
 The **Native Image (Manual Diagnostics)** workflow is `workflow_dispatch` only. Do not run it on routine commits, on `pull_request` or on `main` pushes. It is optional for targeted release investigations, not a prerequisite to ordinary development. Full Native Image build and runtime smoke are reserved for the exact release candidate gate.
 

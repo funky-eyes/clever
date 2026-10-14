@@ -30,6 +30,10 @@ These are external Oracle sources, not locally installed or vendored Skills. The
 - Session administration in the console must remain **self-service and session-token-only**. Only display masked session IDs; never persist or expose raw session JWTs. `GET /auth/sessions` returns at most 100 own sessions and epoch-second timestamps, `DELETE /auth/sessions/{sessionId}` is opaque and ownership-bound, and `POST /auth/logout-all` revokes all of the current user's sessions. Revoke-current and logout-all must clear the in-memory bearer immediately. Abort requests on identity change.
 - Keep the operator-facing usage guide synchronized in `docs/guide/{zh-CN,en-US,ja-JP,ko-KR,zh-TW}/README.md`; the React console itself deliberately supports only Simplified Chinese and English.
 
+## Database compatibility and downgrade safety
+
+- `JdbcSchemaMigrator` must reject persisted migration versions unknown to **each loaded migration module**, including legacy `clever_schema_version` for core, **before** running any module's pending DDL. Keep the two-phase module preflight and tests for H2, real PostgreSQL/MySQL and extension modules. Do not silently ignore future versions or treat a passing refused-downgrade test as successful upgrade/rollback evidence; actual rollback requires a separately verified backup/restore path and explicit supported-version matrix. Unknown *unloaded* optional modules are not covered by this preflight; do not claim a global database compatibility guarantee.
+
 ## Distribution contract
 
 - Use `distribution/package.py` to assemble distinct `jvm` and `aot` linux-amd64 tarballs from **already verified** candidate binaries; the packaging tool must not compile either payload.
