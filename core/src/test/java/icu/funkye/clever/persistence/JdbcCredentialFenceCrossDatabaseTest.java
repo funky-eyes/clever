@@ -14,7 +14,6 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.SQLFeatureNotSupportedException;
 import java.sql.Statement;
-import java.util.List;
 import java.util.UUID;
 import java.util.logging.Logger;
 import javax.sql.DataSource;
@@ -36,7 +35,9 @@ class JdbcCredentialFenceCrossDatabaseTest {
     }
 
     private static void exercise(DataSource ds, DatabaseDialect dialect) throws Exception {
-        new JdbcSchemaMigrator(ds, dialect, List.of(new AuthJdbcModule())).migrate();
+        // The disposable acceptance database is shared: migrate with the complete
+        // production module registry so an unrelated existing module is not mistaken as missing.
+        new JdbcSchemaMigrator(ds, dialect).migrate();
         String userId = UUID.randomUUID().toString();
         String oldHash = hash("correct-password-123");
         String nextHash = hash("replacement-password-456");
