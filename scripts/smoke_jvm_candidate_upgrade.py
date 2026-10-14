@@ -1,0 +1,381 @@
+#!/usr/bin/env python3
+"""Release-only same-version cross-build JVM upgrade acceptance.
+
+An old, SHA-pinned, previously verified Draft JVM candidate (0.3.41, commit
+b7cf117c...) creates MCP Gateway/Tool fixtures in an isolated MySQL schema.
+The *current* exact-candidate JVM is then booted against that SAME schema.
+It must retain the fixtures, stable database identity and migration history,
+and reject unauthenticated management requests.
+
+This does NOT prove an older semantic-version binary/schema upgrades, or that
+schema downgrade/automatic rollback is supported. It is never daily CI.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Thread
+import re
+import ssl
+import subprocess
+import sys
+import tempfile
+import time
+from urllib import error, request
+
+from smoke_jvm_restart import (
+    EXPECTED_PROTOCOL, MAX_JSON_BYTES, RestartEvidenceError,
+    check_port_absent, http_response, require_names, strict_json,
+    validate_base_url, validate_distribution_launcher,
+)
+
+PREVIOUS_SHA = "b7cf117c3c0acce0b1a5c8b4fbd146a993b41321"
+PREVIOUS_RELEASE_ID = 410252568
+PREVIOUS_ASSET_ID = 632883172
+PREVIOUS_JAR_SHA256 = "2a2a71cf6980666eb2e7d1b96b8dc10ba006cfe5cbf66e5f529ebf67d981bd99"
+PREVIOUS_JAR_SIZE = 54577327
+PREVIOUS_TAG = f"candidate-jvm-0.3.41-{PREVIOUS_SHA}"
+REPO = "funky-eyes/clever"
+UPGRADE_SCHEMA = "clever_release_upgrade"
+UPGRADE_DB_URL = (
+    "jdbc:mysql://127.0.0.1:3306/clever_release_upgrade"
+    "?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC"
+)
+GATEWAY_NAME = "upgrade_candidate_gateway"
+TOOL_NAME = "upgrade_candidate_tool"
+CONTAINER_ID = re.compile(r"^[a-f0-9]{12,64}$")
+
+
+class UpgradeEvidenceError(ValueError):
+    """Old-candidate identity, seeded schema or new-candidate evidence is invalid."""
+
+
+def verify_previous_release(metadata: dict) -> None:
+    """Pin the actual previous *Draft* release and exact digest, not a tag name alone."""
+    if (metadata.get("id") != PREVIOUS_RELEASE_ID
+            or metadata.get("tag_name") != PREVIOUS_TAG
+            or metadata.get("draft") is not True
+            or metadata.get("prerelease") is not True):
+        raise UpgradeEvidenceError("Prior candidate release identity or Draft state changed")
+    matches = [a for a in metadata.get("assets", [])
+               if a.get("id") == PREVIOUS_ASSET_ID]
+    if (len(matches) != 1 or matches[0].get("name") != "clever-core-0.3.41.jar"
+            or matches[0].get("size") != PREVIOUS_JAR_SIZE
+            or matches[0].get("digest") != "sha256:" + PREVIOUS_JAR_SHA256
+            or matches[0].get("state") != "uploaded"):
+        raise UpgradeEvidenceError("Previous JVM asset no longer matches pinned release evidence")
+
+
+def github_api(path: str, token: str, *, accept: str):
+    """Only known absolute GitHub API endpoints may be used as asset sources."""
+    if path not in (f"releases/{PREVIOUS_RELEASE_ID}",
+                    f"releases/assets/{PREVIOUS_ASSET_ID}"):
+        raise UpgradeEvidenceError("Untrusted previous release path")
+    url = f"https://api.github.com/repos/{REPO}/{path}"
+    return request.urlopen(request.Request(url, headers={
+        "Accept": accept,
+        "Authorization": "Bearer " + token,
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "clever-rc-upgrade-evidence",
+    }), timeout=35)
+
+
+def fetch_previous_jar(target: Path, token: str) -> None:
+    if not token:
+        raise UpgradeEvidenceError("Release asset download requires GitHub token")
+    with github_api(f"releases/{PREVIOUS_RELEASE_ID}", token,
+                    accept="application/vnd.github+json") as response:
+        raw = response.read(256 * 1024 + 1)
+    if len(raw) > 256 * 1024:
+        raise UpgradeEvidenceError("Previous release metadata too large")
+    metadata = strict_json(raw)
+    if not isinstance(metadata, dict):
+        raise UpgradeEvidenceError("Previous release metadata malformed")
+    verify_previous_release(metadata)
+    digest = hashlib.sha256()
+    total = 0
+    with github_api(f"releases/assets/{PREVIOUS_ASSET_ID}", token,
+                    accept="application/octet-stream") as response, target.open("xb") as output:
+        while block := response.read(1024 * 1024):
+            total += len(block)
+            if total > PREVIOUS_JAR_SIZE:
+                raise UpgradeEvidenceError("Previous JVM asset exceeded pinned size")
+            digest.update(block)
+            output.write(block)
+    if total != PREVIOUS_JAR_SIZE or digest.hexdigest() != PREVIOUS_JAR_SHA256:
+        raise UpgradeEvidenceError("Previous JVM bytes differ from pinned exact SHA-256")
+
+
+class UpgradeUpstreamHandler(BaseHTTPRequestHandler):
+    """A loopback-only one-tool MCP fixture identical in shape to JVM smoke."""
+
+    def log_message(self, _format: str, *args) -> None:
+        pass
+
+    def send_json(self, status: int, payload: dict) -> None:
+        raw = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+        self.send_response(status)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def do_GET(self) -> None:
+        if self.path == "/payload.json":
+            self.send_json(200, {"source": "upgrade-candidate", "ok": True})
+        else:
+            self.send_json(404, {"error": "not found"})
+
+    def do_POST(self) -> None:
+        try:
+            size = int(self.headers.get("content-length", "0"))
+            if size < 1 or size > 1024 * 64:
+                raise ValueError("invalid request length")
+            body = json.loads(self.rfile.read(size))
+            method = body.get("method")
+            if method == "server/discover":
+                result = {
+                    "resultType": "complete", "ttlMs": 0, "cacheScope": "private",
+                    "supportedVersions": [EXPECTED_PROTOCOL],
+                    "capabilities": {"tools": {}},
+                }
+            elif method == "tools/list":
+                result = {
+                    "resultType": "complete", "ttlMs": 0, "cacheScope": "private",
+                    "tools": [{"name": "remote_upgrade_probe",
+                               "description": "Release upgrade witness",
+                               "inputSchema": {"type": "object", "properties": {},
+                                               "additionalProperties": False}}],
+                }
+            else:
+                self.send_json(200, {"jsonrpc": "2.0", "id": body.get("id"),
+                                     "error": {"code": -32601, "message": "unsupported method"}})
+                return
+            self.send_json(200, {"jsonrpc": "2.0", "id": body.get("id"), "result": result})
+        except (ValueError, KeyError, AttributeError, json.JSONDecodeError):
+            self.send_json(400, {"error": "invalid request"})
+
+
+def mysql_query(container: str, statement: str, password: str) -> list[str]:
+    command = ["docker", "exec", "-e", "MYSQL_PWD", container,
+               "mysql", "--user=root", "--batch", "--skip-column-names",
+               "--raw", "--execute", statement]
+    result = subprocess.run(command, env={**os.environ, "MYSQL_PWD": password},
+                            capture_output=True, check=False, timeout=45)
+    if result.returncode or len(result.stdout) > 256 * 1024:
+        raise UpgradeEvidenceError("Isolated MySQL query failed or output exceeded limit")
+    return result.stdout.decode("utf-8").splitlines()
+
+
+def snapshot(container: str, password: str) -> tuple[list[str], list[str]]:
+    rows = mysql_query(container,
+        "SELECT CONCAT('gateway:', id, ':', name) FROM " + UPGRADE_SCHEMA
+        + ".clever_gateway WHERE name='" + GATEWAY_NAME + "'"
+        + " UNION ALL SELECT CONCAT('tool:', id, ':', name) FROM " + UPGRADE_SCHEMA
+        + ".clever_tool WHERE name='" + TOOL_NAME + "' ORDER BY 1", password)
+    if len(rows) != 2 or not rows[0].startswith("gateway:") or not rows[1].startswith("tool:"):
+        raise UpgradeEvidenceError("Persisted Gateway/Tool identities missing from upgrade schema")
+    history = mysql_query(container, "SELECT CONCAT(module_id, ':', version) FROM "
+                          + UPGRADE_SCHEMA + ".clever_schema_migration"
+                          + " ORDER BY module_id,version", password)
+    if not history or len(set(history)) != len(history) or not any(x.startswith("core:") for x in history):
+        raise UpgradeEvidenceError("Upgrade schema has missing or inconsistent migration history")
+    return rows, history
+
+
+def post_json(opener, base: str, suffix: str, token: str, payload: dict, expected: int) -> None:
+    url = base + suffix
+    content = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+    req = request.Request(url, data=content, method="POST", headers={
+        "Content-Type": "application/json", "Accept": "application/json",
+        "Authorization": "Bearer " + token,
+    })
+    try:
+        response = opener.open(req, timeout=8)
+    except error.HTTPError as exc:
+        response = exc
+    with response:
+        if response.geturl() != url:
+            raise UpgradeEvidenceError("Seed API redirected away from exact loopback endpoint")
+        status = response.status
+        raw = response.read(MAX_JSON_BYTES + 1)
+        if status != expected or len(raw) > MAX_JSON_BYTES:
+            raise UpgradeEvidenceError(f"Previous JVM could not seed {suffix} (HTTP {status})")
+        obj = strict_json(raw)
+        if (not isinstance(obj, dict) or obj.get("name") != payload["name"]
+                or not isinstance(obj.get("id"), str) or not obj["id"]):
+            raise UpgradeEvidenceError(f"Previous JVM seed API returned wrong {suffix} identity")
+        if suffix == "/gateways" and obj.get("tool_count") != 1:
+            raise UpgradeEvidenceError("Previous JVM Gateway did not discover its MCP fixture tool")
+
+
+def wait_ready(process: subprocess.Popen, opener, base: str) -> None:
+    deadline = time.monotonic() + 70
+    while time.monotonic() < deadline:
+        if process.poll() is not None:
+            raise UpgradeEvidenceError("Upgrade candidate exited before readiness")
+        try:
+            status, raw = http_response(opener, base + "/health")
+            obj = strict_json(raw) if status == 200 else None
+            if (status == 200 and isinstance(obj, dict) and obj.get("status") == "UP"
+                    and obj.get("protocol") == EXPECTED_PROTOCOL):
+                return
+        except (OSError, error.URLError, TimeoutError, ConnectionError):
+            pass
+        time.sleep(0.5)
+    raise UpgradeEvidenceError("Upgrade candidate JVM never became healthy")
+
+
+def verify_authorization_and_fixtures(opener, base: str, token: str) -> None:
+    status, _ = http_response(opener, base + "/gateways")
+    if status != 401:
+        raise UpgradeEvidenceError("Anonymous Gateway management bypassed authentication")
+    for suffix, name in (("/gateways?include_inactive=true", GATEWAY_NAME),
+                         ("/tools?include_inactive=true", TOOL_NAME)):
+        status, raw = http_response(opener, base + suffix, token)
+        if status != 200:
+            raise UpgradeEvidenceError(f"Upgraded management API {suffix} returned HTTP {status}")
+        require_names(raw, (name,), "Upgraded MCP management")
+
+
+def upgrade(new_jar: Path, log: Path, container: str,
+            launcher: Path | None = None) -> str:
+    if not CONTAINER_ID.fullmatch(container):
+        raise UpgradeEvidenceError("Expected exact GitHub MySQL service container ID")
+    if (os.environ.get("CLEVER_DB_DIALECT") != "mysql"
+            or os.environ.get("CLEVER_DB_USER") != "root"
+            or not os.environ.get("CLEVER_DB_PASSWORD")):
+        raise UpgradeEvidenceError("Upgrade must use the disposable MySQL service credentials")
+    if (os.environ.get("CLEVER_DB_URL") != UPGRADE_DB_URL
+            or os.environ.get("CLEVER_AUTH_REQUIRED") != "true"
+            or not os.environ.get("CLEVER_MANAGEMENT_BOOTSTRAP_TOKEN")):
+        raise UpgradeEvidenceError("Upgrade must use exact isolated database and authentication")
+    if (not new_jar.is_file() or new_jar.suffix != ".jar" or new_jar.is_symlink()
+            or not os.environ.get("GH_TOKEN")):
+        raise UpgradeEvidenceError("Missing exact current candidate or GitHub asset token")
+    base = os.environ["CLEVER_SMOKE_BASE_URL"].rstrip("/")
+    port = os.environ["CLEVER_PORT"]
+    validate_base_url(base, port)
+    cert = Path(os.environ["CLEVER_TLS_CERT"])
+    key = Path(os.environ["CLEVER_TLS_KEY"])
+    if not cert.is_file() or not key.is_file():
+        raise UpgradeEvidenceError("Upgrade must reuse the trusted loopback TLS identity")
+    if launcher is not None:
+        exe, new_cwd = validate_distribution_launcher(launcher, new_jar)
+        new_command = [str(exe), "run"]
+    else:
+        new_command = ["java", "-jar", str(new_jar.resolve())]
+        new_cwd = Path(__file__).resolve().parents[1]
+    with new_jar.open("rb") as stream:
+        new_digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    if new_digest == PREVIOUS_JAR_SHA256:
+        raise UpgradeEvidenceError("Old and new JARs must be distinct builds")
+
+    client = request.build_opener(
+        request.ProxyHandler({}),
+        request.HTTPSHandler(context=ssl.create_default_context(cafile=str(cert))),
+    )
+    password = os.environ["CLEVER_DB_PASSWORD"]
+    token = os.environ["CLEVER_MANAGEMENT_BOOTSTRAP_TOKEN"]
+    tmp_root = Path(os.environ["RUNNER_TEMP"])
+    if not tmp_root.is_dir() or tmp_root.is_symlink():
+        raise UpgradeEvidenceError("Missing private Runner temporary directory")
+    if log.parent.resolve() != tmp_root.resolve() or log.is_symlink():
+        raise UpgradeEvidenceError("Upgrade log must remain inside the Runner temp directory")
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="clever-prior-jvm-", dir=tmp_root) as td:
+        old_jar = Path(td) / "previous-candidate.jar"
+        fetch_previous_jar(old_jar, os.environ["GH_TOKEN"])
+        # On a disposable RC runner only: never touch clever_release_jvm or clever_native.
+        mysql_query(container, f"DROP DATABASE IF EXISTS {UPGRADE_SCHEMA}; "
+                    f"CREATE DATABASE {UPGRADE_SCHEMA} CHARACTER SET utf8mb4", password)
+        commands = [
+            ("previous-candidate", ["java", "-jar", str(old_jar)], Path(td)),
+            ("current-candidate", new_command, new_cwd),
+        ]
+        old_rows: list[str] | None = None
+        old_history: list[str] | None = None
+        # The same one-tool MCP fixture used by the existing strict JVM smoke.
+        check_port_absent(18081)
+        with ThreadingHTTPServer(("127.0.0.1", 18081), UpgradeUpstreamHandler) as upstream:
+            daemon = Thread(target=upstream.serve_forever, daemon=True)
+            daemon.start()
+            try:
+                with log.open("wb") as output:
+                    for phase, command, cwd in commands:
+                        check_port_absent(int(port))
+                        output.write(f"\n=== {phase} ===\n".encode("ascii"))
+                        output.flush()
+                        # No protocol re-run: this gate uses TCP TLS management + MySQL only.
+                        env = {k: v for k, v in os.environ.items() if k != "GH_TOKEN"}
+                        env["CLEVER_HTTP3_ENABLED"] = "false"
+                        env["CLEVER_HTTP3_PORT"] = "18443"
+                        process = subprocess.Popen(command, cwd=cwd, env=env,
+                                                   stdout=output, stderr=subprocess.STDOUT,
+                                                   close_fds=True)
+                        try:
+                            wait_ready(process, client, base)
+                            if phase == "previous-candidate":
+                                post_json(client, base, "/tools", token, {
+                                    "name": TOOL_NAME,
+                                    "url": "http://127.0.0.1:18081/payload.json",
+                                    "request_type": "GET", "visibility": "public",
+                                    "input_schema": {"type": "object", "properties": {},
+                                                     "additionalProperties": False},
+                                }, 201)
+                                post_json(client, base, "/gateways", token, {
+                                    "name": GATEWAY_NAME,
+                                    "url": "http://127.0.0.1:18081/mcp",
+                                    "transport": "streamable-http", "auth_type": "open",
+                                    "visibility": "public",
+                                }, 200)
+                                old_rows, old_history = snapshot(container, password)
+                            else:
+                                verify_authorization_and_fixtures(client, base, token)
+                                new_rows, new_history = snapshot(container, password)
+                                if new_rows != old_rows:
+                                    raise UpgradeEvidenceError("Gateway/Tool SQL identity changed across builds")
+                                if not set(old_history or []).issubset(set(new_history)):
+                                    raise UpgradeEvidenceError("Migration history lost across candidate upgrade")
+                            if process.poll() is not None:
+                                raise UpgradeEvidenceError("Upgrade candidate exited before acceptance")
+                        finally:
+                            if process.poll() is None:
+                                process.terminate()
+                                try:
+                                    process.wait(timeout=10)
+                                except subprocess.TimeoutExpired:
+                                    process.kill()
+                                    process.wait(timeout=5)
+            finally:
+                upstream.shutdown()
+                daemon.join(timeout=5)
+    print(f"JVM cross-build MySQL upgrade PASS: previous={PREVIOUS_SHA}; "
+          f"old_jar_sha256={PREVIOUS_JAR_SHA256}; new_jar_sha256={new_digest}; "
+          "preserved Gateway/Tool identities, migration history and anonymous HTTP 401")
+    return new_digest
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--jar", type=Path, required=True)
+    parser.add_argument("--launcher", type=Path)
+    parser.add_argument("--mysql-container", required=True)
+    parser.add_argument("--log", type=Path, required=True)
+    args = parser.parse_args()
+    try:
+        upgrade(args.jar, args.log, args.mysql_container, args.launcher)
+        return 0
+    except (UpgradeEvidenceError, RestartEvidenceError, OSError, KeyError, ValueError,
+            subprocess.SubprocessError, json.JSONDecodeError) as exc:
+        print(f"JVM cross-build upgrade FAILED: {exc}", file=sys.stderr)
+        # Never print prior-binary logs: release tokens could appear in traces.
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

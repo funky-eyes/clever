@@ -1,0 +1,232 @@
+"""Release-only previously sealed candidate -> new JVM same-version upgrade contracts."""
+from io import BytesIO
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+from http.server import ThreadingHTTPServer
+from threading import Thread
+from urllib import request
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
+import smoke_jvm_candidate_upgrade as gate
+
+
+class UpgradeGateTest(unittest.TestCase):
+    def release(self):
+        return {
+            "id": gate.PREVIOUS_RELEASE_ID,
+            "tag_name": gate.PREVIOUS_TAG,
+            "draft": True,
+            "prerelease": True,
+            "assets": [{"id": gate.PREVIOUS_ASSET_ID,
+                        "name": "clever-core-0.3.41.jar",
+                        "size": gate.PREVIOUS_JAR_SIZE,
+                        "digest": "sha256:" + gate.PREVIOUS_JAR_SHA256,
+                        "state": "uploaded"}],
+        }
+
+    def test_prior_draft_release_has_sha_pinned_identity(self):
+        gate.verify_previous_release(self.release())
+        for path, bad in (("id", 999), ("tag_name", "not-the-pinned-commit"),
+                          ("draft", False), ("prerelease", False)):
+            data = self.release()
+            data[path] = bad
+            with self.subTest(path=path), self.assertRaises(gate.UpgradeEvidenceError):
+                gate.verify_previous_release(data)
+        for field, bad in (("digest", "sha256:" + "f" * 64),
+                           ("size", 2), ("state", "deleted"), ("id", 3)):
+            data = self.release()
+            data["assets"][0][field] = bad
+            with self.subTest(asset=field), self.assertRaises(gate.UpgradeEvidenceError):
+                gate.verify_previous_release(data)
+
+    def test_download_checks_exact_archive_bytes_not_just_metadata(self):
+        b = b"stand-in sealed artifact" * 100
+        data = json.dumps(self.release()).encode()
+        def api(path, token, *, accept):
+            if "assets/" in path:
+                return BytesIO(b)
+            return BytesIO(data)
+        with (tempfile.TemporaryDirectory() as td,
+              patch.object(gate, "PREVIOUS_JAR_SIZE", len(b)),
+              patch.object(gate, "PREVIOUS_JAR_SHA256", hashlib.sha256(b).hexdigest()),
+              patch.object(gate, "github_api", side_effect=api)):
+            meta = self.release()
+            meta["assets"][0]["size"] = len(b)
+            meta["assets"][0]["digest"] = "sha256:" + hashlib.sha256(b).hexdigest()
+            data = json.dumps(meta).encode()
+            out = Path(td) / "old.jar"
+            gate.fetch_previous_jar(out, "fake-secret")
+            self.assertEqual(out.read_bytes(), b)
+            with patch.object(gate, "github_api", side_effect=lambda path, token, accept:
+                              BytesIO(b"wrong bytes") if "assets/" in path else BytesIO(data)):
+                with self.assertRaisesRegex(gate.UpgradeEvidenceError, "bytes differ|pinned size"):
+                    gate.fetch_previous_jar(Path(td) / "wrong.jar", "fake-secret")
+        with self.assertRaisesRegex(gate.UpgradeEvidenceError, "GitHub token"):
+            gate.fetch_previous_jar(Path("unused"), "")
+
+    def test_docker_queries_do_not_expose_password_as_argv(self):
+        def fake_run(args, **kwargs):
+            self.assertEqual(args[:5], ["docker", "exec", "-e", "MYSQL_PWD", "a" * 64])
+            self.assertNotIn("fake-secret", " ".join(args))
+            self.assertEqual(kwargs["env"]["MYSQL_PWD"], "fake-secret")
+            return subprocess.CompletedProcess(args, 0, b"core:1\n", b"")
+        with patch.object(gate.subprocess, "run", side_effect=fake_run):
+            self.assertEqual(gate.mysql_query("a" * 64, "SELECT 1", "fake-secret"), ["core:1"])
+
+    def test_mock_mcp_fixture_discovers_one_tool(self):
+        with ThreadingHTTPServer(("127.0.0.1", 0), gate.UpgradeUpstreamHandler) as server:
+            worker = Thread(target=server.serve_forever, daemon=True)
+            worker.start()
+            try:
+                base = f"http://127.0.0.1:{server.server_port}"
+                payload = json.dumps({"jsonrpc": "2.0", "id": 3,
+                                      "method": "tools/list", "params": {}}).encode()
+                response = request.urlopen(request.Request(base + "/mcp", data=payload,
+                    headers={"content-type": "application/json"}), timeout=3)
+                with response:
+                    result = json.load(response)
+                self.assertEqual(result["result"]["tools"][0]["name"], "remote_upgrade_probe")
+                self.assertEqual(result["id"], 3)
+                with request.urlopen(base + "/payload.json", timeout=3) as response:
+                    self.assertEqual(json.load(response)["source"], "upgrade-candidate")
+            finally:
+                server.shutdown()
+                worker.join(timeout=3)
+
+    def test_management_post_requires_created_id_and_name(self):
+        class Response(BytesIO):
+            status = 201
+            def geturl(self): return "https://127.0.0.1:18080/tools"
+        opener = Mock()
+        opener.open.return_value = Response(b'{"name":"upgrade_candidate_tool","id":"abc"}')
+        gate.post_json(opener, "https://127.0.0.1:18080", "/tools", "token",
+                       {"name": gate.TOOL_NAME}, 201)
+        opener.open.return_value = Response(b'{"name":"wrong","id":"abc"}')
+        with self.assertRaises(gate.UpgradeEvidenceError):
+            gate.post_json(opener, "https://127.0.0.1:18080", "/tools", "token",
+                           {"name": gate.TOOL_NAME}, 201)
+
+    def env(self, root):
+        cert = root / "cert.pem"
+        key = root / "key.pem"
+        cert.write_text("dummy")
+        key.write_text("dummy")
+        return {
+            "CLEVER_DB_DIALECT": "mysql", "CLEVER_DB_USER": "root",
+            "CLEVER_DB_PASSWORD": "secret", "CLEVER_DB_URL": gate.UPGRADE_DB_URL,
+            "CLEVER_AUTH_REQUIRED": "true", "CLEVER_MANAGEMENT_BOOTSTRAP_TOKEN": "token",
+            "CLEVER_PORT": "18080", "CLEVER_SMOKE_BASE_URL": "https://127.0.0.1:18080",
+            "CLEVER_TLS_CERT": str(cert), "CLEVER_TLS_KEY": str(key),
+            "GH_TOKEN": "fake-secret", "RUNNER_TEMP": str(root),
+        }
+
+    def exercise_two_builds(self, *, altered_rows=False, lost_history=False):
+        class FakeProcess:
+            def __init__(self): self.exit_code = None; self.terminated = False
+            def poll(self): return self.exit_code
+            def terminate(self): self.terminated = True; self.exit_code = -15
+            def wait(self, timeout=None): return self.exit_code
+            def kill(self): self.exit_code = -9
+
+        class FakeServer:
+            def __enter__(self): return self
+            def __exit__(self, *unused): pass
+            def serve_forever(self): pass
+            def shutdown(self): pass
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            jar = root / "candidate.jar"
+            jar.write_bytes(b"exact current jar")
+            entries = [["gateway:id-1:upgrade_candidate_gateway", "tool:id-2:upgrade_candidate_tool"],
+                       ["core:1", "core:2", "oauth:1"]]
+            altered = [["gateway:id-3:upgrade_candidate_gateway", "tool:id-2:upgrade_candidate_tool"],
+                       ["core:1", "core:2", "oauth:1"]]
+            loss = [["gateway:id-1:upgrade_candidate_gateway", "tool:id-2:upgrade_candidate_tool"],
+                    ["core:2", "oauth:1"]]
+            snapshots = [tuple(entries), tuple(altered if altered_rows else loss if lost_history else entries)]
+            processes = []
+            commands = []
+            def fake_spawn(args, **kwargs):
+                commands.append((args, kwargs))
+                p = FakeProcess()
+                processes.append(p)
+                return p
+            def fake_fetch(out, token): out.write_bytes(b"prior jar")
+            class FakeThread:
+                def __init__(self, **kwargs): pass
+                def start(self): pass
+                def join(self, timeout=None): pass
+            with (patch.dict(os.environ, self.env(root)),
+                  patch.object(gate, "fetch_previous_jar", side_effect=fake_fetch),
+                  patch.object(gate, "mysql_query", return_value=[]),
+                  patch.object(gate, "snapshot", side_effect=snapshots),
+                  patch.object(gate, "post_json") as seed,
+                  patch.object(gate, "verify_authorization_and_fixtures") as verify,
+                  patch.object(gate, "check_port_absent") as port,
+                  patch.object(gate, "validate_base_url"),
+                  patch.object(gate.ssl, "create_default_context", return_value=None),
+                  patch.object(gate.request, "build_opener", return_value=object()),
+                  patch.object(gate, "wait_ready"),
+                  patch.object(gate, "ThreadingHTTPServer", return_value=FakeServer()),
+                  patch.object(gate, "Thread", FakeThread),
+                  patch.object(gate.subprocess, "Popen", side_effect=fake_spawn)):
+                if altered_rows or lost_history:
+                    expected = ("identity changed" if altered_rows else "Migration history lost")
+                    with self.assertRaisesRegex(gate.UpgradeEvidenceError, expected):
+                        gate.upgrade(jar, root / "audit.log", "a" * 64)
+                else:
+                    sha = gate.upgrade(jar, root / "audit.log", "a" * 64)
+                    self.assertEqual(sha, hashlib.sha256(jar.read_bytes()).hexdigest())
+                self.assertEqual(port.call_count, 3)
+                self.assertEqual(seed.call_count, 2)
+                self.assertEqual(verify.call_count, 1)
+            self.assertEqual(len(commands), 2)
+            self.assertEqual(commands[0][0][:2], ["java", "-jar"])
+            self.assertEqual(commands[1][0], ["java", "-jar", str(jar.resolve())])
+            self.assertTrue(all(p.terminated for p in processes))
+            self.assertTrue(all("GH_TOKEN" not in opts["env"] for _, opts in commands))
+            self.assertFalse(list(root.glob("clever-prior-jvm-*")))
+
+    def test_cross_build_upgrade_preserves_existing_ids_and_history(self):
+        self.exercise_two_builds()
+
+    def test_mismatched_stable_catalog_ids_fail_release(self):
+        self.exercise_two_builds(altered_rows=True)
+
+    def test_lost_legacy_migration_history_fails_release(self):
+        self.exercise_two_builds(lost_history=True)
+
+    def test_workflow_calls_exact_upgrade_without_new_native_build(self):
+        for filename in ("jvm-release-candidate.yml", "release-candidate.yml"):
+            source = (ROOT / ".github" / "workflows" / filename).read_text()
+            step = "      - name: Upgrade MySQL from SHA-pinned prior JVM candidate"
+            self.assertEqual(source.count(step), 1)
+            body = source.split(step, 1)[1].split("\n      - name:", 1)[0]
+            self.assertIn("python3 scripts/smoke_jvm_candidate_upgrade.py", body)
+            self.assertIn("GH_TOKEN: " + chr(36) + "{{ github.token }}", body)
+            self.assertIn("CLEVER_AUTH_REQUIRED: 'true'", body)
+            self.assertIn("job.services.mysql.id", body)
+            self.assertIn("CLEVER_DB_URL: " + gate.UPGRADE_DB_URL, body)
+            self.assertNotIn("continue-on-error", body)
+            self.assertLess(source.index("scripts/smoke_mysql_backup_restore.py"),
+                            source.index("scripts/smoke_jvm_candidate_upgrade.py"))
+            if filename == "release-candidate.yml":
+                self.assertLess(source.index("scripts/smoke_jvm_candidate_upgrade.py"),
+                                source.index("      - name: Build exact Native Image"))
+                self.assertEqual(source.count("run: ./scripts/build-native.sh"), 1)
+            else:
+                self.assertIn("--launcher", body)
+                self.assertNotIn("run: ./scripts/build-native.sh", source)
+
+
+if __name__ == "__main__":
+    unittest.main()
