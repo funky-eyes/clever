@@ -440,6 +440,33 @@ class JdbcCrossDatabaseIntegrationTest {
             }
         }
         migrator.migrate();
+
+        // A module present in the persisted database but missing from this binary
+        // is also an incompatible downgrade, even if core schema versions are known.
+        try (Connection connection = dataSource.getConnection();
+             PreparedStatement insert = connection.prepareStatement(
+                     "INSERT INTO clever_schema_migration"
+                             + "(module_id,version,description,applied_at) VALUES(?,?,?,?)")) {
+            insert.setString(1, "historical.unloaded.module");
+            insert.setInt(2, 1);
+            insert.setString(3, "previously installed extension");
+            insert.setLong(4, 1L);
+            assertThat(insert.executeUpdate()).isEqualTo(1);
+        }
+        try {
+            assertThatThrownBy(migrator::migrate)
+                    .isInstanceOf(SQLException.class)
+                    .hasMessageContaining("unloaded module 'historical.unloaded.module'");
+        } finally {
+            try (Connection connection = dataSource.getConnection();
+                 PreparedStatement delete = connection.prepareStatement(
+                         "DELETE FROM clever_schema_migration WHERE module_id=? AND version=?")) {
+                delete.setString(1, "historical.unloaded.module");
+                delete.setInt(2, 1);
+                assertThat(delete.executeUpdate()).isEqualTo(1);
+            }
+        }
+        migrator.migrate();
     }
 
     /** Exercise the production enabled-admin counting SQL on both real PostgreSQL and MySQL. */

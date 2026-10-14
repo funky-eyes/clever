@@ -661,6 +661,78 @@ class JdbcSchemaMigratorTest {
     }
 
     @Test
+    void previouslyMigratedExtensionCannotBeSilentlyUnloadedAtStartup() throws Exception {
+        DataSource ds = dataSource(
+                "jdbc:h2:mem:missing-migration-module;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1");
+        JdbcMigrationModule extension = new JdbcMigrationModule() {
+            @Override public String id() { return "removed.extension"; }
+            @Override public java.util.List<JdbcMigration> migrations(DatabaseDialect ignored) {
+                return java.util.List.of(new JdbcMigration(1, "installed extension", connection -> {
+                    try (Statement statement = connection.createStatement()) {
+                        statement.execute("CREATE TABLE IF NOT EXISTS clever_removed_extension_probe"
+                                + " (id VARCHAR(36) PRIMARY KEY)");
+                    }
+                }));
+            }
+        };
+        JdbcSchemaMigrator installed = new JdbcSchemaMigrator(
+                ds, StandardDatabaseDialect.POSTGRESQL, java.util.List.of(extension));
+        installed.migrate();
+
+        JdbcSchemaMigrator withoutExtension = new JdbcSchemaMigrator(
+                ds, StandardDatabaseDialect.POSTGRESQL, java.util.List.of());
+        assertThatThrownBy(withoutExtension::migrate)
+                .isInstanceOf(SQLException.class)
+                .hasMessageContaining("unloaded module 'removed.extension'")
+                .hasMessageContaining("refusing to start");
+
+        // Reinstalling the module restores startup without rewriting history.
+        installed.migrate();
+        try (Connection c = ds.getConnection(); Statement statement = c.createStatement();
+             ResultSet rs = statement.executeQuery(
+                     "SELECT COUNT(*) FROM clever_schema_migration WHERE module_id='removed.extension'")) {
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getInt(1)).isEqualTo(1);
+        }
+    }
+
+    @Test
+    void unknownUnloadedModuleRejectsBeforeUnrelatedExtensionDdl() throws Exception {
+        DataSource ds = dataSource(
+                "jdbc:h2:mem:unknown-unloaded-module;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1");
+        new JdbcSchemaMigrator(ds, StandardDatabaseDialect.MYSQL, java.util.List.of()).migrate();
+        try (Connection c = ds.getConnection(); Statement statement = c.createStatement()) {
+            statement.executeUpdate("INSERT INTO clever_schema_migration"
+                    + "(module_id,version,description,applied_at) VALUES"
+                    + "('not.in.this.distribution',1,'historical module',1)");
+        }
+        java.util.concurrent.atomic.AtomicBoolean attempted = new java.util.concurrent.atomic.AtomicBoolean();
+        JdbcMigrationModule unrelated = new JdbcMigrationModule() {
+            @Override public String id() { return "unrelated.pending"; }
+            @Override public java.util.List<JdbcMigration> migrations(DatabaseDialect ignored) {
+                return java.util.List.of(new JdbcMigration(1, "must not execute", connection -> {
+                    attempted.set(true);
+                    try (Statement statement = connection.createStatement()) {
+                        statement.execute("CREATE TABLE unexpected_module_ddl (id INTEGER PRIMARY KEY)");
+                    }
+                }));
+            }
+        };
+        JdbcSchemaMigrator withoutModule = new JdbcSchemaMigrator(
+                ds, StandardDatabaseDialect.MYSQL, java.util.List.of(unrelated));
+        assertThatThrownBy(withoutModule::migrate)
+                .isInstanceOf(SQLException.class)
+                .hasMessageContaining("unloaded module 'not.in.this.distribution'");
+        assertThat(attempted.get()).isFalse();
+        try (Connection c = ds.getConnection(); Statement statement = c.createStatement();
+             ResultSet rs = statement.executeQuery(
+                     "SELECT COUNT(*) FROM clever_schema_migration WHERE module_id='unrelated.pending'")) {
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getInt(1)).isZero();
+        }
+    }
+
+    @Test
     void extensionMigrationModuleOwnsIndependentHistoryWithoutEditingCoreRunner() throws Exception {
         DataSource ds = dataSource("jdbc:h2:mem:migration_module;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1");
         JdbcMigrationModule extension = new JdbcMigrationModule() {

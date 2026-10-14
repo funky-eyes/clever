@@ -52,12 +52,17 @@ public final class JdbcSchemaMigrator {
             // newer Clever binary. Without this preflight, old servers can silently
             // start against a schema version whose constraints they do not understand.
             ArrayList<MigrationPlan> plans = new ArrayList<>();
+            Set<String> loadedModuleIds = new HashSet<>();
             for (JdbcMigrationModule module : migrationModules()) {
                 String moduleId = normalizeModuleId(module.id());
                 List<JdbcMigration> migrations = normalizedMigrations(module);
                 rejectUnsupportedMigrationHistory(connection, moduleId, migrations);
                 plans.add(new MigrationPlan(moduleId, migrations));
+                loadedModuleIds.add(moduleId);
             }
+            // A missing ServiceLoader module is not a supported downgrade path.
+            // Its historical schema could still be present and unsafe for this binary.
+            rejectUnloadedMigrationModules(connection, loadedModuleIds);
             for (MigrationPlan plan : plans) {
                 for (JdbcMigration migration : plan.migrations()) {
                     if (migrationApplied(connection, plan.moduleId(), migration.version())) continue;
@@ -68,6 +73,20 @@ public final class JdbcSchemaMigrator {
     }
 
     private record MigrationPlan(String moduleId, List<JdbcMigration> migrations) {}
+
+    private static void rejectUnloadedMigrationModules(Connection connection, Set<String> loadedModuleIds)
+            throws SQLException {
+        try (Statement statement = connection.createStatement();
+             ResultSet rs = statement.executeQuery("SELECT DISTINCT module_id FROM clever_schema_migration")) {
+            while (rs.next()) {
+                String recordedId = rs.getString(1);
+                if (!loadedModuleIds.contains(recordedId)) {
+                    throw new SQLException("Database schema contains migration history for unloaded module '"
+                            + recordedId + "'; refusing to start without its migration implementation");
+                }
+            }
+        }
+    }
 
     private static void rejectUnsupportedMigrationHistory(
             Connection connection, String moduleId, List<JdbcMigration> supported) throws SQLException {
