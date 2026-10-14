@@ -52,6 +52,9 @@ GATEWAY_NAME = "upgrade_candidate_gateway"
 TOOL_NAME = "upgrade_candidate_tool"
 CONTAINER_ID = re.compile(r"^[a-f0-9]{12,64}$")
 SESSION_TOKEN = re.compile(r"^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$")
+HISTORY_ENTRY = re.compile(
+    r"^(?:migration:[A-Za-z0-9_.-]+|legacy-core):[1-9][0-9]*:[0-9a-f]{64}:[0-9]+$"
+)
 MCP_META = {
     "io.modelcontextprotocol/protocolVersion": EXPECTED_PROTOCOL,
     "io.modelcontextprotocol/clientCapabilities": {},
@@ -198,6 +201,35 @@ def mysql_query(container: str, statement: str, password: str) -> list[str]:
     return result.stdout.decode("utf-8").splitlines()
 
 
+def migration_history(container: str, password: str) -> list[str]:
+    """Fingerprint *all* immutable history fields in both module and legacy tables.
+
+    Comparing just module_id + version silently overlooks an overwritten
+    description or applied_at. SQL hashes the description, avoiding raw schema
+    comments in workflow evidence, while preserving an exact change witness.
+    """
+    module = mysql_query(
+        container,
+        "SELECT CONCAT('migration:', module_id, ':', version, ':', "
+        "SHA2(description,256), ':', applied_at) FROM " + UPGRADE_SCHEMA
+        + ".clever_schema_migration ORDER BY module_id,version",
+        password,
+    )
+    legacy = mysql_query(
+        container,
+        "SELECT CONCAT('legacy-core:', version, ':', SHA2(description,256), "
+        "':', applied_at) FROM " + UPGRADE_SCHEMA
+        + ".clever_schema_version ORDER BY version",
+        password,
+    )
+    entries = module + legacy
+    if (not module or not legacy or len(set(entries)) != len(entries)
+            or not all(HISTORY_ENTRY.fullmatch(row) for row in entries)
+            or not any(row.startswith("migration:core:") for row in module)):
+        raise UpgradeEvidenceError("Upgrade schema has missing or inconsistent migration history")
+    return sorted(entries)
+
+
 def snapshot(container: str, password: str) -> tuple[list[str], list[str]]:
     rows = mysql_query(container,
         "SELECT CONCAT('gateway:', id, ':', name) FROM " + UPGRADE_SCHEMA
@@ -206,12 +238,13 @@ def snapshot(container: str, password: str) -> tuple[list[str], list[str]]:
         + ".clever_tool WHERE name='" + TOOL_NAME + "' ORDER BY 1", password)
     if len(rows) != 2 or not rows[0].startswith("gateway:") or not rows[1].startswith("tool:"):
         raise UpgradeEvidenceError("Persisted Gateway/Tool identities missing from upgrade schema")
-    history = mysql_query(container, "SELECT CONCAT(module_id, ':', version) FROM "
-                          + UPGRADE_SCHEMA + ".clever_schema_migration"
-                          + " ORDER BY module_id,version", password)
-    if not history or len(set(history)) != len(history) or not any(x.startswith("core:") for x in history):
-        raise UpgradeEvidenceError("Upgrade schema has missing or inconsistent migration history")
-    return rows, history
+    return rows, migration_history(container, password)
+
+
+def require_migration_history_upgrade(old: list[str] | None, current: list[str]) -> None:
+    # New migrations are legal, rewriting or deleting an already-applied row is not.
+    if not old or not set(old).issubset(set(current)):
+        raise UpgradeEvidenceError("Migration history lost or mutated across candidate upgrade")
 
 
 def post_json(opener, base: str, suffix: str, token: str, payload: dict, expected: int) -> None:
@@ -514,9 +547,7 @@ def upgrade(new_jar: Path, log: Path, container: str,
                                     if new_rows != old_rows:
                                         raise UpgradeEvidenceError(
                                             "Gateway/Tool SQL identity changed across builds")
-                                    if not set(old_history or []).issubset(set(new_history)):
-                                        raise UpgradeEvidenceError(
-                                            "Migration history lost across candidate upgrade")
+                                    require_migration_history_upgrade(old_history, new_history)
                                     upgraded_rows, upgraded_history = new_rows, new_history
                                 else:
                                     if new_rows != upgraded_rows or new_history != upgraded_history:
@@ -538,7 +569,7 @@ def upgrade(new_jar: Path, log: Path, container: str,
                 daemon.join(timeout=5)
     print(f"JVM cross-build MySQL upgrade PASS: previous={PREVIOUS_SHA}; "
           f"old_jar_sha256={PREVIOUS_JAR_SHA256}; new_jar_sha256={new_digest}; "
-          "preserved Gateway/Tool identities, migration history, anonymous HTTP 401, "
+          "preserved Gateway/Tool identities, full module/legacy migration history, anonymous HTTP 401, "
           "authenticated Local/Federated MCP tool execution, historic JWT session "
           "continuity and revocation, and restart migration idempotence")
     return new_digest

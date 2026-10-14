@@ -81,6 +81,79 @@ class UpgradeGateTest(unittest.TestCase):
         with patch.object(gate.subprocess, "run", side_effect=fake_run):
             self.assertEqual(gate.mysql_query("a" * 64, "SELECT 1", "fake-secret"), ["core:1"])
 
+    def test_history_snapshot_fingerprints_description_time_and_legacy_core(self):
+        module = ["migration:core:1:" + "a" * 64 + ":1700000000000",
+                  "migration:auth:2:" + "b" * 64 + ":1700000000001"]
+        legacy = ["legacy-core:1:" + "c" * 64 + ":1700000000002"]
+        with patch.object(gate, "mysql_query", side_effect=[module, legacy]) as sql:
+            captured = gate.migration_history("a" * 64, "secret")
+        self.assertEqual(captured, sorted(module + legacy))
+        self.assertEqual(sql.call_count, 2)
+        first, second = [call.args[1] for call in sql.call_args_list]
+        self.assertIn("clever_release_upgrade.clever_schema_migration", first)
+        self.assertIn("clever_release_upgrade.clever_schema_version", second)
+        self.assertIn("SHA2(description,256)", first)
+        self.assertIn("SHA2(description,256)", second)
+        self.assertIn("applied_at", first)
+        self.assertIn("applied_at", second)
+        self.assertNotIn("MYSQL_PWD", first)
+
+    def test_history_snapshot_rejects_incomplete_or_malformed_witness(self):
+        valid = "migration:core:1:" + "a" * 64 + ":1700000000000"
+        legacy = "legacy-core:1:" + "b" * 64 + ":1700000000001"
+        for reason, module_rows, legacy_rows in (
+            ("no module history", [], [legacy]),
+            ("no legacy core", [valid], []),
+            ("only unrelated modules", ["migration:auth:1:" + "a" * 64 + ":1"], [legacy]),
+            ("duplicate history", [valid, valid], [legacy]),
+            ("malformed digest", ["migration:core:1:abc:1"], [legacy]),
+            ("missing applied_at", ["migration:core:1:" + "a" * 64], [legacy]),
+            ("negative version", ["migration:core:-1:" + "a" * 64 + ":1"], [legacy]),
+            ("malformed legacy", [valid], ["legacy-core:1:bad:1"]),
+        ):
+            with self.subTest(reason=reason):
+                with patch.object(gate, "mysql_query",
+                                  side_effect=[module_rows, legacy_rows]):
+                    with self.assertRaisesRegex(gate.UpgradeEvidenceError,
+                                                "inconsistent migration history"):
+                        gate.migration_history("a" * 64, "secret")
+
+    def test_existing_history_cannot_be_rewritten_or_dropped_during_upgrade(self):
+        core = "migration:core:1:" + "a" * 64 + ":1700000000000"
+        legacy = "legacy-core:1:" + "b" * 64 + ":1700000000001"
+        new_module = "migration:auth:2:" + "c" * 64 + ":1700000000002"
+        gate.require_migration_history_upgrade([core, legacy], [core, legacy, new_module])
+        for reason, after in (
+            ("changed description digest",
+             ["migration:core:1:" + "d" * 64 + ":1700000000000", legacy, new_module]),
+            ("changed applied timestamp",
+             ["migration:core:1:" + "a" * 64 + ":1700000000010", legacy, new_module]),
+            ("removed legacy core", [core, new_module]),
+            ("removed core migration", [legacy, new_module]),
+            ("missing previous evidence", [core, legacy, new_module]),
+        ):
+            with self.subTest(reason=reason):
+                original = None if reason == "missing previous evidence" else [core, legacy]
+                with self.assertRaisesRegex(gate.UpgradeEvidenceError,
+                                            "lost or mutated"):
+                    gate.require_migration_history_upgrade(original, after)
+
+    def test_snapshot_requires_gateway_tool_and_both_migration_histories(self):
+        identities = ["gateway:id-1:upgrade_candidate_gateway",
+                      "tool:id-2:upgrade_candidate_tool"]
+        module = ["migration:core:1:" + "a" * 64 + ":1"]
+        legacy = ["legacy-core:1:" + "b" * 64 + ":2"]
+        with patch.object(gate, "mysql_query",
+                          side_effect=[identities, module, legacy]) as sql:
+            rows, history = gate.snapshot("a" * 64, "secret")
+        self.assertEqual(rows, identities)
+        self.assertEqual(history, sorted(module + legacy))
+        self.assertEqual(sql.call_count, 3)
+        with patch.object(gate, "mysql_query", return_value=[]):
+            with self.assertRaisesRegex(gate.UpgradeEvidenceError,
+                                        "Gateway/Tool identities missing"):
+                gate.snapshot("a" * 64, "secret")
+
     def test_mock_mcp_fixture_discovers_one_tool(self):
         with ThreadingHTTPServer(("127.0.0.1", 0), gate.UpgradeUpstreamHandler) as server:
             worker = Thread(target=server.serve_forever, daemon=True)
