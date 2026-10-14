@@ -1,6 +1,7 @@
 """Synthetic inputs: package metadata is not license-approval evidence."""
 import json
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -179,44 +180,63 @@ class ReleaseInventoryWorkflowTest(unittest.TestCase):
         root = Path(__file__).resolve().parents[2]
         if not (root / ".github/workflows/jvm-release-candidate.yml").is_file():
             self.skipTest("release workflows present only in full checkout")
-        action = ("actions/upload-artifact@"
-                  "b7c566a772e6b6bfb58ed0dc250532a479d7789f")
-        for filename in ("jvm-release-candidate.yml", "release-candidate.yml"):
+        for filename, mode, verified_step in (
+            ("jvm-release-candidate.yml", "jvm",
+             "Verify downloaded draft Release assets and SHA-256"),
+            ("release-candidate.yml", "aot",
+             "Verify downloaded six-file Native candidate Release"),
+        ):
             with self.subTest(filename=filename):
                 source = (root / ".github/workflows" / filename).read_text()
-                self.assertEqual(
-                    source.count("name: Preserve third-party audit evidence (not a GA asset)"), 1)
-                self.assertEqual(source.count("id: third_party_audit"), 1)
-                action_step = source.split(
-                    "      - name: Preserve third-party audit evidence (not a GA asset)", 1
-                )[1].split("\n      - name:", 1)[0]
-                self.assertIn(action, action_step)
-                self.assertIn("name: third-party-inventory-", action_step)
-                self.assertIn("steps.candidate.outputs.version", action_step)
-                self.assertIn("steps.candidate.outputs.sha", action_step)
-                self.assertIn("if-no-files-found: error", action_step)
-                self.assertIn("retention-days: 30", action_step)
-                for expected in (
-                    "clever-runtime-dependencies.json",
-                    "clever-third-party-inventory.json",
-                    "clever-third-party-inventory.sha256",
-                ):
-                    self.assertIn(expected, action_step)
-                self.assertNotIn("candidate-upload", action_step)
-                self.assertNotIn("release-artifacts/", action_step)
-                self.assertIn("sha256sum", source)
+                step = "name: Preserve separate SHA-bound third-party audit Draft"
+                self.assertEqual(source.count(step), 1)
+                self.assertNotIn("actions/upload-artifact", source)
+                self.assertIn("clever-runtime-dependencies.json", source)
+                self.assertIn("clever-third-party-inventory.json", source)
                 self.assertIn("> clever-third-party-inventory.sha256", source)
-                self.assertIn("steps.third_party_audit.outputs.artifact-url", source)
-                self.assertIn("steps.third_party_audit.outputs.artifact-id", source)
-                self.assertIn("steps.third_party_audit.outputs.artifact-digest", source)
-                self.assertLess(
-                    source.index("name: Inventory third-party release dependencies"),
-                    source.index("name: Preserve third-party audit evidence (not a GA asset)"),
-                )
-                self.assertLess(
-                    source.index("name: Preserve third-party audit evidence (not a GA asset)"),
-                    source.index("name: Package JVM release artifact"),
-                )
+                self.assertIn("steps.candidate.outputs.sha", source)
+                self.assertIn("steps.candidate.outputs.version", source)
+                call = ('bash scripts/preserve_third_party_audit.sh '
+                        '"$EXPECTED_SHA" "$EXPECTED_VERSION" ' + mode + ' "$RUNNER_TEMP"')
+                self.assertIn(call, source)
+                self.assertLess(source.index("name: Inventory third-party release dependencies"),
+                                source.index("name: Package JVM release artifact"))
+                self.assertLess(source.index("name: " + verified_step), source.index(step))
+                # Audit storage must not modify canonical 4/6-file draft publication.
+                self.assertEqual(source.count("gh release create"), 1)
+                self.assertEqual(source.count("gh release download"), 1)
+                self.assertTrue(source.rstrip().endswith(call))
+
+    def test_draft_audit_publisher_is_shell_valid_and_rejects_invalid_identity(self):
+        root = Path(__file__).resolve().parents[2]
+        script = root / "scripts/preserve_third_party_audit.sh"
+        if not script.is_file():
+            self.skipTest("audit shell script present only in full checkout")
+        source = script.read_text()
+        for fragment in (
+            'tag="candidate-audit-$mode-$version-$sha"',
+            '[[ "$(git rev-parse HEAD)" == "$sha" ]]',
+            'if gh api "$ref"',
+            '--verify-tag --draft --prerelease',
+            'gh release download "$tag"',
+            'gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag"',
+            'sha256sum --status -c clever-third-party-inventory.sha256',
+            'cmp -s "$audit_dir/$name" "$download/$name"',
+            'GITHUB_STEP_SUMMARY',
+        ):
+            with self.subTest(fragment=fragment):
+                self.assertIn(fragment, source)
+        self.assertNotIn("actions/upload-artifact", source)
+        syntax = subprocess.run(["bash", "-n", str(script)], check=False,
+                                capture_output=True, text=True)
+        self.assertEqual(syntax.returncode, 0, syntax.stderr)
+        for args, expected_status in (([], 2), (["BAD", "0.3.41", "jvm", "/tmp"], 1),
+                                      (["a" * 40, "bad", "jvm", "/tmp"], 1),
+                                      (["a" * 40, "0.3.41", "invalid", "/tmp"], 1)):
+            with self.subTest(args=args):
+                result = subprocess.run(["bash", str(script), *args], check=False,
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, expected_status, result.stderr)
 
 
 if __name__ == "__main__":

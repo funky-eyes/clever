@@ -157,15 +157,18 @@ automatically acquire Native GA evidence through this change.
 
 Before publication, independently regenerate the release-only **third-party
 dependency inventory** with `scripts/build_third_party_inventory.py` and the
-resolved Maven runtime JSON tree; the RC step records its SHA-256 in GitHub
-Actions Summary and uploads the tree, inventory and checksum manifest as a
-**separate Actions audit artifact**, bound by name to the exact candidate SHA.
-The audit artifact (30-day retention) is not part of the four JVM-only or six
-JVM+AOT Draft Release assets. Its upload must succeed for the RC workflow to
-proceed. Reviewers must verify the checksums and retain an approved evidence
-copy before expiry. See [GA legal release gate](GA_RELEASE_LEGAL_GATE.md) for
-reproduction and reviewer scope. This is metadata inventory, **not** a
-license/NOTICE audit verdict and **not** a waiver of authorized approval.
+resolved Maven runtime JSON tree. After a candidate passes the complete RC
+gates, `scripts/preserve_third_party_audit.sh` stores the tree, inventory and
+checksum manifest as a **separate, exact-SHA GitHub Draft Release**, named
+`candidate-audit-jvm-VERSION-SHA` or `candidate-audit-aot-VERSION-SHA`.
+Its three downloadable files are validated against the local checksums and
+remain separate from the JVM-only four or JVM+AOT six deployment assets.
+No GitHub Actions artifact storage is consumed. The SHA-bound audit Draft must
+be independently verified and retained under the reviewer's records policy;
+GitHub Draft Releases are mutable, and there is no automatic 30-day expiry.
+See [GA legal release gate](GA_RELEASE_LEGAL_GATE.md) for reproduction and
+reviewer scope. This is metadata inventory, **not** a license/NOTICE audit
+verdict and **not** a waiver of authorized approval.
 
 ## 5. Promote
 

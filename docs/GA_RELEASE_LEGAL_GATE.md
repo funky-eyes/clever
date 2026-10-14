@@ -80,14 +80,24 @@ The CLI fails closed for missing/duplicate npm metadata, lock/POM drift,
 incomplete or mismatched Maven direct dependencies, missing classifiers,
 invalid provenance and unsafe output replacement. Both RC workflows
 write a SHA-256 manifest for the complete Maven runtime tree and dependency
-inventory, then upload all three files into a separate SHA-bound **GitHub
-Actions artifact**, using a pinned Node 24 action. The GitHub Actions summary
-records the inventory file's digest, audit artifact URL/ID and ZIP digest.
-The artifact is **not** included in any deployable tarball or four-/six-file
-Draft Release asset set, so existing exact-candidate asset inventories do not
-change. Its retention period is **30 days**; auditors must independently
-download and verify the SHA-256 manifest, and preserve an approved evidence
-copy before expiry. These metadata are not a substitute for license approvals.
+inventory. **After** independently verifying the exact JVM or JVM+AOT
+candidate, they use `scripts/preserve_third_party_audit.sh` to create an
+additional, unpublished **audit-only GitHub Draft Release**, with the tag
+`candidate-audit-jvm-VERSION-SHA` or `candidate-audit-aot-VERSION-SHA`.
+It contains exactly three files (the Maven runtime tree, inventory JSON, and
+SHA-256 manifest). The script checks the lightweight tag's commit SHA, Draft
+state, expected asset names and re-downloaded bytes/checksums. The GitHub
+Actions job summary links to this independent Draft Release and records
+the inventory hash. It never uses GitHub Actions artifact storage, which the
+project intentionally avoids, and never modifies the four/six independently
+verified deployable candidate assets.
+
+Draft Releases are **not immutable**, and the project does not apply an
+automatic retention policy to this audit-only Draft. Reviewers must download
+and verify the checksum manifest against the exact candidate, retain a
+reviewer-approved copy under the organization's records policy, and restrict
+any later mutation/deletion of the Draft. Metadata capture does not confer
+license or GA approval.
 
 **Still required:** authorized reviewers must inspect actual Maven POM license
 files and binary/resource attributions, the real frontend Vite bundle and any

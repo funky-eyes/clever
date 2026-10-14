@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+# Store license-review inputs without using exhausted Actions artifact storage
+# or modifying the strict four/six-file GA candidate Release asset inventory.
+set -euo pipefail
+
+if [ "$#" -ne 4 ]; then
+  echo "usage: bash scripts/preserve_third_party_audit.sh SHA VERSION jvm|aot RUNNER_TEMP" >&2
+  exit 2
+fi
+sha=$1
+version=$2
+mode=$3
+audit_dir=$4
+
+[[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "expected exact lowercase Git SHA" >&2; exit 1; }
+[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "expected frozen release version" >&2; exit 1; }
+[[ "$mode" == jvm || "$mode" == aot ]] || { echo "invalid RC mode" >&2; exit 1; }
+: "${GH_TOKEN:?GH_TOKEN is required for Draft Release access}"
+: "${GITHUB_REPOSITORY:?GitHub repository is required}"
+: "${GITHUB_STEP_SUMMARY:?Actions summary path is required}"
+[[ "$GITHUB_REPOSITORY" == "funky-eyes/clever" ]] || { echo "wrong release repository" >&2; exit 1; }
+[[ -d "$audit_dir" && ! -L "$audit_dir" ]] || { echo "invalid private audit directory" >&2; exit 1; }
+[[ "$(git rev-parse HEAD)" == "$sha" ]] || { echo "audit does not match checked-out SHA" >&2; exit 1; }
+
+files=(
+  clever-runtime-dependencies.json
+  clever-third-party-inventory.json
+  clever-third-party-inventory.sha256
+)
+for name in "${files[@]}"; do
+  [[ -f "$audit_dir/$name" && ! -L "$audit_dir/$name" && -s "$audit_dir/$name" ]] || {
+    echo "missing or unsafe audit evidence: $name" >&2
+    exit 1
+  }
+done
+(
+  cd "$audit_dir"
+  sha256sum --status -c clever-third-party-inventory.sha256
+)
+
+tag="candidate-audit-$mode-$version-$sha"
+ref="repos/$GITHUB_REPOSITORY/git/ref/tags/$tag"
+if gh api "$ref" >/dev/null 2>&1; then
+  echo "audit tag already exists; refusing mutable re-upload: $tag" >&2
+  exit 1
+fi
+
+# Same exact-SHA lightweight-tag convention as the deployable RC. Both audit
+# tag prefixes avoid the rc-* / jvm-rc-* build triggers.
+gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" \
+  --field "ref=refs/tags/$tag" --field "sha=$sha" >/dev/null
+gh release create "$tag" --repo "$GITHUB_REPOSITORY" \
+  --verify-tag --draft --prerelease \
+  --title "Clever $version $mode third-party audit $sha" \
+  --notes "UNPUBLISHED DEPENDENCY METADATA ONLY. NOT A LEGAL APPROVAL OR GA ASSET. Candidate SHA: $sha." \
+  "$audit_dir/clever-runtime-dependencies.json" \
+  "$audit_dir/clever-third-party-inventory.json" \
+  "$audit_dir/clever-third-party-inventory.sha256"
+
+# Verify the published tag, Draft status, exact three names and re-downloaded
+# bytes before granting this RC workflow its evidence-retention gate.
+[[ "$(gh api "$ref" --jq '.object.sha')" == "$sha" ]] || {
+  echo "audit tag no longer references the exact candidate SHA" >&2
+  exit 1
+}
+download="$audit_dir/third-party-audit-downloaded"
+[[ ! -e "$download" && ! -L "$download" ]] || {
+  echo "refusing to overwrite downloaded audit evidence" >&2
+  exit 1
+}
+mkdir "$download"
+gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir "$download"
+gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" |
+  jq -e --arg tag "$tag" '
+    (.tag_name == $tag) and (.draft == true) and (.prerelease == true)
+    and (([.assets[].name] | sort) ==
+         (["clever-runtime-dependencies.json",
+           "clever-third-party-inventory.json",
+           "clever-third-party-inventory.sha256"] | sort))
+  ' >/dev/null
+[[ "$(find "$download" -mindepth 1 -maxdepth 1 -type f | wc -l)" -eq 3 ]] || {
+  echo "unexpected downloaded audit file inventory" >&2
+  exit 1
+}
+for name in "${files[@]}"; do
+  [[ ! -L "$download/$name" && -f "$download/$name" ]] || exit 1
+  cmp -s "$audit_dir/$name" "$download/$name" || {
+    echo "audit download bytes mismatch: $name" >&2
+    exit 1
+  }
+done
+(
+  cd "$download"
+  sha256sum --status -c clever-third-party-inventory.sha256
+)
+{
+  echo "Third-party audit Draft: https://github.com/$GITHUB_REPOSITORY/releases/tag/$tag"
+  echo "Third-party audit candidate SHA: $sha"
+  echo "Third-party audit inventory SHA-256: $(sha256sum "$download/clever-third-party-inventory.json" | cut -d ' ' -f 1)"
+  echo "Audit is NOT a GA candidate asset or legal sign-off; retain reviewer-approved evidence separately."
+} >> "$GITHUB_STEP_SUMMARY"

@@ -114,28 +114,6 @@ jobs:
             clever-runtime-dependencies.json \
             clever-third-party-inventory.json > clever-third-party-inventory.sha256)
 
-      - name: Preserve third-party audit evidence (not a GA asset)
-        id: third_party_audit
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0 (Node 24)
-        with:
-          name: third-party-inventory-${{ steps.candidate.outputs.version }}-${{ steps.candidate.outputs.sha }}
-          path: |
-            ${{ runner.temp }}/clever-runtime-dependencies.json
-            ${{ runner.temp }}/clever-third-party-inventory.json
-            ${{ runner.temp }}/clever-third-party-inventory.sha256
-          if-no-files-found: error
-          retention-days: 30
-
-      - name: Record third-party audit artifact identity
-        run: |
-          {
-            echo "Third-party audit artifact (NOT approved for GA): ${{ steps.third_party_audit.outputs.artifact-url }}"
-            echo "Third-party audit artifact ID: ${{ steps.third_party_audit.outputs.artifact-id }}"
-            echo "Third-party audit ZIP digest: ${{ steps.third_party_audit.outputs.artifact-digest }}"
-            echo "Audit artifacts expire in 30 days; reviewers must retain approved copies."
-          } >> "$GITHUB_STEP_SUMMARY"
-
-
       - name: Prepare fresh MySQL JVM smoke database
         run: |
           docker exec "${{ job.services.mysql.id }}" mysql -uroot -pclever -e \
@@ -481,3 +459,13 @@ jobs:
             echo "JVM RC draft assets: 4 (JAR, provenance, checksums, deployment tar)"
             echo "JVM RC remains DRAFT; no GA or Native Image is published."
           } >> "$GITHUB_STEP_SUMMARY"
+
+      # Only after all exact-candidate checks have passed, retain dependency
+      # metadata in a separate SHA-bound unpublished Draft Release. Never use
+      # the exhausted Actions artifact storage or change the 4/6 GA assets.
+      - name: Preserve separate SHA-bound third-party audit Draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_SHA: ${{ steps.candidate.outputs.sha }}
+          EXPECTED_VERSION: ${{ steps.candidate.outputs.version }}
+        run: bash scripts/preserve_third_party_audit.sh "$EXPECTED_SHA" "$EXPECTED_VERSION" jvm "$RUNNER_TEMP"
