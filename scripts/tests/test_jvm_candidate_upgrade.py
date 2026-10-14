@@ -8,7 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, patch, call
 from http.server import ThreadingHTTPServer
 from threading import Thread
 from urllib import request
@@ -113,6 +113,115 @@ class UpgradeGateTest(unittest.TestCase):
         with self.assertRaises(gate.UpgradeEvidenceError):
             gate.post_json(opener, "https://127.0.0.1:18080", "/tools", "token",
                            {"name": gate.TOOL_NAME}, 201)
+
+    def test_upstream_fixture_executes_remote_tool_and_rejects_unknown_name(self):
+        with ThreadingHTTPServer(("127.0.0.1", 0), gate.UpgradeUpstreamHandler) as server:
+            worker = Thread(target=server.serve_forever, daemon=True)
+            worker.start()
+            try:
+                url = f"http://127.0.0.1:{server.server_port}/mcp"
+                for name, expected in (("remote_upgrade_probe", "result"),
+                                       ("not-registered", "error")):
+                    payload = json.dumps({"jsonrpc": "2.0", "id": 9,
+                                          "method": "tools/call",
+                                          "params": {"name": name, "arguments": {}}}).encode()
+                    with self.subTest(name=name):
+                        with request.urlopen(request.Request(url, data=payload,
+                                headers={"content-type": "application/json"}), timeout=3) as r:
+                            obj = json.load(r)
+                        self.assertEqual(obj["id"], 9)
+                        self.assertIn(expected, obj)
+                        if expected == "result":
+                            self.assertEqual(obj["result"]["structuredContent"]["source"],
+                                             "upgrade-candidate-remote-call")
+                        else:
+                            self.assertEqual(obj["error"]["code"], -32601)
+            finally:
+                server.shutdown()
+                worker.join(timeout=3)
+
+    def test_mcp_continuity_checks_headers_identity_and_tool_results(self):
+        base = "https://127.0.0.1:18080"
+
+        class Response(BytesIO):
+            status = 200
+            headers = {"content-type": "application/json; charset=utf-8"}
+            def geturl(self): return base + "/mcp"
+
+        good = {
+            "jsonrpc": "2.0", "id": 7,
+            "result": {"resultType": "complete", "isError": False,
+                       "content": [{"type": "text", "text": "ok"}],
+                       "structuredContent": {"source": "upgrade-candidate"}},
+        }
+        opener = Mock()
+        opener.open.return_value = Response(json.dumps(good).encode())
+        gate.probe_mcp_call(opener, base, "token", gate.TOOL_NAME, "upgrade-candidate", 7)
+        sent = opener.open.call_args.args[0]
+        self.assertEqual(sent.full_url, base + "/mcp")
+        self.assertEqual(sent.get_method(), "POST")
+        headers = {key.lower(): value for key, value in sent.header_items()}
+        self.assertEqual(headers["authorization"], "Bearer token")
+        self.assertEqual(headers["mcp-protocol-version"], gate.EXPECTED_PROTOCOL)
+        self.assertEqual(headers["mcp-method"], "tools/call")
+        self.assertEqual(headers["mcp-name"], gate.TOOL_NAME)
+        payload = json.loads(sent.data)
+        self.assertEqual(payload["params"]["_meta"], gate.MCP_META)
+        self.assertEqual(payload["params"]["name"], gate.TOOL_NAME)
+
+        for label, change in (
+            ("wrong RPC id", lambda d: d.update(id=8)),
+            ("response isError", lambda d: d["result"].update(isError=True)),
+            ("wrong upstream", lambda d: d["result"]["structuredContent"].update(source="wrong")),
+            ("missing resultType", lambda d: d["result"].pop("resultType")),
+            ("empty content", lambda d: d["result"].update(content=[])),
+            ("JSON-RPC error", lambda d: d.update(error={"code": -32603})),
+        ):
+            with self.subTest(label=label):
+                invalid = json.loads(json.dumps(good))
+                change(invalid)
+                opener.open.return_value = Response(json.dumps(invalid).encode())
+                with self.assertRaises(gate.UpgradeEvidenceError):
+                    gate.probe_mcp_call(opener, base, "token", gate.TOOL_NAME,
+                                        "upgrade-candidate", 7)
+
+    def test_mcp_continuity_rejects_wrong_http_status_content_type_and_redirect(self):
+        base = "https://127.0.0.1:18080"
+
+        class Response(BytesIO):
+            def __init__(self, *, status=200, content_type="application/json", url=None):
+                super().__init__(b'{"jsonrpc":"2.0","id":7,"result":{}}')
+                self.status = status
+                self.headers = {"content-type": content_type}
+                self.url = url or base + "/mcp"
+            def geturl(self): return self.url
+
+        opener = Mock()
+        for label, kwargs in (
+            ("unauthorized", {"status": 401}),
+            ("bad content type", {"content_type": "text/html"}),
+            ("redirect", {"url": "https://elsewhere.test/mcp"}),
+        ):
+            with self.subTest(label=label):
+                opener.open.return_value = Response(**kwargs)
+                with self.assertRaises(gate.UpgradeEvidenceError):
+                    gate.probe_mcp_call(opener, base, "token", gate.TOOL_NAME,
+                                        "upgrade-candidate", 7)
+
+    def test_post_upgrade_checks_both_persisted_mcp_execution_paths(self):
+        base = "https://127.0.0.1:18080"
+        client = object()
+        gateway = json.dumps([{"name": gate.GATEWAY_NAME}]).encode()
+        local = json.dumps([{"name": gate.TOOL_NAME}]).encode()
+        with (patch.object(gate, "http_response",
+                           side_effect=[(401, b""), (200, gateway), (200, local)]),
+              patch.object(gate, "probe_mcp_call") as probes):
+            gate.verify_authorization_and_fixtures(client, base, "token")
+        self.assertEqual(probes.call_args_list, [
+            call(client, base, "token", gate.TOOL_NAME, "upgrade-candidate", 21),
+            call(client, base, "token", "remote_upgrade_probe",
+                 "upgrade-candidate-remote-call", 22),
+        ])
 
     def env(self, root):
         cert = root / "cert.pem"

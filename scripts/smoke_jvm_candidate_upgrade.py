@@ -5,7 +5,8 @@ An old, SHA-pinned, previously verified Draft JVM candidate (0.3.41, commit
 b7cf117c...) creates MCP Gateway/Tool fixtures in an isolated MySQL schema.
 The *current* exact-candidate JVM is then booted against that SAME schema.
 It must retain the fixtures, stable database identity and migration history,
-and reject unauthenticated management requests.
+reject unauthenticated management requests, and execute persisted Local and
+Federated MCP tools over authenticated TCP/TLS after the upgrade.
 
 This does NOT prove an older semantic-version binary/schema upgrades, or that
 schema downgrade/automatic rollback is supported. It is never daily CI.
@@ -48,6 +49,10 @@ UPGRADE_DB_URL = (
 GATEWAY_NAME = "upgrade_candidate_gateway"
 TOOL_NAME = "upgrade_candidate_tool"
 CONTAINER_ID = re.compile(r"^[a-f0-9]{12,64}$")
+MCP_META = {
+    "io.modelcontextprotocol/protocolVersion": EXPECTED_PROTOCOL,
+    "io.modelcontextprotocol/clientCapabilities": {},
+}
 
 
 class UpgradeEvidenceError(ValueError):
@@ -151,6 +156,18 @@ class UpgradeUpstreamHandler(BaseHTTPRequestHandler):
                                "inputSchema": {"type": "object", "properties": {},
                                                "additionalProperties": False}}],
                 }
+            elif method == "tools/call":
+                params = body.get("params")
+                if not isinstance(params, dict) or params.get("name") != "remote_upgrade_probe":
+                    self.send_json(200, {"jsonrpc": "2.0", "id": body.get("id"),
+                                         "error": {"code": -32601, "message": "unknown tool"}})
+                    return
+                result = {
+                    "resultType": "complete",
+                    "content": [{"type": "text", "text": "upgrade-candidate-remote-call"}],
+                    "structuredContent": {"source": "upgrade-candidate-remote-call"},
+                    "isError": False,
+                }
             else:
                 self.send_json(200, {"jsonrpc": "2.0", "id": body.get("id"),
                                      "error": {"code": -32601, "message": "unsupported method"}})
@@ -213,6 +230,47 @@ def post_json(opener, base: str, suffix: str, token: str, payload: dict, expecte
             raise UpgradeEvidenceError("Previous JVM Gateway did not discover its MCP fixture tool")
 
 
+def probe_mcp_call(opener, base: str, token: str, name: str,
+                   expected_source: str, rpc_id: int) -> None:
+    """Prove persisted Local/Federated Tools still execute after the binary upgrade."""
+    url = base + "/mcp"
+    body = json.dumps({
+        "jsonrpc": "2.0", "id": rpc_id, "method": "tools/call",
+        "params": {"name": name, "arguments": {}, "_meta": MCP_META},
+    }, separators=(",", ":")).encode("utf-8")
+    req = request.Request(url, data=body, method="POST", headers={
+        "Authorization": "Bearer " + token,
+        "Content-Type": "application/json; charset=utf-8",
+        "Accept": "application/json, text/event-stream",
+        "Mcp-Protocol-Version": EXPECTED_PROTOCOL,
+        "Mcp-Method": "tools/call",
+        "Mcp-Name": name,
+    })
+    try:
+        response = opener.open(req, timeout=8)
+    except error.HTTPError as exc:
+        response = exc
+    with response:
+        if response.geturl() != url:
+            raise UpgradeEvidenceError("Post-upgrade MCP call redirected off loopback")
+        status = response.status
+        raw = response.read(MAX_JSON_BYTES + 1)
+        if (status != 200 or len(raw) > MAX_JSON_BYTES
+                or "application/json" not in response.headers.get("content-type", "").lower()):
+            raise UpgradeEvidenceError(f"Post-upgrade MCP {name} returned invalid HTTP evidence")
+    data = strict_json(raw)
+    if (not isinstance(data, dict) or data.get("jsonrpc") != "2.0"
+            or type(data.get("id")) is not int or data["id"] != rpc_id
+            or "error" in data or not isinstance(data.get("result"), dict)):
+        raise UpgradeEvidenceError(f"Post-upgrade MCP {name} returned invalid JSON-RPC")
+    result = data["result"]
+    if (result.get("resultType") != "complete" or result.get("isError") is not False
+            or not isinstance(result.get("content"), list) or not result["content"]
+            or not isinstance(result.get("structuredContent"), dict)
+            or result["structuredContent"].get("source") != expected_source):
+        raise UpgradeEvidenceError(f"Post-upgrade MCP {name} failed execution continuity")
+
+
 def wait_ready(process: subprocess.Popen, opener, base: str) -> None:
     deadline = time.monotonic() + 70
     while time.monotonic() < deadline:
@@ -240,6 +298,12 @@ def verify_authorization_and_fixtures(opener, base: str, token: str) -> None:
         if status != 200:
             raise UpgradeEvidenceError(f"Upgraded management API {suffix} returned HTTP {status}")
         require_names(raw, (name,), "Upgraded MCP management")
+    # Durable SQL/catalog rows are insufficient: execute both persisted routes
+    # over the upgraded JVM's authenticated TCP/TLS MCP endpoint. HTTP/3 is
+    # intentionally left to the existing one-pass release protocol smoke.
+    probe_mcp_call(opener, base, token, TOOL_NAME, "upgrade-candidate", 21)
+    probe_mcp_call(opener, base, token, "remote_upgrade_probe",
+                   "upgrade-candidate-remote-call", 22)
 
 
 def upgrade(new_jar: Path, log: Path, container: str,
@@ -356,7 +420,8 @@ def upgrade(new_jar: Path, log: Path, container: str,
                 daemon.join(timeout=5)
     print(f"JVM cross-build MySQL upgrade PASS: previous={PREVIOUS_SHA}; "
           f"old_jar_sha256={PREVIOUS_JAR_SHA256}; new_jar_sha256={new_digest}; "
-          "preserved Gateway/Tool identities, migration history and anonymous HTTP 401")
+          "preserved Gateway/Tool identities, migration history, anonymous HTTP 401 "
+          "and authenticated Local/Federated MCP tool execution")
     return new_digest
 
 
