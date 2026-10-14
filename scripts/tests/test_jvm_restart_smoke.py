@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
-from smoke_jvm_restart import (EXPECTED_MYSQL_URL, RestartEvidenceError,
+from smoke_jvm_restart import (EXPECTED_MYSQL_URL, EXPECTED_RESTORED_MYSQL_URL, RestartEvidenceError,
                                require_names, strict_json, validate_base_url,
                                validate_release_mysql_url, validate_distribution_launcher,
                                restart)
@@ -51,6 +51,11 @@ class JvmRestartEvidenceTest(unittest.TestCase):
 
     def test_restart_rejects_database_and_connection_option_drift(self):
         validate_release_mysql_url(EXPECTED_MYSQL_URL)
+        validate_release_mysql_url(EXPECTED_RESTORED_MYSQL_URL, restored=True)
+        with self.assertRaises(RestartEvidenceError):
+            validate_release_mysql_url(EXPECTED_MYSQL_URL, restored=True)
+        with self.assertRaises(RestartEvidenceError):
+            validate_release_mysql_url(EXPECTED_RESTORED_MYSQL_URL)
         for url in (
             EXPECTED_MYSQL_URL.replace("clever_release_jvm?", "clever_release_jvm_backup?"),
             EXPECTED_MYSQL_URL.replace("127.0.0.1", "127.0.0.2"),
@@ -86,7 +91,7 @@ class JvmRestartEvidenceTest(unittest.TestCase):
             with self.assertRaisesRegex(RestartEvidenceError, "invalid runtime"):
                 validate_distribution_launcher(launcher, source)
 
-    def exercise_double_start(self, *, corrupt_second_phase=False):
+    def exercise_double_start(self, *, corrupt_second_phase=False, restored=False):
         class FakeProcess:
             def __init__(self):
                 self.result = None
@@ -123,7 +128,8 @@ class JvmRestartEvidenceTest(unittest.TestCase):
             key.write_bytes(b"test TLS private key")
             env = {
                 "CLEVER_PORT": "18080", "CLEVER_SMOKE_BASE_URL": "https://127.0.0.1:18080",
-                "CLEVER_DB_DIALECT": "mysql", "CLEVER_DB_URL": EXPECTED_MYSQL_URL,
+                "CLEVER_DB_DIALECT": "mysql",
+                "CLEVER_DB_URL": EXPECTED_RESTORED_MYSQL_URL if restored else EXPECTED_MYSQL_URL,
                 "CLEVER_AUTH_REQUIRED": "true",
                 "CLEVER_MANAGEMENT_BOOTSTRAP_TOKEN": "ephemeral-test-token",
                 "CLEVER_TLS_CERT": str(cert), "CLEVER_TLS_KEY": str(key),
@@ -146,7 +152,7 @@ class JvmRestartEvidenceTest(unittest.TestCase):
                 if url.endswith("/gateways?include_inactive=true"):
                     return 200, b'[{"name":"native_smoke_gateway"}]'
                 if url.endswith("/tools?include_inactive=true"):
-                    if phase == 2 and corrupt_second_phase:
+                    if phase == (1 if restored else 2) and corrupt_second_phase:
                         return 200, b'[]'
                     return 200, b'[{"name":"native_smoke_local"},{"name":"openapi_smoke"}]'
                 raise AssertionError("Unexpected restart endpoint: " + url)
@@ -159,32 +165,44 @@ class JvmRestartEvidenceTest(unittest.TestCase):
                 if corrupt_second_phase:
                     with patch("smoke_jvm_restart.http_response", side_effect=probe):
                         with self.assertRaisesRegex(RestartEvidenceError, "persisted fixtures missing"):
-                            restart(jar, root / "recovery.log", launcher=launcher)
+                            restart(jar, root / "recovery.log", launcher=launcher, restored=restored)
                 else:
                     with patch("smoke_jvm_restart.http_response", side_effect=probe):
-                        restart(jar, root / "recovery.log", launcher=launcher)
-                self.assertEqual(port_check.call_count, 2)
+                        restart(jar, root / "recovery.log", launcher=launcher, restored=restored)
+                self.assertEqual(port_check.call_count, 1 if restored else 2)
 
-            self.assertEqual(len(launched), 2)
+            self.assertEqual(len(launched), 1 if restored else 2)
             for command, options, process in launched:
                 self.assertEqual(command, [str(launcher.resolve()), "run"])
                 self.assertEqual(options["cwd"], root.resolve())
                 self.assertTrue(options["close_fds"])
-            self.assertTrue(launched[0][2].killed)
-            self.assertFalse(launched[0][2].terminated)
-            self.assertFalse(launched[1][2].killed)
-            self.assertTrue(launched[1][2].terminated)
-            self.assertEqual([p for p, url, _ in probes if url.endswith("/health")], [1, 2])
-            self.assertEqual([p for p, url, _ in probes if url.endswith("/gateways")], [1, 2])
+            if restored:
+                self.assertFalse(launched[0][2].killed)
+                self.assertTrue(launched[0][2].terminated)
+            else:
+                self.assertTrue(launched[0][2].killed)
+                self.assertFalse(launched[0][2].terminated)
+                self.assertFalse(launched[1][2].killed)
+                self.assertTrue(launched[1][2].terminated)
+            phases = [1] if restored else [1, 2]
+            self.assertEqual([p for p, url, _ in probes if url.endswith("/health")], phases)
+            self.assertEqual([p for p, url, _ in probes if url.endswith("/gateways")], phases)
             self.assertEqual([p for p, url, _ in probes
-                              if url.endswith("/tools?include_inactive=true")], [1, 2])
-            self.assertIn(b"restart_after_sigkill", (root / "recovery.log").read_bytes())
+                              if url.endswith("/tools?include_inactive=true")], phases)
+            evidence = b"restored_backup_relaunch" if restored else b"restart_after_sigkill"
+            self.assertIn(evidence, (root / "recovery.log").read_bytes())
 
     def test_sigkill_recovery_reuses_exact_candidate_and_checks_permissions(self):
         self.exercise_double_start()
 
     def test_sigkill_recovery_fails_closed_if_second_boot_loses_mcp_state(self):
         self.exercise_double_start(corrupt_second_phase=True)
+
+    def test_restored_backup_reuses_same_launcher_with_single_authenticated_probe(self):
+        self.exercise_double_start(restored=True)
+
+    def test_restored_backup_fails_if_persisted_tools_are_missing(self):
+        self.exercise_double_start(restored=True, corrupt_second_phase=True)
 
     def test_jvm_only_rc_invokes_restart_on_same_database_after_full_smoke(self):
         workflow = (ROOT / ".github/workflows/jvm-release-candidate.yml").read_text()
@@ -193,8 +211,22 @@ class JvmRestartEvidenceTest(unittest.TestCase):
         restart = workflow.index("python3 scripts/smoke_jvm_restart.py")
         attest = workflow.index("      - name: Verify tracked source remained unchanged")
         self.assertLess(smoke, restart)
-        self.assertLess(restart, attest)
-        self.assertEqual(2, workflow.count("CLEVER_DB_URL: " + EXPECTED_MYSQL_URL))
+        restored = workflow.index("python3 scripts/smoke_mysql_backup_restore.py")
+        self.assertLess(restart, restored)
+        self.assertLess(restored, attest)
+        # Verify each release step separately, not a fragile global YAML count.
+        def required_step(name):
+            marker = "      - name: " + name + "\n"
+            self.assertEqual(workflow.count(marker), 1, name)
+            return workflow.split(marker, 1)[1].split("\n      - name:", 1)[0]
+
+        for name in ("Smoke packaged JVM artifact on GraalVM 25",
+                     "Verify JVM restart and SIGKILL recovery with persisted MCP state",
+                     "Verify isolated MySQL backup restoration on JVM archive"):
+            self.assertIn("CLEVER_DB_URL: " + EXPECTED_MYSQL_URL, required_step(name))
+            self.assertIn("CLEVER_AUTH_REQUIRED: 'true'", required_step(name))
+        self.assertIn("--launcher", required_step(
+            "Verify isolated MySQL backup restoration on JVM archive"))
         self.assertIn("CLEVER_AUTH_REQUIRED: 'true'", workflow)
         self.assertNotIn("native-image", workflow.lower())
         source = (ROOT / "scripts/smoke_jvm_restart.py").read_text()
@@ -208,9 +240,12 @@ class JvmRestartEvidenceTest(unittest.TestCase):
         restart_step = workflow.index("python3 scripts/smoke_jvm_restart.py")
         native = workflow.index("      - name: Build exact Native Image")
         self.assertLess(smoke, restart_step)
-        self.assertLess(restart_step, native)
+        restored = workflow.index("python3 scripts/smoke_mysql_backup_restore.py")
+        self.assertLess(restart_step, restored)
+        self.assertLess(restored, native)
         self.assertIn("CLEVER_DB_URL: " + EXPECTED_MYSQL_URL, workflow)
         self.assertEqual(workflow.count("python3 scripts/smoke_jvm_restart.py"), 1)
+        self.assertEqual(workflow.count("python3 scripts/smoke_mysql_backup_restore.py"), 1)
 
 
 if __name__ == "__main__":

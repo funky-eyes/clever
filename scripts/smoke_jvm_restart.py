@@ -31,6 +31,10 @@ EXPECTED_MYSQL_URL = (
     "jdbc:mysql://127.0.0.1:3306/clever_release_jvm"
     "?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC"
 )
+EXPECTED_RESTORED_MYSQL_URL = (
+    "jdbc:mysql://127.0.0.1:3306/clever_release_restore"
+    "?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC"
+)
 
 
 class RestartEvidenceError(ValueError):
@@ -110,9 +114,12 @@ def validate_base_url(base_url: str, port: str) -> None:
         raise RestartEvidenceError("JVM restart must verify exact HTTPS 127.0.0.1 listener")
 
 
-def validate_release_mysql_url(db_url: str) -> None:
-    if db_url != EXPECTED_MYSQL_URL:
-        raise RestartEvidenceError("JVM restart must reuse the exact release smoke MySQL URL")
+def validate_release_mysql_url(db_url: str, *, restored: bool = False) -> None:
+    expected = EXPECTED_RESTORED_MYSQL_URL if restored else EXPECTED_MYSQL_URL
+    if db_url != expected:
+        raise RestartEvidenceError("JVM restart must use the exact "
+                                   + ("restored backup" if restored else "release smoke")
+                                   + " MySQL URL")
 
 
 def check_port_absent(port: int) -> None:
@@ -178,7 +185,7 @@ def verify_persisted_state(process, client, base: str, token: str) -> None:
         raise RestartEvidenceError("JVM exited after recovery probes")
 
 
-def restart(jar: Path, log: Path, launcher: Path | None = None) -> None:
+def restart(jar: Path, log: Path, launcher: Path | None = None, *, restored: bool = False) -> None:
     if not jar.is_file() or jar.suffix != ".jar":
         raise RestartEvidenceError("JVM restart requires the previously tested packaged JAR")
     base = os.environ["CLEVER_SMOKE_BASE_URL"].rstrip("/")
@@ -186,7 +193,7 @@ def restart(jar: Path, log: Path, launcher: Path | None = None) -> None:
     validate_base_url(base, port)
     if os.environ.get("CLEVER_DB_DIALECT") != "mysql":
         raise RestartEvidenceError("JVM restart must reuse the real MySQL database")
-    validate_release_mysql_url(os.environ.get("CLEVER_DB_URL", ""))
+    validate_release_mysql_url(os.environ.get("CLEVER_DB_URL", ""), restored=restored)
     if os.environ.get("CLEVER_AUTH_REQUIRED") != "true":
         raise RestartEvidenceError("JVM restart must keep authorization enabled")
     token = os.environ.get("CLEVER_MANAGEMENT_BOOTSTRAP_TOKEN", "")
@@ -208,7 +215,9 @@ def restart(jar: Path, log: Path, launcher: Path | None = None) -> None:
         run_cwd = Path(__file__).resolve().parents[1]
     log.parent.mkdir(parents=True, exist_ok=True)
     with log.open("wb") as output:
-        for phase in ("restart_after_normal_shutdown", "restart_after_sigkill"):
+        phases = (("restored_backup_relaunch",) if restored
+                  else ("restart_after_normal_shutdown", "restart_after_sigkill"))
+        for phase in phases:
             # The forced crash must release the original listener; never accidentally
             # probe the old process, another deployment, or an unrelated local service.
             check_port_absent(int(port))
@@ -228,6 +237,9 @@ def restart(jar: Path, log: Path, launcher: Path | None = None) -> None:
                     process.kill()
                     if process.wait(timeout=10) != -signal.SIGKILL:
                         raise RestartEvidenceError("JVM did not exit from expected SIGKILL")
+                elif restored:
+                    print("JVM restore accepted: identical candidate recovered from a "
+                          "separate MySQL backup; persisted Gateway/Tools and anonymous 401 verified")
                 else:
                     print("JVM RC accepted: identical candidate recovered after SIGKILL; "
                           "persisted MySQL Gateway/Tools and anonymous authorization fence intact")
@@ -245,10 +257,12 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="JVM RC-only MySQL restart acceptance")
     parser.add_argument("--jar", type=Path, required=True)
     parser.add_argument("--launcher", type=Path)
+    parser.add_argument("--restored-database", action="store_true",
+                        help="Only verify a separately restored disposable release DB")
     parser.add_argument("--log", type=Path, required=True)
     args = parser.parse_args()
     try:
-        restart(args.jar, args.log, launcher=args.launcher)
+        restart(args.jar, args.log, launcher=args.launcher, restored=args.restored_database)
     except (RestartEvidenceError, KeyError, OSError) as exc:
         print(f"JVM restart acceptance FAILED: {exc}", file=sys.stderr)
         if args.log.is_file():
