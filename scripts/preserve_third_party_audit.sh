@@ -35,6 +35,42 @@ for name in "${files[@]}"; do
     exit 1
   }
 done
+
+# sha256sum -c alone accepts incomplete manifests (e.g. missing the JNI or
+# Shade evidence line). Require the exact expected set of four data inputs
+# before verifying bytes. No paths, alternate modes or duplicate filenames.
+verify_manifest() {
+  python3 - "$1" <<'PY'
+from pathlib import Path
+import re
+import sys
+
+directory = Path(sys.argv[1])
+manifest = directory / "clever-third-party-inventory.sha256"
+expected = {
+    "clever-runtime-dependencies.json",
+    "clever-third-party-inventory.json",
+    "clever-packaged-jvm-contents.json",
+    "clever-shade-overlaps.json",
+}
+data = manifest.read_bytes()
+if not data or len(data) > 4096 or not data.endswith(b"\n") or b"\r" in data:
+    raise SystemExit("Invalid third-party audit checksum manifest framing")
+try:
+    lines = data.decode("ascii").splitlines()
+except UnicodeError as error:
+    raise SystemExit("Non-ASCII third-party audit checksum manifest") from error
+found = set()
+for line in lines:
+    match = re.fullmatch(r"([0-9a-f]{64})  ([A-Za-z0-9_.-]+)", line)
+    if match is None or match.group(2) not in expected or match.group(2) in found:
+        raise SystemExit("Unexpected or duplicated third-party checksum entry")
+    found.add(match.group(2))
+if found != expected or len(lines) != len(expected):
+    raise SystemExit("Missing third-party audit checksum entry")
+PY
+}
+verify_manifest "$audit_dir"
 (
   cd "$audit_dir"
   sha256sum --status -c clever-third-party-inventory.sha256
@@ -128,6 +164,7 @@ for name in "${files[@]}"; do
     exit 1
   }
 done
+verify_manifest "$download"
 (
   cd "$download"
   sha256sum --status -c clever-third-party-inventory.sha256

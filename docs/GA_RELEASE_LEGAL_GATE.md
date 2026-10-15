@@ -87,8 +87,12 @@ additional, unpublished **audit-only GitHub Draft Release**, with the tag
 It contains exactly five files: the resolved Maven runtime tree, the npm/Maven
 dependency inventory, **shipped JVM binary content evidence**, **Maven Shade
 resource-collision evidence**, and a SHA-256 manifest covering all four data
-files. The script checks the lightweight tag's commit SHA, Draft
-state, expected asset names and re-downloaded bytes/checksums. Before creating the audit tag, the publisher additionally cross-checks the
+files. The script requires the SHA-256 manifest to contain exactly the four expected
+data files, once each, using canonical checksums and filenames. It rejects
+missing, duplicated, unexpected, absolute or traversal entries before creating
+the audit tag, and repeats this validation after downloading the Draft.
+It also checks the lightweight tag's commit SHA, Draft state, expected asset
+names and re-downloaded bytes/checksums. Before creating the audit tag, the publisher additionally cross-checks the
 Maven/npm inventory version, the shipped-JAR evidence's inventory SHA-256, and
 the Shade overlap report's exact candidate SHA and JAR SHA-256. Mismatched
 reports fail the RC even when their newly generated checksum manifest passes.

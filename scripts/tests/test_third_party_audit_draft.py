@@ -230,6 +230,34 @@ class ThirdPartyAuditPublisherE2ETest(unittest.TestCase):
                 self.assertFalse((self.mock / "tag").exists())
                 file.write_bytes(original)
 
+    def test_checksum_manifest_requires_each_four_evidence_files_exactly_once(self):
+        manifest = self.audit / "clever-third-party-inventory.sha256"
+        original = manifest.read_bytes()
+        lines = original.splitlines(keepends=True)
+        self.assertEqual(len(lines), 4)
+        samples = (
+            ("missing final source", b"".join(lines[:-1])),
+            ("duplicate first source", original + lines[0]),
+            ("unexpected extra source", original + b"0" * 64 + b"  unknown.json\n"),
+            ("path traversal", lines[0].replace(
+                b"clever-runtime-dependencies.json", b"../outside.json") + b"".join(lines[1:])),
+            ("binary checksum mode", lines[0].replace(b"  ", b" *", 1)
+             + b"".join(lines[1:])),
+            ("noncanonical CRLF", original.replace(b"\n", b"\r\n")),
+            ("upper-case digest", lines[0][:64].upper() + lines[0][64:] + b"".join(lines[1:])),
+            ("extra empty line", original + b"\n"),
+            ("missing final newline", original.rstrip(b"\n")),
+            ("non-ASCII", original + b"\xff"),
+        )
+        for label, payload in samples:
+            with self.subTest(label=label):
+                manifest.write_bytes(payload)
+                result = self.invoke()
+                self.assertNotEqual(result.returncode, 0, result.stderr)
+                self.assertIn("checksum", result.stderr.lower())
+                self.assertFalse((self.mock / "tag").exists())
+        manifest.write_bytes(original)
+
     def test_cross_report_inconsistency_blocks_creation_even_with_valid_checksums(self):
         if not shutil.which("jq"):
             self.skipTest("jq is required for report cross-checks")

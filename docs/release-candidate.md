@@ -163,7 +163,10 @@ checksum manifest as a **separate, exact-SHA GitHub Draft Release**, named
 `candidate-audit-jvm-VERSION-SHA` or `candidate-audit-aot-VERSION-SHA`.
 Its five downloadable files (resolved Maven graph, npm/Maven inventory,
 shaded JVM binary-resource evidence, Maven Shade resource-overlap evidence,
-and SHA-256 manifest) are validated
+and SHA-256 manifest) are validated. The checksum manifest must enumerate the
+four data files exactly once with no additional paths; missing, duplicated or
+noncanonical entries fail before audit tag creation. All five files are then
+validated again after download
 against local checksums **and cross-report identity checks** (candidate
 version, exact SHA, shaded JAR digest and frozen dependency-inventory digest),
 and remain separate from the JVM-only four or JVM+AOT six deployable candidate
