@@ -120,12 +120,10 @@ jobs:
             'DROP DATABASE IF EXISTS clever_release_jvm; CREATE DATABASE clever_release_jvm'
 
       - name: Package JVM release artifact
-        run: >-
-          mvn -B -ntp
-          -DskipTests
-          -Dskip.installnodenpm
-          -Dskip.npm
-          package
+        run: |
+          set -euo pipefail
+          mvn -B -ntp -DskipTests -Dskip.installnodenpm -Dskip.npm package \
+            2>&1 | tee "$RUNNER_TEMP/clever-jvm-package.log"
 
       - name: Stage JVM release artifact
         env:
@@ -149,6 +147,23 @@ jobs:
             --output "$RUNNER_TEMP/clever-packaged-jvm-contents.json"
           (cd "$RUNNER_TEMP" && sha256sum \
             clever-packaged-jvm-contents.json >> clever-third-party-inventory.sha256)
+      # Preserve Maven Shade collision paths/source JAR names. Shade truncates
+      # long warnings ("- N more..."), so incomplete lists remain review flags.
+      # This reuses the *existing* Maven package stdout without rebuilding.
+      - name: Record shaded dependency resource overlaps for legal review
+        env:
+          EXPECTED_VERSION: ${{ steps.candidate.outputs.version }}
+          EXPECTED_SHA: ${{ steps.candidate.outputs.sha }}
+        run: |
+          set -euo pipefail
+          python3 scripts/audit_maven_shade_overlaps.py \
+            --build-log "$RUNNER_TEMP/clever-jvm-package.log" \
+            --jar "release-artifacts/clever-core-$EXPECTED_VERSION.jar" \
+            --candidate-sha "$EXPECTED_SHA" \
+            --output "$RUNNER_TEMP/clever-shade-overlaps.json"
+          (cd "$RUNNER_TEMP" && sha256sum \
+            clever-shade-overlaps.json >> clever-third-party-inventory.sha256)
+
 
       # Exercise the tarball/launcher during existing real MySQL+QUIC acceptance.
       # The verified JAR is never rebuilt; move the archive into release-artifacts

@@ -213,7 +213,8 @@ class ReleaseInventoryWorkflowTest(unittest.TestCase):
             self.skipTest("full checkout required for release-only evidence contract")
         script = (root / "scripts/preserve_third_party_audit.sh").read_text()
         self.assertIn("clever-packaged-jvm-contents.json", script)
-        self.assertIn('-eq 4', script)
+        self.assertIn('-eq 5', script)
+        self.assertIn('clever-shade-overlaps.json', script)
         self.assertNotIn('actions/upload-artifact', script)
         for name in ("jvm-release-candidate.yml", "release-candidate.yml"):
             with self.subTest(name=name):

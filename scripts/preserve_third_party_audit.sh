@@ -26,6 +26,7 @@ files=(
   clever-runtime-dependencies.json
   clever-third-party-inventory.json
   clever-packaged-jvm-contents.json
+  clever-shade-overlaps.json
   clever-third-party-inventory.sha256
 )
 for name in "${files[@]}"; do
@@ -57,9 +58,10 @@ gh release create "$tag" --repo "$GITHUB_REPOSITORY" \
   "$audit_dir/clever-runtime-dependencies.json" \
   "$audit_dir/clever-third-party-inventory.json" \
   "$audit_dir/clever-packaged-jvm-contents.json" \
+  "$audit_dir/clever-shade-overlaps.json" \
   "$audit_dir/clever-third-party-inventory.sha256"
 
-# Verify the published tag, Draft status, exact four names and re-downloaded
+# Verify the published tag, Draft status, exact five names and re-downloaded
 # bytes before granting this RC workflow its evidence-retention gate.
 [[ "$(gh api "$ref" --jq '.object.sha')" == "$sha" ]] || {
   echo "audit tag no longer references the exact candidate SHA" >&2
@@ -84,9 +86,10 @@ gh api "repos/$GITHUB_REPOSITORY/releases/$release_id" |
          (["clever-runtime-dependencies.json",
            "clever-third-party-inventory.json",
            "clever-packaged-jvm-contents.json",
+           "clever-shade-overlaps.json",
            "clever-third-party-inventory.sha256"] | sort))
   ' >/dev/null
-[[ "$(find "$download" -mindepth 1 -maxdepth 1 -type f | wc -l)" -eq 4 ]] || {
+[[ "$(find "$download" -mindepth 1 -maxdepth 1 -type f | wc -l)" -eq 5 ]] || {
   echo "unexpected downloaded audit file inventory" >&2
   exit 1
 }
@@ -106,5 +109,6 @@ done
   echo "Third-party audit candidate SHA: $sha"
   echo "Third-party audit inventory SHA-256: $(sha256sum "$download/clever-third-party-inventory.json" | cut -d ' ' -f 1)"
   echo "Shipped JVM resource evidence SHA-256: $(sha256sum "$download/clever-packaged-jvm-contents.json" | cut -d ' ' -f 1)"
+  echo "Maven Shade collision evidence SHA-256: $(sha256sum "$download/clever-shade-overlaps.json" | cut -d ' ' -f 1)"
   echo "Audit is NOT a GA candidate asset or legal sign-off; retain reviewer-approved evidence separately."
 } >> "$GITHUB_STEP_SUMMARY"

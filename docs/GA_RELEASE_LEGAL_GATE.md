@@ -84,9 +84,10 @@ inventory. **After** independently verifying the exact JVM or JVM+AOT
 candidate, they use `scripts/preserve_third_party_audit.sh` to create an
 additional, unpublished **audit-only GitHub Draft Release**, with the tag
 `candidate-audit-jvm-VERSION-SHA` or `candidate-audit-aot-VERSION-SHA`.
-It contains exactly four files: the Maven runtime tree, the npm/Maven
-dependency inventory JSON, a **shipped JVM binary content audit**, and
-a SHA-256 checksum manifest covering all three data files. The script checks the lightweight tag's commit SHA, Draft
+It contains exactly five files: the resolved Maven runtime tree, the npm/Maven
+dependency inventory, **shipped JVM binary content evidence**, **Maven Shade
+resource-collision evidence**, and a SHA-256 manifest covering all four data
+files. The script checks the lightweight tag's commit SHA, Draft
 state, expected asset names and re-downloaded bytes/checksums. The GitHub
 Actions job summary links to this independent Draft Release and records
 the inventory hash. It never uses GitHub Actions artifact storage, which the
@@ -104,7 +105,13 @@ The binary content audit (`scripts/audit_jvm_binary_contents.py`) fingerprints
 the exact released shaded JAR, records embedded LICENSE/NOTICE-like resources,
 Maven POM metadata paths, native/JNI libraries and frontend JS/CSS resources.
 It does **not** inspect original dependency license grants or establish which
-overlapping resources were discarded during shading. It is generated from the
+overlapping resources were discarded during shading. The separate
+`scripts/audit_maven_shade_overlaps.py` report captures conflicting source
+JAR names and the visible resource paths from the *same* Maven packaging run.
+Maven Shade can truncate long resource lists (`- N more...`), so its report
+records the number of unlisted entries and expressly flags incomplete groups.
+An overlap warning or a successful report is not a complete license inventory
+or legal approval. It is generated from the
 already-staged JAR in both release-only RC workflows and has no extra build cost.
 
 **Still required:** authorized reviewers must inspect actual Maven POM license

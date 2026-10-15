@@ -38,6 +38,7 @@ files = [
     "clever-runtime-dependencies.json",
     "clever-third-party-inventory.json",
     "clever-packaged-jvm-contents.json",
+    "clever-shade-overlaps.json",
     "clever-third-party-inventory.sha256",
 ]
 
@@ -134,6 +135,7 @@ class ThirdPartyAuditPublisherE2ETest(unittest.TestCase):
             "clever-runtime-dependencies.json": b'{"root":"clever-core"}\n',
             "clever-third-party-inventory.json": b'{"verdict":"INVENTORY_ONLY_NOT_LEGAL_APPROVAL"}\n',
             "clever-packaged-jvm-contents.json": b'{"verdict":"BINARY_CONTENT_EVIDENCE_ONLY_NOT_LEGAL_APPROVAL"}\n',
+            "clever-shade-overlaps.json": b'{"verdict":"SHADE_RESOURCE_COLLISIONS_REVIEW_REQUIRED_NOT_LEGAL_APPROVAL"}\n',
         }
         for name, payload in self.sources.items():
             (self.audit / name).write_bytes(payload)
@@ -185,7 +187,8 @@ class ThirdPartyAuditPublisherE2ETest(unittest.TestCase):
 
     def test_invalid_local_checksum_cannot_create_tag(self):
         for filename in ("clever-third-party-inventory.json",
-                         "clever-packaged-jvm-contents.json"):
+                         "clever-packaged-jvm-contents.json",
+                         "clever-shade-overlaps.json"):
             with self.subTest(filename=filename):
                 file = self.audit / filename
                 original = file.read_bytes()
