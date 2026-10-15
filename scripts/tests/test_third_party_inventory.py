@@ -207,6 +207,33 @@ class ReleaseInventoryWorkflowTest(unittest.TestCase):
                 self.assertEqual(source.count("gh release download"), 1)
                 self.assertTrue(source.rstrip().endswith(call))
 
+    def test_shipped_jvm_binary_evidence_is_release_only_and_checksum_bound(self):
+        root = Path(__file__).resolve().parents[2]
+        if not (root / ".github/workflows/jvm-release-candidate.yml").is_file():
+            self.skipTest("full checkout required for release-only evidence contract")
+        script = (root / "scripts/preserve_third_party_audit.sh").read_text()
+        self.assertIn("clever-packaged-jvm-contents.json", script)
+        self.assertIn('-eq 4', script)
+        self.assertNotIn('actions/upload-artifact', script)
+        for name in ("jvm-release-candidate.yml", "release-candidate.yml"):
+            with self.subTest(name=name):
+                contents = (root / ".github/workflows" / name).read_text()
+                step = "name: Fingerprint packaged JVM binary resources for legal review"
+                self.assertEqual(contents.count(step), 1)
+                self.assertEqual(contents.count("scripts/audit_jvm_binary_contents.py"), 1)
+                self.assertIn("--inventory \"$RUNNER_TEMP/clever-third-party-inventory.json\"", contents)
+                self.assertIn("--output \"$RUNNER_TEMP/clever-packaged-jvm-contents.json\"", contents)
+                self.assertIn(
+                    "clever-packaged-jvm-contents.json >> clever-third-party-inventory.sha256",
+                    contents)
+                self.assertLess(contents.index("name: Stage JVM release artifact"),
+                                contents.index(step))
+                self.assertLess(contents.index(step),
+                                contents.index("name: Smoke packaged JVM artifact"))
+                self.assertLess(contents.index(step),
+                                contents.index("name: Preserve separate SHA-bound third-party audit Draft"))
+                self.assertNotIn("actions/upload-artifact", contents)
+
     def test_draft_audit_publisher_is_shell_valid_and_rejects_invalid_identity(self):
         root = Path(__file__).resolve().parents[2]
         script = root / "scripts/preserve_third_party_audit.sh"

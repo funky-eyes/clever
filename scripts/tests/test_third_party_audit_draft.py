@@ -37,6 +37,7 @@ sha = os.environ["GH_MOCK_SHA"]
 files = [
     "clever-runtime-dependencies.json",
     "clever-third-party-inventory.json",
+    "clever-packaged-jvm-contents.json",
     "clever-third-party-inventory.sha256",
 ]
 
@@ -132,6 +133,7 @@ class ThirdPartyAuditPublisherE2ETest(unittest.TestCase):
         self.sources = {
             "clever-runtime-dependencies.json": b'{"root":"clever-core"}\n',
             "clever-third-party-inventory.json": b'{"verdict":"INVENTORY_ONLY_NOT_LEGAL_APPROVAL"}\n',
+            "clever-packaged-jvm-contents.json": b'{"verdict":"BINARY_CONTENT_EVIDENCE_ONLY_NOT_LEGAL_APPROVAL"}\n',
         }
         for name, payload in self.sources.items():
             (self.audit / name).write_bytes(payload)
@@ -182,10 +184,16 @@ class ThirdPartyAuditPublisherE2ETest(unittest.TestCase):
         self.assertFalse((self.mock / "draft").exists())
 
     def test_invalid_local_checksum_cannot_create_tag(self):
-        (self.audit / "clever-third-party-inventory.json").write_text("tampered\n")
-        result = self.invoke()
-        self.assertNotEqual(result.returncode, 0)
-        self.assertFalse((self.mock / "tag").exists())
+        for filename in ("clever-third-party-inventory.json",
+                         "clever-packaged-jvm-contents.json"):
+            with self.subTest(filename=filename):
+                file = self.audit / filename
+                original = file.read_bytes()
+                file.write_bytes(b"tampered\n")
+                result = self.invoke()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse((self.mock / "tag").exists())
+                file.write_bytes(original)
 
     def test_fails_closed_on_download_tampering_and_non_draft(self):
         if not shutil.which("jq"):

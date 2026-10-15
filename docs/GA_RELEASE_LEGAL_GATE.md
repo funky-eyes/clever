@@ -84,8 +84,9 @@ inventory. **After** independently verifying the exact JVM or JVM+AOT
 candidate, they use `scripts/preserve_third_party_audit.sh` to create an
 additional, unpublished **audit-only GitHub Draft Release**, with the tag
 `candidate-audit-jvm-VERSION-SHA` or `candidate-audit-aot-VERSION-SHA`.
-It contains exactly three files (the Maven runtime tree, inventory JSON, and
-SHA-256 manifest). The script checks the lightweight tag's commit SHA, Draft
+It contains exactly four files: the Maven runtime tree, the npm/Maven
+dependency inventory JSON, a **shipped JVM binary content audit**, and
+a SHA-256 checksum manifest covering all three data files. The script checks the lightweight tag's commit SHA, Draft
 state, expected asset names and re-downloaded bytes/checksums. The GitHub
 Actions job summary links to this independent Draft Release and records
 the inventory hash. It never uses GitHub Actions artifact storage, which the
@@ -98,6 +99,13 @@ and verify the checksum manifest against the exact candidate, retain a
 reviewer-approved copy under the organization's records policy, and restrict
 any later mutation/deletion of the Draft. Metadata capture does not confer
 license or GA approval.
+
+The binary content audit (`scripts/audit_jvm_binary_contents.py`) fingerprints
+the exact released shaded JAR, records embedded LICENSE/NOTICE-like resources,
+Maven POM metadata paths, native/JNI libraries and frontend JS/CSS resources.
+It does **not** inspect original dependency license grants or establish which
+overlapping resources were discarded during shading. It is generated from the
+already-staged JAR in both release-only RC workflows and has no extra build cost.
 
 **Still required:** authorized reviewers must inspect actual Maven POM license
 files and binary/resource attributions, the real frontend Vite bundle and any

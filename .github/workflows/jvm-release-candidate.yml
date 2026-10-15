@@ -136,6 +136,20 @@ jobs:
           test -f "$jar"
           cp "$jar" "release-artifacts/clever-core-$EXPECTED_VERSION.jar"
 
+      # Bind actual shaded JVM/JNI/frontend bytes to the metadata-only Maven/npm
+      # audit. The extra file belongs solely to the separate audit-only Draft.
+      - name: Fingerprint packaged JVM binary resources for legal review
+        env:
+          EXPECTED_VERSION: ${{ steps.candidate.outputs.version }}
+        run: |
+          set -euo pipefail
+          python3 scripts/audit_jvm_binary_contents.py \
+            --jar "release-artifacts/clever-core-$EXPECTED_VERSION.jar" \
+            --inventory "$RUNNER_TEMP/clever-third-party-inventory.json" \
+            --output "$RUNNER_TEMP/clever-packaged-jvm-contents.json"
+          (cd "$RUNNER_TEMP" && sha256sum \
+            clever-packaged-jvm-contents.json >> clever-third-party-inventory.sha256)
+
       # Exercise the tarball/launcher during existing real MySQL+QUIC acceptance.
       # The verified JAR is never rebuilt; move the archive into release-artifacts
       # only after the preexisting raw-candidate provenance gate completes.

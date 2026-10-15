@@ -161,8 +161,12 @@ resolved Maven runtime JSON tree. After a candidate passes the complete RC
 gates, `scripts/preserve_third_party_audit.sh` stores the tree, inventory and
 checksum manifest as a **separate, exact-SHA GitHub Draft Release**, named
 `candidate-audit-jvm-VERSION-SHA` or `candidate-audit-aot-VERSION-SHA`.
-Its three downloadable files are validated against the local checksums and
-remain separate from the JVM-only four or JVM+AOT six deployment assets.
+Its four downloadable files (resolved Maven graph, npm/Maven inventory,
+shaded JVM binary-resource evidence and SHA-256 manifest) are validated
+against local checksums, and remain separate from the JVM-only four or
+JVM+AOT six deployable candidate assets. The additional evidence fingerprints
+embedded license-like resources, JNI libraries and packaged frontend assets;
+it does not authorize redistribution or establish legal compliance.
 No GitHub Actions artifact storage is consumed. The SHA-bound audit Draft must
 be independently verified and retained under the reviewer's records policy;
 GitHub Draft Releases are mutable, and there is no automatic 30-day expiry.
