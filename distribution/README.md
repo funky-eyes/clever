@@ -28,7 +28,11 @@ One user-facing service and configuration contract supports two runtimes.
       data/ logs/ run/
 
 No Java runtime is bundled in JVM distributions. Supply a Java 25 runtime via
-JAVA_HOME or CLEVER_JAVA. The AOT distribution does not require Java but must
+JAVA_HOME or CLEVER_JAVA. The common launcher now checks the **selected**
+Java executable's `-version` output before starting a JVM service and refuses
+JDK 17/21/26 (or malformed/unusable versions) instead of deferring a classfile
+compatibility failure to the service. The AOT variant does not invoke Java or
+enforce any Java-version gate. The AOT distribution does not require Java but must
 run on a compatible Linux amd64 machine with required system libraries.
 No Native binary is built by this distribution generator.
 

@@ -157,7 +157,13 @@ class DualDistributionTest(unittest.TestCase):
         (base / "lib/clever-core.jar").write_bytes(self.jvm_file.read_bytes())
         (base / "meta/runtime").write_text("jvm\n")
         fakejava = self.root / "fake java"
-        fakejava.write_text('#!/bin/sh\nprintf "%s\\n" "$PWD" "$1" "$2" "$3"\n')
+        fakejava.write_text(
+            '#!/bin/sh\n'
+            'if [ "$1" = "-version" ]; then\n'
+            '  echo \'openjdk version "25.0.4" 2026-08-18\' >&2\n'
+            '  exit 0\n'
+            'fi\n'
+            'printf "%s\\n" "$PWD" "$1" "$2" "$3"\n')
         fakejava.chmod(0o755)
         env = dict(os.environ, CLEVER_JAVA=str(fakejava))
         res = subprocess.run([str(launcher), "run", "hello"],
@@ -173,6 +179,68 @@ class DualDistributionTest(unittest.TestCase):
                              env=env, capture_output=True, text=True, timeout=10)
         self.assertEqual([str(base), "hello"], res.stdout.splitlines())
         self.assertEqual(0, res.returncode, res.stderr)
+
+    def test_launcher_requires_java25_from_selected_executable_but_not_for_aot(self):
+        base = self.root / "jvm-version-guard"
+        for directory in ("bin", "conf", "lib", "meta"):
+            (base / directory).mkdir(parents=True)
+        launcher = base / "bin/clever"
+        launcher.write_bytes((ROOT / "distribution/bin/clever").read_bytes())
+        launcher.chmod(0o755)
+        (base / "lib/clever-core.jar").write_bytes(self.jvm_file.read_bytes())
+        (base / "meta/runtime").write_text("jvm\n")
+        java = self.root / "selected java"
+        env = dict(os.environ, CLEVER_JAVA=str(java))
+
+        def write_version(version_line: str, exit_code: int = 0):
+            java.write_text(
+                "#!/bin/sh\n"
+                "if [ \"$1\" = '-version' ]; then\n"
+                + "  printf '%s\\n' '" + version_line + "' >&2\n"
+                + f"  exit {exit_code}\n"
+                + "fi\n"
+                + "echo correct-java-runtime\n")
+            java.chmod(0o755)
+
+        for version in ('openjdk version "21.0.10" 2026-01-01',
+                        'java version "17.0.15" 2026-01-01',
+                        'openjdk version "250.0.0" 2026-01-01',
+                        'java version "26.0.0" 2026-01-01',
+                        'not-a-java-version'):
+            with self.subTest(version=version):
+                write_version(version)
+                rejected = subprocess.run([str(launcher), "run"],
+                                          env=env, capture_output=True,
+                                          text=True, timeout=8)
+                self.assertEqual(rejected.returncode, 2, rejected.stderr)
+                self.assertIn("requires Java 25", rejected.stderr)
+                self.assertNotIn("correct-java-runtime", rejected.stdout)
+
+        write_version('openjdk version "25.0.4.1" 2026-08-18', exit_code=1)
+        rejected = subprocess.run([str(launcher), "run"], env=env,
+                                  capture_output=True, text=True, timeout=8)
+        self.assertEqual(rejected.returncode, 2)
+        self.assertIn("working Java 25", rejected.stderr)
+
+        for version in ('openjdk version "25.0.4" 2026-08-18',
+                        'java version "25.0.4.1.1" 2026-08-18'):
+            with self.subTest(valid_version=version):
+                write_version(version)
+                launched = subprocess.run([str(launcher), "run"], env=env,
+                                          capture_output=True, text=True, timeout=8)
+                self.assertEqual(launched.returncode, 0, launched.stderr)
+                self.assertIn("correct-java-runtime", launched.stdout)
+
+        # AOT must have no Java dependency at all, even with invalid CLEVER_JAVA.
+        write_version('openjdk version "21.0.10" 2026-01-01')
+        (base / "meta/runtime").write_text("aot\n")
+        native = base / "bin/clever-server"
+        native.write_text("#!/bin/sh\necho native-runtime\n")
+        native.chmod(0o755)
+        native_run = subprocess.run([str(launcher), "run"], env=env,
+                                    capture_output=True, text=True, timeout=8)
+        self.assertEqual(native_run.returncode, 0, native_run.stderr)
+        self.assertIn("native-runtime", native_run.stdout)
 
     def test_launcher_rejects_config_symlink_and_stale_pid(self):
         base = self.root / "install"

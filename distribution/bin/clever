@@ -85,6 +85,23 @@ load_environment() {
       echo "JVM distribution requires a runnable Java 25 command and lib/clever-core.jar" >&2
       exit 2
     }
+    # Classfile version 69 (Java 25) is mandatory for this distribution.
+    # Probe the actual CLEVER_JAVA/JAVA_HOME/PATH executable, not a global
+    # java on PATH that may have a different runtime major version.
+    version_text=$("$JAVA_CMD" -version 2>&1) || {
+      echo "Clever JVM distribution requires a working Java 25 runtime" >&2
+      exit 2
+    }
+    first_version_line=$(printf '%s\n' "$version_text" | sed -n '1p')
+    case "$first_version_line" in
+      'java version "25"'*|'java version "25.'*|'java version "25-'*|\
+      'openjdk version "25"'*|'openjdk version "25.'*|'openjdk version "25-'*)
+        ;;
+      *)
+        echo "Clever JVM distribution requires Java 25; detected: $first_version_line" >&2
+        exit 2
+        ;;
+    esac
   else
     [ -x "$NATIVE" ] || { echo "AOT executable not found or not executable" >&2; exit 2; }
   fi
