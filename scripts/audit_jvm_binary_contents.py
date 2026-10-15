@@ -20,6 +20,9 @@ MAX_ENTRIES = 120_000
 MAX_AUDIT_RESOURCES = 4_000
 MAX_LEGAL_RESOURCE_BYTES = 2 * 1024 * 1024
 MAX_TOTAL_LEGAL_BYTES = 32 * 1024 * 1024
+MAX_FINGERPRINT_RESOURCE_BYTES = 128 * 1024 * 1024
+MAX_TOTAL_FINGERPRINT_BYTES = 512 * 1024 * 1024
+FINGERPRINT_CHUNK_BYTES = 1024 * 1024
 MAX_INPUT_BYTES = 8 * 1024 * 1024
 LEGAL_NAME = re.compile(r"^(?:license|notice|copying|copyright)(?:[._-].*)?$", re.I)
 MAVEN_POM_PROPS = re.compile(r"^META-INF/maven/[^/]+/[^/]+/pom[.]properties$")
@@ -90,6 +93,7 @@ def audit(jar: Path, inventory: Path) -> dict:
     class_count = 0
     frontend_count = 0
     total_legal_bytes = 0
+    total_fingerprint_bytes = 0
     try:
         with zipfile.ZipFile(jar) as archive:
             entries = archive.infolist()
@@ -112,32 +116,56 @@ def audit(jar: Path, inventory: Path) -> dict:
                     raise EvidenceError("Negative JAR entry size")
                 if filename.endswith(".class"):
                     class_count += 1
-                if filename.startswith("static/"):
-                    frontend_count += 1
-                    if filename.endswith((".js", ".css", ".wasm", ".map")):
-                        frontend_assets.append({"path": filename, "bytes": info.file_size})
-                if MAVEN_POM_PROPS.fullmatch(filename):
-                    maven_properties.append({"path": filename, "bytes": info.file_size})
-                if filename.startswith("META-INF/native/") or NATIVE_NAME.search(filename):
-                    native_libraries.append({"path": filename, "bytes": info.file_size})
+
+                # Record every shipped frontend asset, not just JS/CSS. Fonts,
+                # SVGs, WASM, index.html and related files are binary inputs too.
+                is_frontend = filename.startswith("static/")
+                is_maven = bool(MAVEN_POM_PROPS.fullmatch(filename))
+                is_native = filename.startswith("META-INF/native/") or bool(
+                    NATIVE_NAME.search(filename))
                 name = filename.rsplit("/", 1)[-1]
                 is_license = bool(LEGAL_NAME.fullmatch(name)) or (
                     filename.lower().startswith(("meta-inf/license/", "meta-inf/licenses/"))
                 )
+                if is_frontend:
+                    frontend_count += 1
                 if is_license:
                     if info.file_size > MAX_LEGAL_RESOURCE_BYTES:
                         raise EvidenceError("Oversized embedded license-like resource: " + filename)
                     total_legal_bytes += info.file_size
                     if total_legal_bytes > MAX_TOTAL_LEGAL_BYTES:
                         raise EvidenceError("Excessive embedded license evidence bytes")
+
+                # A full-JAR SHA ties down the archive, but legal reviewers
+                # also need portable per-resource hashes to match native
+                # binaries, Maven metadata and bundled fonts/assets to origins.
+                # Stream and bound ZIP expansion instead of eager decompression.
+                if is_frontend or is_maven or is_native or is_license:
+                    if info.file_size > MAX_FINGERPRINT_RESOURCE_BYTES:
+                        raise EvidenceError("Oversized reviewable JAR resource: " + filename)
+                    total_fingerprint_bytes += info.file_size
+                    if total_fingerprint_bytes > MAX_TOTAL_FINGERPRINT_BYTES:
+                        raise EvidenceError("Excessive reviewable JAR resource bytes")
+                    digest = hashlib.sha256()
+                    consumed = 0
                     with archive.open(info) as stream:
-                        data = stream.read(MAX_LEGAL_RESOURCE_BYTES + 1)
-                    if len(data) != info.file_size:
-                        raise EvidenceError("Embedded license resource changed size")
-                    license_resources.append({
-                        "path": filename, "bytes": info.file_size,
-                        "sha256": hashlib.sha256(data).hexdigest(),
-                    })
+                        for chunk in iter(lambda: stream.read(FINGERPRINT_CHUNK_BYTES), b""):
+                            consumed += len(chunk)
+                            if consumed > info.file_size:
+                                raise EvidenceError("Expanded JAR resource exceeds ZIP size: " + filename)
+                            digest.update(chunk)
+                    if consumed != info.file_size:
+                        raise EvidenceError("Reviewable JAR resource has wrong size: " + filename)
+                    record = {"path": filename, "bytes": info.file_size,
+                              "sha256": digest.hexdigest()}
+                    if is_frontend:
+                        frontend_assets.append(record)
+                    if is_maven:
+                        maven_properties.append(record)
+                    if is_native:
+                        native_libraries.append(record)
+                    if is_license:
+                        license_resources.append(record)
                 if (len(license_resources) > MAX_AUDIT_RESOURCES
                         or len(native_libraries) > MAX_AUDIT_RESOURCES
                         or len(maven_properties) > MAX_AUDIT_RESOURCES
@@ -164,6 +192,7 @@ def audit(jar: Path, inventory: Path) -> dict:
         "review_limits": [
             "The shaded ZIP overwrites/drops colliding metadata; absence of a license is not proof of no obligation.",
             "Maven pom.properties entries do not enumerate all shaded code or transitive dependencies.",
+            "Per-file hashes cover every packaged static asset, Maven POM property and native/JNI resource.",
             "Frontend assets do not identify all npm source packages included by Vite.",
             "Human review of actual license texts, JNI libraries, notices and redistribution duties is required.",
         ],

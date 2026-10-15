@@ -1,7 +1,7 @@
 """Deterministic, offline evidence checks for the *shipped* shaded JVM archive."""
 from __future__ import annotations
 
-from io import BytesIO
+import hashlib
 import json
 from pathlib import Path
 import stat
@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 import zipfile
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from audit_jvm_binary_contents import EvidenceError, audit, main, file_digest
@@ -33,6 +34,8 @@ class ShadedJvmContentsTest(unittest.TestCase):
             ("icu/funkye/clever/CleverApplication.class", b"\xca\xfe\xba\xbe", None),
             ("static/index.html", b"<html>example</html>", None),
             ("static/assets/app-123.js", b"const x=1;", None),
+            ("static/assets/brand-logo.svg", b"<svg></svg>", None),
+            ("static/assets/ui-font.woff2", b"sample-font-bytes", None),
             ("META-INF/LICENSE.txt", b"Apache License for example", None),
             ("META-INF/license/LICENSE.boringssl.txt", b"BSD sample", None),
             ("META-INF/maven/io.netty/netty-common/pom.properties",
@@ -61,12 +64,63 @@ class ShadedJvmContentsTest(unittest.TestCase):
         self.assertEqual(a["frozen_maven_npm_inventory"]["sha256"], file_digest(self.inventory))
         self.assertEqual(a["candidate_version"], "0.3.41")
         self.assertEqual(a["shaded_jar"]["class_count"], 1)
-        self.assertEqual(a["shaded_jar"]["frontend_file_count"], 2)
+        self.assertEqual(a["shaded_jar"]["frontend_file_count"], 4)
+        self.assertEqual(len(a["frontend_bundled_assets"]), 4)
         self.assertEqual(len(a["embedded_license_like_resources"]), 2)
         self.assertEqual(len(a["embedded_native_libraries"]), 1)
         self.assertEqual(len(a["embedded_maven_properties"]), 1)
         self.assertEqual(a["frontend_bundled_assets"][0]["path"], "static/assets/app-123.js")
+        expected_bytes = {path: data for path, data, _ in self.entries}
+        for category in ("frontend_bundled_assets", "embedded_license_like_resources",
+                         "embedded_native_libraries", "embedded_maven_properties"):
+            for entry in a[category]:
+                with self.subTest(category=category, resource=entry["path"]):
+                    self.assertEqual(entry["bytes"], len(expected_bytes[entry["path"]]))
+                    self.assertEqual(entry["sha256"],
+                                     hashlib.sha256(expected_bytes[entry["path"]]).hexdigest())
+        self.assertEqual(
+            {entry["path"] for entry in a["frontend_bundled_assets"]},
+            {"static/index.html", "static/assets/app-123.js",
+             "static/assets/brand-logo.svg", "static/assets/ui-font.woff2"})
         self.assertTrue(any("not proof" in text for text in a["review_limits"]))
+
+    def test_per_resource_digests_follow_modified_native_and_frontend_bytes(self):
+        original = audit(self.jar, self.inventory)
+        rewritten = []
+        for path, data, mode in self.entries:
+            if path == "META-INF/native/libnetty_quic_linux_x86_64.so":
+                data = b"changed native resource"
+            elif path == "static/assets/ui-font.woff2":
+                data = b"changed bundled font"
+            rewritten.append((path, data, mode))
+        self.entries = rewritten
+        self.write_jar()
+        changed = audit(self.jar, self.inventory)
+        self.assertNotEqual(original["shaded_jar"]["sha256"], changed["shaded_jar"]["sha256"])
+        for category, target in (
+            ("embedded_native_libraries", "META-INF/native/libnetty_quic_linux_x86_64.so"),
+            ("frontend_bundled_assets", "static/assets/ui-font.woff2"),
+        ):
+            with self.subTest(resource=target):
+                before = next(i for i in original[category] if i["path"] == target)
+                after = next(i for i in changed[category] if i["path"] == target)
+                self.assertNotEqual(before["sha256"], after["sha256"])
+        self.assertEqual(original["frozen_maven_npm_inventory"],
+                         changed["frozen_maven_npm_inventory"])
+
+    def test_streamed_review_bytes_respect_entry_and_total_bounds(self):
+        with patch("audit_jvm_binary_contents.MAX_FINGERPRINT_RESOURCE_BYTES", 8):
+            with self.assertRaisesRegex(EvidenceError, "Oversized reviewable JAR resource"):
+                audit(self.jar, self.inventory)
+        with patch("audit_jvm_binary_contents.MAX_TOTAL_FINGERPRINT_BYTES", 30):
+            with self.assertRaisesRegex(EvidenceError, "Excessive reviewable JAR resource bytes"):
+                audit(self.jar, self.inventory)
+
+    def test_streaming_digest_is_stable_across_small_chunk_boundaries(self):
+        expected = audit(self.jar, self.inventory)
+        with patch("audit_jvm_binary_contents.FINGERPRINT_CHUNK_BYTES", 3):
+            chunked = audit(self.jar, self.inventory)
+        self.assertEqual(expected, chunked)
 
     def test_absent_optional_legal_resources_is_reported_not_approved(self):
         self.entries = [e for e in self.entries if "LICENSE" not in e[0]]

@@ -172,7 +172,10 @@ version, exact SHA, shaded JAR digest and frozen dependency-inventory digest),
 and remain separate from the JVM-only four or JVM+AOT six deployable candidate
 assets. A checksum-valid but internally contradictory audit fails before any
 audit-only Draft tag is created. The additional evidence fingerprints
-embedded license-like resources, JNI libraries and packaged frontend assets.
+embedded license-like resources, JNI libraries, Maven POM properties and all
+packaged frontend assets (JS/CSS/HTML/images/fonts), each with a per-resource
+SHA-256. Auditing uses bounded streaming extraction, not eager unpacking of the
+whole shaded JAR.
 The Shade report identifies conflicting source JARs and visibly collided
 resource paths (e.g. `META-INF/NOTICE`, Netty/BoringSSL LICENSE files),
 then checks whether each listed path survives in the exact shaded JAR.

@@ -110,7 +110,11 @@ license or GA approval.
 
 The binary content audit (`scripts/audit_jvm_binary_contents.py`) fingerprints
 the exact released shaded JAR, records embedded LICENSE/NOTICE-like resources,
-Maven POM metadata paths, native/JNI libraries and frontend JS/CSS resources.
+Maven POM metadata, native/JNI libraries and **all** packaged frontend static
+assets (including HTML, fonts and images). It now stores size and independent
+SHA-256 for each of those resources, bounded by per-file and aggregate ZIP
+expansion limits to avoid processing unexpectedly large or compressed-bomb
+review inputs.
 It does **not** inspect original dependency license grants or establish which
 overlapping resources were discarded during shading. The separate
 `scripts/audit_maven_shade_overlaps.py` report captures conflicting source
