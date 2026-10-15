@@ -20,16 +20,35 @@ operation=${1:-}
 [ -n "$operation" ] || usage
 shift
 
+# /proc/<pid>/stat has a parenthesized comm field (field 2). Linux permits
+# spaces and ')' in comm; splitting the *full* line with awk '{print $22}'
+# silently shifts starttime (field 22) when the process renames itself.
+# Strip the entire parenthesized comm first, then state is field 1 and
+# starttime is field 20. Reject exited/zombie processes.
+proc_starttime() {
+  [ -r "/proc/$1/stat" ] || return 1
+  awk '
+    {
+      if (sub(/^[0-9]+ \(.+\) /, "", $0) != 1 || NF < 20)
+        exit 1
+      if ($1 == "Z" || $1 == "X" || $20 !~ /^[0-9]+$/)
+        exit 1
+      print $20
+      found = 1
+    }
+    END { if (!found) exit 1 }
+  ' "/proc/$1/stat"
+}
+
 # PID reuse fence plus command identity; never terminate an unrelated process.
 owned_pid() {
   [ -f "$PID_FILE" ] || return 1
   read -r pid stamp < "$PID_FILE" || return 1
   case "$pid" in ''|*[!0-9]*) return 1;; esac
   case "$stamp" in ''|*[!0-9]*) return 1;; esac
-  [ -r "/proc/$pid/stat" ] && [ -r "/proc/$pid/cmdline" ] || return 1
-  current_stamp=$(awk '{print $22}' "/proc/$pid/stat") || return 1
-  current_state=$(awk '{print $3}' "/proc/$pid/stat") || return 1
-  [ "$stamp" = "$current_stamp" ] && [ "$current_state" != Z ] || return 1
+  [ -r "/proc/$pid/cmdline" ] || return 1
+  current_stamp=$(proc_starttime "$pid") || return 1
+  [ "$stamp" = "$current_stamp" ] || return 1
   if [ "$KIND" = jvm ]; then
     tr '\000' '\n' < "/proc/$pid/cmdline" | grep -Fqx -- "$JAR"
   else
@@ -120,7 +139,7 @@ start_background() {
   read -r pid < "$RUN_DIR/clever.pid.pending"
   rm -f "$RUN_DIR/clever.pid.pending"
   case "$pid" in ''|*[!0-9]*) echo "failed to start Clever" >&2; return 1;; esac
-  stamp=$(awk '{print $22}' "/proc/$pid/stat" 2>/dev/null || true)
+  stamp=$(proc_starttime "$pid" 2>/dev/null || true)
   [ -n "$stamp" ] || { echo "Clever exited before startup; see logs/clever.log" >&2; return 1; }
   printf '%s %s\n' "$pid" "$stamp" > "$PID_FILE"
   sleep 1

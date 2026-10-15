@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import unittest
 import zipfile
 
@@ -225,6 +226,72 @@ class DualDistributionTest(unittest.TestCase):
                         os.kill(int(pid), 15)
                     except ProcessLookupError:
                         pass
+
+    @unittest.skipUnless(sys.platform == "linux" and Path("/proc/self/stat").is_file(),
+                         "Linux /proc process name regression")
+    def test_managed_lifecycle_handles_process_comm_with_spaces_and_parentheses(self):
+        base = self.root / "named native service"
+        for name in ("bin", "conf", "meta", "run"):
+            (base / name).mkdir(parents=True)
+        launcher = base / "bin/clever"
+        launcher.write_bytes((ROOT / "distribution/bin/clever").read_bytes())
+        launcher.chmod(0o755)
+        (base / "meta/runtime").write_text("aot\n")
+        server = base / "bin/clever-server"
+        server.write_text("""#!/usr/bin/env python3
+import ctypes
+from pathlib import Path
+import time
+
+marker = Path(__file__).resolve().parents[1] / "run" / "rename-comm"
+while not marker.exists():
+    time.sleep(0.05)
+libc = ctypes.CDLL(None, use_errno=True)
+libc.prctl.argtypes = [ctypes.c_int, ctypes.c_char_p,
+                       ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong]
+if libc.prctl(15, b"clever worker )", 0, 0, 0) != 0:
+    raise SystemExit(2)
+while True:
+    time.sleep(0.2)
+""")
+        server.chmod(0o755)
+        result = subprocess.run([str(launcher), "start"], capture_output=True,
+                                text=True, timeout=12)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        pid, before_stamp = (base / "run/clever.pid").read_text().split()
+        try:
+            before = subprocess.run([str(launcher), "status"], capture_output=True,
+                                    text=True, timeout=6)
+            self.assertEqual(before.returncode, 0, before.stderr)
+            (base / "run/rename-comm").write_text("rename\n")
+            comm_file = Path("/proc") / pid / "comm"
+            deadline = time.monotonic() + 6
+            while time.monotonic() < deadline:
+                if comm_file.is_file() and comm_file.read_text().strip() == "clever worker )":
+                    break
+                time.sleep(0.05)
+            self.assertEqual(comm_file.read_text().strip(), "clever worker )")
+            stat_tail = (Path("/proc") / pid / "stat").read_text().rsplit(") ", 1)[1].split()
+            self.assertEqual(stat_tail[19], before_stamp)
+            running = subprocess.run([str(launcher), "status"], capture_output=True,
+                                     text=True, timeout=6)
+            self.assertEqual(running.returncode, 0, running.stderr)
+            already_running = subprocess.run([str(launcher), "start"],
+                                             capture_output=True, text=True, timeout=8)
+            self.assertEqual(already_running.returncode, 0, already_running.stderr)
+            self.assertIn("already running", already_running.stdout)
+            self.assertEqual((base / "run/clever.pid").read_text().split()[0], pid)
+            stopped = subprocess.run([str(launcher), "stop"],
+                                     capture_output=True, text=True, timeout=35)
+            self.assertEqual(stopped.returncode, 0, stopped.stderr)
+            offline = subprocess.run([str(launcher), "status"],
+                                     capture_output=True, timeout=6)
+            self.assertEqual(offline.returncode, 3)
+        finally:
+            try:
+                os.kill(int(pid), 15)
+            except ProcessLookupError:
+                pass
 
     def test_start_stop_and_restart_share_one_lifecycle_lock(self):
         base = self.root / "serialized lifecycle"

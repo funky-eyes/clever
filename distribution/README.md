@@ -48,8 +48,11 @@ their bytes, just like its runtime payload; missing guides fail the build.
 The launcher changes to the extracted installation directory before starting,
 so relative H2 paths resolve into its data/ directory regardless of cwd.
 The managed start/stop commands fence Linux PID reuse using the process start
-time AND the expected executable path. `start`, `stop` and `restart` now
-share one lifecycle lock under `run/.clever.lock`: concurrent lifecycle
+time AND the expected executable path. The Linux `/proc/<pid>/stat` parser
+isolates the parenthesized process-name field before reading starttime, so a
+process that renames itself to a name containing spaces or parentheses does
+not become an orphaned false-negative for `status`/`stop`. `start`, `stop`
+and `restart` share one lifecycle lock under `run/.clever.lock`: concurrent lifecycle
 operations fail closed rather than terminating a process while it starts.
 A leftover lock after a crash must be investigated before manual removal.
 `status` checks the process identity but is not an HTTP health/readiness
