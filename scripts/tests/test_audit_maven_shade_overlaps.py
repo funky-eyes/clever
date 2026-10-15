@@ -1,10 +1,13 @@
 """Offline, strict Maven Shade overlap evidence regression tests."""
 from pathlib import Path
+import hashlib
 import json
 import os
 import sys
 import tempfile
 import unittest
+import warnings
+import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from audit_maven_shade_overlaps import ShadeEvidenceError, audit, main, parse_warnings
@@ -32,9 +35,19 @@ class MavenShadeOverlapAuditTest(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         self.jar = self.root / "clever-core-0.3.41.jar"
-        self.jar.write_bytes(b"exact shaded candidate bytes")
+        self.jar_resources = [
+            ("META-INF/NOTICE", b"retained notice"),
+            ("META-INF/license/LICENSE.mvn-wrapper.txt", b"retained license"),
+            ("META-INF/MANIFEST.MF", b"Manifest-Version: 1.0\n"),
+        ]
+        self.write_jar()
         self.log = self.root / "package.log"
         self.log.write_text(HEADER + COMPLETE + TRUNCATED + DONE, encoding="utf-8")
+
+    def write_jar(self):
+        with zipfile.ZipFile(self.jar, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            for name, content in self.jar_resources:
+                archive.writestr(name, content)
 
     def test_captures_visible_legal_collisions_and_truncated_resources(self):
         report = audit(self.log, self.jar, SHA)
@@ -46,9 +59,61 @@ class MavenShadeOverlapAuditTest(unittest.TestCase):
         self.assertEqual(report["summary"]["unlisted_paths_due_to_maven_abbreviation"], 34)
         self.assertEqual(report["summary"]["groups_with_visible_legal_notice_paths"], 2)
         self.assertEqual(report["summary"]["groups_with_incomplete_listings"], 1)
+        self.assertEqual(report["summary"]["visible_paths_present_in_shaded_jar"], 2)
+        self.assertEqual(report["summary"]["visible_paths_missing_from_shaded_jar"], 1)
+        self.assertEqual(report["summary"]["visible_legal_paths_present_in_shaded_jar"], 2)
+        self.assertEqual(report["summary"]["visible_legal_paths_missing_from_shaded_jar"], 1)
+        self.assertEqual(report["summary"]["groups_with_missing_visible_legal_paths"], 1)
+        observations = [entry for group in report["groups"]
+                        for entry in group["shaded_jar_observations"]]
+        by_path = {entry["path"]: entry for entry in observations}
+        self.assertEqual(by_path["META-INF/NOTICE"]["surviving_sha256"],
+                         hashlib.sha256(b"retained notice").hexdigest())
+        self.assertNotIn("surviving_sha256",
+                         by_path["META-INF/license/LICENSE.boringssl.txt"])
+        self.assertFalse(
+            by_path["META-INF/license/LICENSE.boringssl.txt"]["present_in_shaded_jar"])
+        self.assertTrue(
+            by_path["META-INF/license/LICENSE.mvn-wrapper.txt"]["present_in_shaded_jar"])
         self.assertIn("META-INF/license/LICENSE.boringssl.txt",
                       [p for g in report["groups"] for p in g["listed_paths"]])
         self.assertTrue(any("unlisted paths" in n for n in report["limitations"]))
+
+    def test_legal_survivor_snapshot_reflects_actual_jar_bytes(self):
+        before = audit(self.log, self.jar, SHA)
+        self.jar_resources[0] = ("META-INF/NOTICE", b"changed retained notice")
+        self.jar_resources.append(("META-INF/license/LICENSE.boringssl.txt",
+                                   b"boringssl original text remains unknown"))
+        self.write_jar()
+        after = audit(self.log, self.jar, SHA)
+        self.assertNotEqual(before["shaded_jar"]["sha256"], after["shaded_jar"]["sha256"])
+        self.assertEqual(after["summary"]["visible_legal_paths_missing_from_shaded_jar"], 0)
+        self.assertEqual(after["summary"]["visible_legal_paths_present_in_shaded_jar"], 3)
+        present = [entry for group in after["groups"]
+                   for entry in group["shaded_jar_observations"]
+                   if entry["path"] == "META-INF/NOTICE"]
+        self.assertEqual(present[0]["surviving_sha256"],
+                         hashlib.sha256(b"changed retained notice").hexdigest())
+        self.assertNotIn("sources", present[0])
+
+    def test_unreadable_duplicate_and_oversized_jar_survivors_are_rejected(self):
+        self.jar.write_bytes(b"not a ZIP")
+        with self.assertRaisesRegex(ShadeEvidenceError, "Cannot inspect shaded JAR"):
+            audit(self.log, self.jar, SHA)
+        self.write_jar()
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            with zipfile.ZipFile(self.jar, "a") as archive:
+                archive.writestr("META-INF/NOTICE", b"duplicate notice")
+        with self.assertRaisesRegex(ShadeEvidenceError, "Duplicate resource"):
+            audit(self.log, self.jar, SHA)
+        self.write_jar()
+
+        self.jar_resources[0] = ("META-INF/NOTICE", b"X" * (2 * 1024 * 1024 + 1))
+        self.write_jar()
+        with self.assertRaisesRegex(ShadeEvidenceError, "Oversized surviving legal resource"):
+            audit(self.log, self.jar, SHA)
 
     def test_timestamp_prefixed_github_logs_match_raw_maven_log(self):
         bare = HEADER + COMPLETE + TRUNCATED + DONE

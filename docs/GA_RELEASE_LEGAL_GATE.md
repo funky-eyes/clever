@@ -117,9 +117,16 @@ overlapping resources were discarded during shading. The separate
 JAR names and the visible resource paths from the *same* Maven packaging run.
 Maven Shade can truncate long resource lists (`- N more...`), so its report
 records the number of unlisted entries and expressly flags incomplete groups.
+It now reconciles each **visible** collided resource path against the *actual*
+shaded JVM JAR: reviewers can distinguish retained versus missing paths,
+inspect surviving LICENSE/NOTICE SHA-256 digests, and prioritize groups with
+missing legal-like resources. The report never attributes a surviving file to
+a specific input JAR; identical names can refer to different legal text.
+Truncated resource paths remain **unknown**, not automatically safe.
+Counts of survivors are per collision-group listing, not unique paths.
 An overlap warning or a successful report is not a complete license inventory
-or legal approval. It is generated from the
-already-staged JAR in both release-only RC workflows and has no extra build cost.
+or legal approval. This report reuses the staged JAR and Maven package log,
+without a second build or any Native Image invocation.
 
 **Still required:** authorized reviewers must inspect actual Maven POM license
 files and binary/resource attributions, the real frontend Vite bundle and any

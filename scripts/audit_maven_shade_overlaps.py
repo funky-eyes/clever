@@ -14,12 +14,16 @@ import json
 from pathlib import Path
 import re
 import sys
+import zipfile
 
 MAX_LOG_BYTES = 24 * 1024 * 1024
 MAX_GROUPS = 400
 MAX_RESOURCE_COUNT = 20_000
 MAX_SOURCE_COUNT = 300
 MAX_PATH_LENGTH = 1024
+MAX_JAR_ENTRIES = 120_000
+MAX_LEGAL_ENTRY_BYTES = 2 * 1024 * 1024
+MAX_LEGAL_REVIEW_BYTES = 32 * 1024 * 1024
 SHA_PATTERN = re.compile(r"^[0-9a-f]{40}$")
 JAR_PATTERN = re.compile(r"^clever-core-[0-9]+\.[0-9]+\.[0-9]+\.jar$")
 SHADE_START = re.compile(r"--- shade:[0-9][^\s]*:shade\b")
@@ -129,6 +133,73 @@ def parse_warnings(log: str) -> list[dict]:
     return sorted(results, key=lambda obj: (obj["listed_paths"], obj["sources"]))
 
 
+def observe_shaded_resources(jar: Path, groups: list[dict]) -> dict[str, int]:
+    """Link each *visible* collision path to its survivor in the shaded JAR.
+
+    Presence does NOT establish the original owning dependency or the
+    sufficiency of a retained LICENSE/NOTICE. Omitted log paths remain unknown.
+    The surviving content hash is recorded only for legal-notice-like resources.
+    """
+    observed: dict[str, dict] = {}
+    total_legal_bytes = 0
+    try:
+        with zipfile.ZipFile(jar) as archive:
+            entries = archive.infolist()
+            if not entries or len(entries) > MAX_JAR_ENTRIES:
+                raise ShadeEvidenceError("Invalid shaded JAR resource inventory")
+            entry_by_name = {}
+            for info in entries:
+                if info.filename in entry_by_name:
+                    raise ShadeEvidenceError("Duplicate resource in shaded JAR: " + info.filename)
+                entry_by_name[info.filename] = info
+
+            for group in groups:
+                group_observations = []
+                for path in group["listed_paths"]:
+                    if path not in observed:
+                        info = entry_by_name.get(path)
+                        if info is not None and info.is_dir():
+                            raise ShadeEvidenceError("Collision resource maps to a JAR directory: " + path)
+                        is_legal = bool(LEGAL_RESOURCE.search(path))
+                        record = {
+                            "path": path,
+                            "legal_notice_like": is_legal,
+                            "present_in_shaded_jar": info is not None,
+                        }
+                        if info is not None and is_legal:
+                            if info.file_size > MAX_LEGAL_ENTRY_BYTES:
+                                raise ShadeEvidenceError("Oversized surviving legal resource: " + path)
+                            total_legal_bytes += info.file_size
+                            if total_legal_bytes > MAX_LEGAL_REVIEW_BYTES:
+                                raise ShadeEvidenceError("Excessive surviving legal resource bytes")
+                            with archive.open(info) as stream:
+                                content = stream.read(MAX_LEGAL_ENTRY_BYTES + 1)
+                            if len(content) != info.file_size:
+                                raise ShadeEvidenceError("Surviving legal resource is truncated: " + path)
+                            record["surviving_sha256"] = hashlib.sha256(content).hexdigest()
+                        observed[path] = record
+                    group_observations.append(observed[path].copy())
+                group["shaded_jar_observations"] = group_observations
+    except (zipfile.BadZipFile, OSError, EOFError, RuntimeError) as exc:
+        raise ShadeEvidenceError("Cannot inspect shaded JAR collision survivors") from exc
+
+    per_group = [p for group in groups for p in group["shaded_jar_observations"]]
+    return {
+        "visible_paths_present_in_shaded_jar": sum(p["present_in_shaded_jar"] for p in per_group),
+        "visible_paths_missing_from_shaded_jar": sum(not p["present_in_shaded_jar"] for p in per_group),
+        "visible_legal_paths_present_in_shaded_jar": sum(
+            p["legal_notice_like"] and p["present_in_shaded_jar"] for p in per_group
+        ),
+        "visible_legal_paths_missing_from_shaded_jar": sum(
+            p["legal_notice_like"] and not p["present_in_shaded_jar"] for p in per_group
+        ),
+        "groups_with_missing_visible_legal_paths": sum(
+            any(p["legal_notice_like"] and not p["present_in_shaded_jar"]
+                for p in group["shaded_jar_observations"]) for group in groups
+        ),
+    }
+
+
 def audit(log: Path, jar: Path, candidate_sha: str) -> dict:
     if not SHA_PATTERN.fullmatch(candidate_sha):
         raise ShadeEvidenceError("Missing exact lowercase candidate SHA")
@@ -139,6 +210,7 @@ def audit(log: Path, jar: Path, candidate_sha: str) -> dict:
     total_listed = sum(len(g["listed_paths"]) for g in groups)
     total_missing = sum(g["unlisted_count"] for g in groups)
     legal_groups = sum(bool(g["legal_notice_collision"]) for g in groups)
+    survivor_summary = observe_shaded_resources(jar, groups)
     return {
         "format_version": 1,
         "verdict": "SHADE_RESOURCE_COLLISIONS_REVIEW_REQUIRED_NOT_LEGAL_APPROVAL",
@@ -151,12 +223,16 @@ def audit(log: Path, jar: Path, candidate_sha: str) -> dict:
             "unlisted_paths_due_to_maven_abbreviation": total_missing,
             "groups_with_visible_legal_notice_paths": legal_groups,
             "groups_with_incomplete_listings": sum(g["listing_incomplete"] for g in groups),
+            **survivor_summary,
         },
         "groups": groups,
         "limitations": [
             "Maven Shade abbreviates some resource listings; unlisted paths are not assumed safe.",
             "This is a warning-derived collision inventory, not a list of every packaged dependency.",
             "Identically named licenses/notices may contain distinct legal terms or acknowledgements.",
+            "A retained resource is not attributed to any specific original source JAR.",
+            "Missing paths reflect the final JAR only; omitted Shade warning paths remain unknown.",
+            "Survivor counts are per collision-group listing, not unique resource paths.",
             "The submitted build log is not redistributed; reviewers need original dependency license files.",
             "A successful scan is not proof of license compliance or permission to publish.",
         ],

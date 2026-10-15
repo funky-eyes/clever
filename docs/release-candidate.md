@@ -173,10 +173,14 @@ and remain separate from the JVM-only four or JVM+AOT six deployable candidate
 assets. A checksum-valid but internally contradictory audit fails before any
 audit-only Draft tag is created. The additional evidence fingerprints
 embedded license-like resources, JNI libraries and packaged frontend assets.
-The Shade report also identifies source JARs with overwritten resource names
-(e.g. `META-INF/NOTICE`, Netty/BoringSSL LICENSE files), and explicitly records
-truncated `- N more...` warning lists for manual follow-up; it does not
-authorize redistribution or establish legal compliance.
+The Shade report identifies conflicting source JARs and visibly collided
+resource paths (e.g. `META-INF/NOTICE`, Netty/BoringSSL LICENSE files),
+then checks whether each listed path survives in the exact shaded JAR.
+Surviving LICENSE/NOTICE-like resources receive a SHA-256; missing paths are
+explicitly counted for legal review. `- N more...` omitted paths remain
+unknown, and no surviving file can be attributed to a particular source JAR
+by name alone. These findings do not authorize redistribution or establish
+legal compliance.
 No GitHub Actions artifact storage is consumed. The SHA-bound audit Draft must
 be independently verified and retained under the reviewer's records policy;
 GitHub Draft Releases are mutable, and there is no automatic 30-day expiry.
