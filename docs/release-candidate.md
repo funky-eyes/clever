@@ -176,8 +176,9 @@ embedded license-like resources, JNI libraries, Maven POM properties and all
 packaged frontend assets (JS/CSS/HTML/images/fonts), each with a per-resource
 SHA-256. Auditing uses bounded streaming extraction, not eager unpacking of the
 whole shaded JAR.
-The Shade report identifies conflicting source JARs and visibly collided
-resource paths (e.g. `META-INF/NOTICE`, Netty/BoringSSL LICENSE files),
+The Shade report scopes warnings to the single completed `clever-core`
+Shade execution (not other Maven reactor modules), identifies conflicting
+source JARs and visibly collided resource paths (e.g. `META-INF/NOTICE`, Netty/BoringSSL LICENSE files),
 then checks whether each listed path survives in the exact shaded JAR.
 Surviving LICENSE/NOTICE-like resources receive a SHA-256; missing paths are
 explicitly counted for legal review. `- N more...` omitted paths remain

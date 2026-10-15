@@ -119,8 +119,11 @@ It does **not** inspect original dependency license grants or establish which
 overlapping resources were discarded during shading. The separate
 `scripts/audit_maven_shade_overlaps.py` report captures conflicting source
 JAR names and the visible resource paths from the *same* Maven packaging run.
-Maven Shade can truncate long resource lists (`- N more...`), so its report
-records the number of unlisted entries and expressly flags incomplete groups.
+The collision parser is scoped to exactly one completed `clever-core` Maven
+Shade execution. Warnings from unrelated Maven reactor modules before or
+after that window are excluded; missing or ambiguous core execution fails
+closed. Maven Shade can truncate long resource lists (`- N more...`), so its
+report records the number of unlisted entries and expressly flags incomplete groups.
 It now reconciles each **visible** collided resource path against the *actual*
 shaded JVM JAR: reviewers can distinguish retained versus missing paths,
 inspect surviving LICENSE/NOTICE SHA-256 digests, and prioritize groups with

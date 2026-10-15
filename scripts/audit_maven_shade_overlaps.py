@@ -26,7 +26,9 @@ MAX_LEGAL_ENTRY_BYTES = 2 * 1024 * 1024
 MAX_LEGAL_REVIEW_BYTES = 32 * 1024 * 1024
 SHA_PATTERN = re.compile(r"^[0-9a-f]{40}$")
 JAR_PATTERN = re.compile(r"^clever-core-[0-9]+\.[0-9]+\.[0-9]+\.jar$")
-SHADE_START = re.compile(r"--- shade:[0-9][^\s]*:shade\b")
+SHADE_START = re.compile(r"--- shade:[0-9][^\s]*:shade\b[^\n]* @ clever-core ---\s*$")
+ANY_SHADE_START = re.compile(r"--- shade:[0-9][^\s]*:shade\b")
+SHADE_FINISHED = "Replacing original artifact with shaded artifact"
 HEADER = re.compile(r"^(.*?) define ([1-9][0-9]*) overlapping resources?:\s*$")
 ITEM = re.compile(r"^-\s+(.+?)\s*$")
 MORE = re.compile(r"^([1-9][0-9]*) more\.\.\.$")
@@ -64,7 +66,19 @@ def warning_message(line: str) -> str | None:
 
 
 def parse_warnings(log: str) -> list[dict]:
-    if not SHADE_START.search(log) or "Replacing original artifact with shaded artifact" not in log:
+    lines = log.splitlines()
+    # The full Maven reactor log can contain unrelated plugin/module warnings.
+    # Only the singular clever-core shade execution corresponds to the JAR
+    # passed to audit(). Never attach another module's license collision to it.
+    starts = [i for i, line in enumerate(lines) if SHADE_START.search(line)]
+    if not starts:
+        raise ShadeEvidenceError("Maven Shade did not complete an executable shaded JAR")
+    if len(starts) != 1:
+        raise ShadeEvidenceError("Expected exactly one clever-core Maven Shade execution")
+    start = starts[0]
+    end = next((i for i in range(start + 1, len(lines))
+                if SHADE_FINISHED in lines[i]), None)
+    if end is None or any(ANY_SHADE_START.search(line) for line in lines[start + 1:end]):
         raise ShadeEvidenceError("Maven Shade did not complete an executable shaded JAR")
     results: list[dict] = []
     current: dict | None = None
@@ -87,7 +101,7 @@ def parse_warnings(log: str) -> list[dict]:
         results.append(current)
         current = None
 
-    for line in log.splitlines():
+    for line in lines[start + 1:end]:
         message = warning_message(line)
         if message is None:
             finish()

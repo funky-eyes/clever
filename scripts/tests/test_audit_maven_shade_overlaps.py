@@ -121,6 +121,32 @@ class MavenShadeOverlapAuditTest(unittest.TestCase):
                           for line in bare.splitlines())
         self.assertEqual(parse_warnings(bare), parse_warnings(stamped))
 
+    def test_only_clever_core_shade_window_contributes_resource_collisions(self):
+        external_header = "[INFO] --- shade:3.6.1:shade (default) @ unrelated-module ---\n"
+        external = (
+            "[WARNING] another.jar, unrelated.jar define 1 overlapping resource:\n"
+            "[WARNING]   - META-INF/LICENSE.unrelated\n"
+        )
+        # External warnings may precede and follow the clever-core package.
+        mixed = external_header + external + DONE + HEADER + COMPLETE + DONE + external_header + external + DONE
+        expected = parse_warnings(HEADER + COMPLETE + DONE)
+        self.assertEqual(parse_warnings(mixed), expected)
+        self.assertEqual(len(expected), 1)
+        self.assertEqual(expected[0]["listed_paths"], ["META-INF/NOTICE"])
+
+    def test_missing_core_shade_or_multiple_core_executions_are_rejected(self):
+        unrelated = "[INFO] --- shade:3.6.1:shade (default) @ other-module ---\n"
+        for label, log, error in (
+            ("no core", unrelated + COMPLETE + DONE, "did not complete"),
+            ("two core executions", HEADER + COMPLETE + DONE + HEADER + DONE,
+             "exactly one clever-core"),
+            ("other shade starts before core completion",
+             HEADER + COMPLETE + unrelated + DONE, "did not complete"),
+        ):
+            with self.subTest(label=label):
+                with self.assertRaisesRegex(ShadeEvidenceError, error):
+                    parse_warnings(log)
+
     def test_valid_shade_with_no_overlaps_is_not_a_license_approval(self):
         self.log.write_text(HEADER + DONE)
         result = audit(self.log, self.jar, SHA)
