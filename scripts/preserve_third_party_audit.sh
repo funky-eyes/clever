@@ -40,6 +40,34 @@ done
   sha256sum --status -c clever-third-party-inventory.sha256
 )
 
+# Verify semantic identity across independently generated audit reports BEFORE
+# creating the immutable-SHA tag. Matching checksums alone do not prove that
+# the reports refer to the same candidate JAR or release inventory.
+inventory_sha=$(sha256sum "$audit_dir/clever-third-party-inventory.json" | cut -d ' ' -f 1)
+jar_sha=$(jq -er '
+  .shaded_jar.sha256
+  | select(type == "string" and test("^[a-f0-9]{64}$"))
+' "$audit_dir/clever-packaged-jvm-contents.json")
+jq -e --arg version "$version" '
+  .format_version == 1 and
+  .project == ("icu.funkye.clever:clever-core:" + $version) and
+  .verdict == "INVENTORY_ONLY_NOT_LEGAL_APPROVAL"
+' "$audit_dir/clever-third-party-inventory.json" >/dev/null
+jq -e --arg version "$version" --arg inventory_sha "$inventory_sha" '
+  .format_version == 1 and
+  .verdict == "BINARY_CONTENT_EVIDENCE_ONLY_NOT_LEGAL_APPROVAL" and
+  .candidate_version == $version and
+  .shaded_jar.filename == ("clever-core-" + $version + ".jar") and
+  .frozen_maven_npm_inventory.sha256 == $inventory_sha
+' "$audit_dir/clever-packaged-jvm-contents.json" >/dev/null
+jq -e --arg sha "$sha" --arg version "$version" --arg jar_sha "$jar_sha" '
+  .format_version == 1 and
+  .verdict == "SHADE_RESOURCE_COLLISIONS_REVIEW_REQUIRED_NOT_LEGAL_APPROVAL" and
+  .candidate_sha == $sha and
+  .shaded_jar.filename == ("clever-core-" + $version + ".jar") and
+  .shaded_jar.sha256 == $jar_sha
+' "$audit_dir/clever-shade-overlaps.json" >/dev/null
+
 tag="candidate-audit-$mode-$version-$sha"
 ref="repos/$GITHUB_REPOSITORY/git/ref/tags/$tag"
 if gh api "$ref" >/dev/null 2>&1; then

@@ -164,8 +164,11 @@ checksum manifest as a **separate, exact-SHA GitHub Draft Release**, named
 Its five downloadable files (resolved Maven graph, npm/Maven inventory,
 shaded JVM binary-resource evidence, Maven Shade resource-overlap evidence,
 and SHA-256 manifest) are validated
-against local checksums, and remain separate from the JVM-only four or
-JVM+AOT six deployable candidate assets. The additional evidence fingerprints
+against local checksums **and cross-report identity checks** (candidate
+version, exact SHA, shaded JAR digest and frozen dependency-inventory digest),
+and remain separate from the JVM-only four or JVM+AOT six deployable candidate
+assets. A checksum-valid but internally contradictory audit fails before any
+audit-only Draft tag is created. The additional evidence fingerprints
 embedded license-like resources, JNI libraries and packaged frontend assets.
 The Shade report also identifies source JARs with overwritten resource names
 (e.g. `META-INF/NOTICE`, Netty/BoringSSL LICENSE files), and explicitly records

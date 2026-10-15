@@ -88,9 +88,12 @@ It contains exactly five files: the resolved Maven runtime tree, the npm/Maven
 dependency inventory, **shipped JVM binary content evidence**, **Maven Shade
 resource-collision evidence**, and a SHA-256 manifest covering all four data
 files. The script checks the lightweight tag's commit SHA, Draft
-state, expected asset names and re-downloaded bytes/checksums. The GitHub
-Actions job summary links to this independent Draft Release and records
-the inventory hash. It never uses GitHub Actions artifact storage, which the
+state, expected asset names and re-downloaded bytes/checksums. Before creating the audit tag, the publisher additionally cross-checks the
+Maven/npm inventory version, the shipped-JAR evidence's inventory SHA-256, and
+the Shade overlap report's exact candidate SHA and JAR SHA-256. Mismatched
+reports fail the RC even when their newly generated checksum manifest passes.
+The GitHub Actions job summary links to this independent Draft Release and
+records the inventory hash. It never uses GitHub Actions artifact storage, which the
 project intentionally avoids, and never modifies the four/six independently
 verified deployable candidate assets.
 

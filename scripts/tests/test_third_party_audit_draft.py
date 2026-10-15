@@ -131,19 +131,43 @@ class ThirdPartyAuditPublisherE2ETest(unittest.TestCase):
             path.write_text(source)
             path.chmod(0o755)
 
+        jar_digest = "a" * 64
+        inventory = {
+            "format_version": 1,
+            "project": "icu.funkye.clever:clever-core:" + VERSION,
+            "verdict": "INVENTORY_ONLY_NOT_LEGAL_APPROVAL",
+        }
+        inventory_bytes = (json.dumps(inventory, sort_keys=True) + "\n").encode()
         self.sources = {
             "clever-runtime-dependencies.json": b'{"root":"clever-core"}\n',
-            "clever-third-party-inventory.json": b'{"verdict":"INVENTORY_ONLY_NOT_LEGAL_APPROVAL"}\n',
-            "clever-packaged-jvm-contents.json": b'{"verdict":"BINARY_CONTENT_EVIDENCE_ONLY_NOT_LEGAL_APPROVAL"}\n',
-            "clever-shade-overlaps.json": b'{"verdict":"SHADE_RESOURCE_COLLISIONS_REVIEW_REQUIRED_NOT_LEGAL_APPROVAL"}\n',
+            "clever-third-party-inventory.json": inventory_bytes,
+            "clever-packaged-jvm-contents.json": (
+                json.dumps({
+                    "format_version": 1,
+                    "verdict": "BINARY_CONTENT_EVIDENCE_ONLY_NOT_LEGAL_APPROVAL",
+                    "candidate_version": VERSION,
+                    "shaded_jar": {
+                        "filename": "clever-core-" + VERSION + ".jar",
+                        "sha256": jar_digest,
+                    },
+                    "frozen_maven_npm_inventory": {
+                        "sha256": hashlib.sha256(inventory_bytes).hexdigest(),
+                    },
+                }, sort_keys=True) + "\n").encode(),
+            "clever-shade-overlaps.json": (
+                json.dumps({
+                    "format_version": 1,
+                    "verdict": "SHADE_RESOURCE_COLLISIONS_REVIEW_REQUIRED_NOT_LEGAL_APPROVAL",
+                    "candidate_sha": SHA,
+                    "shaded_jar": {
+                        "filename": "clever-core-" + VERSION + ".jar",
+                        "sha256": jar_digest,
+                    },
+                }, sort_keys=True) + "\n").encode(),
         }
         for name, payload in self.sources.items():
             (self.audit / name).write_bytes(payload)
-        checksums = "".join(
-            hashlib.sha256(payload).hexdigest() + "  " + name + "\n"
-            for name, payload in self.sources.items()
-        )
-        (self.audit / "clever-third-party-inventory.sha256").write_text(checksums)
+        self.refresh_checksums()
 
         self.summary = self.root / "summary.md"
         self.env = {**os.environ,
@@ -153,6 +177,14 @@ class ThirdPartyAuditPublisherE2ETest(unittest.TestCase):
                     "GITHUB_STEP_SUMMARY": str(self.summary),
                     "GH_MOCK_DIR": str(self.mock),
                     "GH_MOCK_SHA": SHA}
+
+    def refresh_checksums(self):
+        checksums = "".join(
+            hashlib.sha256((self.audit / name).read_bytes()).hexdigest()
+            + "  " + name + "\n"
+            for name in self.sources
+        )
+        (self.audit / "clever-third-party-inventory.sha256").write_text(checksums)
 
     def invoke(self, *, extra: dict | None = None) -> subprocess.CompletedProcess:
         return subprocess.run(
@@ -197,6 +229,34 @@ class ThirdPartyAuditPublisherE2ETest(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertFalse((self.mock / "tag").exists())
                 file.write_bytes(original)
+
+    def test_cross_report_inconsistency_blocks_creation_even_with_valid_checksums(self):
+        if not shutil.which("jq"):
+            self.skipTest("jq is required for report cross-checks")
+        cases = (
+            ("clever-third-party-inventory.json", "project",
+             "icu.funkye.clever:clever-core:0.3.40"),
+            ("clever-packaged-jvm-contents.json", "candidate_version", "0.3.40"),
+            ("clever-packaged-jvm-contents.json", "frozen_maven_npm_inventory",
+             {"sha256": "f" * 64}),
+            ("clever-shade-overlaps.json", "candidate_sha", "f" * 40),
+            ("clever-shade-overlaps.json", "shaded_jar",
+             {"filename": "clever-core-" + VERSION + ".jar", "sha256": "b" * 64}),
+        )
+        for filename, key, value in cases:
+            with self.subTest(filename=filename, key=key):
+                path = self.audit / filename
+                original = path.read_bytes()
+                obj = json.loads(original)
+                obj[key] = value
+                path.write_text(json.dumps(obj))
+                # The SHA256 manifest is freshly re-signed, but reports disagree.
+                self.refresh_checksums()
+                failed = self.invoke()
+                self.assertNotEqual(failed.returncode, 0, failed.stderr)
+                self.assertFalse((self.mock / "tag").exists())
+                path.write_bytes(original)
+                self.refresh_checksums()
 
     def test_fails_closed_on_download_tampering_and_non_draft(self):
         if not shutil.which("jq"):
