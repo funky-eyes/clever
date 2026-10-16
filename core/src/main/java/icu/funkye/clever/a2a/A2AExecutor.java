@@ -209,7 +209,8 @@ public final class A2AExecutor {
         }
     }
 
-    private static String normalizeMethod(String method, String protocolVersion) {
+    /** Use the same A2A JSON-RPC method dialect for direct and MCP Tool invocation. */
+    public static String normalizeMethod(String method, String protocolVersion) {
         String candidate = method == null ? "" : method.trim();
         if (!isV1(protocolVersion)) return switch (candidate) {
             case "SendMessage" -> "message/send";

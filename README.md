@@ -150,6 +150,19 @@ The MCP surface preserves two authorization layers. Normal `tools/list` / `tools
 
 Virtual Servers persist gRPC membership through the existing server-entity association table using provider type `grpc`; no provider-specific Server table is introduced. `associated_grpc_services` is therefore resolved and validated with the same audience-containment rule used for Tools and A2A agents: a public/team Server cannot broaden a narrower gRPC service audience. Portable import/export preserves this association, encrypted metadata, bounded runtime settings and target policy; successful apply performs best-effort reflection refresh so a restored service can repopulate its unary Tool snapshot without a separate activation step.
 
+## A2A agent method dialects
+
+Registered A2A agents are available through both the direct A2A JSON-RPC
+adapter and MCP Tool projections named `a2a_<agent-name>`. Both execution
+paths use the configured agent `protocol_version` for JSON-RPC method naming:
+A2A 1.x uses `SendMessage` and `GetTask`, whereas A2A 0.x uses
+`message/send` and `tasks/get`. An omitted MCP Tool `method` defaults to
+the appropriate send-message operation for that agent's version. Explicit
+aliases from the other dialect are normalized before the outbound request;
+the `A2A-Version` header follows the registered agent version. These
+translation rules concern upstream A2A only; they do not enable legacy
+downstream MCP protocol versions.
+
 ## Gateway OAuth
 
 Gateway OAuth supports both service and per-user credentials:

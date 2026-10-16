@@ -1001,9 +1001,11 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
                                    Map<String, List<String>> pluginHeaders) throws Exception {
         ObjectNode jsonrpc = JSON.createObjectNode();
         jsonrpc.put("jsonrpc", "2.0");
-        String method = arguments.path("method").asText("");
-        if (method.isBlank()) method = "SendMessage";
-        jsonrpc.put("method", method);
+        String requestedMethod = arguments.path("method").asText("");
+        // MCP-exposed A2A Tools must use the same per-agent method dialect as
+        // the direct A2A API: 0.x accepts message/send; 1.x uses SendMessage.
+        jsonrpc.put("method", A2AExecutor.normalizeMethod(
+                requestedMethod.isBlank() ? "SendMessage" : requestedMethod, agent.protocolVersion()));
         JsonNode rawParams = arguments.get("params");
         jsonrpc.set("params", rawParams == null || rawParams.isNull() ? JSON.createObjectNode() : rawParams.deepCopy());
         jsonrpc.put("id", java.util.UUID.randomUUID().toString());

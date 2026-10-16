@@ -7,6 +7,7 @@
 
 - HTTP headers are case-insensitive: `GatewayRequest` must merge values for differently cased spellings rather than using last-wins normalization, so Authorization/Host/Origin, MCP singleton metadata and SEP-2243 `Mcp-Param-*` duplicate rejection cannot be bypassed by mixed case. Test both HTTP security and MCP header integrity.
 - Bound `McpHeaderCodec` traversal of untrusted registered Tool input schemas to 96 levels, 20,000 visited nodes and 128 `x-mcp-header` bindings. Reject overflow as MCP `-32602` before upstream dispatch; guard both model and AppBridge derivation and preserve valid nested headers.
+- The MCP-projected `a2a_<agent>` Tool must invoke the same version-aware A2A method normalization as the direct A2A API; A2A 0.x sends `message/send` by default while 1.x sends `SendMessage`. Maintain real HTTP regression coverage for explicit aliases and omitted methods, without adding legacy downstream MCP versions.
 
 ## Oracle GraalVM official guidance
 

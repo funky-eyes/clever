@@ -80,6 +80,70 @@ class RegistryA2APluginE2ETest {
     }
 
     @Test
+    void mcpA2AToolUsesTheSameVersionedMethodNamesAsTheDirectA2AApi() throws Exception {
+        AtomicInteger network = new AtomicInteger();
+        AtomicReference<JsonNode> received = new AtomicReference<>();
+        AtomicReference<String> versionHeader = new AtomicReference<>();
+        HttpServer http = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        http.createContext("/a2a", exchange -> {
+            try {
+                network.incrementAndGet();
+                received.set(JSON.readTree(exchange.getRequestBody()));
+                versionHeader.set(exchange.getRequestHeaders().getFirst("A2A-Version"));
+                byte[] response = "{\"jsonrpc\":\"2.0\",\"result\":{\"ok\":true},\"id\":\"up\"}"
+                        .getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("content-type", "application/json");
+                exchange.sendResponseHeaders(200, response.length);
+                exchange.getResponseBody().write(response);
+            } finally {
+                exchange.close();
+            }
+        });
+        http.start();
+        try {
+            A2AExecutor executor = new A2AExecutor(HttpClient.newHttpClient(),
+                    Duration.ofSeconds(2), 64 * 1024,
+                    new UpstreamTargetPolicy(Set.of("127.0.0.1"), false));
+            String[][] cases = {
+                {"0.2", null, "message/send"},
+                {"0.2", "SendMessage", "message/send"},
+                {"0.2", "GetTask", "tasks/get"},
+                {"v0.2.9", "tasks/cancel", "tasks/cancel"},
+                {"1.0", null, "SendMessage"},
+                {"1.0", "message/send", "SendMessage"},
+                {"1.0", "tasks/get", "GetTask"}
+            };
+            for (int i = 0; i < cases.length; i++) {
+                String[] testCase = cases[i];
+                A2AAgentRecord agent = new A2AAgentRecord(
+                        "a1", "planner",
+                        "http://127.0.0.1:" + http.getAddress().getPort() + "/a2a",
+                        "jsonrpc", testCase[0], null, List.of(), "none", null,
+                        List.of(), 2_000L, true, Visibility.PUBLIC, null, null, 1, 1, 0);
+                try (PluginPipeline pipeline = PluginPipeline.disabled()) {
+                    RegistryMcpGatewayService service = service(agent, executor, pipeline);
+                    ObjectNode arguments = JSON.createObjectNode();
+                    arguments.set("params", JSON.createObjectNode().put("query", "hello"));
+                    if (testCase[1] != null) arguments.put("method", testCase[1]);
+                    ObjectNode toolCall = JSON.createObjectNode();
+                    toolCall.set("arguments", arguments);
+                    JsonNode result = service.callTool("a2a_planner", toolCall, request());
+
+                    assertThat(result.path("isError").asBoolean()).as(testCase[0]).isFalse();
+                    assertThat(received.get().path("method").asText())
+                            .as(testCase[0] + "/" + testCase[1]).isEqualTo(testCase[2]);
+                    assertThat(received.get().path("params").path("query").asText())
+                            .isEqualTo("hello");
+                    assertThat(versionHeader.get()).startsWith(testCase[0].startsWith("1") ? "1." : "0.");
+                    assertThat(network).hasValue(i + 1);
+                }
+            }
+        } finally {
+            http.stop(0);
+        }
+    }
+
+    @Test
     void a2aToolRejectsArgumentsThatViolateAdvertisedInputSchemaBeforeNetwork() throws Exception {
         AtomicInteger network = new AtomicInteger();
         HttpServer http = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
