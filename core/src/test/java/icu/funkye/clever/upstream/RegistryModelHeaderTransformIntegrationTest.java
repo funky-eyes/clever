@@ -85,6 +85,48 @@ class RegistryModelHeaderTransformIntegrationTest {
     }
 
     @Test
+    void sharedToolServiceRejectsExplicitNonObjectArgumentsWithoutUpstreamCall() throws Exception {
+        AtomicInteger upstreamCalls = new AtomicInteger();
+        AtomicReference<JsonNode> received = new AtomicReference<>();
+        HttpServer server = server(exchange -> {
+            upstreamCalls.incrementAndGet();
+            received.set(JSON.readTree(exchange.getRequestBody().readAllBytes()));
+        });
+        try {
+            ObjectNode schema = JSON.createObjectNode().put("type", "object");
+            RegistryMcpGatewayService service = service(
+                    gateway(server), toolWithSchema(schema), PluginPipeline.disabled());
+            ObjectNode params = JSON.createObjectNode().put("name", "echo");
+            for (JsonNode invalid : List.of(
+                    JSON.createArrayNode(), JSON.getNodeFactory().textNode("not-an-object"),
+                    JSON.getNodeFactory().numberNode(7), JSON.nullNode())) {
+                params.set("arguments", invalid);
+                assertThatThrownBy(() -> service.callTool("echo", params, request(Map.of())))
+                        .isInstanceOf(McpServiceException.class)
+                        .satisfies(error -> assertThat(((McpServiceException) error).code()).isEqualTo(-32602))
+                        .hasMessageContaining("tools/call arguments must be an object");
+                assertThat(upstreamCalls.get()).isZero();
+            }
+            assertThatThrownBy(() -> service.callTool(
+                    "echo", JSON.getNodeFactory().textNode("not-params"), request(Map.of())))
+                    .isInstanceOf(McpServiceException.class)
+                    .satisfies(error -> assertThat(((McpServiceException) error).code()).isEqualTo(-32602))
+                    .hasMessageContaining("tools/call params must be an object");
+            assertThat(upstreamCalls.get()).isZero();
+
+            // Omitting the optional arguments member is valid MCP: forward an empty object.
+            params.remove("arguments");
+            JsonNode result = service.callTool("echo", params, request(Map.of()));
+            assertThat(result.path("resultType").asText()).isEqualTo("complete");
+            assertThat(upstreamCalls.get()).isEqualTo(1);
+            assertThat(received.get().path("params").path("arguments").isObject()).isTrue();
+            assertThat(received.get().path("params").path("arguments").isEmpty()).isTrue();
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
     void inconsistentClientHeaderIsRejectedBeforePolicyAndBeforeUpstream() throws Exception {
         AtomicInteger upstreamCalls = new AtomicInteger();
         HttpServer server = server(exchange -> upstreamCalls.incrementAndGet());

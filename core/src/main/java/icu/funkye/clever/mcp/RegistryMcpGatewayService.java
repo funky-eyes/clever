@@ -365,8 +365,18 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
                         .filter(value -> inServer(value.service().id(), EntityKind.GRPC));
         requireExactlyOne(federated.size() + (local.isPresent() ? 1 : 0) + (a2a.isPresent() ? 1 : 0)
                 + (grpc.isPresent() ? 1 : 0), "tool", name);
-        JsonNode arguments = params.path("arguments");
-        if (!arguments.isObject()) arguments = JSON.createObjectNode();
+        // MCP allows omitting arguments, but any explicitly supplied arguments must be
+        // an object. Enforce this at the shared service boundary as well as the HTTP
+        // parser: AppBridge and internal callers do not use McpRequestValidator.
+        if (params == null || !params.isObject()) {
+            throw new McpServiceException(-32602, "tools/call params must be an object");
+        }
+        JsonNode arguments = params.get("arguments");
+        if (arguments == null) {
+            arguments = JSON.createObjectNode();
+        } else if (!arguments.isObject()) {
+            throw new McpServiceException(-32602, "tools/call arguments must be an object");
+        }
         if (audience == ToolAudience.MODEL) {
             ObjectNode definition = grpc.isPresent() ? grpcTools.toolJson(grpc.get())
                     : a2a.isPresent() ? a2aToolJson(a2a.get())

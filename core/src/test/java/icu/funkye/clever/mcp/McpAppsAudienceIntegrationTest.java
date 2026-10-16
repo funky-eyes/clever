@@ -45,6 +45,34 @@ class McpAppsAudienceIntegrationTest {
     }
 
     @Test
+    void appToolRejectsExplicitNonObjectArgumentsBeforeAnyPluginOrUpstreamCall() throws Exception {
+        ObjectNode meta = (ObjectNode) JSON.readTree("""
+                {"ui":{"visibility":["app"],"resourceUri":"ui://widgets/helper"}}
+                """);
+        ToolRecord tool = new ToolRecord("t1", "g1", "helper", null,
+                JSON.createObjectNode().put("type", "object"), null, null, meta, true,
+                Visibility.PRIVATE, null, "bootstrap", 1, 1, 0);
+        // No upstream client is deliberately supplied: invalid input must be rejected
+        // by the service boundary rather than reaching network dispatch.
+        RegistryMcpGatewayService service = new RegistryMcpGatewayService(
+                new FixedRegistry(tool), null, disabledTasks(), null, null,
+                null, null, null, null, PlatformRuntimeMetrics.disabled(), null,
+                new McpAppsPolicy(true));
+        GatewayRequest request = request(Principal.bootstrap());
+        assertThat(service.listAppTools(request)).hasSize(1);
+        ObjectNode params = JSON.createObjectNode().put("name", "helper");
+        for (com.fasterxml.jackson.databind.JsonNode invalid : List.of(
+                JSON.createArrayNode(), JSON.getNodeFactory().textNode("invalid"),
+                JSON.getNodeFactory().numberNode(42), JSON.nullNode())) {
+            params.set("arguments", invalid);
+            assertThatThrownBy(() -> service.callAppTool("helper", params, request))
+                    .isInstanceOf(McpServiceException.class)
+                    .satisfies(error -> assertThat(((McpServiceException) error).code()).isEqualTo(-32602))
+                    .hasMessageContaining("tools/call arguments must be an object");
+        }
+    }
+
+    @Test
     void descriptorExtensionMetadataControlsFederatedListAndCallAudienceConsistently() throws Exception {
         ObjectNode descriptor = JSON.createObjectNode();
         descriptor.put("name", "descriptorApp");
