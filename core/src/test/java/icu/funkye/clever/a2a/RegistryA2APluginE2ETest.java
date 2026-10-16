@@ -39,8 +39,10 @@ class RegistryA2APluginE2ETest {
             calls.incrementAndGet();
             received.set(JSON.readTree(exchange.getRequestBody()));
             String query = received.get().path("params").path("query").asText();
-            byte[] response = ("{\"jsonrpc\":\"2.0\",\"result\":{\"echo\":\"" + query + "\"},\"id\":\"up\"}")
-                    .getBytes(StandardCharsets.UTF_8);
+            ObjectNode reply = JSON.createObjectNode().put("jsonrpc", "2.0");
+            reply.putObject("result").put("echo", query);
+            reply.set("id", received.get().path("id").deepCopy());
+            byte[] response = reply.toString().getBytes(StandardCharsets.UTF_8);
             exchange.getResponseHeaders().set("content-type", "application/json");
             exchange.sendResponseHeaders(200, response.length);
             exchange.getResponseBody().write(response);
@@ -90,8 +92,10 @@ class RegistryA2APluginE2ETest {
                 network.incrementAndGet();
                 received.set(JSON.readTree(exchange.getRequestBody()));
                 versionHeader.set(exchange.getRequestHeaders().getFirst("A2A-Version"));
-                byte[] response = "{\"jsonrpc\":\"2.0\",\"result\":{\"ok\":true},\"id\":\"up\"}"
-                        .getBytes(StandardCharsets.UTF_8);
+                ObjectNode reply = JSON.createObjectNode().put("jsonrpc", "2.0");
+                reply.putObject("result").put("ok", true);
+                reply.set("id", received.get().path("id").deepCopy());
+                byte[] response = reply.toString().getBytes(StandardCharsets.UTF_8);
                 exchange.getResponseHeaders().set("content-type", "application/json");
                 exchange.sendResponseHeaders(200, response.length);
                 exchange.getResponseBody().write(response);
@@ -136,6 +140,100 @@ class RegistryA2APluginE2ETest {
                             .isEqualTo("hello");
                     assertThat(versionHeader.get()).startsWith(testCase[0].startsWith("1") ? "1." : "0.");
                     assertThat(network).hasValue(i + 1);
+                }
+            }
+        } finally {
+            http.stop(0);
+        }
+    }
+
+    @Test
+    void mcpA2AToolRejectsMalformedOrUncorrelatedSuccessfulJsonRpcReplies() throws Exception {
+        AtomicReference<String> responseMode = new AtomicReference<>("valid");
+        AtomicInteger network = new AtomicInteger();
+        HttpServer http = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        http.createContext("/a2a", exchange -> {
+            try {
+                network.incrementAndGet();
+                JsonNode requestBody = JSON.readTree(exchange.getRequestBody());
+                ObjectNode reply = JSON.createObjectNode().put("jsonrpc", "2.0");
+                reply.set("id", requestBody.path("id").deepCopy());
+                String mode = responseMode.get();
+                switch (mode) {
+                    case "valid", "wrong-id", "wrong-version", "both" -> {
+                        reply.putObject("result").put("ok", true);
+                        if ("wrong-id".equals(mode)) reply.put("id", "unrelated-task");
+                        if ("wrong-version".equals(mode)) reply.put("jsonrpc", "1.0");
+                        if ("both".equals(mode)) reply.putObject("error")
+                                .put("code", -32000).put("message", "double result");
+                    }
+                    case "error", "bad-error" -> {
+                        ObjectNode error = reply.putObject("error");
+                        error.put("code", -32000);
+                        if ("error".equals(mode)) error.put("message", "upstream failure");
+                    }
+                    case "no-outcome", "html", "http-error", "http-redirect" -> { }
+                    default -> throw new IllegalStateException("Unsupported test case: " + mode);
+                }
+                String rendered = switch (mode) {
+                    case "html" -> "<html>bad gateway</html>";
+                    case "http-error" -> "upstream temporarily unavailable";
+                    case "http-redirect" -> "redirect refused";
+                    default -> reply.toString();
+                };
+                byte[] body = rendered.getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("content-type", "application/json");
+                exchange.sendResponseHeaders(
+                        "http-error".equals(mode) ? 502 : "http-redirect".equals(mode) ? 302 : 200,
+                        body.length);
+                exchange.getResponseBody().write(body);
+            } finally {
+                exchange.close();
+            }
+        });
+        http.start();
+        try {
+            A2AAgentRecord agent = new A2AAgentRecord(
+                    "a1", "planner",
+                    "http://127.0.0.1:" + http.getAddress().getPort() + "/a2a",
+                    "jsonrpc", "1.0", null, List.of(), "none", null,
+                    List.of(), 2_000L, true, Visibility.PUBLIC, null, null, 1, 1, 0);
+            A2AExecutor executor = new A2AExecutor(
+                    HttpClient.newHttpClient(), Duration.ofSeconds(2), 64 * 1024,
+                    new UpstreamTargetPolicy(Set.of("127.0.0.1"), false));
+            try (PluginPipeline pipeline = PluginPipeline.disabled()) {
+                RegistryMcpGatewayService service = service(agent, executor, pipeline);
+                ObjectNode toolCall = JSON.createObjectNode();
+                toolCall.set("arguments",
+                        JSON.createObjectNode().set("params", JSON.createObjectNode()));
+                JsonNode valid = service.callTool("a2a_planner", toolCall, request());
+                assertThat(valid.path("isError").asBoolean()).isFalse();
+                assertThat(valid.path("structuredContent").path("result").path("ok").asBoolean()).isTrue();
+
+                responseMode.set("error");
+                JsonNode upstreamError = service.callTool("a2a_planner", toolCall, request());
+                assertThat(upstreamError.path("isError").asBoolean()).isTrue();
+                assertThat(upstreamError.path("structuredContent").path("error").path("code").asInt())
+                        .isEqualTo(-32000);
+
+                responseMode.set("http-error");
+                JsonNode httpError = service.callTool("a2a_planner", toolCall, request());
+                assertThat(httpError.path("isError").asBoolean()).isTrue();
+
+                responseMode.set("http-redirect");
+                JsonNode redirect = service.callTool("a2a_planner", toolCall, request());
+                assertThat(redirect.path("isError").asBoolean()).isTrue();
+
+                int expectedCalls = 4;
+                for (String invalid : List.of(
+                        "wrong-id", "wrong-version", "both", "bad-error", "no-outcome", "html")) {
+                    responseMode.set(invalid);
+                    assertThatThrownBy(() -> service.callTool("a2a_planner", toolCall, request()))
+                            .as(invalid)
+                            .isInstanceOf(McpServiceException.class)
+                            .satisfies(error -> assertThat(((McpServiceException) error).code()).isEqualTo(-32603))
+                            .hasMessageContaining("invalid JSON-RPC response");
+                    assertThat(network).hasValue(++expectedCalls);
                 }
             }
         } finally {
@@ -201,7 +299,10 @@ class RegistryA2APluginE2ETest {
             network.incrementAndGet();
             receivedBody.set(JSON.readTree(exchange.getRequestBody()));
             receivedHeaders.set(exchange.getRequestHeaders());
-            byte[] response="{\"jsonrpc\":\"2.0\",\"result\":{\"ok\":true},\"id\":\"up\"}".getBytes(StandardCharsets.UTF_8);
+            ObjectNode reply = JSON.createObjectNode().put("jsonrpc", "2.0");
+            reply.putObject("result").put("ok", true);
+            reply.set("id", receivedBody.get().path("id").deepCopy());
+            byte[] response = reply.toString().getBytes(StandardCharsets.UTF_8);
             exchange.getResponseHeaders().set("content-type","application/json");
             exchange.sendResponseHeaders(200,response.length);exchange.getResponseBody().write(response);exchange.close();
         });

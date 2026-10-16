@@ -1014,14 +1014,34 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         JsonNode parsed;
         try { parsed = raw.isBlank() ? JSON.nullNode() : JSON.readTree(raw); }
         catch (Exception e) { parsed = JSON.getNodeFactory().textNode(raw); }
+        // An HTTP 2xx response is not proof of a successful A2A JSON-RPC exchange.
+        // Do not mark a different request's response, HTML, or malformed JSON-RPC
+        // as a successful MCP Tool invocation. HTTP error bodies remain Tool errors.
+        if (response.status() >= 200 && response.status() < 300
+                && !validA2AJsonRpcReply(parsed, jsonrpc.get("id"))) {
+            throw new McpServiceException(-32603, "A2A upstream returned invalid JSON-RPC response");
+        }
         ObjectNode result = JSON.createObjectNode().put("resultType", "complete");
         ObjectNode content = result.putArray("content").addObject();
         content.put("type", "text");
         content.put("text", parsed.isTextual() ? parsed.asText() : parsed.toString());
         result.set("structuredContent", parsed.deepCopy());
-        boolean failed = response.status() >= 400 || (parsed.isObject() && parsed.has("error"));
+        boolean failed = response.status() < 200 || response.status() >= 300
+                || (parsed.isObject() && parsed.has("error"));
         result.put("isError", failed);
         return result;
+    }
+
+    private static boolean validA2AJsonRpcReply(JsonNode reply, JsonNode requestId) {
+        if (reply == null || !reply.isObject() || !"2.0".equals(reply.path("jsonrpc").asText())) return false;
+        if (requestId == null || !requestId.equals(reply.get("id"))) return false;
+        boolean hasResult = reply.has("result");
+        boolean hasError = reply.has("error");
+        if (hasResult == hasError) return false;
+        if (!hasError) return true;
+        JsonNode error = reply.get("error");
+        return error != null && error.isObject()
+                && error.path("code").isIntegralNumber() && error.path("message").isTextual();
     }
 
     private static ObjectNode pluginHeaderJson(Map<String, List<String>> headers) {

@@ -163,6 +163,15 @@ the `A2A-Version` header follows the registered agent version. These
 translation rules concern upstream A2A only; they do not enable legacy
 downstream MCP protocol versions.
 
+For an `a2a_<agent>` Tool invocation, an upstream **HTTP 2xx** body must be
+a valid JSON-RPC 2.0 response with an `id` equal to the generated request
+`id`, and **exactly one** of `result` or `error`. A JSON-RPC `error`
+with a numeric `code` and string `message` becomes a Tool `isError`
+result, while missing/mismatched IDs, invalid bodies and ambiguous outcomes
+fail closed with MCP `-32603`. HTTP non-2xx responses (including redirects) remain Tool errors.
+Direct A2A management/invoke endpoints retain their raw upstream proxy
+behavior and are not reinterpreted as MCP Tool results.
+
 Clever owns the outbound A2A protocol headers `A2A-Version`, `Content-Type`
 and `Accept`. They cannot be overridden by configured passthrough headers,
 Agent plugin header transformations or an `api_key` authentication header.
