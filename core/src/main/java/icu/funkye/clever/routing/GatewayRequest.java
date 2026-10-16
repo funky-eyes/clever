@@ -32,8 +32,15 @@ public record GatewayRequest(
     }
 
     public GatewayRequest {
+        // Different-cased spellings of one HTTP field name are still the same field.
+        // Never overwrite an earlier spelling: doing so hides duplicate Authorization,
+        // Host, Origin or MCP-Param values from the downstream singleton guards.
+        Map<String, List<String>> combinedHeaders = new LinkedHashMap<>();
+        headers.forEach((name, values) -> combinedHeaders
+                .computeIfAbsent(name.toLowerCase(Locale.ROOT), ignored -> new ArrayList<>())
+                .addAll(values));
         Map<String, List<String>> copiedHeaders = new LinkedHashMap<>();
-        headers.forEach((name, values) -> copiedHeaders.put(name.toLowerCase(Locale.ROOT), List.copyOf(values)));
+        combinedHeaders.forEach((name, values) -> copiedHeaders.put(name, List.copyOf(values)));
         headers = Collections.unmodifiableMap(copiedHeaders);
         body = body.clone();
         pathParams = Map.copyOf(pathParams);

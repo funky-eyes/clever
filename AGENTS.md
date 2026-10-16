@@ -5,6 +5,8 @@
 - Develop, compile, and test only on **GraalVM JDK 25**. The CI toolchain is the **GraalVM 25.4** release line. Never add a JDK 21 compatibility matrix or lower `maven.compiler.release=25`.
 - Keep protocol, authentication, TLS, storage and HTTP/3 behavior identical between JVM and eventual Native Image. Do not hide or disable production functionality to make native checks pass. Federated MCP `tools/call` must validate the authoritative registered `inputSchema` against the final post-`TOOL_PRE_INVOKE` arguments **before** any upstream dispatch/retry; reject unsupported external `$ref` and assertion schemas with `-32602`, preserve valid SEP-2243 header derivation, and regression-test zero outbound network calls on malformed input. The shared `RegistryMcpGatewayService.callToolForAudience` boundary must preserve omitted optional `arguments` as `{}` but reject any explicitly supplied non-object `arguments` with MCP `-32602` for both standard MCP and AppBridge; never silently turn malformed client data into an empty Tool invocation.
 
+- HTTP headers are case-insensitive: `GatewayRequest` must merge values for differently cased spellings rather than using last-wins normalization, so Authorization/Host/Origin, MCP singleton metadata and SEP-2243 `Mcp-Param-*` duplicate rejection cannot be bypassed by mixed case. Test both HTTP security and MCP header integrity.
+
 ## Oracle GraalVM official guidance
 
 Follow the [Oracle GraalVM Skill](https://github.com/oracle/skills/blob/6c57a52588c2a68e261ff0542b8fde80fd2b9c42/graal/SKILL.md) at pinned upstream commit `6c57a52588c2a68e261ff0542b8fde80fd2b9c42` when developing features that may affect Native Image.

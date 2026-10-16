@@ -113,6 +113,25 @@ class McpHeaderCodecTest {
     }
 
     @Test
+    void caseVariantDuplicateMirroredHeadersAreNotCollapsedBeforeIntegrityValidation() throws Exception {
+        JsonNode tool = JSON.readTree("""
+                {"inputSchema":{"type":"object","properties":{
+                  "tenant":{"type":"string","x-mcp-header":"Tenant"}
+                }}}
+                """);
+        JsonNode arguments = JSON.createObjectNode().put("tenant", "acme");
+        GatewayRequest incoming = request(Map.of(
+                "Mcp-Param-Tenant", List.of("acme"),
+                "mcp-param-tenant", List.of("acme")));
+
+        assertThat(incoming.headerValues("mcp-param-tenant")).hasSize(2);
+        assertThatThrownBy(() -> McpHeaderCodec.validateToolCall(tool, arguments, incoming))
+                .isInstanceOf(McpServiceException.class)
+                .satisfies(error -> assertThat(((McpServiceException) error).code()).isEqualTo(-32020))
+                .hasMessageContaining("at most once");
+    }
+
+    @Test
     void unrecognizedMirroredHeadersRemainIgnoredByIntermediaryValidation() throws Exception {
         JsonNode tool = JSON.readTree("""
                 {"inputSchema":{"type":"object","properties":{"tenant":{"type":"string","x-mcp-header":"Tenant"}}}}
