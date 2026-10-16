@@ -35,6 +35,18 @@
 | REST/OpenAPI, gRPC and A2A adapters | **Implemented foundation** | `OpenApiToolImportService`, `GrpcManagementApi`, `A2AManagementApi`; platform-specific behavior remains intentionally different |
 | Internationalization | **This PR adds** | Five-language **usage guides** (`en-US`, `zh-CN`, `ja-JP`, `ko-KR`, `zh-TW`); Simplified Chinese/English UI with Ant Design locale + type-checked dictionaries |
 
+## SEP-2243 x-mcp-header schema traversal budget
+
+The MCP header codec scans registered (including federated/upstream) Tool input
+schemas to locate `x-mcp-header` bindings. This traversal is untrusted
+input, even when a Tool has no header annotations. The bounded parser now
+rejects schemas deeper than 96 visited nodes, wider than 20,000 visited nodes,
+or declaring more than 128 mirrored header bindings. The same fail-closed
+limits apply during Tool definition validation and before MCP/AppBridge Tool
+invocation. Existing valid nested header annotations remain supported.
+Regression tests cover deep and wide unannotated schemas and binding overflow;
+the new exact-SHA JVM/Storage CI is required before claiming a production pass.
+
 ## PR #54 GA authorization fence — pending exact-SHA CI
 
 Regular team member additions, initial team member lists and external pending OIDC enrollment now reject administrator role grants, including the legacy `owner` alias and batched mutations. Privileged user and role provisioning requires an interactive platform administrator; API Tokens remain usable for ordinary assignments. Existing OIDC `team_admin` pending records from previous versions are rejected during OIDC login **before** user creation or membership writes, and can be explicitly removed in the console by a team member manager. A new team's creator retains its initial administrator role through `teams.create`. This is a deliberate HTTP compatibility tightening, separate from the privileged interactive administrator transfer flow; verify the new exact HEAD before marking this as released. The Java store's trusted internal seed methods remain callable and are not a global database invariant. Full ContextForge administrative parity is still incomplete.
