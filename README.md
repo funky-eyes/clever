@@ -177,8 +177,12 @@ and `Accept`. They cannot be overridden by configured passthrough headers,
 Agent plugin header transformations or an `api_key` authentication header.
 An API key configured under any of these reserved names is rejected before
 the A2A HTTP request; other explicitly allowlisted passthrough fields remain
-supported. This prevents client-controlled headers from contradicting the
-registered agent version and the JSON-RPC media contract.
+supported. Configured passthrough field names are case-insensitive:
+duplicate allowlist spellings such as `X-Tenant` and `x-tenant` forward
+only once. Agent plugins that supply conflicting case-variant header keys
+are rejected before network dispatch instead of allowing nondeterministic
+tenant-routing values. This prevents client-controlled headers from
+contradicting the registered agent version and the JSON-RPC media contract.
 
 ## Gateway OAuth
 

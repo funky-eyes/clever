@@ -154,11 +154,13 @@ public final class A2AExecutor {
 
     public static Map<String, List<String>> safePluginHeaders(A2AAgentRecord agent, GatewayRequest incoming) {
         LinkedHashMap<String, List<String>> safe = new LinkedHashMap<>();
+        Set<String> seen = new java.util.HashSet<>();
         for (String configured : agent.passthroughHeaders()) {
             if (configured == null || configured.isBlank()) continue;
             String name = configured.trim();
             String lower = name.toLowerCase(Locale.ROOT);
-            if (BLOCKED_PASSTHROUGH.contains(lower) || "x-vault-tokens".equals(lower)) continue;
+            if (BLOCKED_PASSTHROUGH.contains(lower) || "x-vault-tokens".equals(lower)
+                    || !seen.add(lower)) continue;
             List<String> values = incoming.headerValues(name).stream().filter(v -> v != null && !v.isBlank()).toList();
             if (!values.isEmpty()) safe.put(name, values);
         }
@@ -169,15 +171,29 @@ public final class A2AExecutor {
                                                 GatewayRequest incoming, Map<String, List<String>> pluginHeaderOverride,
                                                 boolean tracingEnabled) {
         Map<String, List<String>> source = pluginHeaderOverride == null ? safePluginHeaders(agent, incoming) : pluginHeaderOverride;
+        // Canonicalize once: differently cased plugin keys must not cause
+        // nondeterministic tenant-routing values or quadratic scans.
+        Map<String, List<String>> canonical = new LinkedHashMap<>();
+        source.forEach((name, values) -> {
+            if (name == null || name.isBlank() || values == null) {
+                throw new IllegalArgumentException("A2A plugin header name/values are invalid");
+            }
+            String lower = name.toLowerCase(Locale.ROOT);
+            if (canonical.containsKey(lower)) {
+                throw new IllegalArgumentException("A2A plugin headers contain duplicate field names");
+            }
+            canonical.put(lower, values);
+        });
+        Set<String> emitted = new java.util.HashSet<>();
         for (String configured : agent.passthroughHeaders()) {
             if (configured == null || configured.isBlank()) continue;
             String lower = configured.trim().toLowerCase(Locale.ROOT);
             if (BLOCKED_PASSTHROUGH.contains(lower) || "x-vault-tokens".equals(lower)) continue;
             if (tracingEnabled && ("traceparent".equals(lower) || "tracestate".equals(lower))) continue;
-            List<String> values = source.entrySet().stream()
-                    .filter(entry -> entry.getKey().equalsIgnoreCase(configured))
-                    .map(Map.Entry::getValue).findFirst().orElse(List.of());
-            for (String value : values) if (value != null && !value.isBlank()) builder.header(configured, value);
+            if (!emitted.add(lower)) continue;
+            for (String value : canonical.getOrDefault(lower, List.of())) {
+                if (value != null && !value.isBlank()) builder.header(configured.trim(), value);
+            }
         }
     }
 

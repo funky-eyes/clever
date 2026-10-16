@@ -109,7 +109,7 @@ class A2AExecutorTest {
             A2AAgentRecord agent = new A2AAgentRecord(
                     "a1", "planner", "http://127.0.0.1:" + server.getAddress().getPort() + "/a2a",
                     "jsonrpc", "1.0", null,
-                    List.of("A2A-Version", "Content-Type", "Accept", "X-Tenant"), "none", null,
+                    List.of("A2A-Version", "Content-Type", "Accept", "X-Tenant", "x-tenant"), "none", null,
                     List.of(), 2_000L, true, Visibility.PUBLIC, null, null, 1, 1, 0);
             GatewayRequest incoming = new GatewayRequest(
                     "POST", "/mcp", null,
@@ -134,6 +134,16 @@ class A2AExecutorTest {
                         .containsExactly(i == 0 ? "original" : "transformed");
                 assertThat(calls).hasValue(i + 1);
             }
+            // The configured allowlist contains two case variants of X-Tenant;
+            // only one value may cross the wire. A policy plugin supplying
+            // conflicting variants fails closed, before any HTTP request.
+            Map<String, List<String>> ambiguous = Map.of(
+                    "X-Tenant", List.of("tenant-a"),
+                    "x-tenant", List.of("tenant-b"));
+            assertThatThrownBy(() -> executor.invokeJsonRpc(agent, body, incoming, ambiguous))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("duplicate field names");
+            assertThat(calls).hasValue(2);
         } finally {
             server.stop(0);
         }
