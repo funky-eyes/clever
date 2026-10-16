@@ -163,6 +163,14 @@ the `A2A-Version` header follows the registered agent version. These
 translation rules concern upstream A2A only; they do not enable legacy
 downstream MCP protocol versions.
 
+Clever owns the outbound A2A protocol headers `A2A-Version`, `Content-Type`
+and `Accept`. They cannot be overridden by configured passthrough headers,
+Agent plugin header transformations or an `api_key` authentication header.
+An API key configured under any of these reserved names is rejected before
+the A2A HTTP request; other explicitly allowlisted passthrough fields remain
+supported. This prevents client-controlled headers from contradicting the
+registered agent version and the JSON-RPC media contract.
+
 ## Gateway OAuth
 
 Gateway OAuth supports both service and per-user credentials:

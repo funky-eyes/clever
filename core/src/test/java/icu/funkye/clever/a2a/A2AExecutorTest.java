@@ -22,6 +22,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 
@@ -76,6 +77,99 @@ class A2AExecutorTest {
             assertThat(authorization.get()).isEqualTo("Bearer upstream-token");
             assertThat(tenant.get()).isEqualTo("tenant-42");
             assertThat(cookie.get()).isNull();
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void runtimeOwnedA2AHeadersCannotBeReplacedByClientOrAgentPlugin() throws Exception {
+        AtomicInteger calls = new AtomicInteger();
+        AtomicReference<com.sun.net.httpserver.Headers> captured = new AtomicReference<>();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/a2a", exchange -> {
+            try {
+                calls.incrementAndGet();
+                captured.set(exchange.getRequestHeaders());
+                exchange.getRequestBody().readAllBytes();
+                byte[] body = "{\"jsonrpc\":\"2.0\",\"result\":{},\"id\":\"up\"}"
+                        .getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("content-type", "application/json");
+                exchange.sendResponseHeaders(200, body.length);
+                exchange.getResponseBody().write(body);
+            } finally {
+                exchange.close();
+            }
+        });
+        server.start();
+        try {
+            A2AExecutor executor = new A2AExecutor(
+                    HttpClient.newHttpClient(), Duration.ofSeconds(5), 64 * 1024,
+                    new UpstreamTargetPolicy(Set.of("127.0.0.1"), false));
+            A2AAgentRecord agent = new A2AAgentRecord(
+                    "a1", "planner", "http://127.0.0.1:" + server.getAddress().getPort() + "/a2a",
+                    "jsonrpc", "1.0", null,
+                    List.of("A2A-Version", "Content-Type", "Accept", "X-Tenant"), "none", null,
+                    List.of(), 2_000L, true, Visibility.PUBLIC, null, null, 1, 1, 0);
+            GatewayRequest incoming = new GatewayRequest(
+                    "POST", "/mcp", null,
+                    Map.of("a2a-version", List.of("0.2"),
+                           "content-type", List.of("text/plain"),
+                           "accept", List.of("text/html"),
+                           "x-tenant", List.of("original")), new byte[0], null);
+            ObjectNode body = JSON.createObjectNode().put("jsonrpc", "2.0")
+                    .put("method", "SendMessage").put("id", "request");
+            for (int i = 0; i < 2; i++) {
+                Map<String, List<String>> pluginOverride = i == 0 ? null : Map.of(
+                        "a2a-version", List.of("0.2"),
+                        "CONTENT-TYPE", List.of("application/octet-stream"),
+                        "Accept", List.of("text/html"),
+                        "X-Tenant", List.of("transformed"));
+                GatewayResponse response = executor.invokeJsonRpc(agent, body, incoming, pluginOverride);
+                assertThat(response.status()).isEqualTo(200);
+                assertThat(captured.get().get("A2A-Version")).containsExactly("1.0");
+                assertThat(captured.get().get("Content-Type")).containsExactly("application/json");
+                assertThat(captured.get().get("Accept")).containsExactly("application/json");
+                assertThat(captured.get().get("X-Tenant"))
+                        .containsExactly(i == 0 ? "original" : "transformed");
+                assertThat(calls).hasValue(i + 1);
+            }
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void apiKeyConfigurationCannotOverrideRuntimeOwnedA2AProtocolHeaders() throws Exception {
+        AtomicInteger calls = new AtomicInteger();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/a2a", exchange -> {
+            calls.incrementAndGet();
+            exchange.sendResponseHeaders(500, -1);
+            exchange.close();
+        });
+        server.start();
+        try {
+            A2AExecutor executor = new A2AExecutor(
+                    HttpClient.newHttpClient(), Duration.ofSeconds(5), 64 * 1024,
+                    new UpstreamTargetPolicy(Set.of("127.0.0.1"), false));
+            GatewayRequest incoming = new GatewayRequest(
+                    "POST", "/a2a/planner/jsonrpc", null, Map.of(), new byte[0], null);
+            ObjectNode jsonrpc = JSON.createObjectNode().put("jsonrpc", "2.0")
+                    .put("method", "SendMessage").put("id", "request");
+            for (String forbidden : List.of("A2A-Version", "Content-Type", "Accept")) {
+                ObjectNode authConfig = JSON.createObjectNode()
+                        .put("header", forbidden).put("value", "override");
+                A2AAgentRecord agent = new A2AAgentRecord(
+                        "a1", "planner", "http://127.0.0.1:" + server.getAddress().getPort() + "/a2a",
+                        "jsonrpc", "1.0", null, List.of(), "api_key", authConfig,
+                        List.of(), 2_000L, true, Visibility.PUBLIC, null, null, 1, 1, 0);
+                assertThatThrownBy(() -> executor.invokeJsonRpc(agent, jsonrpc, incoming))
+                        .as(forbidden)
+                        .isInstanceOf(IllegalArgumentException.class)
+                        .hasMessageContaining("A2A api_key header is not allowed");
+                assertThat(calls).hasValue(0);
+            }
         } finally {
             server.stop(0);
         }
