@@ -170,7 +170,12 @@ with a numeric `code` and string `message` becomes a Tool `isError`
 result, while missing/mismatched IDs, invalid bodies and ambiguous outcomes
 fail closed with MCP `-32603`. HTTP non-2xx responses (including redirects) remain Tool errors.
 Direct A2A management/invoke endpoints retain their raw upstream proxy
-behavior and are not reinterpreted as MCP Tool results.
+behavior and are not reinterpreted as MCP Tool results. Before dispatch, the
+direct A2A JSON-RPC adapter requires textual `"jsonrpc": "2.0"`, a
+non-empty string `method`, and (if supplied) a string, number or `null`
+request `id`. Arrays, objects and booleans are invalid request IDs; an
+omitted `id` remains a legal JSON-RPC notification. Invalid requests do
+not reach the upstream agent.
 
 Clever owns the outbound A2A protocol headers `A2A-Version`, `Content-Type`
 and `Accept`. They cannot be overridden by configured passthrough headers,

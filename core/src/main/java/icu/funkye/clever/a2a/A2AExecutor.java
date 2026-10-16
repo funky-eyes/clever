@@ -143,12 +143,23 @@ public final class A2AExecutor {
     }
 
     private static void validateJsonRpc(ObjectNode body) {
-        if (!"2.0".equals(body.path("jsonrpc").asText(null))) throw new IllegalArgumentException("jsonrpc must equal '2.0'");
-        String method = body.path("method").asText(null);
-        if (method == null || method.isBlank()) throw new IllegalArgumentException("JSON-RPC method is required");
+        JsonNode version = body.get("jsonrpc");
+        if (version == null || !version.isTextual() || !"2.0".equals(version.textValue())) {
+            throw new IllegalArgumentException("jsonrpc must equal '2.0'");
+        }
+        JsonNode method = body.get("method");
+        if (method == null || !method.isTextual() || method.asText().isBlank()) {
+            throw new IllegalArgumentException("JSON-RPC method must be a non-empty string");
+        }
         JsonNode params = body.get("params");
         if (params != null && !params.isObject() && !params.isArray() && !params.isNull()) {
             throw new IllegalArgumentException("JSON-RPC params must be an object or array");
+        }
+        // JSON-RPC 2.0 request ids must be strings, numbers or null; notifications
+        // may omit id. Do not allow a boolean/container id to reach an A2A agent.
+        JsonNode id = body.get("id");
+        if (id != null && !id.isNull() && !id.isTextual() && !id.isNumber()) {
+            throw new IllegalArgumentException("JSON-RPC id must be a string, number or null");
         }
     }
 

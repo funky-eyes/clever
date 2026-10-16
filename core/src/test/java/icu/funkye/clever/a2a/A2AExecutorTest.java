@@ -186,6 +186,78 @@ class A2AExecutorTest {
     }
 
     @Test
+    void jsonRpcFieldTypesFailBeforeNetworkAndValidRequestIdsRemainSupported() throws Exception {
+        AtomicInteger calls = new AtomicInteger();
+        AtomicReference<JsonNode> received = new AtomicReference<>();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/a2a", exchange -> {
+            try {
+                calls.incrementAndGet();
+                received.set(JSON.readTree(exchange.getRequestBody()));
+                exchange.sendResponseHeaders(200, -1);
+            } finally {
+                exchange.close();
+            }
+        });
+        server.start();
+        try {
+            A2AExecutor executor = new A2AExecutor(
+                    HttpClient.newHttpClient(), Duration.ofSeconds(2), 64 * 1024,
+                    new UpstreamTargetPolicy(Set.of("127.0.0.1"), false));
+            A2AAgentRecord agent = new A2AAgentRecord(
+                    "a1", "planner", "http://127.0.0.1:" + server.getAddress().getPort() + "/a2a",
+                    "jsonrpc", "1.0", null, List.of(), "none", null, List.of(),
+                    2_000L, true, Visibility.PUBLIC, null, null, 1, 1, 0);
+            GatewayRequest incoming = new GatewayRequest(
+                    "POST", "/a2a/planner/jsonrpc", null, Map.of(), new byte[0], null);
+            ObjectNode rpc = JSON.createObjectNode()
+                    .put("jsonrpc", "2.0").put("method", "SendMessage");
+
+            for (JsonNode invalidId : List.of(JSON.createArrayNode(), JSON.createObjectNode(),
+                    JSON.getNodeFactory().booleanNode(true),
+                    JSON.getNodeFactory().booleanNode(false))) {
+                rpc.set("id", invalidId);
+                assertThatThrownBy(() -> executor.invokeJsonRpc(agent, rpc, incoming))
+                        .isInstanceOf(IllegalArgumentException.class)
+                        .hasMessageContaining("JSON-RPC id must be a string, number or null");
+                assertThat(calls).hasValue(0);
+            }
+
+            rpc.put("id", "valid-request");
+            rpc.put("jsonrpc", 2.0);
+            assertThatThrownBy(() -> executor.invokeJsonRpc(agent, rpc, incoming))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("jsonrpc must equal '2.0'");
+            assertThat(calls).hasValue(0);
+
+            rpc.put("jsonrpc", "2.0");
+            rpc.put("method", 42);
+            assertThatThrownBy(() -> executor.invokeJsonRpc(agent, rpc, incoming))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("JSON-RPC method must be a non-empty string");
+            assertThat(calls).hasValue(0);
+
+            rpc.put("method", "SendMessage");
+            int expected = 0;
+            for (JsonNode validId : List.of(
+                    JSON.getNodeFactory().textNode("valid-request"),
+                    JSON.getNodeFactory().numberNode(42), JSON.nullNode())) {
+                rpc.set("id", validId);
+                assertThat(executor.invokeJsonRpc(agent, rpc, incoming).status()).isEqualTo(200);
+                assertThat(received.get().get("id")).isEqualTo(validId);
+                assertThat(calls).hasValue(++expected);
+            }
+            // Notifications may omit the id entirely.
+            rpc.remove("id");
+            assertThat(executor.invokeJsonRpc(agent, rpc, incoming).status()).isEqualTo(200);
+            assertThat(received.get().has("id")).isFalse();
+            assertThat(calls).hasValue(4);
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
     void oversizedResponseFailsClosed() throws Exception {
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/a2a", exchange -> {
