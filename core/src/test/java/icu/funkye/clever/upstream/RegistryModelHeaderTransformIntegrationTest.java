@@ -111,6 +111,103 @@ class RegistryModelHeaderTransformIntegrationTest {
         }
     }
 
+    @Test
+    void federatedInputSchemaRejectsInvalidValuesBeforeHttpAndAcceptsValidInput() throws Exception {
+        AtomicInteger upstreamCalls = new AtomicInteger();
+        AtomicReference<JsonNode> received = new AtomicReference<>();
+        HttpServer server = server(exchange -> {
+            upstreamCalls.incrementAndGet();
+            received.set(JSON.readTree(exchange.getRequestBody().readAllBytes()));
+        });
+        try {
+            ObjectNode schema = JSON.createObjectNode().put("type", "object");
+            schema.putArray("required").add("count");
+            schema.putObject("properties").putObject("count").put("type", "integer").put("minimum", 1);
+            RegistryMcpGatewayService service = service(
+                    gateway(server), toolWithSchema(schema), PluginPipeline.disabled());
+            ObjectNode params = JSON.createObjectNode().put("name", "echo");
+            for (JsonNode arguments : List.of(
+                    JSON.createObjectNode(),
+                    JSON.createObjectNode().put("count", "not-an-integer"),
+                    JSON.createObjectNode().put("count", 0))) {
+                params.set("arguments", arguments);
+                assertThatThrownBy(() -> service.callTool("echo", params, request(Map.of())))
+                        .isInstanceOf(McpServiceException.class)
+                        .satisfies(error -> assertThat(((McpServiceException) error).code()).isEqualTo(-32602))
+                        .hasMessageContaining("Federated tool arguments do not satisfy inputSchema");
+                assertThat(upstreamCalls.get()).isZero();
+            }
+            params.set("arguments", JSON.createObjectNode().put("count", 2));
+            JsonNode result = service.callTool("echo", params, request(Map.of()));
+            assertThat(result.path("resultType").asText()).isEqualTo("complete");
+            assertThat(upstreamCalls.get()).isEqualTo(1);
+            assertThat(received.get().path("params").path("arguments").path("count").asInt()).isEqualTo(2);
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void pluginCannotTurnFederatedArgumentsInvalidBeforeNetworkDispatch() throws Exception {
+        AtomicInteger upstreamCalls = new AtomicInteger();
+        HttpServer server = server(exchange -> upstreamCalls.incrementAndGet());
+        try {
+            ObjectNode schema = JSON.createObjectNode().put("type", "object");
+            schema.putArray("required").add("count");
+            schema.putObject("properties").putObject("count").put("type", "integer");
+            CleverPlugin transformer = new CleverPlugin() {
+                @Override public String name() { return "invalid-federated-transform"; }
+                @Override public Set<PluginHook> hooks() { return Set.of(PluginHook.TOOL_PRE_INVOKE); }
+                @Override public PluginDecision onToolPreInvoke(ToolPreInvokeContext context) {
+                    ObjectNode invalid = (ObjectNode) context.arguments().deepCopy();
+                    invalid.put("count", "plugin-introduced-bad-value");
+                    return PluginDecision.allow(invalid);
+                }
+            };
+            try (PluginPipeline pipeline = pipeline(transformer)) {
+                RegistryMcpGatewayService service = service(
+                        gateway(server), toolWithSchema(schema), pipeline);
+                ObjectNode params = JSON.createObjectNode().put("name", "echo");
+                params.set("arguments", JSON.createObjectNode().put("count", 3));
+
+                assertThatThrownBy(() -> service.callTool("echo", params, request(Map.of())))
+                        .isInstanceOf(McpServiceException.class)
+                        .satisfies(error -> assertThat(((McpServiceException) error).code()).isEqualTo(-32602))
+                        .hasMessageContaining("Federated tool arguments do not satisfy inputSchema");
+                assertThat(upstreamCalls.get()).isZero();
+            }
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void unsupportedFederatedSchemaCannotTriggerExternalReferenceOrUpstreamCall() throws Exception {
+        AtomicInteger upstreamCalls = new AtomicInteger();
+        HttpServer server = server(exchange -> upstreamCalls.incrementAndGet());
+        try {
+            ObjectNode externalRef = JSON.createObjectNode().put("type", "object");
+            externalRef.putObject("properties").putObject("count")
+                    .put("$ref", "https://example.invalid/not-a-local-schema.json");
+            ObjectNode unsupportedAssertion = JSON.createObjectNode().put("type", "object");
+            unsupportedAssertion.putObject("patternProperties").putObject("^count$")
+                    .put("type", "integer");
+            for (ObjectNode schema : List.of(externalRef, unsupportedAssertion)) {
+                RegistryMcpGatewayService service = service(
+                        gateway(server), toolWithSchema(schema), PluginPipeline.disabled());
+                ObjectNode params = JSON.createObjectNode().put("name", "echo");
+                params.set("arguments", JSON.createObjectNode().put("count", 2));
+                assertThatThrownBy(() -> service.callTool("echo", params, request(Map.of())))
+                        .isInstanceOf(McpServiceException.class)
+                        .satisfies(error -> assertThat(((McpServiceException) error).code()).isEqualTo(-32602))
+                        .hasMessageContaining("Federated tool arguments do not satisfy inputSchema");
+                assertThat(upstreamCalls.get()).isZero();
+            }
+        } finally {
+            server.stop(0);
+        }
+    }
+
     private static RegistryMcpGatewayService service(GatewayRecord gateway, ToolRecord tool, PluginPipeline pipeline) {
         HttpClient http = HttpClient.newHttpClient();
         UpstreamTargetPolicy targetPolicy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
@@ -147,6 +244,10 @@ class RegistryModelHeaderTransformIntegrationTest {
         ObjectNode properties = schema.putObject("properties");
         properties.putObject("tenant").put("type", "string").put("x-mcp-header", "Tenant");
         properties.putObject("enabled").put("type", "boolean").put("x-mcp-header", "Enabled");
+        return toolWithSchema(schema);
+    }
+
+    private static ToolRecord toolWithSchema(JsonNode schema) {
         return new ToolRecord("t1", "g1", "echo", null, schema, null, null, null,
                 true, Visibility.PUBLIC, null, null, 1, 1, 1);
     }

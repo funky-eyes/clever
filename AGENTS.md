@@ -3,7 +3,7 @@
 ## Runtime and build baseline
 
 - Develop, compile, and test only on **GraalVM JDK 25**. The CI toolchain is the **GraalVM 25.4** release line. Never add a JDK 21 compatibility matrix or lower `maven.compiler.release=25`.
-- Keep protocol, authentication, TLS, storage and HTTP/3 behavior identical between JVM and eventual Native Image. Do not hide or disable production functionality to make native checks pass.
+- Keep protocol, authentication, TLS, storage and HTTP/3 behavior identical between JVM and eventual Native Image. Do not hide or disable production functionality to make native checks pass. Federated MCP `tools/call` must validate the authoritative registered `inputSchema` against the final post-`TOOL_PRE_INVOKE` arguments **before** any upstream dispatch/retry; reject unsupported external `$ref` and assertion schemas with `-32602`, preserve valid SEP-2243 header derivation, and regression-test zero outbound network calls on malformed input.
 
 ## Oracle GraalVM official guidance
 

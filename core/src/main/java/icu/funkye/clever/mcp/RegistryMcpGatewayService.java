@@ -492,6 +492,10 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         ToolRecord tool = federated.getFirst();
         ObjectNode definition = toolJson(tool);
         GatewayRequest toolRequest = validateToolCallForAudience(definition, arguments, request, audienceName);
+        // Enforce the registered upstream inputSchema on the *effective* arguments after TOOL_PRE_INVOKE.
+        // Header/body consistency alone cannot reject missing required fields, wrong JSON types, or
+        // unsafe external $ref. Fail closed before any federated MCP network call or retry.
+        validateGeneratedToolArguments(definition, arguments, "Federated");
         ObjectNode forwarded = params.deepCopy();
         forwarded.set("arguments", arguments.deepCopy());
         return upstream.invoke(gateway(tool.gatewayId()), "tools/call", name, forwarded, toolRequest);
