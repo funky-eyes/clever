@@ -260,6 +260,59 @@ class DualDistributionTest(unittest.TestCase):
         result = subprocess.run([str(launcher), "run"], capture_output=True, timeout=10)
         self.assertEqual(2, result.returncode)
 
+    def test_launcher_rejects_dangling_env_symlink_and_redirected_conf_directory(self):
+        base = self.root / "config path fence"
+        for name in ("bin", "conf", "meta", "run"):
+            (base / name).mkdir(parents=True)
+        launcher = base / "bin/clever"
+        launcher.write_bytes((ROOT / "distribution/bin/clever").read_bytes())
+        launcher.chmod(0o755)
+        (base / "meta/runtime").write_text("aot\n")
+        native = base / "bin/clever-server"
+        native.write_text("#!/bin/sh\nprintf 'aot-config-safe\\n'\n")
+        native.chmod(0o755)
+
+        # No optional private config is a valid default.
+        missing = subprocess.run([str(launcher), "run"], capture_output=True,
+                                 text=True, timeout=8)
+        self.assertEqual(missing.returncode, 0, missing.stderr)
+        self.assertIn("aot-config-safe", missing.stdout)
+
+        # POSIX -e follows symlinks. A dangling secret symlink must still
+        # cause a hard failure, not silently fall back to default settings.
+        config = base / "conf/clever.env"
+        config.symlink_to(base / "missing-credentials")
+        for operation in ("run", "start"):
+            with self.subTest(operation=operation):
+                rejected = subprocess.run([str(launcher), operation],
+                                          capture_output=True, text=True, timeout=8)
+                self.assertEqual(rejected.returncode, 2, rejected.stderr)
+                self.assertIn("must be a regular non-symlink file", rejected.stderr)
+                self.assertNotIn("aot-config-safe", rejected.stdout)
+        config.unlink()
+
+        # A regular, owner-private config is accepted.
+        config.write_text("CLEVER_SMOKE_MARKER=ok\n")
+        config.chmod(0o600)
+        normal = subprocess.run([str(launcher), "run"], capture_output=True,
+                                text=True, timeout=8)
+        self.assertEqual(normal.returncode, 0, normal.stderr)
+        config.unlink()
+
+        # A symlinked conf directory can hide an otherwise normal env file.
+        (base / "conf").rmdir()
+        outside = self.root / "external-config"
+        outside.mkdir()
+        (outside / "clever.env").write_text("CLEVER_SMOKE_MARKER=not-ok\n")
+        (outside / "clever.env").chmod(0o600)
+        (base / "conf").symlink_to(outside, target_is_directory=True)
+        for operation in ("run", "start"):
+            with self.subTest(parent=operation):
+                rejected = subprocess.run([str(launcher), operation],
+                                          capture_output=True, text=True, timeout=8)
+                self.assertEqual(rejected.returncode, 2, rejected.stderr)
+                self.assertIn("conf must be a real non-symlink directory", rejected.stderr)
+
     def test_launcher_manages_background_lifecycle_without_global_process_grep(self):
         base = self.root / "managed"
         for name in ("bin", "conf", "meta", "run"):

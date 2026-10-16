@@ -57,7 +57,15 @@ owned_pid() {
 }
 
 load_environment() {
-  if [ -e "$ROOT/conf/clever.env" ]; then
+  # The package ships a real conf directory. A directory symlink can make a
+  # regular-looking clever.env resolve outside the verified installation.
+  if [ -L "$ROOT/conf" ] || [ ! -d "$ROOT/conf" ]; then
+    echo "conf must be a real non-symlink directory" >&2
+    exit 2
+  fi
+  # -e follows symlinks and reports false for a dangling link. Check -L as
+  # well, so a broken secret/config reference cannot be silently ignored.
+  if [ -e "$ROOT/conf/clever.env" ] || [ -L "$ROOT/conf/clever.env" ]; then
     [ ! -L "$ROOT/conf/clever.env" ] && [ -f "$ROOT/conf/clever.env" ] || {
       echo "conf/clever.env must be a regular non-symlink file" >&2
       exit 2

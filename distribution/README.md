@@ -72,6 +72,11 @@ configure real directories or trusted bind mounts instead.
 
 Supply secrets through a secure service environment or a trusted locally
 created conf/clever.env file (POSIX shell syntax, 0600, administrator owned).
+The installer requires conf/ itself to be a real directory, not a symlink.
+Any conf/clever.env symlink is rejected, **including dangling links** that
+would otherwise look like a missing file. An absent optional env file remains
+supported. These restrictions apply to JVM and AOT foreground/background
+startup; no external config directory is silently trusted.
 The latter is never included in a release tarball. Both variants take the same
 CLEVER_* environment variables. The example file does not turn off auth or
 inject credentials. Explicit TLS certificate/key paths are needed for HTTPS
