@@ -39,8 +39,8 @@ import java.util.UUID;
 /** ContextForge v1.0.7-compatible A2A registration and invocation surface. */
 public final class A2AManagementApi {
     private static final ObjectMapper JSON = new ObjectMapper();
-    // Parsing must finish and reject ambiguous members before any agent HTTP dispatch.
-    // Restrict strict parsing to the two A2A invocation routes; management CRUD is unchanged.
+    // Parse every A2A JSON request strictly so duplicate fields or trailing documents cannot
+    // change endpoint, auth_config, visibility or other security-sensitive management settings.
     private static final ObjectReader STRICT_A2A_REQUEST = JSON.readerFor(JsonNode.class)
             .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
             .with(JsonParser.Feature.STRICT_DUPLICATE_DETECTION);
@@ -134,7 +134,8 @@ public final class A2AManagementApi {
         return GatewayResponse.json(200, json(agent).toString());
     }
 
-    private GatewayResponse create(GatewayRequest request) throws Exception {
+    GatewayResponse create(GatewayRequest request) throws Exception {
+        if (!hasJsonContentType(request)) return error(415, "Content-Type must be application/json");
         ObjectNode body = body(request);
         String name = required(body, "name");
         if (store.findByName(name).isPresent()) return error(409, "A2A agent name already exists: " + name);
@@ -158,11 +159,12 @@ public final class A2AManagementApi {
         return GatewayResponse.json(201, json(created).toString());
     }
 
-    private GatewayResponse update(GatewayRequest request) throws Exception {
+    GatewayResponse update(GatewayRequest request) throws Exception {
         A2AAgentRecord existing = findByIdOrName(request.pathParam("id"));
         if (existing == null || !PermissionPolicy.can(request.principal(), "a2a.update", existing.visibility(), existing.teamId(), existing.ownerId())) {
             return error(404, "A2A agent not found");
         }
+        if (!hasJsonContentType(request)) return error(415, "Content-Type must be application/json");
         ObjectNode body = body(request);
         if (body.has("version") && body.path("version").asLong(-1) != existing.version()) return error(409, "A2A agent version conflict");
         Scope scope = scope(request.principal(), body, existing.visibility(), existing.teamId(), existing.ownerId(), "a2a.update");
@@ -336,7 +338,20 @@ public final class A2AManagementApi {
         }
     }
 
-    private static ObjectNode body(GatewayRequest request) throws Exception { JsonNode n=JSON.readTree(request.body()); if(!(n instanceof ObjectNode o)) throw new IllegalArgumentException("JSON object body required"); return o; }
+    static ObjectNode parseManagementBody(byte[] bytes) {
+        final JsonNode parsed;
+        try {
+            parsed = STRICT_A2A_REQUEST.readValue(bytes);
+        } catch (IOException e) {
+            throw new IllegalArgumentException("A2A management body must be valid JSON", e);
+        }
+        if (!(parsed instanceof ObjectNode object)) {
+            throw new IllegalArgumentException("JSON object body required");
+        }
+        return object;
+    }
+
+    private static ObjectNode body(GatewayRequest request) { return parseManagementBody(request.body()); }
     private static String required(ObjectNode b,String f){String v=nullable(b,f);if(v==null)throw new IllegalArgumentException(f+" is required");return v;}
     private static String nullable(ObjectNode b,String f){JsonNode v=b.get(f);return v==null||v.isNull()||v.asText().isBlank()?null:v.asText();}
     private static String text(ObjectNode b,String f,String d){String v=nullable(b,f);return v==null?d:v;}

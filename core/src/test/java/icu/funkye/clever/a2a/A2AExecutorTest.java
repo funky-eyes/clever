@@ -289,6 +289,97 @@ class A2AExecutorTest {
     }
 
     @Test
+    void a2aManagementMutationsRequireJsonAndRejectAmbiguousBodiesBeforeWrites() throws Exception {
+        AtomicInteger creates = new AtomicInteger();
+        AtomicInteger updates = new AtomicInteger();
+        List<A2AAgentRecord> records = new ArrayList<>();
+        A2AAgentRecord existing = new A2AAgentRecord(
+                "a1", "planner", "http://127.0.0.1:1234/a2a", "jsonrpc", "1.0", null,
+                List.of(), "none", null, List.of(), 2_000L, true,
+                Visibility.PUBLIC, null, null, 1, 1, 0);
+        records.add(existing);
+        A2AAgentStore store = new A2AAgentStore() {
+            @Override public List<A2AAgentRecord> list(boolean includeInactive) { return List.copyOf(records); }
+            @Override public java.util.Optional<A2AAgentRecord> get(String id) {
+                return records.stream().filter(a -> a.id().equals(id)).findFirst();
+            }
+            @Override public java.util.Optional<A2AAgentRecord> findByName(String name) {
+                return records.stream().filter(a -> a.name().equals(name)).findFirst();
+            }
+            @Override public A2AAgentRecord create(A2AAgentRecord agent) {
+                creates.incrementAndGet();
+                records.add(agent);
+                return agent;
+            }
+            @Override public A2AAgentRecord update(A2AAgentRecord agent, long expectedVersion) {
+                updates.incrementAndGet();
+                for (int i = 0; i < records.size(); i++) {
+                    if (records.get(i).id().equals(agent.id())) {
+                        records.set(i, agent);
+                        return agent;
+                    }
+                }
+                throw new IllegalStateException("missing agent");
+            }
+            @Override public boolean delete(String id) { return records.removeIf(a -> a.id().equals(id)); }
+        };
+        UpstreamTargetPolicy targets = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
+        A2AManagementApi api = new A2AManagementApi(store, null, null, null,
+                new A2AExecutor(HttpClient.newHttpClient(), Duration.ofSeconds(2), 64 * 1024, targets), targets);
+
+        List<Map<String, List<String>>> invalidHeaders = List.of(
+                Map.of(),
+                Map.of("content-type", List.of("text/plain")),
+                Map.of("content-type", List.of("application/jsonp")),
+                Map.of("content-type", List.of("application/json", "text/plain")));
+        String createBody = "{\"name\":\"new-agent\",\"endpoint_url\":\"http://127.0.0.1:1234/a2a\",\"visibility\":\"public\"}";
+        String updateBody = "{\"description\":\"updated\"}";
+        for (Map<String, List<String>> headers : invalidHeaders) {
+            assertThat(api.create(managementRequest("POST", "/a2a", Map.of(), headers, createBody)).status())
+                    .isEqualTo(415);
+            assertThat(api.update(managementRequest("PUT", "/a2a/a1", Map.of("id", "a1"), headers, updateBody)).status())
+                    .isEqualTo(415);
+            assertThat(creates).hasValue(0);
+            assertThat(updates).hasValue(0);
+        }
+
+        for (String invalid : List.of(
+                "{\"name\":\"first\",\"name\":\"second\",\"endpoint_url\":\"http://127.0.0.1:1234/a2a\",\"visibility\":\"public\"}",
+                "{\"name\":\"new-agent\",\"endpoint_url\":\"http://127.0.0.1:1234/a2a\",\"visibility\":\"public\"} {}",
+                "{\"name\":\"new-agent\",\"endpoint_url\":\"http://127.0.0.1:1234/a2a\",\"auth_config\":{\"token\":\"a\",\"token\":\"b\"},\"visibility\":\"public\"}")) {
+            assertThatThrownBy(() -> api.create(managementRequest("POST", "/a2a", Map.of(),
+                    Map.of("content-type", List.of("application/json")), invalid)))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("valid JSON");
+            assertThat(creates).hasValue(0);
+        }
+        assertThatThrownBy(() -> api.update(managementRequest("PUT", "/a2a/a1", Map.of("id", "a1"),
+                Map.of("content-type", List.of("application/json")),
+                "{\"description\":\"one\",\"description\":\"two\"}")))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("valid JSON");
+        assertThat(updates).hasValue(0);
+
+        assertThat(A2AManagementApi.parseManagementBody(
+                "{\"name\":\"one\",\"nested\":{\"items\":[1,2]}}".getBytes(StandardCharsets.UTF_8))
+                .path("nested").path("items").size()).isEqualTo(2);
+        assertThat(api.create(managementRequest("POST", "/a2a", Map.of(),
+                Map.of("content-type", List.of("application/json; charset=utf-8")), createBody)).status())
+                .isEqualTo(201);
+        assertThat(creates).hasValue(1);
+        assertThat(api.update(managementRequest("PUT", "/a2a/a1", Map.of("id", "a1"),
+                Map.of("content-type", List.of("application/json")), updateBody)).status()).isEqualTo(200);
+        assertThat(updates).hasValue(1);
+    }
+
+    private static GatewayRequest managementRequest(
+            String method, String path, Map<String, String> pathParams,
+            Map<String, List<String>> headers, String body) {
+        return new GatewayRequest(method, path, null, headers, body.getBytes(StandardCharsets.UTF_8),
+                new InetSocketAddress("127.0.0.1", 1), pathParams, Principal.bootstrap());
+    }
+
+    @Test
     void a2aInvocationRoutesRequireOneApplicationJsonContentTypeBeforeDispatch() throws Exception {
         AtomicInteger calls = new AtomicInteger();
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
