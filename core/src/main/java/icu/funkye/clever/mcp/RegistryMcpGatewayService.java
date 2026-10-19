@@ -3,8 +3,10 @@ package icu.funkye.clever.mcp;
 import icu.funkye.clever.a2a.A2AAgentRecord;
 import icu.funkye.clever.a2a.A2AAgentStore;
 import icu.funkye.clever.a2a.A2AExecutor;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.ObjectReader;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.auth.PermissionPolicy;
@@ -47,6 +49,8 @@ import java.util.Set;
 /** Aggregates federated and locally-authored entities into one stateless MCP data plane. */
 public final class RegistryMcpGatewayService implements McpGatewayService, AppBridgeScopedMcpService {
     private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectReader STRICT_A2A_JSON = JSON.readerFor(JsonNode.class)
+            .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
     private static final BoundedJsonSchemaValidator LOCAL_SCHEMA_VALIDATOR = new BoundedJsonSchemaValidator();
     private final RegistryStore store;
     private final McpUpstreamClient upstream;
@@ -1012,13 +1016,14 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         icu.funkye.clever.routing.GatewayResponse response = a2aExecutor.invokeJsonRpc(agent, jsonrpc, request, pluginHeaders);
         String raw = new String(response.body(), java.nio.charset.StandardCharsets.UTF_8);
         JsonNode parsed;
-        try { parsed = raw.isBlank() ? JSON.nullNode() : JSON.readTree(raw); }
+        try { parsed = raw.isBlank() ? JSON.nullNode() : STRICT_A2A_JSON.readValue(raw); }
         catch (Exception e) { parsed = JSON.getNodeFactory().textNode(raw); }
         // An HTTP 2xx response is not proof of a successful A2A JSON-RPC exchange.
         // Do not mark a different request's response, HTML, or malformed JSON-RPC
         // as a successful MCP Tool invocation. HTTP error bodies remain Tool errors.
         if (response.status() >= 200 && response.status() < 300
-                && !validA2AJsonRpcReply(parsed, jsonrpc.get("id"))) {
+                && (!isA2AJsonContentType(response.headers().get("content-type"))
+                        || !validA2AJsonRpcReply(parsed, jsonrpc.get("id")))) {
             throw new McpServiceException(-32603, "A2A upstream returned invalid JSON-RPC response");
         }
         ObjectNode result = JSON.createObjectNode().put("resultType", "complete");
@@ -1032,8 +1037,16 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         return result;
     }
 
+    private static boolean isA2AJsonContentType(String contentType) {
+        // The direct A2A proxy remains transparent; only MCP Tool success requires JSON media type.
+        return contentType != null
+                && "application/json".equalsIgnoreCase(contentType.split(";", 2)[0].trim());
+    }
+
     private static boolean validA2AJsonRpcReply(JsonNode reply, JsonNode requestId) {
-        if (reply == null || !reply.isObject() || !"2.0".equals(reply.path("jsonrpc").asText())) return false;
+        if (reply == null || !reply.isObject()) return false;
+        JsonNode version = reply.get("jsonrpc");
+        if (version == null || !version.isTextual() || !"2.0".equals(version.textValue())) return false;
         if (requestId == null || !requestId.equals(reply.get("id"))) return false;
         boolean hasResult = reply.has("result");
         boolean hasError = reply.has("error");

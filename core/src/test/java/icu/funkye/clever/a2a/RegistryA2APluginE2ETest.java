@@ -160,10 +160,12 @@ class RegistryA2APluginE2ETest {
                 reply.set("id", requestBody.path("id").deepCopy());
                 String mode = responseMode.get();
                 switch (mode) {
-                    case "valid", "wrong-id", "wrong-version", "both" -> {
+                    case "valid", "wrong-id", "wrong-version", "numeric-version", "wrong-media",
+                            "trailing-json", "trailing-garbage", "both" -> {
                         reply.putObject("result").put("ok", true);
                         if ("wrong-id".equals(mode)) reply.put("id", "unrelated-task");
                         if ("wrong-version".equals(mode)) reply.put("jsonrpc", "1.0");
+                        if ("numeric-version".equals(mode)) reply.put("jsonrpc", 2.0);
                         if ("both".equals(mode)) reply.putObject("error")
                                 .put("code", -32000).put("message", "double result");
                     }
@@ -179,10 +181,13 @@ class RegistryA2APluginE2ETest {
                     case "html" -> "<html>bad gateway</html>";
                     case "http-error" -> "upstream temporarily unavailable";
                     case "http-redirect" -> "redirect refused";
+                    case "trailing-json" -> reply + " {}";
+                    case "trailing-garbage" -> reply + " unexpected";
                     default -> reply.toString();
                 };
                 byte[] body = rendered.getBytes(StandardCharsets.UTF_8);
-                exchange.getResponseHeaders().set("content-type", "application/json");
+                exchange.getResponseHeaders().set("content-type",
+                        "wrong-media".equals(mode) ? "text/html; charset=utf-8" : "application/json; charset=utf-8");
                 exchange.sendResponseHeaders(
                         "http-error".equals(mode) ? 502 : "http-redirect".equals(mode) ? 302 : 200,
                         body.length);
@@ -226,7 +231,8 @@ class RegistryA2APluginE2ETest {
 
                 int expectedCalls = 4;
                 for (String invalid : List.of(
-                        "wrong-id", "wrong-version", "both", "bad-error", "no-outcome", "html")) {
+                        "wrong-id", "wrong-version", "numeric-version", "wrong-media",
+                        "trailing-json", "trailing-garbage", "both", "bad-error", "no-outcome", "html")) {
                     responseMode.set(invalid);
                     assertThatThrownBy(() -> service.callTool("a2a_planner", toolCall, request()))
                             .as(invalid)
@@ -235,6 +241,18 @@ class RegistryA2APluginE2ETest {
                             .hasMessageContaining("invalid JSON-RPC response");
                     assertThat(network).hasValue(++expectedCalls);
                 }
+                // Direct A2A invokes intentionally return raw upstream status, MIME and body.
+                // Tightening the MCP Tool projection must not change that transparent contract.
+                responseMode.set("wrong-media");
+                ObjectNode directRpc = JSON.createObjectNode()
+                        .put("jsonrpc", "2.0").put("method", "SendMessage").put("id", "direct-id");
+                directRpc.set("params", JSON.createObjectNode());
+                var rawResponse = executor.invokeJsonRpc(agent, directRpc, request());
+                assertThat(rawResponse.status()).isEqualTo(200);
+                assertThat(rawResponse.headers())
+                        .containsEntry("content-type", "text/html; charset=utf-8");
+                assertThat(JSON.readTree(rawResponse.body()).path("id").asText()).isEqualTo("direct-id");
+                assertThat(network).hasValue(++expectedCalls);
             }
         } finally {
             http.stop(0);

@@ -168,7 +168,10 @@ a valid JSON-RPC 2.0 response with an `id` equal to the generated request
 `id`, and **exactly one** of `result` or `error`. A JSON-RPC `error`
 with a numeric `code` and string `message` becomes a Tool `isError`
 result, while missing/mismatched IDs, invalid bodies and ambiguous outcomes
-fail closed with MCP `-32603`. HTTP non-2xx responses (including redirects) remain Tool errors.
+fail closed with MCP `-32603`. A successful Tool response also requires a
+textual `"jsonrpc": "2.0"`, JSON media type (`application/json` with optional
+parameters), and exactly one complete JSON document with no trailing tokens.
+HTTP non-2xx responses (including redirects) remain Tool errors.
 Direct A2A management/invoke endpoints retain their raw upstream proxy
 behavior and are not reinterpreted as MCP Tool results. For the simplified
 A2A invocation envelope, `method` may be absent/null/blank to select the
