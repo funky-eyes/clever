@@ -161,7 +161,7 @@ class RegistryA2APluginE2ETest {
                 String mode = responseMode.get();
                 switch (mode) {
                     case "valid", "wrong-id", "wrong-version", "numeric-version", "wrong-media",
-                            "trailing-json", "trailing-garbage", "both" -> {
+                            "missing-media", "trailing-json", "trailing-garbage", "both" -> {
                         reply.putObject("result").put("ok", true);
                         if ("wrong-id".equals(mode)) reply.put("id", "unrelated-task");
                         if ("wrong-version".equals(mode)) reply.put("jsonrpc", "1.0");
@@ -186,8 +186,10 @@ class RegistryA2APluginE2ETest {
                     default -> reply.toString();
                 };
                 byte[] body = rendered.getBytes(StandardCharsets.UTF_8);
-                exchange.getResponseHeaders().set("content-type",
-                        "wrong-media".equals(mode) ? "text/html; charset=utf-8" : "application/json; charset=utf-8");
+                if (!"missing-media".equals(mode)) {
+                    exchange.getResponseHeaders().set("content-type",
+                            "wrong-media".equals(mode) ? "text/html; charset=utf-8" : "application/json; charset=utf-8");
+                }
                 exchange.sendResponseHeaders(
                         "http-error".equals(mode) ? 502 : "http-redirect".equals(mode) ? 302 : 200,
                         body.length);
@@ -231,7 +233,7 @@ class RegistryA2APluginE2ETest {
 
                 int expectedCalls = 4;
                 for (String invalid : List.of(
-                        "wrong-id", "wrong-version", "numeric-version", "wrong-media",
+                        "wrong-id", "wrong-version", "numeric-version", "wrong-media", "missing-media",
                         "trailing-json", "trailing-garbage", "both", "bad-error", "no-outcome", "html")) {
                     responseMode.set(invalid);
                     assertThatThrownBy(() -> service.callTool("a2a_planner", toolCall, request()))
@@ -251,6 +253,13 @@ class RegistryA2APluginE2ETest {
                 assertThat(rawResponse.status()).isEqualTo(200);
                 assertThat(rawResponse.headers())
                         .containsEntry("content-type", "text/html; charset=utf-8");
+                assertThat(JSON.readTree(rawResponse.body()).path("id").asText()).isEqualTo("direct-id");
+                assertThat(network).hasValue(++expectedCalls);
+
+                responseMode.set("missing-media");
+                rawResponse = executor.invokeJsonRpc(agent, directRpc, request());
+                assertThat(rawResponse.status()).isEqualTo(200);
+                assertThat(rawResponse.headers()).doesNotContainKey("content-type");
                 assertThat(JSON.readTree(rawResponse.body()).path("id").asText()).isEqualTo("direct-id");
                 assertThat(network).hasValue(++expectedCalls);
             }

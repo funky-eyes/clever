@@ -133,11 +133,15 @@ public final class A2AExecutor {
             HttpResponse<InputStream> response = client.send(builder.build(), HttpResponse.BodyHandlers.ofInputStream());
             byte[] bytes;
             try (InputStream input = response.body()) { bytes = readBounded(input, maxResponseBytes); }
-            String contentType = response.headers().firstValue("content-type").orElse("application/json; charset=utf-8");
+            // Preserve the upstream media-type contract. Synthesizing application/json when the
+            // header is absent would let the MCP projection accept a malformed successful response.
+            Map<String, String> responseHeaders = new LinkedHashMap<>();
+            response.headers().firstValue("content-type")
+                    .ifPresent(value -> responseHeaders.put("content-type", value));
             metrics.observeA2A(metricMethod, response.statusCode(),
                     response.statusCode() >= 200 && response.statusCode() < 300 ? "success" : "upstream_error", started);
             span.setHttpStatus(response.statusCode(), true);
-            return GatewayResponse.of(response.statusCode(), contentType, bytes);
+            return new GatewayResponse(response.statusCode(), responseHeaders, bytes);
         } catch (Exception | Error failure) {
             span.markError();
             metrics.observeA2A(metricMethod, 0, "upstream_error", started);
