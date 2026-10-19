@@ -82,7 +82,12 @@ public final class A2AExecutor {
         if (!(requestBody instanceof ObjectNode body)) throw new IllegalArgumentException("JSON object body required");
         JsonNode parameters = body.get("parameters");
         if (parameters == null || parameters.isNull()) parameters = JSON.createObjectNode();
-        String method = text(body, "method");
+        JsonNode suppliedMethod = body.get("method");
+        if (suppliedMethod != null && !suppliedMethod.isNull() && !suppliedMethod.isTextual()) {
+            throw new IllegalArgumentException("A2A envelope method must be a string");
+        }
+        String method = suppliedMethod == null || suppliedMethod.isNull()
+                || suppliedMethod.asText().isBlank() ? null : suppliedMethod.asText();
         if (method == null) method = isV1(agent.protocolVersion()) ? "SendMessage" : "message/send";
         ObjectNode jsonrpc = JSON.createObjectNode();
         jsonrpc.put("jsonrpc", "2.0");
@@ -285,11 +290,6 @@ public final class A2AExecutor {
             if (value != null && value.isValueNode() && !value.asText().isBlank()) return value.asText();
         }
         return null;
-    }
-
-    private static String text(ObjectNode node, String name) {
-        JsonNode value = node.get(name);
-        return value == null || value.isNull() || !value.isValueNode() || value.asText().isBlank() ? null : value.asText();
     }
 
     private static byte[] readBounded(InputStream stream, int maxBytes) throws Exception {

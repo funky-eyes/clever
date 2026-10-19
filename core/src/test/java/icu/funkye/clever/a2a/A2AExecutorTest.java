@@ -258,6 +258,83 @@ class A2AExecutorTest {
     }
 
     @Test
+    void envelopeRejectsNonStringMethodBeforeDispatchAndPreservesVersionedDefaults() throws Exception {
+        AtomicInteger calls = new AtomicInteger();
+        AtomicReference<JsonNode> received = new AtomicReference<>();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/a2a", exchange -> {
+            try {
+                calls.incrementAndGet();
+                received.set(JSON.readTree(exchange.getRequestBody()));
+                exchange.sendResponseHeaders(200, -1);
+            } finally {
+                exchange.close();
+            }
+        });
+        server.start();
+        try {
+            A2AExecutor executor = new A2AExecutor(
+                    HttpClient.newHttpClient(), Duration.ofSeconds(2), 64 * 1024,
+                    new UpstreamTargetPolicy(Set.of("127.0.0.1"), false));
+            GatewayRequest incoming = new GatewayRequest(
+                    "POST", "/a2a/planner/invoke", null, Map.of(), new byte[0], null);
+            ObjectNode envelope = JSON.createObjectNode();
+            envelope.set("parameters", JSON.createObjectNode().put("query", "hello"));
+            for (JsonNode invalid : List.of(
+                    JSON.createObjectNode(), JSON.createArrayNode(),
+                    JSON.getNodeFactory().numberNode(42),
+                    JSON.getNodeFactory().booleanNode(true))) {
+                envelope.set("method", invalid);
+                A2AAgentRecord agent = new A2AAgentRecord(
+                        "a1", "planner", "http://127.0.0.1:" + server.getAddress().getPort() + "/a2a",
+                        "jsonrpc", "1.0", null, List.of(), "none", null, List.of(),
+                        2_000L, true, Visibility.PUBLIC, null, null, 1, 1, 0);
+                assertThatThrownBy(() -> executor.invokeEnvelope(agent, envelope, incoming))
+                        .isInstanceOf(IllegalArgumentException.class)
+                        .hasMessageContaining("A2A envelope method must be a string");
+                assertThat(calls).hasValue(0);
+            }
+            for (String version : List.of("0.2", "1.0")) {
+                A2AAgentRecord agent = new A2AAgentRecord(
+                        "a1", "planner", "http://127.0.0.1:" + server.getAddress().getPort() + "/a2a",
+                        "jsonrpc", version, null, List.of(), "none", null, List.of(),
+                        2_000L, true, Visibility.PUBLIC, null, null, 1, 1, 0);
+                envelope.remove("method");
+                assertThat(executor.invokeEnvelope(agent, envelope, incoming).status()).isEqualTo(200);
+                assertThat(received.get().path("method").asText())
+                        .isEqualTo("0.2".equals(version) ? "message/send" : "SendMessage");
+                assertThat(received.get().path("params").path("query").asText()).isEqualTo("hello");
+            }
+            assertThat(calls).hasValue(2);
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void malformedJsonRpcErrorRequestIdsAreNeverReflectedToClients() throws Exception {
+        for (JsonNode invalid : List.of(
+                JSON.createObjectNode(), JSON.createArrayNode(),
+                JSON.getNodeFactory().booleanNode(true),
+                JSON.getNodeFactory().booleanNode(false))) {
+            GatewayResponse response = A2AManagementApi.jsonRpcError(
+                    400, -32600, "Invalid Request", invalid);
+            JsonNode body = JSON.readTree(response.body());
+            assertThat(response.status()).isEqualTo(400);
+            assertThat(body.path("jsonrpc").asText()).isEqualTo("2.0");
+            assertThat(body.path("error").path("code").asInt()).isEqualTo(-32600);
+            assertThat(body.get("id").isNull()).isTrue();
+        }
+        for (JsonNode valid : List.of(
+                JSON.getNodeFactory().textNode("request"),
+                JSON.getNodeFactory().numberNode(19), JSON.nullNode())) {
+            JsonNode body = JSON.readTree(A2AManagementApi.jsonRpcError(
+                    400, -32600, "Invalid Request", valid).body());
+            assertThat(body.get("id")).isEqualTo(valid);
+        }
+    }
+
+    @Test
     void oversizedResponseFailsClosed() throws Exception {
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/a2a", exchange -> {

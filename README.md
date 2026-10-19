@@ -170,7 +170,13 @@ with a numeric `code` and string `message` becomes a Tool `isError`
 result, while missing/mismatched IDs, invalid bodies and ambiguous outcomes
 fail closed with MCP `-32603`. HTTP non-2xx responses (including redirects) remain Tool errors.
 Direct A2A management/invoke endpoints retain their raw upstream proxy
-behavior and are not reinterpreted as MCP Tool results. Before dispatch, the
+behavior and are not reinterpreted as MCP Tool results. For the simplified
+A2A invocation envelope, `method` may be absent/null/blank to select the
+registered agent version's default; if present with a value, it must be a
+string, never a number, boolean or JSON container. For the direct JSON-RPC
+endpoint, malformed request IDs (boolean/object/array) are normalized to
+`id: null` in JSON-RPC error envelopes, while legal string/number/null
+IDs retain their original values. Before dispatch, the
 direct A2A JSON-RPC adapter requires textual `"jsonrpc": "2.0"`, a
 non-empty string `method`, and (if supplied) a string, number or `null`
 request `id`. Arrays, objects and booleans are invalid request IDs; an

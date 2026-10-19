@@ -308,6 +308,17 @@ public final class A2AManagementApi {
     private static String blank(String v){return v==null||v.isBlank()?null:v.trim();}
     private static GatewayResponse error(int s,String m){return GatewayResponse.json(s,JSON.createObjectNode().put("detail",m==null?"error":m).toString());}
     private static GatewayResponse unauthorized(String m){ObjectNode b=JSON.createObjectNode().put("detail",m==null?"Unauthorized":m);return new GatewayResponse(401,Map.of("content-type","application/json; charset=utf-8","www-authenticate","Bearer realm=\"clever-management\""),b.toString().getBytes(StandardCharsets.UTF_8));}
-    private static GatewayResponse jsonRpcError(int status,int code,String message,JsonNode id){ObjectNode b=JSON.createObjectNode();b.put("jsonrpc","2.0");ObjectNode e=b.putObject("error");e.put("code",code);e.put("message",message);if(id==null||id.isNull())b.putNull("id");else b.set("id",id.deepCopy());return GatewayResponse.json(status,b.toString());}
+    // Package-visible so the malformed-request response contract has a direct regression test.
+    static GatewayResponse jsonRpcError(int status, int code, String message, JsonNode id) {
+        ObjectNode body = JSON.createObjectNode().put("jsonrpc", "2.0");
+        ObjectNode error = body.putObject("error");
+        error.put("code", code);
+        error.put("message", message);
+        // JSON-RPC 2.0 requires id=null when the request ID cannot be identified.
+        // Invalid boolean/object/array IDs must never be echoed into the error envelope.
+        if (id == null || id.isNull() || (!id.isTextual() && !id.isNumber())) body.putNull("id");
+        else body.set("id", id.deepCopy());
+        return GatewayResponse.json(status, body.toString());
+    }
     private record Scope(Visibility visibility,String teamId,String ownerId){}
 }
