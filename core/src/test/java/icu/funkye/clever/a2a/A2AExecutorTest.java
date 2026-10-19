@@ -14,6 +14,7 @@ import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
+import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
@@ -284,6 +285,76 @@ class A2AExecutorTest {
         }
         assertThat(A2AManagementApi.parseInvokeBody(
                 "{}".getBytes(StandardCharsets.UTF_8)).isObject()).isTrue();
+    }
+
+    @Test
+    void strictInboundA2AJsonRejectsAmbiguousAndTrailingDocumentsBeforeDispatch() throws Exception {
+        AtomicInteger calls = new AtomicInteger();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/a2a", exchange -> {
+            try {
+                calls.incrementAndGet();
+                exchange.getRequestBody().readAllBytes();
+                exchange.sendResponseHeaders(200, -1);
+            } finally {
+                exchange.close();
+            }
+        });
+        server.start();
+        try {
+            A2AExecutor executor = new A2AExecutor(
+                    HttpClient.newHttpClient(), Duration.ofSeconds(2), 64 * 1024,
+                    new UpstreamTargetPolicy(Set.of("127.0.0.1"), false));
+            A2AAgentRecord agent = new A2AAgentRecord(
+                    "a1", "planner", "http://127.0.0.1:" + server.getAddress().getPort() + "/a2a",
+                    "jsonrpc", "1.0", null, List.of(), "none", null, List.of(),
+                    2_000L, true, Visibility.PUBLIC, null, null, 1, 1, 0);
+            GatewayRequest direct = new GatewayRequest(
+                    "POST", "/a2a/planner/jsonrpc", null, Map.of(), new byte[0], null);
+            GatewayRequest simplified = new GatewayRequest(
+                    "POST", "/a2a/planner/invoke", null, Map.of(), new byte[0], null);
+
+            for (String invalid : List.of(
+                    "{\"jsonrpc\":\"2.0\",\"method\":\"SendMessage\",\"method\":\"GetTask\",\"id\":7}",
+                    "{\"jsonrpc\":\"2.0\",\"method\":\"SendMessage\",\"id\":\"one\",\"id\":\"two\"}",
+                    "{\"jsonrpc\":\"2.0\",\"method\":\"SendMessage\",\"params\":{\"x\":1,\"x\":2},\"id\":7}",
+                    "{\"jsonrpc\":\"2.0\",\"method\":\"SendMessage\",\"id\":7} {}",
+                    "{\"jsonrpc\":\"2.0\",\"method\":\"SendMessage\",\"id\":7} garbage",
+                    "   ")) {
+                assertThatThrownBy(() -> executor.invokeJsonRpc(agent,
+                        A2AManagementApi.parseJsonRpcBody(invalid.getBytes(StandardCharsets.UTF_8)), direct))
+                        .as(invalid).isInstanceOf(IOException.class);
+                assertThat(calls).hasValue(0);
+            }
+
+            for (String invalid : List.of(
+                    "{\"method\":\"SendMessage\",\"method\":\"GetTask\",\"parameters\":{}}",
+                    "{\"method\":\"SendMessage\",\"parameters\":{\"x\":1,\"x\":2}}",
+                    "{\"method\":\"SendMessage\",\"parameters\":{}} []",
+                    "{\"method\":\"SendMessage\",\"parameters\":{}} trailing",
+                    "  ")) {
+                assertThatThrownBy(() -> executor.invokeEnvelope(agent,
+                        A2AManagementApi.parseInvokeBody(invalid.getBytes(StandardCharsets.UTF_8)), simplified))
+                        .as(invalid)
+                        .isInstanceOf(IllegalArgumentException.class)
+                        .hasMessage("A2A invoke body must be valid JSON");
+                assertThat(calls).hasValue(0);
+            }
+
+            JsonNode validRpc = A2AManagementApi.parseJsonRpcBody(
+                    " \n{\"jsonrpc\":\"2.0\",\"method\":\"SendMessage\",\"id\":42}\n "
+                            .getBytes(StandardCharsets.UTF_8));
+            assertThat(validRpc.path("id").asInt()).isEqualTo(42);
+            assertThat(executor.invokeJsonRpc(agent, validRpc, direct).status()).isEqualTo(200);
+            assertThat(calls).hasValue(1);
+
+            JsonNode validInvoke = A2AManagementApi.parseInvokeBody(
+                    "{\"parameters\":{\"query\":\"hello\"}}".getBytes(StandardCharsets.UTF_8));
+            assertThat(executor.invokeEnvelope(agent, validInvoke, simplified).status()).isEqualTo(200);
+            assertThat(calls).hasValue(2);
+        } finally {
+            server.stop(0);
+        }
     }
 
     @Test

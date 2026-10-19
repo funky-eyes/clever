@@ -1,7 +1,10 @@
 package icu.funkye.clever.a2a;
 
+import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.ObjectReader;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.auth.AuthService;
@@ -22,6 +25,7 @@ import icu.funkye.clever.servers.ServerRegistryService;
 import icu.funkye.clever.servers.ServerStore;
 import icu.funkye.clever.subscriptions.RegistryChangePublisher;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
@@ -35,6 +39,11 @@ import java.util.UUID;
 /** ContextForge v1.0.7-compatible A2A registration and invocation surface. */
 public final class A2AManagementApi {
     private static final ObjectMapper JSON = new ObjectMapper();
+    // Parsing must finish and reject ambiguous members before any agent HTTP dispatch.
+    // Restrict strict parsing to the two A2A invocation routes; management CRUD is unchanged.
+    private static final ObjectReader STRICT_A2A_REQUEST = JSON.readerFor(JsonNode.class)
+            .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+            .with(JsonParser.Feature.STRICT_DUPLICATE_DETECTION);
     private final A2AAgentStore store;
     private final AuthService auth;
     private final IdentityStore identities;
@@ -209,8 +218,8 @@ public final class A2AManagementApi {
         A2AAgentRecord agent = invokable(request);
         if (agent == null) return jsonRpcError(404, -32001, "A2A Agent not found with name: " + request.pathParam("name"), null);
         JsonNode body;
-        try { body = JSON.readTree(request.body()); }
-        catch (Exception e) { return jsonRpcError(400, -32700, "Parse error", null); }
+        try { body = parseJsonRpcBody(request.body()); }
+        catch (IOException e) { return jsonRpcError(400, -32700, "Parse error", null); }
         try { return executor.invokeJsonRpc(agent, body, request); }
         catch (IllegalArgumentException e) { return jsonRpcError(400, -32600, e.getMessage(), body == null ? null : body.get("id")); }
     }
@@ -297,11 +306,19 @@ public final class A2AManagementApi {
         if (value.isObject()) return value.deepCopy();
         ObjectNode wrapped = JSON.createObjectNode(); wrapped.put("value", value.asText()); return wrapped;
     }
-    // Malformed JSON is a client input error, not an upstream transport failure.
+    // A missing/empty document, duplicate members and trailing tokens are parse errors.
+    // The caller chooses its public error envelope; never echo an ambiguous request ID.
+    static JsonNode parseJsonRpcBody(byte[] bytes) throws IOException {
+        JsonNode parsed = STRICT_A2A_REQUEST.readValue(bytes);
+        if (parsed == null) throw new IOException("A2A JSON request body is empty");
+        return parsed;
+    }
+
+    // Simplified invokes return HTTP 400 rather than treating client JSON errors as upstream 502.
     static JsonNode parseInvokeBody(byte[] bytes) {
         try {
-            return JSON.readTree(bytes);
-        } catch (java.io.IOException e) {
+            return parseJsonRpcBody(bytes);
+        } catch (IOException e) {
             throw new IllegalArgumentException("A2A invoke body must be valid JSON", e);
         }
     }

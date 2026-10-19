@@ -189,8 +189,13 @@ omitted `id` remains a legal JSON-RPC notification. When supplied, `params`
 must be a JSON object or array; explicit `null` or a primitive is rejected
 before network dispatch, while omitting `params` remains valid. Malformed
 JSON sent to the simplified `/a2a/{name}/invoke` endpoint returns HTTP 400
-(client input error) rather than HTTP 502. Invalid requests do not reach
-the upstream agent.
+(client input error) rather than HTTP 502. Both A2A invocation routes reject
+duplicate JSON member names (including nested fields), trailing tokens and
+empty documents before contacting the agent. The direct
+`/a2a/{name}/jsonrpc` route uses JSON-RPC parse error `-32700` with
+`id: null` for these syntactically ambiguous bodies, but preserves
+`-32600` for a well-formed JSON document with an invalid request shape.
+Invalid requests do not reach the upstream agent.
 
 Clever owns the outbound A2A protocol headers `A2A-Version`, `Content-Type`
 and `Accept`. They cannot be overridden by configured passthrough headers,
