@@ -238,6 +238,16 @@ class A2AExecutorTest {
             assertThat(calls).hasValue(0);
 
             rpc.put("method", "SendMessage");
+            for (JsonNode invalidParams : List.of(
+                    JSON.nullNode(), JSON.getNodeFactory().booleanNode(false),
+                    JSON.getNodeFactory().numberNode(12), JSON.getNodeFactory().textNode("hello"))) {
+                rpc.set("params", invalidParams);
+                assertThatThrownBy(() -> executor.invokeJsonRpc(agent, rpc, incoming))
+                        .isInstanceOf(IllegalArgumentException.class)
+                        .hasMessageContaining("JSON-RPC params must be an object or array");
+                assertThat(calls).hasValue(0);
+            }
+            rpc.remove("params");
             int expected = 0;
             for (JsonNode validId : List.of(
                     JSON.getNodeFactory().textNode("valid-request"),
@@ -251,10 +261,29 @@ class A2AExecutorTest {
             rpc.remove("id");
             assertThat(executor.invokeJsonRpc(agent, rpc, incoming).status()).isEqualTo(200);
             assertThat(received.get().has("id")).isFalse();
-            assertThat(calls).hasValue(4);
+            assertThat(calls).hasValue(++expected);
+            for (JsonNode validParams : List.of(
+                    JSON.createObjectNode().put("query", "hello"), JSON.createArrayNode().add("hello"))) {
+                rpc.set("params", validParams);
+                assertThat(executor.invokeJsonRpc(agent, rpc, incoming).status()).isEqualTo(200);
+                assertThat(received.get().get("params")).isEqualTo(validParams);
+                assertThat(calls).hasValue(++expected);
+            }
         } finally {
             server.stop(0);
         }
+    }
+
+    @Test
+    void malformedSimplifiedInvokeJsonFailsAsClientInput() throws Exception {
+        for (String invalid : List.of("{", "[", "{not-json}")) {
+            assertThatThrownBy(() -> A2AManagementApi.parseInvokeBody(
+                    invalid.getBytes(StandardCharsets.UTF_8)))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessage("A2A invoke body must be valid JSON");
+        }
+        assertThat(A2AManagementApi.parseInvokeBody(
+                "{}".getBytes(StandardCharsets.UTF_8)).isObject()).isTrue();
     }
 
     @Test

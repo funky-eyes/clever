@@ -202,7 +202,7 @@ public final class A2AManagementApi {
     private GatewayResponse invoke(GatewayRequest request) throws Exception {
         A2AAgentRecord agent = invokable(request);
         if (agent == null) return error(404, "A2A agent not found");
-        return executor.invokeEnvelope(agent, JSON.readTree(request.body()), request);
+        return executor.invokeEnvelope(agent, parseInvokeBody(request.body()), request);
     }
 
     private GatewayResponse jsonrpc(GatewayRequest request) throws Exception {
@@ -297,6 +297,15 @@ public final class A2AManagementApi {
         if (value.isObject()) return value.deepCopy();
         ObjectNode wrapped = JSON.createObjectNode(); wrapped.put("value", value.asText()); return wrapped;
     }
+    // Malformed JSON is a client input error, not an upstream transport failure.
+    static JsonNode parseInvokeBody(byte[] bytes) {
+        try {
+            return JSON.readTree(bytes);
+        } catch (java.io.IOException e) {
+            throw new IllegalArgumentException("A2A invoke body must be valid JSON", e);
+        }
+    }
+
     private static ObjectNode body(GatewayRequest request) throws Exception { JsonNode n=JSON.readTree(request.body()); if(!(n instanceof ObjectNode o)) throw new IllegalArgumentException("JSON object body required"); return o; }
     private static String required(ObjectNode b,String f){String v=nullable(b,f);if(v==null)throw new IllegalArgumentException(f+" is required");return v;}
     private static String nullable(ObjectNode b,String f){JsonNode v=b.get(f);return v==null||v.isNull()||v.asText().isBlank()?null:v.asText();}

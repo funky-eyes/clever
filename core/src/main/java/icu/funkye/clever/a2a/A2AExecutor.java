@@ -157,7 +157,8 @@ public final class A2AExecutor {
             throw new IllegalArgumentException("JSON-RPC method must be a non-empty string");
         }
         JsonNode params = body.get("params");
-        if (params != null && !params.isObject() && !params.isArray() && !params.isNull()) {
+        // Omitted params are legal, but an explicit null is not a Structured value.
+        if (params != null && !params.isObject() && !params.isArray()) {
             throw new IllegalArgumentException("JSON-RPC params must be an object or array");
         }
         // JSON-RPC 2.0 request ids must be strings, numbers or null; notifications

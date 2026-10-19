@@ -180,8 +180,12 @@ IDs retain their original values. Before dispatch, the
 direct A2A JSON-RPC adapter requires textual `"jsonrpc": "2.0"`, a
 non-empty string `method`, and (if supplied) a string, number or `null`
 request `id`. Arrays, objects and booleans are invalid request IDs; an
-omitted `id` remains a legal JSON-RPC notification. Invalid requests do
-not reach the upstream agent.
+omitted `id` remains a legal JSON-RPC notification. When supplied, `params`
+must be a JSON object or array; explicit `null` or a primitive is rejected
+before network dispatch, while omitting `params` remains valid. Malformed
+JSON sent to the simplified `/a2a/{name}/invoke` endpoint returns HTTP 400
+(client input error) rather than HTTP 502. Invalid requests do not reach
+the upstream agent.
 
 Clever owns the outbound A2A protocol headers `A2A-Version`, `Content-Type`
 and `Accept`. They cannot be overridden by configured passthrough headers,
