@@ -192,7 +192,10 @@ header (optional parameters such as `charset=utf-8` are accepted); missing,
 duplicate or unsupported media types return HTTP 415 before mutation or dispatch.
 Create/update JSON is parsed with the same duplicate-field and trailing-token
 guards as invocation requests, so ambiguous `endpoint_url`, `auth_config`,
-visibility or other management fields fail with HTTP 400 before persistence. Malformed
+visibility or other management fields fail with HTTP 400 before persistence.
+String fields must be JSON strings; `timeout_ms` and a supplied optimistic
+concurrency `version` must be integral JSON numbers. Fractional values and
+string-to-number/number-to-string coercions are rejected rather than truncated. Malformed
 JSON sent to the simplified `/a2a/{name}/invoke` endpoint returns HTTP 400
 (client input error) rather than HTTP 502. Both A2A invocation routes reject
 duplicate JSON member names (including nested fields), trailing tokens and

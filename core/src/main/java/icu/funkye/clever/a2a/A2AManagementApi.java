@@ -166,7 +166,15 @@ public final class A2AManagementApi {
         }
         if (!hasJsonContentType(request)) return error(415, "Content-Type must be application/json");
         ObjectNode body = body(request);
-        if (body.has("version") && body.path("version").asLong(-1) != existing.version()) return error(409, "A2A agent version conflict");
+        if (body.has("version")) {
+            JsonNode suppliedVersion = body.get("version");
+            if (suppliedVersion == null || !suppliedVersion.isIntegralNumber() || !suppliedVersion.canConvertToLong()) {
+                throw new IllegalArgumentException("version must be an integer");
+            }
+            if (suppliedVersion.longValue() != existing.version()) {
+                return error(409, "A2A agent version conflict");
+            }
+        }
         Scope scope = scope(request.principal(), body, existing.visibility(), existing.teamId(), existing.ownerId(), "a2a.update");
         String name = body.has("name") ? required(body, "name") : existing.name();
         Optional<A2AAgentRecord> collision = store.findByName(name);
@@ -243,8 +251,16 @@ public final class A2AManagementApi {
 
     private Scope scope(Principal principal, ObjectNode body, Visibility current, String currentTeam, String currentOwner,
                         String permission) throws Exception {
-        Visibility visibility = body.has("visibility") ? Visibility.parse(body.path("visibility").asText())
-                : current == null ? Visibility.PUBLIC : current;
+        Visibility visibility;
+        if (body.has("visibility")) {
+            JsonNode suppliedVisibility = body.get("visibility");
+            if (suppliedVisibility == null || !suppliedVisibility.isTextual()) {
+                throw new IllegalArgumentException("visibility must be a string");
+            }
+            visibility = Visibility.parse(suppliedVisibility.textValue());
+        } else {
+            visibility = current == null ? Visibility.PUBLIC : current;
+        }
         String teamId = body.has("team_id") ? nullable(body, "team_id") : currentTeam;
         String ownerId = body.has("owner_id") || body.has("owner_email") ? owner(body, currentOwner) : currentOwner;
         if (visibility == Visibility.PRIVATE && ownerId == null) ownerId = principal.subject();
@@ -310,7 +326,12 @@ public final class A2AManagementApi {
         JsonNode value = body.has("auth_config") ? body.get("auth_config") : body.get("auth_value");
         if (value == null || value.isNull()) return null;
         if (value.isObject()) return value.deepCopy();
-        ObjectNode wrapped = JSON.createObjectNode(); wrapped.put("value", value.asText()); return wrapped;
+        if (!value.isTextual()) {
+            throw new IllegalArgumentException("auth_config must be an object or string");
+        }
+        ObjectNode wrapped = JSON.createObjectNode();
+        wrapped.put("value", value.textValue());
+        return wrapped;
     }
     private static boolean hasJsonContentType(GatewayRequest request) {
         List<String> values = request.headerValues("content-type");
@@ -352,11 +373,28 @@ public final class A2AManagementApi {
     }
 
     private static ObjectNode body(GatewayRequest request) { return parseManagementBody(request.body()); }
-    private static String required(ObjectNode b,String f){String v=nullable(b,f);if(v==null)throw new IllegalArgumentException(f+" is required");return v;}
-    private static String nullable(ObjectNode b,String f){JsonNode v=b.get(f);return v==null||v.isNull()||v.asText().isBlank()?null:v.asText();}
+    private static String required(ObjectNode b, String f) {
+        String value = nullable(b, f);
+        if (value == null) throw new IllegalArgumentException(f + " is required");
+        return value;
+    }
+
+    private static String nullable(ObjectNode b, String f) {
+        JsonNode value = b.get(f);
+        if (value == null || value.isNull()) return null;
+        if (!value.isTextual()) throw new IllegalArgumentException(f + " must be a string");
+        String text = value.textValue();
+        return text.isBlank() ? null : text;
+    }
     private static String text(ObjectNode b,String f,String d){String v=nullable(b,f);return v==null?d:v;}
     private static boolean bool(ObjectNode b,String f,boolean d){JsonNode v=b.get(f);if(v==null||v.isNull())return d;if(!v.isBoolean())throw new IllegalArgumentException(f+" must be boolean");return v.asBoolean();}
-    private static Long positiveLong(JsonNode v){if(v==null||v.isNull())return null;if(!v.canConvertToLong()||v.asLong()<=0)throw new IllegalArgumentException("timeout_ms must be positive");return v.asLong();}
+    private static Long positiveLong(JsonNode value) {
+        if (value == null || value.isNull()) return null;
+        if (!value.isIntegralNumber() || !value.canConvertToLong() || value.longValue() <= 0) {
+            throw new IllegalArgumentException("timeout_ms must be a positive integer");
+        }
+        return value.longValue();
+    }
     private static List<String> strings(JsonNode v,String f){if(v==null||v.isNull())return List.of();if(!v.isArray())throw new IllegalArgumentException(f+" must be an array");ArrayList<String> out=new ArrayList<>();for(JsonNode n:v){if(!n.isTextual()||n.asText().isBlank())throw new IllegalArgumentException(f+" must contain non-empty strings");out.add(n.asText().trim());}return List.copyOf(out);}
     private static boolean boolQuery(GatewayRequest r,String f,boolean d){String v=r.queryParam(f);return v==null?d:Boolean.parseBoolean(v);}
     private static String blank(String v){return v==null||v.isBlank()?null:v.trim();}

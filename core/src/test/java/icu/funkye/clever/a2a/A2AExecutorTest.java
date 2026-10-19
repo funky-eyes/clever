@@ -360,6 +360,27 @@ class A2AExecutorTest {
                 .hasMessageContaining("valid JSON");
         assertThat(updates).hasValue(0);
 
+        for (String invalid : List.of(
+                "{\"name\":42,\"endpoint_url\":\"http://127.0.0.1:1234/a2a\",\"visibility\":\"public\"}",
+                "{\"name\":\"fractional-timeout\",\"endpoint_url\":\"http://127.0.0.1:1234/a2a\",\"timeout_ms\":1500.75,\"visibility\":\"public\"}",
+                "{\"name\":\"string-timeout\",\"endpoint_url\":\"http://127.0.0.1:1234/a2a\",\"timeout_ms\":\"1500\",\"visibility\":\"public\"}",
+                "{\"name\":\"bad-auth\",\"endpoint_url\":\"http://127.0.0.1:1234/a2a\",\"auth_config\":[],\"visibility\":\"public\"}",
+                "{\"name\":\"bad-visibility\",\"endpoint_url\":\"http://127.0.0.1:1234/a2a\",\"visibility\":true}")) {
+            assertThatThrownBy(() -> api.create(managementRequest("POST", "/a2a", Map.of(),
+                    Map.of("content-type", List.of("application/json")), invalid)))
+                    .isInstanceOf(IllegalArgumentException.class);
+            assertThat(creates).hasValue(0);
+        }
+        for (String invalid : List.of(
+                "{\"version\":\"0\",\"description\":\"updated\"}",
+                "{\"timeout_ms\":1000.5}",
+                "{\"visibility\":true}")) {
+            assertThatThrownBy(() -> api.update(managementRequest("PUT", "/a2a/a1", Map.of("id", "a1"),
+                    Map.of("content-type", List.of("application/json")), invalid)))
+                    .isInstanceOf(IllegalArgumentException.class);
+            assertThat(updates).hasValue(0);
+        }
+
         assertThat(A2AManagementApi.parseManagementBody(
                 "{\"name\":\"one\",\"nested\":{\"items\":[1,2]}}".getBytes(StandardCharsets.UTF_8))
                 .path("nested").path("items").size()).isEqualTo(2);
