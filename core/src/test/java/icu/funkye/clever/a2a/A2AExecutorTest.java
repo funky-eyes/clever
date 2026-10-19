@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sun.net.httpserver.HttpServer;
+import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.observability.SpanData;
 import icu.funkye.clever.observability.TelemetryTracer;
@@ -285,6 +286,88 @@ class A2AExecutorTest {
         }
         assertThat(A2AManagementApi.parseInvokeBody(
                 "{}".getBytes(StandardCharsets.UTF_8)).isObject()).isTrue();
+    }
+
+    @Test
+    void a2aInvocationRoutesRequireOneApplicationJsonContentTypeBeforeDispatch() throws Exception {
+        AtomicInteger calls = new AtomicInteger();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/a2a", exchange -> {
+            try {
+                calls.incrementAndGet();
+                exchange.getRequestBody().readAllBytes();
+                exchange.sendResponseHeaders(200, -1);
+            } finally {
+                exchange.close();
+            }
+        });
+        server.start();
+        try {
+            UpstreamTargetPolicy targets = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
+            A2AExecutor executor = new A2AExecutor(
+                    HttpClient.newHttpClient(), Duration.ofSeconds(2), 64 * 1024, targets);
+            A2AAgentRecord agent = new A2AAgentRecord(
+                    "a1", "planner", "http://127.0.0.1:" + server.getAddress().getPort() + "/a2a",
+                    "jsonrpc", "1.0", null, List.of(), "none", null, List.of(),
+                    2_000L, true, Visibility.PUBLIC, null, null, 1, 1, 0);
+            A2AManagementApi api = new A2AManagementApi(fixedStore(agent), null, null, null, executor, targets);
+
+            List<Map<String, List<String>>> invalidHeaders = List.of(
+                    Map.of(),
+                    Map.of("content-type", List.of("text/plain")),
+                    Map.of("content-type", List.of("application/jsonp")),
+                    Map.of("content-type", List.of("application/json, text/plain")),
+                    Map.of("content-type", List.of("application/json", "text/plain")));
+            for (Map<String, List<String>> headers : invalidHeaders) {
+                GatewayResponse invoke = api.invoke(routeRequest("invoke", headers, "{\"parameters\":{}}"));
+                assertThat(invoke.status()).isEqualTo(415);
+                assertThat(JSON.readTree(invoke.body()).path("detail").asText())
+                        .isEqualTo("Content-Type must be application/json");
+
+                GatewayResponse jsonrpc = api.jsonrpc(routeRequest(
+                        "jsonrpc", headers, "{\"jsonrpc\":\"2.0\",\"method\":\"SendMessage\",\"id\":7}"));
+                JsonNode error = JSON.readTree(jsonrpc.body());
+                assertThat(jsonrpc.status()).isEqualTo(415);
+                assertThat(error.path("error").path("code").asInt()).isEqualTo(-32600);
+                assertThat(error.get("id").isNull()).isTrue();
+                assertThat(calls).hasValue(0);
+            }
+
+            Map<String, List<String>> validHeaders = Map.of(
+                    "Content-Type", List.of("application/json; charset=utf-8"));
+            assertThat(api.invoke(routeRequest("invoke", validHeaders, "{\"parameters\":{}}")).status())
+                    .isEqualTo(200);
+            assertThat(calls).hasValue(1);
+            assertThat(api.jsonrpc(routeRequest(
+                    "jsonrpc", validHeaders, "{\"jsonrpc\":\"2.0\",\"method\":\"SendMessage\",\"id\":7}")).status())
+                    .isEqualTo(200);
+            assertThat(calls).hasValue(2);
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    private static GatewayRequest routeRequest(String route, Map<String, List<String>> headers, String body) {
+        return new GatewayRequest("POST", "/a2a/planner/" + route, null, headers,
+                body.getBytes(StandardCharsets.UTF_8), new InetSocketAddress("127.0.0.1", 1),
+                Map.of("name", "planner"), Principal.bootstrap());
+    }
+
+    private static A2AAgentStore fixedStore(A2AAgentRecord agent) {
+        return new A2AAgentStore() {
+            @Override public List<A2AAgentRecord> list(boolean includeInactive) { return List.of(agent); }
+            @Override public java.util.Optional<A2AAgentRecord> get(String id) {
+                return agent.id().equals(id) ? java.util.Optional.of(agent) : java.util.Optional.empty();
+            }
+            @Override public java.util.Optional<A2AAgentRecord> findByName(String name) {
+                return agent.name().equals(name) ? java.util.Optional.of(agent) : java.util.Optional.empty();
+            }
+            @Override public A2AAgentRecord create(A2AAgentRecord value) { throw new UnsupportedOperationException(); }
+            @Override public A2AAgentRecord update(A2AAgentRecord value, long expectedVersion) {
+                throw new UnsupportedOperationException();
+            }
+            @Override public boolean delete(String id) { return false; }
+        };
     }
 
     @Test

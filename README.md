@@ -187,7 +187,9 @@ non-empty string `method`, and (if supplied) a string, number or `null`
 request `id`. Arrays, objects and booleans are invalid request IDs; an
 omitted `id` remains a legal JSON-RPC notification. When supplied, `params`
 must be a JSON object or array; explicit `null` or a primitive is rejected
-before network dispatch, while omitting `params` remains valid. Malformed
+before network dispatch, while omitting `params` remains valid. Both A2A invocation routes require exactly one `Content-Type: application/json`
+header (optional parameters such as `charset=utf-8` are accepted); missing,
+duplicate or unsupported media types return HTTP 415 before dispatch. Malformed
 JSON sent to the simplified `/a2a/{name}/invoke` endpoint returns HTTP 400
 (client input error) rather than HTTP 502. Both A2A invocation routes reject
 duplicate JSON member names (including nested fields), trailing tokens and

@@ -208,15 +208,19 @@ public final class A2AManagementApi {
         return GatewayResponse.json(200, JSON.createObjectNode().put("message", "A2A agent deleted successfully").toString());
     }
 
-    private GatewayResponse invoke(GatewayRequest request) throws Exception {
+    GatewayResponse invoke(GatewayRequest request) throws Exception {
         A2AAgentRecord agent = invokable(request);
         if (agent == null) return error(404, "A2A agent not found");
+        if (!hasJsonContentType(request)) return error(415, "Content-Type must be application/json");
         return executor.invokeEnvelope(agent, parseInvokeBody(request.body()), request);
     }
 
-    private GatewayResponse jsonrpc(GatewayRequest request) throws Exception {
+    GatewayResponse jsonrpc(GatewayRequest request) throws Exception {
         A2AAgentRecord agent = invokable(request);
         if (agent == null) return jsonRpcError(404, -32001, "A2A Agent not found with name: " + request.pathParam("name"), null);
+        if (!hasJsonContentType(request)) {
+            return jsonRpcError(415, -32600, "Content-Type must be application/json", null);
+        }
         JsonNode body;
         try { body = parseJsonRpcBody(request.body()); }
         catch (IOException e) { return jsonRpcError(400, -32700, "Parse error", null); }
@@ -306,6 +310,15 @@ public final class A2AManagementApi {
         if (value.isObject()) return value.deepCopy();
         ObjectNode wrapped = JSON.createObjectNode(); wrapped.put("value", value.asText()); return wrapped;
     }
+    private static boolean hasJsonContentType(GatewayRequest request) {
+        List<String> values = request.headerValues("content-type");
+        if (values.size() != 1 || values.getFirst() == null) return false;
+        String value = values.getFirst().trim();
+        int parameterStart = value.indexOf(';');
+        String mediaType = (parameterStart < 0 ? value : value.substring(0, parameterStart)).trim();
+        return "application/json".equalsIgnoreCase(mediaType);
+    }
+
     // A missing/empty document, duplicate members and trailing tokens are parse errors.
     // The caller chooses its public error envelope; never echo an ambiguous request ID.
     static JsonNode parseJsonRpcBody(byte[] bytes) throws IOException {
