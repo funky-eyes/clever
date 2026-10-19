@@ -188,6 +188,90 @@ class A2AExecutorTest {
     }
 
     @Test
+    void configuredA2AAuthCannotCollideWithPassthroughOrCoerceCredentials() throws Exception {
+        AtomicInteger calls = new AtomicInteger();
+        AtomicReference<List<String>> seenKey = new AtomicReference<>();
+        AtomicReference<List<String>> seenTenant = new AtomicReference<>();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/a2a", exchange -> {
+            try {
+                calls.incrementAndGet();
+                seenKey.set(exchange.getRequestHeaders().get("X-API-Key"));
+                seenTenant.set(exchange.getRequestHeaders().get("X-Tenant"));
+                exchange.getRequestBody().readAllBytes();
+                exchange.sendResponseHeaders(200, -1);
+            } finally {
+                exchange.close();
+            }
+        });
+        server.start();
+        try {
+            A2AExecutor executor = new A2AExecutor(
+                    HttpClient.newHttpClient(), Duration.ofSeconds(5), 64 * 1024,
+                    new UpstreamTargetPolicy(Set.of("127.0.0.1"), false));
+            String endpoint = "http://127.0.0.1:" + server.getAddress().getPort() + "/a2a";
+            GatewayRequest incoming = new GatewayRequest(
+                    "POST", "/a2a/planner/jsonrpc", null,
+                    Map.of("x-api-key", List.of("caller-injected"), "x-tenant", List.of("tenant-a")),
+                    new byte[0], null);
+            ObjectNode jsonrpc = JSON.createObjectNode().put("jsonrpc", "2.0")
+                    .put("method", "SendMessage").put("id", "request");
+            ObjectNode validConfig = JSON.createObjectNode().put("header", "X-API-Key").put("value", "server-secret");
+
+            for (String passthrough : List.of("X-API-Key", "x-api-key")) {
+                A2AAgentRecord conflict = new A2AAgentRecord(
+                        "a1", "planner", endpoint, "jsonrpc", "1.0", null,
+                        List.of(passthrough, "X-Tenant"), "api_key", validConfig,
+                        List.of(), 2_000L, true, Visibility.PUBLIC, null, null, 1, 1, 0);
+                assertThatThrownBy(() -> executor.invokeJsonRpc(conflict, jsonrpc, incoming))
+                        .isInstanceOf(IllegalArgumentException.class)
+                        .hasMessageContaining("conflicts with passthrough header");
+                assertThat(calls).hasValue(0);
+            }
+
+            for (String reserved : List.of("X-Vault-Tokens", "traceparent", "TraceState")) {
+                ObjectNode config = JSON.createObjectNode().put("header", reserved).put("value", "secret");
+                A2AAgentRecord invalid = new A2AAgentRecord(
+                        "a1", "planner", endpoint, "jsonrpc", "1.0", null,
+                        List.of(), "api_key", config, List.of(), 2_000L, true,
+                        Visibility.PUBLIC, null, null, 1, 1, 0);
+                assertThatThrownBy(() -> executor.invokeJsonRpc(invalid, jsonrpc, incoming))
+                        .isInstanceOf(IllegalArgumentException.class)
+                        .hasMessageContaining("A2A api_key header is not allowed");
+                assertThat(calls).hasValue(0);
+            }
+
+            List<String> types = List.of("bearer", "basic", "api_key");
+            List<ObjectNode> badConfigs = List.of(
+                    JSON.createObjectNode().put("token", true),
+                    JSON.createObjectNode().put("username", 12).put("password", "secret"),
+                    JSON.createObjectNode().put("header", "X-API-Key").put("value", 42));
+            for (int i = 0; i < types.size(); i++) {
+                A2AAgentRecord invalid = new A2AAgentRecord(
+                        "a1", "planner", endpoint, "jsonrpc", "1.0", null,
+                        List.of(), types.get(i), badConfigs.get(i), List.of(), 2_000L, true,
+                        Visibility.PUBLIC, null, null, 1, 1, 0);
+                assertThatThrownBy(() -> executor.invokeJsonRpc(invalid, jsonrpc, incoming))
+                        .isInstanceOf(IllegalArgumentException.class)
+                        .hasMessageContaining("A2A auth_config")
+                        .hasMessageContaining("must be a string");
+                assertThat(calls).hasValue(0);
+            }
+
+            A2AAgentRecord valid = new A2AAgentRecord(
+                    "a1", "planner", endpoint, "jsonrpc", "1.0", null,
+                    List.of("X-Tenant"), "api_key", validConfig, List.of(), 2_000L, true,
+                    Visibility.PUBLIC, null, null, 1, 1, 0);
+            assertThat(executor.invokeJsonRpc(valid, jsonrpc, incoming).status()).isEqualTo(200);
+            assertThat(seenKey.get()).containsExactly("server-secret");
+            assertThat(seenTenant.get()).containsExactly("tenant-a");
+            assertThat(calls).hasValue(1);
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
     void jsonRpcFieldTypesFailBeforeNetworkAndValidRequestIdsRemainSupported() throws Exception {
         AtomicInteger calls = new AtomicInteger();
         AtomicReference<JsonNode> received = new AtomicReference<>();

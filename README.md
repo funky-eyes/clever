@@ -208,9 +208,14 @@ Invalid requests do not reach the upstream agent.
 Clever owns the outbound A2A protocol headers `A2A-Version`, `Content-Type`
 and `Accept`. They cannot be overridden by configured passthrough headers,
 Agent plugin header transformations or an `api_key` authentication header.
-An API key configured under any of these reserved names is rejected before
-the A2A HTTP request; other explicitly allowlisted passthrough fields remain
-supported. Configured passthrough field names are case-insensitive:
+An API key configured under any of these reserved names, tracing headers
+(`traceparent`/`tracestate`) or `X-Vault-Tokens` is rejected before
+the A2A HTTP request. API-key headers must also be distinct (case-insensitively)
+from every configured passthrough header, preventing caller/plugin values
+from sharing the credential field. Bearer, Basic and API-key credential values
+must be JSON strings; numeric/boolean credentials are never coerced into
+secrets. Other explicitly allowlisted passthrough fields remain supported.
+Configured passthrough field names are case-insensitive:
 duplicate allowlist spellings such as `X-Tenant` and `x-tenant` forward
 only once. Agent plugins that supply conflicting case-variant header keys
 are rejected before network dispatch instead of allowing nondeterministic

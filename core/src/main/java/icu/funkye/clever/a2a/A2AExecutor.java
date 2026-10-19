@@ -240,9 +240,20 @@ public final class A2AExecutor {
                 String name = firstText(config, "header", "name", "header_name");
                 String value = firstText(config, "value", "api_key", "key");
                 if (name == null || value == null) throw new IllegalStateException("A2A api_key auth requires header/name and value");
-                String lower = name.toLowerCase(Locale.ROOT);
-                if (BLOCKED_PASSTHROUGH.contains(lower) && !"authorization".equals(lower)) {
+                String lower = name.trim().toLowerCase(Locale.ROOT);
+                // Never put a configured credential into adapter-owned, tracing or vault headers.
+                if ((BLOCKED_PASSTHROUGH.contains(lower) && !"authorization".equals(lower))
+                        || "x-vault-tokens".equals(lower)
+                        || "traceparent".equals(lower) || "tracestate".equals(lower)) {
                     throw new IllegalArgumentException("A2A api_key header is not allowed: " + name);
+                }
+                // A caller/plugin can control a passthrough value. It must never share
+                // an HTTP field with the configured API key (even with different casing).
+                for (String passthrough : agent.passthroughHeaders()) {
+                    if (passthrough != null && lower.equals(passthrough.trim().toLowerCase(Locale.ROOT))) {
+                        throw new IllegalArgumentException(
+                                "A2A api_key header conflicts with passthrough header: " + name);
+                    }
                 }
                 builder.header(name, value);
             }
@@ -292,7 +303,11 @@ public final class A2AExecutor {
     private static String firstText(JsonNode node, String... names) {
         for (String name : names) {
             JsonNode value = node.get(name);
-            if (value != null && value.isValueNode() && !value.asText().isBlank()) return value.asText();
+            if (value == null || value.isNull()) continue;
+            if (!value.isTextual()) {
+                throw new IllegalArgumentException("A2A auth_config " + name + " must be a string");
+            }
+            if (!value.textValue().isBlank()) return value.textValue();
         }
         return null;
     }
