@@ -161,7 +161,7 @@ class RegistryA2APluginE2ETest {
                 String mode = responseMode.get();
                 switch (mode) {
                     case "valid", "wrong-id", "wrong-version", "numeric-version", "wrong-media",
-                            "missing-media", "trailing-json", "trailing-garbage", "both" -> {
+                            "missing-media", "duplicate-field", "trailing-json", "trailing-garbage", "both" -> {
                         reply.putObject("result").put("ok", true);
                         if ("wrong-id".equals(mode)) reply.put("id", "unrelated-task");
                         if ("wrong-version".equals(mode)) reply.put("jsonrpc", "1.0");
@@ -181,6 +181,9 @@ class RegistryA2APluginE2ETest {
                     case "html" -> "<html>bad gateway</html>";
                     case "http-error" -> "upstream temporarily unavailable";
                     case "http-redirect" -> "redirect refused";
+                    case "duplicate-field" -> "{\"jsonrpc\":\"2.0\",\"id\":\""
+                            + requestBody.path("id").asText()
+                            + "\",\"result\":{\"ok\":true},\"result\":{\"ok\":false}}";
                     case "trailing-json" -> reply + " {}";
                     case "trailing-garbage" -> reply + " unexpected";
                     default -> reply.toString();
@@ -234,7 +237,7 @@ class RegistryA2APluginE2ETest {
                 int expectedCalls = 4;
                 for (String invalid : List.of(
                         "wrong-id", "wrong-version", "numeric-version", "wrong-media", "missing-media",
-                        "trailing-json", "trailing-garbage", "both", "bad-error", "no-outcome", "html")) {
+                        "duplicate-field", "trailing-json", "trailing-garbage", "both", "bad-error", "no-outcome", "html")) {
                     responseMode.set(invalid);
                     assertThatThrownBy(() -> service.callTool("a2a_planner", toolCall, request()))
                             .as(invalid)

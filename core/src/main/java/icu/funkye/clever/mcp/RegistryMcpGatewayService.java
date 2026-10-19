@@ -3,6 +3,7 @@ package icu.funkye.clever.mcp;
 import icu.funkye.clever.a2a.A2AAgentRecord;
 import icu.funkye.clever.a2a.A2AAgentStore;
 import icu.funkye.clever.a2a.A2AExecutor;
+import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -50,7 +51,8 @@ import java.util.Set;
 public final class RegistryMcpGatewayService implements McpGatewayService, AppBridgeScopedMcpService {
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final ObjectReader STRICT_A2A_JSON = JSON.readerFor(JsonNode.class)
-            .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+            .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+            .with(JsonParser.Feature.STRICT_DUPLICATE_DETECTION);
     private static final BoundedJsonSchemaValidator LOCAL_SCHEMA_VALIDATOR = new BoundedJsonSchemaValidator();
     private final RegistryStore store;
     private final McpUpstreamClient upstream;
