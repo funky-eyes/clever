@@ -465,6 +465,39 @@ class A2AExecutorTest {
             assertThat(updates).hasValue(0);
         }
 
+        // Registration/update must reuse outbound authentication validation before
+        // any store write; disabled agents are validated as well.
+        String authBase = "{\"name\":\"invalid-auth\",\"endpoint_url\":\"http://127.0.0.1:1234/a2a\",";
+        for (String authFields : List.of(
+                "\"auth_type\":\"bearer\"",
+                "\"auth_type\":\"bearer\",\"auth_config\":{\"token\":false}",
+                "\"auth_type\":\"basic\",\"auth_config\":{\"username\":\"somebody\"}",
+                "\"auth_type\":\"api_key\",\"auth_config\":{\"header\":\"Content-Type\",\"value\":\"secret\"}",
+                "\"auth_type\":\"api_key\",\"auth_config\":{\"header\":\"traceparent\",\"value\":\"secret\"}",
+                "\"auth_type\":\"api_key\",\"auth_config\":{\"header\":\"X-Tenant\",\"value\":\"secret\"},\"passthrough_headers\":[\"x-tenant\"]",
+                "\"auth_type\":\"api_key\",\"auth_config\":{\"header\":\"Bad Header\",\"value\":\"secret\"}",
+                "\"auth_type\":\"api_key\",\"auth_config\":{\"header\":\"X-API-Key\",\"value\":42}",
+                "\"auth_type\":\"unsupported\",\"auth_config\":{\"value\":\"secret\"}")) {
+            String invalid = authBase + authFields + ",\"enabled\":false}";
+            assertThatThrownBy(() -> api.create(managementRequest(
+                    "POST", "/a2a", Map.of(), Map.of("content-type", List.of("application/json")), invalid)))
+                    .as(authFields).isInstanceOf(IllegalArgumentException.class);
+            assertThat(creates).hasValue(0);
+        }
+
+        for (String invalid : List.of(
+                "{\"auth_type\":\"bearer\"}",
+                "{\"auth_type\":\"bearer\",\"auth_config\":{\"token\":true}}",
+                "{\"auth_type\":\"basic\",\"auth_config\":{\"username\":\"somebody\"}}",
+                "{\"auth_type\":\"api_key\",\"auth_config\":{\"header\":\"X-API-Key\",\"value\":\"secret\"},\"passthrough_headers\":[\"x-api-key\"]}",
+                "{\"auth_type\":\"unsupported\",\"auth_config\":{\"value\":\"secret\"}}")) {
+            assertThatThrownBy(() -> api.update(managementRequest(
+                    "PUT", "/a2a/a1", Map.of("id", "a1"),
+                    Map.of("content-type", List.of("application/json")), invalid)))
+                    .as(invalid).isInstanceOf(IllegalArgumentException.class);
+            assertThat(updates).hasValue(0);
+        }
+
         assertThat(A2AManagementApi.parseManagementBody(
                 "{\"name\":\"one\",\"nested\":{\"items\":[1,2]}}".getBytes(StandardCharsets.UTF_8))
                 .path("nested").path("items").size()).isEqualTo(2);
@@ -475,6 +508,28 @@ class A2AExecutorTest {
         assertThat(api.update(managementRequest("PUT", "/a2a/a1", Map.of("id", "a1"),
                 Map.of("content-type", List.of("application/json")), updateBody)).status()).isEqualTo(200);
         assertThat(updates).hasValue(1);
+
+        String validBearerCreate = "{\"name\":\"bearer-agent\","
+                + "\"endpoint_url\":\"http://127.0.0.1:1234/a2a\","
+                + "\"auth_type\":\"bearer\",\"auth_config\":{\"token\":\"server-secret\"}}";
+        GatewayResponse validBearer = api.create(managementRequest(
+                "POST", "/a2a", Map.of(), Map.of("content-type", List.of("application/json")),
+                validBearerCreate));
+        assertThat(validBearer.status()).isEqualTo(201);
+        assertThat(creates).hasValue(2);
+        assertThat(new String(validBearer.body(), StandardCharsets.UTF_8))
+                .doesNotContain("server-secret");
+
+        String validApiKeyUpdate = "{\"auth_type\":\"api_key\","
+                + "\"auth_config\":{\"header\":\"X-API-Key\",\"value\":\"server-secret\"},"
+                + "\"passthrough_headers\":[\"X-Tenant\"]}";
+        GatewayResponse validApiKey = api.update(managementRequest(
+                "PUT", "/a2a/a1", Map.of("id", "a1"),
+                Map.of("content-type", List.of("application/json")), validApiKeyUpdate));
+        assertThat(validApiKey.status()).isEqualTo(200);
+        assertThat(updates).hasValue(2);
+        assertThat(new String(validApiKey.body(), StandardCharsets.UTF_8))
+                .doesNotContain("server-secret");
     }
 
     private static GatewayRequest managementRequest(

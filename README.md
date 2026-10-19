@@ -214,7 +214,11 @@ the A2A HTTP request. API-key headers must also be distinct (case-insensitively)
 from every configured passthrough header, preventing caller/plugin values
 from sharing the credential field. Bearer, Basic and API-key credential values
 must be JSON strings; numeric/boolean credentials are never coerced into
-secrets. Other explicitly allowlisted passthrough fields remain supported.
+secrets. A2A create/update validate the final configured authentication and
+passthrough-header policy **before** storage or notifications, including for
+disabled agents. Missing/invalid credentials, reserved/overlapping or malformed
+API-key header names and invalid header values fail with HTTP 400 rather than
+persisting an agent that only fails on invocation. Other explicitly allowlisted passthrough fields remain supported.
 Configured passthrough field names are case-insensitive:
 duplicate allowlist spellings such as `X-Tenant` and `x-tenant` forward
 only once. Agent plugins that supply conflicting case-variant header keys

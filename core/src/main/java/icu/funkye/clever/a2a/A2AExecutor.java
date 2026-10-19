@@ -218,6 +218,30 @@ public final class A2AExecutor {
         }
     }
 
+    /**
+     * Reuse exactly the runtime authentication/header policy at registration time,
+     * without opening a connection or committing the agent. HttpClient validates
+     * header syntax on builder.header(), so invalid names/values also fail early.
+     */
+    static void validateConfiguredAuth(A2AAgentRecord agent) {
+        try {
+            applyConfiguredAuth(HttpRequest.newBuilder(), agent);
+        } catch (IllegalStateException invalid) {
+            // Malformed user-supplied management settings are HTTP 400, not a
+            // resource-state conflict (409).
+            throw new IllegalArgumentException(invalid.getMessage(), invalid);
+        } catch (IllegalArgumentException invalid) {
+            String message = invalid.getMessage();
+            if (message != null && (message.startsWith("A2A ")
+                    || message.startsWith("Unsupported A2A "))) {
+                throw invalid;
+            }
+            // JDK header exceptions can include the supplied header value.
+            // Do not echo an API key or bearer token through management errors.
+            throw new IllegalArgumentException("A2A authentication header is invalid", invalid);
+        }
+    }
+
     private static void applyConfiguredAuth(HttpRequest.Builder builder, A2AAgentRecord agent) {
         String type = agent.authType() == null ? "" : agent.authType().trim().toLowerCase(Locale.ROOT);
         JsonNode config = agent.authConfig();

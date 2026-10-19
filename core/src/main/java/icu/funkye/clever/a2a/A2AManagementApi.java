@@ -151,6 +151,7 @@ public final class A2AManagementApi {
                 nullable(body, "auth_type"), authConfig(body), strings(body.get("tags"), "tags"),
                 positiveLong(body.get("timeout_ms")), bool(body, "enabled", bool(body, "is_active", true)),
                 scope.visibility(), scope.teamId(), scope.ownerId(), now, now, 0);
+        A2AExecutor.validateConfiguredAuth(candidate);
         boolean transactionalNotification = changes != null && store.supportsTransactionalNotifications();
         A2AAgentRecord created = transactionalNotification
                 ? store.createAndEnqueueNotification(candidate)
@@ -194,6 +195,7 @@ public final class A2AManagementApi {
                 body.has("timeout_ms") ? positiveLong(body.get("timeout_ms")) : existing.timeoutMs(),
                 bool(body, "enabled", existing.enabled()), scope.visibility(), scope.teamId(), scope.ownerId(),
                 existing.createdAt(), System.currentTimeMillis(), existing.version());
+        A2AExecutor.validateConfiguredAuth(candidate);
         boolean transactionalNotification = changes != null && store.supportsTransactionalNotifications();
         A2AAgentRecord updated = transactionalNotification
                 ? store.updateAndEnqueueNotification(candidate, existing.version())
