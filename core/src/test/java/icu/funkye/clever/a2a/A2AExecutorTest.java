@@ -656,6 +656,69 @@ class A2AExecutorTest {
             assertThat(updates).hasValue(updatesBeforeInvalid);
             assertThat(records.getFirst().enabled()).isTrue();
         }
+
+        // Bad protocol versions and invalid passthrough field names must fail
+        // at registration/update, not on the first live A2A HTTP dispatch.
+        int writesBeforeTransportValidation = updates.get();
+        int createsBeforeTransportValidation = creates.get();
+        for (String badVersion : List.of(
+                "\"1.bad\"", "\"vone\"", "\"1.0-beta\"", "\"1.0.0.0\"",
+                "\"1\\r\\nInjected: yes\"", "\"2147483648.0\"")) {
+            String newRecord = "{\"name\":\"invalid-version\","
+                    + "\"endpoint_url\":\"http://127.0.0.1:1234/a2a\","
+                    + "\"protocol_version\":" + badVersion + "}";
+            assertThatThrownBy(() -> api.create(managementRequest(
+                    "POST", "/a2a", Map.of(),
+                    Map.of("content-type", List.of("application/json")), newRecord)))
+                    .as(badVersion).isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("protocol_version");
+            assertThatThrownBy(() -> api.update(managementRequest(
+                    "PUT", "/a2a/a1", Map.of("id", "a1"),
+                    Map.of("content-type", List.of("application/json")),
+                    "{\"protocol_version\":" + badVersion + "}")))
+                    .as(badVersion).isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("protocol_version");
+            assertThat(creates).hasValue(createsBeforeTransportValidation);
+            assertThat(updates).hasValue(writesBeforeTransportValidation);
+        }
+        for (String badHeaderList : List.of(
+                "[\"Bad Header\"]", "[\"X-User:\"]", "[\"X-Name/With-Slash\"]",
+                "[\"X-Custom\\r\\nInjected\"]")) {
+            String newRecord = "{\"name\":\"invalid-passthrough\","
+                    + "\"endpoint_url\":\"http://127.0.0.1:1234/a2a\","
+                    + "\"passthrough_headers\":" + badHeaderList + "}";
+            assertThatThrownBy(() -> api.create(managementRequest(
+                    "POST", "/a2a", Map.of(),
+                    Map.of("content-type", List.of("application/json")), newRecord)))
+                    .as(badHeaderList).isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("passthrough header name");
+            assertThatThrownBy(() -> api.update(managementRequest(
+                    "PUT", "/a2a/a1", Map.of("id", "a1"),
+                    Map.of("content-type", List.of("application/json")),
+                    "{\"passthrough_headers\":" + badHeaderList + "}")))
+                    .as(badHeaderList).isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("passthrough header name");
+            assertThat(creates).hasValue(createsBeforeTransportValidation);
+            assertThat(updates).hasValue(writesBeforeTransportValidation);
+        }
+
+        // Support the existing 0.x/1.x dialects and valid HTTP token header names.
+        GatewayResponse validLegacyProtocol = api.create(managementRequest(
+                "POST", "/a2a", Map.of(), Map.of("content-type", List.of("application/json")),
+                "{\"name\":\"protocol-0-3\",\"endpoint_url\":\"http://127.0.0.1:1234/a2a\","
+                        + "\"protocol_version\":\"v0.3.0\","
+                        + "\"passthrough_headers\":[\"X-Tenant-ID\",\"x_trace\"]}"));
+        assertThat(validLegacyProtocol.status()).isEqualTo(201);
+        assertThat(JSON.readTree(validLegacyProtocol.body()).path("protocol_version").asText())
+                .isEqualTo("v0.3.0");
+        GatewayResponse validModernProtocol = api.update(managementRequest(
+                "PUT", "/a2a/a1", Map.of("id", "a1"),
+                Map.of("content-type", List.of("application/json")),
+                "{\"protocol_version\":\"1.0.0\","
+                        + "\"passthrough_headers\":[\"X-Request-ID\"]}"));
+        assertThat(validModernProtocol.status()).isEqualTo(200);
+        assertThat(records.getFirst().protocolVersion()).isEqualTo("1.0.0");
+        assertThat(records.getFirst().passthroughHeaders()).containsExactly("X-Request-ID");
     }
 
     private static GatewayRequest managementRequest(

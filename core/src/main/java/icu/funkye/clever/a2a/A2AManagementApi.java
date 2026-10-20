@@ -156,7 +156,7 @@ public final class A2AManagementApi {
                 authType, configuredAuth, strings(body.get("tags"), "tags"),
                 positiveLong(body.get("timeout_ms")), enabled(body, true),
                 scope.visibility(), scope.teamId(), scope.ownerId(), now, now, 0);
-        A2AExecutor.validateConfiguredAuth(candidate);
+        validateTransportConfiguration(candidate);
         boolean transactionalNotification = changes != null && store.supportsTransactionalNotifications();
         A2AAgentRecord created = transactionalNotification
                 ? store.createAndEnqueueNotification(candidate)
@@ -220,7 +220,7 @@ public final class A2AManagementApi {
                 body.has("timeout_ms") ? positiveLong(body.get("timeout_ms")) : existing.timeoutMs(),
                 enabled(body, existing.enabled()), scope.visibility(), scope.teamId(), scope.ownerId(),
                 existing.createdAt(), System.currentTimeMillis(), existing.version());
-        A2AExecutor.validateConfiguredAuth(candidate);
+        validateTransportConfiguration(candidate);
         boolean transactionalNotification = changes != null && store.supportsTransactionalNotifications();
         A2AAgentRecord updated = transactionalNotification
                 ? store.updateAndEnqueueNotification(candidate, existing.version())
@@ -369,6 +369,47 @@ public final class A2AManagementApi {
         }
         node.put("created_at", a.createdAt()); node.put("updated_at", a.updatedAt()); node.put("version", a.version());
         return node;
+    }
+
+    /**
+     * Reject invalid wire-format settings at registration time rather than
+     * persisting a record which fails when the first real A2A request is made.
+     * Historical records remain readable without a storage migration.
+     */
+    private static void validateTransportConfiguration(A2AAgentRecord agent) {
+        A2AExecutor.validateConfiguredAuth(agent);
+        String version = agent.protocolVersion() == null ? "" : agent.protocolVersion().trim();
+        if (version.length() > 32 || !version.matches("(?i)v?[0-9]+(?:\\.[0-9]+){0,2}")) {
+            throw new IllegalArgumentException("protocol_version must be a numeric A2A version");
+        }
+        String numeric = version.charAt(0) == 'v' || version.charAt(0) == 'V'
+                ? version.substring(1) : version;
+        int dot = numeric.indexOf('.');
+        try {
+            Integer.parseInt(dot < 0 ? numeric : numeric.substring(0, dot));
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException("protocol_version major number is too large", e);
+        }
+        for (String header : agent.passthroughHeaders()) {
+            if (!isHttpFieldName(header)) {
+                throw new IllegalArgumentException("A2A passthrough header name is invalid");
+            }
+        }
+    }
+
+    /** RFC 9110 field-name token grammar (including the ASCII backtick). */
+    private static boolean isHttpFieldName(String header) {
+        if (header == null || header.isEmpty()) return false;
+        for (int i = 0; i < header.length(); i++) {
+            char ch = header.charAt(i);
+            if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')
+                    || (ch >= '0' && ch <= '9') || ch == 0x60
+                    || "!#$%&'*+-.^_|~".indexOf(ch) >= 0) {
+                continue;
+            }
+            return false;
+        }
+        return true;
     }
 
     private static String canonicalAuthType(String authType) {

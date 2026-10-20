@@ -193,6 +193,11 @@ duplicate or unsupported media types return HTTP 415 before mutation or dispatch
 Create/update JSON is parsed with the same duplicate-field and trailing-token
 guards as invocation requests, so ambiguous `endpoint_url`, `auth_config`,
 visibility or other management fields fail with HTTP 400 before persistence.
+A2A `protocol_version` must be a numeric protocol version (for example,
+`0.3`, `v0.3.0`, `1.0` or `1.0.0`), and `passthrough_headers`
+must contain syntactically valid HTTP field names. Create/update reject
+malformed versions, CR/LF header injection and invalid field names before
+database writes, instead of persisting a configuration that fails on use.
 String fields must be JSON strings; `timeout_ms` and a supplied optimistic
 concurrency `version` must be integral JSON numbers. Fractional values and
 string-to-number/number-to-string coercions are rejected rather than truncated.
