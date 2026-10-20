@@ -530,6 +530,76 @@ class A2AExecutorTest {
         assertThat(updates).hasValue(2);
         assertThat(new String(validApiKey.body(), StandardCharsets.UTF_8))
                 .doesNotContain("server-secret");
+        // Same effective auth scheme (including legacy "apikey" alias) preserves
+        // a secret when no new auth_config is supplied.
+        GatewayResponse retained = api.update(managementRequest("PUT", "/a2a/a1", Map.of("id", "a1"),
+                Map.of("content-type", List.of("application/json")),
+                "{\"auth_type\":\"apikey\",\"description\":\"retained\"}"));
+        assertThat(retained.status()).isEqualTo(200);
+        assertThat(updates).hasValue(3);
+        assertThat(records.getFirst().authConfig().path("value").asText()).isEqualTo("server-secret");
+
+        // No explicit config means no credential cross-over to another scheme.
+        // Supplying null alone must not implicitly switch off security.
+        for (String invalid : List.of(
+                "{\"auth_type\":\"bearer\"}",
+                "{\"auth_config\":null}",
+                "{\"auth_type\":\"none\",\"auth_config\":{\"value\":\"hidden-secret\"}}",
+                "{\"auth_type\":\"none\",\"auth_config\":null,\"auth_value\":\"ambiguous\"}")) {
+            assertThatThrownBy(() -> api.update(managementRequest("PUT", "/a2a/a1",
+                    Map.of("id", "a1"), Map.of("content-type", List.of("application/json")), invalid)))
+                    .as(invalid).isInstanceOf(IllegalArgumentException.class);
+            assertThat(updates).hasValue(3);
+            assertThat(records.getFirst().authConfig().path("value").asText()).isEqualTo("server-secret");
+        }
+
+        // Explicit auth_type:none erases the encrypted credential from the
+        // persisted record. Re-enabling it requires a new credential.
+        GatewayResponse cleared = api.update(managementRequest("PUT", "/a2a/a1", Map.of("id", "a1"),
+                Map.of("content-type", List.of("application/json")), "{\"auth_type\":\"none\"}"));
+        assertThat(cleared.status()).isEqualTo(200);
+        assertThat(updates).hasValue(4);
+        assertThat(records.getFirst().authConfig()).isNull();
+        assertThat(JSON.readTree(cleared.body()).path("auth_configured").asBoolean()).isFalse();
+        assertThatThrownBy(() -> api.update(managementRequest("PUT", "/a2a/a1",
+                Map.of("id", "a1"), Map.of("content-type", List.of("application/json")),
+                "{\"auth_type\":\"bearer\"}")))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("requires new auth_config");
+        assertThat(updates).hasValue(4);
+
+        GatewayResponse rotated = api.update(managementRequest("PUT", "/a2a/a1", Map.of("id", "a1"),
+                Map.of("content-type", List.of("application/json")),
+                "{\"auth_type\":\"bearer\",\"auth_config\":{\"token\":\"new-secret\"}}"));
+        assertThat(rotated.status()).isEqualTo(200);
+        assertThat(updates).hasValue(5);
+        assertThat(records.getFirst().authConfig().path("token").asText()).isEqualTo("new-secret");
+        assertThat(new String(rotated.body(), StandardCharsets.UTF_8)).doesNotContain("new-secret");
+
+        for (String invalid : List.of(
+                "{\"name\":\"no-auth-secret\",\"endpoint_url\":\"http://127.0.0.1:1234/a2a\","
+                        + "\"auth_type\":\"none\",\"auth_config\":{\"value\":\"discarded\"}}",
+                "{\"name\":\"ambiguous-credentials\",\"endpoint_url\":\"http://127.0.0.1:1234/a2a\","
+                        + "\"auth_type\":\"bearer\",\"auth_config\":null,\"auth_value\":\"value\"}")) {
+            assertThatThrownBy(() -> api.create(managementRequest("POST", "/a2a",
+                    Map.of(), Map.of("content-type", List.of("application/json")), invalid)))
+                    .isInstanceOf(IllegalArgumentException.class);
+            assertThat(creates).hasValue(2);
+        }
+
+        // Pre-existing records remain readable. Touching a legacy no-auth
+        // record cleans up the ignored credential instead of resurrecting it.
+        A2AAgentRecord legacy = new A2AAgentRecord(
+                "legacy", "legacy", "http://127.0.0.1:1234/a2a", "jsonrpc", "1.0",
+                null, List.of(), "none", JSON.createObjectNode().put("value", "legacy-secret"),
+                List.of(), 2_000L, true, Visibility.PUBLIC, null, null, 1, 1, 0);
+        records.add(legacy);
+        GatewayResponse legacyUpdated = api.update(managementRequest(
+                "PUT", "/a2a/legacy", Map.of("id", "legacy"),
+                Map.of("content-type", List.of("application/json")), "{\"description\":\"sanitized\"}"));
+        assertThat(legacyUpdated.status()).isEqualTo(200);
+        assertThat(updates).hasValue(6);
+        assertThat(records.stream().filter(a -> "legacy".equals(a.id())).findFirst().orElseThrow().authConfig()).isNull();
     }
 
     private static GatewayRequest managementRequest(

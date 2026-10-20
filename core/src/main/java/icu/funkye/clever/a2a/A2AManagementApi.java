@@ -144,11 +144,16 @@ public final class A2AManagementApi {
         validateEndpoint(endpoint);
         String agentType = text(body, "agent_type", "jsonrpc").toLowerCase(Locale.ROOT);
         if (!Set.of("jsonrpc", "generic").contains(agentType)) throw new IllegalArgumentException("Only jsonrpc/generic A2A agents are supported");
+        String authType = nullable(body, "auth_type");
+        JsonNode configuredAuth = authConfig(body);
+        if (isNoAuth(authType) && configuredAuth != null) {
+            throw new IllegalArgumentException("auth_config requires an enabled auth_type");
+        }
         long now = System.currentTimeMillis();
         A2AAgentRecord candidate = new A2AAgentRecord(
                 UUID.randomUUID().toString(), name, endpoint, agentType, text(body, "protocol_version", "1.0"),
                 nullable(body, "description"), strings(body.get("passthrough_headers"), "passthrough_headers"),
-                nullable(body, "auth_type"), authConfig(body), strings(body.get("tags"), "tags"),
+                authType, configuredAuth, strings(body.get("tags"), "tags"),
                 positiveLong(body.get("timeout_ms")), bool(body, "enabled", bool(body, "is_active", true)),
                 scope.visibility(), scope.teamId(), scope.ownerId(), now, now, 0);
         A2AExecutor.validateConfiguredAuth(candidate);
@@ -184,13 +189,33 @@ public final class A2AManagementApi {
         validateEndpoint(endpoint);
         String agentType = body.has("agent_type") ? required(body, "agent_type").toLowerCase(Locale.ROOT) : existing.agentType();
         if (!Set.of("jsonrpc", "generic").contains(agentType)) throw new IllegalArgumentException("Only jsonrpc/generic A2A agents are supported");
-        JsonNode authConfig = body.has("auth_config") || body.has("auth_value") ? authConfig(body) : existing.authConfig();
+        String authType = body.has("auth_type") ? nullable(body, "auth_type") : existing.authType();
+        boolean credentialSupplied = body.has("auth_config") || body.has("auth_value");
+        JsonNode suppliedConfig = credentialSupplied ? authConfig(body) : null;
+        JsonNode effectiveConfig;
+        if (isNoAuth(authType)) {
+            // Switching to none must erase persisted secrets even when the request
+            // does not mention auth_config; clean legacy no-auth rows on update too.
+            if (suppliedConfig != null) {
+                throw new IllegalArgumentException("auth_config requires an enabled auth_type");
+            }
+            effectiveConfig = null;
+        } else if (credentialSupplied) {
+            // Explicit null must not silently reuse an old secret.
+            effectiveConfig = suppliedConfig;
+        } else {
+            if (!canonicalAuthType(authType).equals(canonicalAuthType(existing.authType()))) {
+                throw new IllegalArgumentException("Changing auth_type requires new auth_config");
+            }
+            // Non-auth updates and equivalent spelling aliases retain the credential.
+            effectiveConfig = existing.authConfig();
+        }
         A2AAgentRecord candidate = new A2AAgentRecord(
                 existing.id(), name, endpoint, agentType,
                 body.has("protocol_version") ? text(body, "protocol_version", "1.0") : existing.protocolVersion(),
                 body.has("description") ? nullable(body, "description") : existing.description(),
                 body.has("passthrough_headers") ? strings(body.get("passthrough_headers"), "passthrough_headers") : existing.passthroughHeaders(),
-                body.has("auth_type") ? nullable(body, "auth_type") : existing.authType(), authConfig,
+                authType, effectiveConfig,
                 body.has("tags") ? strings(body.get("tags"), "tags") : existing.tags(),
                 body.has("timeout_ms") ? positiveLong(body.get("timeout_ms")) : existing.timeoutMs(),
                 bool(body, "enabled", existing.enabled()), scope.visibility(), scope.teamId(), scope.ownerId(),
@@ -324,7 +349,20 @@ public final class A2AManagementApi {
         return node;
     }
 
+    private static String canonicalAuthType(String authType) {
+        if (authType == null || authType.isBlank()) return "none";
+        String value = authType.trim().toLowerCase(Locale.ROOT);
+        return "apikey".equals(value) ? "api_key" : value;
+    }
+
+    private static boolean isNoAuth(String authType) {
+        return "none".equals(canonicalAuthType(authType));
+    }
+
     private static JsonNode authConfig(ObjectNode body) {
+        if (body.has("auth_config") && body.has("auth_value")) {
+            throw new IllegalArgumentException("auth_config and auth_value are mutually exclusive");
+        }
         JsonNode value = body.has("auth_config") ? body.get("auth_config") : body.get("auth_value");
         if (value == null || value.isNull()) return null;
         if (value.isObject()) return value.deepCopy();

@@ -216,7 +216,13 @@ from sharing the credential field. Bearer, Basic and API-key credential values
 must be JSON strings; numeric/boolean credentials are never coerced into
 secrets. A2A create/update validate the final configured authentication and
 passthrough-header policy **before** storage or notifications, including for
-disabled agents. Missing/invalid credentials, reserved/overlapping or malformed
+disabled agents. On update, omitting `auth_config` retains a credential only
+when the effective `auth_type` is unchanged (`api_key` / `apikey` are aliases).
+Switching to another active scheme requires new credentials. Setting
+`auth_type: "none"` (or null) clears persisted credentials, including in
+legacy no-auth records when updated; a non-null config with no authentication
+is rejected. `auth_config` and legacy `auth_value` may not appear together.
+Explicit `auth_config: null` does not silently disable active authentication. Missing/invalid credentials, reserved/overlapping or malformed
 API-key header names and invalid header values fail with HTTP 400 rather than
 persisting an agent that only fails on invocation. Other explicitly allowlisted passthrough fields remain supported.
 Configured passthrough field names are case-insensitive:
