@@ -233,6 +233,12 @@ Switching to another active scheme requires new credentials. Setting
 legacy no-auth records when updated; a non-null config with no authentication
 is rejected. `auth_config` and legacy `auth_value` may not appear together.
 Explicit `auth_config: null` does not silently disable active authentication.
+The A2A outbound transport uses the same `BoundedHttpClient` full-body
+deadline and bounded subscriber as MCP upstream requests. A response that
+sends headers but stalls before finishing its body is cancelled at the
+configured Agent timeout (capped by the global upstream timeout), rather than
+blocking indefinitely after headers; oversized responses still fail with
+`CLEVER_UPSTREAM_MAX_RESPONSE_BYTES`, without unbounded buffering.
 Both MCP-projected A2A Tools and direct `/a2a/{name}/invoke` /
 `/a2a/{name}/jsonrpc` routes use the same uncached, durable registration
 fence before dispatch. Direct routes recheck after parsing and outbound

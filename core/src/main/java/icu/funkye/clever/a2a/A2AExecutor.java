@@ -8,9 +8,9 @@ import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.observability.TelemetryTracer;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
+import icu.funkye.clever.upstream.BoundedHttpClient;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
-import java.io.ByteArrayOutputStream;
-import java.io.InputStream;
+import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -152,9 +152,21 @@ public final class A2AExecutor {
         try {
             if (span.traceparent() != null) builder.setHeader("traceparent", span.traceparent());
             if (span.tracestate() != null) builder.setHeader("tracestate", span.tracestate());
-            HttpResponse<InputStream> response = client.send(builder.build(), HttpResponse.BodyHandlers.ofInputStream());
-            byte[] bytes;
-            try (InputStream input = response.body()) { bytes = readBounded(input, maxResponseBytes); }
+            // The HttpClient InputStream body handler completes once headers
+            // arrive, so reading it directly can exceed HttpRequest.timeout.
+            // Reuse MCP's bounded subscriber to enforce both the total body
+            // deadline and the size cap while releasing the transport on
+            // timeout/overflow.
+            HttpResponse<byte[]> response;
+            try {
+                response = BoundedHttpClient.send(client, builder.build(), timeout, maxResponseBytes);
+            } catch (IOException failed) {
+                if (BoundedHttpClient.isResponseLimitFailure(failed)) {
+                    throw new IllegalStateException("A2A response exceeds CLEVER_UPSTREAM_MAX_RESPONSE_BYTES", failed);
+                }
+                throw failed;
+            }
+            byte[] bytes = response.body();
             // Preserve the upstream media-type contract. Synthesizing application/json when the
             // header is absent would let the MCP projection accept a malformed successful response.
             Map<String, String> responseHeaders = new LinkedHashMap<>();
@@ -356,20 +368,6 @@ public final class A2AExecutor {
             if (!value.textValue().isBlank()) return value.textValue();
         }
         return null;
-    }
-
-    private static byte[] readBounded(InputStream stream, int maxBytes) throws Exception {
-        ByteArrayOutputStream out = new ByteArrayOutputStream(Math.min(maxBytes, 64 * 1024));
-        byte[] buffer = new byte[16 * 1024];
-        int total = 0;
-        while (true) {
-            int read = stream.read(buffer);
-            if (read < 0) break;
-            total += read;
-            if (total > maxBytes) throw new IllegalStateException("A2A response exceeds CLEVER_UPSTREAM_MAX_RESPONSE_BYTES");
-            out.write(buffer, 0, read);
-        }
-        return out.toByteArray();
     }
 
     private static String error(String detail) {

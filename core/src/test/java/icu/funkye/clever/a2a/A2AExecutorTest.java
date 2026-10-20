@@ -18,12 +18,14 @@ import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.http.HttpClient;
+import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
@@ -954,6 +956,51 @@ class A2AExecutorTest {
             JsonNode body = JSON.readTree(A2AManagementApi.jsonRpcError(
                     400, -32600, "Invalid Request", valid).body());
             assertThat(body.get("id")).isEqualTo(valid);
+        }
+    }
+
+    @Test
+    void a2aResponseBodyMustFinishWithinConfiguredDeadlineAfterHeadersArrive() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/a2a", exchange -> {
+            byte[] response = "{\"jsonrpc\":\"2.0\",\"result\":{\"ok\":true},\"id\":1}"
+                    .getBytes(StandardCharsets.UTF_8);
+            try {
+                exchange.getResponseHeaders().set("content-type", "application/json");
+                exchange.sendResponseHeaders(200, response.length);
+                exchange.getResponseBody().flush();
+                Thread.sleep(1_500);
+                exchange.getResponseBody().write(response);
+            } catch (Exception ignored) {
+                // The deadline should cancel an outstanding body subscription.
+            } finally {
+                exchange.close();
+            }
+        });
+        server.start();
+        try {
+            A2AExecutor executor = new A2AExecutor(
+                    HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build(),
+                    Duration.ofSeconds(5), 64 * 1024,
+                    new UpstreamTargetPolicy(Set.of("127.0.0.1"), false));
+            A2AAgentRecord agent = new A2AAgentRecord(
+                    "a1", "planner", "http://127.0.0.1:" + server.getAddress().getPort() + "/a2a",
+                    "jsonrpc", "1.0", null, List.of(), "none", null, List.of(),
+                    250L, true, Visibility.PUBLIC, null, null, 1, 1, 0);
+            GatewayRequest incoming = new GatewayRequest(
+                    "POST", "/a2a/planner/jsonrpc", null, Map.of(), new byte[0], null);
+            ObjectNode request = JSON.createObjectNode();
+            request.put("jsonrpc", "2.0");
+            request.put("method", "GetExtendedAgentCard");
+            request.put("id", 1);
+
+            long started = System.nanoTime();
+            assertThatThrownBy(() -> executor.invokeJsonRpc(agent, request, incoming))
+                    .isInstanceOf(HttpTimeoutException.class);
+            assertThat(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started))
+                    .isLessThan(1_000L);
+        } finally {
+            server.stop(0);
         }
     }
 
