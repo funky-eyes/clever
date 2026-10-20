@@ -15,6 +15,8 @@ import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.plugins.*;
 import icu.funkye.clever.registry.*;
 import icu.funkye.clever.routing.GatewayRequest;
+import icu.funkye.clever.servers.ServerRecord;
+import icu.funkye.clever.servers.ServerStore;
 import icu.funkye.clever.tasks.TaskBinding;
 import icu.funkye.clever.tasks.TaskStore;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
@@ -550,6 +552,116 @@ class RegistryA2APluginE2ETest {
                 assertThat(network).hasValue(2);
                 assertThat(seenAuthorization.get()).isEqualTo("Bearer new-secret");
             }
+        } finally {
+            http.stop(0);
+        }
+    }
+
+    @Test
+    void scopedA2AToolRechecksVirtualServerAfterPluginMutations() throws Exception {
+        AtomicInteger network = new AtomicInteger();
+        HttpServer http = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        http.createContext("/a2a", exchange -> {
+            try {
+                network.incrementAndGet();
+                JsonNode requestBody = JSON.readTree(exchange.getRequestBody());
+                ObjectNode reply = JSON.createObjectNode().put("jsonrpc", "2.0");
+                reply.set("id", requestBody.path("id").deepCopy());
+                reply.putObject("result").put("ok", true);
+                byte[] bytes = reply.toString().getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("content-type", "application/json");
+                exchange.sendResponseHeaders(200, bytes.length);
+                exchange.getResponseBody().write(bytes);
+            } finally {
+                exchange.close();
+            }
+        });
+        http.start();
+        try {
+            A2AAgentRecord agent = new A2AAgentRecord(
+                    "a1", "planner", "http://127.0.0.1:" + http.getAddress().getPort() + "/a2a",
+                    "jsonrpc", "1.0", null, List.of(), "bearer",
+                    JSON.createObjectNode().put("token", "server-secret"), List.of(), 2_000L,
+                    true, Visibility.PUBLIC, null, null, 1L, 1L, 0L);
+            ServerRecord original = new ServerRecord(
+                    "server-1", "agents", null, null, List.of(), true,
+                    Visibility.PUBLIC, null, null, Set.of(), Set.of(), Set.of(),
+                    Set.of(agent.id()), Set.of(), 1L, 1L, 0L);
+            A2AExecutor executor = new A2AExecutor(
+                    HttpClient.newHttpClient(), Duration.ofSeconds(2), 64 * 1024,
+                    new UpstreamTargetPolicy(Set.of("127.0.0.1"), false));
+            ObjectNode params = JSON.createObjectNode();
+            params.set("arguments", JSON.createObjectNode().set("params", JSON.createObjectNode()));
+
+            for (String mutation : List.of("detach", "disable", "delete", "scope", "version")) {
+                AtomicReference<ServerRecord> current = new AtomicReference<>(original);
+                AtomicInteger lookups = new AtomicInteger();
+                ServerStore liveStore = new ServerStore() {
+                    public List<ServerRecord> list() { return Optional.ofNullable(current.get()).stream().toList(); }
+                    public Optional<ServerRecord> get(String id) {
+                        lookups.incrementAndGet();
+                        return Optional.ofNullable(current.get()).filter(server -> server.id().equals(id));
+                    }
+                    public ServerRecord create(ServerRecord value) { throw new UnsupportedOperationException(); }
+                    public ServerRecord update(ServerRecord value) { throw new UnsupportedOperationException(); }
+                    public boolean delete(String id) { throw new UnsupportedOperationException(); }
+                };
+                CleverPlugin revokeServerDuringHook = new CleverPlugin() {
+                    public String name() { return "mutate-server-before-a2a"; }
+                    public Set<PluginHook> hooks() { return Set.of(PluginHook.AGENT_PRE_INVOKE); }
+                    public PluginDecision onAgentPreInvoke(AgentPreInvokeContext context) {
+                        if ("delete".equals(mutation)) {
+                            current.set(null);
+                        } else {
+                            current.set(new ServerRecord(
+                                    original.id(), original.name(), original.description(), original.icon(),
+                                    original.tags(), !"disable".equals(mutation),
+                                    "scope".equals(mutation) ? Visibility.PRIVATE : original.visibility(),
+                                    original.teamId(), "scope".equals(mutation) ? "another-owner" : original.ownerId(),
+                                    original.toolIds(), original.resourceIds(), original.promptIds(),
+                                    "detach".equals(mutation) ? Set.of() : original.a2aAgentIds(),
+                                    original.grpcServiceIds(), original.createdAt(), original.updatedAt() + 1,
+                                    "scope".equals(mutation) ? original.version() : original.version() + 1));
+                        }
+                        return PluginDecision.allow(context.mutablePayload());
+                    }
+                };
+                try (PluginPipeline pipeline = pipeline(revokeServerDuringHook)) {
+                    RegistryMcpGatewayService service = new RegistryMcpGatewayService(
+                            emptyRegistry(), null, disabledTasks(), liveStore, original, null, null,
+                            fixedAgents(agent), executor, PlatformRuntimeMetrics.disabled(),
+                            null, new McpAppsPolicy(false), pipeline);
+                    assertThatThrownBy(() -> service.callTool("a2a_planner", params, request()))
+                            .as(mutation)
+                            .isInstanceOfSatisfying(McpServiceException.class, failure -> {
+                                assertThat(failure.code()).isEqualTo(-32003);
+                                assertThat(failure.getMessage()).isEqualTo("A2A agent changed during invocation");
+                            });
+                    assertThat(network).as(mutation).hasValue(0);
+                    assertThat(lookups).as(mutation).hasValue(1);
+                }
+            }
+
+            // Unchanged Server membership still permits a call; the last-minute
+            // database read is a fence, not a blanket block on scoped traffic.
+            AtomicReference<ServerRecord> unchanged = new AtomicReference<>(original);
+            AtomicInteger lookups = new AtomicInteger();
+            ServerStore stableStore = new ServerStore() {
+                public List<ServerRecord> list() { return List.of(original); }
+                public Optional<ServerRecord> get(String id) {
+                    lookups.incrementAndGet();
+                    return Optional.ofNullable(unchanged.get()).filter(server -> server.id().equals(id));
+                }
+                public ServerRecord create(ServerRecord value) { throw new UnsupportedOperationException(); }
+                public ServerRecord update(ServerRecord value) { throw new UnsupportedOperationException(); }
+                public boolean delete(String id) { throw new UnsupportedOperationException(); }
+            };
+            RegistryMcpGatewayService working = new RegistryMcpGatewayService(
+                    emptyRegistry(), null, disabledTasks(), stableStore, original,
+                    null, null, fixedAgents(agent), executor);
+            assertThat(working.callTool("a2a_planner", params, request()).path("isError").asBoolean()).isFalse();
+            assertThat(network).hasValue(1);
+            assertThat(lookups).hasValue(1);
         } finally {
             http.stop(0);
         }

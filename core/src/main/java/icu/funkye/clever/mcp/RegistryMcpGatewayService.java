@@ -59,6 +59,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
     private final McpUpstreamClient upstream;
     private final TaskProxyService tasks;
     private final boolean tasksAvailable;
+    private final ServerStore serverStore;
     private final ServerRecord serverScope;
     private final LocalCatalogStore localCatalog;
     private final LocalToolExecutor localToolExecutor;
@@ -129,6 +130,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         this.upstream = upstream;
         this.tasks = new TaskProxyService(store, taskStore, upstream, serverStore, metrics);
         this.tasksAvailable = taskStore.available();
+        this.serverStore = serverStore;
         this.serverScope = serverScope;
         this.localCatalog = localCatalog;
         this.localToolExecutor = localToolExecutor;
@@ -525,6 +527,22 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
             throws Exception {
         if (!A2ARegistrationFence.matches(a2aAgents, resolved, request.principal())
                 || !inServer(resolved.id(), EntityKind.A2A)) {
+            throw new McpServiceException(-32003, "A2A agent changed during invocation");
+        }
+        if (serverScope == null) return;
+
+        // VirtualServerMcpHandler loads the Server at request entry. A plugin
+        // or retry delay can outlive a concurrent association/scope update.
+        // Revalidate the authoritative Server before dispatch, just like the
+        // Agent registration. Scoped A2A must not fall back to a stale snapshot
+        // when its ServerStore is unavailable.
+        ServerRecord current = serverStore == null ? null : serverStore.get(serverScope.id()).orElse(null);
+        if (current == null || !current.enabled() || current.version() != serverScope.version()
+                || !current.a2aAgentIds().contains(resolved.id())
+                || !PermissionPolicy.can(request.principal(), "servers.use",
+                        current.visibility(), current.teamId(), current.ownerId())
+                || (request.principal().workloadIdentity() != null
+                        && !request.principal().workloadIdentity().allowsServer(current.id()))) {
             throw new McpServiceException(-32003, "A2A agent changed during invocation");
         }
     }

@@ -229,7 +229,13 @@ fence before dispatch. Direct routes recheck after parsing and outbound
 request preparation; stale direct calls return HTTP 409 (JSON-RPC code
 `-32003` with a preserved valid request ID on the JSON-RPC route).
 MCP-projected A2A Tool invocations re-read the registered Agent by ID after
-pre-invoke Plugin hooks and before each network attempt. If the registration
+pre-invoke Plugin hooks and before each network attempt. For Virtual Server
+endpoints they also reload the authoritative Server before dispatch, checking
+its enabled state, version, A2A association, current `servers.use` scope and
+workload allowlist. If a plugin/retry races a Server disable, deletion, scope
+change or Agent dissociation, the attempt fails with MCP `-32003` without
+sending a stale upstream request; an unavailable scoped Server Store fails
+closed rather than trusting the initial snapshot. If the registration
 was deleted, disabled, renamed, version-rotated or no longer authorized,
 dispatch fails closed with MCP `-32003` and no stale upstream credential is
 sent; a fresh invocation can use the newly registered credential. This
