@@ -490,6 +490,9 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
             JsonNode agentResult = null;
             boolean agentSuccess = false;
             try {
+                // Hooks and retry delays run after initial tools/call resolution.
+                // Fail closed when the stored Agent changed before this HTTP attempt.
+                requireCurrentA2ARegistration(agent, request);
                 agentResult = invokeA2ATool(agent, effectiveArguments, request, effectiveHeaders);
                 agentSuccess = !agentResult.path("isError").asBoolean(false);
                 return agentResult;
@@ -515,6 +518,19 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         ObjectNode forwarded = params.deepCopy();
         forwarded.set("arguments", arguments.deepCopy());
         return upstream.invoke(gateway(tool.gatewayId()), "tools/call", name, forwarded, toolRequest);
+    }
+
+    private void requireCurrentA2ARegistration(A2AAgentRecord resolved, GatewayRequest request)
+            throws Exception {
+        A2AAgentRecord current = a2aAgents.get(resolved.id()).orElse(null);
+        if (current == null || !resolved.id().equals(current.id())
+                || !resolved.name().equals(current.name())
+                || current.version() != resolved.version() || !current.enabled()
+                || !inServer(current.id(), EntityKind.A2A)
+                || !PermissionPolicy.can(request.principal(), "a2a.invoke",
+                        current.visibility(), current.teamId(), current.ownerId())) {
+            throw new McpServiceException(-32003, "A2A agent changed during invocation");
+        }
     }
 
     private static GatewayRequest validateToolCallForAudience(ObjectNode definition, JsonNode arguments,

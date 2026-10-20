@@ -222,7 +222,14 @@ Switching to another active scheme requires new credentials. Setting
 `auth_type: "none"` (or null) clears persisted credentials, including in
 legacy no-auth records when updated; a non-null config with no authentication
 is rejected. `auth_config` and legacy `auth_value` may not appear together.
-Explicit `auth_config: null` does not silently disable active authentication. Missing/invalid credentials, reserved/overlapping or malformed
+Explicit `auth_config: null` does not silently disable active authentication.
+MCP-projected A2A Tool invocations re-read the registered Agent by ID after
+pre-invoke Plugin hooks and before each network attempt. If the registration
+was deleted, disabled, renamed, version-rotated or no longer authorized,
+dispatch fails closed with MCP `-32003` and no stale upstream credential is
+sent; a fresh invocation can use the newly registered credential. This
+pre-dispatch fence does not retroactively cancel already-sent HTTP requests.
+Missing/invalid credentials, reserved/overlapping or malformed
 API-key header names and invalid header values fail with HTTP 400 rather than
 persisting an agent that only fails on invocation. Other explicitly allowlisted passthrough fields remain supported.
 Configured passthrough field names are case-insensitive:

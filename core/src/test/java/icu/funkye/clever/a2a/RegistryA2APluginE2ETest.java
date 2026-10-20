@@ -393,6 +393,112 @@ class RegistryA2APluginE2ETest {
         } finally {http.stop(0);}
     }
 
+    @Test
+    void a2aToolRechecksRegistrationAfterAgentPluginBeforeEveryHttpAttempt() throws Exception {
+        AtomicInteger network = new AtomicInteger();
+        AtomicReference<String> upstreamAuthorization = new AtomicReference<>();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/a2a", exchange -> {
+            try {
+                network.incrementAndGet();
+                upstreamAuthorization.set(exchange.getRequestHeaders().getFirst("Authorization"));
+                JsonNode requestBody = JSON.readTree(exchange.getRequestBody());
+                ObjectNode reply = JSON.createObjectNode().put("jsonrpc", "2.0");
+                reply.set("id", requestBody.path("id").deepCopy());
+                reply.putObject("result").put("ok", true);
+                byte[] bytes = reply.toString().getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("content-type", "application/json");
+                exchange.sendResponseHeaders(200, bytes.length);
+                exchange.getResponseBody().write(bytes);
+            } finally {
+                exchange.close();
+            }
+        });
+        server.start();
+        try {
+            String endpoint = "http://127.0.0.1:" + server.getAddress().getPort() + "/a2a";
+            A2AAgentRecord initial = new A2AAgentRecord(
+                    "a1", "planner", endpoint, "jsonrpc", "1.0", null,
+                    List.of(), "bearer", JSON.createObjectNode().put("token", "old-secret"),
+                    List.of(), 2_000L, true, Visibility.PUBLIC, null, null, 1L, 1L, 0L);
+            A2AExecutor executor = new A2AExecutor(
+                    HttpClient.newHttpClient(), Duration.ofSeconds(2), 64 * 1024,
+                    new UpstreamTargetPolicy(Set.of("127.0.0.1"), false));
+            ObjectNode params = JSON.createObjectNode();
+            params.set("arguments", JSON.createObjectNode().set("params", JSON.createObjectNode()));
+
+            for (String change : List.of("rotate", "disable", "delete", "rename")) {
+                AtomicReference<A2AAgentRecord> registered = new AtomicReference<>(initial);
+                AtomicInteger beforeHooks = new AtomicInteger();
+                A2AAgentStore liveStore = mutableAgents(registered);
+                CleverPlugin changeDuringHook = new CleverPlugin() {
+                    public String name() { return "replace-registration"; }
+                    public Set<PluginHook> hooks() { return Set.of(PluginHook.AGENT_PRE_INVOKE); }
+                    public PluginDecision onAgentPreInvoke(AgentPreInvokeContext context) {
+                        if (beforeHooks.incrementAndGet() == 1) {
+                            if ("delete".equals(change)) {
+                                registered.set(null);
+                            } else {
+                                registered.set(new A2AAgentRecord(
+                                        initial.id(), "rename".equals(change) ? "renamed" : initial.name(),
+                                        initial.endpointUrl(), initial.agentType(), initial.protocolVersion(),
+                                        initial.description(), initial.passthroughHeaders(), initial.authType(),
+                                        "rotate".equals(change)
+                                                ? JSON.createObjectNode().put("token", "fresh-secret")
+                                                : initial.authConfig(),
+                                        initial.tags(), initial.timeoutMs(), !"disable".equals(change),
+                                        initial.visibility(), initial.teamId(), initial.ownerId(),
+                                        initial.createdAt(), initial.updatedAt() + 1, initial.version() + 1));
+                            }
+                        }
+                        return PluginDecision.allow(context.mutablePayload());
+                    }
+                };
+                int beforeNetwork = network.get();
+                try (PluginPipeline pipeline = pipeline(changeDuringHook)) {
+                    RegistryMcpGatewayService service = new RegistryMcpGatewayService(
+                            emptyRegistry(), null, disabledTasks(), null, null, null, null,
+                            liveStore, executor, PlatformRuntimeMetrics.disabled(), null,
+                            new McpAppsPolicy(false), pipeline);
+                    assertThatThrownBy(() -> service.callTool("a2a_planner", params, request()))
+                            .as(change).isInstanceOf(McpServiceException.class)
+                            .hasMessage("A2A agent changed during invocation");
+                    assertThat(network).as(change).hasValue(beforeNetwork);
+
+                    if ("rotate".equals(change)) {
+                        JsonNode retried = service.callTool("a2a_planner", params, request());
+                        assertThat(retried.path("isError").asBoolean()).isFalse();
+                        assertThat(network).hasValue(beforeNetwork + 1);
+                        assertThat(upstreamAuthorization.get()).isEqualTo("Bearer fresh-secret");
+                    }
+                }
+            }
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    private static A2AAgentStore mutableAgents(AtomicReference<A2AAgentRecord> live) {
+        return new A2AAgentStore() {
+            public List<A2AAgentRecord> list(boolean includeInactive) {
+                A2AAgentRecord current = live.get();
+                return current != null && (includeInactive || current.enabled())
+                        ? List.of(current) : List.of();
+            }
+            public Optional<A2AAgentRecord> get(String id) {
+                return Optional.ofNullable(live.get()).filter(a -> a.id().equals(id));
+            }
+            public Optional<A2AAgentRecord> findByName(String name) {
+                return Optional.ofNullable(live.get()).filter(a -> a.name().equals(name));
+            }
+            public A2AAgentRecord create(A2AAgentRecord value) { throw new UnsupportedOperationException(); }
+            public A2AAgentRecord update(A2AAgentRecord value, long version) {
+                throw new UnsupportedOperationException();
+            }
+            public boolean delete(String id) { throw new UnsupportedOperationException(); }
+        };
+    }
+
     private static RegistryMcpGatewayService service(A2AAgentRecord agent,A2AExecutor executor,PluginPipeline p){return new RegistryMcpGatewayService(emptyRegistry(),null,disabledTasks(),null,null,null,null,fixedAgents(agent),executor,PlatformRuntimeMetrics.disabled(),null,new McpAppsPolicy(false),p);}
     private static PluginPipeline pipeline(CleverPlugin p){return new PluginPipeline(new PluginRegistry(true,List.of(p)),new PluginExecutionSettings(Duration.ofMillis(500),4));}
     private static GatewayRequest request(){return new GatewayRequest("POST","/mcp",null,Map.of(),new byte[0],new InetSocketAddress("127.0.0.1",1)).withPrincipal(Principal.bootstrap());}
