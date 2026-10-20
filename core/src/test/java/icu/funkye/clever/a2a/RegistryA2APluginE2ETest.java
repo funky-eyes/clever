@@ -478,6 +478,83 @@ class RegistryA2APluginE2ETest {
         }
     }
 
+    @Test
+    void retryPolicyCannotReplayAnA2AToolAttemptAfterCredentialRotation() throws Exception {
+        AtomicInteger network = new AtomicInteger();
+        AtomicReference<String> seenAuthorization = new AtomicReference<>();
+        HttpServer http = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        http.createContext("/a2a", exchange -> {
+            try {
+                network.incrementAndGet();
+                seenAuthorization.set(exchange.getRequestHeaders().getFirst("Authorization"));
+                JsonNode received = JSON.readTree(exchange.getRequestBody());
+                ObjectNode reply = JSON.createObjectNode().put("jsonrpc", "2.0");
+                reply.set("id", received.path("id").deepCopy());
+                reply.putObject("result").put("ok", true);
+                byte[] body = reply.toString().getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("content-type", "application/json");
+                exchange.sendResponseHeaders(200, body.length);
+                exchange.getResponseBody().write(body);
+            } finally {
+                exchange.close();
+            }
+        });
+        http.start();
+        try {
+            A2AAgentRecord initial = new A2AAgentRecord(
+                    "a1", "planner", "http://127.0.0.1:" + http.getAddress().getPort() + "/a2a",
+                    "jsonrpc", "1.0", null, List.of(), "bearer",
+                    JSON.createObjectNode().put("token", "old-secret"),
+                    List.of(), 2_000L, true, Visibility.PUBLIC, null, null, 1, 1, 0);
+            AtomicReference<A2AAgentRecord> registered = new AtomicReference<>(initial);
+            AtomicInteger retryDecisions = new AtomicInteger();
+            CleverPlugin rotateBeforeRetry = new CleverPlugin() {
+                public String name() { return "rotate-on-retry"; }
+                public Set<PluginHook> hooks() { return Set.of(PluginHook.TOOL_POST_INVOKE); }
+                public ToolRetryDirective onToolRetry(ToolPostInvokeContext context, int attempt, JsonNode config) {
+                    if (retryDecisions.getAndIncrement() != 0) return ToolRetryDirective.none();
+                    registered.set(new A2AAgentRecord(
+                            initial.id(), initial.name(), initial.endpointUrl(),
+                            initial.agentType(), initial.protocolVersion(), initial.description(),
+                            initial.passthroughHeaders(), initial.authType(),
+                            JSON.createObjectNode().put("token", "new-secret"),
+                            initial.tags(), initial.timeoutMs(), true, initial.visibility(),
+                            initial.teamId(), initial.ownerId(),
+                            initial.createdAt(), initial.updatedAt() + 1, initial.version() + 1));
+                    return ToolRetryDirective.retryAfter(0L);
+                }
+            };
+            A2AExecutor executor = new A2AExecutor(
+                    HttpClient.newHttpClient(), Duration.ofSeconds(2), 64 * 1024,
+                    new UpstreamTargetPolicy(Set.of("127.0.0.1"), false));
+            try (PluginPipeline pipeline = pipeline(rotateBeforeRetry)) {
+                RegistryMcpGatewayService service = new RegistryMcpGatewayService(
+                        emptyRegistry(), null, disabledTasks(), null, null, null, null,
+                        mutableAgents(registered), executor, PlatformRuntimeMetrics.disabled(),
+                        null, new McpAppsPolicy(false), pipeline);
+                ObjectNode params = JSON.createObjectNode();
+                params.set("arguments", JSON.createObjectNode()
+                        .set("params", JSON.createObjectNode().put("query", "retry")));
+
+                assertThatThrownBy(() -> service.callTool("a2a_planner", params, request()))
+                        .isInstanceOf(McpServiceException.class)
+                        .hasMessage("A2A agent changed during invocation");
+                assertThat(network).hasValue(1);
+                // Only the already-sent first request used the old credential.
+                assertThat(seenAuthorization.get()).isEqualTo("Bearer old-secret");
+                assertThat(retryDecisions).hasValue(1);
+
+                // A new tools/call resolves the updated durable registration.
+                JsonNode fresh = service.callTool("a2a_planner", params, request());
+                assertThat(fresh.path("isError").asBoolean()).isFalse();
+                assertThat(network).hasValue(2);
+                assertThat(seenAuthorization.get()).isEqualTo("Bearer new-secret");
+            }
+        } finally {
+            http.stop(0);
+        }
+    }
+
     private static A2AAgentStore mutableAgents(AtomicReference<A2AAgentRecord> live) {
         return new A2AAgentStore() {
             public List<A2AAgentRecord> list(boolean includeInactive) {

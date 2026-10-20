@@ -229,6 +229,11 @@ was deleted, disabled, renamed, version-rotated or no longer authorized,
 dispatch fails closed with MCP `-32003` and no stale upstream credential is
 sent; a fresh invocation can use the newly registered credential. This
 pre-dispatch fence does not retroactively cancel already-sent HTTP requests.
+Durable A2A mutations publish Tool catalog invalidations through the
+transactional notification outbox and ordered journal, so other JVM replicas
+can observe credential rotation and disable/clear without an independent
+in-memory Agent cache. A Tool retry also rechecks the registration after
+the retry policy runs, never replaying an old bearer credential after rotation.
 Missing/invalid credentials, reserved/overlapping or malformed
 API-key header names and invalid header values fail with HTTP 400 rather than
 persisting an agent that only fails on invocation. Other explicitly allowlisted passthrough fields remain supported.
