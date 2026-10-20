@@ -249,7 +249,13 @@ public final class A2AManagementApi {
         A2AAgentRecord agent = invokable(request);
         if (agent == null) return error(404, "A2A agent not found");
         if (!hasJsonContentType(request)) return error(415, "Content-Type must be application/json");
-        return executor.invokeEnvelope(agent, parseInvokeBody(request.body()), request);
+        JsonNode body = parseInvokeBody(request.body());
+        try {
+            return executor.invokeEnvelope(agent, body, request,
+                    () -> requireCurrentInvocation(agent, request));
+        } catch (A2ARegistrationChangedException changed) {
+            return error(409, changed.getMessage());
+        }
     }
 
     GatewayResponse jsonrpc(GatewayRequest request) throws Exception {
@@ -261,8 +267,24 @@ public final class A2AManagementApi {
         JsonNode body;
         try { body = parseJsonRpcBody(request.body()); }
         catch (IOException e) { return jsonRpcError(400, -32700, "Parse error", null); }
-        try { return executor.invokeJsonRpc(agent, body, request); }
-        catch (IllegalArgumentException e) { return jsonRpcError(400, -32600, e.getMessage(), body == null ? null : body.get("id")); }
+        try {
+            return executor.invokeJsonRpc(agent, body, request, null,
+                    () -> requireCurrentInvocation(agent, request));
+        } catch (A2ARegistrationChangedException changed) {
+            return jsonRpcError(409, -32003, changed.getMessage(), body == null ? null : body.get("id"));
+        } catch (IllegalArgumentException e) {
+            return jsonRpcError(400, -32600, e.getMessage(), body == null ? null : body.get("id"));
+        }
+    }
+
+    private void requireCurrentInvocation(A2AAgentRecord resolved, GatewayRequest request) throws Exception {
+        if (!A2ARegistrationFence.matches(store, resolved, request.principal())) {
+            throw new A2ARegistrationChangedException();
+        }
+    }
+
+    private static final class A2ARegistrationChangedException extends IllegalStateException {
+        A2ARegistrationChangedException() { super("A2A agent changed during invocation"); }
     }
 
     private A2AAgentRecord invokable(GatewayRequest request) throws Exception {

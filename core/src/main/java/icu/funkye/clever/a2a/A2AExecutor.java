@@ -78,7 +78,17 @@ public final class A2AExecutor {
         this.tracer = java.util.Objects.requireNonNull(tracer, "tracer");
     }
 
+    @FunctionalInterface
+    interface BeforeDispatch {
+        void verify() throws Exception;
+    }
+
     public GatewayResponse invokeEnvelope(A2AAgentRecord agent, JsonNode requestBody, GatewayRequest incoming) throws Exception {
+        return invokeEnvelope(agent, requestBody, incoming, null);
+    }
+
+    GatewayResponse invokeEnvelope(A2AAgentRecord agent, JsonNode requestBody, GatewayRequest incoming,
+                                   BeforeDispatch beforeDispatch) throws Exception {
         if (!(requestBody instanceof ObjectNode body)) throw new IllegalArgumentException("JSON object body required");
         JsonNode parameters = body.get("parameters");
         if (parameters == null || parameters.isNull()) parameters = JSON.createObjectNode();
@@ -94,7 +104,7 @@ public final class A2AExecutor {
         jsonrpc.put("method", normalizeMethod(method, agent.protocolVersion()));
         jsonrpc.set("params", parameters.deepCopy());
         jsonrpc.put("id", UUID.randomUUID().toString());
-        return invokeJsonRpc(agent, jsonrpc, incoming);
+        return invokeJsonRpc(agent, jsonrpc, incoming, null, beforeDispatch);
     }
 
     public GatewayResponse invokeJsonRpc(A2AAgentRecord agent, JsonNode requestBody, GatewayRequest incoming) throws Exception {
@@ -103,6 +113,12 @@ public final class A2AExecutor {
 
     public GatewayResponse invokeJsonRpc(A2AAgentRecord agent, JsonNode requestBody, GatewayRequest incoming,
                                          Map<String, List<String>> pluginHeaderOverride) throws Exception {
+        return invokeJsonRpc(agent, requestBody, incoming, pluginHeaderOverride, null);
+    }
+
+    GatewayResponse invokeJsonRpc(A2AAgentRecord agent, JsonNode requestBody, GatewayRequest incoming,
+                                  Map<String, List<String>> pluginHeaderOverride,
+                                  BeforeDispatch beforeDispatch) throws Exception {
         if (!agent.enabled()) return GatewayResponse.json(409, error("A2A agent is disabled"));
         if (!"jsonrpc".equalsIgnoreCase(agent.agentType()) && !"generic".equalsIgnoreCase(agent.agentType())) {
             throw new IllegalArgumentException("Only jsonrpc A2A agents are supported by Clever in this release");
@@ -122,6 +138,12 @@ public final class A2AExecutor {
                 .POST(HttpRequest.BodyPublishers.ofString(body.toString(), StandardCharsets.UTF_8));
         applyPassthroughHeaders(builder, agent, incoming, pluginHeaderOverride, tracer.enabled());
         applyConfiguredAuth(builder, agent);
+
+        // A direct API request can spend time validating/parsing and building the
+        // HTTP request after its first registry lookup. Verify the durable Agent
+        // again immediately before any network dispatch, not in a distant route
+        // handler. Do not count rejected stale calls as upstream failures.
+        if (beforeDispatch != null) beforeDispatch.verify();
 
         long started = metrics.startTimer();
         String metricMethod = PlatformRuntimeMetrics.normalizeA2AMethod(body.path("method").asText(null));

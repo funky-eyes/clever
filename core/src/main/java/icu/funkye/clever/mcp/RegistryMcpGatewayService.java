@@ -3,6 +3,7 @@ package icu.funkye.clever.mcp;
 import icu.funkye.clever.a2a.A2AAgentRecord;
 import icu.funkye.clever.a2a.A2AAgentStore;
 import icu.funkye.clever.a2a.A2AExecutor;
+import icu.funkye.clever.a2a.A2ARegistrationFence;
 import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -522,13 +523,8 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
 
     private void requireCurrentA2ARegistration(A2AAgentRecord resolved, GatewayRequest request)
             throws Exception {
-        A2AAgentRecord current = a2aAgents.get(resolved.id()).orElse(null);
-        if (current == null || !resolved.id().equals(current.id())
-                || !resolved.name().equals(current.name())
-                || current.version() != resolved.version() || !current.enabled()
-                || !inServer(current.id(), EntityKind.A2A)
-                || !PermissionPolicy.can(request.principal(), "a2a.invoke",
-                        current.visibility(), current.teamId(), current.ownerId())) {
+        if (!A2ARegistrationFence.matches(a2aAgents, resolved, request.principal())
+                || !inServer(resolved.id(), EntityKind.A2A)) {
             throw new McpServiceException(-32003, "A2A agent changed during invocation");
         }
     }

@@ -223,6 +223,11 @@ Switching to another active scheme requires new credentials. Setting
 legacy no-auth records when updated; a non-null config with no authentication
 is rejected. `auth_config` and legacy `auth_value` may not appear together.
 Explicit `auth_config: null` does not silently disable active authentication.
+Both MCP-projected A2A Tools and direct `/a2a/{name}/invoke` /
+`/a2a/{name}/jsonrpc` routes use the same uncached, durable registration
+fence before dispatch. Direct routes recheck after parsing and outbound
+request preparation; stale direct calls return HTTP 409 (JSON-RPC code
+`-32003` with a preserved valid request ID on the JSON-RPC route).
 MCP-projected A2A Tool invocations re-read the registered Agent by ID after
 pre-invoke Plugin hooks and before each network attempt. If the registration
 was deleted, disabled, renamed, version-rotated or no longer authorized,
