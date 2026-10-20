@@ -600,6 +600,62 @@ class A2AExecutorTest {
         assertThat(legacyUpdated.status()).isEqualTo(200);
         assertThat(updates).hasValue(6);
         assertThat(records.stream().filter(a -> "legacy".equals(a.id())).findFirst().orElseThrow().authConfig()).isNull();
+
+        // ContextForge's is_active alias must behave exactly like enabled on both
+        // management mutations. Previously update silently ignored is_active:false.
+        String aliasCreate = "{\"name\":\"inactive-alias\","
+                + "\"endpoint_url\":\"http://127.0.0.1:1234/a2a\",\"is_active\":false}";
+        GatewayResponse createdInactive = api.create(managementRequest("POST", "/a2a", Map.of(),
+                Map.of("content-type", List.of("application/json")), aliasCreate));
+        assertThat(createdInactive.status()).isEqualTo(201);
+        assertThat(JSON.readTree(createdInactive.body()).path("enabled").asBoolean()).isFalse();
+        assertThat(JSON.readTree(createdInactive.body()).path("is_active").asBoolean()).isFalse();
+        assertThat(records.stream().filter(a -> "inactive-alias".equals(a.name()))
+                .findFirst().orElseThrow().enabled()).isFalse();
+
+        GatewayResponse disabledViaAlias = api.update(managementRequest(
+                "PUT", "/a2a/a1", Map.of("id", "a1"),
+                Map.of("content-type", List.of("application/json")), "{\"is_active\":false}"));
+        assertThat(disabledViaAlias.status()).isEqualTo(200);
+        assertThat(JSON.readTree(disabledViaAlias.body()).path("enabled").asBoolean()).isFalse();
+        assertThat(records.getFirst().enabled()).isFalse();
+        assertThat(records.getFirst().authConfig().path("token").asText()).isEqualTo("new-secret");
+
+        GatewayResponse reenabled = api.update(managementRequest(
+                "PUT", "/a2a/a1", Map.of("id", "a1"),
+                Map.of("content-type", List.of("application/json")),
+                "{\"enabled\":true,\"is_active\":true}"));
+        assertThat(reenabled.status()).isEqualTo(200);
+        assertThat(JSON.readTree(reenabled.body()).path("is_active").asBoolean()).isTrue();
+        assertThat(records.getFirst().enabled()).isTrue();
+
+        int creationsBeforeInvalid = creates.get();
+        for (String invalid : List.of(
+                "{\"name\":\"alias-conflict\",\"endpoint_url\":\"http://127.0.0.1:1234/a2a\","
+                        + "\"enabled\":true,\"is_active\":false}",
+                "{\"name\":\"alias-null\",\"endpoint_url\":\"http://127.0.0.1:1234/a2a\","
+                        + "\"enabled\":null}",
+                "{\"name\":\"alias-wrong-type\",\"endpoint_url\":\"http://127.0.0.1:1234/a2a\","
+                        + "\"is_active\":\"false\"}")) {
+            assertThatThrownBy(() -> api.create(managementRequest(
+                    "POST", "/a2a", Map.of(), Map.of("content-type", List.of("application/json")), invalid)))
+                    .as(invalid).isInstanceOf(IllegalArgumentException.class);
+            assertThat(creates).hasValue(creationsBeforeInvalid);
+        }
+        int updatesBeforeInvalid = updates.get();
+        for (String invalid : List.of(
+                "{\"enabled\":true,\"is_active\":false}",
+                "{\"enabled\":false,\"is_active\":true}",
+                "{\"is_active\":null}",
+                "{\"enabled\":\"false\"}",
+                "{\"is_active\":1}")) {
+            assertThatThrownBy(() -> api.update(managementRequest(
+                    "PUT", "/a2a/a1", Map.of("id", "a1"),
+                    Map.of("content-type", List.of("application/json")), invalid)))
+                    .as(invalid).isInstanceOf(IllegalArgumentException.class);
+            assertThat(updates).hasValue(updatesBeforeInvalid);
+            assertThat(records.getFirst().enabled()).isTrue();
+        }
     }
 
     private static GatewayRequest managementRequest(

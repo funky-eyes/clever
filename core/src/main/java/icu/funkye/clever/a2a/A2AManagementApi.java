@@ -154,7 +154,7 @@ public final class A2AManagementApi {
                 UUID.randomUUID().toString(), name, endpoint, agentType, text(body, "protocol_version", "1.0"),
                 nullable(body, "description"), strings(body.get("passthrough_headers"), "passthrough_headers"),
                 authType, configuredAuth, strings(body.get("tags"), "tags"),
-                positiveLong(body.get("timeout_ms")), bool(body, "enabled", bool(body, "is_active", true)),
+                positiveLong(body.get("timeout_ms")), enabled(body, true),
                 scope.visibility(), scope.teamId(), scope.ownerId(), now, now, 0);
         A2AExecutor.validateConfiguredAuth(candidate);
         boolean transactionalNotification = changes != null && store.supportsTransactionalNotifications();
@@ -218,7 +218,7 @@ public final class A2AManagementApi {
                 authType, effectiveConfig,
                 body.has("tags") ? strings(body.get("tags"), "tags") : existing.tags(),
                 body.has("timeout_ms") ? positiveLong(body.get("timeout_ms")) : existing.timeoutMs(),
-                bool(body, "enabled", existing.enabled()), scope.visibility(), scope.teamId(), scope.ownerId(),
+                enabled(body, existing.enabled()), scope.visibility(), scope.teamId(), scope.ownerId(),
                 existing.createdAt(), System.currentTimeMillis(), existing.version());
         A2AExecutor.validateConfiguredAuth(candidate);
         boolean transactionalNotification = changes != null && store.supportsTransactionalNotifications();
@@ -449,7 +449,24 @@ public final class A2AManagementApi {
         return text.isBlank() ? null : text;
     }
     private static String text(ObjectNode b,String f,String d){String v=nullable(b,f);return v==null?d:v;}
-    private static boolean bool(ObjectNode b,String f,boolean d){JsonNode v=b.get(f);if(v==null||v.isNull())return d;if(!v.isBoolean())throw new IllegalArgumentException(f+" must be boolean");return v.asBoolean();}
+    /** One activation contract for create and update, including the legacy is_active alias. */
+    private static boolean enabled(ObjectNode body, boolean defaultValue) {
+        JsonNode explicitEnabled = body.get("enabled");
+        JsonNode legacyActive = body.get("is_active");
+        if (explicitEnabled != null && !explicitEnabled.isBoolean()) {
+            throw new IllegalArgumentException("enabled must be boolean");
+        }
+        if (legacyActive != null && !legacyActive.isBoolean()) {
+            throw new IllegalArgumentException("is_active must be boolean");
+        }
+        if (explicitEnabled != null && legacyActive != null
+                && explicitEnabled.booleanValue() != legacyActive.booleanValue()) {
+            throw new IllegalArgumentException("enabled and is_active must agree");
+        }
+        if (explicitEnabled != null) return explicitEnabled.booleanValue();
+        if (legacyActive != null) return legacyActive.booleanValue();
+        return defaultValue;
+    }
     private static Long positiveLong(JsonNode value) {
         if (value == null || value.isNull()) return null;
         if (!value.isIntegralNumber() || !value.canConvertToLong() || value.longValue() <= 0) {

@@ -195,7 +195,12 @@ guards as invocation requests, so ambiguous `endpoint_url`, `auth_config`,
 visibility or other management fields fail with HTTP 400 before persistence.
 String fields must be JSON strings; `timeout_ms` and a supplied optimistic
 concurrency `version` must be integral JSON numbers. Fractional values and
-string-to-number/number-to-string coercions are rejected rather than truncated. Malformed
+string-to-number/number-to-string coercions are rejected rather than truncated.
+The A2A `enabled` field and its ContextForge-compatible `is_active` alias
+share the same create/update semantics: either can disable or re-enable an
+Agent, including through `PUT /a2a/{id}`. If both fields are present they
+must agree; null, numeric and textual substitutes are rejected before writing.
+Omitting both on update preserves the current enabled state. Malformed
 JSON sent to the simplified `/a2a/{name}/invoke` endpoint returns HTTP 400
 (client input error) rather than HTTP 502. Both A2A invocation routes reject
 duplicate JSON member names (including nested fields), trailing tokens and
