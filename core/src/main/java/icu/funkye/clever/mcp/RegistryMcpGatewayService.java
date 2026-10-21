@@ -476,9 +476,12 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
             ObjectNode definition = a2aToolJson(agent);
             validateToolCallForAudience(definition, arguments, request, audienceName);
             validateGeneratedToolArguments(definition, arguments, "A2A");
+            // JSON-RPC 2.0 supports both by-name object params and positional
+            // array params. The plugin boundary must see the original shape:
+            // replacing arrays with {} silently discards invocation data.
             JsonNode rawAgentParams = arguments.get("params");
-            ObjectNode agentParams = rawAgentParams != null && rawAgentParams.isObject()
-                    ? (ObjectNode) rawAgentParams.deepCopy() : JSON.createObjectNode();
+            JsonNode agentParams = rawAgentParams == null ? JSON.createObjectNode()
+                    : rawAgentParams.deepCopy();
             ObjectNode pluginHeaders = pluginHeaderJson(icu.funkye.clever.a2a.A2AExecutor.safePluginHeaders(agent, request));
             AgentInvocationInput agentInput;
             try {
@@ -1122,7 +1125,8 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         ObjectNode properties = schema.putObject("properties");
         properties.putObject("method").put("type", "string")
                 .put("description", "A2A JSON-RPC method, for example SendMessage or GetTask");
-        properties.putObject("params").put("type", "object");
+        // JSON-RPC 2.0 permits positional arrays as well as named objects.
+        properties.putObject("params").putArray("type").add("object").add("array");
         schema.putArray("required").add("params");
         ObjectNode meta = node.putObject("_meta");
         meta.put("clever/provider", "a2a");

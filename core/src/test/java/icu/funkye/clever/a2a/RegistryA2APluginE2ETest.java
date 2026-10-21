@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sun.net.httpserver.HttpServer;
 import icu.funkye.clever.auth.Principal;
@@ -297,11 +298,23 @@ class RegistryA2APluginE2ETest {
     @Test
     void a2aToolRejectsArgumentsThatViolateAdvertisedInputSchemaBeforeNetwork() throws Exception {
         AtomicInteger network = new AtomicInteger();
+        AtomicReference<JsonNode> received = new AtomicReference<>();
         HttpServer http = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         http.createContext("/a2a", exchange -> {
-            network.incrementAndGet();
-            exchange.sendResponseHeaders(500, -1);
-            exchange.close();
+            try {
+                network.incrementAndGet();
+                JsonNode incoming = JSON.readTree(exchange.getRequestBody());
+                received.set(incoming.deepCopy());
+                ObjectNode response = JSON.createObjectNode().put("jsonrpc", "2.0");
+                response.set("id", incoming.get("id").deepCopy());
+                response.putObject("result").put("ok", true);
+                byte[] bytes = response.toString().getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("content-type", "application/json");
+                exchange.sendResponseHeaders(200, bytes.length);
+                exchange.getResponseBody().write(bytes);
+            } finally {
+                exchange.close();
+            }
         });
         http.start();
         try {
@@ -335,7 +348,50 @@ class RegistryA2APluginE2ETest {
                         .hasMessageContaining("inputSchema")
                         .hasMessageContaining("type");
 
+                for (JsonNode invalid : List.of(
+                        JSON.getNodeFactory().textNode("not-structured"),
+                        JSON.getNodeFactory().numberNode(4),
+                        JSON.getNodeFactory().booleanNode(true),
+                        JSON.nullNode())) {
+                    ObjectNode wrong = JSON.createObjectNode();
+                    wrong.set("params", invalid);
+                    ObjectNode wrongCall = JSON.createObjectNode();
+                    wrongCall.set("arguments", wrong);
+                    assertThatThrownBy(() -> service.callTool("a2a_planner", wrongCall, request()))
+                            .as(invalid.toString())
+                            .isInstanceOfSatisfying(McpServiceException.class,
+                                    failure -> assertThat(failure.code()).isEqualTo(-32602))
+                            .hasMessageContaining("inputSchema");
+                }
                 assertThat(network).hasValue(0);
+
+                JsonNode schema = service.listTools(request()).get(0)
+                        .path("inputSchema").path("properties").path("params").path("type");
+                assertThat(schema.isArray()).isTrue();
+                assertThat(schema.get(0).asText()).isEqualTo("object");
+                assertThat(schema.get(1).asText()).isEqualTo("array");
+
+                ArrayNode positional = JSON.createArrayNode();
+                positional.add("first");
+                positional.addObject().put("priority", 3);
+                ObjectNode positionalArguments = JSON.createObjectNode();
+                positionalArguments.set("params", positional);
+                ObjectNode positionalCall = JSON.createObjectNode();
+                positionalCall.set("arguments", positionalArguments);
+                JsonNode result = service.callTool("a2a_planner", positionalCall, request());
+                assertThat(result.path("isError").asBoolean()).isFalse();
+                assertThat(received.get().get("params")).isEqualTo(positional);
+                assertThat(network).hasValue(1);
+
+                ObjectNode named = JSON.createObjectNode().put("query", "by-name");
+                ObjectNode namedArguments = JSON.createObjectNode();
+                namedArguments.set("params", named);
+                ObjectNode namedCall = JSON.createObjectNode();
+                namedCall.set("arguments", namedArguments);
+                assertThat(service.callTool("a2a_planner", namedCall, request())
+                        .path("isError").asBoolean()).isFalse();
+                assertThat(received.get().get("params")).isEqualTo(named);
+                assertThat(network).hasValue(2);
             }
         } finally {
             http.stop(0);

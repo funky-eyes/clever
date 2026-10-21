@@ -163,6 +163,14 @@ the `A2A-Version` header follows the registered agent version. These
 translation rules concern upstream A2A only; they do not enable legacy
 downstream MCP protocol versions.
 
+MCP-projected A2A Tool `params` accept both JSON-RPC 2.0 by-name objects
+and positional arrays. The advertised `inputSchema`, bounded schema checks,
+and Agent Plugin pre-invoke pipeline preserve the original structured type:
+plugins can inspect, transform or deny positional parameters before upstream
+dispatch without silently converting them to `{}`. Scalars and explicit
+null `params` fail with MCP `-32602` before sending a network request.
+The existing by-name object plugin contract remains supported.
+
 For an `a2a_<agent>` Tool invocation, an upstream **HTTP 2xx** body must be
 a valid JSON-RPC 2.0 response with an `id` equal to the generated request
 `id`, and **exactly one** of `result` or `error`. A JSON-RPC `error`

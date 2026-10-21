@@ -587,7 +587,7 @@ public final class PluginPipeline implements AutoCloseable {
     public AgentInvocationInput beforeAgent(String agentId, String agentName, String activeTeamId,
                                             JsonNode parameters, JsonNode headers, Principal principal,
                                             String serverId, String audience) throws PluginExecutionException {
-        JsonNode currentParameters = requireObject(parameters == null ? null : parameters.deepCopy(), "agent parameters");
+        JsonNode currentParameters = requireAgentParameters(parameters == null ? null : parameters.deepCopy());
         JsonNode currentHeaders = requireObject(headers == null ? null : headers.deepCopy(), "agent headers");
         if (executor == null) return new AgentInvocationInput(currentParameters, currentHeaders);
         long stageDeadline = deadlineAfter(stageTimeout);
@@ -613,7 +613,8 @@ public final class PluginPipeline implements AutoCloseable {
                 }
                 JsonNode nextParameters = decision.value().get("parameters");
                 JsonNode nextHeaders = decision.value().get("headers");
-                if (nextParameters == null || !nextParameters.isObject() || nextHeaders == null || !nextHeaders.isObject()) {
+                if (nextParameters == null || (!nextParameters.isObject() && !nextParameters.isArray())
+                        || nextHeaders == null || !nextHeaders.isObject()) {
                     handleInvalid(runtime, "agent pre-invoke plugin returned invalid parameters/headers");
                     continue;
                 }
@@ -921,6 +922,13 @@ public final class PluginPipeline implements AutoCloseable {
 
     private static long remainingNanos(long deadline, long now) {
         return deadline <= now ? 0L : deadline - now;
+    }
+
+    private static JsonNode requireAgentParameters(JsonNode node) {
+        if (node == null || (!node.isObject() && !node.isArray())) {
+            throw new IllegalArgumentException("agent parameters must be a JSON object or array");
+        }
+        return node;
     }
 
     private static JsonNode requireObject(JsonNode node, String label) {
