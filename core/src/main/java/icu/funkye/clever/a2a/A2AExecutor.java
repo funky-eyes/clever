@@ -257,8 +257,23 @@ public final class A2AExecutor {
             if (tracingEnabled && ("traceparent".equals(lower) || "tracestate".equals(lower))) continue;
             if (!emitted.add(lower)) continue;
             for (String value : canonical.getOrDefault(lower, List.of())) {
-                if (value != null && !value.isBlank()) builder.header(configured.trim(), value);
+                if (value != null && !value.isBlank()) safeHeader(builder, configured.trim(), value, false);
             }
+        }
+    }
+
+    /**
+     * JDK header-validation exceptions can contain the rejected value. Header
+     * content may be a caller token or an Agent credential, so neither the
+     * original message nor the exception cause may cross this boundary.
+     */
+    private static void safeHeader(HttpRequest.Builder builder, String name, String value, boolean authentication) {
+        try {
+            builder.header(name, value);
+        } catch (IllegalArgumentException invalid) {
+            throw new IllegalArgumentException(authentication
+                    ? "A2A authentication header is invalid"
+                    : "A2A passthrough header is invalid");
         }
     }
 
@@ -295,14 +310,14 @@ public final class A2AExecutor {
             case "bearer" -> {
                 String token = firstText(config, "token", "value", "auth_value");
                 if (token == null) throw new IllegalStateException("A2A bearer auth requires token");
-                builder.header("Authorization", "Bearer " + token);
+                safeHeader(builder, "Authorization", "Bearer " + token, true);
             }
             case "basic" -> {
                 String username = firstText(config, "username", "user");
                 String password = firstText(config, "password", "pass");
                 if (username == null || password == null) throw new IllegalStateException("A2A basic auth requires username/password");
                 String encoded = Base64.getEncoder().encodeToString((username + ":" + password).getBytes(StandardCharsets.UTF_8));
-                builder.header("Authorization", "Basic " + encoded);
+                safeHeader(builder, "Authorization", "Basic " + encoded, true);
             }
             case "api_key", "apikey" -> {
                 String name = firstText(config, "header", "name", "header_name");
@@ -323,7 +338,7 @@ public final class A2AExecutor {
                                 "A2A api_key header conflicts with passthrough header: " + name);
                     }
                 }
-                builder.header(name, value);
+                safeHeader(builder, name, value, true);
             }
             default -> throw new IllegalArgumentException("Unsupported A2A auth_type: " + agent.authType());
         }

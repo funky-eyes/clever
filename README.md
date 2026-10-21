@@ -287,6 +287,10 @@ can observe credential rotation and disable/clear without an independent
 in-memory Agent cache. A Tool retry also rechecks the registration after
 the retry policy runs, never replaying an old bearer credential after rotation.
 Missing/invalid credentials, reserved/overlapping or malformed
+A2A runtime header construction now sanitizes invalid passthrough and
+authentication header values (including Plugin-generated and legacy credentials)
+into constant HTTP 400-safe errors without echoing token text or JDK exception
+causes; already valid headers are forwarded unchanged.
 API-key header names and invalid header values fail with HTTP 400 rather than
 persisting an agent that only fails on invocation. Other explicitly allowlisted passthrough fields remain supported.
 Configured passthrough field names are case-insensitive:

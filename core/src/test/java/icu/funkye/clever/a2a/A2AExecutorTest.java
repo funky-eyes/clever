@@ -274,6 +274,89 @@ class A2AExecutorTest {
     }
 
     @Test
+    void invalidRuntimeHeaderValuesNeverLeakSecretsOrReachTheAgent() throws Exception {
+        AtomicInteger network = new AtomicInteger();
+        AtomicReference<String> receivedTenant = new AtomicReference<>();
+        AtomicReference<String> receivedApiKey = new AtomicReference<>();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/a2a", exchange -> {
+            try {
+                network.incrementAndGet();
+                receivedTenant.set(exchange.getRequestHeaders().getFirst("X-Tenant"));
+                receivedApiKey.set(exchange.getRequestHeaders().getFirst("X-API-Key"));
+                exchange.getRequestBody().readAllBytes();
+                exchange.sendResponseHeaders(200, -1);
+            } finally {
+                exchange.close();
+            }
+        });
+        server.start();
+        try {
+            String endpoint = "http://127.0.0.1:" + server.getAddress().getPort() + "/a2a";
+            A2AExecutor executor = new A2AExecutor(
+                    HttpClient.newHttpClient(), Duration.ofSeconds(2), 64 * 1024,
+                    new UpstreamTargetPolicy(Set.of("127.0.0.1"), false));
+            ObjectNode rpc = JSON.createObjectNode().put("jsonrpc", "2.0")
+                    .put("method", "SendMessage").put("id", "secret-fence");
+            A2AAgentRecord passthrough = new A2AAgentRecord(
+                    "a1", "planner", endpoint, "jsonrpc", "1.0", null,
+                    List.of("X-Tenant"), "none", null, List.of(), 2_000L,
+                    true, Visibility.PUBLIC, null, null, 1, 1, 0);
+            String privateValue = "confidential-tenant-token\r\nInjected: leaked";
+            GatewayRequest invalidIncoming = new GatewayRequest(
+                    "POST", "/a2a/planner/jsonrpc", null,
+                    Map.of("X-Tenant", List.of(privateValue)), new byte[0], null);
+
+            assertThatThrownBy(() -> executor.invokeJsonRpc(passthrough, rpc, invalidIncoming))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessage("A2A passthrough header is invalid")
+                    .satisfies(error -> assertThat(error.getCause()).isNull());
+            // The Agent Plugin boundary may supply its own header value. Do not
+            // rely on the incoming request's value being the only attack vector.
+            GatewayRequest cleanIncoming = new GatewayRequest(
+                    "POST", "/a2a/planner/jsonrpc", null, Map.of(), new byte[0], null);
+            assertThatThrownBy(() -> executor.invokeJsonRpc(passthrough, rpc, cleanIncoming,
+                    Map.of("x-tenant", List.of(privateValue))))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessage("A2A passthrough header is invalid")
+                    .satisfies(error -> assertThat(error.getCause()).isNull());
+
+            for (String authType : List.of("bearer", "api_key")) {
+                ObjectNode config = "bearer".equals(authType)
+                        ? JSON.createObjectNode().put("token", "confidential-auth-token\r\nInjected: leaked")
+                        : JSON.createObjectNode().put("header", "X-API-Key")
+                                .put("value", "confidential-auth-token\r\nInjected: leaked");
+                A2AAgentRecord invalidAuth = new A2AAgentRecord(
+                        "a2", "planner", endpoint, "jsonrpc", "1.0", null,
+                        List.of(), authType, config, List.of(), 2_000L,
+                        true, Visibility.PUBLIC, null, null, 1, 1, 0);
+                assertThatThrownBy(() -> executor.invokeJsonRpc(invalidAuth, rpc, cleanIncoming))
+                        .as(authType)
+                        .isInstanceOf(IllegalArgumentException.class)
+                        .hasMessage("A2A authentication header is invalid")
+                        .satisfies(error -> assertThat(error.getCause()).isNull());
+            }
+            assertThat(network).hasValue(0);
+
+            A2AAgentRecord valid = new A2AAgentRecord(
+                    "a3", "planner", endpoint, "jsonrpc", "1.0", null,
+                    List.of("X-Tenant"), "api_key",
+                    JSON.createObjectNode().put("header", "X-API-Key")
+                            .put("value", "server-key"), List.of(), 2_000L,
+                    true, Visibility.PUBLIC, null, null, 1, 1, 0);
+            GatewayRequest allowed = new GatewayRequest(
+                    "POST", "/a2a/planner/jsonrpc", null,
+                    Map.of("X-Tenant", List.of("tenant-1")), new byte[0], null);
+            assertThat(executor.invokeJsonRpc(valid, rpc, allowed).status()).isEqualTo(200);
+            assertThat(network).hasValue(1);
+            assertThat(receivedTenant.get()).isEqualTo("tenant-1");
+            assertThat(receivedApiKey.get()).isEqualTo("server-key");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
     void jsonRpcFieldTypesFailBeforeNetworkAndValidRequestIdsRemainSupported() throws Exception {
         AtomicInteger calls = new AtomicInteger();
         AtomicReference<JsonNode> received = new AtomicReference<>();
