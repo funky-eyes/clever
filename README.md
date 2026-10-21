@@ -239,6 +239,13 @@ sends headers but stalls before finishing its body is cancelled at the
 configured Agent timeout (capped by the global upstream timeout), rather than
 blocking indefinitely after headers; oversized responses still fail with
 `CLEVER_UPSTREAM_MAX_RESPONSE_BYTES`, without unbounded buffering.
+A2A upstream responses must have exactly one `Content-Type` to be accepted
+as a successful MCP Tool JSON-RPC response. Duplicate fields are rejected
+even if their media types agree. Because the direct proxy models only one
+response header value, it never silently selects the first value from an
+ambiguous pair: the upstream status and body are retained, but the
+ambiguous `Content-Type` is omitted. Missing and malformed media types
+continue to fail the MCP Tool success check.
 Both MCP-projected A2A Tools and direct `/a2a/{name}/invoke` /
 `/a2a/{name}/jsonrpc` routes use the same uncached, durable registration
 fence before dispatch. Direct routes recheck after parsing and outbound

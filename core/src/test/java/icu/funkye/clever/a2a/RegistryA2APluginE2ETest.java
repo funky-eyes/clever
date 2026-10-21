@@ -163,7 +163,8 @@ class RegistryA2APluginE2ETest {
                 String mode = responseMode.get();
                 switch (mode) {
                     case "valid", "wrong-id", "wrong-version", "numeric-version", "wrong-media",
-                            "missing-media", "duplicate-field", "trailing-json", "trailing-garbage", "both" -> {
+                            "missing-media", "duplicate-media", "conflicting-media", "duplicate-field",
+                            "trailing-json", "trailing-garbage", "both" -> {
                         reply.putObject("result").put("ok", true);
                         if ("wrong-id".equals(mode)) reply.put("id", "unrelated-task");
                         if ("wrong-version".equals(mode)) reply.put("jsonrpc", "1.0");
@@ -194,6 +195,13 @@ class RegistryA2APluginE2ETest {
                 if (!"missing-media".equals(mode)) {
                     exchange.getResponseHeaders().set("content-type",
                             "wrong-media".equals(mode) ? "text/html; charset=utf-8" : "application/json; charset=utf-8");
+                    if ("duplicate-media".equals(mode) || "conflicting-media".equals(mode)) {
+                        // Even two identical Content-Type fields are ambiguous
+                        // because this is not an HTTP list-valued field.
+                        exchange.getResponseHeaders().add("content-type",
+                                "conflicting-media".equals(mode)
+                                        ? "text/html; charset=utf-8" : "application/json; charset=utf-8");
+                    }
                 }
                 exchange.sendResponseHeaders(
                         "http-error".equals(mode) ? 502 : "http-redirect".equals(mode) ? 302 : 200,
@@ -239,7 +247,8 @@ class RegistryA2APluginE2ETest {
                 int expectedCalls = 4;
                 for (String invalid : List.of(
                         "wrong-id", "wrong-version", "numeric-version", "wrong-media", "missing-media",
-                        "duplicate-field", "trailing-json", "trailing-garbage", "both", "bad-error", "no-outcome", "html")) {
+                        "duplicate-media", "conflicting-media", "duplicate-field", "trailing-json",
+                        "trailing-garbage", "both", "bad-error", "no-outcome", "html")) {
                     responseMode.set(invalid);
                     assertThatThrownBy(() -> service.callTool("a2a_planner", toolCall, request()))
                             .as(invalid)
@@ -267,6 +276,18 @@ class RegistryA2APluginE2ETest {
                 assertThat(rawResponse.headers()).doesNotContainKey("content-type");
                 assertThat(JSON.readTree(rawResponse.body()).path("id").asText()).isEqualTo("direct-id");
                 assertThat(network).hasValue(++expectedCalls);
+
+                // Direct calls preserve the upstream status/body. Because
+                // GatewayResponse supports only singleton headers, they must
+                // not select one of two identical or conflicting media types.
+                for (String ambiguous : List.of("duplicate-media", "conflicting-media")) {
+                    responseMode.set(ambiguous);
+                    rawResponse = executor.invokeJsonRpc(agent, directRpc, request());
+                    assertThat(rawResponse.status()).as(ambiguous).isEqualTo(200);
+                    assertThat(rawResponse.headers()).as(ambiguous).doesNotContainKey("content-type");
+                    assertThat(JSON.readTree(rawResponse.body()).path("id").asText()).isEqualTo("direct-id");
+                    assertThat(network).hasValue(++expectedCalls);
+                }
             }
         } finally {
             http.stop(0);

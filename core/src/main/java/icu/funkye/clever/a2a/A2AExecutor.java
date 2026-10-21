@@ -167,11 +167,16 @@ public final class A2AExecutor {
                 throw failed;
             }
             byte[] bytes = response.body();
-            // Preserve the upstream media-type contract. Synthesizing application/json when the
-            // header is absent would let the MCP projection accept a malformed successful response.
+            // Content-Type is a singleton HTTP field. In particular, do not
+            // launder a response with duplicate/conflicting media types into a
+            // seemingly valid JSON-RPC success by forwarding just its first
+            // value. The direct proxy retains status/body but leaves ambiguous
+            // Content-Type unasserted; the MCP Tool projection then fails closed.
             Map<String, String> responseHeaders = new LinkedHashMap<>();
-            response.headers().firstValue("content-type")
-                    .ifPresent(value -> responseHeaders.put("content-type", value));
+            List<String> mediaTypes = response.headers().allValues("content-type");
+            if (mediaTypes.size() == 1) {
+                responseHeaders.put("content-type", mediaTypes.getFirst());
+            }
             metrics.observeA2A(metricMethod, response.statusCode(),
                     response.statusCode() >= 200 && response.statusCode() < 300 ? "success" : "upstream_error", started);
             span.setHttpStatus(response.statusCode(), true);
