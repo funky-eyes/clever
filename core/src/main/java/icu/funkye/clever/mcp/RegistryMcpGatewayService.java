@@ -36,6 +36,7 @@ import icu.funkye.clever.registry.RegistryStore;
 import icu.funkye.clever.registry.ResourceRecord;
 import icu.funkye.clever.registry.ToolRecord;
 import icu.funkye.clever.routing.GatewayRequest;
+import icu.funkye.clever.routing.JsonContentType;
 import icu.funkye.clever.servers.ServerRecord;
 import icu.funkye.clever.servers.ServerStore;
 import icu.funkye.clever.tasks.TaskCapability;
@@ -1061,7 +1062,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         // Do not mark a different request's response, HTML, or malformed JSON-RPC
         // as a successful MCP Tool invocation. HTTP error bodies remain Tool errors.
         if (response.status() >= 200 && response.status() < 300
-                && (!isA2AJsonContentType(response.headers().get("content-type"))
+                && (!JsonContentType.matches(response.headers().get("content-type"))
                         || !validA2AJsonRpcReply(parsed, jsonrpc.get("id")))) {
             throw new McpServiceException(-32603, "A2A upstream returned invalid JSON-RPC response");
         }
@@ -1074,62 +1075,6 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
                 || (parsed.isObject() && parsed.has("error"));
         result.put("isError", failed);
         return result;
-    }
-
-    private static boolean isA2AJsonContentType(String contentType) {
-        // The direct A2A proxy remains transparent. The MCP Tool success
-        // boundary must reject duplicate Content-Type fields coalesced by a
-        // proxy into one value, e.g. application/json; charset=utf-8, text/html.
-        if (contentType == null) return false;
-        int delimiter = contentType.indexOf(';');
-        if (delimiter < 0) delimiter = contentType.length();
-        if (!"application/json".equalsIgnoreCase(contentType.substring(0, delimiter).trim())) return false;
-        int offset = delimiter;
-        while (offset < contentType.length()) {
-            if (contentType.charAt(offset++) != ';') return false;
-            while (offset < contentType.length() && httpOws(contentType.charAt(offset))) offset++;
-            int nameStart = offset;
-            while (offset < contentType.length() && httpToken(contentType.charAt(offset))) offset++;
-            if (offset == nameStart || offset >= contentType.length()
-                    || contentType.charAt(offset++) != '=') return false;
-            if (offset >= contentType.length()) return false;
-            if (contentType.charAt(offset) == '"') {
-                offset++;
-                boolean closed = false;
-                while (offset < contentType.length()) {
-                    char ch = contentType.charAt(offset++);
-                    if (ch == '"') {
-                        closed = true;
-                        break;
-                    }
-                    if (ch == '\\') {
-                        if (offset >= contentType.length()) return false;
-                        ch = contentType.charAt(offset++);
-                    }
-                    if (ch != '\t' && (ch < ' ' || ch == 0x7f)) return false;
-                }
-                if (!closed) return false;
-            } else {
-                int valueStart = offset;
-                while (offset < contentType.length() && httpToken(contentType.charAt(offset))) offset++;
-                if (offset == valueStart) return false;
-            }
-            while (offset < contentType.length() && httpOws(contentType.charAt(offset))) offset++;
-            // Commas are legal inside quoted-string parameters, not after them.
-            if (offset < contentType.length() && contentType.charAt(offset) != ';') return false;
-        }
-        return true;
-    }
-
-    private static boolean httpOws(char value) {
-        return value == ' ' || value == '\t';
-    }
-
-    private static boolean httpToken(char value) {
-        return value >= 'a' && value <= 'z'
-                || value >= 'A' && value <= 'Z'
-                || value >= '0' && value <= '9'
-                || value == 0x60 || "!#$%&'*+-.^_|~".indexOf(value) >= 0;
     }
 
     private static boolean validA2AJsonRpcReply(JsonNode reply, JsonNode requestId) {

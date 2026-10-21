@@ -20,6 +20,7 @@ import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.routing.GatewayHandler;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
+import icu.funkye.clever.routing.JsonContentType;
 import icu.funkye.clever.routing.Router;
 import icu.funkye.clever.servers.ServerRegistryService;
 import icu.funkye.clever.servers.ServerStore;
@@ -439,10 +440,7 @@ public final class A2AManagementApi {
     private static boolean hasJsonContentType(GatewayRequest request) {
         List<String> values = request.headerValues("content-type");
         if (values.size() != 1 || values.getFirst() == null) return false;
-        String value = values.getFirst().trim();
-        int parameterStart = value.indexOf(';');
-        String mediaType = (parameterStart < 0 ? value : value.substring(0, parameterStart)).trim();
-        return "application/json".equalsIgnoreCase(mediaType);
+        return JsonContentType.matches(values.getFirst());
     }
 
     // A missing/empty document, duplicate members and trailing tokens are parse errors.

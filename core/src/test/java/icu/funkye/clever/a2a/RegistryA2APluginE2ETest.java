@@ -649,6 +649,9 @@ class RegistryA2APluginE2ETest {
                                 error -> assertThat(error.code()).isEqualTo(-32003))
                         .hasMessage("A2A agent changed during invocation");
                 assertThat(network).hasValue(0);
+                // The current record holds the instrumented auth node directly;
+                // prove the simulated rotation happened during credential reads.
+                assertThat(changeOnCredentialRead.get()).isFalse();
 
                 // A new invocation may use the rotated credential, never the
                 // stale request's old bearer token.

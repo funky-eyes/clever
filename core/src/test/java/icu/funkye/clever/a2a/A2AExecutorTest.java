@@ -417,6 +417,11 @@ class A2AExecutorTest {
                 Map.of(),
                 Map.of("content-type", List.of("text/plain")),
                 Map.of("content-type", List.of("application/jsonp")),
+                Map.of("content-type", List.of("application/json; charset=utf-8, text/plain")),
+                Map.of("content-type", List.of("application/json; profile=\"unfinished")),
+                Map.of("content-type", List.of("application/json; profile=unquoted\"junk")),
+                Map.of("content-type", List.of("application/json; charset=")),
+                Map.of("content-type", List.of("application/json;")),
                 Map.of("content-type", List.of("application/json", "text/plain")));
         String createBody = "{\"name\":\"new-agent\",\"endpoint_url\":\"http://127.0.0.1:1234/a2a\",\"visibility\":\"public\"}";
         String updateBody = "{\"description\":\"updated\"}";
@@ -759,6 +764,9 @@ class A2AExecutorTest {
                     Map.of("content-type", List.of("text/plain")),
                     Map.of("content-type", List.of("application/jsonp")),
                     Map.of("content-type", List.of("application/json, text/plain")),
+                    Map.of("content-type", List.of("application/json; charset=utf-8, text/plain")),
+                    Map.of("content-type", List.of("application/json; profile=\"unfinished")),
+                    Map.of("content-type", List.of("application/json; charset=")),
                     Map.of("content-type", List.of("application/json", "text/plain")));
             for (Map<String, List<String>> headers : invalidHeaders) {
                 GatewayResponse invoke = api.invoke(routeRequest("invoke", headers, "{\"parameters\":{}}"));
@@ -776,7 +784,7 @@ class A2AExecutorTest {
             }
 
             Map<String, List<String>> validHeaders = Map.of(
-                    "Content-Type", List.of("application/json; charset=utf-8"));
+                    "Content-Type", List.of("application/json; charset=utf-8; profile=\"urn:example,alpha\""));
             assertThat(api.invoke(routeRequest("invoke", validHeaders, "{\"parameters\":{}}")).status())
                     .isEqualTo(200);
             assertThat(calls).hasValue(1);

@@ -1,0 +1,62 @@
+package icu.funkye.clever.routing;
+
+/**
+ * Strict, allocation-light validator for a single HTTP application/json Content-Type.
+ * A comma outside a quoted parameter is never a legal singleton media type.
+ * Used at A2A ingress and at the MCP projection's outbound reply boundary.
+ */
+public final class JsonContentType {
+    private JsonContentType() { }
+
+    public static boolean matches(String value) {
+        if (value == null) return false;
+        int delimiter = value.indexOf(';');
+        if (delimiter < 0) delimiter = value.length();
+        if (!"application/json".equalsIgnoreCase(value.substring(0, delimiter).trim())) return false;
+        int offset = delimiter;
+        while (offset < value.length()) {
+            if (value.charAt(offset++) != ';') return false;
+            while (offset < value.length() && ows(value.charAt(offset))) offset++;
+            int nameStart = offset;
+            while (offset < value.length() && token(value.charAt(offset))) offset++;
+            if (offset == nameStart || offset >= value.length()
+                    || value.charAt(offset++) != '=') return false;
+            if (offset >= value.length()) return false;
+            if (value.charAt(offset) == '"') {
+                offset++;
+                boolean closed = false;
+                while (offset < value.length()) {
+                    char ch = value.charAt(offset++);
+                    if (ch == '"') {
+                        closed = true;
+                        break;
+                    }
+                    if (ch == '\\') {
+                        if (offset >= value.length()) return false;
+                        ch = value.charAt(offset++);
+                    }
+                    if (ch != '\t' && (ch < ' ' || ch == 0x7f)) return false;
+                }
+                if (!closed) return false;
+            } else {
+                int valueStart = offset;
+                while (offset < value.length() && token(value.charAt(offset))) offset++;
+                if (offset == valueStart) return false;
+            }
+            while (offset < value.length() && ows(value.charAt(offset))) offset++;
+            if (offset < value.length() && value.charAt(offset) != ';') return false;
+        }
+        return true;
+    }
+
+    private static boolean ows(char value) {
+        return value == ' ' || value == '\t';
+    }
+
+    private static boolean token(char value) {
+        return value >= 'a' && value <= 'z'
+                || value >= 'A' && value <= 'Z'
+                || value >= '0' && value <= '9'
+                || value == 0x60 || "!#$%&'*+-.^_|~".indexOf(value) >= 0;
+    }
+}
