@@ -262,7 +262,11 @@ fence before dispatch. Direct routes recheck after parsing and outbound
 request preparation; stale direct calls return HTTP 409 (JSON-RPC code
 `-32003` with a preserved valid request ID on the JSON-RPC route).
 MCP-projected A2A Tool invocations re-read the registered Agent by ID after
-pre-invoke Plugin hooks and before each network attempt. For Virtual Server
+pre-invoke Plugin hooks and before each network attempt. The final Agent and
+Virtual Server fence runs inside the outbound A2A transport, after endpoint
+validation and HTTP authentication/header preparation but before network
+dispatch; a credential or authorization rotation during request preparation
+cannot send a stale prepared bearer token. For Virtual Server
 endpoints they also reload the authoritative Server before dispatch, checking
 its enabled state, version, A2A association, current `servers.use` scope and
 workload allowlist. If a plugin/retry races a Server disable, deletion, scope

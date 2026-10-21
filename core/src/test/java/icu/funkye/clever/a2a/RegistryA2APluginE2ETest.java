@@ -580,6 +580,89 @@ class RegistryA2APluginE2ETest {
     }
 
     @Test
+    void credentialRotationDuringTransportPreparationDoesNotLeakStaleBearerThroughMcpTool() throws Exception {
+        AtomicInteger network = new AtomicInteger();
+        AtomicReference<String> seenAuth = new AtomicReference<>();
+        HttpServer http = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        http.createContext("/a2a", exchange -> {
+            try {
+                network.incrementAndGet();
+                seenAuth.set(exchange.getRequestHeaders().getFirst("Authorization"));
+                JsonNode body = JSON.readTree(exchange.getRequestBody());
+                ObjectNode reply = JSON.createObjectNode().put("jsonrpc", "2.0");
+                reply.set("id", body.get("id").deepCopy());
+                reply.putObject("result").put("ok", true);
+                byte[] response = reply.toString().getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("content-type", "application/json");
+                exchange.sendResponseHeaders(200, response.length);
+                exchange.getResponseBody().write(response);
+            } finally {
+                exchange.close();
+            }
+        });
+        http.start();
+        try {
+            AtomicReference<A2AAgentRecord> live = new AtomicReference<>();
+            AtomicReference<A2AAgentRecord> rotated = new AtomicReference<>();
+            java.util.concurrent.atomic.AtomicBoolean changeOnCredentialRead =
+                    new java.util.concurrent.atomic.AtomicBoolean(true);
+            // The old bearer value is first materialized in the transport's
+            // auth-header preparation, after the original MCP pre-invoke
+            // registration check. A real concurrent admin rotation here
+            // must be rejected before any HTTP network dispatch.
+            ObjectNode staleAuth = new ObjectNode(JSON.getNodeFactory()) {
+                @Override
+                public JsonNode get(String name) {
+                    if ("token".equals(name) && changeOnCredentialRead.compareAndSet(true, false)) {
+                        live.set(rotated.get());
+                    }
+                    return super.get(name);
+                }
+            };
+            staleAuth.put("token", "old-secret");
+            String endpoint = "http://127.0.0.1:" + http.getAddress().getPort() + "/a2a";
+            A2AAgentRecord first = new A2AAgentRecord(
+                    "a1", "planner", endpoint, "jsonrpc", "1.0", null,
+                    List.of(), "bearer", staleAuth, List.of(), 2_000L,
+                    true, Visibility.PUBLIC, null, null, 1L, 1L, 0L);
+            rotated.set(new A2AAgentRecord(
+                    first.id(), first.name(), first.endpointUrl(), first.agentType(),
+                    first.protocolVersion(), first.description(), first.passthroughHeaders(),
+                    first.authType(), JSON.createObjectNode().put("token", "new-secret"),
+                    first.tags(), first.timeoutMs(), true, first.visibility(),
+                    first.teamId(), first.ownerId(), first.createdAt(), first.updatedAt() + 1,
+                    first.version() + 1));
+            live.set(first);
+            A2AExecutor executor = new A2AExecutor(
+                    HttpClient.newHttpClient(), Duration.ofSeconds(2), 64 * 1024,
+                    new UpstreamTargetPolicy(Set.of("127.0.0.1"), false));
+            ObjectNode params = JSON.createObjectNode();
+            params.set("arguments", JSON.createObjectNode().set("params", JSON.createObjectNode()));
+            try (PluginPipeline pipeline = PluginPipeline.disabled()) {
+                RegistryMcpGatewayService service = new RegistryMcpGatewayService(
+                        emptyRegistry(), null, disabledTasks(), null, null, null, null,
+                        mutableAgents(live), executor, PlatformRuntimeMetrics.disabled(),
+                        null, new McpAppsPolicy(false), pipeline);
+
+                assertThatThrownBy(() -> service.callTool("a2a_planner", params, request()))
+                        .isInstanceOfSatisfying(McpServiceException.class,
+                                error -> assertThat(error.code()).isEqualTo(-32003))
+                        .hasMessage("A2A agent changed during invocation");
+                assertThat(network).hasValue(0);
+
+                // A new invocation may use the rotated credential, never the
+                // stale request's old bearer token.
+                JsonNode fresh = service.callTool("a2a_planner", params, request());
+                assertThat(fresh.path("isError").asBoolean()).isFalse();
+                assertThat(network).hasValue(1);
+                assertThat(seenAuth.get()).isEqualTo("Bearer new-secret");
+            }
+        } finally {
+            http.stop(0);
+        }
+    }
+
+    @Test
     void retryPolicyCannotReplayAnA2AToolAttemptAfterCredentialRotation() throws Exception {
         AtomicInteger network = new AtomicInteger();
         AtomicReference<String> seenAuthorization = new AtomicReference<>();

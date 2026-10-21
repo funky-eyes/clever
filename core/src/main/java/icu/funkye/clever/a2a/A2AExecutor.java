@@ -78,8 +78,13 @@ public final class A2AExecutor {
         this.tracer = java.util.Objects.requireNonNull(tracer, "tracer");
     }
 
+    /**
+     * Revalidate durable registration and scope after the outbound request
+     * is assembled but before a socket is used. Implementations must not
+     * make an upstream request or mutate the prepared HTTP request.
+     */
     @FunctionalInterface
-    interface BeforeDispatch {
+    public interface BeforeDispatch {
         void verify() throws Exception;
     }
 
@@ -116,9 +121,9 @@ public final class A2AExecutor {
         return invokeJsonRpc(agent, requestBody, incoming, pluginHeaderOverride, null);
     }
 
-    GatewayResponse invokeJsonRpc(A2AAgentRecord agent, JsonNode requestBody, GatewayRequest incoming,
-                                  Map<String, List<String>> pluginHeaderOverride,
-                                  BeforeDispatch beforeDispatch) throws Exception {
+    public GatewayResponse invokeJsonRpc(A2AAgentRecord agent, JsonNode requestBody, GatewayRequest incoming,
+                                         Map<String, List<String>> pluginHeaderOverride,
+                                         BeforeDispatch beforeDispatch) throws Exception {
         if (!agent.enabled()) return GatewayResponse.json(409, error("A2A agent is disabled"));
         if (!"jsonrpc".equalsIgnoreCase(agent.agentType()) && !"generic".equalsIgnoreCase(agent.agentType())) {
             throw new IllegalArgumentException("Only jsonrpc A2A agents are supported by Clever in this release");

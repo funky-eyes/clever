@@ -496,10 +496,12 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
             JsonNode agentResult = null;
             boolean agentSuccess = false;
             try {
-                // Hooks and retry delays run after initial tools/call resolution.
-                // Fail closed when the stored Agent changed before this HTTP attempt.
-                requireCurrentA2ARegistration(agent, request);
-                agentResult = invokeA2ATool(agent, effectiveArguments, request, effectiveHeaders);
+                // The transport prepares auth and validates the destination
+                // after hooks/retry. Recheck the authoritative Agent and
+                // Virtual Server at the transport's final pre-dispatch fence,
+                // not before DNS and bearer-header preparation.
+                agentResult = invokeA2ATool(agent, effectiveArguments, request, effectiveHeaders,
+                        () -> requireCurrentA2ARegistration(agent, request));
                 agentSuccess = !agentResult.path("isError").asBoolean(false);
                 return agentResult;
             } finally {
@@ -1037,7 +1039,8 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
     }
 
     private JsonNode invokeA2ATool(A2AAgentRecord agent, JsonNode arguments, GatewayRequest request,
-                                   Map<String, List<String>> pluginHeaders) throws Exception {
+                                   Map<String, List<String>> pluginHeaders,
+                                   A2AExecutor.BeforeDispatch beforeDispatch) throws Exception {
         ObjectNode jsonrpc = JSON.createObjectNode();
         jsonrpc.put("jsonrpc", "2.0");
         String requestedMethod = arguments.path("method").asText("");
@@ -1048,7 +1051,8 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         JsonNode rawParams = arguments.get("params");
         jsonrpc.set("params", rawParams == null || rawParams.isNull() ? JSON.createObjectNode() : rawParams.deepCopy());
         jsonrpc.put("id", java.util.UUID.randomUUID().toString());
-        icu.funkye.clever.routing.GatewayResponse response = a2aExecutor.invokeJsonRpc(agent, jsonrpc, request, pluginHeaders);
+        icu.funkye.clever.routing.GatewayResponse response =
+                a2aExecutor.invokeJsonRpc(agent, jsonrpc, request, pluginHeaders, beforeDispatch);
         String raw = new String(response.body(), java.nio.charset.StandardCharsets.UTF_8);
         JsonNode parsed;
         try { parsed = raw.isBlank() ? JSON.nullNode() : STRICT_A2A_JSON.readValue(raw); }
