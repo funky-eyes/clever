@@ -164,8 +164,9 @@ class RegistryA2APluginE2ETest {
                 String mode = responseMode.get();
                 switch (mode) {
                     case "valid", "wrong-id", "wrong-version", "numeric-version", "wrong-media",
-                            "missing-media", "duplicate-media", "conflicting-media", "duplicate-field",
-                            "trailing-json", "trailing-garbage", "both" -> {
+                            "missing-media", "duplicate-media", "conflicting-media", "merged-media",
+                            "unterminated-media", "unquoted-media", "quoted-parameter",
+                            "duplicate-field", "trailing-json", "trailing-garbage", "both" -> {
                         reply.putObject("result").put("ok", true);
                         if ("wrong-id".equals(mode)) reply.put("id", "unrelated-task");
                         if ("wrong-version".equals(mode)) reply.put("jsonrpc", "1.0");
@@ -194,8 +195,14 @@ class RegistryA2APluginE2ETest {
                 };
                 byte[] body = rendered.getBytes(StandardCharsets.UTF_8);
                 if (!"missing-media".equals(mode)) {
-                    exchange.getResponseHeaders().set("content-type",
-                            "wrong-media".equals(mode) ? "text/html; charset=utf-8" : "application/json; charset=utf-8");
+                    exchange.getResponseHeaders().set("content-type", switch (mode) {
+                        case "wrong-media" -> "text/html; charset=utf-8";
+                        case "merged-media" -> "application/json; charset=utf-8, text/html";
+                        case "unterminated-media" -> "application/json; profile=\"unterminated, text/html";
+                        case "unquoted-media" -> "application/json; profile=unquoted\"value, text/html\"";
+                        case "quoted-parameter" -> "application/json; profile=\"urn:example,alpha\"";
+                        default -> "application/json; charset=utf-8";
+                    });
                     if ("duplicate-media".equals(mode) || "conflicting-media".equals(mode)) {
                         // Even two identical Content-Type fields are ambiguous
                         // because this is not an HTTP list-valued field.
@@ -248,8 +255,9 @@ class RegistryA2APluginE2ETest {
                 int expectedCalls = 4;
                 for (String invalid : List.of(
                         "wrong-id", "wrong-version", "numeric-version", "wrong-media", "missing-media",
-                        "duplicate-media", "conflicting-media", "duplicate-field", "trailing-json",
-                        "trailing-garbage", "both", "bad-error", "no-outcome", "html")) {
+                        "duplicate-media", "conflicting-media", "merged-media", "unterminated-media",
+                        "unquoted-media", "duplicate-field", "trailing-json", "trailing-garbage",
+                        "both", "bad-error", "no-outcome", "html")) {
                     responseMode.set(invalid);
                     assertThatThrownBy(() -> service.callTool("a2a_planner", toolCall, request()))
                             .as(invalid)
@@ -258,6 +266,12 @@ class RegistryA2APluginE2ETest {
                             .hasMessageContaining("invalid JSON-RPC response");
                     assertThat(network).hasValue(++expectedCalls);
                 }
+                // Commas inside correctly quoted parameter values remain legal.
+                responseMode.set("quoted-parameter");
+                JsonNode quotedResult = service.callTool("a2a_planner", toolCall, request());
+                assertThat(quotedResult.path("isError").asBoolean()).isFalse();
+                assertThat(network).hasValue(++expectedCalls);
+
                 // Direct A2A invokes intentionally return raw upstream status, MIME and body.
                 // Tightening the MCP Tool projection must not change that transparent contract.
                 responseMode.set("wrong-media");
@@ -268,6 +282,14 @@ class RegistryA2APluginE2ETest {
                 assertThat(rawResponse.status()).isEqualTo(200);
                 assertThat(rawResponse.headers())
                         .containsEntry("content-type", "text/html; charset=utf-8");
+                assertThat(JSON.readTree(rawResponse.body()).path("id").asText()).isEqualTo("direct-id");
+                assertThat(network).hasValue(++expectedCalls);
+
+                responseMode.set("merged-media");
+                rawResponse = executor.invokeJsonRpc(agent, directRpc, request());
+                assertThat(rawResponse.status()).isEqualTo(200);
+                assertThat(rawResponse.headers()).containsEntry(
+                        "content-type", "application/json; charset=utf-8, text/html");
                 assertThat(JSON.readTree(rawResponse.body()).path("id").asText()).isEqualTo("direct-id");
                 assertThat(network).hasValue(++expectedCalls);
 

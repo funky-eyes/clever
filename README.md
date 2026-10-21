@@ -249,7 +249,9 @@ blocking indefinitely after headers; oversized responses still fail with
 `CLEVER_UPSTREAM_MAX_RESPONSE_BYTES`, without unbounded buffering.
 A2A upstream responses must have exactly one `Content-Type` to be accepted
 as a successful MCP Tool JSON-RPC response. Duplicate fields are rejected
-even if their media types agree. Because the direct proxy models only one
+even if their media types agree. The MCP success path rejects comma-coalesced
+media-type lists and malformed parameter grammar while accepting commas in
+valid quoted-string parameters (for example `profile="urn:example,alpha"`). Because the direct proxy models only one
 response header value, it never silently selects the first value from an
 ambiguous pair: the upstream status and body are retained, but the
 ambiguous `Content-Type` is omitted. Missing and malformed media types
