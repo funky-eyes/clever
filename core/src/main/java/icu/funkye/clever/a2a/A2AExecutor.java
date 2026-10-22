@@ -316,6 +316,13 @@ public final class A2AExecutor {
                 String username = firstText(config, "username", "user");
                 String password = firstText(config, "password", "pass");
                 if (username == null || password == null) throw new IllegalStateException("A2A basic auth requires username/password");
+                // RFC 7617: the first colon separates user-id from password.
+                // The user-id must not contain colons, and neither component
+                // may contain HTTP CTL characters, even after Base64 encoding.
+                if (username.indexOf(':') >= 0 || containsBasicControl(username)
+                        || containsBasicControl(password)) {
+                    throw new IllegalArgumentException("A2A basic auth credentials are invalid");
+                }
                 String encoded = Base64.getEncoder().encodeToString((username + ":" + password).getBytes(StandardCharsets.UTF_8));
                 safeHeader(builder, "Authorization", "Basic " + encoded, true);
             }
@@ -381,6 +388,14 @@ public final class A2AExecutor {
         String[] parts = value.split("\\.");
         return parts.length == 1 && parts[0].matches("\\d+") ? parts[0] + ".0"
                 : parts.length >= 2 ? parts[0] + "." + parts[1] : value;
+    }
+
+    private static boolean containsBasicControl(String value) {
+        for (int i = 0; i < value.length(); i++) {
+            char ch = value.charAt(i);
+            if (ch < 0x20 || ch == 0x7f) return true;
+        }
+        return false;
     }
 
     private static String firstText(JsonNode node, String... names) {

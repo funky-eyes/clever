@@ -248,7 +248,11 @@ the A2A HTTP request. API-key headers must also be distinct (case-insensitively)
 from every configured passthrough header, preventing caller/plugin values
 from sharing the credential field. Bearer, Basic and API-key credential values
 must be JSON strings; numeric/boolean credentials are never coerced into
-secrets. A2A create/update validate the final configured authentication and
+secrets. Per RFC 7617, Basic user-ids cannot contain colons; neither the
+user-id nor the password may contain HTTP control characters. Passwords
+may contain colons. Invalid Basic credentials are rejected before storage
+or outbound HTTP without exposing their values.
+A2A create/update validate the final configured authentication and
 passthrough-header policy **before** storage or notifications, including for
 disabled agents. On update, omitting `auth_config` retains a credential only
 when the effective `auth_type` is unchanged (`api_key` / `apikey` are aliases).

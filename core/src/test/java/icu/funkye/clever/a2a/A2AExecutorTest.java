@@ -274,6 +274,65 @@ class A2AExecutorTest {
     }
 
     @Test
+    void basicAuthRejectsAmbiguousCredentialsBeforeHttpAndPreservesPasswordColon() throws Exception {
+        AtomicInteger calls = new AtomicInteger();
+        AtomicReference<String> authorization = new AtomicReference<>();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/a2a", exchange -> {
+            try {
+                calls.incrementAndGet();
+                authorization.set(exchange.getRequestHeaders().getFirst("Authorization"));
+                exchange.getRequestBody().readAllBytes();
+                exchange.sendResponseHeaders(200, -1);
+            } finally {
+                exchange.close();
+            }
+        });
+        server.start();
+        try {
+            String endpoint = "http://127.0.0.1:" + server.getAddress().getPort() + "/a2a";
+            A2AExecutor executor = new A2AExecutor(
+                    HttpClient.newHttpClient(), Duration.ofSeconds(2), 64 * 1024,
+                    new UpstreamTargetPolicy(Set.of("127.0.0.1"), false));
+            GatewayRequest incoming = new GatewayRequest(
+                    "POST", "/a2a/planner/jsonrpc", null, Map.of(), new byte[0], null);
+            ObjectNode rpc = JSON.createObjectNode().put("jsonrpc", "2.0")
+                    .put("method", "SendMessage").put("id", "basic-auth");
+
+            // Base64 obscures malformed credentials from HTTP header validation.
+            for (String[] credentials : new String[][] {
+                    {"admin:alias", "private-password"},
+                    {"ad\0min", "private-password"},
+                    {"admin", "private\r\npassword"},
+                    {"admin", "private" + (char) 0x7f + "password"}
+            }) {
+                A2AAgentRecord invalid = new A2AAgentRecord(
+                        "a1", "planner", endpoint, "jsonrpc", "1.0", null,
+                        List.of(), "basic", JSON.createObjectNode()
+                                .put("username", credentials[0]).put("password", credentials[1]),
+                        List.of(), 2_000L, true, Visibility.PUBLIC, null, null, 1, 1, 0);
+                assertThatThrownBy(() -> executor.invokeJsonRpc(invalid, rpc, incoming))
+                        .isInstanceOf(IllegalArgumentException.class)
+                        .hasMessage("A2A basic auth credentials are invalid")
+                        .satisfies(error -> assertThat(error.getCause()).isNull());
+                assertThat(calls).hasValue(0);
+            }
+
+            // Password colons remain legal; only the first colon is structural.
+            A2AAgentRecord valid = new A2AAgentRecord(
+                    "a2", "planner", endpoint, "jsonrpc", "1.0", null,
+                    List.of(), "basic", JSON.createObjectNode()
+                            .put("username", "alice").put("password", "p:ass"),
+                    List.of(), 2_000L, true, Visibility.PUBLIC, null, null, 1, 1, 0);
+            assertThat(executor.invokeJsonRpc(valid, rpc, incoming).status()).isEqualTo(200);
+            assertThat(authorization.get()).isEqualTo("Basic YWxpY2U6cDphc3M=");
+            assertThat(calls).hasValue(1);
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
     void invalidRuntimeHeaderValuesNeverLeakSecretsOrReachTheAgent() throws Exception {
         AtomicInteger network = new AtomicInteger();
         AtomicReference<String> receivedTenant = new AtomicReference<>();
@@ -565,6 +624,8 @@ class A2AExecutorTest {
                 "\"auth_type\":\"bearer\"",
                 "\"auth_type\":\"bearer\",\"auth_config\":{\"token\":false}",
                 "\"auth_type\":\"basic\",\"auth_config\":{\"username\":\"somebody\"}",
+                "\"auth_type\":\"basic\",\"auth_config\":{\"username\":\"admin:alias\",\"password\":\"secret\"}",
+                "\"auth_type\":\"basic\",\"auth_config\":{\"username\":\"admin\",\"password\":\"secret\\nextra\"}",
                 "\"auth_type\":\"api_key\",\"auth_config\":{\"header\":\"Content-Type\",\"value\":\"secret\"}",
                 "\"auth_type\":\"api_key\",\"auth_config\":{\"header\":\"traceparent\",\"value\":\"secret\"}",
                 "\"auth_type\":\"api_key\",\"auth_config\":{\"header\":\"X-Tenant\",\"value\":\"secret\"},\"passthrough_headers\":[\"x-tenant\"]",
@@ -582,6 +643,8 @@ class A2AExecutorTest {
                 "{\"auth_type\":\"bearer\"}",
                 "{\"auth_type\":\"bearer\",\"auth_config\":{\"token\":true}}",
                 "{\"auth_type\":\"basic\",\"auth_config\":{\"username\":\"somebody\"}}",
+                "{\"auth_type\":\"basic\",\"auth_config\":{\"username\":\"admin:alias\",\"password\":\"secret\"}}",
+                "{\"auth_type\":\"basic\",\"auth_config\":{\"username\":\"admin\",\"password\":\"secret\\nextra\"}}",
                 "{\"auth_type\":\"api_key\",\"auth_config\":{\"header\":\"X-API-Key\",\"value\":\"secret\"},\"passthrough_headers\":[\"x-api-key\"]}",
                 "{\"auth_type\":\"unsupported\",\"auth_config\":{\"value\":\"secret\"}}")) {
             assertThatThrownBy(() -> api.update(managementRequest(
