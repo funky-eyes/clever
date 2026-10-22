@@ -179,7 +179,12 @@ result, while missing/mismatched IDs, invalid bodies and ambiguous outcomes
 fail closed with MCP `-32603`. A successful Tool response also requires a
 textual `"jsonrpc": "2.0"`, an explicitly supplied JSON media type
 (`application/json` with optional parameters), and exactly one complete JSON
-document with no trailing tokens or duplicate object members. A missing upstream `Content-Type` is not
+document with no trailing tokens or duplicate object members. Successful
+MCP-projected replies must also be strictly valid UTF-8: malformed byte sequences
+are rejected with MCP `-32603` instead of silently being converted to Unicode
+replacement characters. Valid multibyte text remains intact. Direct A2A proxy
+responses preserve original upstream bytes, and non-2xx MCP responses remain
+Tool errors. A missing upstream `Content-Type` is not
 silently rewritten to JSON by the A2A transport adapter.
 HTTP non-2xx responses (including redirects) remain Tool errors.
 Direct A2A management/invoke endpoints retain their raw upstream proxy

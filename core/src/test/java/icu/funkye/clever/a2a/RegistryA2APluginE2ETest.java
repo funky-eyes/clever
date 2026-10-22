@@ -166,8 +166,12 @@ class RegistryA2APluginE2ETest {
                     case "valid", "wrong-id", "wrong-version", "numeric-version", "wrong-media",
                             "missing-media", "duplicate-media", "conflicting-media", "merged-media",
                             "unterminated-media", "unquoted-media", "quoted-parameter",
-                            "duplicate-field", "trailing-json", "trailing-garbage", "both" -> {
-                        reply.putObject("result").put("ok", true);
+                            "invalid-utf8", "valid-utf8", "duplicate-field",
+                            "trailing-json", "trailing-garbage", "both" -> {
+                        ObjectNode result = reply.putObject("result");
+                        result.put("ok", true);
+                        if ("invalid-utf8".equals(mode)) result.put("text", "bad");
+                        if ("valid-utf8".equals(mode)) result.put("text", "日本語 / 中文 / 한국어");
                         if ("wrong-id".equals(mode)) reply.put("id", "unrelated-task");
                         if ("wrong-version".equals(mode)) reply.put("jsonrpc", "1.0");
                         if ("numeric-version".equals(mode)) reply.put("jsonrpc", 2.0);
@@ -194,6 +198,15 @@ class RegistryA2APluginE2ETest {
                     default -> reply.toString();
                 };
                 byte[] body = rendered.getBytes(StandardCharsets.UTF_8);
+                if ("invalid-utf8".equals(mode)) {
+                    // All characters in this test response are ASCII before
+                    // corruption, so the string index equals the byte index.
+                    // A leading C3 followed by ASCII 'a' is invalid UTF-8,
+                    // but new String(bytes, UTF_8) would silently replace it.
+                    int invalidAt = rendered.indexOf("\"bad\"");
+                    if (invalidAt < 0) throw new IllegalStateException("missing UTF-8 test marker");
+                    body[invalidAt + 1] = (byte) 0xc3;
+                }
                 if (!"missing-media".equals(mode)) {
                     exchange.getResponseHeaders().set("content-type", switch (mode) {
                         case "wrong-media" -> "text/html; charset=utf-8";
@@ -256,8 +269,8 @@ class RegistryA2APluginE2ETest {
                 for (String invalid : List.of(
                         "wrong-id", "wrong-version", "numeric-version", "wrong-media", "missing-media",
                         "duplicate-media", "conflicting-media", "merged-media", "unterminated-media",
-                        "unquoted-media", "duplicate-field", "trailing-json", "trailing-garbage",
-                        "both", "bad-error", "no-outcome", "html")) {
+                        "unquoted-media", "invalid-utf8", "duplicate-field", "trailing-json",
+                        "trailing-garbage", "both", "bad-error", "no-outcome", "html")) {
                     responseMode.set(invalid);
                     assertThatThrownBy(() -> service.callTool("a2a_planner", toolCall, request()))
                             .as(invalid)
@@ -270,6 +283,13 @@ class RegistryA2APluginE2ETest {
                 responseMode.set("quoted-parameter");
                 JsonNode quotedResult = service.callTool("a2a_planner", toolCall, request());
                 assertThat(quotedResult.path("isError").asBoolean()).isFalse();
+                assertThat(network).hasValue(++expectedCalls);
+
+                responseMode.set("valid-utf8");
+                JsonNode unicodeResult = service.callTool("a2a_planner", toolCall, request());
+                assertThat(unicodeResult.path("isError").asBoolean()).isFalse();
+                assertThat(unicodeResult.path("structuredContent")
+                        .path("result").path("text").asText()).isEqualTo("日本語 / 中文 / 한국어");
                 assertThat(network).hasValue(++expectedCalls);
 
                 // Direct A2A invokes intentionally return raw upstream status, MIME and body.
@@ -291,6 +311,14 @@ class RegistryA2APluginE2ETest {
                 assertThat(rawResponse.headers()).containsEntry(
                         "content-type", "application/json; charset=utf-8, text/html");
                 assertThat(JSON.readTree(rawResponse.body()).path("id").asText()).isEqualTo("direct-id");
+                assertThat(network).hasValue(++expectedCalls);
+
+                // The direct A2A proxy still returns the upstream bytes, even
+                // when an MCP projection of the same success must fail closed.
+                responseMode.set("invalid-utf8");
+                rawResponse = executor.invokeJsonRpc(agent, directRpc, request());
+                assertThat(rawResponse.status()).isEqualTo(200);
+                assertThat(rawResponse.body()).contains((byte) 0xc3);
                 assertThat(network).hasValue(++expectedCalls);
 
                 responseMode.set("missing-media");

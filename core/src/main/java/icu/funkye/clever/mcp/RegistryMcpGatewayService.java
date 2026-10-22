@@ -43,6 +43,10 @@ import icu.funkye.clever.tasks.TaskCapability;
 import icu.funkye.clever.tasks.TaskProxyService;
 import icu.funkye.clever.tasks.TaskStore;
 import icu.funkye.clever.upstream.McpUpstreamClient;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CodingErrorAction;
+import java.nio.charset.StandardCharsets;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -1054,14 +1058,32 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         jsonrpc.put("id", java.util.UUID.randomUUID().toString());
         icu.funkye.clever.routing.GatewayResponse response =
                 a2aExecutor.invokeJsonRpc(agent, jsonrpc, request, pluginHeaders, beforeDispatch);
-        String raw = new String(response.body(), java.nio.charset.StandardCharsets.UTF_8);
+        // A successful JSON-RPC message is UTF-8. String(byte[], UTF_8)
+        // silently replaces malformed byte sequences with U+FFFD, which can
+        // turn a corrupt upstream response into a seemingly valid Tool result.
+        // Non-2xx responses remain textual Tool errors; the direct A2A proxy
+        // continues to preserve the original response bytes.
+        boolean success = response.status() >= 200 && response.status() < 300;
+        String raw;
+        if (success) {
+            try {
+                raw = StandardCharsets.UTF_8.newDecoder()
+                        .onMalformedInput(CodingErrorAction.REPORT)
+                        .onUnmappableCharacter(CodingErrorAction.REPORT)
+                        .decode(ByteBuffer.wrap(response.body())).toString();
+            } catch (CharacterCodingException malformed) {
+                throw new McpServiceException(-32603, "A2A upstream returned invalid JSON-RPC response");
+            }
+        } else {
+            raw = new String(response.body(), StandardCharsets.UTF_8);
+        }
         JsonNode parsed;
         try { parsed = raw.isBlank() ? JSON.nullNode() : STRICT_A2A_JSON.readValue(raw); }
         catch (Exception e) { parsed = JSON.getNodeFactory().textNode(raw); }
         // An HTTP 2xx response is not proof of a successful A2A JSON-RPC exchange.
         // Do not mark a different request's response, HTML, or malformed JSON-RPC
         // as a successful MCP Tool invocation. HTTP error bodies remain Tool errors.
-        if (response.status() >= 200 && response.status() < 300
+        if (success
                 && (!JsonContentType.matches(response.headers().get("content-type"))
                         || !validA2AJsonRpcReply(parsed, jsonrpc.get("id")))) {
             throw new McpServiceException(-32603, "A2A upstream returned invalid JSON-RPC response");
