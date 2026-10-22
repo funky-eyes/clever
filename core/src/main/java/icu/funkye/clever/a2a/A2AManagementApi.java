@@ -26,7 +26,11 @@ import icu.funkye.clever.servers.ServerRegistryService;
 import icu.funkye.clever.servers.ServerStore;
 import icu.funkye.clever.subscriptions.RegistryChangePublisher;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.io.InputStreamReader;
+import java.io.Reader;
+import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
@@ -446,9 +450,19 @@ public final class A2AManagementApi {
     // A missing/empty document, duplicate members and trailing tokens are parse errors.
     // The caller chooses its public error envelope; never echo an ambiguous request ID.
     static JsonNode parseJsonRpcBody(byte[] bytes) throws IOException {
-        JsonNode parsed = STRICT_A2A_REQUEST.readValue(bytes);
-        if (parsed == null) throw new IOException("A2A JSON request body is empty");
-        return parsed;
+        // RFC 8259 requires UTF-8 for JSON exchanged across systems.
+        // Jackson's byte-array entry point auto-detects UTF-16/UTF-32 and
+        // accepts them even for application/json. Force a reporting UTF-8
+        // decoder on the streaming Reader path instead, without allocating
+        // a second full-size String or weakening duplicate/trailing guards.
+        try (Reader utf8 = new InputStreamReader(new ByteArrayInputStream(bytes),
+                StandardCharsets.UTF_8.newDecoder()
+                        .onMalformedInput(CodingErrorAction.REPORT)
+                        .onUnmappableCharacter(CodingErrorAction.REPORT))) {
+            JsonNode parsed = STRICT_A2A_REQUEST.readValue(utf8);
+            if (parsed == null) throw new IOException("A2A JSON request body is empty");
+            return parsed;
+        }
     }
 
     // Simplified invokes return HTTP 400 rather than treating client JSON errors as upstream 502.
@@ -463,7 +477,7 @@ public final class A2AManagementApi {
     static ObjectNode parseManagementBody(byte[] bytes) {
         final JsonNode parsed;
         try {
-            parsed = STRICT_A2A_REQUEST.readValue(bytes);
+            parsed = parseJsonRpcBody(bytes);
         } catch (IOException e) {
             throw new IllegalArgumentException("A2A management body must be valid JSON", e);
         }

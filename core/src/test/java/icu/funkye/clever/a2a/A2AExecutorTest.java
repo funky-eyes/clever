@@ -591,6 +591,32 @@ class A2AExecutorTest {
             assertThat(updates).hasValue(0);
         }
 
+
+        // UTF-16 is autodetected by Jackson's raw byte[] parser, but RFC 8259
+        // requires UTF-8 for application/json on a network boundary.
+        byte[] invalidEncoded = createBody.getBytes(StandardCharsets.UTF_16);
+        byte[] invalidUtf8 = createBody.getBytes(StandardCharsets.UTF_8);
+        invalidUtf8[2] = (byte) 0xc3; // Broken multibyte sequence in a JSON member name.
+        for (byte[] malformed : List.of(invalidEncoded, createBody.getBytes(StandardCharsets.UTF_16LE),
+                invalidUtf8)) {
+            GatewayRequest malformedCreate = new GatewayRequest(
+                    "POST", "/a2a", null, Map.of("content-type", List.of("application/json")),
+                    malformed, new InetSocketAddress("127.0.0.1", 1),
+                    Map.of(), Principal.bootstrap());
+            GatewayRequest malformedUpdate = new GatewayRequest(
+                    "PUT", "/a2a/a1", null, Map.of("content-type", List.of("application/json")),
+                    malformed, new InetSocketAddress("127.0.0.1", 1),
+                    Map.of("id", "a1"), Principal.bootstrap());
+            assertThatThrownBy(() -> api.create(malformedCreate))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessage("A2A management body must be valid JSON");
+            assertThatThrownBy(() -> api.update(malformedUpdate))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessage("A2A management body must be valid JSON");
+            assertThat(creates).hasValue(0);
+            assertThat(updates).hasValue(0);
+        }
+
         assertThat(A2AManagementApi.parseManagementBody(
                 "{\"name\":\"one\",\"nested\":{\"items\":[1,2]}}".getBytes(StandardCharsets.UTF_8))
                 .path("nested").path("items").size()).isEqualTo(2);
@@ -872,6 +898,29 @@ class A2AExecutorTest {
                 assertThat(calls).hasValue(0);
             }
 
+
+            // The public direct JSON-RPC endpoint reports malformed UTF-8 as
+            // JSON-RPC -32700/HTTP 400; the simplified invoke reports input error.
+            byte[] invalidBody = "{\"jsonrpc\":\"2.0\",\"method\":\"SendMessage\",\"id\":7}"
+                    .getBytes(StandardCharsets.UTF_16);
+            GatewayRequest invalidRpc = new GatewayRequest("POST", "/a2a/planner/jsonrpc", null,
+                    Map.of("content-type", List.of("application/json")), invalidBody,
+                    new InetSocketAddress("127.0.0.1", 1),
+                    Map.of("name", "planner"), Principal.bootstrap());
+            GatewayRequest invalidInvoke = new GatewayRequest("POST", "/a2a/planner/invoke", null,
+                    Map.of("content-type", List.of("application/json")), invalidBody,
+                    new InetSocketAddress("127.0.0.1", 1),
+                    Map.of("name", "planner"), Principal.bootstrap());
+            GatewayResponse parseError = api.jsonrpc(invalidRpc);
+            assertThat(parseError.status()).isEqualTo(400);
+            assertThat(JSON.readTree(parseError.body()).path("error").path("code").asInt())
+                    .isEqualTo(-32700);
+            assertThat(JSON.readTree(parseError.body()).path("id").isNull()).isTrue();
+            assertThatThrownBy(() -> api.invoke(invalidInvoke))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessage("A2A invoke body must be valid JSON");
+            assertThat(calls).hasValue(0);
+
             Map<String, List<String>> validHeaders = Map.of(
                     "Content-Type", List.of("application/json; charset=utf-8; profile=\"urn:example,alpha\""));
             assertThat(api.invoke(routeRequest("invoke", validHeaders, "{\"parameters\":{}}")).status())
@@ -962,6 +1011,32 @@ class A2AExecutorTest {
                         .hasMessage("A2A invoke body must be valid JSON");
                 assertThat(calls).hasValue(0);
             }
+
+
+            byte[] rpcUtf16 = "{\"jsonrpc\":\"2.0\",\"method\":\"SendMessage\",\"id\":7}"
+                    .getBytes(StandardCharsets.UTF_16);
+            byte[] envelopeUtf16Le = "{\"parameters\":{\"query\":\"hello\"}}"
+                    .getBytes(StandardCharsets.UTF_16LE);
+            byte[] malformedUtf8 = "{\"jsonrpc\":\"2.0\",\"method\":\"SendMessage\",\"id\":\"broken\"}"
+                    .getBytes(StandardCharsets.UTF_8);
+            int broken = new String(malformedUtf8, StandardCharsets.UTF_8).indexOf("broken");
+            malformedUtf8[broken] = (byte) 0xc3;
+            for (byte[] invalid : List.of(rpcUtf16, envelopeUtf16Le, malformedUtf8)) {
+                assertThatThrownBy(() -> A2AManagementApi.parseJsonRpcBody(invalid))
+                        .isInstanceOf(IOException.class);
+                assertThatThrownBy(() -> A2AManagementApi.parseInvokeBody(invalid))
+                        .isInstanceOf(IllegalArgumentException.class)
+                        .hasMessage("A2A invoke body must be valid JSON");
+                assertThatThrownBy(() -> A2AManagementApi.parseManagementBody(invalid))
+                        .isInstanceOf(IllegalArgumentException.class)
+                        .hasMessage("A2A management body must be valid JSON");
+                assertThat(calls).hasValue(0);
+            }
+            JsonNode multilingual = A2AManagementApi.parseJsonRpcBody(
+                    "{\"jsonrpc\":\"2.0\",\"method\":\"SendMessage\",\"id\":7,"
+                    + "\"params\":{\"query\":\"日本語 / 中文 / 한국어\"}}".getBytes(StandardCharsets.UTF_8));
+            assertThat(multilingual.path("params").path("query").asText())
+                    .isEqualTo("日本語 / 中文 / 한국어");
 
             JsonNode validRpc = A2AManagementApi.parseJsonRpcBody(
                     " \n{\"jsonrpc\":\"2.0\",\"method\":\"SendMessage\",\"id\":42}\n "

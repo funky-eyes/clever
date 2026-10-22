@@ -201,7 +201,11 @@ request `id`. Arrays, objects and booleans are invalid request IDs; an
 omitted `id` remains a legal JSON-RPC notification. When supplied, `params`
 must be a JSON object or array; explicit `null` or a primitive is rejected
 before network dispatch, while omitting `params` remains valid. A2A JSON mutation and invocation routes require exactly one `Content-Type: application/json`
-header (optional parameters such as `charset=utf-8` are accepted); missing,
+header (optional parameters such as `charset=utf-8` are accepted). The shared
+strict UTF-8 Reader parser rejects UTF-16/UTF-32 auto-detection and malformed
+multibyte input before DB writes or outbound dispatch, in line with RFC 8259,
+while preserving duplicate-key/trailing-token rejection and valid multilingual
+UTF-8. Missing,
 duplicate or unsupported media types return HTTP 415 before mutation or dispatch.
 Create/update JSON is parsed with the same duplicate-field and trailing-token
 guards as invocation requests, so ambiguous `endpoint_url`, `auth_config`,
