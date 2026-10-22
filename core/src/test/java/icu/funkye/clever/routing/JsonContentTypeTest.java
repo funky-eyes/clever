@@ -11,6 +11,8 @@ class JsonContentTypeTest {
                 "application/json",
                 "Application/JSON",
                 " application/json ",
+                " \tapplication/json \t",
+                "\tAPPLICATION/JSON\t; charset=utf-8",
                 "application/json; charset=utf-8",
                 "application/json; charset=\"utf-8\"",
                 "application/json; profile=\"urn:example,alpha\"",
@@ -25,6 +27,14 @@ class JsonContentTypeTest {
     void rejectsListsAndMalformedOrInjectedParameters() {
         for (String value : new String[] {
                 "application/jsonp",
+                "application/json\r",
+                "application/json\n",
+                "application/json\r\n",
+                "\r\napplication/json",
+                "application/json\0",
+                "application/json \t\n; charset=utf-8",
+                "application/json\u007f",
+                "appl\u0131cation/json",
                 "application/json, text/plain",
                 "application/json; charset=utf-8, text/plain",
                 "application/json; profile=\"unfinished, text/plain",

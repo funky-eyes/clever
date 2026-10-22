@@ -253,9 +253,12 @@ configured Agent timeout (capped by the global upstream timeout), rather than
 blocking indefinitely after headers; oversized responses still fail with
 `CLEVER_UPSTREAM_MAX_RESPONSE_BYTES`, without unbounded buffering.
 A2A ingress and MCP-projected outbound responses share one strict HTTP JSON
-media-type validator. Create/update and direct invoke/JSON-RPC reject single
-comma-coalesced Content-Type values, malformed parameters and CR/LF-injected
-quoted values with HTTP 415 before any mutation or upstream request; correctly
+media-type validator. The media-type token uses ASCII-only case folding and
+allows only HTTP SP/HTAB optional whitespace, never String.trim() semantics
+that can conceal CR/LF or NUL around the token. Create/update and direct
+invoke/JSON-RPC reject single comma-coalesced Content-Type values, malformed
+parameters and CR/LF-injected values with HTTP 415 before mutation or upstream
+dispatch; correctly
 quoted parameter commas remain legal. A2A upstream responses must have exactly one `Content-Type` to be accepted
 as a successful MCP Tool JSON-RPC response. Duplicate fields are rejected
 even if their media types agree. The MCP success path rejects comma-coalesced

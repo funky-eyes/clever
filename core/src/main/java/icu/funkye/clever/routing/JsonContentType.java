@@ -8,11 +8,26 @@ package icu.funkye.clever.routing;
 public final class JsonContentType {
     private JsonContentType() { }
 
+    private static final String JSON_MEDIA_TYPE = "application/json";
+
     public static boolean matches(String value) {
         if (value == null) return false;
         int delimiter = value.indexOf(';');
         if (delimiter < 0) delimiter = value.length();
-        if (!"application/json".equalsIgnoreCase(value.substring(0, delimiter).trim())) return false;
+        // HTTP optional whitespace is only SP/HTAB. String.trim() also
+        // strips CR, LF and other control characters, which would turn a
+        // malformed or header-injected media type into an accepted value.
+        int start = 0;
+        while (start < delimiter && ows(value.charAt(start))) start++;
+        int end = delimiter;
+        while (end > start && ows(value.charAt(end - 1))) end--;
+        if (end - start != JSON_MEDIA_TYPE.length()) return false;
+        for (int index = 0; index < JSON_MEDIA_TYPE.length(); index++) {
+            char ch = value.charAt(start + index);
+            // HTTP tokens use ASCII case-insensitivity, not Unicode folding.
+            if (ch >= 'A' && ch <= 'Z') ch = (char) (ch + ('a' - 'A'));
+            if (ch != JSON_MEDIA_TYPE.charAt(index)) return false;
+        }
         int offset = delimiter;
         while (offset < value.length()) {
             if (value.charAt(offset++) != ';') return false;
