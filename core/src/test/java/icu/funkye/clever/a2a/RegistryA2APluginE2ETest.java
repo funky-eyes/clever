@@ -506,6 +506,109 @@ class RegistryA2APluginE2ETest {
     }
 
     @Test
+    void mcpA2AToolPreservesRepeatedAllowlistedHeadersAcrossAgentPlugins() throws Exception {
+        AtomicInteger network = new AtomicInteger();
+        AtomicReference<List<String>> receivedMulti = new AtomicReference<>();
+        AtomicReference<String> receivedBlocked = new AtomicReference<>();
+        HttpServer http = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        http.createContext("/a2a", exchange -> {
+            try {
+                network.incrementAndGet();
+                receivedMulti.set(exchange.getRequestHeaders().get("X-Multi"));
+                receivedBlocked.set(exchange.getRequestHeaders().getFirst("X-Blocked"));
+                JsonNode requestBody = JSON.readTree(exchange.getRequestBody());
+                ObjectNode reply = JSON.createObjectNode().put("jsonrpc", "2.0");
+                reply.set("id", requestBody.get("id").deepCopy());
+                reply.putObject("result").put("ok", true);
+                byte[] bytes = reply.toString().getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("content-type", "application/json");
+                exchange.sendResponseHeaders(200, bytes.length);
+                exchange.getResponseBody().write(bytes);
+            } finally {
+                exchange.close();
+            }
+        });
+        http.start();
+        try {
+            A2AAgentRecord agent = new A2AAgentRecord(
+                    "a1", "planner", "http://127.0.0.1:" + http.getAddress().getPort() + "/a2a",
+                    "jsonrpc", "1.0", null, List.of("X-Multi"), "none", null, List.of(),
+                    2_000L, true, Visibility.PUBLIC, null, null, 1L, 1L, 0L);
+            A2AExecutor executor = new A2AExecutor(
+                    HttpClient.newHttpClient(), Duration.ofSeconds(2), 64 * 1024,
+                    new UpstreamTargetPolicy(Set.of("127.0.0.1"), false));
+            GatewayRequest incoming = new GatewayRequest("POST", "/mcp", null,
+                    Map.of("X-Multi", List.of("red", "blue"),
+                            "X-Blocked", List.of("not-allowlisted")),
+                    new byte[0], new InetSocketAddress("127.0.0.1", 1))
+                    .withPrincipal(Principal.bootstrap());
+            ObjectNode params = JSON.createObjectNode();
+            params.set("arguments", JSON.createObjectNode().set("params", JSON.createObjectNode()));
+
+            try (PluginPipeline disabled = PluginPipeline.disabled()) {
+                RegistryMcpGatewayService service = service(agent, executor, disabled);
+                JsonNode result = service.callTool("a2a_planner", params, incoming);
+                assertThat(result.path("isError").asBoolean()).isFalse();
+                assertThat(receivedMulti.get()).containsExactlyInAnyOrder("red", "blue");
+                assertThat(receivedBlocked.get()).isNull();
+                assertThat(network).hasValue(1);
+            }
+
+            CleverPlugin transform = new CleverPlugin() {
+                public String name() { return "multi-header-transform"; }
+                public Set<PluginHook> hooks() { return Set.of(PluginHook.AGENT_PRE_INVOKE); }
+                public PluginDecision onAgentPreInvoke(AgentPreInvokeContext context) {
+                    assertThat(context.headers().path("X-Multi").isArray()).isTrue();
+                    assertThat(context.headers().path("X-Multi").size()).isEqualTo(2);
+                    ObjectNode payload = context.mutablePayload();
+                    ObjectNode headers = (ObjectNode) payload.get("headers");
+                    ArrayNode multi = (ArrayNode) headers.get("X-Multi");
+                    multi.remove(0);
+                    multi.add("green");
+                    headers.putArray("X-Blocked").add("plugin-injected");
+                    return PluginDecision.allow(payload);
+                }
+            };
+            try (PluginPipeline pipeline = pipeline(transform)) {
+                JsonNode result = service(agent, executor, pipeline).callTool(
+                        "a2a_planner", params, incoming);
+                assertThat(result.path("isError").asBoolean()).isFalse();
+                assertThat(receivedMulti.get()).containsExactlyInAnyOrder("blue", "green");
+                assertThat(receivedBlocked.get()).isNull();
+                assertThat(network).hasValue(2);
+            }
+
+            CleverPlugin malformed = new CleverPlugin() {
+                public String name() { return "non-string-header-item"; }
+                public Set<PluginHook> hooks() { return Set.of(PluginHook.AGENT_PRE_INVOKE); }
+                public PluginDecision onAgentPreInvoke(AgentPreInvokeContext context) {
+                    ObjectNode payload = context.mutablePayload();
+                    ((ArrayNode) payload.path("headers").get("X-Multi")).add(42);
+                    return PluginDecision.allow(payload);
+                }
+            };
+            try (PluginPipeline pipeline = pipeline(malformed)) {
+                assertThatThrownBy(() -> service(agent, executor, pipeline)
+                        .callTool("a2a_planner", params, incoming))
+                        .isInstanceOfSatisfying(McpServiceException.class,
+                                error -> assertThat(error.code()).isEqualTo(-32603));
+                assertThat(network).hasValue(2);
+            }
+
+            // The direct API already preserves repeated values and remains unchanged.
+            ObjectNode rpc = JSON.createObjectNode().put("jsonrpc", "2.0")
+                    .put("method", "SendMessage").put("id", "direct-request");
+            rpc.set("params", JSON.createObjectNode());
+            assertThat(executor.invokeJsonRpc(agent, rpc, incoming).status()).isEqualTo(200);
+            assertThat(receivedMulti.get()).containsExactlyInAnyOrder("red", "blue");
+            assertThat(receivedBlocked.get()).isNull();
+            assertThat(network).hasValue(3);
+        } finally {
+            http.stop(0);
+        }
+    }
+
+    @Test
     void agentPreDenyStopsA2ANetwork() throws Exception {
         AtomicInteger network=new AtomicInteger();
         HttpServer http=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);

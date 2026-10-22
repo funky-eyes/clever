@@ -231,6 +231,13 @@ Invalid requests do not reach the upstream agent.
 Clever owns the outbound A2A protocol headers `A2A-Version`, `Content-Type`
 and `Accept`. They cannot be overridden by configured passthrough headers,
 Agent plugin header transformations or an `api_key` authentication header.
+MCP-projected A2A Tools preserve **all** values of each allowlisted
+passthrough Header through Agent pre-invoke Plugins. A single value remains
+a JSON string in the Plugin headers payload for compatibility; repeated
+values are a JSON array of strings, which Plugins may filter or transform.
+Non-string array members fail with MCP `-32603` before dispatch, and values
+for Header names outside the Agent allowlist remain blocked. Direct A2A calls
+continue forwarding repeated allowlisted Header values unchanged.
 An API key configured under any of these reserved names, tracing headers
 (`traceparent`/`tracestate`) or `X-Vault-Tokens` is rejected before
 the A2A HTTP request. API-key headers must also be distinct (case-insensitively)

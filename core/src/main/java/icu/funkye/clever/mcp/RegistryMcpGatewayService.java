@@ -1116,7 +1116,16 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
     private static ObjectNode pluginHeaderJson(Map<String, List<String>> headers) {
         ObjectNode out = JSON.createObjectNode();
         headers.forEach((name, values) -> {
-            if (values != null && !values.isEmpty() && values.getFirst() != null) out.put(name, values.getFirst());
+            if (values == null) return;
+            List<String> forwarded = values.stream()
+                    .filter(value -> value != null && !value.isBlank()).toList();
+            if (forwarded.size() == 1) {
+                // Preserve the existing singleton Plugin contract.
+                out.put(name, forwarded.getFirst());
+            } else if (forwarded.size() > 1) {
+                // Do not discard repeated allowlisted values before AGENT_PRE_INVOKE.
+                out.set(name, JSON.valueToTree(forwarded));
+            }
         });
         return out;
     }
@@ -1128,10 +1137,23 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         while (fields.hasNext()) {
             var entry = fields.next();
             JsonNode value = entry.getValue();
-            if (entry.getKey() == null || entry.getKey().isBlank() || value == null || !value.isTextual()) {
-                throw new McpServiceException(-32603, "Agent plugin headers must contain string values");
+            if (entry.getKey() == null || entry.getKey().isBlank() || value == null) {
+                throw new McpServiceException(-32603, "Agent plugin headers must contain string or string-array values");
             }
-            if (!value.asText().isBlank()) out.put(entry.getKey(), List.of(value.asText()));
+            java.util.ArrayList<String> forwarded = new java.util.ArrayList<>();
+            if (value.isTextual()) {
+                if (!value.textValue().isBlank()) forwarded.add(value.textValue());
+            } else if (value.isArray()) {
+                for (JsonNode item : value) {
+                    if (item == null || !item.isTextual()) {
+                        throw new McpServiceException(-32603, "Agent plugin headers must contain string or string-array values");
+                    }
+                    if (!item.textValue().isBlank()) forwarded.add(item.textValue());
+                }
+            } else {
+                throw new McpServiceException(-32603, "Agent plugin headers must contain string or string-array values");
+            }
+            if (!forwarded.isEmpty()) out.put(entry.getKey(), List.copyOf(forwarded));
         }
         return Map.copyOf(out);
     }
