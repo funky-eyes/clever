@@ -279,7 +279,11 @@ sending a stale upstream request; an unavailable scoped Server Store fails
 closed rather than trusting the initial snapshot. If the registration
 was deleted, disabled, renamed, version-rotated or no longer authorized,
 dispatch fails closed with MCP `-32003` and no stale upstream credential is
-sent; a fresh invocation can use the newly registered credential. This
+sent; a fresh invocation can use the newly registered credential. The shared
+fence also checks the endpoint, agent type, protocol version, passthrough
+allowlist, authentication scheme and configuration, and per-agent timeout.
+It rejects outdated calls even if a legacy writer or manual DB change fails
+to increment the version; it does not make the read/send operation atomic. This
 pre-dispatch fence does not retroactively cancel already-sent HTTP requests.
 Durable A2A mutations publish Tool catalog invalidations through the
 transactional notification outbox and ordered journal, so other JVM replicas

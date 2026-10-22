@@ -56,23 +56,27 @@ class A2ADirectInvocationFenceTest {
             String endpoint = "http://127.0.0.1:" + http.getAddress().getPort() + "/a2a";
 
             for (String route : List.of("invoke", "jsonrpc")) {
-                for (String mutation : List.of("rotate", "disable", "delete", "rename", "scope")) {
+                for (String mutation : List.of("rotate", "rotate-unversioned",
+                        "endpoint-unversioned", "disable", "delete", "rename", "scope")) {
                     A2AAgentRecord first = new A2AAgentRecord(
                             "agent-1", "planner", endpoint, "jsonrpc", "1.0", null,
                             List.of(), "bearer", JSON.createObjectNode().put("token", "old-secret"),
                             List.of(), 2_000L, true, Visibility.PUBLIC, null, null, 1L, 1L, 0L);
                     A2AAgentRecord changed = new A2AAgentRecord(
                             first.id(), "rename".equals(mutation) ? "renamed" : first.name(),
-                            first.endpointUrl(), first.agentType(), first.protocolVersion(),
+                            "endpoint-unversioned".equals(mutation) ? "http://127.0.0.1:9/moved" : first.endpointUrl(),
+                            first.agentType(), first.protocolVersion(),
                             first.description(), first.passthroughHeaders(), first.authType(),
-                            "rotate".equals(mutation)
+                            ("rotate".equals(mutation) || "rotate-unversioned".equals(mutation))
                                     ? JSON.createObjectNode().put("token", "new-secret")
                                     : first.authConfig(),
                             first.tags(), first.timeoutMs(), !"disable".equals(mutation),
                             "scope".equals(mutation) ? Visibility.PRIVATE : first.visibility(),
                             first.teamId(), "scope".equals(mutation) ? "other-owner" : first.ownerId(),
                             first.createdAt(), first.updatedAt() + 1,
-                            "scope".equals(mutation) ? first.version() : first.version() + 1);
+                            ("scope".equals(mutation) || "rotate-unversioned".equals(mutation)
+                                    || "endpoint-unversioned".equals(mutation))
+                                    ? first.version() : first.version() + 1);
                     AtomicReference<A2AAgentRecord> live = new AtomicReference<>(first);
                     AtomicBoolean changeOnFirstLookup = new AtomicBoolean(true);
                     A2AAgentStore store = new A2AAgentStore() {
@@ -123,7 +127,7 @@ class A2ADirectInvocationFenceTest {
                     }
                     assertThat(network).as(route + "/" + mutation).hasValue(before);
 
-                    if ("rotate".equals(mutation)) {
+                    if ("rotate".equals(mutation) || "rotate-unversioned".equals(mutation)) {
                         GatewayResponse fresh = "invoke".equals(route)
                                 ? api.invoke(incoming) : api.jsonrpc(incoming);
                         assertThat(fresh.status()).isEqualTo(200);

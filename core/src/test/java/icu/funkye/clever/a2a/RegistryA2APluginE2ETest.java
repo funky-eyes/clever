@@ -528,7 +528,8 @@ class RegistryA2APluginE2ETest {
             ObjectNode params = JSON.createObjectNode();
             params.set("arguments", JSON.createObjectNode().set("params", JSON.createObjectNode()));
 
-            for (String change : List.of("rotate", "disable", "delete", "rename")) {
+            for (String change : List.of("rotate", "rotate-unversioned",
+                    "endpoint-unversioned", "disable", "delete", "rename")) {
                 AtomicReference<A2AAgentRecord> registered = new AtomicReference<>(initial);
                 AtomicInteger beforeHooks = new AtomicInteger();
                 A2AAgentStore liveStore = mutableAgents(registered);
@@ -542,14 +543,18 @@ class RegistryA2APluginE2ETest {
                             } else {
                                 registered.set(new A2AAgentRecord(
                                         initial.id(), "rename".equals(change) ? "renamed" : initial.name(),
-                                        initial.endpointUrl(), initial.agentType(), initial.protocolVersion(),
+                                        "endpoint-unversioned".equals(change) ? "http://127.0.0.1:9/moved" : initial.endpointUrl(),
+                                        initial.agentType(), initial.protocolVersion(),
                                         initial.description(), initial.passthroughHeaders(), initial.authType(),
-                                        "rotate".equals(change)
+                                        ("rotate".equals(change) || "rotate-unversioned".equals(change))
                                                 ? JSON.createObjectNode().put("token", "fresh-secret")
                                                 : initial.authConfig(),
                                         initial.tags(), initial.timeoutMs(), !"disable".equals(change),
                                         initial.visibility(), initial.teamId(), initial.ownerId(),
-                                        initial.createdAt(), initial.updatedAt() + 1, initial.version() + 1));
+                                        initial.createdAt(), initial.updatedAt() + 1,
+                                        ("rotate-unversioned".equals(change)
+                                                || "endpoint-unversioned".equals(change))
+                                                ? initial.version() : initial.version() + 1));
                             }
                         }
                         return PluginDecision.allow(context.mutablePayload());
@@ -566,7 +571,7 @@ class RegistryA2APluginE2ETest {
                             .hasMessage("A2A agent changed during invocation");
                     assertThat(network).as(change).hasValue(beforeNetwork);
 
-                    if ("rotate".equals(change)) {
+                    if ("rotate".equals(change) || "rotate-unversioned".equals(change)) {
                         JsonNode retried = service.callTool("a2a_planner", params, request());
                         assertThat(retried.path("isError").asBoolean()).isFalse();
                         assertThat(network).hasValue(beforeNetwork + 1);
