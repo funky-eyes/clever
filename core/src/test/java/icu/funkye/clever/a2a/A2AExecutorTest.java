@@ -1033,8 +1033,9 @@ class A2AExecutorTest {
                 assertThat(calls).hasValue(0);
             }
             JsonNode multilingual = A2AManagementApi.parseJsonRpcBody(
-                    "{\"jsonrpc\":\"2.0\",\"method\":\"SendMessage\",\"id\":7,"
-                    + "\"params\":{\"query\":\"日本語 / 中文 / 한국어\"}}".getBytes(StandardCharsets.UTF_8));
+                    ("{\"jsonrpc\":\"2.0\",\"method\":\"SendMessage\",\"id\":7,"
+                    + "\"params\":{\"query\":\"日本語 / 中文 / 한국어\"}}")
+                            .getBytes(StandardCharsets.UTF_8));
             assertThat(multilingual.path("params").path("query").asText())
                     .isEqualTo("日本語 / 中文 / 한국어");
 
