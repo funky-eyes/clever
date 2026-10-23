@@ -193,7 +193,12 @@ A2A management and direct invocation routes return HTTP
 \`Cache-Control: no-store\` and \`Pragma: no-cache\`, including 401/403
 denials, validation failures and successful upstream proxies. This prevents
 caching of identity-scoped Agent registrations and task results without
-changing upstream status codes, JSON bytes or single Content-Type forwarding. For the simplified
+changing upstream status codes, JSON bytes or single Content-Type forwarding.
+Global HTTP pre-request Plugins cannot repair, invent or replace the wire
+Content-Type for A2A JSON management and invoke routes; strict ingress
+validation observes the original request. Global HTTP post-response Plugins
+also cannot downgrade an existing no-store policy (including errors).
+Other permitted Plugin Header transformations are unaffected. For the simplified
 A2A invocation envelope, `method` may be absent/null/blank to select the
 registered agent version's default; if present with a value, it must be a
 string, never a number, boolean or JSON container. For the direct JSON-RPC

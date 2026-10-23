@@ -44,7 +44,14 @@ public final class GatewayResponse {
 
     /** Avoid storing identity, credential and authorization responses in HTTP caches. */
     public GatewayResponse withNoStore() {
-        java.util.LinkedHashMap<String, String> safeHeaders = new java.util.LinkedHashMap<>(headers);
+        // Remove case variants before enforcing the canonical singleton fields:
+        // caches must never see both "Cache-Control: public" and "cache-control: no-store".
+        java.util.LinkedHashMap<String, String> safeHeaders = new java.util.LinkedHashMap<>();
+        headers.forEach((name, value) -> {
+            if (!"cache-control".equalsIgnoreCase(name) && !"pragma".equalsIgnoreCase(name)) {
+                safeHeaders.put(name, value);
+            }
+        });
         safeHeaders.put("cache-control", "no-store");
         safeHeaders.put("pragma", "no-cache");
         return withHeaders(safeHeaders);

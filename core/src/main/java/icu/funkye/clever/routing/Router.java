@@ -15,6 +15,7 @@ public final class Router {
             "host", "origin", "authorization", "clever-workload-authorization", "mcp-session-id",
             "mcp-protocol-version", "mcp-method", "mcp-name");
     private static final List<String> MCP_REPRESENTATION_HEADERS = List.of("content-type", "accept");
+    private static final List<String> A2A_JSON_HEADERS = List.of("content-type");
     private static final String MCP_PARAM_PREFIX = "mcp-param-";
     private static final String SERVER_MCP_PREFIX = "/servers/";
     private static final String SERVER_MCP_SUFFIX = "/mcp";
@@ -48,7 +49,15 @@ public final class Router {
     }
 
     public GatewayResponse afterHttp(GatewayRequest request, GatewayResponse response) {
-        return httpPlugins.afterHttp(request, response);
+        GatewayResponse transformed = httpPlugins.afterHttp(request, response);
+        // A post-response plugin may add ordinary headers, but must never
+        // replace or strip a route's explicit no-store confidentiality policy.
+        if (hasNoStore(response.headers())
+                && (!hasSingleHeader(transformed.headers(), "cache-control", "no-store")
+                    || !hasSingleHeader(transformed.headers(), "pragma", "no-cache"))) {
+            return transformed.withNoStore();
+        }
+        return transformed;
     }
 
     public void get(String path, GatewayHandler handler) { add("GET", path, handler); }
@@ -112,10 +121,12 @@ public final class Router {
         }
 
         // Content-Type selects the request representation and Accept declares the client's response capabilities.
-        // On MCP endpoints both belong to the wire contract that McpRequestValidator authorizes, so an HTTP plugin
-        // may observe but never repair, delete, or invent them before protocol validation.
-        if (mcpTransportEndpoint(original.path())) {
-            for (String header : MCP_REPRESENTATION_HEADERS) {
+        // MCP protects both fields, while strict A2A JSON ingress protects its
+        // Content-Type. HTTP plugins must not repair an invalid wire value or
+        // synthesize a missing one before either protocol's validator runs.
+        boolean mcpEndpoint = mcpTransportEndpoint(original.path());
+        if (mcpEndpoint || a2aJsonEndpoint(original.method(), original.path())) {
+            for (String header : mcpEndpoint ? MCP_REPRESENTATION_HEADERS : A2A_JSON_HEADERS) {
                 List<String> originalValues = original.headerValues(header);
                 List<String> transformedValues = transformed.headerValues(header);
                 if (originalValues.equals(transformedValues)) continue;
@@ -143,6 +154,40 @@ public final class Router {
             changed = true;
         }
         return changed ? transformed.withHeaders(headers) : transformed;
+    }
+
+    private static boolean a2aJsonEndpoint(String method, String path) {
+        if (!"POST".equals(method) && !"PUT".equals(method)) return false;
+        String normalized = RequestPathSemantics.normalizeForRouting(path);
+        if ("POST".equals(method) && "/a2a".equals(normalized)) return true;
+        if (!normalized.startsWith("/a2a/")) return false;
+        String suffix = normalized.substring("/a2a/".length());
+        if (suffix.isEmpty()) return false;
+        int slash = suffix.indexOf('/');
+        if ("PUT".equals(method)) return slash < 0;
+        if (slash <= 0) return false;
+        String action = suffix.substring(slash + 1);
+        return "invoke".equals(action) || "jsonrpc".equals(action);
+    }
+
+    private static boolean hasNoStore(Map<String, String> headers) {
+        for (Map.Entry<String, String> entry : headers.entrySet()) {
+            if (!"cache-control".equalsIgnoreCase(entry.getKey())) continue;
+            for (String directive : entry.getValue().split(",")) {
+                if ("no-store".equalsIgnoreCase(directive.trim())) return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean hasSingleHeader(Map<String, String> headers, String name, String value) {
+        boolean found = false;
+        for (Map.Entry<String, String> entry : headers.entrySet()) {
+            if (!name.equalsIgnoreCase(entry.getKey())) continue;
+            if (found || !value.equalsIgnoreCase(entry.getValue())) return false;
+            found = true;
+        }
+        return found;
     }
 
     private static boolean mcpTransportEndpoint(String path) {
