@@ -97,13 +97,13 @@ public final class A2AManagementApi {
         return request -> {
             Principal principal;
             try { principal = auth.authenticate(request); }
-            catch (AuthenticationException e) { return unauthorized(e.getMessage()); }
-            if (!principal.authenticated()) return unauthorized("Authentication required");
+            catch (AuthenticationException e) { return unauthorized(e.getMessage()).withNoStore(); }
+            if (!principal.authenticated()) return unauthorized("Authentication required").withNoStore();
             GatewayRequest authenticated = request.withPrincipal(principal);
             if (!principal.hasPermission(permission)) {
                 GatewayResponse denied = error(403, "Missing permission: " + permission);
                 ManagementAuditSupport.record(audit, authenticated, auditAction, resourceType, permission, denied);
-                return denied;
+                return denied.withNoStore();
             }
             GatewayResponse response;
             try { response = delegate.handle(authenticated); }
@@ -112,7 +112,10 @@ public final class A2AManagementApi {
             catch (SecurityException e) { response = error(403, e.getMessage()); }
             catch (Exception e) { response = error(502, "A2A operation failed"); }
             ManagementAuditSupport.record(audit, authenticated, auditAction, resourceType, permission, response);
-            return response;
+            // A2A management listings are scoped by identity, and direct Agent
+            // replies may include private task data. Neither belongs in a
+            // browser or intermediary HTTP cache, including errors and denials.
+            return response.withNoStore();
         };
     }
 

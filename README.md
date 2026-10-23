@@ -188,7 +188,12 @@ Tool errors. A missing upstream `Content-Type` is not
 silently rewritten to JSON by the A2A transport adapter.
 HTTP non-2xx responses (including redirects) remain Tool errors.
 Direct A2A management/invoke endpoints retain their raw upstream proxy
-behavior and are not reinterpreted as MCP Tool results. For the simplified
+behavior and are not reinterpreted as MCP Tool results. All authenticated
+A2A management and direct invocation routes return HTTP
+\`Cache-Control: no-store\` and \`Pragma: no-cache\`, including 401/403
+denials, validation failures and successful upstream proxies. This prevents
+caching of identity-scoped Agent registrations and task results without
+changing upstream status codes, JSON bytes or single Content-Type forwarding. For the simplified
 A2A invocation envelope, `method` may be absent/null/blank to select the
 registered agent version's default; if present with a value, it must be a
 string, never a number, boolean or JSON container. For the direct JSON-RPC
