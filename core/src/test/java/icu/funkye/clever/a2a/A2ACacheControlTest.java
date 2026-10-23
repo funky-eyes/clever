@@ -112,7 +112,14 @@ class A2ACacheControlTest {
             assertNoStore(unauthenticated, 401);
             assertThat(unauthenticated.headers()).containsKey("www-authenticate");
             assertNoStore(call(router, "GET", "/a2a", "not-a-jwt", ""), 401);
-            assertNoStore(call(router, "GET", "/a2a", viewerSession, ""), 403);
+            // The built-in platform_viewer role grants a2a.read, not a2a.create
+            // or a2a.invoke. Verify both allowed reads and denied operations.
+            GatewayResponse visibleToViewer = call(router, "GET", "/a2a", viewerSession, "");
+            assertNoStore(visibleToViewer, 200);
+            assertThat(JSON.readTree(visibleToViewer.body()).size()).isEqualTo(1);
+            assertNoStore(call(router, "POST", "/a2a", viewerSession, "{}"), 403);
+            assertNoStore(call(router, "POST", "/a2a/planner/invoke",
+                    viewerSession, "{\"parameters\":{}}"), 403);
             assertNoStore(call(router, "GET", "/a2a", adminSession, ""), 200);
             assertNoStore(call(router, "GET", "/a2a/agent-1", adminSession, ""), 200);
             assertNoStore(call(router, "GET", "/a2a/unknown", adminSession, ""), 404);
