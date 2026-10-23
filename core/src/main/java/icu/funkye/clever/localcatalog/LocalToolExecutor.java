@@ -7,8 +7,11 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.mcp.McpServiceException;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
+import icu.funkye.clever.upstream.BoundedHttpClient;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
 import java.net.URLEncoder;
@@ -138,22 +141,23 @@ public final class LocalToolExecutor implements AutoCloseable {
         }
 
         ObjectNode requestRemaining = remaining.deepCopy();
-        HttpResponse<InputStream> response = sendObserved(method,
-                buildRequest(tool, args, requestRemaining, target, method, timeout));
+        HttpResponse<byte[]> response = sendObserved(method,
+                buildRequest(tool, args, requestRemaining, target, method, timeout), timeout);
         if (response.statusCode() == 401 && invalidateOAuthClientCredentials(tool.authType(), tool.authConfig())) {
-            try (InputStream ignored = response.body()) { }
             metrics.restToolOauth401Retry();
-            response = sendObserved(method, buildRequest(tool, args, requestRemaining, target, method, timeout));
+            response = sendObserved(method, buildRequest(tool, args, requestRemaining, target, method, timeout), timeout);
             if (response.statusCode() == 401) metrics.restToolOauth401RetryFailed();
         }
         long contentLength = parseContentLength(response.headers().firstValue("content-length").orElse(null));
         if (contentLength > maxResponseBytes) {
-            try (InputStream ignored = response.body()) { }
             throw new McpServiceException(-32001, "Local Tool response exceeds CLEVER_UPSTREAM_MAX_RESPONSE_BYTES");
         }
         String body;
-        try (InputStream raw = response.body(); InputStream stream = decodeResponse(raw,
-                response.headers().firstValue("content-encoding").orElse(null))) {
+        // BoundedHttpClient caps the wire bytes and covers the entire body, not
+        // only the response headers. Also bound the decompressed representation.
+        try (InputStream raw = new ByteArrayInputStream(response.body());
+             InputStream stream = decodeResponse(raw,
+                     response.headers().firstValue("content-encoding").orElse(null))) {
             body = readBounded(stream, maxResponseBytes);
         }
         String mediaType = response.headers().firstValue("content-type").orElse("").toLowerCase(Locale.ROOT);
@@ -212,13 +216,23 @@ public final class LocalToolExecutor implements AutoCloseable {
         return result;
     }
 
-    private HttpResponse<InputStream> sendObserved(String method, HttpRequest request) throws Exception {
+    private HttpResponse<byte[]> sendObserved(String method, HttpRequest request, Duration timeout) throws Exception {
         long started = metrics.startTimer();
         try {
-            HttpResponse<InputStream> response = client.send(request, HttpResponse.BodyHandlers.ofInputStream());
+            // BodyHandlers.ofInputStream completes at response headers, leaving
+            // later body reads outside HttpRequest.timeout. Share the cancellable
+            // bounded full-body deadline used by OAuth and A2A transports.
+            HttpResponse<byte[]> response = BoundedHttpClient.send(client, request, timeout, maxResponseBytes);
             metrics.observeRestTool(method, response.statusCode(),
                     PlatformRuntimeMetrics.outcomeForHttpStatus(response.statusCode()), started);
             return response;
+        } catch (IOException failure) {
+            metrics.observeRestTool(method, 0, "internal_error", started);
+            if (BoundedHttpClient.isResponseLimitFailure(failure)) {
+                throw new McpServiceException(-32001,
+                        "Local Tool response exceeds CLEVER_UPSTREAM_MAX_RESPONSE_BYTES");
+            }
+            throw failure;
         } catch (Exception failure) {
             metrics.observeRestTool(method, 0, "internal_error", started);
             throw failure;
