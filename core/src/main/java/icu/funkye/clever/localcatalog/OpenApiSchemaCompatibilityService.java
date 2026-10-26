@@ -3,8 +3,11 @@ package icu.funkye.clever.localcatalog;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.config.CleverConfig;
+import icu.funkye.clever.upstream.BoundedHttpClient;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -114,21 +117,31 @@ public final class OpenApiSchemaCompatibilityService {
         HttpRequest request = HttpRequest.newBuilder(spec).timeout(timeout)
                 .header("Accept-Encoding", "gzip, deflate")
                 .GET().build();
-        HttpResponse<InputStream> response = client.send(request, HttpResponse.BodyHandlers.ofInputStream());
+        // BodyHandlers.ofInputStream completes at response headers, leaving a
+        // stalled document body outside HttpRequest.timeout. The shared bounded
+        // subscriber enforces a full-body deadline and wire-byte limit.
+        HttpResponse<byte[]> response;
+        try {
+            response = BoundedHttpClient.send(client, request, timeout, maxSpecBytes);
+        } catch (IOException failed) {
+            if (BoundedHttpClient.isResponseLimitFailure(failed)) {
+                throw new IllegalArgumentException("OpenAPI spec response too large (>" + maxSpecBytes + " bytes)");
+            }
+            throw failed;
+        }
         if (response.statusCode() < 200 || response.statusCode() >= 300) {
-            try (InputStream ignored = response.body()) { }
             throw new SpecFetchException("OpenAPI spec server returned HTTP " + response.statusCode());
         }
         long contentLength = parseContentLength(response.headers().firstValue("content-length").orElse(null));
         if (contentLength > maxSpecBytes) {
-            try (InputStream ignored = response.body()) { }
             throw new IllegalArgumentException("OpenAPI spec response too large (" + contentLength + " bytes, max " + maxSpecBytes + ")");
         }
         byte[] body;
-        try (InputStream raw = response.body(); InputStream stream = decodeBody(raw,
-                response.headers().firstValue("content-encoding").orElse(null))) {
-            // Limit the decoded representation, not only the compressed wire body. This prevents gzip/deflate bombs from
-            // bypassing the OpenAPI response-size boundary.
+        try (InputStream raw = new ByteArrayInputStream(response.body());
+             InputStream stream = decodeBody(raw,
+                     response.headers().firstValue("content-encoding").orElse(null))) {
+            // Bound decompressed output independently from the wire-byte limit
+            // to reject highly compressible oversized OpenAPI documents.
             body = readBounded(stream, maxSpecBytes);
         }
         String contentType = response.headers().firstValue("content-type").orElse("application/json");
