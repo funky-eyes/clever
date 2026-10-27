@@ -116,6 +116,84 @@ class OpenApiToolImportServiceTest {
     }
 
     @Test
+    void rejectsDuplicateKeysInJsonRootAndNestedOperationSecurity() {
+        for (String raw : java.util.List.of(
+                """
+                {"openapi":"3.1.0","openapi":"3.0.3","paths":{}}
+                """,
+                """
+                {"openapi":"3.1.0","paths":{"/payments":{"post":{
+                   "security":[{"apiKey":[]}],"security":[],"responses":{"200":{"description":"ok"}}
+                }}}}
+                """)) {
+            assertThatThrownBy(() -> service.parse(raw, "application/json"))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("not valid JSON/YAML");
+        }
+    }
+
+    @Test
+    void rejectsDuplicateKeysInYamlRootAndNestedOperationSecurity() {
+        for (String raw : java.util.List.of(
+                """
+                openapi: '3.1.0'
+                paths: {}
+                paths: {}
+                """,
+                """
+                openapi: '3.1.0'
+                paths:
+                  /payments:
+                    post:
+                      security: [{apiKey: []}]
+                      security: []
+                      responses:
+                        '200': {description: ok}
+                """)) {
+            assertThatThrownBy(() -> service.parse(raw, "application/yaml"))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("not valid JSON/YAML");
+        }
+    }
+
+    @Test
+    void rejectsTrailingJsonValuesAndMultipleYamlDocuments() {
+        for (String raw : java.util.List.of(
+                "{\"openapi\":\"3.1.0\",\"paths\":{}} {\"openapi\":\"3.0.3\",\"paths\":{}}",
+                "{\"openapi\":\"3.1.0\",\"paths\":{}} true")) {
+            assertThatThrownBy(() -> service.parse(raw, "application/json"))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("not valid JSON/YAML");
+        }
+        String multiYaml = """
+                ---
+                openapi: '3.1.0'
+                paths: {}
+                ---
+                openapi: '3.0.3'
+                paths: {}
+                """;
+        assertThatThrownBy(() -> service.parse(multiYaml, "application/x-yaml"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("not valid JSON/YAML");
+    }
+
+    @Test
+    void acceptsNormalSingleDocumentsWithOrWithoutYamlMarkers() {
+        String yaml = """
+                ---
+                openapi: '3.1.0'
+                paths: {}
+                ...
+                """;
+        assertThat(service.parse(yaml, "application/yaml").path("openapi").asText()).isEqualTo("3.1.0");
+        assertThat(service.parse("openapi: '3.0.3'\npaths: {}\n", null).path("openapi").asText())
+                .isEqualTo("3.0.3");
+        assertThat(service.parse("{\"openapi\":\"3.1.0\",\"paths\":{}}", "application/json")
+                .path("openapi").asText()).isEqualTo("3.1.0");
+    }
+
+    @Test
     void externalRefsAreNeverFetched() throws Exception {
         JsonNode document = JSON.readTree("""
                 {"openapi":"3.1.0","info":{"title":"x","version":"1"},"servers":[{"url":"https://api.example.com"}],
