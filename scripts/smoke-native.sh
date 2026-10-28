@@ -619,7 +619,7 @@ PY
   smoke_response "$OPENAPI_IMPORT" 201 \
     -H "authorization: Bearer $SMOKE_TOKEN" \
     -H 'content-type: application/json; charset=utf-8' \
-    --data "{\"openapi\":\"3.0.3\",\"info\":{\"title\":\"Native Smoke\",\"version\":\"1\"},\"servers\":[{\"url\":\"http://127.0.0.1:$MOCK_PORT\"}],\"paths\":{\"/openapi-payload.json\":{\"get\":{\"operationId\":\"openapi_smoke\",\"responses\":{\"200\":{\"description\":\"ok\",\"content\":{\"application/json\":{\"schema\":{\"type\":\"object\",\"properties\":{\"source\":{\"type\":\"string\"},\"ok\":{\"type\":\"boolean\"}},\"required\":[\"source\",\"ok\"]}}}}}}}}}}" \
+    --data "{\"openapi\":\"3.0.3\",\"info\":{\"title\":\"Native Smoke\",\"version\":\"1\"},\"servers\":[{\"url\":\"http://127.0.0.1:$MOCK_PORT\"}],\"paths\":{\"/openapi-payload.json\":{\"get\":{\"operationId\":\"openapi_smoke\",\"responses\":{\"200\":{\"description\":\"ok\",\"content\":{\"application/json\":{\"schema\":{\"type\":\"object\",\"properties\":{\"source\":{\"type\":\"string\"},\"ok\":{\"type\":\"boolean\"}},\"required\":[\"source\",\"ok\"]}}}}}}}}}" \
     "$BASE_URL/tools/import-openapi"
   python3 scripts/verify_native_smoke_response.py --file "$OPENAPI_IMPORT" --kind openapi-import --http-status 201 --expected-name openapi_smoke
 
