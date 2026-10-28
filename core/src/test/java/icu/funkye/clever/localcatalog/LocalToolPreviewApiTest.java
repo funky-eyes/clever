@@ -1,0 +1,194 @@
+package icu.funkye.clever.localcatalog;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.sun.net.httpserver.HttpServer;
+import icu.funkye.clever.auth.AuthService;
+import icu.funkye.clever.auth.LocalJwtService;
+import icu.funkye.clever.auth.SessionTokenService;
+import icu.funkye.clever.auth.UserRecord;
+import icu.funkye.clever.config.CleverConfig;
+import icu.funkye.clever.persistence.JdbcSchemaMigrator;
+import icu.funkye.clever.persistence.StandardDatabaseDialect;
+import icu.funkye.clever.persistence.jdbc.JdbcApiTokenStore;
+import icu.funkye.clever.persistence.jdbc.JdbcIdentityStore;
+import icu.funkye.clever.persistence.jdbc.JdbcSessionTokenStore;
+import icu.funkye.clever.registry.Visibility;
+import icu.funkye.clever.routing.GatewayRequest;
+import icu.funkye.clever.routing.GatewayResponse;
+import icu.funkye.clever.routing.RouteMatch;
+import icu.funkye.clever.routing.Router;
+import java.lang.reflect.Proxy;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
+import org.h2.jdbcx.JdbcDataSource;
+import org.junit.jupiter.api.Test;
+
+class LocalToolPreviewApiTest {
+    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final String JWT_SECRET = "local-tool-preview-test-jwt-secret-123456";
+
+    @Test
+    void previewHasSeparatePermissionAndNeverDispatchesOrLeaksSecrets() throws Exception {
+        JdbcDataSource ds = new JdbcDataSource();
+        ds.setURL("jdbc:h2:mem:preview_" + UUID.randomUUID().toString().replace("-", "")
+                + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1");
+        new JdbcSchemaMigrator(ds, StandardDatabaseDialect.H2).migrate();
+        JdbcIdentityStore identities = new JdbcIdentityStore(ds);
+        identities.ensureBuiltInRoles();
+        UserRecord admin = identities.createUser("preview-admin", null, null, "hash", true, List.of());
+        UserRecord viewer = identities.createUser("preview-viewer", null, null, "hash", false, List.of());
+        assertThat(identities.resolveSessionPrincipal(viewer.id(), null, false)
+                .hasPermission("tools.preview")).isTrue();
+        assertThat(identities.resolveSessionPrincipal(viewer.id(), null, false)
+                .hasPermission("tools.execute")).isFalse();
+
+        LocalJwtService jwt = new LocalJwtService(Optional.of(JWT_SECRET));
+        SessionTokenService sessions = new SessionTokenService(new JdbcSessionTokenStore(ds));
+        AuthService auth = new AuthService(CleverConfig.fromSystem(), jwt,
+                new JdbcApiTokenStore(ds), identities, sessions);
+        long now = Instant.now().getEpochSecond();
+        String adminSession = sessions.issue(jwt, admin.id(), null, admin.version(), now, now + 3600).token();
+        String viewerSession = sessions.issue(jwt, viewer.id(), null, viewer.version(), now, now + 3600).token();
+
+        AtomicInteger outbound = new AtomicInteger();
+        HttpServer upstream = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        upstream.createContext("/secret", exchange -> {
+            try {
+                outbound.incrementAndGet();
+                exchange.sendResponseHeaders(200, -1);
+            } finally {
+                exchange.close();
+            }
+        });
+        upstream.start();
+        try {
+            String url = "http://127.0.0.1:" + upstream.getAddress().getPort() + "/secret";
+            LocalToolRecord publicTool = tool("public-tool", url, Visibility.PUBLIC, null, true);
+            LocalToolRecord privateTool = tool("private-tool", url, Visibility.PRIVATE, admin.id(), true);
+            LocalToolRecord inactive = tool("inactive-tool", url, Visibility.PUBLIC, null, false);
+            Map<String, LocalToolRecord> available = Map.of(
+                    publicTool.name(), publicTool, privateTool.name(), privateTool,
+                    inactive.name(), inactive);
+            LocalCatalogStore catalog = (LocalCatalogStore) Proxy.newProxyInstance(
+                    LocalCatalogStore.class.getClassLoader(), new Class<?>[]{LocalCatalogStore.class},
+                    (proxy, method, args) -> {
+                        if ("findToolByName".equals(method.getName())) {
+                            return Optional.ofNullable(available.get((String) args[0]));
+                        }
+                        throw new AssertionError("Preview must not call catalog mutation: " + method.getName());
+                    });
+
+            Router disabled = new Router();
+            new LocalToolPreviewApi(catalog, auth, false).register(disabled);
+            assertThat(disabled.lookup("POST", "/tools/preview/public-tool")).isNull();
+            assertThat(disabled.lookup("POST", "/v1/tools/preview/public-tool")).isNull();
+
+            Router enabled = new Router();
+            new LocalToolPreviewApi(catalog, auth, true).register(enabled);
+            assertNoStore(call(enabled, "/tools/preview/public-tool", null, "{}"), 401);
+            GatewayResponse badAuth = call(enabled, "/tools/preview/public-tool", "bad-token", "{}");
+            assertNoStore(badAuth, 401);
+            assertThat(badAuth.headers()).containsEntry("www-authenticate", "Bearer");
+            assertNoStore(call(enabled, "/tools/preview/private-tool", viewerSession,
+                    "{\"arguments\":{\"id\":3}}"), 404);
+            assertNoStore(call(enabled, "/tools/preview/inactive-tool", adminSession, "{}"), 404);
+            assertNoStore(call(enabled, "/tools/preview/unknown", adminSession, "{}"), 404);
+
+            GatewayResponse valid = call(enabled, "/tools/preview/public-tool", viewerSession,
+                    "{\"arguments\":{\"id\":3}}");
+            assertNoStore(valid, 200);
+            JsonNode preview = JSON.readTree(valid.body());
+            assertThat(preview.path("validated").asBoolean()).isTrue();
+            assertThat(preview.path("resolved_arguments").path("id").asInt()).isEqualTo(3);
+            assertThat(preview.path("target").path("kind").asText()).isEqualTo("local");
+            assertThat(preview.path("target").path("gateway_name").isNull()).isTrue();
+            assertThat(preview.path("annotations").path("readOnlyHint").asBoolean()).isTrue();
+            assertThat(preview.path("pre_hooks_run").isEmpty()).isTrue();
+            assertThat(preview.path("warnings").isEmpty()).isTrue();
+            assertThat(new String(valid.body(), StandardCharsets.UTF_8))
+                    .doesNotContain("very-secret", "bearer-secret", url);
+
+            GatewayResponse alias = call(enabled, "/v1/tools/preview/public-tool", viewerSession,
+                    "{\"arguments\":{\"id\":4}}");
+            assertNoStore(alias, 200);
+            assertThat(JSON.readTree(alias.body()).path("validated").asBoolean()).isTrue();
+
+            GatewayResponse invalidArgs = call(enabled, "/tools/preview/public-tool",
+                    viewerSession, "{\"arguments\":{\"id\":0}}");
+            assertNoStore(invalidArgs, 200);
+            JsonNode invalidBody = JSON.readTree(invalidArgs.body());
+            assertThat(invalidBody.path("validated").asBoolean()).isFalse();
+            assertThat(invalidBody.path("warnings").get(0).path("code").asText())
+                    .isEqualTo("invalid_arguments");
+
+            GatewayResponse missingArgs = call(enabled, "/tools/preview/public-tool", viewerSession, "");
+            assertNoStore(missingArgs, 200);
+            assertThat(JSON.readTree(missingArgs.body()).path("validated").asBoolean()).isFalse();
+
+            GatewayResponse privateOwner = call(enabled, "/tools/preview/private-tool",
+                    adminSession, "{\"arguments\":{\"id\":5}}");
+            assertNoStore(privateOwner, 200);
+            assertThat(JSON.readTree(privateOwner.body()).path("validated").asBoolean()).isTrue();
+
+            for (String malformed : List.of(
+                    "{\"arguments\":null}",
+                    "{\"arguments\":[1]}",
+                    "{\"arguments\":{},\"arguments\":{}}",
+                    "{\"arguments\":{}} true",
+                    "{")) {
+                assertNoStore(call(enabled, "/tools/preview/public-tool", viewerSession, malformed), 400);
+            }
+            assertThat(outbound).hasValue(0);
+        } finally {
+            upstream.stop(0);
+        }
+    }
+
+    private static LocalToolRecord tool(String name, String url, Visibility visibility,
+                                        String ownerId, boolean enabled) throws Exception {
+        JsonNode schema = JSON.readTree("""
+                {"type":"object","required":["id"],"properties":{
+                  "id":{"type":"integer","minimum":1}
+                },"additionalProperties":false}
+                """);
+        ObjectNode headers = JSON.createObjectNode().put("x-custom-secret", "very-secret");
+        ObjectNode auth = JSON.createObjectNode().put("token", "bearer-secret");
+        ObjectNode annotations = JSON.createObjectNode().put("readOnlyHint", true);
+        return new LocalToolRecord(
+                "id-" + name, name, null, url, "POST", null, headers,
+                schema, null, annotations, null, JSON.createArrayNode(),
+                "bearer", auth, null, 5_000L, null, null,
+                JSON.createObjectNode(), JSON.createObjectNode(), true,
+                JSON.createArrayNode(), JSON.createArrayNode(), JSON.createArrayNode(),
+                enabled, visibility, null, ownerId, 1L, 1L, 0L);
+    }
+
+    private static GatewayResponse call(Router router, String path, String token, String body)
+            throws Exception {
+        Map<String, List<String>> headers = token == null
+                ? Map.of("content-type", List.of("application/json"))
+                : Map.of("content-type", List.of("application/json"),
+                        "authorization", List.of("Bearer " + token));
+        RouteMatch match = router.lookup("POST", path);
+        assertThat(match).isNotNull();
+        GatewayRequest request = new GatewayRequest("POST", path, null, headers,
+                body.getBytes(StandardCharsets.UTF_8), null);
+        return match.handler().handle(request.withPathParams(match.pathParams()));
+    }
+
+    private static void assertNoStore(GatewayResponse response, int status) {
+        assertThat(response.status()).isEqualTo(status);
+        assertThat(response.headers()).containsEntry("cache-control", "no-store")
+                .containsEntry("pragma", "no-cache");
+    }
+}

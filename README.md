@@ -127,6 +127,19 @@ The broad private-network switch still does not implicitly allow loopback or lin
 
 Remote OpenAPI specifications used by schema generation and bulk import share a full-response-body deadline and byte-limited HTTP subscriber. The response size is bounded both on the wire and after gzip/deflate decompression, and a server that sends only headers or a partial body cannot hold the request beyond the configured spec timeout.
 
+Opt-in local REST Tool Preview: set `CLEVER_TOOL_PREVIEW_ENABLED=true` (or
+`MCPGATEWAY_TOOL_PREVIEW_ENABLED=true`) to register `POST /tools/preview/{name}`
+and `POST /v1/tools/preview/{name}`. These endpoints require the independent
+`tools.preview` permission, respect resource visibility, and validate
+`{"arguments":{...}}` against the same bounded input-Schema validator as live
+local Tools. Empty bodies default to empty arguments; invalid arguments return
+`validated:false` with redacted schema diagnostics. Preview never executes an
+HTTP Tool, fetches OAuth credentials, runs Tool invocation plugins, or exposes
+registered URLs and secrets. Responses are `no-store`. Federated Tool preview,
+target resolution beyond the local kind, and `preview_safe` plugin execution
+are not implemented; this is intentionally partial v1.0.11 compatibility.
+The preview route is absent (404) by default.
+
 OpenAPI JSON/YAML imports, remote specs, and schema previews use strict single-document parsing:
 duplicate keys (including nested security rules) and trailing JSON values or additional YAML
 documents are rejected before import planning. Valid single-document YAML remains supported.

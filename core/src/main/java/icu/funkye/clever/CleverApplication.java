@@ -57,6 +57,7 @@ import icu.funkye.clever.localcatalog.LocalCatalogStore;
 import icu.funkye.clever.localcatalog.LocalCatalogManagementApi;
 import icu.funkye.clever.localcatalog.OpenApiSchemaCompatibilityService;
 import icu.funkye.clever.localcatalog.LocalToolExecutor;
+import icu.funkye.clever.localcatalog.LocalToolPreviewApi;
 import icu.funkye.clever.localcatalog.JqWorkerMain;
 import icu.funkye.clever.management.ManagementApi;
 import icu.funkye.clever.mcp.RegistryMcpGatewayService;
@@ -250,6 +251,7 @@ public final class CleverApplication {
         if (localCatalog != null) {
             new LocalCatalogManagementApi(localCatalog, serverStore, auth, identities, registryChanges, audit,
                     new OpenApiSchemaCompatibilityService(config), mcpAppsPolicy).register(router);
+            LocalToolPreviewApi.fromSystem(localCatalog, auth).register(router);
         }
         if (a2aAgents != null) {
             UpstreamTargetPolicy a2aTargets = new UpstreamTargetPolicy(
