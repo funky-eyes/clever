@@ -17,6 +17,14 @@ import icu.funkye.clever.auth.UserRecord;
 import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.mcpapps.McpAppsPolicy;
 import icu.funkye.clever.persistence.JdbcSchemaMigrator;
+import icu.funkye.clever.plugins.CleverPlugin;
+import icu.funkye.clever.plugins.PluginDecision;
+import icu.funkye.clever.plugins.PluginExecutionSettings;
+import icu.funkye.clever.plugins.PluginHook;
+import icu.funkye.clever.plugins.PluginPipeline;
+import icu.funkye.clever.plugins.PluginRegistry;
+import icu.funkye.clever.plugins.ToolPreInvokeContext;
+import icu.funkye.clever.plugins.ToolPreviewSafePlugin;
 import icu.funkye.clever.persistence.StandardDatabaseDialect;
 import icu.funkye.clever.persistence.jdbc.JdbcApiTokenStore;
 import icu.funkye.clever.persistence.jdbc.JdbcIdentityStore;
@@ -34,6 +42,7 @@ import icu.funkye.clever.servers.ServerStore;
 import java.lang.reflect.Proxy;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -325,6 +334,69 @@ class LocalToolPreviewApiTest {
                     adminSession, "{\"arguments\":{\"id\":3}}"), 200);
             assertNoStore(call(scoped, "/servers/vs-local/tools/preview/public-tool",
                     null, "{}"), 401);
+            // A normal pre-invoke plugin and a non-marker adapter advertising
+            // tool_preview are never allowed to execute during preview.
+            AtomicInteger unsafeHooks = new AtomicInteger();
+            CleverPlugin unsafe = new CleverPlugin() {
+                @Override public String name() { return "ordinary-dispatch"; }
+                @Override public Set<PluginHook> hooks() {
+                    return Set.of(PluginHook.TOOL_PRE_INVOKE, PluginHook.TOOL_PREVIEW);
+                }
+                @Override public PluginDecision onToolPreInvoke(ToolPreInvokeContext context) {
+                    unsafeHooks.incrementAndGet();
+                    return PluginDecision.allow(context.arguments());
+                }
+            };
+            ToolPreviewSafePlugin trusted = new ToolPreviewSafePlugin() {
+                @Override public String name() { return "safe-preview"; }
+                @Override public Set<PluginHook> hooks() { return Set.of(PluginHook.TOOL_PREVIEW); }
+                @Override public PluginDecision onToolPreview(ToolPreInvokeContext context) {
+                    assertThat(context.toolName()).isEqualTo("public-tool");
+                    assertThat(context.serverId()).isEqualTo("vs-remote");
+                    ObjectNode changed = (ObjectNode) context.arguments().deepCopy();
+                    changed.put("id", 0);
+                    return PluginDecision.allow(changed);
+                }
+            };
+            try (PluginPipeline policy = new PluginPipeline(
+                    new PluginRegistry(true, List.of(unsafe, trusted)),
+                    new PluginExecutionSettings(Duration.ofMillis(500), Duration.ofMillis(700), 4))) {
+                Router previewWithHooks = new Router();
+                new LocalToolPreviewApi(catalog, registry, servers, auth,
+                        new McpAppsPolicy(true), true, policy).register(previewWithHooks);
+                GatewayResponse transformed = call(previewWithHooks,
+                        "/servers/vs-remote/tools/preview/public-tool",
+                        viewerSession, "{\"arguments\":{\"id\":3}}");
+                assertNoStore(transformed, 200);
+                JsonNode body = JSON.readTree(transformed.body());
+                assertThat(body.path("validated").asBoolean()).isFalse();
+                assertThat(body.path("resolved_arguments").path("id").asInt()).isZero();
+                assertThat(body.path("pre_hooks_run").get(0).asText()).isEqualTo("safe-preview");
+                assertThat(body.path("pre_hooks_run").size()).isEqualTo(1);
+                assertThat(unsafeHooks).hasValue(0);
+            }
+
+            ToolPreviewSafePlugin denied = new ToolPreviewSafePlugin() {
+                @Override public String name() { return "preview-denial"; }
+                @Override public Set<PluginHook> hooks() { return Set.of(PluginHook.TOOL_PREVIEW); }
+                @Override public PluginDecision onToolPreview(ToolPreInvokeContext context) {
+                    return PluginDecision.deny("private-denial-reason");
+                }
+            };
+            try (PluginPipeline policy = new PluginPipeline(
+                    new PluginRegistry(true, List.of(denied)),
+                    new PluginExecutionSettings(Duration.ofMillis(500), Duration.ofMillis(700), 2))) {
+                Router previewWithDenial = new Router();
+                new LocalToolPreviewApi(catalog, registry, servers, auth,
+                        new McpAppsPolicy(true), true, policy).register(previewWithDenial);
+                GatewayResponse rejected = call(previewWithDenial,
+                        "/servers/vs-remote/tools/preview/public-tool",
+                        viewerSession, "{\"arguments\":{\"id\":3}}");
+                assertNoStore(rejected, 403);
+                assertThat(new String(rejected.body(), StandardCharsets.UTF_8))
+                        .doesNotContain("private-denial-reason", "bearer-secret");
+            }
+
             // Every new request reads authoritative server state, so removal
             // of a Server or a child Tool association fails closed immediately.
             serverRecords.put(onlyLocal.id(), server("vs-local", true, Visibility.PUBLIC, null,

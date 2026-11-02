@@ -14,6 +14,8 @@ import icu.funkye.clever.auth.PermissionPolicy;
 import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.mcpapps.McpAppsMetadataNormalizer;
 import icu.funkye.clever.mcpapps.McpAppsPolicy;
+import icu.funkye.clever.plugins.PluginExecutionException;
+import icu.funkye.clever.plugins.PluginPipeline;
 import icu.funkye.clever.registry.GatewayRecord;
 import icu.funkye.clever.registry.RegistryStore;
 import icu.funkye.clever.registry.ToolRecord;
@@ -57,6 +59,7 @@ public final class LocalToolPreviewApi {
     private final AuthService auth;
     private final McpAppsPolicy mcpApps;
     private final boolean enabled;
+    private final PluginPipeline plugins;
 
     /** Local-only compatibility constructor for existing users and tests. */
     public LocalToolPreviewApi(LocalCatalogStore catalog, AuthService auth, boolean enabled) {
@@ -71,12 +74,18 @@ public final class LocalToolPreviewApi {
 
     public LocalToolPreviewApi(LocalCatalogStore catalog, RegistryStore registry, ServerStore servers,
                                AuthService auth, McpAppsPolicy mcpApps, boolean enabled) {
+        this(catalog, registry, servers, auth, mcpApps, enabled, PluginPipeline.disabled());
+    }
+
+    public LocalToolPreviewApi(LocalCatalogStore catalog, RegistryStore registry, ServerStore servers,
+                               AuthService auth, McpAppsPolicy mcpApps, boolean enabled, PluginPipeline plugins) {
         this.catalog = Objects.requireNonNull(catalog, "catalog");
         this.registry = registry;
         this.servers = servers;
         this.auth = Objects.requireNonNull(auth, "auth");
         this.mcpApps = Objects.requireNonNull(mcpApps, "mcpApps");
         this.enabled = enabled;
+        this.plugins = Objects.requireNonNull(plugins, "plugins");
     }
 
     /** Clever-specific setting takes precedence over the ContextForge alias; default is disabled. */
@@ -91,9 +100,16 @@ public final class LocalToolPreviewApi {
 
     public static LocalToolPreviewApi fromSystem(LocalCatalogStore catalog, RegistryStore registry,
                                                  ServerStore servers, AuthService auth, McpAppsPolicy mcpApps) {
+        return fromSystem(catalog, registry, servers, auth, mcpApps, PluginPipeline.disabled());
+    }
+
+    public static LocalToolPreviewApi fromSystem(LocalCatalogStore catalog, RegistryStore registry,
+                                                 ServerStore servers, AuthService auth, McpAppsPolicy mcpApps,
+                                                 PluginPipeline plugins) {
         String raw = System.getenv("CLEVER_TOOL_PREVIEW_ENABLED");
         if (raw == null || raw.isBlank()) raw = System.getenv("MCPGATEWAY_TOOL_PREVIEW_ENABLED");
-        return new LocalToolPreviewApi(catalog, registry, servers, auth, mcpApps, "true".equalsIgnoreCase(raw));
+        return new LocalToolPreviewApi(catalog, registry, servers, auth, mcpApps,
+                "true".equalsIgnoreCase(raw), plugins);
     }
 
     public void register(Router router) {
@@ -145,13 +161,19 @@ public final class LocalToolPreviewApi {
             if (candidates.size() != 1) return error(409, "Ambiguous Tool");
 
             PreviewTarget tool = candidates.getFirst();
-            ObjectNode arguments = arguments(request);
+            ObjectNode suppliedArguments = arguments(request);
+            String activeTeamId = scope != null && scope.teamId() != null && !scope.teamId().isBlank()
+                    ? scope.teamId() : tool.teamId();
+            PluginPipeline.ToolPreviewResult preview = plugins.previewTool(
+                    name, suppliedArguments, principal, scope == null ? null : scope.id(), "model", activeTeamId);
+            JsonNode effectiveArguments = preview.arguments();
             JsonNode inputSchema = tool.inputSchema() == null
                     ? JSON.createObjectNode().put("type", "object") : tool.inputSchema();
-            BoundedJsonSchemaValidator.Validation result = VALIDATOR.validate(inputSchema, arguments);
+            // Preview plugins cannot bypass the registered Tool's schema.
+            BoundedJsonSchemaValidator.Validation result = VALIDATOR.validate(inputSchema, effectiveArguments);
             ObjectNode response = JSON.createObjectNode();
             response.put("validated", result.valid());
-            response.set("resolved_arguments", arguments);
+            response.set("resolved_arguments", effectiveArguments.deepCopy());
             ObjectNode target = response.putObject("target");
             target.put("kind", tool.kind());
             // Display only the name of a Gateway the caller may preview, not
@@ -164,7 +186,8 @@ public final class LocalToolPreviewApi {
                 if (value != null && value.isBoolean()) annotations.put(hint, value.booleanValue());
                 else annotations.putNull(hint);
             }
-            response.putArray("pre_hooks_run"); // never run unsafe Tool hooks
+            ArrayNode hookNames = response.putArray("pre_hooks_run");
+            for (String hook : preview.preHooksRun()) hookNames.add(hook);
             ArrayNode warnings = response.putArray("warnings");
             if (!result.valid()) {
                 if (result.violations().isEmpty()) {
@@ -181,6 +204,10 @@ public final class LocalToolPreviewApi {
             return GatewayResponse.json(200, response.toString()).withNoStore();
         } catch (IllegalArgumentException | IOException invalid) {
             return error(400, "Invalid Tool preview request");
+        } catch (PluginExecutionException denied) {
+            return denied.kind() == PluginExecutionException.Kind.DENIED
+                    ? error(403, "Tool preview blocked by plugin policy")
+                    : error(503, "Tool preview plugin policy unavailable");
         } catch (Exception unavailable) {
             return error(500, "Tool preview unavailable");
         }
@@ -198,7 +225,7 @@ public final class LocalToolPreviewApi {
                 && PermissionPolicy.can(principal, "tools.preview",
                         local.visibility(), local.teamId(), local.ownerId())
                 && (!mcpApps.enabled() || mcpApps.modelVisible(local.extensionMetadata()))) {
-            matches.add(new PreviewTarget("local", null, local.inputSchema(), local.annotations()));
+            matches.add(new PreviewTarget("local", null, local.inputSchema(), local.annotations(), local.teamId()));
         }
 
         if (registry != null) {
@@ -223,13 +250,14 @@ public final class LocalToolPreviewApi {
                 if (mcpApps.enabled() && !mcpApps.modelVisible(
                         McpAppsMetadataNormalizer.normalize(descriptorExtension, remote.meta()))) continue;
                 matches.add(new PreviewTarget("federated", gateway.name(),
-                        remote.inputSchema(), remote.annotations()));
+                        remote.inputSchema(), remote.annotations(), remote.teamId()));
             }
         }
         return List.copyOf(matches);
     }
 
-    private record PreviewTarget(String kind, String gatewayName, JsonNode inputSchema, JsonNode annotations) {}
+    private record PreviewTarget(String kind, String gatewayName, JsonNode inputSchema,
+                                 JsonNode annotations, String teamId) {}
 
     private static ObjectNode arguments(GatewayRequest request) throws IOException {
         byte[] bytes = request.body();

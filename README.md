@@ -147,9 +147,20 @@ Unassociated and disabled Tool/Server registrations return 404; only Tool
 names ambiguous **within that Server** return 409. Unscoped preview retains
 global ambiguity checks. Every request reads current Server scope so an
 association removal cannot silently fall back to the global catalog.
-Responses are `no-store`. Live discovery/refresh, A2A/gRPC preview and
-`preview_safe` plugin execution are not implemented; this remains partial
-v1.0.11 compatibility.
+When plugins are enabled, preview can apply only explicitly opted-in,
+trusted in-process Java plugins implementing `ToolPreviewSafePlugin` **and**
+declaring the dedicated `tool_preview` Hook. The preview Hook is independent
+from the live `tool_pre_invoke` Hook, and runs through the same bounded
+executor, concurrency controls, stage deadlines, runtime modes and per-team
+Tool bindings as ordinary plugin policy. Its transformed arguments are
+revalidated against the registered Tool input Schema. Successfully visited
+preview plugins appear in `pre_hooks_run`. An enforcing preview-policy denial
+returns HTTP 403; enforcing failures return HTTP 503 without leaking plugin
+exception details. Ordinary Tool hooks and external MCP plugin adapters never
+run in preview. The `preview_safe` interface is an authoring **trust contract**,
+not a sandbox for arbitrary Java code; operators must review trusted plugins.
+Responses are `no-store`. Live discovery/refresh and A2A/gRPC preview remain
+unimplemented; this is partial v1.0.11 compatibility.
 The preview route is absent (404) by default.
 
 OpenAPI JSON/YAML imports, remote specs, and schema previews use strict single-document parsing:

@@ -181,6 +181,50 @@ public final class PluginPipeline implements AutoCloseable {
         return ToolRetryDirective.none();
     }
 
+    /** Preview hooks are distinct from executable Tool hooks and only accept explicit trusted Java implementations. */
+    public ToolPreviewResult previewTool(String name, JsonNode arguments, Principal principal,
+                                         String serverId, String audience, String activeTeamId)
+            throws PluginExecutionException {
+        JsonNode current = requireObject(arguments == null ? null : arguments.deepCopy(), "preview arguments");
+        if (executor == null) return new ToolPreviewResult(current, List.of());
+        long stageDeadline = deadlineAfter(stageTimeout);
+        List<String> executed = new ArrayList<>();
+        for (ToolExecution execution : toolExecutions(PluginHook.TOOL_PREVIEW, activeTeamId, name)) {
+            PluginRegistry.RuntimePlugin runtime = execution.runtime();
+            // A declared hook or "security" tag cannot make an external adapter preview-safe.
+            if (!(runtime.plugin() instanceof ToolPreviewSafePlugin safe)) continue;
+            ToolPreInvokeContext context = ToolPreInvokeContext.of(
+                    name, current, principal, serverId, audience, activeTeamId);
+            PluginDecision decision = invoke(runtime, stageDeadline, () -> execution.bound()
+                    ? safe.onToolPreview(context, execution.config())
+                    : safe.onToolPreview(context));
+            if (decision == null) continue;
+            executed.add(runtime.name());
+            if (!decision.allowed()) {
+                if (runtime.mode() == PluginMode.PERMISSIVE) {
+                    LOG.warn("Permissive preview plugin {} denied preview; continuing", runtime.name());
+                    continue;
+                }
+                throw new PluginExecutionException(PluginExecutionException.Kind.DENIED,
+                        "Tool preview blocked by plugin policy");
+            }
+            if (decision.value() == null || !decision.value().isObject()) {
+                handleInvalid(runtime, "preview plugin returned non-object arguments");
+                continue;
+            }
+            current = decision.value().deepCopy();
+        }
+        return new ToolPreviewResult(current, executed);
+    }
+
+    /** Defensively copied preview-only result, retaining the names of visited hooks. */
+    public record ToolPreviewResult(JsonNode arguments, List<String> preHooksRun) {
+        public ToolPreviewResult {
+            arguments = requireObject(arguments, "preview arguments").deepCopy();
+            preHooksRun = List.copyOf(preHooksRun);
+        }
+    }
+
     private List<ToolExecution> toolExecutions(PluginHook hook, String activeTeamId, String toolName)
             throws PluginExecutionException {
         if (!registry.globallyEnabled()) return List.of();
