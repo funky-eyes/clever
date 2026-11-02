@@ -159,8 +159,21 @@ returns HTTP 403; enforcing failures return HTTP 503 without leaking plugin
 exception details. Ordinary Tool hooks and external MCP plugin adapters never
 run in preview. The `preview_safe` interface is an authoring **trust contract**,
 not a sandbox for arbitrary Java code; operators must review trusted plugins.
-Responses are `no-store`. Live discovery/refresh and A2A/gRPC preview remain
-unimplemented; this is partial v1.0.11 compatibility.
+A2A Agent projections (`a2a_{name}`) and unary gRPC method projections
+(`grpc_*`) can now be previewed from the existing catalog, using the
+same A2A MCP input schema and version-fenced gRPC Reflection snapshots
+as live MCP Tool discovery. Both require `tools.preview` plus
+`a2a.read` or `grpc.read` respectively, including resource-level
+visibility and authorization. Virtual Server previews additionally
+require the exact `a2aAgentIds` or `grpcServiceIds` association; generic
+`toolIds` never confer access to A2A/gRPC Tools. Disabled A2A registrations,
+stale/unreachable gRPC snapshots and streaming RPC methods are excluded.
+There are no upstream Agent Card, gRPC Reflection or RPC calls during
+preview, and sensitive endpoint/credential/metadata fields are not returned.
+Preview validates against the live Tool schema and still rejects ambiguous
+names across every provider. Responses are `no-store`. This remains
+partial v1.0.11 compatibility: preview-safe plugin purity is an operator
+trust contract, and full ContextForge API/UX conformance remains unverified.
 The preview route is absent (404) by default.
 
 OpenAPI JSON/YAML imports, remote specs, and schema previews use strict single-document parsing:

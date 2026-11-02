@@ -1,6 +1,7 @@
 package icu.funkye.clever.mcp;
 
 import icu.funkye.clever.a2a.A2AAgentRecord;
+import icu.funkye.clever.a2a.A2AMcpToolDescriptor;
 import icu.funkye.clever.a2a.A2AAgentStore;
 import icu.funkye.clever.a2a.A2AExecutor;
 import icu.funkye.clever.a2a.A2ARegistrationFence;
@@ -1159,23 +1160,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
     }
 
     private static ObjectNode a2aToolJson(A2AAgentRecord agent) {
-        ObjectNode node = JSON.createObjectNode();
-        node.put("name", "a2a_" + agent.name());
-        if (agent.description() != null) node.put("description", agent.description());
-        else node.put("description", "Invoke A2A agent " + agent.name());
-        ObjectNode schema = node.putObject("inputSchema");
-        schema.put("type", "object");
-        ObjectNode properties = schema.putObject("properties");
-        properties.putObject("method").put("type", "string")
-                .put("description", "A2A JSON-RPC method, for example SendMessage or GetTask");
-        // JSON-RPC 2.0 permits positional arrays as well as named objects.
-        properties.putObject("params").putArray("type").add("object").add("array");
-        schema.putArray("required").add("params");
-        ObjectNode meta = node.putObject("_meta");
-        meta.put("clever/provider", "a2a");
-        meta.put("clever/a2aAgentId", agent.id());
-        meta.put("clever/a2aProtocolVersion", agent.protocolVersion());
-        return node;
+        return A2AMcpToolDescriptor.describe(agent);
     }
 
     private static ObjectNode toolJson(LocalToolRecord tool) {

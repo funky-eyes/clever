@@ -251,7 +251,8 @@ public final class CleverApplication {
         if (localCatalog != null) {
             new LocalCatalogManagementApi(localCatalog, serverStore, auth, identities, registryChanges, audit,
                     new OpenApiSchemaCompatibilityService(config), mcpAppsPolicy).register(router);
-            LocalToolPreviewApi.fromSystem(localCatalog, store, serverStore, auth, mcpAppsPolicy, pluginPipeline).register(router);
+            LocalToolPreviewApi.fromSystem(localCatalog, store, serverStore, auth, mcpAppsPolicy,
+                    pluginPipeline, a2aAgents, grpcTools).register(router);
         }
         if (a2aAgents != null) {
             UpstreamTargetPolicy a2aTargets = new UpstreamTargetPolicy(

@@ -7,11 +7,16 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.ObjectReader;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import icu.funkye.clever.a2a.A2AAgentRecord;
+import icu.funkye.clever.a2a.A2AAgentStore;
+import icu.funkye.clever.a2a.A2AMcpToolDescriptor;
 import icu.funkye.clever.auth.AccessPolicy;
 import icu.funkye.clever.auth.AuthService;
 import icu.funkye.clever.auth.AuthenticationException;
 import icu.funkye.clever.auth.PermissionPolicy;
 import icu.funkye.clever.auth.Principal;
+import icu.funkye.clever.grpc.GrpcMcpToolProvider;
+import icu.funkye.clever.grpc.GrpcServiceRecord;
 import icu.funkye.clever.mcpapps.McpAppsMetadataNormalizer;
 import icu.funkye.clever.mcpapps.McpAppsPolicy;
 import icu.funkye.clever.plugins.PluginExecutionException;
@@ -38,9 +43,10 @@ import java.util.Map;
 import java.util.Objects;
 
 /**
- * Opt-in local and federated-catalog Tool Preview. No HTTP client, Tool executor,
- * OAuth token provider or Tool plugin pipeline is accessible: preview cannot dispatch.
- * Only the persisted federated catalog is read; preview_safe hooks are not supported.
+ * Opt-in, non-dispatching Tool Preview for local, federated, A2A and gRPC catalog projections.
+ * Reads registered A2A metadata and version-fenced gRPC discovery snapshots only.
+ * The sole plugin entry point is the explicitly trusted, bounded preview-only hook.
+ * Never invokes live tools/call, A2A transport, gRPC unary RPCs or discovery endpoints.
  */
 public final class LocalToolPreviewApi {
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -60,6 +66,8 @@ public final class LocalToolPreviewApi {
     private final McpAppsPolicy mcpApps;
     private final boolean enabled;
     private final PluginPipeline plugins;
+    private final A2AAgentStore a2aAgents;
+    private final GrpcMcpToolProvider grpcTools;
 
     /** Local-only compatibility constructor for existing users and tests. */
     public LocalToolPreviewApi(LocalCatalogStore catalog, AuthService auth, boolean enabled) {
@@ -79,6 +87,12 @@ public final class LocalToolPreviewApi {
 
     public LocalToolPreviewApi(LocalCatalogStore catalog, RegistryStore registry, ServerStore servers,
                                AuthService auth, McpAppsPolicy mcpApps, boolean enabled, PluginPipeline plugins) {
+        this(catalog, registry, servers, auth, mcpApps, enabled, plugins, null, null);
+    }
+
+    public LocalToolPreviewApi(LocalCatalogStore catalog, RegistryStore registry, ServerStore servers,
+                               AuthService auth, McpAppsPolicy mcpApps, boolean enabled, PluginPipeline plugins,
+                               A2AAgentStore a2aAgents, GrpcMcpToolProvider grpcTools) {
         this.catalog = Objects.requireNonNull(catalog, "catalog");
         this.registry = registry;
         this.servers = servers;
@@ -86,6 +100,8 @@ public final class LocalToolPreviewApi {
         this.mcpApps = Objects.requireNonNull(mcpApps, "mcpApps");
         this.enabled = enabled;
         this.plugins = Objects.requireNonNull(plugins, "plugins");
+        this.a2aAgents = a2aAgents;
+        this.grpcTools = grpcTools;
     }
 
     /** Clever-specific setting takes precedence over the ContextForge alias; default is disabled. */
@@ -106,10 +122,17 @@ public final class LocalToolPreviewApi {
     public static LocalToolPreviewApi fromSystem(LocalCatalogStore catalog, RegistryStore registry,
                                                  ServerStore servers, AuthService auth, McpAppsPolicy mcpApps,
                                                  PluginPipeline plugins) {
+        return fromSystem(catalog, registry, servers, auth, mcpApps, plugins, null, null);
+    }
+
+    public static LocalToolPreviewApi fromSystem(LocalCatalogStore catalog, RegistryStore registry,
+                                                 ServerStore servers, AuthService auth, McpAppsPolicy mcpApps,
+                                                 PluginPipeline plugins, A2AAgentStore a2aAgents,
+                                                 GrpcMcpToolProvider grpcTools) {
         String raw = System.getenv("CLEVER_TOOL_PREVIEW_ENABLED");
         if (raw == null || raw.isBlank()) raw = System.getenv("MCPGATEWAY_TOOL_PREVIEW_ENABLED");
         return new LocalToolPreviewApi(catalog, registry, servers, auth, mcpApps,
-                "true".equalsIgnoreCase(raw), plugins);
+                "true".equalsIgnoreCase(raw), plugins, a2aAgents, grpcTools);
     }
 
     public void register(Router router) {
@@ -251,6 +274,37 @@ public final class LocalToolPreviewApi {
                         McpAppsMetadataNormalizer.normalize(descriptorExtension, remote.meta()))) continue;
                 matches.add(new PreviewTarget("federated", gateway.name(),
                         remote.inputSchema(), remote.annotations(), remote.teamId()));
+            }
+        }
+        // A2A is exposed as a generated MCP Tool named a2a_{agentName}.
+        // Reuse the live MCP descriptor rather than duplicating its schema.
+        if (a2aAgents != null && name.startsWith("a2a_") && principal.hasPermission("a2a.read")) {
+            A2AAgentRecord agent = a2aAgents.findByName(name.substring("a2a_".length())).orElse(null);
+            if (agent != null && agent.enabled()
+                    && (scope == null || scope.a2aAgentIds().contains(agent.id()))
+                    && PermissionPolicy.can(principal, "a2a.read",
+                            agent.visibility(), agent.teamId(), agent.ownerId())
+                    && PermissionPolicy.can(principal, "tools.preview",
+                            agent.visibility(), agent.teamId(), agent.ownerId())) {
+                ObjectNode definition = A2AMcpToolDescriptor.describe(agent);
+                matches.add(new PreviewTarget("a2a", null, definition.path("inputSchema"),
+                        null, agent.teamId()));
+            }
+        }
+
+        // This is the same read-only, version-fenced reflection projection used
+        // by live tools/list. GrpcMcpToolProvider.list never invokes the unary RPC.
+        // No fresh Reflection request or discovery write occurs during preview.
+        if (grpcTools != null && principal.hasPermission("grpc.read")) {
+            for (GrpcMcpToolProvider.Binding binding : grpcTools.list(principal)) {
+                GrpcServiceRecord service = binding.service();
+                if (!name.equals(binding.toolName())
+                        || (scope != null && !scope.grpcServiceIds().contains(service.id()))
+                        || !PermissionPolicy.can(principal, "tools.preview",
+                                service.visibility(), service.teamId(), service.ownerId())) continue;
+                ObjectNode definition = grpcTools.toolJson(binding);
+                matches.add(new PreviewTarget("grpc", null,
+                        definition.path("inputSchema"), null, service.teamId()));
             }
         }
         return List.copyOf(matches);
