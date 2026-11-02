@@ -11,6 +11,11 @@ import icu.funkye.clever.auth.AuthService;
 import icu.funkye.clever.auth.AuthenticationException;
 import icu.funkye.clever.auth.PermissionPolicy;
 import icu.funkye.clever.auth.Principal;
+import icu.funkye.clever.mcpapps.McpAppsMetadataNormalizer;
+import icu.funkye.clever.mcpapps.McpAppsPolicy;
+import icu.funkye.clever.registry.GatewayRecord;
+import icu.funkye.clever.registry.RegistryStore;
+import icu.funkye.clever.registry.ToolRecord;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.routing.Router;
@@ -20,6 +25,7 @@ import java.io.InputStreamReader;
 import java.io.Reader;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -27,9 +33,9 @@ import java.util.Map;
 import java.util.Objects;
 
 /**
- * Opt-in local REST Tool Preview. No HTTP client, Tool executor, OAuth token
- * provider or Tool plugin pipeline is accessible: preview cannot dispatch.
- * Federated resolution and preview_safe plugin execution are not supported yet.
+ * Opt-in local and federated-catalog Tool Preview. No HTTP client, Tool executor,
+ * OAuth token provider or Tool plugin pipeline is accessible: preview cannot dispatch.
+ * Only the persisted federated catalog is read; preview_safe hooks are not supported.
  */
 public final class LocalToolPreviewApi {
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -43,20 +49,35 @@ public final class LocalToolPreviewApi {
             "readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint");
 
     private final LocalCatalogStore catalog;
+    private final RegistryStore registry;
     private final AuthService auth;
+    private final McpAppsPolicy mcpApps;
     private final boolean enabled;
 
+    /** Local-only compatibility constructor for existing users and tests. */
     public LocalToolPreviewApi(LocalCatalogStore catalog, AuthService auth, boolean enabled) {
+        this(catalog, null, auth, new McpAppsPolicy(false), enabled);
+    }
+
+    public LocalToolPreviewApi(LocalCatalogStore catalog, RegistryStore registry,
+                               AuthService auth, McpAppsPolicy mcpApps, boolean enabled) {
         this.catalog = Objects.requireNonNull(catalog, "catalog");
+        this.registry = registry;
         this.auth = Objects.requireNonNull(auth, "auth");
+        this.mcpApps = Objects.requireNonNull(mcpApps, "mcpApps");
         this.enabled = enabled;
     }
 
     /** Clever-specific setting takes precedence over the ContextForge alias; default is disabled. */
     public static LocalToolPreviewApi fromSystem(LocalCatalogStore catalog, AuthService auth) {
+        return fromSystem(catalog, null, auth, new McpAppsPolicy(false));
+    }
+
+    public static LocalToolPreviewApi fromSystem(LocalCatalogStore catalog, RegistryStore registry,
+                                                  AuthService auth, McpAppsPolicy mcpApps) {
         String raw = System.getenv("CLEVER_TOOL_PREVIEW_ENABLED");
         if (raw == null || raw.isBlank()) raw = System.getenv("MCPGATEWAY_TOOL_PREVIEW_ENABLED");
-        return new LocalToolPreviewApi(catalog, auth, "true".equalsIgnoreCase(raw));
+        return new LocalToolPreviewApi(catalog, registry, auth, mcpApps, "true".equalsIgnoreCase(raw));
     }
 
     public void register(Router router) {
@@ -79,13 +100,13 @@ public final class LocalToolPreviewApi {
         try {
             String name = request.pathParam("name");
             if (name == null || name.isBlank()) return error(404, "Tool not found");
-            LocalToolRecord tool = catalog.findToolByName(name).orElse(null);
-            if (tool == null || !tool.enabled()
-                    || !PermissionPolicy.can(principal, "tools.preview",
-                            tool.visibility(), tool.teamId(), tool.ownerId())) {
-                return error(404, "Tool not found");
-            }
+            List<PreviewTarget> candidates = resolve(name, principal);
+            if (candidates.isEmpty()) return error(404, "Tool not found");
+            // Do not silently prefer local over remote or one Gateway over another.
+            // Exact tool name ambiguity is the same hazard as live tools/call.
+            if (candidates.size() != 1) return error(409, "Ambiguous Tool");
 
+            PreviewTarget tool = candidates.getFirst();
             ObjectNode arguments = arguments(request);
             JsonNode inputSchema = tool.inputSchema() == null
                     ? JSON.createObjectNode().put("type", "object") : tool.inputSchema();
@@ -94,9 +115,11 @@ public final class LocalToolPreviewApi {
             response.put("validated", result.valid());
             response.set("resolved_arguments", arguments);
             ObjectNode target = response.putObject("target");
-            target.put("kind", "local");
-            // Never reveal registered URLs, request headers or authentication.
-            target.putNull("gateway_name");
+            target.put("kind", tool.kind());
+            // Display only the name of a Gateway the caller may preview, not
+            // its URL, headers, OAuth configuration or other credentials.
+            if (tool.gatewayName() == null) target.putNull("gateway_name");
+            else target.put("gateway_name", tool.gatewayName());
             ObjectNode annotations = response.putObject("annotations");
             for (String hint : ANNOTATION_HINTS) {
                 JsonNode value = tool.annotations() == null ? null : tool.annotations().get(hint);
@@ -124,6 +147,45 @@ public final class LocalToolPreviewApi {
             return error(500, "Tool preview unavailable");
         }
     }
+
+    private List<PreviewTarget> resolve(String name, Principal principal) throws Exception {
+        List<PreviewTarget> matches = new ArrayList<>();
+        LocalToolRecord local = catalog.findToolByName(name).orElse(null);
+        if (local != null && local.enabled()
+                && PermissionPolicy.can(principal, "tools.preview",
+                        local.visibility(), local.teamId(), local.ownerId())
+                && (!mcpApps.enabled() || mcpApps.modelVisible(local.extensionMetadata()))) {
+            matches.add(new PreviewTarget("local", null, local.inputSchema(), local.annotations()));
+        }
+
+        if (registry != null) {
+            // Read only persisted registrations; no server/discover or tools/list
+            // request is allowed during preview. Both the Tool and its Gateway
+            // must be enabled and authorized for this exact caller.
+            Map<String, GatewayRecord> authorizedGateways = new LinkedHashMap<>();
+            for (GatewayRecord gateway : registry.listGateways()) {
+                if (gateway.enabled() && PermissionPolicy.can(principal, "tools.preview",
+                        gateway.visibility(), gateway.teamId(), gateway.ownerId())) {
+                    authorizedGateways.put(gateway.id(), gateway);
+                }
+            }
+            for (ToolRecord remote : registry.findToolsByName(name)) {
+                GatewayRecord gateway = authorizedGateways.get(remote.gatewayId());
+                if (!remote.enabled() || gateway == null
+                        || !PermissionPolicy.can(principal, "tools.preview",
+                                remote.visibility(), remote.teamId(), remote.ownerId())) continue;
+                JsonNode descriptorExtension = remote.descriptor() != null && remote.descriptor().isObject()
+                        ? remote.descriptor().get("extensionMetadata") : null;
+                if (mcpApps.enabled() && !mcpApps.modelVisible(
+                        McpAppsMetadataNormalizer.normalize(descriptorExtension, remote.meta()))) continue;
+                matches.add(new PreviewTarget("federated", gateway.name(),
+                        remote.inputSchema(), remote.annotations()));
+            }
+        }
+        return List.copyOf(matches);
+    }
+
+    private record PreviewTarget(String kind, String gatewayName, JsonNode inputSchema, JsonNode annotations) {}
 
     private static ObjectNode arguments(GatewayRequest request) throws IOException {
         byte[] bytes = request.body();

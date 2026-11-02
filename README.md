@@ -133,11 +133,15 @@ and `POST /v1/tools/preview/{name}`. These endpoints require the independent
 `tools.preview` permission, respect resource visibility, and validate
 `{"arguments":{...}}` against the same bounded input-Schema validator as live
 local Tools. Empty bodies default to empty arguments; invalid arguments return
-`validated:false` with redacted schema diagnostics. Preview never executes an
-HTTP Tool, fetches OAuth credentials, runs Tool invocation plugins, or exposes
-registered URLs and secrets. Responses are `no-store`. Federated Tool preview,
-target resolution beyond the local kind, and `preview_safe` plugin execution
-are not implemented; this is intentionally partial v1.0.11 compatibility.
+`validated:false` with redacted schema diagnostics. Preview never executes an HTTP Tool, fetches OAuth credentials, runs Tool
+invocation plugins, or exposes registered URLs and secrets. Federated tools
+resolve only from existing registry snapshots: the Tool and Gateway must both
+be enabled, `tools.preview`-authorized and model-visible under MCP Apps.
+Ambiguous names across providers fail with HTTP 409 instead of selecting a
+backend. Authorized Gateway names (not URLs or credentials) may be returned.
+Responses are `no-store`. Live discovery/refresh, A2A/gRPC preview, Virtual
+Server scope, and `preview_safe` plugin execution are not implemented; this
+remains partial v1.0.11 compatibility.
 The preview route is absent (404) by default.
 
 OpenAPI JSON/YAML imports, remote specs, and schema previews use strict single-document parsing:

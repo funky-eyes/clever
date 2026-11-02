@@ -11,11 +11,15 @@ import icu.funkye.clever.auth.LocalJwtService;
 import icu.funkye.clever.auth.SessionTokenService;
 import icu.funkye.clever.auth.UserRecord;
 import icu.funkye.clever.config.CleverConfig;
+import icu.funkye.clever.mcpapps.McpAppsPolicy;
 import icu.funkye.clever.persistence.JdbcSchemaMigrator;
 import icu.funkye.clever.persistence.StandardDatabaseDialect;
 import icu.funkye.clever.persistence.jdbc.JdbcApiTokenStore;
 import icu.funkye.clever.persistence.jdbc.JdbcIdentityStore;
 import icu.funkye.clever.persistence.jdbc.JdbcSessionTokenStore;
+import icu.funkye.clever.registry.GatewayRecord;
+import icu.funkye.clever.registry.RegistryStore;
+import icu.funkye.clever.registry.ToolRecord;
 import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
@@ -148,6 +152,96 @@ class LocalToolPreviewApiTest {
                     "{")) {
                 assertNoStore(call(enabled, "/tools/preview/public-tool", viewerSession, malformed), 400);
             }
+            // Federated preview resolves ONLY the registered snapshot, never the
+            // upstream endpoint. Scope both the Gateway and Tool, and reject
+            // same-name ambiguity rather than selecting the first provider.
+            GatewayRecord publicGateway = gateway("public-gateway", "safe-gateway", url,
+                    true, Visibility.PUBLIC, null);
+            GatewayRecord privateGateway = gateway("private-gateway", "private-gateway", url,
+                    true, Visibility.PRIVATE, admin.id());
+            GatewayRecord disabledGateway = gateway("disabled-gateway", "disabled-gateway", url,
+                    false, Visibility.PUBLIC, null);
+            GatewayRecord secondGateway = gateway("second-gateway", "another-gateway", url,
+                    true, Visibility.PUBLIC, null);
+
+            ObjectNode appOnlyDescriptor = JSON.createObjectNode();
+            appOnlyDescriptor.putObject("extensionMetadata")
+                    .putObject(McpAppsPolicy.EXTENSION_ID).putArray("visibility").add("app");
+            JsonNode schema = publicTool.inputSchema();
+            JsonNode annotations = publicTool.annotations();
+            Map<String, List<ToolRecord>> remoteTools = Map.of(
+                    "remote-tool", List.of(remote("remote-tool", publicGateway.id(), schema,
+                            annotations, null, true, Visibility.PUBLIC, null)),
+                    "private-gateway-tool", List.of(remote("private-gateway-tool",
+                            privateGateway.id(), schema, annotations, null, true, Visibility.PUBLIC, null)),
+                    "private-remote-tool", List.of(remote("private-remote-tool",
+                            publicGateway.id(), schema, annotations, null, true, Visibility.PRIVATE, admin.id())),
+                    "disabled-gateway-tool", List.of(remote("disabled-gateway-tool",
+                            disabledGateway.id(), schema, annotations, null, true, Visibility.PUBLIC, null)),
+                    "disabled-remote-tool", List.of(remote("disabled-remote-tool",
+                            publicGateway.id(), schema, annotations, null, false, Visibility.PUBLIC, null)),
+                    "app-only-tool", List.of(remote("app-only-tool", publicGateway.id(), schema,
+                            annotations, appOnlyDescriptor, true, Visibility.PUBLIC, null)),
+                    "public-tool", List.of(remote("public-tool", publicGateway.id(), schema,
+                            annotations, null, true, Visibility.PUBLIC, null)),
+                    "ambiguous-remote", List.of(
+                            remote("ambiguous-remote", publicGateway.id(), schema,
+                                    annotations, null, true, Visibility.PUBLIC, null),
+                            remote("ambiguous-remote", secondGateway.id(), schema,
+                                    annotations, null, true, Visibility.PUBLIC, null)));
+            AtomicInteger registryReads = new AtomicInteger();
+            RegistryStore registry = (RegistryStore) Proxy.newProxyInstance(
+                    RegistryStore.class.getClassLoader(), new Class<?>[]{RegistryStore.class},
+                    (proxy, method, args) -> {
+                        registryReads.incrementAndGet();
+                        return switch (method.getName()) {
+                            case "listGateways" -> List.of(publicGateway, privateGateway, disabledGateway, secondGateway);
+                            case "findToolsByName" -> remoteTools.getOrDefault((String) args[0], List.of());
+                            default -> throw new AssertionError(
+                                    "Preview must never mutate or refresh the registry: " + method.getName());
+                        };
+                    });
+            Router mixed = new Router();
+            new LocalToolPreviewApi(catalog, registry, auth, new McpAppsPolicy(true), true).register(mixed);
+            GatewayResponse federatedResult = call(mixed, "/tools/preview/remote-tool",
+                    viewerSession, "{\"arguments\":{\"id\":7}}");
+            assertNoStore(federatedResult, 200);
+            JsonNode federatedBody = JSON.readTree(federatedResult.body());
+            assertThat(federatedBody.path("target").path("kind").asText()).isEqualTo("federated");
+            assertThat(federatedBody.path("target").path("gateway_name").asText())
+                    .isEqualTo("safe-gateway");
+            assertThat(federatedBody.path("validated").asBoolean()).isTrue();
+            assertThat(federatedBody.path("resolved_arguments").path("id").asInt()).isEqualTo(7);
+            assertThat(federatedBody.path("pre_hooks_run").isEmpty()).isTrue();
+            assertThat(new String(federatedResult.body(), StandardCharsets.UTF_8))
+                    .doesNotContain(url, "very-secret", "bearer-secret", "private-gateway");
+
+            assertNoStore(call(mixed, "/tools/preview/private-gateway-tool",
+                    viewerSession, "{\"arguments\":{\"id\":7}}"), 404);
+            assertNoStore(call(mixed, "/tools/preview/private-remote-tool",
+                    viewerSession, "{\"arguments\":{\"id\":7}}"), 404);
+            assertNoStore(call(mixed, "/tools/preview/disabled-gateway-tool",
+                    adminSession, "{\"arguments\":{\"id\":7}}"), 404);
+            assertNoStore(call(mixed, "/tools/preview/disabled-remote-tool",
+                    adminSession, "{\"arguments\":{\"id\":7}}"), 404);
+            assertNoStore(call(mixed, "/tools/preview/app-only-tool",
+                    adminSession, "{\"arguments\":{\"id\":7}}"), 404);
+            assertNoStore(call(mixed, "/tools/preview/private-gateway-tool",
+                    adminSession, "{\"arguments\":{\"id\":7}}"), 200);
+            assertNoStore(call(mixed, "/tools/preview/private-remote-tool",
+                    adminSession, "{\"arguments\":{\"id\":7}}"), 200);
+            for (String ambiguous : List.of("public-tool", "ambiguous-remote")) {
+                GatewayResponse conflict = call(mixed, "/tools/preview/" + ambiguous,
+                        viewerSession, "{\"arguments\":{\"id\":7}}");
+                assertNoStore(conflict, 409);
+                assertThat(new String(conflict.body(), StandardCharsets.UTF_8))
+                        .doesNotContain("safe-gateway", url, "very-secret", "bearer-secret");
+            }
+            GatewayResponse invalidRemote = call(mixed, "/tools/preview/remote-tool",
+                    viewerSession, "{\"arguments\":{\"id\":0}}");
+            assertNoStore(invalidRemote, 200);
+            assertThat(JSON.readTree(invalidRemote.body()).path("validated").asBoolean()).isFalse();
+            assertThat(registryReads.get()).isGreaterThan(0);
             assertThat(outbound).hasValue(0);
         } finally {
             upstream.stop(0);
@@ -170,6 +264,22 @@ class LocalToolPreviewApiTest {
                 "bearer", auth, null, 5_000L, null, null,
                 JSON.createObjectNode(), JSON.createObjectNode(), true,
                 JSON.createArrayNode(), JSON.createArrayNode(), JSON.createArrayNode(),
+                enabled, visibility, null, ownerId, 1L, 1L, 0L);
+    }
+
+    private static GatewayRecord gateway(String id, String name, String url, boolean enabled,
+                                         Visibility visibility, String ownerId) {
+        return new GatewayRecord(id, name, url, "streamable_http", "bearer",
+                JSON.createObjectNode().put("token", "bearer-secret"),
+                enabled, visibility, null, ownerId,
+                Map.of("X-Secret", "very-secret"), List.of(), 1L, 1L, 0L, 0, 0, 0);
+    }
+
+    private static ToolRecord remote(String name, String gatewayId, JsonNode schema,
+                                     JsonNode annotations, JsonNode descriptor,
+                                     boolean enabled, Visibility visibility, String ownerId) {
+        return new ToolRecord("remote-" + name + "-" + gatewayId, gatewayId,
+                name, null, schema, null, annotations, null, descriptor,
                 enabled, visibility, null, ownerId, 1L, 1L, 0L);
     }
 
