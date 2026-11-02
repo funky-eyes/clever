@@ -139,9 +139,17 @@ resolve only from existing registry snapshots: the Tool and Gateway must both
 be enabled, `tools.preview`-authorized and model-visible under MCP Apps.
 Ambiguous names across providers fail with HTTP 409 instead of selecting a
 backend. Authorized Gateway names (not URLs or credentials) may be returned.
-Responses are `no-store`. Live discovery/refresh, A2A/gRPC preview, Virtual
-Server scope, and `preview_safe` plugin execution are not implemented; this
-remains partial v1.0.11 compatibility.
+When a Server store is available, `POST /servers/{id}/tools/preview/{name}`
+and `POST /v1/servers/{id}/tools/preview/{name}` scope preview candidates
+to the Server's current `toolIds`. These routes enforce Server visibility,
+`servers.use`, and delegated Workload Server grants before looking up Tools.
+Unassociated and disabled Tool/Server registrations return 404; only Tool
+names ambiguous **within that Server** return 409. Unscoped preview retains
+global ambiguity checks. Every request reads current Server scope so an
+association removal cannot silently fall back to the global catalog.
+Responses are `no-store`. Live discovery/refresh, A2A/gRPC preview and
+`preview_safe` plugin execution are not implemented; this remains partial
+v1.0.11 compatibility.
 The preview route is absent (404) by default.
 
 OpenAPI JSON/YAML imports, remote specs, and schema previews use strict single-document parsing:

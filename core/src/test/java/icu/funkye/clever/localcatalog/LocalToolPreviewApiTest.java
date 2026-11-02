@@ -7,6 +7,10 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sun.net.httpserver.HttpServer;
 import icu.funkye.clever.auth.AuthService;
+import icu.funkye.clever.auth.CredentialType;
+import icu.funkye.clever.auth.Principal;
+import icu.funkye.clever.auth.WorkloadIdentity;
+import icu.funkye.clever.auth.WorkloadKind;
 import icu.funkye.clever.auth.LocalJwtService;
 import icu.funkye.clever.auth.SessionTokenService;
 import icu.funkye.clever.auth.UserRecord;
@@ -25,6 +29,8 @@ import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.routing.RouteMatch;
 import icu.funkye.clever.routing.Router;
+import icu.funkye.clever.servers.ServerRecord;
+import icu.funkye.clever.servers.ServerStore;
 import java.lang.reflect.Proxy;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
@@ -32,6 +38,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.h2.jdbcx.JdbcDataSource;
@@ -241,6 +248,105 @@ class LocalToolPreviewApiTest {
                     viewerSession, "{\"arguments\":{\"id\":0}}");
             assertNoStore(invalidRemote, 200);
             assertThat(JSON.readTree(invalidRemote.body()).path("validated").asBoolean()).isFalse();
+            // Server-scoped preview resolves only toolIds associated with that
+            // Server. A global local+federated name conflict becomes unambiguous
+            // when exactly one provider is actually associated with the Server.
+            ServerRecord onlyLocal = server("vs-local", true, Visibility.PUBLIC, null,
+                    Set.of(publicTool.id()));
+            ServerRecord onlyRemote = server("vs-remote", true, Visibility.PUBLIC, null,
+                    Set.of("remote-public-tool-public-gateway"));
+            ServerRecord both = server("vs-both", true, Visibility.PUBLIC, null,
+                    Set.of(publicTool.id(), "remote-public-tool-public-gateway"));
+            ServerRecord unbound = server("vs-unbound", true, Visibility.PUBLIC, null,
+                    Set.of());
+            ServerRecord privateServer = server("vs-private", true, Visibility.PRIVATE, admin.id(),
+                    Set.of(publicTool.id()));
+            ServerRecord disabledServer = server("vs-disabled", false, Visibility.PUBLIC, null,
+                    Set.of(publicTool.id()));
+            ServerRecord appOnlyServer = server("vs-app-only", true, Visibility.PUBLIC, null,
+                    Set.of("remote-app-only-tool-public-gateway"));
+            ServerRecord restrictedToolServer = server("vs-private-tool", true, Visibility.PUBLIC, null,
+                    Set.of("remote-private-remote-tool-public-gateway"));
+            Map<String, ServerRecord> serverRecords = new java.util.LinkedHashMap<>();
+            for (ServerRecord server : List.of(onlyLocal, onlyRemote, both, unbound,
+                    privateServer, disabledServer, appOnlyServer, restrictedToolServer)) {
+                serverRecords.put(server.id(), server);
+            }
+            AtomicInteger serverReads = new AtomicInteger();
+            ServerStore servers = (ServerStore) Proxy.newProxyInstance(
+                    ServerStore.class.getClassLoader(), new Class<?>[]{ServerStore.class},
+                    (proxy, method, args) -> {
+                        if ("get".equals(method.getName())) {
+                            serverReads.incrementAndGet();
+                            return Optional.ofNullable(serverRecords.get((String) args[0]));
+                        }
+                        throw new AssertionError("Preview must never mutate a virtual Server: " + method.getName());
+                    });
+            Router scopedDisabled = new Router();
+            new LocalToolPreviewApi(catalog, registry, servers, auth,
+                    new McpAppsPolicy(true), false).register(scopedDisabled);
+            assertThat(scopedDisabled.lookup("POST", "/servers/vs-local/tools/preview/public-tool")).isNull();
+
+            Router scoped = new Router();
+            new LocalToolPreviewApi(catalog, registry, servers, auth,
+                    new McpAppsPolicy(true), true).register(scoped);
+
+            GatewayResponse localScoped = call(scoped, "/servers/vs-local/tools/preview/public-tool",
+                    viewerSession, "{\"arguments\":{\"id\":2}}");
+            assertNoStore(localScoped, 200);
+            assertThat(JSON.readTree(localScoped.body()).path("target").path("kind").asText())
+                    .isEqualTo("local");
+            GatewayResponse remoteScoped = call(scoped, "/servers/vs-remote/tools/preview/public-tool",
+                    viewerSession, "{\"arguments\":{\"id\":3}}");
+            assertNoStore(remoteScoped, 200);
+            assertThat(JSON.readTree(remoteScoped.body()).path("target").path("kind").asText())
+                    .isEqualTo("federated");
+            assertThat(JSON.readTree(remoteScoped.body()).path("target").path("gateway_name").asText())
+                    .isEqualTo("safe-gateway");
+            assertNoStore(call(scoped, "/v1/servers/vs-remote/tools/preview/public-tool",
+                    viewerSession, "{\"arguments\":{\"id\":3}}"), 200);
+            assertNoStore(call(scoped, "/servers/vs-both/tools/preview/public-tool",
+                    viewerSession, "{\"arguments\":{\"id\":3}}"), 409);
+            assertNoStore(call(scoped, "/servers/vs-unbound/tools/preview/public-tool",
+                    viewerSession, "{\"arguments\":{\"id\":3}}"), 404);
+            assertNoStore(call(scoped, "/servers/missing/tools/preview/public-tool",
+                    adminSession, "{\"arguments\":{\"id\":3}}"), 404);
+            assertNoStore(call(scoped, "/servers/vs-private/tools/preview/public-tool",
+                    viewerSession, "{\"arguments\":{\"id\":3}}"), 404);
+            assertNoStore(call(scoped, "/servers/vs-private/tools/preview/public-tool",
+                    adminSession, "{\"arguments\":{\"id\":3}}"), 200);
+            assertNoStore(call(scoped, "/servers/vs-disabled/tools/preview/public-tool",
+                    adminSession, "{\"arguments\":{\"id\":3}}"), 404);
+            assertNoStore(call(scoped, "/servers/vs-app-only/tools/preview/app-only-tool",
+                    adminSession, "{\"arguments\":{\"id\":3}}"), 404);
+            assertNoStore(call(scoped, "/servers/vs-private-tool/tools/preview/private-remote-tool",
+                    viewerSession, "{\"arguments\":{\"id\":3}}"), 404);
+            assertNoStore(call(scoped, "/servers/vs-private-tool/tools/preview/private-remote-tool",
+                    adminSession, "{\"arguments\":{\"id\":3}}"), 200);
+            assertNoStore(call(scoped, "/servers/vs-local/tools/preview/public-tool",
+                    null, "{}"), 401);
+            // Every new request reads authoritative server state, so removal
+            // of a Server or a child Tool association fails closed immediately.
+            serverRecords.put(onlyLocal.id(), server("vs-local", true, Visibility.PUBLIC, null,
+                    Set.of()));
+            assertNoStore(call(scoped, "/servers/vs-local/tools/preview/public-tool",
+                    adminSession, "{\"arguments\":{\"id\":3}}"), 404);
+            serverRecords.put(onlyLocal.id(), server("vs-local", false, Visibility.PUBLIC, null,
+                    Set.of(publicTool.id())));
+            assertNoStore(call(scoped, "/servers/vs-local/tools/preview/public-tool",
+                    adminSession, "{\"arguments\":{\"id\":3}}"), 404);
+            assertThat(serverReads.get()).isGreaterThan(0);
+
+            // Workload Server grants are an independent restriction from the
+            // human permissions; a workload with no Server grant cannot probe
+            // a visible Server even if its role allows tools.preview.
+            Principal workload = new Principal("workload-preview", CredentialType.WORKLOAD_TOKEN,
+                    Set.of("tools.preview", "servers.use"), Map.of(), Set.of(), false, null,
+                    new WorkloadIdentity("workload-preview", WorkloadKind.AGENT,
+                            "preview-agent", Set.of("vs-remote")));
+            assertThat(LocalToolPreviewApi.workloadAllowsServer(workload, "vs-remote")).isTrue();
+            assertThat(LocalToolPreviewApi.workloadAllowsServer(workload, "vs-local")).isFalse();
+
             assertThat(registryReads.get()).isGreaterThan(0);
             assertThat(outbound).hasValue(0);
         } finally {
@@ -265,6 +371,13 @@ class LocalToolPreviewApiTest {
                 JSON.createObjectNode(), JSON.createObjectNode(), true,
                 JSON.createArrayNode(), JSON.createArrayNode(), JSON.createArrayNode(),
                 enabled, visibility, null, ownerId, 1L, 1L, 0L);
+    }
+
+    private static ServerRecord server(String id, boolean enabled,
+                                       Visibility visibility, String ownerId, Set<String> toolIds) {
+        return new ServerRecord(id, "scope-" + id, null, null, List.of(), enabled,
+                visibility, null, ownerId, toolIds,
+                Set.of(), Set.of(), Set.of(), 1L, 1L, 0L);
     }
 
     private static GatewayRecord gateway(String id, String name, String url, boolean enabled,

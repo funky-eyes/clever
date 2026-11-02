@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.ObjectReader;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import icu.funkye.clever.auth.AccessPolicy;
 import icu.funkye.clever.auth.AuthService;
 import icu.funkye.clever.auth.AuthenticationException;
 import icu.funkye.clever.auth.PermissionPolicy;
@@ -19,6 +20,8 @@ import icu.funkye.clever.registry.ToolRecord;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.routing.Router;
+import icu.funkye.clever.servers.ServerRecord;
+import icu.funkye.clever.servers.ServerStore;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStreamReader;
@@ -50,19 +53,27 @@ public final class LocalToolPreviewApi {
 
     private final LocalCatalogStore catalog;
     private final RegistryStore registry;
+    private final ServerStore servers;
     private final AuthService auth;
     private final McpAppsPolicy mcpApps;
     private final boolean enabled;
 
     /** Local-only compatibility constructor for existing users and tests. */
     public LocalToolPreviewApi(LocalCatalogStore catalog, AuthService auth, boolean enabled) {
-        this(catalog, null, auth, new McpAppsPolicy(false), enabled);
+        this(catalog, null, null, auth, new McpAppsPolicy(false), enabled);
     }
 
+    /** Preserve unscoped preview construction for existing callers. */
     public LocalToolPreviewApi(LocalCatalogStore catalog, RegistryStore registry,
+                               AuthService auth, McpAppsPolicy mcpApps, boolean enabled) {
+        this(catalog, registry, null, auth, mcpApps, enabled);
+    }
+
+    public LocalToolPreviewApi(LocalCatalogStore catalog, RegistryStore registry, ServerStore servers,
                                AuthService auth, McpAppsPolicy mcpApps, boolean enabled) {
         this.catalog = Objects.requireNonNull(catalog, "catalog");
         this.registry = registry;
+        this.servers = servers;
         this.auth = Objects.requireNonNull(auth, "auth");
         this.mcpApps = Objects.requireNonNull(mcpApps, "mcpApps");
         this.enabled = enabled;
@@ -70,20 +81,29 @@ public final class LocalToolPreviewApi {
 
     /** Clever-specific setting takes precedence over the ContextForge alias; default is disabled. */
     public static LocalToolPreviewApi fromSystem(LocalCatalogStore catalog, AuthService auth) {
-        return fromSystem(catalog, null, auth, new McpAppsPolicy(false));
+        return fromSystem(catalog, null, null, auth, new McpAppsPolicy(false));
     }
 
     public static LocalToolPreviewApi fromSystem(LocalCatalogStore catalog, RegistryStore registry,
-                                                  AuthService auth, McpAppsPolicy mcpApps) {
+                                                 AuthService auth, McpAppsPolicy mcpApps) {
+        return fromSystem(catalog, registry, null, auth, mcpApps);
+    }
+
+    public static LocalToolPreviewApi fromSystem(LocalCatalogStore catalog, RegistryStore registry,
+                                                 ServerStore servers, AuthService auth, McpAppsPolicy mcpApps) {
         String raw = System.getenv("CLEVER_TOOL_PREVIEW_ENABLED");
         if (raw == null || raw.isBlank()) raw = System.getenv("MCPGATEWAY_TOOL_PREVIEW_ENABLED");
-        return new LocalToolPreviewApi(catalog, registry, auth, mcpApps, "true".equalsIgnoreCase(raw));
+        return new LocalToolPreviewApi(catalog, registry, servers, auth, mcpApps, "true".equalsIgnoreCase(raw));
     }
 
     public void register(Router router) {
         if (!enabled) return; // no registered route means HTTP 404
         router.post("/tools/preview/{name}", this::preview);
         router.post("/v1/tools/preview/{name}", this::preview);
+        if (servers != null) {
+            router.post("/servers/{id}/tools/preview/{name}", this::preview);
+            router.post("/v1/servers/{id}/tools/preview/{name}", this::preview);
+        }
     }
 
     private GatewayResponse preview(GatewayRequest request) {
@@ -98,9 +118,27 @@ public final class LocalToolPreviewApi {
             return error(403, "Missing permission: tools.preview");
         }
         try {
+            // The virtual Server is an additional authorization boundary, not
+            // merely a filter for name resolution. Apply the same visibility,
+            // servers.use and workload grants as /servers/{id}/mcp.
+            ServerRecord scope = null;
+            String serverId = request.pathParam("id");
+            if (serverId != null) {
+                if (servers == null) return error(404, "Server not found");
+                scope = servers.get(serverId).orElse(null);
+                if (scope == null || !scope.enabled()
+                        || !AccessPolicy.canSee(principal, scope.visibility(), scope.teamId(), scope.ownerId())
+                        || !workloadAllowsServer(principal, scope.id())) {
+                    return error(404, "Server not found");
+                }
+                if (!PermissionPolicy.can(principal, "servers.use",
+                        scope.visibility(), scope.teamId(), scope.ownerId())) {
+                    return error(403, "Missing permission for Server scope");
+                }
+            }
             String name = request.pathParam("name");
             if (name == null || name.isBlank()) return error(404, "Tool not found");
-            List<PreviewTarget> candidates = resolve(name, principal);
+            List<PreviewTarget> candidates = resolve(name, principal, scope);
             if (candidates.isEmpty()) return error(404, "Tool not found");
             // Do not silently prefer local over remote or one Gateway over another.
             // Exact tool name ambiguity is the same hazard as live tools/call.
@@ -148,10 +186,15 @@ public final class LocalToolPreviewApi {
         }
     }
 
-    private List<PreviewTarget> resolve(String name, Principal principal) throws Exception {
+    static boolean workloadAllowsServer(Principal principal, String serverId) {
+        return principal.workloadIdentity() == null || principal.workloadIdentity().allowsServer(serverId);
+    }
+
+    private List<PreviewTarget> resolve(String name, Principal principal, ServerRecord scope) throws Exception {
         List<PreviewTarget> matches = new ArrayList<>();
         LocalToolRecord local = catalog.findToolByName(name).orElse(null);
         if (local != null && local.enabled()
+                && (scope == null || scope.toolIds().contains(local.id()))
                 && PermissionPolicy.can(principal, "tools.preview",
                         local.visibility(), local.teamId(), local.ownerId())
                 && (!mcpApps.enabled() || mcpApps.modelVisible(local.extensionMetadata()))) {
@@ -172,6 +215,7 @@ public final class LocalToolPreviewApi {
             for (ToolRecord remote : registry.findToolsByName(name)) {
                 GatewayRecord gateway = authorizedGateways.get(remote.gatewayId());
                 if (!remote.enabled() || gateway == null
+                        || (scope != null && !scope.toolIds().contains(remote.id()))
                         || !PermissionPolicy.can(principal, "tools.preview",
                                 remote.visibility(), remote.teamId(), remote.ownerId())) continue;
                 JsonNode descriptorExtension = remote.descriptor() != null && remote.descriptor().isObject()
