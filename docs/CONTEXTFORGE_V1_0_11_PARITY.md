@@ -50,11 +50,15 @@ responses. The HTTP loopback regression asserts wire-body, status, header
 and alias equivalence, while a separate remote-upstream sentinel confirms
 zero Tool dispatches.
 
-**Known remaining differences:** ContextForge's preview-safe plugins can
-receive sanitized ordinary request headers; Clever's preview policy does
-not yet forward such headers. Other ContextForge-specific plugin warnings,
-direct-proxy selection and the administration UI have not been certified
-equivalent. The loopback test covers HTTP semantics and route handlers, not
+**Known remaining differences:** Clever now offers an opt-in preview plugin
+callback for a small, bounded allowlist of informational request headers
+(`x-request-id`, `x-correlation-id`, `traceparent`, `x-custom-tenant`).
+ContextForge forwards a broader header set after stripping sensitive fields,
+so this is intentional **partial parity**, not identical hook semantics.
+`x-custom-tenant` is caller-supplied and never an RBAC authority.
+Clever rejects `X-Context-Forge-Gateway-Id` with HTTP 400 instead of
+silently selecting another Tool; direct-proxy behavior, other plugin warnings
+and administration UX remain missing or unverified. The loopback test covers HTTP semantics and route handlers, not
 the production Netty listener or a deployed ContextForge instance.
 Do not mark full parity based on this test alone.
 

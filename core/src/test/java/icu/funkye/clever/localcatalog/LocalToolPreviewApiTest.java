@@ -55,6 +55,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.Test;
 
@@ -129,6 +130,13 @@ class LocalToolPreviewApiTest {
                     "{\"arguments\":{\"id\":3}}"), 404);
             assertNoStore(call(enabled, "/tools/preview/inactive-tool", adminSession, "{}"), 404);
             assertNoStore(call(enabled, "/tools/preview/unknown", adminSession, "{}"), 404);
+            GatewayResponse unsupportedDirectProxy = callWithExtraHeaders(enabled,
+                    "/tools/preview/public-tool", viewerSession,
+                    "{\"arguments\":{\"id\":3}}",
+                    Map.of("X-Context-Forge-Gateway-Id", List.of("private-upstream")));
+            assertNoStore(unsupportedDirectProxy, 400);
+            assertThat(JSON.readTree(unsupportedDirectProxy.body()).path("detail").asText())
+                    .isEqualTo("Direct gateway preview selection is unsupported");
 
             GatewayResponse valid = call(enabled, "/tools/preview/public-tool", viewerSession,
                     "{\"arguments\":{\"id\":3}}");
@@ -375,6 +383,7 @@ class LocalToolPreviewApiTest {
             // A normal pre-invoke plugin and a non-marker adapter advertising
             // tool_preview are never allowed to execute during preview.
             AtomicInteger unsafeHooks = new AtomicInteger();
+            AtomicReference<Map<String, String>> capturedHeaders = new AtomicReference<>();
             CleverPlugin unsafe = new CleverPlugin() {
                 @Override public String name() { return "ordinary-dispatch"; }
                 @Override public Set<PluginHook> hooks() {
@@ -394,6 +403,11 @@ class LocalToolPreviewApiTest {
                     ObjectNode changed = (ObjectNode) context.arguments().deepCopy();
                     changed.put("id", 0);
                     return PluginDecision.allow(changed);
+                }
+                @Override public PluginDecision onToolPreview(ToolPreInvokeContext context,
+                                                              JsonNode config, Map<String, String> safeHeaders) {
+                    capturedHeaders.set(safeHeaders);
+                    return onToolPreview(context);
                 }
             };
             try (PluginPipeline policy = new PluginPipeline(
@@ -416,6 +430,22 @@ class LocalToolPreviewApiTest {
                 assertThat(body.path("warnings").findValuesAsText("code"))
                         .contains("unsafe_hook_skipped", "invalid_arguments");
                 assertThat(unsafeHooks).hasValue(0);
+                assertThat(capturedHeaders.get()).isEmpty();
+                GatewayResponse metadata = callWithExtraHeaders(previewWithHooks,
+                        "/servers/vs-remote/tools/preview/public-tool", viewerSession,
+                        "{\"arguments\":{\"id\":3}}", Map.of(
+                                "X-Request-Id", List.of("request-123"),
+                                "X-Custom-Tenant", List.of("tenant-a"),
+                                "Cookie", List.of("session=secret"),
+                                "X-Api-Key", List.of("very-secret")));
+                assertNoStore(metadata, 200);
+                assertThat(capturedHeaders.get()).hasSize(2)
+                        .containsEntry("x-request-id", "request-123")
+                        .containsEntry("x-custom-tenant", "tenant-a");
+                assertThat(capturedHeaders.get()).doesNotContainKeys(
+                        "authorization", "cookie", "x-api-key");
+                assertThat(new String(metadata.body(), StandardCharsets.UTF_8))
+                        .doesNotContain("session=secret", "very-secret");
             }
 
             ToolPreviewSafePlugin denied = new ToolPreviewSafePlugin() {
@@ -565,10 +595,16 @@ class LocalToolPreviewApiTest {
 
     private static GatewayResponse call(Router router, String path, String token, String body)
             throws Exception {
-        Map<String, List<String>> headers = token == null
-                ? Map.of("content-type", List.of("application/json"))
-                : Map.of("content-type", List.of("application/json"),
-                        "authorization", List.of("Bearer " + token));
+        return callWithExtraHeaders(router, path, token, body, Map.of());
+    }
+
+    private static GatewayResponse callWithExtraHeaders(Router router, String path, String token,
+                                                        String body, Map<String, List<String>> extraHeaders)
+            throws Exception {
+        Map<String, List<String>> headers = new java.util.LinkedHashMap<>();
+        headers.put("content-type", List.of("application/json"));
+        if (token != null) headers.put("authorization", List.of("Bearer " + token));
+        headers.putAll(extraHeaders);
         RouteMatch match = router.lookup("POST", path);
         assertThat(match).isNotNull();
         GatewayRequest request = new GatewayRequest("POST", path, null, headers,

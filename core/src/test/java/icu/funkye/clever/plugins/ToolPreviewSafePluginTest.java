@@ -214,6 +214,37 @@ class ToolPreviewSafePluginTest {
     }
 
     @Test
+    void previewOnlySafeMetadataOverloadPreservesLegacyPluginBehavior() throws Exception {
+        java.util.concurrent.atomic.AtomicReference<Map<String, String>> captured =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        ToolPreviewSafePlugin inspect = new ToolPreviewSafePlugin() {
+            @Override public String name() { return "inspect-preview-headers"; }
+            @Override public Set<PluginHook> hooks() { return Set.of(PluginHook.TOOL_PREVIEW); }
+            @Override public PluginDecision onToolPreview(ToolPreInvokeContext context) {
+                throw new AssertionError("Expected preview metadata-aware callback");
+            }
+            @Override public PluginDecision onToolPreview(ToolPreInvokeContext context,
+                                                            JsonNode config, Map<String, String> headers) {
+                captured.set(headers);
+                return PluginDecision.allow(context.arguments());
+            }
+        };
+        try (PluginPipeline pipeline = pipeline(new PluginRegistry(true, List.of(inspect)), 500)) {
+            pipeline.previewTool("tool-a", JSON.createObjectNode(),
+                    Principal.bootstrap(), "server-1", "model", "team-a",
+                    Map.of("x-request-id", "request-123", "authorization", "Bearer secret",
+                           "x-custom-tenant", "tenant-a"));
+            assertThat(captured.get()).hasSize(2)
+                    .containsEntry("x-request-id", "request-123")
+                    .containsEntry("x-custom-tenant", "tenant-a");
+            assertThat(captured.get()).doesNotContainKeys("authorization");
+            pipeline.previewTool("tool-a", JSON.createObjectNode(),
+                    Principal.bootstrap(), "server-1", "model", "team-a");
+            assertThat(captured.get()).isEmpty();
+        }
+    }
+
+    @Test
     void permissiveDenialAndDisabledPluginDoNotWeakenPreview() throws Exception {
         ToolPreviewSafePlugin permissive = plugin("perm", PluginMode.PERMISSIVE,
                 context -> PluginDecision.deny("not-enforced"));

@@ -143,6 +143,16 @@ resolve only from existing registry snapshots: the Tool and Gateway must both
 be enabled, `tools.preview`-authorized and model-visible under MCP Apps.
 Ambiguous names across providers fail with HTTP 400 instead of selecting a
 backend. Authorized Gateway names (not URLs or credentials) may be returned.
+Clever does not implement ContextForge's direct-proxy `X-Context-Forge-Gateway-Id`
+resolution. Such a selector is rejected with HTTP 400 rather than silently
+resolving an unrelated Tool. Trusted preview-only Java plugins can opt into
+a new callback that receives only bounded, single-valued caller metadata:
+`x-request-id`, `x-correlation-id`, `traceparent` and `x-custom-tenant`.
+Credentials (Authorization, Cookie, API key, upstream tokens), unknown
+fields, duplicate header values, CR/LF and malformed/oversized values are
+never forwarded. These values are untrusted information, **not** proof of
+authenticated identity, team scope or virtual Server association. Existing
+preview plugin callbacks and all live `tools/call` hooks are unchanged.
 When a Server store is available, `POST /servers/{id}/tools/preview/{name}`
 and `POST /v1/servers/{id}/tools/preview/{name}` scope preview candidates
 to the Server's current `toolIds`. These routes enforce Server visibility,

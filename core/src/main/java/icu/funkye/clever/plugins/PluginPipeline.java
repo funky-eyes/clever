@@ -185,6 +185,14 @@ public final class PluginPipeline implements AutoCloseable {
     public ToolPreviewResult previewTool(String name, JsonNode arguments, Principal principal,
                                          String serverId, String audience, String activeTeamId)
             throws PluginExecutionException {
+        return previewTool(name, arguments, principal, serverId, audience, activeTeamId, Map.of());
+    }
+
+    /** Only explicitly allowlisted, non-credential request metadata can reach trusted preview hooks. */
+    public ToolPreviewResult previewTool(String name, JsonNode arguments, Principal principal,
+                                         String serverId, String audience, String activeTeamId,
+                                         Map<String, String> previewHeaders) throws PluginExecutionException {
+        Map<String, String> safeHeaders = ToolPreviewSafeHeaders.sanitize(previewHeaders);
         // Preview is the only Tool path with this response budget. Apply it
         // before deepCopy and before any trusted preview policy receives data.
         ToolPreviewOutputBudget.check(arguments);
@@ -203,9 +211,8 @@ public final class PluginPipeline implements AutoCloseable {
             if (!(runtime.plugin() instanceof ToolPreviewSafePlugin safe)) continue;
             ToolPreInvokeContext context = ToolPreInvokeContext.of(
                     name, current, principal, serverId, audience, activeTeamId);
-            PluginDecision decision = invoke(runtime, stageDeadline, () -> execution.bound()
-                    ? safe.onToolPreview(context, execution.config())
-                    : safe.onToolPreview(context));
+            PluginDecision decision = invoke(runtime, stageDeadline, () ->
+                    safe.onToolPreview(context, execution.bound() ? execution.config() : null, safeHeaders));
             if (decision == null) continue;
             executed.add(runtime.name());
             if (!decision.allowed()) {

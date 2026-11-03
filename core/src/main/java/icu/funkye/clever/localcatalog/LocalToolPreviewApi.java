@@ -22,6 +22,7 @@ import icu.funkye.clever.mcpapps.McpAppsPolicy;
 import icu.funkye.clever.plugins.PluginExecutionException;
 import icu.funkye.clever.plugins.PluginPipeline;
 import icu.funkye.clever.plugins.ToolPreviewOutputBudget;
+import icu.funkye.clever.plugins.ToolPreviewSafeHeaders;
 import icu.funkye.clever.registry.GatewayRecord;
 import icu.funkye.clever.registry.RegistryStore;
 import icu.funkye.clever.registry.ToolRecord;
@@ -178,6 +179,12 @@ public final class LocalToolPreviewApi {
                     return error(403, "Missing permission for Server scope");
                 }
             }
+            // ContextForge's direct proxy Gateway selector has no authorized
+            // Clever equivalent. Never ignore it and silently select a different
+            // Tool with the same name.
+            if (!request.headerValues("x-context-forge-gateway-id").isEmpty()) {
+                return error(400, "Direct gateway preview selection is unsupported");
+            }
             String name = request.pathParam("name");
             if (name == null || name.isBlank()) return error(404, "Tool not found");
             List<PreviewTarget> candidates = resolve(name, principal, scope);
@@ -191,7 +198,8 @@ public final class LocalToolPreviewApi {
             String activeTeamId = scope != null && scope.teamId() != null && !scope.teamId().isBlank()
                     ? scope.teamId() : tool.teamId();
             PluginPipeline.ToolPreviewResult preview = plugins.previewTool(
-                    name, suppliedArguments, principal, scope == null ? null : scope.id(), "model", activeTeamId);
+                    name, suppliedArguments, principal, scope == null ? null : scope.id(), "model", activeTeamId,
+                    ToolPreviewSafeHeaders.fromRequest(request));
             JsonNode effectiveArguments = preview.arguments();
             ToolPreviewOutputBudget.check(effectiveArguments);
             JsonNode inputSchema = tool.inputSchema() == null
