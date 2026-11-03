@@ -169,7 +169,11 @@ require the exact `a2aAgentIds` or `grpcServiceIds` association; generic
 `toolIds` never confer access to A2A/gRPC Tools. Disabled A2A registrations,
 stale/unreachable gRPC snapshots and streaming RPC methods are excluded.
 There are no upstream Agent Card, gRPC Reflection or RPC calls during
-preview, and sensitive endpoint/credential/metadata fields are not returned.
+preview. gRPC Tool Preview uses a targeted name-prefix lookup, avoiding
+Reflection Snapshot reads for unrelated services; Virtual Server scoped
+previews use only explicitly associated gRPC Service IDs rather than scanning
+the global Service catalog. The lookup retains exact-match collision detection
+and version fencing. Sensitive endpoint/credential/metadata fields are not returned.
 Preview validates against the live Tool schema and still rejects ambiguous
 names across every provider. Responses are `no-store`. This remains
 partial v1.0.11 compatibility: preview-safe plugin purity is an operator

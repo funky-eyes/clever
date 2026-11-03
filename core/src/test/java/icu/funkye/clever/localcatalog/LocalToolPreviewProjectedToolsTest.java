@@ -146,12 +146,25 @@ class LocalToolPreviewProjectedToolsTest {
             AtomicReference<List<GrpcServiceRecord>> visibleGrpc =
                     new AtomicReference<>(List.of(publicGrpc, privateGrpc));
             AtomicInteger discoveryReads = new AtomicInteger();
+            AtomicInteger grpcListReads = new AtomicInteger();
+            AtomicInteger grpcGetReads = new AtomicInteger();
+            AtomicInteger privateDiscoveryReads = new AtomicInteger();
             GrpcServiceStore grpcStore = (GrpcServiceStore) Proxy.newProxyInstance(
                     GrpcServiceStore.class.getClassLoader(), new Class<?>[]{GrpcServiceStore.class},
                     (proxy, method, args) -> switch (method.getName()) {
-                        case "list" -> visibleGrpc.get();
+                        case "list" -> {
+                            grpcListReads.incrementAndGet();
+                            yield visibleGrpc.get();
+                        }
+                        case "get" -> {
+                            grpcGetReads.incrementAndGet();
+                            yield visibleGrpc.get().stream()
+                                    .filter(service -> service.id().equals((String) args[0]))
+                                    .findFirst();
+                        }
                         case "discovery" -> {
                             discoveryReads.incrementAndGet();
+                            if (privateGrpc.id().equals(args[0])) privateDiscoveryReads.incrementAndGet();
                             yield Optional.ofNullable(snapshots.get((String) args[0]));
                         }
                         default -> throw new AssertionError(
@@ -247,6 +260,11 @@ class LocalToolPreviewProjectedToolsTest {
                     "{\"arguments\":{\"params\":{}}}"), 404);
             assertNoStore(call(router, "/tools/preview/a2a_private", adminToken,
                     "{\"arguments\":{\"params\":{}}}"), 200);
+            // Previewing A2A (or local/federated) tools must not scan gRPC
+            // services or read any Reflection snapshot.
+            assertThat(grpcListReads).hasValue(0);
+            assertThat(grpcGetReads).hasValue(0);
+            assertThat(discoveryReads).hasValue(0);
 
             GatewayResponse grpc = call(router, "/tools/preview/" + grpcName, viewerToken,
                     "{\"arguments\":{\"service\":\"payments\"}}");
@@ -257,6 +275,8 @@ class LocalToolPreviewProjectedToolsTest {
             assertThat(grpcBody.path("target").path("gateway_name").isNull()).isTrue();
             assertThat(grpcBody.path("resolved_arguments").path("service").asText())
                     .isEqualTo("payments");
+            assertThat(grpcListReads).hasValue(1);
+            assertThat(privateDiscoveryReads).hasValue(0);
             JsonNode invalidGrpc = JSON.readTree(call(router, "/tools/preview/" + grpcName,
                     viewerToken, "{\"arguments\":{\"service\":17}}").body());
             assertThat(invalidGrpc.path("validated").asBoolean()).isFalse();
@@ -269,12 +289,20 @@ class LocalToolPreviewProjectedToolsTest {
 
             assertNoStore(call(router, "/servers/vs-a2a/tools/preview/a2a_planner",
                     viewerToken, "{\"arguments\":{\"params\":{}}}"), 200);
+            int listReadsBeforeScoped = grpcListReads.get();
+            int getReadsBeforeScoped = grpcGetReads.get();
             assertNoStore(call(router, "/servers/vs-grpc/tools/preview/" + grpcName,
                     viewerToken, "{\"arguments\":{\"service\":\"x\"}}"), 200);
+            // A scoped lookup reads only the Server's associated Service IDs:
+            // never enumerate the global gRPC catalog.
+            assertThat(grpcListReads).hasValue(listReadsBeforeScoped);
+            assertThat(grpcGetReads.get()).isGreaterThan(getReadsBeforeScoped);
             assertNoStore(call(router, "/servers/vs-empty/tools/preview/a2a_planner",
                     viewerToken, "{\"arguments\":{\"params\":{}}}"), 404);
+            int getReadsBeforeEmptyScope = grpcGetReads.get();
             assertNoStore(call(router, "/servers/vs-empty/tools/preview/" + grpcName,
                     viewerToken, "{\"arguments\":{\"service\":\"x\"}}"), 404);
+            assertThat(grpcGetReads).hasValue(getReadsBeforeEmptyScope);
             assertNoStore(call(router, "/servers/vs-wrong-kind/tools/preview/a2a_planner",
                     viewerToken, "{\"arguments\":{\"params\":{}}}"), 404);
             assertNoStore(call(router, "/servers/vs-wrong-kind/tools/preview/" + grpcName,

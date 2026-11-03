@@ -295,13 +295,15 @@ public final class LocalToolPreviewApi {
         // This is the same read-only, version-fenced reflection projection used
         // by live tools/list. GrpcMcpToolProvider.list never invokes the unary RPC.
         // No fresh Reflection request or discovery write occurs during preview.
-        if (grpcTools != null && principal.hasPermission("grpc.read")) {
-            for (GrpcMcpToolProvider.Binding binding : grpcTools.list(principal)) {
+        if (grpcTools != null && principal.hasPermission("grpc.read") && name.startsWith("grpc_")) {
+            // Target only Service name prefixes and, for virtual Server routes,
+            // only the associated Service IDs. Never materialize unrelated
+            // Reflection snapshots merely to preview a single Tool.
+            for (GrpcMcpToolProvider.Binding binding : grpcTools.findForPreview(
+                    name, principal, scope == null ? null : scope.grpcServiceIds())) {
                 GrpcServiceRecord service = binding.service();
-                if (!name.equals(binding.toolName())
-                        || (scope != null && !scope.grpcServiceIds().contains(service.id()))
-                        || !PermissionPolicy.can(principal, "tools.preview",
-                                service.visibility(), service.teamId(), service.ownerId())) continue;
+                if (!PermissionPolicy.can(principal, "tools.preview",
+                        service.visibility(), service.teamId(), service.ownerId())) continue;
                 ObjectNode definition = grpcTools.toolJson(binding);
                 matches.add(new PreviewTarget("grpc", null,
                         definition.path("inputSchema"), null, service.teamId()));
