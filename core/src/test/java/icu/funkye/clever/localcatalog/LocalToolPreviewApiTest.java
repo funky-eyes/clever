@@ -189,6 +189,7 @@ class LocalToolPreviewApiTest {
             assertThat(JSON.readTree(missingArgs.body()).path("validated").asBoolean()).isFalse();
             // ContextForge accepts explicit JSON null the same as an omitted arguments field.
             GatewayResponse explicitNull = call(enabled, "/tools/preview/public-tool",
+                    "{\"arguments\":null}");
             assertNoStore(explicitNull, 200);
             assertThat(JSON.readTree(explicitNull.body()).path("resolvedArguments").isObject()).isTrue();
             assertThat(JSON.readTree(explicitNull.body()).path("resolvedArguments").isEmpty()).isTrue();
@@ -199,7 +200,6 @@ class LocalToolPreviewApiTest {
             assertThat(JSON.readTree(privateOwner.body()).path("validated").asBoolean()).isTrue();
 
             for (String malformed : List.of(
-                    "{\"arguments\":null}",
                     "{\"arguments\":[1]}",
                     "{\"arguments\":{},\"arguments\":{}}",
                     "{\"arguments\":{}} true",
@@ -585,7 +585,7 @@ class LocalToolPreviewApiTest {
                 RouteMatch match = router.lookup(exchange.getRequestMethod(), exchange.getRequestURI().getPath());
                 GatewayResponse response;
                 if (match == null) {
-                    response = GatewayResponse.json(404, "{\\"detail\\":\\"not found\\"}");
+                    response = GatewayResponse.json(404, "{\"detail\":\"not found\"}");
                 } else {
                     GatewayRequest request = new GatewayRequest(exchange.getRequestMethod(),
                             exchange.getRequestURI().getPath(), exchange.getRequestURI().getRawQuery(),
@@ -597,7 +597,7 @@ class LocalToolPreviewApiTest {
                 exchange.sendResponseHeaders(response.status(), response.body().length);
                 exchange.getResponseBody().write(response.body());
             } catch (Exception failure) {
-                byte[] error = "{\\"detail\\":\\"loopback adapter error\\"}"
+                byte[] error = "{\"detail\":\"loopback adapter error\"}"
                         .getBytes(StandardCharsets.UTF_8);
                 exchange.sendResponseHeaders(500, error.length);
                 exchange.getResponseBody().write(error);
