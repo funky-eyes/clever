@@ -57,10 +57,70 @@ class ToolPreviewSafePluginTest {
                     "tool-a", input, Principal.bootstrap(), "server-1", "model", null);
             assertThat(result.arguments().path("id").asInt()).isEqualTo(3);
             assertThat(result.preHooksRun()).containsExactly("safe");
+            assertThat(result.skippedLiveHooks()).containsExactlyInAnyOrder("safe", "spoof");
             assertThat(input.path("id").asInt()).isEqualTo(2);
             assertThat(unsafeCalls).hasValue(0);
         }
         assertThat(PluginHook.parse("tool_preview")).isEqualTo(PluginHook.TOOL_PREVIEW);
+    }
+
+    @Test
+    void previewWarningsRespectDisabledAndEnabledTeamToolPolicyBindingsWithoutExecution() throws Exception {
+        AtomicInteger unsafeCalls = new AtomicInteger();
+        CleverPlugin global = new CleverPlugin() {
+            @Override public String name() { return "global-pre"; }
+            @Override public Set<PluginHook> hooks() { return Set.of(PluginHook.TOOL_PRE_INVOKE); }
+            @Override public PluginDecision onToolPreInvoke(ToolPreInvokeContext context) {
+                unsafeCalls.incrementAndGet();
+                throw new AssertionError("Preview called live global pre-invoke");
+            }
+        };
+        CleverPlugin teamBound = new CleverPlugin() {
+            @Override public String name() { return "team-pre"; }
+            @Override public PluginMode mode() { return PluginMode.DISABLED; }
+            @Override public Set<PluginHook> hooks() { return Set.of(PluginHook.TOOL_PRE_INVOKE); }
+            @Override public PluginDecision onToolPreInvoke(ToolPreInvokeContext context) {
+                unsafeCalls.incrementAndGet();
+                throw new AssertionError("Preview called live bound pre-invoke");
+            }
+        };
+        ToolPluginBindingStore.Binding disableGlobal = new ToolPluginBindingStore.Binding(
+                "skip-global", "tenant-a", "tool-a", "global-pre", PluginMode.DISABLED,
+                10, "{}", null, 1L, "admin", 1L, "admin", 1L);
+        ToolPluginBindingStore.Binding enableTeam = new ToolPluginBindingStore.Binding(
+                "enable-team", "tenant-a", "tool-a", "team-pre", PluginMode.ENFORCE,
+                20, "{}", null, 1L, "admin", 1L, "admin", 1L);
+        AtomicInteger bindingReads = new AtomicInteger();
+        ToolPluginBindingStore store = (ToolPluginBindingStore) Proxy.newProxyInstance(
+                ToolPluginBindingStore.class.getClassLoader(),
+                new Class<?>[]{ToolPluginBindingStore.class}, (proxy, method, args) -> {
+                    if ("resolve".equals(method.getName())) {
+                        bindingReads.incrementAndGet();
+                        return ((Set<?>) args[0]).contains("tenant-a") && "tool-a".equals(args[1])
+                                ? List.of(disableGlobal, enableTeam) : List.of();
+                    }
+                    throw new AssertionError("Preview attempted to mutate policy bindings");
+                });
+        try (PluginPipeline policy = new PluginPipeline(
+                new PluginRegistry(true, List.of(global, teamBound)),
+                new PluginExecutionSettings(Duration.ofMillis(400), 2), store)) {
+            JsonNode originalArgs = JSON.createObjectNode().put("id", 9);
+            PluginPipeline.ToolPreviewResult team = policy.previewTool(
+                    "tool-a", originalArgs, Principal.bootstrap(), "server-a", "model", "tenant-a");
+            assertThat(team.skippedLiveHooks()).containsExactly("team-pre");
+            assertThat(team.preHooksRun()).isEmpty();
+            assertThat(team.arguments().path("id").asInt()).isEqualTo(9);
+
+            PluginPipeline.ToolPreviewResult otherTeam = policy.previewTool(
+                    "tool-a", originalArgs, Principal.bootstrap(), "server-b", "model", "tenant-b");
+            assertThat(otherTeam.skippedLiveHooks()).containsExactly("global-pre");
+
+            PluginPipeline.ToolPreviewResult otherTool = policy.previewTool(
+                    "tool-b", originalArgs, Principal.bootstrap(), "server-a", "model", "tenant-a");
+            assertThat(otherTool.skippedLiveHooks()).containsExactly("global-pre");
+            assertThat(bindingReads.get()).isGreaterThan(0);
+            assertThat(unsafeCalls).hasValue(0);
+        }
     }
 
     @Test

@@ -154,7 +154,14 @@ from the live `tool_pre_invoke` Hook, and runs through the same bounded
 executor, concurrency controls, stage deadlines, runtime modes and per-team
 Tool bindings as ordinary plugin policy. Its transformed arguments are
 revalidated against the registered Tool input Schema. Successfully visited
-preview plugins appear in `pre_hooks_run`. An enforcing preview-policy denial
+preview plugins appear in `pre_hooks_run`. The preview also resolves the
+effective global and per-team `tool_pre_invoke` policies without executing
+them. Each skipped live pre-invoke Hook is reported under `warnings` using
+`{"code":"unsafe_hook_skipped","hook":"tool_pre_invoke","plugin":"..."}`.
+Disabled bindings are excluded; an active preview-safe Hook does not make
+the plugin's separate live pre-invoke Hook run during preview. These
+warnings are descriptive only, not evidence that the real Tool was executed
+or that its full runtime policy would allow the call. An enforcing preview-policy denial
 returns HTTP 403; enforcing failures return HTTP 503 without leaking plugin
 exception details. Ordinary Tool hooks and external MCP plugin adapters never
 run in preview. The `preview_safe` interface is an authoring **trust contract**,

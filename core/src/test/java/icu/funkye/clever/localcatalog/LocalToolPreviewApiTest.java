@@ -373,6 +373,10 @@ class LocalToolPreviewApiTest {
                 assertThat(body.path("resolved_arguments").path("id").asInt()).isZero();
                 assertThat(body.path("pre_hooks_run").get(0).asText()).isEqualTo("safe-preview");
                 assertThat(body.path("pre_hooks_run").size()).isEqualTo(1);
+                assertThat(body.path("warnings").findValuesAsText("plugin"))
+                        .containsExactly("ordinary-dispatch");
+                assertThat(body.path("warnings").findValuesAsText("code"))
+                        .contains("unsafe_hook_skipped", "invalid_arguments");
                 assertThat(unsafeHooks).hasValue(0);
             }
 

@@ -212,6 +212,13 @@ public final class LocalToolPreviewApi {
             ArrayNode hookNames = response.putArray("pre_hooks_run");
             for (String hook : preview.preHooksRun()) hookNames.add(hook);
             ArrayNode warnings = response.putArray("warnings");
+            // The real TOOL_PRE_INVOKE stage is deliberately skipped, even
+            // for plugins that additionally implement ToolPreviewSafePlugin.
+            // Inform the caller of active policies that were not simulated.
+            for (String pluginName : preview.skippedLiveHooks()) {
+                warnings.addObject().put("code", "unsafe_hook_skipped")
+                        .put("hook", "tool_pre_invoke").put("plugin", pluginName);
+            }
             if (!result.valid()) {
                 if (result.violations().isEmpty()) {
                     warnings.addObject().put("code", "invalid_arguments");

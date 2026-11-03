@@ -186,7 +186,12 @@ public final class PluginPipeline implements AutoCloseable {
                                          String serverId, String audience, String activeTeamId)
             throws PluginExecutionException {
         JsonNode current = requireObject(arguments == null ? null : arguments.deepCopy(), "preview arguments");
-        if (executor == null) return new ToolPreviewResult(current, List.of());
+        if (executor == null) return new ToolPreviewResult(current, List.of(), List.of());
+        // Describe active live pre-invoke policies, including effective
+        // team/tool binding overrides, without ever invoking their callbacks.
+        // This must use the same selection logic as actual tools/call.
+        List<String> skippedLiveHooks = toolExecutions(PluginHook.TOOL_PRE_INVOKE, activeTeamId, name)
+                .stream().map(execution -> execution.runtime().name()).toList();
         long stageDeadline = deadlineAfter(stageTimeout);
         List<String> executed = new ArrayList<>();
         for (ToolExecution execution : toolExecutions(PluginHook.TOOL_PREVIEW, activeTeamId, name)) {
@@ -214,14 +219,24 @@ public final class PluginPipeline implements AutoCloseable {
             }
             current = decision.value().deepCopy();
         }
-        return new ToolPreviewResult(current, executed);
+        return new ToolPreviewResult(current, executed, skippedLiveHooks);
     }
 
-    /** Defensively copied preview-only result, retaining the names of visited hooks. */
-    public record ToolPreviewResult(JsonNode arguments, List<String> preHooksRun) {
+    /**
+     * Defensively copied preview-only result. Skipped hooks represent the
+     * effective live pre-invoke policy and are descriptive only; they do not
+     * execute during preview and therefore cannot authorize or reject it.
+     */
+    public record ToolPreviewResult(JsonNode arguments, List<String> preHooksRun,
+                                    List<String> skippedLiveHooks) {
         public ToolPreviewResult {
             arguments = requireObject(arguments, "preview arguments").deepCopy();
             preHooksRun = List.copyOf(preHooksRun);
+            skippedLiveHooks = List.copyOf(skippedLiveHooks);
+        }
+
+        public ToolPreviewResult(JsonNode arguments, List<String> preHooksRun) {
+            this(arguments, preHooksRun, List.of());
         }
     }
 
