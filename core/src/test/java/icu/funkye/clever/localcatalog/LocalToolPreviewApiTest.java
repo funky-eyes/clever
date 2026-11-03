@@ -189,7 +189,7 @@ class LocalToolPreviewApiTest {
             assertThat(JSON.readTree(missingArgs.body()).path("validated").asBoolean()).isFalse();
             // ContextForge accepts explicit JSON null the same as an omitted arguments field.
             GatewayResponse explicitNull = call(enabled, "/tools/preview/public-tool",
-                    "{\"arguments\":null}");
+                    viewerSession, "{\"arguments\":null}");
             assertNoStore(explicitNull, 200);
             assertThat(JSON.readTree(explicitNull.body()).path("resolvedArguments").isObject()).isTrue();
             assertThat(JSON.readTree(explicitNull.body()).path("resolvedArguments").isEmpty()).isTrue();
