@@ -25,6 +25,7 @@ import icu.funkye.clever.plugins.PluginPipeline;
 import icu.funkye.clever.plugins.PluginRegistry;
 import icu.funkye.clever.plugins.ToolPreInvokeContext;
 import icu.funkye.clever.plugins.ToolPreviewSafePlugin;
+import icu.funkye.clever.plugins.ToolPreviewOutputBudget;
 import icu.funkye.clever.persistence.StandardDatabaseDialect;
 import icu.funkye.clever.persistence.jdbc.JdbcApiTokenStore;
 import icu.funkye.clever.persistence.jdbc.JdbcIdentityStore;
@@ -400,6 +401,59 @@ class LocalToolPreviewApiTest {
                 assertThat(new String(rejected.body(), StandardCharsets.UTF_8))
                         .doesNotContain("private-denial-reason", "bearer-secret");
             }
+
+            // A trusted preview plugin cannot turn a small valid request into
+            // an unbounded response, regardless of schema validity. A string
+            // that fits the node budget can still exceed 8 MiB when escaped.
+            ToolPreviewSafePlugin oversizedEscaped = new ToolPreviewSafePlugin() {
+                @Override public String name() { return "oversized-escaped-preview"; }
+                @Override public Set<PluginHook> hooks() { return Set.of(PluginHook.TOOL_PREVIEW); }
+                @Override public PluginDecision onToolPreview(ToolPreInvokeContext context) {
+                    ObjectNode enlarged = JSON.createObjectNode().put("id", 3);
+                    enlarged.put("secret-padding",
+                            "\"".repeat(ToolPreviewOutputBudget.MAX_RESPONSE_BYTES / 2 + 256));
+                    return PluginDecision.allow(enlarged);
+                }
+            };
+            try (PluginPipeline policy = new PluginPipeline(
+                    new PluginRegistry(true, List.of(oversizedEscaped)),
+                    new PluginExecutionSettings(Duration.ofMillis(500), Duration.ofMillis(700), 2))) {
+                Router previewWithOversized = new Router();
+                new LocalToolPreviewApi(catalog, registry, servers, auth,
+                        new McpAppsPolicy(true), true, policy).register(previewWithOversized);
+                GatewayResponse rejected = call(previewWithOversized,
+                        "/servers/vs-remote/tools/preview/public-tool",
+                        viewerSession, "{\"arguments\":{\"id\":3}}");
+                assertNoStore(rejected, 413);
+                assertThat(new String(rejected.body(), StandardCharsets.UTF_8))
+                        .contains("Tool preview exceeds output size or complexity limit")
+                        .doesNotContain("secret-padding", "bearer-secret", "very-secret");
+                assertThat(rejected.body().length).isLessThan(256);
+            }
+
+            ToolPreviewSafePlugin deeplyNested = new ToolPreviewSafePlugin() {
+                @Override public String name() { return "deeply-nested-preview"; }
+                @Override public Set<PluginHook> hooks() { return Set.of(PluginHook.TOOL_PREVIEW); }
+                @Override public PluginDecision onToolPreview(ToolPreInvokeContext context) {
+                    ObjectNode root = JSON.createObjectNode().put("id", 3);
+                    ObjectNode cursor = root;
+                    for (int depth = 0; depth <= ToolPreviewOutputBudget.MAX_JSON_DEPTH + 1; depth++) {
+                        cursor = cursor.putObject("next");
+                    }
+                    return PluginDecision.allow(root);
+                }
+            };
+            try (PluginPipeline policy = new PluginPipeline(
+                    new PluginRegistry(true, List.of(deeplyNested)),
+                    new PluginExecutionSettings(Duration.ofMillis(500), Duration.ofMillis(700), 2))) {
+                Router previewWithDepth = new Router();
+                new LocalToolPreviewApi(catalog, registry, servers, auth,
+                        new McpAppsPolicy(true), true, policy).register(previewWithDepth);
+                assertNoStore(call(previewWithDepth,
+                        "/servers/vs-remote/tools/preview/public-tool",
+                        viewerSession, "{\"arguments\":{\"id\":3}}"), 413);
+            }
+            assertThat(outbound).hasValue(0);
 
             // Every new request reads authoritative server state, so removal
             // of a Server or a child Tool association fails closed immediately.

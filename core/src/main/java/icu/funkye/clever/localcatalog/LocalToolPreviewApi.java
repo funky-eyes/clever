@@ -21,6 +21,7 @@ import icu.funkye.clever.mcpapps.McpAppsMetadataNormalizer;
 import icu.funkye.clever.mcpapps.McpAppsPolicy;
 import icu.funkye.clever.plugins.PluginExecutionException;
 import icu.funkye.clever.plugins.PluginPipeline;
+import icu.funkye.clever.plugins.ToolPreviewOutputBudget;
 import icu.funkye.clever.registry.GatewayRecord;
 import icu.funkye.clever.registry.RegistryStore;
 import icu.funkye.clever.registry.ToolRecord;
@@ -190,6 +191,7 @@ public final class LocalToolPreviewApi {
             PluginPipeline.ToolPreviewResult preview = plugins.previewTool(
                     name, suppliedArguments, principal, scope == null ? null : scope.id(), "model", activeTeamId);
             JsonNode effectiveArguments = preview.arguments();
+            ToolPreviewOutputBudget.check(effectiveArguments);
             JsonNode inputSchema = tool.inputSchema() == null
                     ? JSON.createObjectNode().put("type", "object") : tool.inputSchema();
             // Preview plugins cannot bypass the registered Tool's schema.
@@ -231,7 +233,12 @@ public final class LocalToolPreviewApi {
                     }
                 }
             }
-            return GatewayResponse.json(200, response.toString()).withNoStore();
+            // Jackson serializes directly into a capped UTF-8 output stream:
+            // response.toString() would allocate an unbounded intermediate.
+            return GatewayResponse.of(200, "application/json; charset=utf-8",
+                    ToolPreviewOutputBudget.encodeResponse(response)).withNoStore();
+        } catch (ToolPreviewOutputBudget.Exceeded tooLarge) {
+            return error(413, "Tool preview exceeds output size or complexity limit");
         } catch (IllegalArgumentException | IOException invalid) {
             return error(400, "Invalid Tool preview request");
         } catch (PluginExecutionException denied) {

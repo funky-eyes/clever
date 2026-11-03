@@ -201,6 +201,19 @@ class ToolPreviewSafePluginTest {
     }
 
     @Test
+    void previewRejectsOversizedTransformBeforeFurtherCopiesEvenForPermissivePlugins() throws Exception {
+        ToolPreviewSafePlugin overBudget = plugin("too-large", PluginMode.PERMISSIVE,
+                context -> PluginDecision.allow(JSON.createObjectNode().put(
+                        "secret-data", "x".repeat(ToolPreviewOutputBudget.MAX_RESPONSE_BYTES + 1))));
+        try (PluginPipeline policy = pipeline(new PluginRegistry(true, List.of(overBudget)), 500)) {
+            assertThatThrownBy(() -> policy.previewTool("tool-a",
+                    JSON.createObjectNode().put("id", 3),
+                    Principal.bootstrap(), null, "model", null))
+                    .isInstanceOf(ToolPreviewOutputBudget.Exceeded.class);
+        }
+    }
+
+    @Test
     void permissiveDenialAndDisabledPluginDoNotWeakenPreview() throws Exception {
         ToolPreviewSafePlugin permissive = plugin("perm", PluginMode.PERMISSIVE,
                 context -> PluginDecision.deny("not-enforced"));

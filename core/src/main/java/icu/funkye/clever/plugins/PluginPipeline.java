@@ -185,6 +185,9 @@ public final class PluginPipeline implements AutoCloseable {
     public ToolPreviewResult previewTool(String name, JsonNode arguments, Principal principal,
                                          String serverId, String audience, String activeTeamId)
             throws PluginExecutionException {
+        // Preview is the only Tool path with this response budget. Apply it
+        // before deepCopy and before any trusted preview policy receives data.
+        ToolPreviewOutputBudget.check(arguments);
         JsonNode current = requireObject(arguments == null ? null : arguments.deepCopy(), "preview arguments");
         if (executor == null) return new ToolPreviewResult(current, List.of(), List.of());
         // Describe active live pre-invoke policies, including effective
@@ -217,6 +220,9 @@ public final class PluginPipeline implements AutoCloseable {
                 handleInvalid(runtime, "preview plugin returned non-object arguments");
                 continue;
             }
+            // A trusted preview plugin may enlarge the JSON dramatically.
+            // Reject depth/width/byte growth before our next deep copy.
+            ToolPreviewOutputBudget.check(decision.value());
             current = decision.value().deepCopy();
         }
         return new ToolPreviewResult(current, executed, skippedLiveHooks);
@@ -230,6 +236,7 @@ public final class PluginPipeline implements AutoCloseable {
     public record ToolPreviewResult(JsonNode arguments, List<String> preHooksRun,
                                     List<String> skippedLiveHooks) {
         public ToolPreviewResult {
+            ToolPreviewOutputBudget.check(arguments);
             arguments = requireObject(arguments, "preview arguments").deepCopy();
             preHooksRun = List.copyOf(preHooksRun);
             skippedLiveHooks = List.copyOf(skippedLiveHooks);

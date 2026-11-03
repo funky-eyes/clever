@@ -161,7 +161,13 @@ them. Each skipped live pre-invoke Hook is reported under `warnings` using
 Disabled bindings are excluded; an active preview-safe Hook does not make
 the plugin's separate live pre-invoke Hook run during preview. These
 warnings are descriptive only, not evidence that the real Tool was executed
-or that its full runtime policy would allow the call. An enforcing preview-policy denial
+or that its full runtime policy would allow the call. A separate Preview
+output budget rejects JSON with more than 20,000 nodes, nesting deeper than
+96, or a final UTF-8 response larger than 8 MiB. These limits apply to
+trusted preview-plugin transformations before downstream Schema validation
+and to the serialized full response (including metadata, escaping, and
+warnings). Budget failures return HTTP 413 with a fixed no-store JSON error,
+never partial user arguments or plugin data. Live `tools/call` is unchanged. An enforcing preview-policy denial
 returns HTTP 403; enforcing failures return HTTP 503 without leaking plugin
 exception details. Ordinary Tool hooks and external MCP plugin adapters never
 run in preview. The `preview_safe` interface is an authoring **trust contract**,
