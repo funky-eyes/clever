@@ -138,11 +138,13 @@ public final class LocalToolPreviewApi {
 
     public void register(Router router) {
         if (!enabled) return; // no registered route means HTTP 404
-        router.post("/tools/preview/{name}", this::preview);
-        router.post("/v1/tools/preview/{name}", this::preview);
+        // ContextForge v1.0.11 uses a path-converter name: a federated Tool
+        // may have multiple slash-separated path components.
+        router.post("/tools/preview/{*name}", this::preview);
+        router.post("/v1/tools/preview/{*name}", this::preview);
         if (servers != null) {
-            router.post("/servers/{id}/tools/preview/{name}", this::preview);
-            router.post("/v1/servers/{id}/tools/preview/{name}", this::preview);
+            router.post("/servers/{id}/tools/preview/{*name}", this::preview);
+            router.post("/v1/servers/{id}/tools/preview/{*name}", this::preview);
         }
     }
 
@@ -182,7 +184,7 @@ public final class LocalToolPreviewApi {
             if (candidates.isEmpty()) return error(404, "Tool not found");
             // Do not silently prefer local over remote or one Gateway over another.
             // Exact tool name ambiguity is the same hazard as live tools/call.
-            if (candidates.size() != 1) return error(409, "Ambiguous Tool");
+            if (candidates.size() != 1) return error(400, "Ambiguous Tool");
 
             PreviewTarget tool = candidates.getFirst();
             ObjectNode suppliedArguments = arguments(request);
@@ -198,20 +200,20 @@ public final class LocalToolPreviewApi {
             BoundedJsonSchemaValidator.Validation result = VALIDATOR.validate(inputSchema, effectiveArguments);
             ObjectNode response = JSON.createObjectNode();
             response.put("validated", result.valid());
-            response.set("resolved_arguments", effectiveArguments.deepCopy());
+            response.set("resolvedArguments", effectiveArguments.deepCopy());
             ObjectNode target = response.putObject("target");
             target.put("kind", tool.kind());
             // Display only the name of a Gateway the caller may preview, not
             // its URL, headers, OAuth configuration or other credentials.
-            if (tool.gatewayName() == null) target.putNull("gateway_name");
-            else target.put("gateway_name", tool.gatewayName());
+            if (tool.gatewayName() == null) target.putNull("gatewayName");
+            else target.put("gatewayName", tool.gatewayName());
             ObjectNode annotations = response.putObject("annotations");
             for (String hint : ANNOTATION_HINTS) {
                 JsonNode value = tool.annotations() == null ? null : tool.annotations().get(hint);
                 if (value != null && value.isBoolean()) annotations.put(hint, value.booleanValue());
                 else annotations.putNull(hint);
             }
-            ArrayNode hookNames = response.putArray("pre_hooks_run");
+            ArrayNode hookNames = response.putArray("preHooksRun");
             for (String hook : preview.preHooksRun()) hookNames.add(hook);
             ArrayNode warnings = response.putArray("warnings");
             // The real TOOL_PRE_INVOKE stage is deliberately skipped, even
@@ -348,10 +350,12 @@ public final class LocalToolPreviewApi {
                 throw new IllegalArgumentException("Tool preview must be a JSON object");
             }
             JsonNode value = object.get("arguments");
-            if (value == null) return JSON.createObjectNode();
+            if (value == null || value.isNull()) return JSON.createObjectNode();
             if (!(value instanceof ObjectNode args)) {
                 throw new IllegalArgumentException("arguments must be a JSON object");
             }
+            // Enforce structural bounds before making another potentially large copy.
+            ToolPreviewOutputBudget.check(args);
             return args.deepCopy();
         }
     }
@@ -372,6 +376,6 @@ public final class LocalToolPreviewApi {
 
     private static GatewayResponse error(int status, String message) {
         return GatewayResponse.json(status,
-                JSON.createObjectNode().put("error", message).toString()).withNoStore();
+                JSON.createObjectNode().put("detail", message).toString()).withNoStore();
     }
 }

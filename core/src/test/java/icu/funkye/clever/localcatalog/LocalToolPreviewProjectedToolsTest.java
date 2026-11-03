@@ -240,9 +240,9 @@ class LocalToolPreviewProjectedToolsTest {
             JsonNode a2aBody = JSON.readTree(a2a.body());
             assertThat(a2aBody.path("validated").asBoolean()).isTrue();
             assertThat(a2aBody.path("target").path("kind").asText()).isEqualTo("a2a");
-            assertThat(a2aBody.path("target").path("gateway_name").isNull()).isTrue();
-            assertThat(a2aBody.path("pre_hooks_run").isEmpty()).isTrue();
-            assertThat(a2aBody.path("resolved_arguments").path("params").path("query").asText())
+            assertThat(a2aBody.path("target").path("gatewayName").isNull()).isTrue();
+            assertThat(a2aBody.path("preHooksRun").isEmpty()).isTrue();
+            assertThat(a2aBody.path("resolvedArguments").path("params").path("query").asText())
                     .isEqualTo("hello");
             assertThat(A2AMcpToolDescriptor.describe(planner).path("inputSchema").path("required").get(0).asText())
                     .isEqualTo("params");
@@ -272,8 +272,8 @@ class LocalToolPreviewProjectedToolsTest {
             JsonNode grpcBody = JSON.readTree(grpc.body());
             assertThat(grpcBody.path("validated").asBoolean()).isTrue();
             assertThat(grpcBody.path("target").path("kind").asText()).isEqualTo("grpc");
-            assertThat(grpcBody.path("target").path("gateway_name").isNull()).isTrue();
-            assertThat(grpcBody.path("resolved_arguments").path("service").asText())
+            assertThat(grpcBody.path("target").path("gatewayName").isNull()).isTrue();
+            assertThat(grpcBody.path("resolvedArguments").path("service").asText())
                     .isEqualTo("payments");
             assertThat(grpcListReads).hasValue(1);
             assertThat(privateDiscoveryReads).hasValue(0);
@@ -310,9 +310,9 @@ class LocalToolPreviewProjectedToolsTest {
 
             collisions.set(true);
             assertNoStore(call(router, "/tools/preview/a2a_planner", viewerToken,
-                    "{\"arguments\":{\"params\":{}}}"), 409);
+                    "{\"arguments\":{\"params\":{}}}"), 400);
             assertNoStore(call(router, "/tools/preview/" + grpcName, viewerToken,
-                    "{\"arguments\":{\"service\":\"x\"}}"), 409);
+                    "{\"arguments\":{\"service\":\"x\"}}"), 400);
             assertThat(JSON.readTree(call(router, "/servers/vs-a2a/tools/preview/a2a_planner",
                     viewerToken, "{\"arguments\":{\"params\":{}}}").body())
                     .path("target").path("kind").asText()).isEqualTo("a2a");

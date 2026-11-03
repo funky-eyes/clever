@@ -42,6 +42,10 @@ import icu.funkye.clever.servers.ServerRecord;
 import icu.funkye.clever.servers.ServerStore;
 import java.lang.reflect.Proxy;
 import java.net.InetSocketAddress;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
@@ -97,9 +101,10 @@ class LocalToolPreviewApiTest {
             LocalToolRecord publicTool = tool("public-tool", url, Visibility.PUBLIC, null, true);
             LocalToolRecord privateTool = tool("private-tool", url, Visibility.PRIVATE, admin.id(), true);
             LocalToolRecord inactive = tool("inactive-tool", url, Visibility.PUBLIC, null, false);
+            LocalToolRecord namespaced = tool("namespace/tool", url, Visibility.PUBLIC, null, true);
             Map<String, LocalToolRecord> available = Map.of(
                     publicTool.name(), publicTool, privateTool.name(), privateTool,
-                    inactive.name(), inactive);
+                    inactive.name(), inactive, namespaced.name(), namespaced);
             LocalCatalogStore catalog = (LocalCatalogStore) Proxy.newProxyInstance(
                     LocalCatalogStore.class.getClassLoader(), new Class<?>[]{LocalCatalogStore.class},
                     (proxy, method, args) -> {
@@ -130,11 +135,11 @@ class LocalToolPreviewApiTest {
             assertNoStore(valid, 200);
             JsonNode preview = JSON.readTree(valid.body());
             assertThat(preview.path("validated").asBoolean()).isTrue();
-            assertThat(preview.path("resolved_arguments").path("id").asInt()).isEqualTo(3);
+            assertThat(preview.path("resolvedArguments").path("id").asInt()).isEqualTo(3);
             assertThat(preview.path("target").path("kind").asText()).isEqualTo("local");
-            assertThat(preview.path("target").path("gateway_name").isNull()).isTrue();
+            assertThat(preview.path("target").path("gatewayName").isNull()).isTrue();
             assertThat(preview.path("annotations").path("readOnlyHint").asBoolean()).isTrue();
-            assertThat(preview.path("pre_hooks_run").isEmpty()).isTrue();
+            assertThat(preview.path("preHooksRun").isEmpty()).isTrue();
             assertThat(preview.path("warnings").isEmpty()).isTrue();
             assertThat(new String(valid.body(), StandardCharsets.UTF_8))
                     .doesNotContain("very-secret", "bearer-secret", url);
@@ -143,6 +148,33 @@ class LocalToolPreviewApiTest {
                     "{\"arguments\":{\"id\":4}}");
             assertNoStore(alias, 200);
             assertThat(JSON.readTree(alias.body()).path("validated").asBoolean()).isTrue();
+
+            // ContextForge v1.0.11 serializes response models with camelCase aliases
+            // on BOTH mounts. Status and body must agree for identical requests.
+            GatewayResponse aliasSame = call(enabled, "/v1/tools/preview/public-tool", viewerSession,
+                    "{\"arguments\":{\"id\":3}}");
+            assertThat(JSON.readTree(aliasSame.body())).isEqualTo(preview);
+            assertThat(preview.has("resolved_arguments")).isFalse();
+            assertThat(preview.has("pre_hooks_run")).isFalse();
+            assertThat(preview.path("target").has("gateway_name")).isFalse();
+            assertThat(preview.size()).isEqualTo(6);
+
+            RouteMatch namespacedRoute = enabled.lookup("POST", "/v1/tools/preview/namespace/tool");
+            assertThat(namespacedRoute).isNotNull();
+            assertThat(namespacedRoute.pathParams()).containsEntry("name", "namespace/tool");
+            assertNoStore(call(enabled, "/tools/preview/namespace/tool", viewerSession,
+                    "{\"arguments\":{\"id\":3}}"), 200);
+
+            // Loopback HTTP exercises request parsing, route dispatch, JSON aliases,
+            // no-store headers and body framing rather than only calling handlers.
+            HttpResponse<String> onWire = wireCall(enabled, "/v1/tools/preview/public-tool",
+                    viewerSession, "{\"arguments\":{\"id\":3}}");
+            assertThat(onWire.statusCode()).isEqualTo(200);
+            assertThat(onWire.headers().firstValue("cache-control")).contains("no-store");
+            assertThat(onWire.headers().firstValue("content-type")).contains("application/json");
+            assertThat(JSON.readTree(onWire.body())).isEqualTo(preview);
+            assertThat(wireCall(enabled, "/tools/preview/namespace/tool", viewerSession,
+                    "{\"arguments\":{\"id\":3}}").statusCode()).isEqualTo(200);
 
             GatewayResponse invalidArgs = call(enabled, "/tools/preview/public-tool",
                     viewerSession, "{\"arguments\":{\"id\":0}}");
@@ -155,6 +187,11 @@ class LocalToolPreviewApiTest {
             GatewayResponse missingArgs = call(enabled, "/tools/preview/public-tool", viewerSession, "");
             assertNoStore(missingArgs, 200);
             assertThat(JSON.readTree(missingArgs.body()).path("validated").asBoolean()).isFalse();
+            // ContextForge accepts explicit JSON null the same as an omitted arguments field.
+            GatewayResponse explicitNull = call(enabled, "/tools/preview/public-tool",
+            assertNoStore(explicitNull, 200);
+            assertThat(JSON.readTree(explicitNull.body()).path("resolvedArguments").isObject()).isTrue();
+            assertThat(JSON.readTree(explicitNull.body()).path("resolvedArguments").isEmpty()).isTrue();
 
             GatewayResponse privateOwner = call(enabled, "/tools/preview/private-tool",
                     adminSession, "{\"arguments\":{\"id\":5}}");
@@ -225,11 +262,11 @@ class LocalToolPreviewApiTest {
             assertNoStore(federatedResult, 200);
             JsonNode federatedBody = JSON.readTree(federatedResult.body());
             assertThat(federatedBody.path("target").path("kind").asText()).isEqualTo("federated");
-            assertThat(federatedBody.path("target").path("gateway_name").asText())
+            assertThat(federatedBody.path("target").path("gatewayName").asText())
                     .isEqualTo("safe-gateway");
             assertThat(federatedBody.path("validated").asBoolean()).isTrue();
-            assertThat(federatedBody.path("resolved_arguments").path("id").asInt()).isEqualTo(7);
-            assertThat(federatedBody.path("pre_hooks_run").isEmpty()).isTrue();
+            assertThat(federatedBody.path("resolvedArguments").path("id").asInt()).isEqualTo(7);
+            assertThat(federatedBody.path("preHooksRun").isEmpty()).isTrue();
             assertThat(new String(federatedResult.body(), StandardCharsets.UTF_8))
                     .doesNotContain(url, "very-secret", "bearer-secret", "private-gateway");
 
@@ -250,7 +287,7 @@ class LocalToolPreviewApiTest {
             for (String ambiguous : List.of("public-tool", "ambiguous-remote")) {
                 GatewayResponse conflict = call(mixed, "/tools/preview/" + ambiguous,
                         viewerSession, "{\"arguments\":{\"id\":7}}");
-                assertNoStore(conflict, 409);
+                assertNoStore(conflict, 400);
                 assertThat(new String(conflict.body(), StandardCharsets.UTF_8))
                         .doesNotContain("safe-gateway", url, "very-secret", "bearer-secret");
             }
@@ -311,12 +348,12 @@ class LocalToolPreviewApiTest {
             assertNoStore(remoteScoped, 200);
             assertThat(JSON.readTree(remoteScoped.body()).path("target").path("kind").asText())
                     .isEqualTo("federated");
-            assertThat(JSON.readTree(remoteScoped.body()).path("target").path("gateway_name").asText())
+            assertThat(JSON.readTree(remoteScoped.body()).path("target").path("gatewayName").asText())
                     .isEqualTo("safe-gateway");
             assertNoStore(call(scoped, "/v1/servers/vs-remote/tools/preview/public-tool",
                     viewerSession, "{\"arguments\":{\"id\":3}}"), 200);
             assertNoStore(call(scoped, "/servers/vs-both/tools/preview/public-tool",
-                    viewerSession, "{\"arguments\":{\"id\":3}}"), 409);
+                    viewerSession, "{\"arguments\":{\"id\":3}}"), 400);
             assertNoStore(call(scoped, "/servers/vs-unbound/tools/preview/public-tool",
                     viewerSession, "{\"arguments\":{\"id\":3}}"), 404);
             assertNoStore(call(scoped, "/servers/missing/tools/preview/public-tool",
@@ -371,9 +408,9 @@ class LocalToolPreviewApiTest {
                 assertNoStore(transformed, 200);
                 JsonNode body = JSON.readTree(transformed.body());
                 assertThat(body.path("validated").asBoolean()).isFalse();
-                assertThat(body.path("resolved_arguments").path("id").asInt()).isZero();
-                assertThat(body.path("pre_hooks_run").get(0).asText()).isEqualTo("safe-preview");
-                assertThat(body.path("pre_hooks_run").size()).isEqualTo(1);
+                assertThat(body.path("resolvedArguments").path("id").asInt()).isZero();
+                assertThat(body.path("preHooksRun").get(0).asText()).isEqualTo("safe-preview");
+                assertThat(body.path("preHooksRun").size()).isEqualTo(1);
                 assertThat(body.path("warnings").findValuesAsText("plugin"))
                         .containsExactly("ordinary-dispatch");
                 assertThat(body.path("warnings").findValuesAsText("code"))
@@ -537,6 +574,49 @@ class LocalToolPreviewApiTest {
         GatewayRequest request = new GatewayRequest("POST", path, null, headers,
                 body.getBytes(StandardCharsets.UTF_8), null);
         return match.handler().handle(request.withPathParams(match.pathParams()));
+    }
+
+
+    private static HttpResponse<String> wireCall(Router router, String path, String token, String body)
+            throws Exception {
+        HttpServer inbound = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        inbound.createContext("/", exchange -> {
+            try {
+                RouteMatch match = router.lookup(exchange.getRequestMethod(), exchange.getRequestURI().getPath());
+                GatewayResponse response;
+                if (match == null) {
+                    response = GatewayResponse.json(404, "{\\"detail\\":\\"not found\\"}");
+                } else {
+                    GatewayRequest request = new GatewayRequest(exchange.getRequestMethod(),
+                            exchange.getRequestURI().getPath(), exchange.getRequestURI().getRawQuery(),
+                            exchange.getRequestHeaders(), exchange.getRequestBody().readAllBytes(),
+                            exchange.getRemoteAddress());
+                    response = match.handler().handle(request.withPathParams(match.pathParams()));
+                }
+                response.headers().forEach(exchange.getResponseHeaders()::set);
+                exchange.sendResponseHeaders(response.status(), response.body().length);
+                exchange.getResponseBody().write(response.body());
+            } catch (Exception failure) {
+                byte[] error = "{\\"detail\\":\\"loopback adapter error\\"}"
+                        .getBytes(StandardCharsets.UTF_8);
+                exchange.sendResponseHeaders(500, error.length);
+                exchange.getResponseBody().write(error);
+            } finally {
+                exchange.close();
+            }
+        });
+        inbound.start();
+        try (HttpClient client = HttpClient.newHttpClient()) {
+            HttpRequest request = HttpRequest.newBuilder(
+                            URI.create("http://127.0.0.1:" + inbound.getAddress().getPort() + path))
+                    .header("authorization", "Bearer " + token)
+                    .header("content-type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(body))
+                    .build();
+            return client.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+        } finally {
+            inbound.stop(0);
+        }
     }
 
     private static void assertNoStore(GatewayResponse response, int status) {

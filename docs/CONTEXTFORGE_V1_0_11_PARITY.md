@@ -35,6 +35,29 @@
 | REST/OpenAPI, gRPC and A2A adapters | **Implemented foundation** | `OpenApiToolImportService`, `GrpcManagementApi`, `A2AManagementApi`; platform-specific behavior remains intentionally different |
 | Internationalization | **This PR adds** | Five-language **usage guides** (`en-US`, `zh-CN`, `ja-JP`, `ko-KR`, `zh-TW`); Simplified Chinese/English UI with Ant Design locale + type-checked dictionaries |
 
+## Tool Preview HTTP contract verification against v1.0.11
+
+The opt-in Preview endpoint is still **partial parity**, but its wire-level
+response now uses ContextForge's Pydantic camelCase aliases
+(`resolvedArguments`, `target.gatewayName`, `preHooksRun`) on both
+`/tools/preview/{name}` and `/v1/tools/preview/{name}`. Empty bodies,
+omitted `arguments` and explicit `arguments: null` all yield an empty
+object. Route matching accepts slash-separated Tool names, ambiguous
+registrations return HTTP 400 (not 409), and fixed preview errors use a
+`detail` field. The preview-only byte/complexity guard continues to fail
+closed before copying parsed argument trees or emitting partially serialized
+responses. The HTTP loopback regression asserts wire-body, status, header
+and alias equivalence, while a separate remote-upstream sentinel confirms
+zero Tool dispatches.
+
+**Known remaining differences:** ContextForge's preview-safe plugins can
+receive sanitized ordinary request headers; Clever's preview policy does
+not yet forward such headers. Other ContextForge-specific plugin warnings,
+direct-proxy selection and the administration UI have not been certified
+equivalent. The loopback test covers HTTP semantics and route handlers, not
+the production Netty listener or a deployed ContextForge instance.
+Do not mark full parity based on this test alone.
+
 ## SEP-2243 x-mcp-header schema traversal budget
 
 The MCP header codec scans registered (including federated/upstream) Tool input

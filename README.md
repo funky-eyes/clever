@@ -129,22 +129,26 @@ Remote OpenAPI specifications used by schema generation and bulk import share a 
 
 Opt-in local REST Tool Preview: set `CLEVER_TOOL_PREVIEW_ENABLED=true` (or
 `MCPGATEWAY_TOOL_PREVIEW_ENABLED=true`) to register `POST /tools/preview/{name}`
-and `POST /v1/tools/preview/{name}`. These endpoints require the independent
+and `POST /v1/tools/preview/{name}`. Like ContextForge v1.0.11, the Tool
+name may contain slash-separated path segments. Both mounts return the same
+camelCase HTTP envelope (`resolvedArguments`, `target.gatewayName`,
+`preHooksRun`) and use a `detail` field for fixed-error bodies; this
+does not change live `tools/call`. These endpoints require the independent
 `tools.preview` permission, respect resource visibility, and validate
 `{"arguments":{...}}` against the same bounded input-Schema validator as live
-local Tools. Empty bodies default to empty arguments; invalid arguments return
+local Tools. Empty bodies and explicit `{"arguments":null}` default to empty arguments; invalid arguments return
 `validated:false` with redacted schema diagnostics. Preview never executes an HTTP Tool, fetches OAuth credentials, runs Tool
 invocation plugins, or exposes registered URLs and secrets. Federated tools
 resolve only from existing registry snapshots: the Tool and Gateway must both
 be enabled, `tools.preview`-authorized and model-visible under MCP Apps.
-Ambiguous names across providers fail with HTTP 409 instead of selecting a
+Ambiguous names across providers fail with HTTP 400 instead of selecting a
 backend. Authorized Gateway names (not URLs or credentials) may be returned.
 When a Server store is available, `POST /servers/{id}/tools/preview/{name}`
 and `POST /v1/servers/{id}/tools/preview/{name}` scope preview candidates
 to the Server's current `toolIds`. These routes enforce Server visibility,
 `servers.use`, and delegated Workload Server grants before looking up Tools.
 Unassociated and disabled Tool/Server registrations return 404; only Tool
-names ambiguous **within that Server** return 409. Unscoped preview retains
+names ambiguous **within that Server** return 400. Unscoped preview retains
 global ambiguity checks. Every request reads current Server scope so an
 association removal cannot silently fall back to the global catalog.
 When plugins are enabled, preview can apply only explicitly opted-in,
@@ -154,7 +158,7 @@ from the live `tool_pre_invoke` Hook, and runs through the same bounded
 executor, concurrency controls, stage deadlines, runtime modes and per-team
 Tool bindings as ordinary plugin policy. Its transformed arguments are
 revalidated against the registered Tool input Schema. Successfully visited
-preview plugins appear in `pre_hooks_run`. The preview also resolves the
+preview plugins appear in `preHooksRun`. The preview also resolves the
 effective global and per-team `tool_pre_invoke` policies without executing
 them. Each skipped live pre-invoke Hook is reported under `warnings` using
 `{"code":"unsafe_hook_skipped","hook":"tool_pre_invoke","plugin":"..."}`.
