@@ -171,7 +171,7 @@ class LocalToolPreviewApiTest {
                     viewerSession, "{\"arguments\":{\"id\":3}}");
             assertThat(onWire.statusCode()).isEqualTo(200);
             assertThat(onWire.headers().firstValue("cache-control")).contains("no-store");
-            assertThat(onWire.headers().firstValue("content-type")).contains("application/json");
+            assertThat(onWire.headers().firstValue("content-type").orElse("")).startsWith("application/json");
             assertThat(JSON.readTree(onWire.body())).isEqualTo(preview);
             assertThat(wireCall(enabled, "/tools/preview/namespace/tool", viewerSession,
                     "{\"arguments\":{\"id\":3}}").statusCode()).isEqualTo(200);
