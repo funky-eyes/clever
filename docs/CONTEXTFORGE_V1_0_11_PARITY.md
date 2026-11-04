@@ -58,9 +58,16 @@ so this is intentional **partial parity**, not identical hook semantics.
 `x-custom-tenant` is caller-supplied and never an RBAC authority.
 Clever rejects `X-Context-Forge-Gateway-Id` with HTTP 400 instead of
 silently selecting another Tool; direct-proxy behavior, other plugin warnings
-and administration UX remain missing or unverified. The loopback test covers HTTP semantics and route handlers, not
-the production Netty listener or a deployed ContextForge instance.
-Do not mark full parity based on this test alone.
+and administration UX remain missing or unverified. The handler-level loopback test is now supplemented by a true socket-backed
+Netty HTTP/1 acceptance test using the production HTTP/1 codec, aggregator,
+request adapter, security guard and dispatcher. It checks both URL aliases,
+slash-separated Tool names, 200/400/401/403/404/413/503 responses,
+camelCase/no-store headers, current RBAC and Server association snapshots,
+strict preview-header filtering, skipped live hooks and zero upstream calls.
+This remains **partial parity**: the test does not cover TLS, HTTP/2, HTTP/3,
+full deployment wiring, a running ContextForge instance or ContextForge
+direct-proxy behavior. An exact-SHA CI PASS is required for the new test
+before counting it as a verified gate.
 
 ## SEP-2243 x-mcp-header schema traversal budget
 

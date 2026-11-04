@@ -181,7 +181,12 @@ output budget rejects JSON with more than 20,000 nodes, nesting deeper than
 trusted preview-plugin transformations before downstream Schema validation
 and to the serialized full response (including metadata, escaping, and
 warnings). Budget failures return HTTP 413 with a fixed no-store JSON error,
-never partial user arguments or plugin data. Live `tools/call` is unchanged. An enforcing preview-policy denial
+never partial user arguments or plugin data. Live `tools/call` is unchanged.
+A socket-backed HTTP/1 Netty acceptance test exercises the actual request
+codec, security guard and dispatcher across preview authentication, RBAC,
+virtual-Server scope, redaction, plugin failure, output limits and zero
+upstream calls. TLS, HTTP/2, HTTP/3 and an external ContextForge deployment
+remain separate conformance checks. An enforcing preview-policy denial
 returns HTTP 403; enforcing failures return HTTP 503 without leaking plugin
 exception details. Ordinary Tool hooks and external MCP plugin adapters never
 run in preview. The `preview_safe` interface is an authoring **trust contract**,
