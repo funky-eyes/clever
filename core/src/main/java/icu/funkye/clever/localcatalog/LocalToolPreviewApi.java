@@ -24,6 +24,8 @@ import icu.funkye.clever.plugins.PluginPipeline;
 import icu.funkye.clever.plugins.ToolPreviewOutputBudget;
 import icu.funkye.clever.plugins.ToolPreviewSafeHeaders;
 import icu.funkye.clever.registry.GatewayPreviewMetadata;
+import icu.funkye.clever.registry.GatewayDirectProxySelector;
+import icu.funkye.clever.registry.GatewayMode;
 import icu.funkye.clever.registry.RegistryStore;
 import icu.funkye.clever.registry.ToolRecord;
 import icu.funkye.clever.routing.GatewayRequest;
@@ -183,8 +185,12 @@ public final class LocalToolPreviewApi {
             // ContextForge's direct proxy Gateway selector has no authorized
             // Clever equivalent. Never ignore it and silently select a different
             // Tool with the same name.
-            if (!request.headerValues("x-context-forge-gateway-id").isEmpty()) {
-                return error(400, "Direct gateway preview selection is unsupported");
+            try {
+                if (GatewayDirectProxySelector.selectorId(request) != null) {
+                    return error(400, "Direct gateway preview selection is unsupported");
+                }
+            } catch (IllegalArgumentException malformedSelector) {
+                return error(400, "Invalid direct-proxy Gateway selector");
             }
             String name = request.pathParam("name");
             if (name == null || name.isBlank()) return error(404, "Tool not found");
@@ -298,6 +304,7 @@ public final class LocalToolPreviewApi {
                 if (gateway == null) {
                     gateway = registry.getGatewayPreviewMetadata(remote.gatewayId())
                             .filter(GatewayPreviewMetadata::enabled)
+                            .filter(value -> value.mode() == GatewayMode.CATALOG)
                             .filter(candidate -> PermissionPolicy.can(principal, "tools.preview",
                                     candidate.visibility(), candidate.teamId(), candidate.ownerId()));
                     checkedGateways.put(remote.gatewayId(), gateway);

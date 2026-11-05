@@ -20,6 +20,7 @@ import icu.funkye.clever.localcatalog.LocalResourceRecord;
 import icu.funkye.clever.localcatalog.LocalToolRecord;
 import icu.funkye.clever.mcp.McpServiceException;
 import icu.funkye.clever.registry.GatewayRecord;
+import icu.funkye.clever.registry.GatewayMode;
 import icu.funkye.clever.registry.GatewayRegistryService;
 import icu.funkye.clever.registry.OptimisticLockException;
 import icu.funkye.clever.registry.PromptRecord;
@@ -157,7 +158,8 @@ public final class ManagementApi {
         GatewayRecord candidate = new GatewayRecord(UUID.randomUUID().toString(), name, url, transport,
                 text(body, "auth_type", "open"), jsonObjectOrNull(body.get("oauth_config")),
                 bool(body, "enabled", true), visibility, teamId, ownerId, stringMap(body.get("add_headers")),
-                stringList(body.get("remove_headers")), now, now, 0, 0, 0, 0);
+                stringList(body.get("remove_headers")), now, now, 0, 0, 0, 0,
+                GatewayMode.parse(text(body, "gateway_mode", "catalog")));
         GatewayRecord created = registry.createAndRefresh(candidate);
         return GatewayResponse.json(200, gatewayJson(created).toString());
     }
@@ -178,6 +180,13 @@ public final class ManagementApi {
                 ? resolveOwner(body, existing.ownerId()) : existing.ownerId();
         if (ownerId == null && visibility == Visibility.PRIVATE) ownerId = request.principal().subject();
         PermissionPolicy.requireForTarget(request.principal(), "gateways.update", visibility, teamId, ownerId);
+        // Mode transitions could strand registered child entities and Virtual
+        // Server associations. Keep mode immutable until those changes can be
+        // fenced atomically with the Gateway version.
+        if (body.has("gateway_mode")
+                && GatewayMode.parse(text(body, "gateway_mode", "catalog")) != existing.mode()) {
+            throw new IllegalArgumentException("Gateway mode cannot be changed after creation");
+        }
         GatewayRecord update = new GatewayRecord(existing.id(), text(body, "name", existing.name()),
                 text(body, "url", existing.url()), normalizeTransport(text(body, "transport", existing.transport())),
                 text(body, "auth_type", existing.authType()),
@@ -186,7 +195,7 @@ public final class ManagementApi {
                 body.has("add_headers") ? stringMap(body.get("add_headers")) : existing.addHeaders(),
                 body.has("remove_headers") ? stringList(body.get("remove_headers")) : existing.removeHeaders(),
                 existing.createdAt(), System.currentTimeMillis(), existing.version(), existing.toolCount(),
-                existing.promptCount(), existing.resourceCount());
+                existing.promptCount(), existing.resourceCount(), existing.mode());
         boolean scopeChanged = existing.visibility() != update.visibility()
                 || !java.util.Objects.equals(existing.teamId(), update.teamId())
                 || !java.util.Objects.equals(existing.ownerId(), update.ownerId());
@@ -480,6 +489,7 @@ public final class ManagementApi {
         ObjectNode node = JSON.createObjectNode();
         node.put("id", g.id()); node.put("name", g.name()); node.put("url", g.url());
         node.put("transport", g.transport()); node.put("auth_type", g.authType()); node.put("enabled", g.enabled());
+        node.put("gateway_mode", g.mode().wireValue());
         node.put("oauth_configured", g.oauthConfig() != null && !g.oauthConfig().isEmpty());
         node.put("visibility", g.visibility().wireValue());
         if (g.teamId() != null) node.put("team_id", g.teamId()); else node.putNull("team_id");

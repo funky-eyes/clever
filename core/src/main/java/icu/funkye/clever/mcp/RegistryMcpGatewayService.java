@@ -32,6 +32,8 @@ import icu.funkye.clever.mcpapps.AppBridgeScopedMcpService;
 import icu.funkye.clever.mcpapps.McpAppsMetadataNormalizer;
 import icu.funkye.clever.mcpapps.McpAppsPolicy;
 import icu.funkye.clever.registry.GatewayRecord;
+import icu.funkye.clever.registry.GatewayMode;
+import icu.funkye.clever.registry.GatewayDirectProxySelector;
 import icu.funkye.clever.registry.PromptRecord;
 import icu.funkye.clever.registry.RegistryStore;
 import icu.funkye.clever.registry.ResourceRecord;
@@ -345,6 +347,16 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
     private JsonNode callToolForAudience(String name, JsonNode params, GatewayRequest request, ToolAudience audience)
             throws Exception {
         requirePermission(request.principal(), "tools.execute");
+        // Fail closed: never discard an explicit direct-proxy selector and
+        // silently invoke a similarly named registered Tool.
+        try {
+            if (GatewayDirectProxySelector.selectorId(request) != null) {
+                throw new McpServiceException(-32601,
+                        "Direct-proxy tools/call is not enabled in this release");
+            }
+        } catch (IllegalArgumentException malformedSelector) {
+            throw new McpServiceException(-32602, "Invalid direct-proxy Gateway selector");
+        }
         if (audience == ToolAudience.APP) requirePermission(request.principal(), "tools.read");
         Map<String, GatewayRecord> enabledGateways = enabledGateways();
         List<ToolRecord> federated = store.findToolsByName(name).stream()
@@ -898,7 +910,9 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
     private Map<String, GatewayRecord> enabledGateways() throws Exception {
         java.util.LinkedHashMap<String, GatewayRecord> result = new java.util.LinkedHashMap<>();
         for (GatewayRecord gateway : store.listGateways()) {
-            if (gateway.enabled()) result.put(gateway.id(), gateway);
+            if (gateway.enabled() && gateway.mode() == GatewayMode.CATALOG) {
+                result.put(gateway.id(), gateway);
+            }
         }
         return Map.copyOf(result);
     }
@@ -912,7 +926,9 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
 
     private GatewayRecord gateway(String gatewayId) throws Exception {
         GatewayRecord gateway = store.getGateway(gatewayId).orElseThrow(() -> new McpServiceException(-32603, "Registered backend no longer exists"));
-        if (!gateway.enabled()) throw new McpServiceException(-32601, "Backend gateway is disabled");
+        if (!gateway.enabled() || gateway.mode() != GatewayMode.CATALOG) {
+            throw new McpServiceException(-32601, "Backend gateway is disabled or not a catalog");
+        }
         return gateway;
     }
 
