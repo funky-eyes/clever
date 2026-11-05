@@ -144,6 +144,19 @@ public final class JdbcRegistryStore implements RegistryStore {
                     throw new OptimisticLockException(
                             "Gateway was modified concurrently or does not exist: " + gateway.id());
                 }
+                // Immutable mode is a storage invariant, not only a REST API
+                // validation: importers and older callers still use the
+                // backward-compatible GatewayRecord constructor.
+                try (PreparedStatement mode = c.prepareStatement(
+                        "SELECT gateway_mode FROM clever_gateway WHERE id=?")) {
+                    mode.setString(1, gateway.id());
+                    try (ResultSet result = mode.executeQuery()) {
+                        if (!result.next() || GatewayMode.parse(result.getString(1)) != gateway.mode()) {
+                            throw new OptimisticLockException(
+                                    "Gateway mode cannot be changed after creation: " + gateway.id());
+                        }
+                    }
+                }
 
                 boolean currentEnabled = currentGatewayEnabled(c, gateway.id());
 

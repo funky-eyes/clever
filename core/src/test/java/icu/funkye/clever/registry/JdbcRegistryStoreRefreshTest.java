@@ -106,6 +106,18 @@ class JdbcRegistryStoreRefreshTest {
         GatewayPreviewMetadata metadata = store.getGatewayPreviewMetadata(gateway.id()).orElseThrow();
         assertThat(metadata.mode()).isEqualTo(GatewayMode.DIRECT_PROXY);
         assertThat(metadata.name()).isEqualTo(gateway.name());
+        GatewayRecord incompatibleLegacyUpdate = new GatewayRecord(
+                gateway.id(), gateway.name(), gateway.url(), gateway.transport(),
+                gateway.authType(), gateway.oauthConfig(), gateway.enabled(),
+                gateway.visibility(), gateway.teamId(), gateway.ownerId(),
+                gateway.addHeaders(), gateway.removeHeaders(),
+                gateway.createdAt(), gateway.updatedAt() + 1, gateway.version(),
+                gateway.toolCount(), gateway.promptCount(), gateway.resourceCount());
+        assertThatThrownBy(() -> store.updateGateway(incompatibleLegacyUpdate))
+                .isInstanceOf(OptimisticLockException.class)
+                .hasMessageContaining("mode cannot be changed");
+        assertThat(store.getGateway(gateway.id()).orElseThrow().mode())
+                .isEqualTo(GatewayMode.DIRECT_PROXY);
     }
 
     private static final ObjectMapper JSON = new ObjectMapper();

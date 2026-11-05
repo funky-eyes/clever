@@ -123,6 +123,25 @@ The broad private-network switch still does not implicitly allow loopback or lin
 
 `CLEVER_ENCRYPTION_KEY` is required before Clever advertises the Tasks extension because upstream task handles and sensitive journal data must not fall back to plaintext persistence.
 
+## Gateway mode and ContextForge Direct Proxy preparation
+
+Gateway registrations now persist `gateway_mode` as `catalog` (default) or
+`direct_proxy`. Core JDBC migration 22 upgrades existing installations and
+defaults existing records to `catalog`; the prior Java Gateway constructor
+remains compatible. Management API reads/writes the mode on creation, but
+rejects mode changes afterward to prevent stale catalog entities or Virtual
+Server associations. New direct-proxy registrations do not perform automatic
+catalog discovery, and manual refresh does not populate a snapshot.
+
+**Direct Proxy execution is not enabled in this phase.** Both Preview and live
+`tools/call` explicitly reject `X-Context-Forge-Gateway-Id` rather than
+silently invoking a colliding registered Tool. The shared selector preflight
+handles duplicated/malformed headers and validates the current non-secret
+Gateway authorization projection, including mode, enabled state, owner,
+team-scoped permission, Server scope and workload boundaries. Enabling
+direct-proxy dynamic Tool invocation requires a separate shared routing
+implementation, Tasks lifecycle policy and complete pre-dispatch fencing.
+
 ## OpenAPI / REST Tools
 
 Remote OpenAPI specifications used by schema generation and bulk import share a full-response-body deadline and byte-limited HTTP subscriber. The response size is bounded both on the wire and after gzip/deflate decompression, and a server that sends only headers or a partial body cannot hold the request beyond the configured spec timeout.

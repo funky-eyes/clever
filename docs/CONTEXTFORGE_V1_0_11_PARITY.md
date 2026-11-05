@@ -35,6 +35,24 @@
 | REST/OpenAPI, gRPC and A2A adapters | **Implemented foundation** | `OpenApiToolImportService`, `GrpcManagementApi`, `A2AManagementApi`; platform-specific behavior remains intentionally different |
 | Internationalization | **This PR adds** | Five-language **usage guides** (`en-US`, `zh-CN`, `ja-JP`, `ko-KR`, `zh-TW`); Simplified Chinese/English UI with Ant Design locale + type-checked dictionaries |
 
+## Explicit Gateway mode / Direct Proxy phase-one boundary
+
+Gateway records now persist `gateway_mode=catalog|direct_proxy` with an
+idempotent core migration 22. Existing code and records default to
+`catalog`. Direct-proxy registrations never perform automatic discovery,
+and manual refresh skips snapshots. Mode changes are rejected by both the
+REST management API and the JDBC store to avoid orphaning previously
+registered children and their Virtual Server associations.
+
+The shared `GatewayDirectProxySelector` provides strict singleton header
+parsing and a credential-free Gateway authorization preflight. It rejects
+disabled, non-direct-proxy, private-nonowner, permissionless, Server-scoped
+and workload-limited selectors. **Both live `tools/call` and Preview still
+reject selector-based dispatch**: there is no false preview success and
+no fallback to a colliding registered Tool. Executable direct-proxy
+calls, dynamic listing, OAuth propagation semantics and Tasks binding are
+not yet implemented; do not classify this as complete v1.0.11 parity.
+
 ## Tool Preview HTTP contract verification against v1.0.11
 
 The opt-in Preview endpoint is still **partial parity**, but its wire-level
