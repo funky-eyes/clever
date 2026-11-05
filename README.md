@@ -128,9 +128,10 @@ The broad private-network switch still does not implicitly allow loopback or lin
 Gateway registrations now persist `gateway_mode` as `catalog` (default) or
 `direct_proxy`. Core JDBC migration 22 upgrades existing installations and
 defaults existing records to `catalog`; the prior Java Gateway constructor
-remains compatible. Management API reads/writes the mode on creation, but
-rejects mode changes afterward to prevent stale catalog entities or Virtual
-Server associations. New direct-proxy registrations do not perform automatic
+remains compatible. Management API reads/writes the mode on creation, while portable configuration
+export/import preserves the same field (missing legacy exports default to
+`catalog`). REST, import dry-run/apply and JDBC reject mode changes afterward
+to prevent stale catalog entities or Virtual Server associations. New direct-proxy registrations do not perform automatic
 catalog discovery, and manual refresh does not populate a snapshot.
 
 **Direct Proxy execution is not enabled in this phase.** Both Preview and live
