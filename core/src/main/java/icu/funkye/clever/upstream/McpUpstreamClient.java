@@ -193,6 +193,23 @@ public final class McpUpstreamClient {
      */
     public JsonNode invoke(GatewayRecord gateway, String method, String name, JsonNode params,
                            GatewayRequest inbound, String identityTeamId) throws Exception {
+        return invoke(gateway, method, name, params, inbound, identityTeamId, null);
+    }
+
+    /**
+     * Last possible authorization check before each upstream HTTP attempt.
+     * The check runs after identity and credential preparation and before any
+     * bytes are sent, including the one-off OAuth token-exchange retry.
+     * Caller must resolve current authoritative Tool/Gateway/Server state.
+     */
+    @FunctionalInterface
+    public interface PreDispatchAuthorizationCheck {
+        void check() throws Exception;
+    }
+
+    public JsonNode invoke(GatewayRecord gateway, String method, String name, JsonNode params,
+                           GatewayRequest inbound, String identityTeamId,
+                           PreDispatchAuthorizationCheck authorizationCheck) throws Exception {
         URI uri = targetPolicy.validate(gateway.url());
         Principal upstreamPrincipal = inbound == null || inbound.principal() == null
                 ? Principal.anonymous() : inbound.principal();
@@ -308,6 +325,7 @@ public final class McpUpstreamClient {
         }
         CircuitSettlement circuit = new CircuitSettlement(governance, gateway.id());
         try {
+            if (authorizationCheck != null) authorizationCheck.check();
             UpstreamResponse response = sendGoverned(gateway.id(), builder, outboundBody, method);
             boolean tokenExchangeRetried = false;
             if (oauth && response.statusCode() == 401
@@ -319,6 +337,7 @@ public final class McpUpstreamClient {
                 oauthTokenProvider.metrics().upstream401Retry();
                 oauthCredential = oauthTokenProvider.resolveAccessToken(gateway, upstreamPrincipal, inboundAuthorization);
                 builder.setHeader("authorization", "Bearer " + oauthCredential.accessToken());
+                if (authorizationCheck != null) authorizationCheck.check();
                 response = sendGoverned(gateway.id(), builder, outboundBody, method, Map.of(
                         "retry.reason", "oauth_token_exchange_401",
                         "retry.attempt", 2));

@@ -32,6 +32,7 @@ import icu.funkye.clever.mcpapps.AppBridgeScopedMcpService;
 import icu.funkye.clever.mcpapps.McpAppsMetadataNormalizer;
 import icu.funkye.clever.mcpapps.McpAppsPolicy;
 import icu.funkye.clever.registry.GatewayRecord;
+import icu.funkye.clever.registry.GatewayPreviewMetadata;
 import icu.funkye.clever.registry.GatewayMode;
 import icu.funkye.clever.registry.GatewayDirectProxySelector;
 import icu.funkye.clever.registry.PromptRecord;
@@ -535,6 +536,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
             return localToolExecutor.execute(local.get(), arguments);
         }
         ToolRecord tool = federated.getFirst();
+        GatewayRecord selectedGateway = enabledGateways.get(tool.gatewayId());
         ObjectNode definition = toolJson(tool);
         GatewayRequest toolRequest = validateToolCallForAudience(definition, arguments, request, audienceName);
         // Enforce the registered upstream inputSchema on the *effective* arguments after TOOL_PRE_INVOKE.
@@ -543,7 +545,68 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         validateGeneratedToolArguments(definition, arguments, "Federated");
         ObjectNode forwarded = params.deepCopy();
         forwarded.set("arguments", arguments.deepCopy());
-        return upstream.invoke(gateway(tool.gatewayId()), "tools/call", name, forwarded, toolRequest);
+        // The pre-invoke policy, identity preparation and retry delays can
+        // outlive a Tool/Gateway/Server mutation. Revalidate once before
+        // reading credential-bearing Gateway fields, then at the HTTP send
+        // boundary (and before any OAuth 401 retry).
+        requireCurrentFederatedToolRegistration(tool, selectedGateway, toolRequest, audienceName);
+        GatewayRecord dispatchGateway = gateway(tool.gatewayId());
+        return upstream.invoke(dispatchGateway, "tools/call", name, forwarded, toolRequest, null,
+                () -> requireCurrentFederatedToolRegistration(
+                        tool, selectedGateway, toolRequest, audienceName));
+    }
+
+    private void requireCurrentFederatedToolRegistration(
+            ToolRecord resolved, GatewayRecord initiallyAuthorizedGateway,
+            GatewayRequest request, String audienceName) throws Exception {
+        // Compare immutable registration identities and versions, not a
+        // caller-supplied Tool name or cache snapshot. A revoked/retargeted
+        // Tool must never be executed through stale permissions.
+        ToolRecord currentTool = store.getTool(resolved.id()).orElse(null);
+        GatewayPreviewMetadata currentGateway =
+                store.getGatewayPreviewMetadata(resolved.gatewayId()).orElse(null);
+        boolean app = "app".equals(audienceName);
+        Principal principal = request.principal();
+        if (initiallyAuthorizedGateway == null || currentTool == null || !currentTool.enabled()
+                || !java.util.Objects.equals(currentTool.gatewayId(), resolved.gatewayId())
+                || !java.util.Objects.equals(currentTool.name(), resolved.name())
+                || currentTool.version() != resolved.version()
+                || currentGateway == null || !currentGateway.enabled()
+                || currentGateway.mode() != GatewayMode.CATALOG
+                || currentGateway.version() != initiallyAuthorizedGateway.version()
+                || !PermissionPolicy.can(principal, "tools.execute",
+                        currentTool.visibility(), currentTool.teamId(), currentTool.ownerId())
+                || !PermissionPolicy.can(principal, "tools.execute",
+                        currentGateway.visibility(), currentGateway.teamId(), currentGateway.ownerId())
+                || (app && (!PermissionPolicy.can(principal, "tools.read",
+                        currentTool.visibility(), currentTool.teamId(), currentTool.ownerId())
+                        || !PermissionPolicy.can(principal, "tools.read",
+                                currentGateway.visibility(), currentGateway.teamId(), currentGateway.ownerId())))
+                || !audienceVisible(app ? ToolAudience.APP : ToolAudience.MODEL,
+                        federatedExtensionMetadata(currentTool))) {
+            throw new McpServiceException(-32003, "Federated Tool registration changed during invocation");
+        }
+        if (serverScope == null) {
+            if (principal.workloadIdentity() != null
+                    && !principal.workloadIdentity().unrestrictedServers()) {
+                throw new McpServiceException(-32003,
+                        "Federated Tool registration changed during invocation");
+            }
+            return;
+        }
+        // Scoped requests must never use a stale Server association after
+        // TOOL_PRE_INVOKE or while an upstream token is prepared.
+        ServerRecord currentServer = serverStore == null
+                ? null : serverStore.get(serverScope.id()).orElse(null);
+        if (currentServer == null || !currentServer.enabled()
+                || currentServer.version() != serverScope.version()
+                || !currentServer.toolIds().contains(resolved.id())
+                || !PermissionPolicy.can(principal, "servers.use", currentServer.visibility(),
+                        currentServer.teamId(), currentServer.ownerId())
+                || (principal.workloadIdentity() != null
+                        && !principal.workloadIdentity().allowsServer(currentServer.id()))) {
+            throw new McpServiceException(-32003, "Federated Tool registration changed during invocation");
+        }
     }
 
     private void requireCurrentA2ARegistration(A2AAgentRecord resolved, GatewayRequest request)
