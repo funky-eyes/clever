@@ -52,6 +52,11 @@ reject selector-based dispatch**: there is no false preview success and
 no fallback to a colliding registered Tool. Executable direct-proxy
 calls, dynamic listing, OAuth propagation semantics and Tasks binding are
 not yet implemented; do not classify this as complete v1.0.11 parity.
+Catalog federated tools now revalidate their authoritative Tool, credential-free
+Gateway metadata, and (when scoped) current Virtual Server before credential
+hydration and immediately before each HTTP send, including OAuth 401
+retry. Revocation during a plugin hook fails closed with no upstream calls.
+This guard is reusable by eventual direct-proxy dispatch but does not enable it.
 
 ## Tool Preview HTTP contract verification against v1.0.11
 

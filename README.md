@@ -141,7 +141,11 @@ handles duplicated/malformed headers and validates the current non-secret
 Gateway authorization projection, including mode, enabled state, owner,
 team-scoped permission, Server scope and workload boundaries. Enabling
 direct-proxy dynamic Tool invocation requires a separate shared routing
-implementation, Tasks lifecycle policy and complete pre-dispatch fencing.
+implementation and Tasks lifecycle policy. Federated catalog Tools now
+recheck current Tool, Gateway and Virtual Server scope at the post-plugin
+pre-credential boundary and at each HTTP send attempt, including a token
+exchange 401 retry; revoked registrations fail closed before network I/O.
+The same checked-dispatch contract is available to future direct-proxy code.
 
 ## OpenAPI / REST Tools
 
