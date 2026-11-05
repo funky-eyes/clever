@@ -94,6 +94,20 @@ class JdbcRegistryStoreRefreshTest {
         assertThat(store.getGatewayPreviewMetadata("absent-gateway")).isEmpty();
     }
 
+    @Test
+    void directProxyModeRoundTripsAndUsesNonSecretPreviewMetadata() throws Exception {
+        GatewayRecord gateway = new GatewayRecord("mode-proxy", "mode-proxy",
+                "https://example.test/mcp", "streamable-http", "open", null, true,
+                Visibility.PUBLIC, null, "owner-1", Map.of(), List.of(),
+                1L, 1L, 0L, 0, 0, 0, GatewayMode.DIRECT_PROXY);
+        store.createGateway(gateway);
+        assertThat(store.getGateway(gateway.id()).orElseThrow().mode())
+                .isEqualTo(GatewayMode.DIRECT_PROXY);
+        GatewayPreviewMetadata metadata = store.getGatewayPreviewMetadata(gateway.id()).orElseThrow();
+        assertThat(metadata.mode()).isEqualTo(GatewayMode.DIRECT_PROXY);
+        assertThat(metadata.name()).isEqualTo(gateway.name());
+    }
+
     private static final ObjectMapper JSON = new ObjectMapper();
     private HikariDataSource dataSource;
     private JdbcRegistryStore store;

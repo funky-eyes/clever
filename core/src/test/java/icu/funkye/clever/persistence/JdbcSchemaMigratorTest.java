@@ -10,6 +10,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.SQLFeatureNotSupportedException;
 import java.sql.Statement;
+import java.util.List;
 import java.util.logging.Logger;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.Test;
@@ -56,6 +57,40 @@ class JdbcSchemaMigratorTest {
         assertNotificationOutbox(ds);
         assertNotificationJournalRetentionClock(ds);
         assertMigrationHistory(ds);
+    }
+
+    @Test
+    void migration22UpgradesCatalogDefaultsIdempotentlyAcrossDialects() throws Exception {
+        for (StandardDatabaseDialect dialect : List.of(StandardDatabaseDialect.POSTGRESQL,
+                StandardDatabaseDialect.MYSQL, StandardDatabaseDialect.H2)) {
+            String compat = dialect == StandardDatabaseDialect.POSTGRESQL ? ";MODE=PostgreSQL"
+                    : dialect == StandardDatabaseDialect.MYSQL ? ";MODE=MySQL" : "";
+            DataSource ds = dataSource("jdbc:h2:mem:gateway-mode-v22-" + dialect.name()
+                    + compat + ";DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE");
+            JdbcSchemaMigrator migrator = new JdbcSchemaMigrator(ds, dialect);
+            migrator.migrate();
+            try (Connection c = ds.getConnection(); Statement s = c.createStatement()) {
+                s.executeUpdate("DELETE FROM clever_schema_migration WHERE module_id='core' AND version=22");
+                s.executeUpdate("DELETE FROM clever_schema_version WHERE version=22");
+                s.execute("ALTER TABLE clever_gateway DROP COLUMN gateway_mode");
+            }
+            migrator.migrate();
+            migrator.migrate();
+            try (Connection c = ds.getConnection(); Statement s = c.createStatement()) {
+                s.executeUpdate("""
+                        INSERT INTO clever_gateway
+                        (id,name,url,transport,auth_type,enabled,visibility,remove_headers_json,
+                         created_at,updated_at,version)
+                        VALUES ('mode-default','mode-default','https://example.test','streamable-http',
+                                'open',TRUE,'public','[]',1,1,0)
+                        """);
+                try (ResultSet rs = s.executeQuery(
+                        "SELECT gateway_mode FROM clever_gateway WHERE id='mode-default'")) {
+                    assertThat(rs.next()).isTrue();
+                    assertThat(rs.getString(1)).isEqualTo("catalog");
+                }
+            }
+        }
     }
 
     @Test

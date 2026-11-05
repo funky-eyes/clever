@@ -13,6 +13,7 @@ import icu.funkye.clever.localcatalog.LocalResourceRecord;
 import icu.funkye.clever.localcatalog.LocalToolRecord;
 import icu.funkye.clever.mcpapps.McpAppsPolicy;
 import icu.funkye.clever.registry.GatewayRecord;
+import icu.funkye.clever.registry.GatewayMode;
 import icu.funkye.clever.registry.PromptRecord;
 import icu.funkye.clever.registry.RegistryStore;
 import icu.funkye.clever.registry.ResourceRecord;
@@ -30,6 +31,36 @@ import org.junit.jupiter.api.Test;
 
 class DisabledGatewayExactResolutionTest {
     private static final ObjectMapper JSON = new ObjectMapper();
+
+    @Test
+    void directProxySelectorNeverFallsThroughToCollidingCatalogTool() throws Exception {
+        GatewayRecord proxy = new GatewayRecord("proxy-1", "direct-proxy",
+                "http://127.0.0.1:1/mcp", "streamable-http", "open", null, true,
+                Visibility.PUBLIC, null, "system", Map.of(), List.of(),
+                1L, 1L, 0L, 0, 0, 0, GatewayMode.DIRECT_PROXY);
+        ToolRecord stale = new ToolRecord("stale-tool", proxy.id(), "collision", null,
+                JSON.createObjectNode().put("type", "object"), null, null, null, true,
+                Visibility.PUBLIC, null, "system", 1L, 1L, 0L);
+        RegistryMcpGatewayService service = new RegistryMcpGatewayService(
+                new FixedRegistry(List.of(proxy), List.of(stale), List.of(), List.of()),
+                null, disabledTasks());
+        ObjectNode params = JSON.createObjectNode();
+        params.putObject("arguments");
+        assertThat(service.listTools(request(admin()))).isEmpty();
+        GatewayRequest selected = request(admin()).withHeaders(
+                Map.of("X-Context-Forge-Gateway-Id", List.of(proxy.id())));
+        assertThatThrownBy(() -> service.callTool("collision", params, selected))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("Direct-proxy tools/call is not enabled");
+        GatewayRequest duplicate = request(admin()).withHeaders(
+                Map.of("X-Context-Forge-Gateway-Id", List.of(proxy.id(), "other")));
+        assertThatThrownBy(() -> service.callTool("collision", params, duplicate))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("Invalid direct-proxy Gateway selector");
+        assertThatThrownBy(() -> service.callTool("collision", params, request(admin())))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("Unknown tool");
+    }
 
     @Test
     void disabledGatewayEntitiesAreUnknownDuringExactResolution() throws Exception {
