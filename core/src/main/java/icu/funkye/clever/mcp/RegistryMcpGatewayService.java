@@ -393,6 +393,10 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
                         .filter(value -> inServer(value.service().id(), EntityKind.GRPC));
         requireExactlyOne(federated.size() + (local.isPresent() ? 1 : 0) + (a2a.isPresent() ? 1 : 0)
                 + (grpc.isPresent() ? 1 : 0), "tool", name);
+        // Capture the Gateway version from the same authorized registry snapshot
+        // used for target selection; the execution method receives it explicitly.
+        GatewayRecord authorizedGateway = federated.isEmpty()
+                ? null : enabledGateways.get(federated.getFirst().gatewayId());
         // MCP allows omitting arguments, but any explicitly supplied arguments must be
         // an object. Enforce this at the shared service boundary as well as the HTTP
         // parser: AppBridge and internal callers do not use McpRequestValidator.
@@ -426,7 +430,8 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         final JsonNode effectiveArguments = arguments;
         final Optional<A2AAgentRecord> resolvedA2a = a2a;
         JsonNode result = ToolRetryExecutor.execute(
-                () -> invokeToolAttempt(name, params, effectiveArguments, request, audienceName, grpc, resolvedA2a, local, federated),
+                () -> invokeToolAttempt(name, params, effectiveArguments, request, audienceName,
+                        grpc, resolvedA2a, local, federated, authorizedGateway),
                 (attemptResult, retriesPerformed) -> {
                     try {
                         return plugins.retryAfterTool(name, effectiveArguments, attemptResult, request.principal(),
@@ -474,7 +479,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
     private JsonNode invokeToolAttempt(String name, JsonNode params, JsonNode arguments, GatewayRequest request,
                                        String audienceName, Optional<GrpcMcpToolProvider.Binding> grpc,
                                        Optional<A2AAgentRecord> a2a, Optional<LocalToolRecord> local,
-                                       List<ToolRecord> federated) throws Exception {
+                                       List<ToolRecord> federated, GatewayRecord authorizedGateway) throws Exception {
         if (grpc.isPresent()) {
             ObjectNode definition = grpcTools.toolJson(grpc.get());
             validateToolCallForAudience(definition, arguments, request, audienceName);
@@ -536,7 +541,6 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
             return localToolExecutor.execute(local.get(), arguments);
         }
         ToolRecord tool = federated.getFirst();
-        GatewayRecord selectedGateway = enabledGateways.get(tool.gatewayId());
         ObjectNode definition = toolJson(tool);
         GatewayRequest toolRequest = validateToolCallForAudience(definition, arguments, request, audienceName);
         // Enforce the registered upstream inputSchema on the *effective* arguments after TOOL_PRE_INVOKE.
@@ -549,11 +553,11 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         // outlive a Tool/Gateway/Server mutation. Revalidate once before
         // reading credential-bearing Gateway fields, then at the HTTP send
         // boundary (and before any OAuth 401 retry).
-        requireCurrentFederatedToolRegistration(tool, selectedGateway, toolRequest, audienceName);
+        requireCurrentFederatedToolRegistration(tool, authorizedGateway, toolRequest, audienceName);
         GatewayRecord dispatchGateway = gateway(tool.gatewayId());
         return upstream.invoke(dispatchGateway, "tools/call", name, forwarded, toolRequest, null,
                 () -> requireCurrentFederatedToolRegistration(
-                        tool, selectedGateway, toolRequest, audienceName));
+                        tool, authorizedGateway, toolRequest, audienceName));
     }
 
     private void requireCurrentFederatedToolRegistration(
