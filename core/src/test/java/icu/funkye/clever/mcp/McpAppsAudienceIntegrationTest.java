@@ -206,9 +206,10 @@ class McpAppsAudienceIntegrationTest {
         };
         try (PluginPipeline pipeline = new PluginPipeline(new PluginRegistry(true, List.of(rewrite)),
                 new PluginExecutionSettings(Duration.ofMillis(200), 4))) {
-            // listGateways keeps the tool active, but exact gateway resolution intentionally fails after header
-            // derivation. Reaching this error proves the caller's spoofed header was stripped and the rewritten
-            // argument was rebound successfully; the old path failed earlier with HEADER_MISMATCH (-32020).
+            // listGateways keeps the tool active, but the current registration lookup fails after header
+            // derivation. The new pre-dispatch fence now rejects missing backend state before credentials
+            // are read. Reaching this error proves caller headers were stripped and policy arguments
+            // rebound successfully; the prior unsafe path failed with HEADER_MISMATCH (-32020).
             RegistryMcpGatewayService service = new RegistryMcpGatewayService(
                     new FixedRegistry(appTool, false), null, disabledTasks(), null, null,
                     null, null, null, null, PlatformRuntimeMetrics.disabled(), null, new McpAppsPolicy(true), pipeline);
@@ -220,8 +221,8 @@ class McpAppsAudienceIntegrationTest {
 
             assertThatThrownBy(() -> service.callAppTool("appHeaderTool", params, spoofed))
                     .isInstanceOf(McpServiceException.class)
-                    .hasMessage("Registered backend no longer exists")
-                    .satisfies(error -> assertThat(((McpServiceException) error).code()).isEqualTo(-32603));
+                    .hasMessage("Federated Tool registration changed during invocation")
+                    .satisfies(error -> assertThat(((McpServiceException) error).code()).isEqualTo(-32003));
         }
     }
 
