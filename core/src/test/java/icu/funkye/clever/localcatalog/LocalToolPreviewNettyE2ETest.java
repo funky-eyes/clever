@@ -279,11 +279,11 @@ class LocalToolPreviewNettyE2ETest {
     void realNettyFederatedPreviewReadsOnlyEligibleGatewayRowsAndNeverDispatches() throws Exception {
         try (Fixture f = fixture()) {
             GatewayRecord publicGateway = gateway("public-gateway", "public-safe", f.upstreamUrl(),
-                    true, Visibility.PUBLIC);
+                    true, Visibility.PUBLIC, f.adminUserId());
             GatewayRecord privateGateway = gateway("private-gateway", "hidden-private", f.upstreamUrl(),
-                    true, Visibility.PRIVATE);
+                    true, Visibility.PRIVATE, f.adminUserId());
             GatewayRecord disabledGateway = gateway("disabled-gateway", "hidden-disabled", f.upstreamUrl(),
-                    false, Visibility.PUBLIC);
+                    false, Visibility.PUBLIC, f.adminUserId());
             Map<String, GatewayRecord> gateways = Map.of(
                     publicGateway.id(), publicGateway, privateGateway.id(), privateGateway,
                     disabledGateway.id(), disabledGateway);
@@ -333,8 +333,9 @@ class LocalToolPreviewNettyE2ETest {
                 assertThat(visible.body()).doesNotContain(
                         f.upstreamUrl(), "hidden-private", "upstream-secret", "very-secret");
 
-                // The platform administrator sees both candidates and receives an ambiguity
-                // error, never a fallback to one arbitrary Gateway.
+                // The administrator owns the private Gateway in this fixture, so both
+                // candidates are visible and must produce ambiguity. PRIVATE
+                // remains owner-scoped even for an unrelated administrator.
                 assertNoStore(server.post("/tools/preview/remote-tool", f.admin(), VALID), 400);
                 assertNoStore(server.post("/tools/preview/hidden-gateway-tool", f.viewer(), VALID), 404);
 
@@ -369,9 +370,9 @@ class LocalToolPreviewNettyE2ETest {
     }
 
     private static GatewayRecord gateway(String id, String name, String url,
-                                         boolean enabled, Visibility visibility) {
+                                         boolean enabled, Visibility visibility, String ownerId) {
         return new GatewayRecord(id, name, url, "streamable-http", "open", null, enabled,
-                visibility, null, "netty-preview-admin",
+                visibility, null, ownerId,
                 Map.of("X-Upstream-Secret", "secret-should-not-be-read"), List.of(),
                 1L, 1L, 0L, 0, 0, 0);
     }
@@ -464,7 +465,7 @@ class LocalToolPreviewNettyE2ETest {
                         }
                         throw new AssertionError("Preview must not mutate or dispatch: " + method.getName());
                     });
-            return new Fixture(auth, catalog, adminSession, viewerSession,
+            return new Fixture(auth, catalog, adminSession, viewerSession, admin.id(),
                     readOnlyToken, previewOnlyToken, upstream, upstreamCalls, upstreamUrl);
         } catch (Exception failure) {
             upstream.stop(0);
@@ -498,7 +499,7 @@ class LocalToolPreviewNettyE2ETest {
     }
 
     private record Fixture(AuthService auth, LocalCatalogStore catalog, String admin,
-                           String viewer, String readOnly, String previewOnly,
+                           String viewer, String adminUserId, String readOnly, String previewOnly,
                            HttpServer upstream, AtomicInteger upstreamCalls, String upstreamUrl)
             implements AutoCloseable {
         @Override public void close() { upstream.stop(0); }
