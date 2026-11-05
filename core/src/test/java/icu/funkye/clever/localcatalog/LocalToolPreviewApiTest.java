@@ -252,12 +252,23 @@ class LocalToolPreviewApiTest {
                             remote("ambiguous-remote", secondGateway.id(), schema,
                                     annotations, null, true, Visibility.PUBLIC, null)));
             AtomicInteger registryReads = new AtomicInteger();
+            AtomicInteger gatewayPointReads = new AtomicInteger();
+            Map<String, GatewayRecord> gatewayRecords = Map.of(
+                    publicGateway.id(), publicGateway, privateGateway.id(), privateGateway,
+                    disabledGateway.id(), disabledGateway, secondGateway.id(), secondGateway);
             RegistryStore registry = (RegistryStore) Proxy.newProxyInstance(
                     RegistryStore.class.getClassLoader(), new Class<?>[]{RegistryStore.class},
                     (proxy, method, args) -> {
                         registryReads.incrementAndGet();
                         return switch (method.getName()) {
-                            case "listGateways" -> List.of(publicGateway, privateGateway, disabledGateway, secondGateway);
+                            case "listGateways" -> throw new AssertionError("Preview must not enumerate all Gateways");
+                            case "getGatewayPreviewMetadata" -> {
+                                gatewayPointReads.incrementAndGet();
+                                yield Optional.ofNullable(gatewayRecords.get((String) args[0]))
+                                        .map(icu.funkye.clever.registry.GatewayPreviewMetadata::from);
+                            }
+                            case "getGateway" -> throw new AssertionError(
+                                    "Preview must not hydrate credential-bearing Gateway");
                             case "findToolsByName" -> remoteTools.getOrDefault((String) args[0], List.of());
                             default -> throw new AssertionError(
                                     "Preview must never mutate or refresh the registry: " + method.getName());
@@ -284,8 +295,11 @@ class LocalToolPreviewApiTest {
                     viewerSession, "{\"arguments\":{\"id\":7}}"), 404);
             assertNoStore(call(mixed, "/tools/preview/disabled-gateway-tool",
                     adminSession, "{\"arguments\":{\"id\":7}}"), 404);
+            int beforeHiddenTool = gatewayPointReads.get();
             assertNoStore(call(mixed, "/tools/preview/disabled-remote-tool",
                     adminSession, "{\"arguments\":{\"id\":7}}"), 404);
+            // An inactive child Tool must not trigger any Gateway lookup.
+            assertThat(gatewayPointReads).hasValue(beforeHiddenTool);
             assertNoStore(call(mixed, "/tools/preview/app-only-tool",
                     adminSession, "{\"arguments\":{\"id\":7}}"), 404);
             assertNoStore(call(mixed, "/tools/preview/private-gateway-tool",
@@ -545,6 +559,7 @@ class LocalToolPreviewApiTest {
             assertThat(LocalToolPreviewApi.workloadAllowsServer(workload, "vs-local")).isFalse();
 
             assertThat(registryReads.get()).isGreaterThan(0);
+            assertThat(gatewayPointReads.get()).isGreaterThan(0);
             assertThat(outbound).hasValue(0);
         } finally {
             upstream.stop(0);

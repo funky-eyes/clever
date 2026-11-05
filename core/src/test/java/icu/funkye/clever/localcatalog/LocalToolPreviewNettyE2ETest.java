@@ -27,6 +27,9 @@ import icu.funkye.clever.plugins.PluginRegistry;
 import icu.funkye.clever.plugins.ToolPreInvokeContext;
 import icu.funkye.clever.plugins.ToolPreviewOutputBudget;
 import icu.funkye.clever.plugins.ToolPreviewSafePlugin;
+import icu.funkye.clever.registry.GatewayRecord;
+import icu.funkye.clever.registry.RegistryStore;
+import icu.funkye.clever.registry.ToolRecord;
 import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.routing.Router;
 import icu.funkye.clever.server.NettyHttp1TestServer;
@@ -269,6 +272,116 @@ class LocalToolPreviewNettyE2ETest {
             assertThat(tooDeep.body().length()).isLessThan(256);
             assertThat(f.upstreamCalls()).hasValue(0);
         }
+    }
+
+
+    @Test
+    void realNettyFederatedPreviewReadsOnlyEligibleGatewayRowsAndNeverDispatches() throws Exception {
+        try (Fixture f = fixture()) {
+            GatewayRecord publicGateway = gateway("public-gateway", "public-safe", f.upstreamUrl(),
+                    true, Visibility.PUBLIC);
+            GatewayRecord privateGateway = gateway("private-gateway", "hidden-private", f.upstreamUrl(),
+                    true, Visibility.PRIVATE);
+            GatewayRecord disabledGateway = gateway("disabled-gateway", "hidden-disabled", f.upstreamUrl(),
+                    false, Visibility.PUBLIC);
+            Map<String, GatewayRecord> gateways = Map.of(
+                    publicGateway.id(), publicGateway, privateGateway.id(), privateGateway,
+                    disabledGateway.id(), disabledGateway);
+            Map<String, List<ToolRecord>> namedTools = Map.of(
+                    "remote-tool", List.of(remote("r-public", "remote-tool", publicGateway.id(),
+                            true, Visibility.PUBLIC), remote("r-private", "remote-tool", privateGateway.id(),
+                            true, Visibility.PUBLIC)),
+                    "hidden-gateway-tool", List.of(remote("r-hidden", "hidden-gateway-tool",
+                            privateGateway.id(), true, Visibility.PUBLIC)),
+                    "hidden-child-tool", List.of(remote("r-hidden-child", "hidden-child-tool",
+                            publicGateway.id(), true, Visibility.PRIVATE)),
+                    "disabled-gateway-tool", List.of(remote("r-disabled-gateway", "disabled-gateway-tool",
+                            disabledGateway.id(), true, Visibility.PUBLIC)),
+                    "disabled-child-tool", List.of(remote("r-disabled-child", "disabled-child-tool",
+                            publicGateway.id(), false, Visibility.PUBLIC)),
+                    "orphan-tool", List.of(remote("r-orphan", "orphan-tool", "missing-gateway",
+                            true, Visibility.PUBLIC)),
+                    "same-gateway", List.of(remote("r-first", "same-gateway", publicGateway.id(),
+                            true, Visibility.PUBLIC), remote("r-second", "same-gateway",
+                            publicGateway.id(), true, Visibility.PUBLIC)));
+            AtomicInteger getGatewayCalls = new AtomicInteger();
+            RegistryStore registry = (RegistryStore) Proxy.newProxyInstance(
+                    RegistryStore.class.getClassLoader(), new Class<?>[]{RegistryStore.class},
+                    (proxy, method, args) -> switch (method.getName()) {
+                        case "listGateways" -> throw new AssertionError(
+                                "Preview must never list unrelated tenant Gateways");
+                        case "getGatewayPreviewMetadata" -> {
+                            getGatewayCalls.incrementAndGet();
+                            yield Optional.ofNullable(gateways.get((String) args[0]))
+                                    .map(icu.funkye.clever.registry.GatewayPreviewMetadata::from);
+                        }
+                        case "getGateway" -> throw new AssertionError(
+                                "Preview must not read OAuth tokens or credential-bearing Gateway");
+                        case "findToolsByName" -> namedTools.getOrDefault((String) args[0], List.of());
+                        default -> throw new AssertionError(
+                                "Preview must never mutate or refresh registries: " + method.getName());
+                    });
+            Router router = new Router();
+            new LocalToolPreviewApi(f.catalog(), registry, f.auth(),
+                    new McpAppsPolicy(false), true).register(router);
+            try (NettyHttp1TestServer server = new NettyHttp1TestServer(router)) {
+                HttpResponse<String> visible = server.post("/tools/preview/remote-tool", f.viewer(), VALID);
+                assertNoStore(visible, 200);
+                JsonNode json = JSON.readTree(visible.body());
+                assertThat(json.path("target").path("kind").asText()).isEqualTo("federated");
+                assertThat(json.path("target").path("gatewayName").asText()).isEqualTo("public-safe");
+                assertThat(visible.body()).doesNotContain(
+                        f.upstreamUrl(), "hidden-private", "upstream-secret", "very-secret");
+
+                // The platform administrator sees both candidates and receives an ambiguity
+                // error, never a fallback to one arbitrary Gateway.
+                assertNoStore(server.post("/tools/preview/remote-tool", f.admin(), VALID), 400);
+                assertNoStore(server.post("/tools/preview/hidden-gateway-tool", f.viewer(), VALID), 404);
+
+                int beforeRestrictedTool = getGatewayCalls.get();
+                assertNoStore(server.post("/tools/preview/hidden-child-tool", f.viewer(), VALID), 404);
+                assertThat(getGatewayCalls).hasValue(beforeRestrictedTool);
+
+                assertNoStore(server.post("/tools/preview/disabled-gateway-tool",
+                        f.viewer(), VALID), 404);
+                int beforeDisabledChild = getGatewayCalls.get();
+                assertNoStore(server.post("/tools/preview/disabled-child-tool", f.viewer(), VALID), 404);
+                assertThat(getGatewayCalls).hasValue(beforeDisabledChild);
+
+                assertNoStore(server.post("/tools/preview/orphan-tool", f.viewer(), VALID), 404);
+                int beforeNoMatch = getGatewayCalls.get();
+                assertNoStore(server.post("/tools/preview/nonexistent", f.viewer(), VALID), 404);
+                assertThat(getGatewayCalls).hasValue(beforeNoMatch);
+
+                int beforeCollision = getGatewayCalls.get();
+                assertNoStore(server.post("/tools/preview/same-gateway", f.viewer(), VALID), 400);
+                assertThat(getGatewayCalls.get() - beforeCollision).isEqualTo(1);
+
+                int beforeRejected = getGatewayCalls.get();
+                assertNoStore(server.post("/tools/preview/remote-tool", f.readOnly(), VALID), 403);
+                assertNoStore(server.post("/tools/preview/remote-tool", f.viewer(), VALID,
+                        Map.of("X-Context-Forge-Gateway-Id", List.of("public-gateway"))), 400);
+                assertThat(getGatewayCalls).hasValue(beforeRejected);
+            }
+            assertThat(getGatewayCalls.get()).isPositive();
+            assertThat(f.upstreamCalls()).hasValue(0);
+        }
+    }
+
+    private static GatewayRecord gateway(String id, String name, String url,
+                                         boolean enabled, Visibility visibility) {
+        return new GatewayRecord(id, name, url, "streamable-http", "open", null, enabled,
+                visibility, null, "netty-preview-admin",
+                Map.of("X-Upstream-Secret", "secret-should-not-be-read"), List.of(),
+                1L, 1L, 0L, 0, 0, 0);
+    }
+
+    private static ToolRecord remote(String id, String name, String gatewayId,
+                                     boolean enabled, Visibility visibility) {
+        return new ToolRecord(id, gatewayId, name, null,
+                JSON.createObjectNode().put("type", "object"),
+                null, null, null, enabled, visibility, null,
+                "netty-preview-admin", 1L, 1L, 0L);
     }
 
     private static HttpResponse<String> withPolicy(Fixture f, ToolPreviewSafePlugin plugin) throws Exception {

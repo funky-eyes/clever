@@ -1,6 +1,7 @@
 package icu.funkye.clever.persistence.jdbc;
 
 import icu.funkye.clever.registry.GatewayRecord;
+import icu.funkye.clever.registry.GatewayPreviewMetadata;
 import icu.funkye.clever.registry.OptimisticLockException;
 import icu.funkye.clever.registry.PromptRecord;
 import icu.funkye.clever.registry.RegistryStore;
@@ -67,6 +68,28 @@ public final class JdbcRegistryStore implements RegistryStore {
             ps.setString(1, id);
             try (ResultSet rs = ps.executeQuery()) {
                 return rs.next() ? Optional.of(readGateway(rs)) : Optional.empty();
+            }
+        }
+    }
+
+    /**
+     * Preview must never hydrate the full Gateway row: OAuth config and
+     * upstream headers are encrypted credential columns, not preview data.
+     */
+    @Override
+    public Optional<GatewayPreviewMetadata> getGatewayPreviewMetadata(String id) throws Exception {
+        try (Connection c = dataSource.getConnection();
+             PreparedStatement ps = c.prepareStatement(
+                     "SELECT id,name,enabled,visibility,team_id,owner_id,version "
+                             + "FROM clever_gateway WHERE id=?")) {
+            ps.setString(1, id);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) return Optional.empty();
+                return Optional.of(new GatewayPreviewMetadata(
+                        rs.getString("id"), rs.getString("name"), rs.getBoolean("enabled"),
+                        Visibility.parse(rs.getString("visibility")),
+                        rs.getString("team_id"), rs.getString("owner_id"),
+                        rs.getLong("version")));
             }
         }
     }

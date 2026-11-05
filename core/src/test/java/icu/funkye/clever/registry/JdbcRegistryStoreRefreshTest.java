@@ -61,6 +61,39 @@ class JdbcRegistryStoreRefreshTest {
         assertThat(loaded.addHeaders()).containsEntry("Authorization", "Bearer " + secret);
     }
 
+    @Test
+    void previewGatewayMetadataNeverDecryptsUpstreamCredentialsOrHeaders() throws Exception {
+        GatewayRecord gateway = new GatewayRecord("preview-secret-projection", "preview-secret",
+                "https://private.example.test/mcp", "streamable-http", "static-bearer", null, true,
+                Visibility.PRIVATE, null, "owner-1",
+                Map.of("Authorization", "Bearer secret-value"), List.of(),
+                10L, 10L, 0L, 0, 0, 0);
+        store.createGateway(gateway);
+
+        // Deliberately make both encrypted fields unreadable. A full Gateway
+        // hydration fails; the metadata-only Preview SQL must not touch either.
+        try (Connection c = dataSource.getConnection();
+             var ps = c.prepareStatement(
+                     "UPDATE clever_gateway SET oauth_config_enc=?,add_headers_enc=? WHERE id=?")) {
+            ps.setString(1, "invalid-oauth-envelope");
+            ps.setString(2, "invalid-header-envelope");
+            ps.setString(3, gateway.id());
+            assertThat(ps.executeUpdate()).isEqualTo(1);
+        }
+        assertThatThrownBy(() -> store.getGateway(gateway.id()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("secret envelope");
+
+        GatewayPreviewMetadata preview = store.getGatewayPreviewMetadata(gateway.id()).orElseThrow();
+        assertThat(preview.id()).isEqualTo(gateway.id());
+        assertThat(preview.name()).isEqualTo(gateway.name());
+        assertThat(preview.enabled()).isTrue();
+        assertThat(preview.visibility()).isEqualTo(Visibility.PRIVATE);
+        assertThat(preview.ownerId()).isEqualTo("owner-1");
+        assertThat(preview.version()).isEqualTo(0L);
+        assertThat(store.getGatewayPreviewMetadata("absent-gateway")).isEmpty();
+    }
+
     private static final ObjectMapper JSON = new ObjectMapper();
     private HikariDataSource dataSource;
     private JdbcRegistryStore store;

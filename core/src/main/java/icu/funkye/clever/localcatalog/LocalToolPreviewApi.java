@@ -23,7 +23,7 @@ import icu.funkye.clever.plugins.PluginExecutionException;
 import icu.funkye.clever.plugins.PluginPipeline;
 import icu.funkye.clever.plugins.ToolPreviewOutputBudget;
 import icu.funkye.clever.plugins.ToolPreviewSafeHeaders;
-import icu.funkye.clever.registry.GatewayRecord;
+import icu.funkye.clever.registry.GatewayPreviewMetadata;
 import icu.funkye.clever.registry.RegistryStore;
 import icu.funkye.clever.registry.ToolRecord;
 import icu.funkye.clever.routing.GatewayRequest;
@@ -43,6 +43,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 
 /**
  * Opt-in, non-dispatching Tool Preview for local, federated, A2A and gRPC catalog projections.
@@ -276,19 +277,16 @@ public final class LocalToolPreviewApi {
         }
 
         if (registry != null) {
-            // Read only persisted registrations; no server/discover or tools/list
-            // request is allowed during preview. Both the Tool and its Gateway
-            // must be enabled and authorized for this exact caller.
-            Map<String, GatewayRecord> authorizedGateways = new LinkedHashMap<>();
-            for (GatewayRecord gateway : registry.listGateways()) {
-                if (gateway.enabled() && PermissionPolicy.can(principal, "tools.preview",
-                        gateway.visibility(), gateway.teamId(), gateway.ownerId())) {
-                    authorizedGateways.put(gateway.id(), gateway);
-                }
-            }
+            // Resolve only the matching Tool snapshots. Do not enumerate all Gateways
+            // (which may include credentials, other tenants and unrelated registrations).
+            // Tool/Server access and model visibility are checked BEFORE any Gateway
+            // metadata row is read. Recheck each exact Gateway's current enabled/RBAC state;
+            // cache it only for this request so same-name candidates sharing one
+            // Gateway do not trigger repeated database work. No upstream secret
+            // field is read or decrypted on the JDBC preview path.
+            Map<String, Optional<GatewayPreviewMetadata>> checkedGateways = new LinkedHashMap<>();
             for (ToolRecord remote : registry.findToolsByName(name)) {
-                GatewayRecord gateway = authorizedGateways.get(remote.gatewayId());
-                if (!remote.enabled() || gateway == null
+                if (!remote.enabled() || remote.gatewayId() == null || remote.gatewayId().isBlank()
                         || (scope != null && !scope.toolIds().contains(remote.id()))
                         || !PermissionPolicy.can(principal, "tools.preview",
                                 remote.visibility(), remote.teamId(), remote.ownerId())) continue;
@@ -296,7 +294,16 @@ public final class LocalToolPreviewApi {
                         ? remote.descriptor().get("extensionMetadata") : null;
                 if (mcpApps.enabled() && !mcpApps.modelVisible(
                         McpAppsMetadataNormalizer.normalize(descriptorExtension, remote.meta()))) continue;
-                matches.add(new PreviewTarget("federated", gateway.name(),
+                Optional<GatewayPreviewMetadata> gateway = checkedGateways.get(remote.gatewayId());
+                if (gateway == null) {
+                    gateway = registry.getGatewayPreviewMetadata(remote.gatewayId())
+                            .filter(GatewayPreviewMetadata::enabled)
+                            .filter(candidate -> PermissionPolicy.can(principal, "tools.preview",
+                                    candidate.visibility(), candidate.teamId(), candidate.ownerId()));
+                    checkedGateways.put(remote.gatewayId(), gateway);
+                }
+                if (gateway.isEmpty()) continue;
+                matches.add(new PreviewTarget("federated", gateway.orElseThrow().name(),
                         remote.inputSchema(), remote.annotations(), remote.teamId()));
             }
         }

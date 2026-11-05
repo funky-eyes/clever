@@ -188,7 +188,12 @@ class LocalToolPreviewProjectedToolsTest {
             RegistryStore registry = (RegistryStore) Proxy.newProxyInstance(
                     RegistryStore.class.getClassLoader(), new Class<?>[]{RegistryStore.class},
                     (proxy, method, args) -> switch (method.getName()) {
-                        case "listGateways" -> collisions.get() ? List.of(gateway) : List.of();
+                        case "listGateways" -> throw new AssertionError("Preview must not list all Gateways");
+                        case "getGatewayPreviewMetadata" -> collisions.get() && gateway.id().equals(args[0])
+                                ? Optional.of(icu.funkye.clever.registry.GatewayPreviewMetadata.from(gateway))
+                                : Optional.empty();
+                        case "getGateway" -> throw new AssertionError(
+                                "Preview must not hydrate credential-bearing Gateway");
                         case "findToolsByName" -> {
                             if (!collisions.get()) yield List.of();
                             String name = (String) args[0];

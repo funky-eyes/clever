@@ -60,7 +60,14 @@ Clever rejects `X-Context-Forge-Gateway-Id` with HTTP 400 instead of
 silently selecting another Tool; direct-proxy behavior, other plugin warnings
 and administration UX remain missing or unverified. The handler-level loopback test is now supplemented by a true socket-backed
 Netty HTTP/1 acceptance test using the production HTTP/1 codec, aggregator,
-request adapter, security guard and dispatcher. It checks both URL aliases,
+request adapter, security guard and dispatcher. Federated preview now resolves
+candidate Tool names first and fetches only the non-secret metadata of their
+corresponding Gateway IDs. JDBC previews never SELECT/decrypt OAuth config,
+upstream URLs or static credential-bearing headers, and do not enumerate
+unrelated tenants' Gateways. A corrupted-encrypted-columns regression proves
+the metadata-only lookup survives unreadable secrets without touching them. The socket regression checks private/disabled/orphan/duplicate
+Gateway candidates, unknown Tools and verifies no upstream calls.
+It also checks both URL aliases,
 slash-separated Tool names, 200/400/401/403/404/413/503 responses,
 camelCase/no-store headers, current RBAC and Server association snapshots,
 strict preview-header filtering, skipped live hooks and zero upstream calls.

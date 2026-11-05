@@ -141,6 +141,13 @@ local Tools. Empty bodies and explicit `{"arguments":null}` default to empty arg
 invocation plugins, or exposes registered URLs and secrets. Federated tools
 resolve only from existing registry snapshots: the Tool and Gateway must both
 be enabled, `tools.preview`-authorized and model-visible under MCP Apps.
+Federated resolution looks up only matching Tool names and their eligible
+Gateway IDs, never enumerates all Gateways: Tool/Server/RBAC and MCP Apps
+visibility are checked before reading any Gateway authorization projection.
+JDBC selects only ID, name, enabled, visibility, owner, team and version:
+upstream URLs, headers, OAuth config and credentials are never selected or
+decrypted. Gateway state is rechecked per request, with same-ID lookups
+deduplicated for that request.
 Ambiguous names across providers fail with HTTP 400 instead of selecting a
 backend. Authorized Gateway names (not URLs or credentials) may be returned.
 Clever does not implement ContextForge's direct-proxy `X-Context-Forge-Gateway-Id`
