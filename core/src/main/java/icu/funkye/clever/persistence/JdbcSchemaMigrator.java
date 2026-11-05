@@ -226,7 +226,10 @@ public final class JdbcSchemaMigrator {
                         new JdbcMigration(21, "preserve asynchronous task runtime version precision", connection -> {
                             addTaskRuntimeVersionPrecision(connection, "clever_task_binding");
                             addTaskRuntimeVersionPrecision(connection, "clever_provider_task_binding");
-                        }));
+                        }),
+                        new JdbcMigration(22, "persist Gateway catalog versus direct-proxy mode",
+                                connection -> ensureColumn(connection, "clever_gateway",
+                                        "gateway_mode", "VARCHAR(32) NOT NULL DEFAULT 'catalog'")));
             }
         };
     }
@@ -487,6 +490,7 @@ public final class JdbcSchemaMigrator {
                   url VARCHAR(2048) NOT NULL,
                   transport VARCHAR(64) NOT NULL,
                   auth_type VARCHAR(64) NOT NULL DEFAULT 'open',
+                  gateway_mode VARCHAR(32) NOT NULL DEFAULT 'catalog',
                   oauth_config_enc TEXT,
                   enabled BOOLEAN NOT NULL,
                   visibility VARCHAR(16) NOT NULL,

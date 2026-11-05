@@ -9,9 +9,18 @@ package icu.funkye.clever.registry;
  */
 public record GatewayPreviewMetadata(String id, String name, boolean enabled,
                                      Visibility visibility, String teamId,
-                                     String ownerId, long version) {
+                                     String ownerId, long version, GatewayMode mode) {
+    public GatewayPreviewMetadata(String id, String name, boolean enabled,
+                                  Visibility visibility, String teamId,
+                                  String ownerId, long version) {
+        this(id, name, enabled, visibility, teamId, ownerId, version, GatewayMode.CATALOG);
+    }
+
+    public GatewayPreviewMetadata {
+        mode = mode == null ? GatewayMode.CATALOG : mode;
+    }
     public static GatewayPreviewMetadata from(GatewayRecord gateway) {
         return new GatewayPreviewMetadata(gateway.id(), gateway.name(), gateway.enabled(),
-                gateway.visibility(), gateway.teamId(), gateway.ownerId(), gateway.version());
+                gateway.visibility(), gateway.teamId(), gateway.ownerId(), gateway.version(), gateway.mode());
     }
 }
