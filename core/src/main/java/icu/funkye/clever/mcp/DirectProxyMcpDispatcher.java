@@ -1,0 +1,208 @@
+package icu.funkye.clever.mcp;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import icu.funkye.clever.auth.PermissionPolicy;
+import icu.funkye.clever.auth.Principal;
+import icu.funkye.clever.mcpapps.McpAppsMetadataNormalizer;
+import icu.funkye.clever.mcpapps.McpAppsPolicy;
+import icu.funkye.clever.registry.GatewayDirectProxySelector;
+import icu.funkye.clever.registry.GatewayMode;
+import icu.funkye.clever.registry.GatewayPreviewMetadata;
+import icu.funkye.clever.registry.GatewayRecord;
+import icu.funkye.clever.registry.RegistryStore;
+import icu.funkye.clever.routing.GatewayRequest;
+import icu.funkye.clever.tasks.TaskCapability;
+import icu.funkye.clever.upstream.McpUpstreamClient;
+import java.util.HashSet;
+import java.util.Objects;
+import java.util.Set;
+
+/**
+ * Opt-in ContextForge-style Direct Proxy for root MCP Tools.
+ * No cached Tool or Virtual Server mapping is consulted. The current upstream
+ * definition is fetched for each invocation so input schemas and the
+ * Mcp-Param header contract remain enforceable rather than trusting arbitrary
+ * caller-supplied parameters.
+ *
+ * Task and input_required results cannot be exposed without a durable
+ * Gateway-scoped lifecycle; synchronous calls only are supported.
+ */
+public final class DirectProxyMcpDispatcher {
+    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final int MAX_PAGES = 8;
+    private static final int MAX_TOOLS = 1_024;
+    private final RegistryStore registry;
+    private final McpUpstreamClient upstream;
+    private final McpAppsPolicy mcpApps;
+    private final boolean enabled;
+
+    public DirectProxyMcpDispatcher(RegistryStore registry, McpUpstreamClient upstream,
+                                    McpAppsPolicy mcpApps, boolean enabled) {
+        this.registry = registry;
+        this.upstream = upstream;
+        this.mcpApps = Objects.requireNonNull(mcpApps, "mcpApps");
+        this.enabled = enabled;
+    }
+
+    public boolean selected(GatewayRequest request) throws McpServiceException {
+        try {
+            return request != null && GatewayDirectProxySelector.selectorId(request) != null;
+        } catch (IllegalArgumentException invalid) {
+            throw new McpServiceException(-32602, "Invalid direct-proxy Gateway selector");
+        }
+    }
+
+    public ArrayNode listTools(GatewayRequest request, boolean scoped) throws Exception {
+        Target target = resolve(request, "tools.read", scoped);
+        return fetchTools(target, request, "tools.read");
+    }
+
+    public JsonNode callTool(String name, JsonNode params, GatewayRequest request,
+                             boolean scoped) throws Exception {
+        if (name == null || name.isBlank() || params == null || !params.isObject()) {
+            throw new McpServiceException(-32602, "Direct-proxy tools/call params are invalid");
+        }
+        JsonNode rawArguments = params.get("arguments");
+        if (rawArguments != null && !rawArguments.isNull() && !rawArguments.isObject()) {
+            throw new McpServiceException(-32602, "tools/call arguments must be an object");
+        }
+        JsonNode extensions = params.path("_meta")
+                .path("io.modelcontextprotocol/clientCapabilities").path("extensions");
+        if (extensions.isObject() && extensions.has(TaskCapability.EXTENSION_ID)) {
+            throw new McpServiceException(-32601, "Direct-proxy asynchronous Tasks are not enabled");
+        }
+
+        Target target = resolve(request, "tools.execute", scoped);
+        ArrayNode definitions = fetchTools(target, request, "tools.execute");
+        ObjectNode definition = null;
+        for (JsonNode entry : definitions) {
+            if (name.equals(entry.path("name").asText())) {
+                definition = (ObjectNode) entry;
+                break;
+            }
+        }
+        if (definition == null) throw new McpServiceException(-32601, "Unknown Tool");
+        JsonNode arguments = rawArguments == null || rawArguments.isNull()
+                ? JSON.createObjectNode() : rawArguments;
+        McpHeaderCodec.validateToolCall(definition, arguments, request);
+        RegistryMcpGatewayService.validateGeneratedToolArguments(
+                definition, arguments, "Direct-proxy");
+        GatewayRequest trustedHeaders = McpHeaderCodec.prepareModelToolCall(
+                definition, arguments, request);
+        ObjectNode forwarded = ((ObjectNode) params).deepCopy();
+        forwarded.put("name", name);
+        forwarded.set("arguments", arguments.deepCopy());
+
+        check(target, trustedHeaders, "tools.execute");
+        JsonNode result = upstream.invoke(target.gateway(), "tools/call", name,
+                forwarded, trustedHeaders, target.metadata().teamId(),
+                () -> check(target, trustedHeaders, "tools.execute"));
+        if ("task".equals(result.path("resultType").asText())) {
+            // Never return a taskId that the Clever Tasks API cannot resolve.
+            JsonNode taskId = result.get("taskId");
+            if (taskId != null && taskId.isTextual()) {
+                ObjectNode cancel = JSON.createObjectNode().put("taskId", taskId.asText());
+                try {
+                    check(target, trustedHeaders, "tools.execute");
+                    upstream.invoke(target.gateway(), "tasks/cancel", null, cancel,
+                            trustedHeaders, target.metadata().teamId(),
+                            () -> check(target, trustedHeaders, "tools.execute"));
+                } catch (Exception ignored) {
+                    // Best effort cleanup; never leak task IDs, tokens or backend internals.
+                }
+            }
+            throw new McpServiceException(-32603, "Direct-proxy asynchronous Tasks are not enabled");
+        }
+        if (!"complete".equals(result.path("resultType").asText())) {
+            throw new McpServiceException(-32603,
+                    "Direct-proxy interactive Tool results are not enabled");
+        }
+        return result;
+    }
+
+    private ArrayNode fetchTools(Target target, GatewayRequest request, String permission)
+            throws Exception {
+        ArrayNode result = JSON.createArrayNode();
+        Set<String> names = new HashSet<>();
+        Set<String> cursors = new HashSet<>();
+        String cursor = null;
+        for (int pageNumber = 0; pageNumber < MAX_PAGES; pageNumber++) {
+            ObjectNode params = JSON.createObjectNode();
+            if (cursor != null) params.put("cursor", cursor);
+            check(target, request, permission);
+            JsonNode response = upstream.invoke(target.gateway(), "tools/list", null,
+                    params, request, target.metadata().teamId(),
+                    () -> check(target, request, permission));
+            if (!"complete".equals(response.path("resultType").asText())
+                    || !response.path("tools").isArray()) {
+                throw new McpServiceException(-32603, "Invalid direct-proxy Tool listing");
+            }
+            for (JsonNode tool : response.path("tools")) {
+                if (!tool.isObject() || !tool.path("name").isTextual()
+                        || tool.path("name").asText().isBlank()
+                        || !tool.path("inputSchema").isObject()
+                        || !McpHeaderCodec.validToolDefinition(tool)
+                        || !names.add(tool.path("name").asText())) {
+                    throw new McpServiceException(-32603,
+                            "Invalid or ambiguous direct-proxy Tool definition");
+                }
+                if (names.size() > MAX_TOOLS) {
+                    throw new McpServiceException(-32001,
+                            "Direct-proxy Tool catalog exceeds per-request limit");
+                }
+                JsonNode extension = McpAppsMetadataNormalizer.normalize(
+                        tool.get("extensionMetadata"), tool.get("_meta"));
+                if (!mcpApps.enabled() || mcpApps.modelVisible(extension)) {
+                    result.add(tool.deepCopy());
+                }
+            }
+            JsonNode next = response.get("nextCursor");
+            if (next == null || next.isNull()) return result;
+            if (!next.isTextual() || next.asText().isBlank()
+                    || !cursors.add(next.asText())) {
+                throw new McpServiceException(-32603, "Invalid direct-proxy Tool cursor");
+            }
+            cursor = next.asText();
+        }
+        throw new McpServiceException(-32001,
+                "Direct-proxy Tool catalog exceeds per-request pagination limit");
+    }
+
+    private Target resolve(GatewayRequest request, String permission, boolean scoped)
+            throws Exception {
+        if (!enabled || upstream == null || registry == null) {
+            throw new McpServiceException(-32601, "Direct Proxy is disabled");
+        }
+        GatewayPreviewMetadata metadata = GatewayDirectProxySelector.authorized(
+                registry, request, request.principal(), permission, scoped)
+                .orElseThrow(() -> new McpServiceException(-32601, "Unknown Tool Gateway"));
+        GatewayRecord gateway = registry.getGateway(metadata.id()).orElse(null);
+        if (gateway == null || !metadata.equals(GatewayPreviewMetadata.from(gateway))) {
+            throw new McpServiceException(-32003,
+                    "Direct-proxy Gateway changed during invocation");
+        }
+        return new Target(metadata, gateway);
+    }
+
+    private void check(Target target, GatewayRequest request, String permission)
+            throws Exception {
+        GatewayPreviewMetadata current = registry.getGatewayPreviewMetadata(target.metadata().id())
+                .orElse(null);
+        Principal principal = request.principal();
+        if (current == null || !current.equals(target.metadata()) || !current.enabled()
+                || current.mode() != GatewayMode.DIRECT_PROXY
+                || !principal.authenticated() || !principal.hasPermission(permission)
+                || !PermissionPolicy.can(principal, permission,
+                        current.visibility(), current.teamId(), current.ownerId())
+                || (principal.workloadIdentity() != null
+                        && !principal.workloadIdentity().unrestrictedServers())) {
+            throw new McpServiceException(-32003,
+                    "Direct-proxy Gateway changed during invocation");
+        }
+    }
+
+    private record Target(GatewayPreviewMetadata metadata, GatewayRecord gateway) {}
+}
