@@ -47,11 +47,15 @@ registered children and their Virtual Server associations.
 The shared `GatewayDirectProxySelector` provides strict singleton header
 parsing and a credential-free Gateway authorization preflight. It rejects
 disabled, non-direct-proxy, private-nonowner, permissionless, Server-scoped
-and workload-limited selectors. **Both live `tools/call` and Preview still
-reject selector-based dispatch**: there is no false preview success and
-no fallback to a colliding registered Tool. Executable direct-proxy
-calls, dynamic listing, OAuth propagation semantics and Tasks binding are
-not yet implemented; do not classify this as complete v1.0.11 parity.
+and workload-limited selectors. Preview still rejects selector-based dispatch, without upstream calls.
+Live root-MCP `tools/list` and synchronous `tools/call` now support
+explicit Gateway selection only with `CLEVER_DIRECT_PROXY_ENABLED=true`.
+Unlike ContextForge's validation bypass, Clever performs bounded live Tool
+discovery, input-schema and header validation, and pre-dispatch Gateway
+version/RBAC checks; invalid or inaccessible selectors never fall back
+to the regular catalog. This is intentionally **partial parity**:
+Gateway-scoped Tasks, interactive results, Virtual Server routes and
+AppBridge direct-proxy execution remain disabled.
 Catalog federated tools now revalidate their authoritative Tool, credential-free
 Gateway metadata, and (when scoped) current Virtual Server before credential
 hydration and immediately before each HTTP send, including OAuth 401

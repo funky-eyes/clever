@@ -134,14 +134,22 @@ export/import preserves the same field (missing legacy exports default to
 to prevent stale catalog entities or Virtual Server associations. New direct-proxy registrations do not perform automatic
 catalog discovery, and manual refresh does not populate a snapshot.
 
-**Direct Proxy execution is not enabled in this phase.** Both Preview and live
-`tools/call` explicitly reject `X-Context-Forge-Gateway-Id` rather than
-silently invoking a colliding registered Tool. The shared selector preflight
-handles duplicated/malformed headers and validates the current non-secret
-Gateway authorization projection, including mode, enabled state, owner,
-team-scoped permission, Server scope and workload boundaries. Enabling
-direct-proxy dynamic Tool invocation requires a separate shared routing
-implementation and Tasks lifecycle policy. Federated catalog Tools now
+**Direct Proxy execution is disabled by default.** Set
+`CLEVER_DIRECT_PROXY_ENABLED=true` to explicitly enable Gateway-ID selected
+root-MCP `tools/list` and synchronous `tools/call` on `/mcp`.
+The selected registration must have `gateway_mode=direct_proxy` and current
+Gateway-level permission/visibility; scoped Virtual Server and AppBridge
+endpoints remain excluded. Tool definitions come from bounded, paginated live
+upstream `tools/list` discovery (at most 8 pages / 1,024 Tools per request).
+Each call validates the current inputSchema and SEP-2243 parameter headers
+before dispatch; this adds upstream discovery latency versus the ContextForge
+bypass mode. A fresh Gateway metadata fence runs before credential hydration,
+before every network attempt and again before any OAuth 401 retry.
+The upstream response must be synchronous: Direct Proxy Tasks and interactive
+input_required remain unsupported until durable task binding exists.
+An explicit invalid/unauthorized selector never falls back to cached Tools.
+Preview remains read-only and does not perform upstream discovery.
+Federated catalog Tools now
 recheck current Tool, Gateway and Virtual Server scope at the post-plugin
 pre-credential boundary and at each HTTP send attempt, including a token
 exchange 401 retry; revoked registrations fail closed before network I/O.
