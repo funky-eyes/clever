@@ -75,6 +75,8 @@ class DirectProxyMcpDispatcherTest {
             String method = request.path("method").asText();
             ObjectNode result = JSON.createObjectNode().put("resultType", "complete");
             if ("tools/list".equals(method)) {
+                result.put("ttlMs", 0);
+                result.put("cacheScope", "private");
                 listCalls.incrementAndGet();
                 var tools = result.putArray("tools");
                 if (request.path("params").has("cursor")) {
@@ -184,6 +186,8 @@ class DirectProxyMcpDispatcherTest {
                 GatewayRecord old = current.get();
                 current.set(changed(old, old.visibility(), old.ownerId(), false));
                 ObjectNode response = JSON.createObjectNode().put("resultType", "complete");
+                response.put("ttlMs", 0);
+                response.put("cacheScope", "private");
                 response.putArray("tools").addObject().put("name", "echo")
                         .set("inputSchema", JSON.createObjectNode().put("type", "object"));
                 return response;

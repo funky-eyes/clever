@@ -239,10 +239,12 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
     @Override
     public ArrayNode listTools(GatewayRequest request) throws Exception {
         ArrayNode result = JSON.createArrayNode();
-        requirePermission(request.principal(), "tools.read");
         if (directProxy.selected(request)) {
+            // Gateway-level RBAC can grant tools.read within one team even
+            // when the caller has no global tools.read permission.
             return directProxy.listTools(request, serverScope != null);
         }
+        requirePermission(request.principal(), "tools.read");
         Map<String, GatewayRecord> enabledGateways = enabledGateways();
         for (ToolRecord tool : store.listTools()) {
             if (!tool.enabled()) continue;
@@ -371,7 +373,6 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
 
     private JsonNode callToolForAudience(String name, JsonNode params, GatewayRequest request, ToolAudience audience)
             throws Exception {
-        requirePermission(request.principal(), "tools.execute");
         // A selected Gateway has no persistent Tool snapshot: resolve and
         // validate its current upstream schema, then invoke with a fresh
         // version-bound permission fence at each HTTP send/retry.
@@ -382,6 +383,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
             }
             return directProxy.callTool(name, params, request, serverScope != null);
         }
+        requirePermission(request.principal(), "tools.execute");
         if (audience == ToolAudience.APP) requirePermission(request.principal(), "tools.read");
         Map<String, GatewayRecord> enabledGateways = enabledGateways();
         List<ToolRecord> federated = store.findToolsByName(name).stream()

@@ -37,7 +37,7 @@ public final class GatewayDirectProxySelector {
             String permission, boolean serverScoped) throws Exception {
         String id = selectorId(request);
         if (id == null || store == null || principal == null || !principal.authenticated()
-                || !principal.hasPermission(permission) || serverScoped
+                || serverScoped
                 || (principal.workloadIdentity() != null
                         && !principal.workloadIdentity().unrestrictedServers())) {
             return Optional.empty();

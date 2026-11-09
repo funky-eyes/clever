@@ -194,7 +194,7 @@ public final class DirectProxyMcpDispatcher {
         Principal principal = request.principal();
         if (current == null || !current.equals(target.metadata()) || !current.enabled()
                 || current.mode() != GatewayMode.DIRECT_PROXY
-                || !principal.authenticated() || !principal.hasPermission(permission)
+                || !principal.authenticated()
                 || !PermissionPolicy.can(principal, permission,
                         current.visibility(), current.teamId(), current.ownerId())
                 || (principal.workloadIdentity() != null
