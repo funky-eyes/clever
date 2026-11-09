@@ -77,6 +77,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
     private final GrpcMcpToolProvider grpcTools;
     private final McpAppsPolicy mcpApps;
     private final PluginPipeline plugins;
+    private final DirectProxyMcpDispatcher directProxy;
 
     public RegistryMcpGatewayService(RegistryStore store, McpUpstreamClient upstream, TaskStore taskStore) {
         this(store, upstream, taskStore, null, null, null, null, null, null);
@@ -135,6 +136,17 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
                                      A2AAgentStore a2aAgents, A2AExecutor a2aExecutor,
                                      PlatformRuntimeMetrics metrics, GrpcMcpToolProvider grpcTools,
                                      McpAppsPolicy mcpApps, PluginPipeline plugins) {
+        this(store, upstream, taskStore, serverStore, serverScope, localCatalog, localToolExecutor,
+                a2aAgents, a2aExecutor, metrics, grpcTools, mcpApps, plugins, false);
+    }
+
+    public RegistryMcpGatewayService(RegistryStore store, McpUpstreamClient upstream, TaskStore taskStore,
+                                     ServerStore serverStore, ServerRecord serverScope,
+                                     LocalCatalogStore localCatalog, LocalToolExecutor localToolExecutor,
+                                     A2AAgentStore a2aAgents, A2AExecutor a2aExecutor,
+                                     PlatformRuntimeMetrics metrics, GrpcMcpToolProvider grpcTools,
+                                     McpAppsPolicy mcpApps, PluginPipeline plugins,
+                                     boolean directProxyEnabled) {
         this.store = store;
         this.upstream = upstream;
         this.tasks = new TaskProxyService(store, taskStore, upstream, serverStore, metrics);
@@ -148,6 +160,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         this.grpcTools = grpcTools;
         this.mcpApps = java.util.Objects.requireNonNull(mcpApps, "mcpApps");
         this.plugins = java.util.Objects.requireNonNull(plugins, "plugins");
+        this.directProxy = new DirectProxyMcpDispatcher(store, upstream, mcpApps, directProxyEnabled);
     }
 
     @Override
@@ -206,6 +219,14 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
 
     @Override
     public ObjectNode capabilities(GatewayRequest request) {
+        // A selected Direct Proxy Gateway is a Tool-only protocol surface.
+        // Never advertise local Tasks, prompts or resources for its selector.
+        if (request != null
+                && !request.headerValues(GatewayDirectProxySelector.HEADER).isEmpty()) {
+            ObjectNode selected = JSON.createObjectNode();
+            selected.putObject("tools").put("listChanged", true);
+            return selected;
+        }
         ObjectNode capabilities = capabilities();
         Principal principal = request == null ? null : request.principal();
         if (mcpApps.enabled() && principal != null && principal.authenticated()
@@ -219,6 +240,9 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
     public ArrayNode listTools(GatewayRequest request) throws Exception {
         ArrayNode result = JSON.createArrayNode();
         requirePermission(request.principal(), "tools.read");
+        if (directProxy.selected(request)) {
+            return directProxy.listTools(request, serverScope != null);
+        }
         Map<String, GatewayRecord> enabledGateways = enabledGateways();
         for (ToolRecord tool : store.listTools()) {
             if (!tool.enabled()) continue;
@@ -348,15 +372,15 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
     private JsonNode callToolForAudience(String name, JsonNode params, GatewayRequest request, ToolAudience audience)
             throws Exception {
         requirePermission(request.principal(), "tools.execute");
-        // Fail closed: never discard an explicit direct-proxy selector and
-        // silently invoke a similarly named registered Tool.
-        try {
-            if (GatewayDirectProxySelector.selectorId(request) != null) {
+        // A selected Gateway has no persistent Tool snapshot: resolve and
+        // validate its current upstream schema, then invoke with a fresh
+        // version-bound permission fence at each HTTP send/retry.
+        if (directProxy.selected(request)) {
+            if (audience != ToolAudience.MODEL) {
                 throw new McpServiceException(-32601,
-                        "Direct-proxy tools/call is not enabled in this release");
+                        "Direct Proxy is unavailable to MCP Apps");
             }
-        } catch (IllegalArgumentException malformedSelector) {
-            throw new McpServiceException(-32602, "Invalid direct-proxy Gateway selector");
+            return directProxy.callTool(name, params, request, serverScope != null);
         }
         if (audience == ToolAudience.APP) requirePermission(request.principal(), "tools.read");
         Map<String, GatewayRecord> enabledGateways = enabledGateways();

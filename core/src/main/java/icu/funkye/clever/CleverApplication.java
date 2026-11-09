@@ -61,6 +61,7 @@ import icu.funkye.clever.localcatalog.LocalToolPreviewApi;
 import icu.funkye.clever.localcatalog.JqWorkerMain;
 import icu.funkye.clever.management.ManagementApi;
 import icu.funkye.clever.mcp.RegistryMcpGatewayService;
+import icu.funkye.clever.mcp.DirectProxySettings;
 import icu.funkye.clever.mcp.McpGatewayHandler;
 import icu.funkye.clever.mcpapps.AppBridgeApi;
 import icu.funkye.clever.mcpapps.AppBridgeSessionCleanupService;
@@ -240,7 +241,8 @@ public final class CleverApplication {
         router.post("/mcp", new McpGatewayHandler(
                 new AuditedMcpGatewayService(
                         new RegistryMcpGatewayService(store, upstream, taskStore, serverStore, null, localCatalog,
-                                localToolExecutor, a2aAgents, a2aExecutor, platformMetrics, grpcTools, mcpAppsPolicy, pluginPipeline),
+                                localToolExecutor, a2aAgents, a2aExecutor, platformMetrics, grpcTools, mcpAppsPolicy,
+                                pluginPipeline, DirectProxySettings.fromSystem().enabled()),
                         dataPlaneAudit, null),
                 auth, config.authRequired(), subscriptions, null, platformMetrics, pluginPipeline));
         router.post("/servers/{id}/mcp", new VirtualServerMcpHandler(
