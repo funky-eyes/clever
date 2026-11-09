@@ -54,7 +54,7 @@ class DirectProxyMcpDispatcherTest {
                 .hasMessageContaining("Direct Proxy is disabled");
         assertThatThrownBy(() -> disabled.callTool("echo", parameters(), selected))
                 .isInstanceOf(McpServiceException.class)
-                .hasMessageContaining("Direct Proxy is disabled");
+                .hasMessageContaining("Direct-proxy tools/call is not enabled");
         assertThat(secretsRead).hasValue(0);
 
         GatewayRequest duplicate = request(Map.of(HEADER, List.of("direct-1", "other")));

@@ -36,8 +36,10 @@ public final class GatewayDirectProxySelector {
             RegistryStore store, GatewayRequest request, Principal principal,
             String permission, boolean serverScoped) throws Exception {
         String id = selectorId(request);
+        // hasPermission is the coarse gate across global AND team grants;
+        // the following PermissionPolicy.can checks this exact Gateway team.
         if (id == null || store == null || principal == null || !principal.authenticated()
-                || serverScoped
+                || !principal.hasPermission(permission) || serverScoped
                 || (principal.workloadIdentity() != null
                         && !principal.workloadIdentity().unrestrictedServers())) {
             return Optional.empty();

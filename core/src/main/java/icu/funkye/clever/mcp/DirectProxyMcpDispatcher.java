@@ -75,6 +75,12 @@ public final class DirectProxyMcpDispatcher {
             throw new McpServiceException(-32601, "Direct-proxy asynchronous Tasks are not enabled");
         }
 
+        // Preserve the pre-opt-in tools/call error contract for existing MCP
+        // clients while still refusing to dispatch to any cached Tool.
+        if (!enabled) {
+            throw new McpServiceException(-32601,
+                    "Direct-proxy tools/call is not enabled in this release");
+        }
         Target target = resolve(request, "tools.execute", scoped);
         ArrayNode definitions = fetchTools(target, request, "tools.execute");
         ObjectNode definition = null;
@@ -194,7 +200,7 @@ public final class DirectProxyMcpDispatcher {
         Principal principal = request.principal();
         if (current == null || !current.equals(target.metadata()) || !current.enabled()
                 || current.mode() != GatewayMode.DIRECT_PROXY
-                || !principal.authenticated()
+                || !principal.authenticated() || !principal.hasPermission(permission)
                 || !PermissionPolicy.can(principal, permission,
                         current.visibility(), current.teamId(), current.ownerId())
                 || (principal.workloadIdentity() != null
