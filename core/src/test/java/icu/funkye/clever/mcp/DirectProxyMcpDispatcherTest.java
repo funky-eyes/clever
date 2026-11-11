@@ -35,6 +35,8 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.ConcurrentHashMap;
+import java.time.Instant;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 
@@ -287,6 +289,92 @@ class DirectProxyMcpDispatcherTest {
     }
 
     @Test
+    void optedInDirectProxyTasksPersistOpaqueHandlesAndRequireExactGatewaySelector() throws Exception {
+        String created = Instant.now().toString();
+        AtomicInteger toolCalls = new AtomicInteger();
+        AtomicInteger polls = new AtomicInteger();
+        AtomicInteger cancellations = new AtomicInteger();
+        try (Backend backend = new Backend((request, exchange) -> {
+            String method = request.path("method").asText();
+            ObjectNode result = JSON.createObjectNode().put("resultType", "complete");
+            switch (method) {
+                case "tools/list" -> {
+                    result.put("ttlMs", 0).put("cacheScope", "private");
+                    result.putArray("tools").addObject().put("name", "async")
+                            .set("inputSchema", JSON.createObjectNode().put("type", "object"));
+                }
+                case "tools/call" -> {
+                    toolCalls.incrementAndGet();
+                    result.put("resultType", "task").put("taskId", "backend-task-secret-1")
+                            .put("status", "working").put("createdAt", created)
+                            .put("lastUpdatedAt", created).put("ttlMs", 600_000L);
+                }
+                case "tasks/get" -> {
+                    polls.incrementAndGet();
+                    assertThat(request.path("params").path("taskId").asText())
+                            .isEqualTo("backend-task-secret-1");
+                    result.put("taskId", "backend-task-secret-1").put("status", "working")
+                            .put("createdAt", created).put("lastUpdatedAt", created)
+                            .put("ttlMs", 600_000L);
+                }
+                case "tasks/cancel" -> {
+                    cancellations.incrementAndGet();
+                    assertThat(request.path("params").path("taskId").asText())
+                            .isEqualTo("backend-task-secret-1");
+                }
+                default -> throw new IllegalStateException("Unexpected MCP method: " + method);
+            }
+            return result;
+        })) {
+            AtomicReference<GatewayRecord> gateway = new AtomicReference<>(gateway(backend.url()));
+            DurableTaskStore stored = new DurableTaskStore();
+            RegistryMcpGatewayService service = new RegistryMcpGatewayService(
+                    registry(gateway, new AtomicInteger()), upstream(), stored,
+                    null, null, null, null, null, null,
+                    PlatformRuntimeMetrics.disabled(), null, new McpAppsPolicy(false),
+                    PluginPipeline.disabled(), true, true);
+            GatewayRequest selected = request(Map.of(HEADER, List.of("direct-1")));
+            assertThat(service.capabilities(selected).path("extensions")
+                    .has("io.modelcontextprotocol/tasks")).isTrue();
+            ObjectNode call = JSON.createObjectNode().put("name", "async");
+            call.putObject("arguments");
+            putTasksCapability(call);
+            JsonNode task = service.callTool("async", call, selected);
+            String opaqueId = task.path("taskId").asText();
+            assertThat(task.path("resultType").asText()).isEqualTo("task");
+            assertThat(opaqueId).isNotBlank().isNotEqualTo("backend-task-secret-1");
+            assertThat(stored.get(opaqueId)).isPresent();
+            assertThat(toolCalls).hasValue(1);
+
+            ObjectNode query = JSON.createObjectNode().put("taskId", opaqueId);
+            putTasksCapability(query);
+            assertThat(service.getTask(query, selected).path("taskId").asText()).isEqualTo(opaqueId);
+            assertThat(polls).hasValue(1);
+            assertThat(service.cancelTask(query, selected).path("resultType").asText())
+                    .isEqualTo("complete");
+            assertThat(cancellations).hasValue(1);
+
+            assertThatThrownBy(() -> service.getTask(query, request(Map.of())))
+                    .isInstanceOf(McpServiceException.class).hasMessage("Task not found");
+            assertThatThrownBy(() -> service.getTask(query,
+                    request(Map.of(HEADER, List.of("other-gateway")))))
+                    .isInstanceOf(McpServiceException.class);
+            assertThat(polls).hasValue(1);
+            GatewayRecord current = gateway.get();
+            gateway.set(changed(current, current.visibility(), current.ownerId(), false));
+            assertThatThrownBy(() -> service.getTask(query, selected))
+                    .isInstanceOf(McpServiceException.class);
+            assertThat(polls).hasValue(1);
+        }
+    }
+
+    private static void putTasksCapability(ObjectNode params) {
+        params.putObject("_meta")
+                .putObject("io.modelcontextprotocol/clientCapabilities")
+                .putObject("extensions").putObject("io.modelcontextprotocol/tasks");
+    }
+
+    @Test
     void tasksCapabilityIsRejectedBeforeAnyUpstreamCall() throws Exception {
         AtomicReference<GatewayRecord> current = new AtomicReference<>(gateway("http://127.0.0.1:1/mcp"));
         RegistryMcpGatewayService service = service(registry(current, new AtomicInteger()),
@@ -364,6 +452,22 @@ class DirectProxyMcpDispatcherTest {
                 http, Duration.ofSeconds(5), 64 * 1024, 0, policy);
         return UpstreamTestAccess.mcpClient(http, Duration.ofSeconds(5), 64 * 1024,
                 policy, oauth, PlatformRuntimeMetrics.disabled(), TelemetryTracer.disabled());
+    }
+
+    /** Persists Tasks across Dispatcher instances through the same TaskStore contract as JDBC. */
+    private static final class DurableTaskStore implements TaskStore {
+        private final java.util.Map<String, TaskBinding> bindings = new ConcurrentHashMap<>();
+        @Override public TaskBinding create(TaskBinding value) {
+            bindings.put(value.id(), value);
+            return value;
+        }
+        @Override public Optional<TaskBinding> get(String id) { return Optional.ofNullable(bindings.get(id)); }
+        @Override public boolean delete(String id) { return bindings.remove(id) != null; }
+        @Override public boolean acquirePollLease(String id, String owner, long until, long now) { return false; }
+        @Override public void updateRuntimeHints(String id, Long expiresAt, Long interval, long now) {}
+        @Override public void completePoll(String id, String owner, Long next, long now) {}
+        @Override public void failPoll(String id, String owner, Long next, long now) {}
+        @Override public void updateStatusFingerprint(String id, String fingerprint, long now) {}
     }
 
     private static TaskStore unavailableTasks() {
