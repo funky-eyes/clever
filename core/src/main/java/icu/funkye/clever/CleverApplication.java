@@ -236,13 +236,14 @@ public final class CleverApplication {
         Router router = new Router(platformMetrics, telemetry, pluginPipeline);
         router.get("/health", request -> GatewayResponse.json(200,
                 "{\"status\":\"UP\",\"name\":\"clever\",\"protocol\":\"2026-07-28\"}"));
+        DirectProxySettings directProxySettings = DirectProxySettings.fromSystem();
         router.get("/", request -> GatewayResponse.redirect("/console/"));
         router.getPrefix("/console/", request -> GatewayResponse.classpathAsset(request.path(), "/static/"));
         router.post("/mcp", new McpGatewayHandler(
                 new AuditedMcpGatewayService(
                         new RegistryMcpGatewayService(store, upstream, taskStore, serverStore, null, localCatalog,
                                 localToolExecutor, a2aAgents, a2aExecutor, platformMetrics, grpcTools, mcpAppsPolicy,
-                                pluginPipeline, DirectProxySettings.fromSystem().enabled()),
+                                pluginPipeline, directProxySettings.enabled(), directProxySettings.tasksEnabled()),
                         dataPlaneAudit, null),
                 auth, config.authRequired(), subscriptions, null, platformMetrics, pluginPipeline));
         router.post("/servers/{id}/mcp", new VirtualServerMcpHandler(

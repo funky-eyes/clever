@@ -147,6 +147,17 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
                                      PlatformRuntimeMetrics metrics, GrpcMcpToolProvider grpcTools,
                                      McpAppsPolicy mcpApps, PluginPipeline plugins,
                                      boolean directProxyEnabled) {
+        this(store, upstream, taskStore, serverStore, serverScope, localCatalog, localToolExecutor,
+                a2aAgents, a2aExecutor, metrics, grpcTools, mcpApps, plugins, directProxyEnabled, false);
+    }
+
+    public RegistryMcpGatewayService(RegistryStore store, McpUpstreamClient upstream, TaskStore taskStore,
+                                     ServerStore serverStore, ServerRecord serverScope,
+                                     LocalCatalogStore localCatalog, LocalToolExecutor localToolExecutor,
+                                     A2AAgentStore a2aAgents, A2AExecutor a2aExecutor,
+                                     PlatformRuntimeMetrics metrics, GrpcMcpToolProvider grpcTools,
+                                     McpAppsPolicy mcpApps, PluginPipeline plugins,
+                                     boolean directProxyEnabled, boolean directProxyTasksEnabled) {
         this.store = store;
         this.upstream = upstream;
         this.tasks = new TaskProxyService(store, taskStore, upstream, serverStore, metrics);
@@ -160,7 +171,8 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         this.grpcTools = grpcTools;
         this.mcpApps = java.util.Objects.requireNonNull(mcpApps, "mcpApps");
         this.plugins = java.util.Objects.requireNonNull(plugins, "plugins");
-        this.directProxy = new DirectProxyMcpDispatcher(store, upstream, mcpApps, directProxyEnabled);
+        this.directProxy = new DirectProxyMcpDispatcher(store, upstream, mcpApps, directProxyEnabled,
+                directProxyTasksEnabled && tasksAvailable ? tasks : null);
     }
 
     @Override
@@ -225,6 +237,9 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
                 && !request.headerValues(GatewayDirectProxySelector.HEADER).isEmpty()) {
             ObjectNode selected = JSON.createObjectNode();
             selected.putObject("tools").put("listChanged", true);
+            if (serverScope == null && directProxy.tasksSupported()) {
+                selected.withObject("extensions").putObject(TaskCapability.EXTENSION_ID);
+            }
             return selected;
         }
         ObjectNode capabilities = capabilities();
@@ -914,9 +929,21 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         return new ResolvedResource(federated.isEmpty() ? null : federated.getFirst(), local.orElse(null));
     }
 
-    @Override public JsonNode getTask(JsonNode params, GatewayRequest request) throws Exception { requireTasksAvailable(); return tasks.get(params, request, serverScopeId()); }
-    @Override public JsonNode updateTask(JsonNode params, GatewayRequest request) throws Exception { requireTasksAvailable(); return tasks.update(params, request, serverScopeId()); }
-    @Override public JsonNode cancelTask(JsonNode params, GatewayRequest request) throws Exception { requireTasksAvailable(); return tasks.cancel(params, request, serverScopeId()); }
+    @Override public JsonNode getTask(JsonNode params, GatewayRequest request) throws Exception {
+        if (directProxy.selected(request)) return directProxy.getTask("tasks/get", params, request, serverScope != null);
+        requireTasksAvailable();
+        return tasks.get(params, request, serverScopeId());
+    }
+    @Override public JsonNode updateTask(JsonNode params, GatewayRequest request) throws Exception {
+        if (directProxy.selected(request)) return directProxy.getTask("tasks/update", params, request, serverScope != null);
+        requireTasksAvailable();
+        return tasks.update(params, request, serverScopeId());
+    }
+    @Override public JsonNode cancelTask(JsonNode params, GatewayRequest request) throws Exception {
+        if (directProxy.selected(request)) return directProxy.getTask("tasks/cancel", params, request, serverScope != null);
+        requireTasksAvailable();
+        return tasks.cancel(params, request, serverScopeId());
+    }
 
     private JsonNode readLocalResource(LocalResourceRecord resource) {
         ObjectNode result = JSON.createObjectNode();

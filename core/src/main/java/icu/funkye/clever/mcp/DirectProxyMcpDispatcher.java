@@ -15,6 +15,8 @@ import icu.funkye.clever.registry.GatewayRecord;
 import icu.funkye.clever.registry.RegistryStore;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.tasks.TaskCapability;
+import icu.funkye.clever.tasks.TaskBinding;
+import icu.funkye.clever.tasks.TaskProxyService;
 import icu.funkye.clever.upstream.McpUpstreamClient;
 import java.util.HashSet;
 import java.util.Objects;
@@ -38,14 +40,23 @@ public final class DirectProxyMcpDispatcher {
     private final McpUpstreamClient upstream;
     private final McpAppsPolicy mcpApps;
     private final boolean enabled;
+    private final TaskProxyService tasks;
 
     public DirectProxyMcpDispatcher(RegistryStore registry, McpUpstreamClient upstream,
                                     McpAppsPolicy mcpApps, boolean enabled) {
+        this(registry, upstream, mcpApps, enabled, null);
+    }
+
+    public DirectProxyMcpDispatcher(RegistryStore registry, McpUpstreamClient upstream,
+                                    McpAppsPolicy mcpApps, boolean enabled, TaskProxyService tasks) {
         this.registry = registry;
         this.upstream = upstream;
         this.mcpApps = Objects.requireNonNull(mcpApps, "mcpApps");
         this.enabled = enabled;
+        this.tasks = tasks;
     }
+
+    public boolean tasksSupported() { return enabled && tasks != null; }
 
     public boolean selected(GatewayRequest request) throws McpServiceException {
         try {
@@ -72,7 +83,10 @@ public final class DirectProxyMcpDispatcher {
         JsonNode extensions = params.path("_meta")
                 .path("io.modelcontextprotocol/clientCapabilities").path("extensions");
         if (extensions.isObject() && extensions.has(TaskCapability.EXTENSION_ID)) {
-            throw new McpServiceException(-32601, "Direct-proxy asynchronous Tasks are not enabled");
+            TaskCapability.require(params);
+            if (!tasksSupported()) {
+                throw new McpServiceException(-32601, "Direct-proxy asynchronous Tasks are not enabled");
+            }
         }
 
         // Preserve the pre-opt-in tools/call error contract for existing MCP
@@ -107,6 +121,22 @@ public final class DirectProxyMcpDispatcher {
                 forwarded, trustedHeaders, target.metadata().teamId(),
                 () -> check(target, trustedHeaders, "tools.execute"));
         if ("task".equals(result.path("resultType").asText())) {
+            if (tasksSupported() && TaskCapability.declared(params)) {
+                check(target, trustedHeaders, "tools.execute");
+                JsonNode bound = tasks.bindDirectGatewayToolTask(
+                        target.gateway(), name, result, params, trustedHeaders);
+                try {
+                    // Revoke racing with persistence must remove the local
+                    // capability handle before it can ever reach the client.
+                    check(target, trustedHeaders, "tools.execute");
+                    return bound;
+                } catch (Exception | Error failed) {
+                    try { tasks.discardBoundTaskIfPresent(bound); } catch (Exception ignored) {
+                        // Never mask the authorization failure with cleanup details.
+                    }
+                    throw failed;
+                }
+            }
             // Never return a taskId that the Clever Tasks API cannot resolve.
             JsonNode taskId = result.get("taskId");
             if (taskId != null && taskId.isTextual()) {
@@ -130,6 +160,32 @@ public final class DirectProxyMcpDispatcher {
                     "Direct-proxy interactive Tool results are not enabled");
         }
         return result;
+    }
+
+    /**
+     * Operate only on locally bound Tasks from this selected Gateway. Exact
+     * binding owner, workload, selector and Gateway version are rechecked by
+     * TaskProxyService before each remote attempt and after its response.
+     */
+    public JsonNode getTask(String method, JsonNode params, GatewayRequest request,
+                            boolean scoped) throws Exception {
+        if (!tasksSupported() || scoped) {
+            throw new McpServiceException(-32601, "Direct-proxy Tasks are not enabled");
+        }
+        TaskCapability.require(params);
+        Target target = resolve(request, "tools.execute", scoped);
+        TaskBinding binding = tasks.requireAuthorized(params, request, null);
+        if (!binding.gatewayId().equals(target.metadata().id())
+                || binding.sourceEntityId() != null || binding.sourceEntityVersion() == null
+                || binding.sourceEntityVersion() != target.metadata().version()) {
+            throw new McpServiceException(-32602, "Task not found");
+        }
+        return switch (method) {
+            case "tasks/get" -> tasks.get(params, request, null);
+            case "tasks/update" -> tasks.update(params, request, null);
+            case "tasks/cancel" -> tasks.cancel(params, request, null);
+            default -> throw new McpServiceException(-32601, "Unknown Task method");
+        };
     }
 
     private ArrayNode fetchTools(Target target, GatewayRequest request, String permission)
