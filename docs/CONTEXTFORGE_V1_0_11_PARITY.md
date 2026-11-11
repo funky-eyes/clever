@@ -59,7 +59,10 @@ Gateway-scoped `tasks/get`, `tasks/update` and `tasks/cancel` plus
 Task creation require a second explicit flag
 `CLEVER_DIRECT_PROXY_TASKS_ENABLED=true` and an available encrypted TaskStore.
 Task handles are opaque and permanently bound to the creator/workload,
-Gateway selector and Gateway version; revoked Task access is denied before
+Gateway selector and Gateway version; workload Server-scope narrowing also
+revokes root-Gateway Task access. Independent JDBC service instances sharing
+the same encrypted TaskStore can operate the same opaque handle, subject to
+the same ownership and revocation checks. Revoked Task access is denied before
 upstream retries and after results. Task subscriptions, interactive
 `input_required` results, Virtual Server routes and AppBridge direct-proxy
 execution remain disabled.

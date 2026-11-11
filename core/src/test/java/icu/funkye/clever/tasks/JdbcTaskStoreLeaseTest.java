@@ -238,6 +238,17 @@ class JdbcTaskStoreLeaseTest {
                     .hasMessage("Task not found");
             assertThat(upstreamGet).hasValue(1);
 
+            // A different user with the same workload ID still cannot claim
+            // a Task created by user-1 on another service replica.
+            Principal anotherUser = new Principal("user-2", CredentialType.SESSION,
+                    Set.of("tools.execute"), Map.of(), null, false, null,
+                    new WorkloadIdentity("agent-a", WorkloadKind.AGENT, "agent-a", null));
+            assertThatThrownBy(() -> serviceB.get(
+                    params, selected.withPrincipal(anotherUser), null))
+                    .isInstanceOf(McpServiceException.class)
+                    .hasMessage("Task not found");
+            assertThat(upstreamGet).hasValue(1);
+
             GatewayRequest wrongSelector = selected.withHeaders(
                     Map.of("X-Context-Forge-Gateway-Id", List.of("another-gateway")));
             assertThatThrownBy(() -> serviceB.get(params, wrongSelector, null))

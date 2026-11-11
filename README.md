@@ -154,7 +154,9 @@ and `CLEVER_DIRECT_PROXY_TASKS_ENABLED=true` with an available encrypted
 TaskStore (`CLEVER_ENCRYPTION_KEY`). Remote task IDs are replaced by locally
 persisted opaque handles. `tasks/get`, `tasks/update` and `tasks/cancel`
 require the exact original Gateway selector, creator subject/workload, current
-Gateway RBAC and the bound Gateway version. Each outbound attempt rechecks
+Gateway RBAC and the bound Gateway version. If a workload is later restricted
+to specific Virtual Servers, root Direct Proxy Task access is revoked even
+when its workload ID remains unchanged. Each outbound attempt rechecks
 those constraints; a revocation after the reply blocks disclosure. Failed
 binding attempts best-effort cancel the unbound remote task without exposing
 its ID. Gateway-scoped Task subscriptions are still unavailable.
