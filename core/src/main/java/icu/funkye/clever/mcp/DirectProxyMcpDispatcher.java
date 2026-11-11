@@ -122,6 +122,9 @@ public final class DirectProxyMcpDispatcher {
             }
             throw new McpServiceException(-32603, "Direct-proxy asynchronous Tasks are not enabled");
         }
+        // If access was revoked while upstream executed, the side effect
+        // cannot be undone, but the result must not cross Clever's boundary.
+        check(target, trustedHeaders, "tools.execute");
         if (!"complete".equals(result.path("resultType").asText())) {
             throw new McpServiceException(-32603,
                     "Direct-proxy interactive Tool results are not enabled");
@@ -132,6 +135,7 @@ public final class DirectProxyMcpDispatcher {
     private ArrayNode fetchTools(Target target, GatewayRequest request, String permission)
             throws Exception {
         ArrayNode result = JSON.createArrayNode();
+        DirectProxyCatalogBudget budget = new DirectProxyCatalogBudget();
         Set<String> names = new HashSet<>();
         Set<String> cursors = new HashSet<>();
         String cursor = null;
@@ -142,6 +146,9 @@ public final class DirectProxyMcpDispatcher {
             JsonNode response = upstream.invoke(target.gateway(), "tools/list", null,
                     params, request, target.metadata().teamId(),
                     () -> check(target, request, permission));
+            // The current registration must still be authorized after remote
+            // discovery; never disclose a catalog obtained before revocation.
+            check(target, request, permission);
             if (!"complete".equals(response.path("resultType").asText())
                     || !response.path("tools").isArray()) {
                 throw new McpServiceException(-32603, "Invalid direct-proxy Tool listing");
@@ -159,6 +166,7 @@ public final class DirectProxyMcpDispatcher {
                     throw new McpServiceException(-32001,
                             "Direct-proxy Tool catalog exceeds per-request limit");
                 }
+                budget.include(tool);
                 JsonNode extension = McpAppsMetadataNormalizer.normalize(
                         tool.get("extensionMetadata"), tool.get("_meta"));
                 if (!mcpApps.enabled() || mcpApps.modelVisible(extension)) {
@@ -167,11 +175,10 @@ public final class DirectProxyMcpDispatcher {
             }
             JsonNode next = response.get("nextCursor");
             if (next == null || next.isNull()) return result;
-            if (!next.isTextual() || next.asText().isBlank()
-                    || !cursors.add(next.asText())) {
+            cursor = DirectProxyCatalogBudget.cursor(next);
+            if (!cursors.add(cursor)) {
                 throw new McpServiceException(-32603, "Invalid direct-proxy Tool cursor");
             }
-            cursor = next.asText();
         }
         throw new McpServiceException(-32001,
                 "Direct-proxy Tool catalog exceeds per-request pagination limit");
