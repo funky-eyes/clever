@@ -7,6 +7,21 @@ import org.junit.jupiter.api.Test;
 
 class DirectProxySettingsTest {
     @Test
+    void directProxyTasksRequireAnIndependentExplicitOptIn() {
+        assertThat(new DirectProxySettings(true).tasksEnabled()).isFalse();
+        assertThat(new DirectProxySettings(true, true).tasksEnabled()).isTrue();
+        assertThat(DirectProxySettings.parseTasksEnabled(null)).isFalse();
+        assertThat(DirectProxySettings.parseTasksEnabled(" false ")).isFalse();
+        assertThat(DirectProxySettings.parseTasksEnabled("TRUE")).isTrue();
+        assertThatThrownBy(() -> new DirectProxySettings(false, true))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("requires CLEVER_DIRECT_PROXY_ENABLED");
+        assertThatThrownBy(() -> DirectProxySettings.parseTasksEnabled("yes"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("CLEVER_DIRECT_PROXY_TASKS_ENABLED");
+    }
+
+    @Test
     void defaultIsDisabledAndInvalidEnvironmentIsRejected() {
         assertThat(DirectProxySettings.parseEnabled(null)).isFalse();
         assertThat(DirectProxySettings.parseEnabled("")).isFalse();

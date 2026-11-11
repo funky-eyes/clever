@@ -14,6 +14,7 @@ import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.auth.WorkloadIdentity;
 import icu.funkye.clever.auth.WorkloadKind;
 import icu.funkye.clever.registry.GatewayRecord;
+import icu.funkye.clever.registry.GatewayMode;
 import icu.funkye.clever.registry.RegistryStore;
 import icu.funkye.clever.registry.ToolRecord;
 import icu.funkye.clever.registry.Visibility;
@@ -79,6 +80,72 @@ class TaskProxyServiceBindingCleanupTest {
         assertThat(store.createdBinding.upstreamTaskId()).isEqualTo("upstream-1");
         assertThat(store.createdUpstreamUpdatedAt)
                 .isEqualTo(Instant.parse("2026-08-26T00:00:01Z"));
+    }
+
+    @Test
+    void directProxyTaskHandleRequiresMatchingSelectorOwnerModeAndGatewayVersion() throws Exception {
+        GatewayRecord gateway = new GatewayRecord("g1", "dynamic",
+                "https://example.test/mcp", "streamable-http", "open", null, true,
+                Visibility.PUBLIC, null, null, Map.of(), List.of(),
+                1L, 1L, 7L, 0, 0, 0, GatewayMode.DIRECT_PROXY);
+        RecordingTaskStore store = new RecordingTaskStore();
+        TaskProxyService service = new TaskProxyService(registry(gateway, null), store, null);
+        ObjectNode result = JSON.createObjectNode();
+        result.put("resultType", "task").put("taskId", "upstream-private-1");
+        result.put("status", "working");
+        String created = Instant.now().toString();
+        result.put("createdAt", created).put("lastUpdatedAt", created);
+        result.put("ttlMs", 600_000L);
+        result.put("pollIntervalMs", 500L);
+        ObjectNode callParams = JSON.createObjectNode();
+        callParams.putObject("_meta").putObject("io.modelcontextprotocol/clientCapabilities")
+                .putObject("extensions").putObject(TaskCapability.EXTENSION_ID);
+        GatewayRequest selected = new GatewayRequest("POST", "/mcp", null,
+                Map.of("X-Context-Forge-Gateway-Id", List.of("g1")), new byte[0], null)
+                .withPrincipal(Principal.bootstrap());
+
+        JsonNode rewritten = service.bindDirectGatewayToolTask(gateway, "dynamic-tool",
+                result, callParams, selected);
+        TaskBinding binding = store.createdBinding;
+        assertThat(rewritten.path("taskId").asText()).isEqualTo(binding.id())
+                .isNotEqualTo("upstream-private-1");
+        assertThat(binding.sourceEntityId()).isNull();
+        assertThat(binding.sourceEntityVersion()).isEqualTo(gateway.version());
+        assertThat(binding.gatewayId()).isEqualTo(gateway.id());
+        assertThat(binding.creatorSubject()).isEqualTo(selected.principal().subject());
+        assertThat(binding.sourceName()).isEqualTo("dynamic-tool");
+        assertThat(store.createdUpstreamUpdatedAt).isEqualTo(Instant.parse(created));
+        ObjectNode taskParams = JSON.createObjectNode().put("taskId", binding.id());
+        assertThat(service.requireAuthorized(taskParams, selected, null)).isEqualTo(binding);
+        assertThatThrownBy(() -> service.requireAuthorized(taskParams,
+                new GatewayRequest("POST", "/mcp", null, Map.of(), new byte[0], null)
+                        .withPrincipal(Principal.bootstrap()), null))
+                .isInstanceOf(McpServiceException.class).hasMessage("Task not found");
+        assertThatThrownBy(() -> service.requireAuthorized(taskParams,
+                new GatewayRequest("POST", "/mcp", null,
+                        Map.of("X-Context-Forge-Gateway-Id", List.of("other")),
+                        new byte[0], null).withPrincipal(Principal.bootstrap()), null))
+                .isInstanceOf(McpServiceException.class).hasMessage("Task not found");
+        assertThatThrownBy(() -> service.requireAuthorized(taskParams,
+                selected.withPrincipal(Principal.anonymous()), null))
+                .isInstanceOf(McpServiceException.class).hasMessage("Task not found");
+
+        GatewayRecord newer = new GatewayRecord(gateway.id(), gateway.name(), gateway.url(),
+                gateway.transport(), gateway.authType(), gateway.oauthConfig(), true,
+                gateway.visibility(), gateway.teamId(), gateway.ownerId(), gateway.addHeaders(),
+                gateway.removeHeaders(), gateway.createdAt(), gateway.updatedAt() + 1,
+                gateway.version() + 1, 0, 0, 0, GatewayMode.DIRECT_PROXY);
+        assertThatThrownBy(() -> new TaskProxyService(registry(newer, null), store, null)
+                .requireAuthorized(taskParams, selected, null))
+                .isInstanceOf(McpServiceException.class).hasMessage("Task not found");
+        GatewayRecord catalog = new GatewayRecord(gateway.id(), gateway.name(), gateway.url(),
+                gateway.transport(), gateway.authType(), gateway.oauthConfig(), true,
+                gateway.visibility(), gateway.teamId(), gateway.ownerId(), gateway.addHeaders(),
+                gateway.removeHeaders(), gateway.createdAt(), gateway.updatedAt(),
+                gateway.version(), 0, 0, 0);
+        assertThatThrownBy(() -> new TaskProxyService(registry(catalog, null), store, null)
+                .requireAuthorized(taskParams, selected, null))
+                .isInstanceOf(McpServiceException.class).hasMessage("Task not found");
     }
 
     @Test
@@ -256,7 +323,9 @@ class TaskProxyServiceBindingCleanupTest {
             return binding;
         }
         @Override public Optional<TaskBinding> get(String id) {
-            return binding != null && binding.id().equals(id) ? Optional.of(binding) : Optional.empty();
+            if (binding != null && binding.id().equals(id)) return Optional.of(binding);
+            return createdBinding != null && createdBinding.id().equals(id)
+                    ? Optional.of(createdBinding) : Optional.empty();
         }
         @Override public boolean delete(String id) { deleteCalls.incrementAndGet(); deletedId = id; return true; }
         @Override public boolean acquirePollLease(String id, String owner, long leaseUntil, long now) { return false; }
