@@ -446,7 +446,13 @@ public final class TaskProxyService {
             } catch (IllegalArgumentException invalid) {
                 throw new McpServiceException(-32602, "Task not found");
             }
-            if (!Objects.equals(selected, binding.gatewayId()) || binding.serverId() != null) {
+            // A workload can be narrowed to named Virtual Servers after it
+            // created a root Direct Proxy Task. Ownership by workload ID is
+            // necessary but not sufficient: preserve the same unrestricted
+            // root-Gateway boundary used at dispatch and task creation.
+            if (!Objects.equals(selected, binding.gatewayId()) || binding.serverId() != null
+                    || (principal.workloadIdentity() != null
+                        && !principal.workloadIdentity().unrestrictedServers())) {
                 throw new McpServiceException(-32602, "Task not found");
             }
         }
