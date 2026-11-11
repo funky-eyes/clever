@@ -10,6 +10,8 @@ import icu.funkye.clever.mcp.McpServiceException;
 import icu.funkye.clever.localcatalog.BoundedJsonSchemaValidator;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.registry.GatewayRecord;
+import icu.funkye.clever.registry.GatewayMode;
+import icu.funkye.clever.registry.GatewayDirectProxySelector;
 import icu.funkye.clever.registry.RegistryStore;
 import icu.funkye.clever.registry.ToolRecord;
 import icu.funkye.clever.routing.GatewayRequest;
@@ -116,6 +118,66 @@ public final class TaskProxyService {
     }
 
     /**
+     * Persist a refreshless Direct Proxy task as a Clever-owned opaque ID.
+     * A direct task has no registered Tool row. Reuse sourceEntityVersion
+     * as the immutable Gateway version fence only when sourceEntityId is null.
+     * Every follow-up operation requires the same explicit Gateway selector.
+     */
+    public JsonNode bindDirectGatewayToolTask(GatewayRecord gateway, String toolName,
+                                              JsonNode result, JsonNode callParams,
+                                              GatewayRequest request) throws Exception {
+        if (!"task".equals(result.path("resultType").asText())) return result;
+        long started = metrics.startTimer();
+        try {
+            if (!tasks.available()) {
+                throw new McpServiceException(-32603,
+                        "Direct-proxy Task persistence is disabled");
+            }
+            TaskCapability.require(callParams);
+            if (gateway == null || !gateway.enabled() || gateway.mode() != GatewayMode.DIRECT_PROXY
+                    || toolName == null || toolName.isBlank() || request == null
+                    || request.principal() == null || !request.principal().authenticated()) {
+                throw new McpServiceException(-32603, "Invalid direct-proxy Task binding context");
+            }
+            if (!(result instanceof ObjectNode object)) {
+                throw new McpServiceException(-32603, "Upstream task result must be an object");
+            }
+            validateTaskShape(object, true);
+            Instant createdInstant = parseTaskInstant(object.path("createdAt").asText());
+            Instant upstreamUpdatedAt = parseTaskInstant(object.path("lastUpdatedAt").asText());
+            requireTaskTimestampOrder(createdInstant, upstreamUpdatedAt);
+            long createdAt = createdInstant.toEpochMilli();
+            Long expiresAt = expiry(createdAt, object.get("ttlMs"));
+            Long pollIntervalMs = pollInterval(object.get("pollIntervalMs"));
+            long now = System.currentTimeMillis();
+            String localId = UUID.randomUUID().toString();
+            Principal principal = request.principal();
+            ObjectNode rewritten = object.deepCopy();
+            rewritten.put("taskId", localId);
+            TaskBinding binding = new TaskBinding(localId, TaskBinding.PROVIDER_MCP_GATEWAY,
+                    gateway.id(), object.path("taskId").asText(),
+                    principal.subject(), currentWorkloadId(principal),
+                    "tools/call", toolName, null, gateway.version(),
+                    "tools.execute", gateway.visibility(), gateway.teamId(), gateway.ownerId(), null,
+                    createdAt, expiresAt, now, pollIntervalMs,
+                    pollIntervalMs == null ? null : saturatingAdd(now, pollIntervalMs),
+                    TaskStatusFingerprint.of(rewritten), null, null);
+            tasks.create(binding, upstreamUpdatedAt);
+            metrics.observeTask("bind", "success", started);
+            return rewritten;
+        } catch (Exception | Error failure) {
+            metrics.observeTask("bind", taskOutcome(failure), started);
+            throw failure;
+        }
+    }
+
+    private static boolean directGatewayBinding(TaskBinding binding) {
+        return binding.sourceEntityId() == null
+                && binding.sourceEntityVersion() != null
+                && "tools/call".equals(binding.sourceMethod());
+    }
+
+    /**
      * Remove a Clever-owned task binding when a downstream policy rejects the just-created response.
      * The method never interprets non-task payloads and never accepts an upstream id outside a rewritten
      * Clever task envelope, so synchronous tool results cannot be accidentally deleted.
@@ -204,8 +266,8 @@ public final class TaskProxyService {
             TaskCapability.require(params);
             TaskBinding binding = requireAuthorized(params, request, serverId);
             ObjectNode forwarded = rewriteTaskId(params, binding.upstreamTaskId());
-            JsonNode result = upstream.invoke(requireGateway(binding.gatewayId()), "tasks/get",
-                    binding.upstreamTaskId(), forwarded, request);
+            JsonNode result = invokeAuthorizedTask(binding, "tasks/get", forwarded, params, request, serverId);
+            if (directGatewayBinding(binding)) requireAuthorized(params, request, serverId);
             ObjectNode task = requireTaskResult(result, binding);
             TaskStatusFingerprint.requireNoTerminalRegression(
                     binding.statusFingerprint(), task.path("status").asText());
@@ -288,8 +350,8 @@ public final class TaskProxyService {
 
             ObjectNode forwarded = rewriteTaskId(params, binding.upstreamTaskId());
             forwarded.set("inputResponses", filtered);
-            JsonNode result = upstream.invoke(requireGateway(binding.gatewayId()), "tasks/update",
-                    binding.upstreamTaskId(), forwarded, request);
+            JsonNode result = invokeAuthorizedTask(binding, "tasks/update", forwarded, params, request, serverId);
+            if (directGatewayBinding(binding)) requireAuthorized(params, request, serverId);
             requireCompleteAck(result, "tasks/update");
             metrics.observeTask("update", "success", started);
             return result;
@@ -309,8 +371,8 @@ public final class TaskProxyService {
             TaskCapability.require(params);
             TaskBinding binding = requireAuthorized(params, request, serverId);
             ObjectNode forwarded = rewriteTaskId(params, binding.upstreamTaskId());
-            JsonNode result = upstream.invoke(requireGateway(binding.gatewayId()), "tasks/cancel",
-                    binding.upstreamTaskId(), forwarded, request);
+            JsonNode result = invokeAuthorizedTask(binding, "tasks/cancel", forwarded, params, request, serverId);
+            if (directGatewayBinding(binding)) requireAuthorized(params, request, serverId);
             requireCompleteAck(result, "tasks/cancel");
             metrics.observeTask("cancel", "success", started);
             return result;
@@ -359,9 +421,23 @@ public final class TaskProxyService {
         if (registry == null) {
             throw new McpServiceException(-32602, "Task not found");
         }
+        if (directGatewayBinding(binding)) {
+            String selected;
+            try {
+                selected = GatewayDirectProxySelector.selectorId(request);
+            } catch (IllegalArgumentException invalid) {
+                throw new McpServiceException(-32602, "Task not found");
+            }
+            if (!Objects.equals(selected, binding.gatewayId()) || binding.serverId() != null) {
+                throw new McpServiceException(-32602, "Task not found");
+            }
+        }
         GatewayRecord currentGateway = registry.getGateway(binding.gatewayId())
                 .orElseThrow(() -> new McpServiceException(-32602, "Task not found"));
         if (!currentGateway.enabled()
+                || (directGatewayBinding(binding)
+                    && (currentGateway.mode() != GatewayMode.DIRECT_PROXY
+                        || currentGateway.version() != binding.sourceEntityVersion()))
                 || !PermissionPolicy.can(principal, binding.requiredPermission(),
                 currentGateway.visibility(), currentGateway.teamId(), currentGateway.ownerId())) {
             throw new McpServiceException(-32602, "Task not found");
@@ -432,6 +508,22 @@ public final class TaskProxyService {
             }
         }
         return "internal_error";
+    }
+
+    /**
+     * Catalog Tasks preserve the existing transport contract. Direct Proxy
+     * Tasks re-read their exact persisted authorization just before every
+     * outbound attempt, including an OAuth 401 retry.
+     */
+    private JsonNode invokeAuthorizedTask(TaskBinding binding, String method,
+                                          ObjectNode forwarded, JsonNode localParams,
+                                          GatewayRequest request, String serverId) throws Exception {
+        GatewayRecord gateway = requireGateway(binding.gatewayId());
+        if (!directGatewayBinding(binding)) {
+            return upstream.invoke(gateway, method, binding.upstreamTaskId(), forwarded, request);
+        }
+        return upstream.invoke(gateway, method, binding.upstreamTaskId(), forwarded,
+                request, gateway.teamId(), () -> requireAuthorized(localParams, request, serverId));
     }
 
     private GatewayRecord requireGateway(String gatewayId) throws Exception {
