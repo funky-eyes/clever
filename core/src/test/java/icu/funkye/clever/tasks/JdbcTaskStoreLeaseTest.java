@@ -4,11 +4,32 @@ import icu.funkye.clever.persistence.jdbc.JdbcTaskStore;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.sun.net.httpserver.HttpServer;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
+import icu.funkye.clever.auth.CredentialType;
+import icu.funkye.clever.auth.Principal;
+import icu.funkye.clever.auth.WorkloadIdentity;
+import icu.funkye.clever.auth.WorkloadKind;
+import icu.funkye.clever.mcp.McpServiceException;
+import icu.funkye.clever.registry.GatewayMode;
+import icu.funkye.clever.registry.GatewayPreviewMetadata;
+import icu.funkye.clever.registry.GatewayRecord;
+import icu.funkye.clever.registry.RegistryStore;
 import icu.funkye.clever.registry.Visibility;
+import icu.funkye.clever.routing.GatewayRequest;
+import icu.funkye.clever.upstream.McpUpstreamClient;
+import icu.funkye.clever.upstream.GatewayOAuthTokenProvider;
+import icu.funkye.clever.upstream.UpstreamTargetPolicy;
+import icu.funkye.clever.upstream.UpstreamTestAccess;
 import icu.funkye.clever.security.SecretCipher;
 import java.io.PrintWriter;
+import java.net.InetSocketAddress;
+import java.net.http.HttpClient;
+import java.time.Duration;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
 import java.time.Instant;
@@ -19,6 +40,11 @@ import java.sql.SQLException;
 import java.sql.SQLFeatureNotSupportedException;
 import java.sql.Statement;
 import java.util.Base64;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
@@ -30,6 +56,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 class JdbcTaskStoreLeaseTest {
+    private static final ObjectMapper JSON = new ObjectMapper();
     private HikariDataSource dataSource;
     private JdbcTaskStore store;
     private SecretCipher cipher;
@@ -85,6 +112,154 @@ class JdbcTaskStoreLeaseTest {
     @AfterEach
     void tearDown() {
         if (dataSource != null) dataSource.close();
+    }
+
+    @Test
+    void directProxyTaskHandoffAcrossJdbcReplicasEnforcesWorkloadAndGatewayVersion() throws Exception {
+        AtomicInteger upstreamGet = new AtomicInteger();
+        AtomicInteger upstreamCancel = new AtomicInteger();
+        AtomicReference<String> upstreamHandle = new AtomicReference<>();
+        String created = Instant.now().toString();
+        String updated = Instant.parse(created).plusSeconds(1).toString();
+        HttpServer httpServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        httpServer.createContext("/mcp", exchange -> {
+            try {
+                JsonNode rpc = JSON.readTree(exchange.getRequestBody().readAllBytes());
+                String method = rpc.path("method").asText();
+                ObjectNode response = JSON.createObjectNode().put("jsonrpc", "2.0");
+                response.set("id", rpc.get("id").deepCopy());
+                ObjectNode result = response.putObject("result").put("resultType", "complete");
+                if ("tasks/get".equals(method)) {
+                    upstreamGet.incrementAndGet();
+                    upstreamHandle.set(rpc.path("params").path("taskId").asText());
+                    result.put("taskId", "private-upstream-task-1").put("status", "working")
+                            .put("createdAt", created).put("lastUpdatedAt", updated)
+                            .put("ttlMs", 600_000L).put("pollIntervalMs", 500L);
+                } else if ("tasks/cancel".equals(method)) {
+                    upstreamCancel.incrementAndGet();
+                    upstreamHandle.set(rpc.path("params").path("taskId").asText());
+                } else {
+                    throw new IllegalStateException("Unexpected method: " + method);
+                }
+                byte[] payload = response.toString().getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("content-type", "application/json");
+                exchange.sendResponseHeaders(200, payload.length);
+                exchange.getResponseBody().write(payload);
+            } catch (Exception error) {
+                byte[] payload = "{}".getBytes(StandardCharsets.UTF_8);
+                exchange.sendResponseHeaders(500, payload.length);
+                exchange.getResponseBody().write(payload);
+            } finally {
+                exchange.close();
+            }
+        });
+        httpServer.start();
+        try {
+            String endpoint = "http://127.0.0.1:" + httpServer.getAddress().getPort() + "/mcp";
+            GatewayRecord gateway = new GatewayRecord("direct-gateway", "direct-gateway",
+                    endpoint, "streamable-http", "open", null, true,
+                    Visibility.PUBLIC, null, null, Map.of(), List.of(),
+                    1L, 1L, 7L, 0, 0, 0, GatewayMode.DIRECT_PROXY);
+            AtomicReference<GatewayRecord> current = new AtomicReference<>(gateway);
+            RegistryStore registry = (RegistryStore) Proxy.newProxyInstance(
+                    RegistryStore.class.getClassLoader(), new Class<?>[] {RegistryStore.class},
+                    (proxy, method, args) -> switch (method.getName()) {
+                        case "getGateway" -> current.get().id().equals(args[0])
+                                ? Optional.of(current.get()) : Optional.empty();
+                        case "getGatewayPreviewMetadata" -> current.get().id().equals(args[0])
+                                ? Optional.of(GatewayPreviewMetadata.from(current.get())) : Optional.empty();
+                        default -> throw new AssertionError("Unexpected registry method: " + method.getName());
+                    });
+            JdbcTaskStore replicaA = new JdbcTaskStore(dataSource, cipher);
+            // Fresh JDBC and crypto instances simulate a distinct process with the same shared encryption key.
+            byte[] key = "0123456789abcdef0123456789abcdef".getBytes(StandardCharsets.US_ASCII);
+            SecretCipher secondCipher = SecretCipher.fromBase64(
+                    Optional.of(Base64.getEncoder().encodeToString(key)));
+            JdbcTaskStore replicaB = new JdbcTaskStore(dataSource, secondCipher);
+            UpstreamTargetPolicy targetPolicy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
+            HttpClient http = HttpClient.newHttpClient();
+            GatewayOAuthTokenProvider oauth = UpstreamTestAccess.oauthTokenProvider(
+                    http, Duration.ofSeconds(5), 64 * 1024, 0, targetPolicy);
+            McpUpstreamClient upstream = UpstreamTestAccess.mcpClient(
+                    http, Duration.ofSeconds(5), 64 * 1024, targetPolicy, oauth);
+            TaskProxyService serviceA = new TaskProxyService(registry, replicaA, null);
+            TaskProxyService serviceB = new TaskProxyService(registry, replicaB, upstream);
+
+            Principal creator = new Principal("user-1", CredentialType.SESSION,
+                    Set.of("tools.execute"), Map.of(), null, false, null,
+                    new WorkloadIdentity("agent-a", WorkloadKind.AGENT, "agent-a", null));
+            GatewayRequest selected = new GatewayRequest("POST", "/mcp", null,
+                    Map.of("X-Context-Forge-Gateway-Id", List.of(gateway.id())),
+                    new byte[0], null).withPrincipal(creator);
+            ObjectNode capability = JSON.createObjectNode();
+            capability.putObject("_meta").putObject("io.modelcontextprotocol/clientCapabilities")
+                    .putObject("extensions").putObject(TaskCapability.EXTENSION_ID);
+            ObjectNode remoteTask = JSON.createObjectNode()
+                    .put("resultType", "task").put("taskId", "private-upstream-task-1")
+                    .put("status", "working").put("createdAt", created)
+                    .put("lastUpdatedAt", created).put("ttlMs", 600_000L);
+
+            JsonNode result = serviceA.bindDirectGatewayToolTask(
+                    gateway, "long-running", remoteTask, capability, selected);
+            String localId = result.path("taskId").asText();
+            assertThat(localId).isNotBlank().isNotEqualTo("private-upstream-task-1");
+            TaskBinding shared = replicaB.get(localId).orElseThrow();
+            assertThat(shared.creatorSubject()).isEqualTo("user-1");
+            assertThat(shared.creatorWorkloadId()).isEqualTo("agent-a");
+            assertThat(shared.sourceEntityVersion()).isEqualTo(7L);
+            assertThat(shared.upstreamTaskId()).isEqualTo("private-upstream-task-1");
+            try (Connection conn = dataSource.getConnection();
+                    PreparedStatement ps = conn.prepareStatement(
+                            "SELECT provider_task_id_enc FROM clever_provider_task_binding WHERE id=?")) {
+                ps.setString(1, localId);
+                try (var rs = ps.executeQuery()) {
+                    assertThat(rs.next()).isTrue();
+                    assertThat(rs.getString(1)).doesNotContain("private-upstream-task-1");
+                }
+            }
+
+            ObjectNode params = JSON.createObjectNode().put("taskId", localId);
+            params.set("_meta", capability.path("_meta").deepCopy());
+            assertThat(serviceB.get(params, selected, null).path("taskId").asText())
+                    .isEqualTo(localId);
+            assertThat(upstreamHandle).hasValue("private-upstream-task-1");
+            assertThat(upstreamGet).hasValue(1);
+            assertThat(serviceB.cancel(params, selected, null).path("resultType").asText())
+                    .isEqualTo("complete");
+            assertThat(upstreamCancel).hasValue(1);
+
+            // Restrict the *same* workload ID to named Servers after creation.
+            // A Task scoped to the root Gateway must no longer be callable.
+            Principal narrowed = new Principal("user-1", CredentialType.SESSION,
+                    Set.of("tools.execute"), Map.of(), null, false, null,
+                    new WorkloadIdentity("agent-a", WorkloadKind.AGENT, "agent-a", Set.of("server-1")));
+            assertThatThrownBy(() -> serviceB.get(params, selected.withPrincipal(narrowed), null))
+                    .isInstanceOf(McpServiceException.class)
+                    .hasMessage("Task not found");
+            assertThat(upstreamGet).hasValue(1);
+
+            GatewayRequest wrongSelector = selected.withHeaders(
+                    Map.of("X-Context-Forge-Gateway-Id", List.of("another-gateway")));
+            assertThatThrownBy(() -> serviceB.get(params, wrongSelector, null))
+                    .isInstanceOf(McpServiceException.class)
+                    .hasMessage("Task not found");
+
+            current.set(new GatewayRecord(gateway.id(), gateway.name(), gateway.url(),
+                    gateway.transport(), gateway.authType(), gateway.oauthConfig(), true,
+                    gateway.visibility(), gateway.teamId(), gateway.ownerId(),
+                    gateway.addHeaders(), gateway.removeHeaders(), gateway.createdAt(),
+                    gateway.updatedAt() + 1, gateway.version() + 1, 0, 0, 0,
+                    GatewayMode.DIRECT_PROXY));
+            assertThatThrownBy(() -> serviceB.get(params, selected, null))
+                    .isInstanceOf(McpServiceException.class)
+                    .hasMessage("Task not found");
+            assertThat(upstreamGet).hasValue(1);
+
+            assertThat(replicaA.delete(localId)).isTrue();
+            assertThat(replicaB.get(localId)).isEmpty();
+        } finally {
+            httpServer.stop(0);
+        }
     }
 
     @Test
