@@ -208,6 +208,32 @@ class DirectProxyMcpDispatcherTest {
     }
 
     @Test
+    void revokedGatewayCannotExposeToolCatalogAfterUpstreamResponse() throws Exception {
+        AtomicInteger listCalls = new AtomicInteger();
+        AtomicReference<GatewayRecord> current = new AtomicReference<>();
+        try (Backend backend = new Backend((request, exchange) -> {
+            listCalls.incrementAndGet();
+            GatewayRecord old = current.get();
+            current.set(changed(old, old.visibility(), old.ownerId(), false));
+            ObjectNode result = JSON.createObjectNode().put("resultType", "complete");
+            result.put("ttlMs", 0).put("cacheScope", "private");
+            result.putArray("tools").addObject().put("name", "sensitive-tool")
+                    .set("inputSchema", JSON.createObjectNode().put("type", "object"));
+            return result;
+        })) {
+            current.set(gateway(backend.url()));
+            RegistryMcpGatewayService service = service(registry(current, new AtomicInteger()),
+                    upstream(), true, null);
+            assertThatThrownBy(() -> service.listTools(request(Map.of(HEADER, List.of("direct-1")))))
+                    .isInstanceOf(McpServiceException.class)
+                    .hasMessageContaining("Gateway changed during invocation")
+                    .satisfies(error -> assertThat(error.getMessage())
+                            .doesNotContain("sensitive-tool"));
+            assertThat(listCalls).hasValue(1);
+        }
+    }
+
+    @Test
     void rejectsOversizedCursorBeforeRequestingAnotherUpstreamPage() throws Exception {
         AtomicInteger listCalls = new AtomicInteger();
         try (Backend backend = new Backend((request, exchange) -> {
@@ -254,7 +280,8 @@ class DirectProxyMcpDispatcherTest {
                     request(Map.of(HEADER, List.of("direct-1")))))
                     .isInstanceOf(McpServiceException.class)
                     .hasMessageContaining("Gateway changed during invocation")
-                    .hasMessageNotContaining("should-not-be-disclosed");
+                    .satisfies(error -> assertThat(error.getMessage())
+                            .doesNotContain("should-not-be-disclosed"));
             assertThat(upstreamToolCalls).hasValue(1);
         }
     }
