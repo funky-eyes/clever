@@ -208,6 +208,58 @@ class DirectProxyMcpDispatcherTest {
     }
 
     @Test
+    void rejectsOversizedCursorBeforeRequestingAnotherUpstreamPage() throws Exception {
+        AtomicInteger listCalls = new AtomicInteger();
+        try (Backend backend = new Backend((request, exchange) -> {
+            listCalls.incrementAndGet();
+            ObjectNode result = JSON.createObjectNode().put("resultType", "complete");
+            result.put("ttlMs", 0).put("cacheScope", "private");
+            result.putArray("tools");
+            result.put("nextCursor", "c".repeat(DirectProxyCatalogBudget.MAX_CURSOR_BYTES + 1));
+            return result;
+        })) {
+            AtomicReference<GatewayRecord> current = new AtomicReference<>(gateway(backend.url()));
+            RegistryMcpGatewayService service = service(registry(current, new AtomicInteger()),
+                    upstream(), true, null);
+            assertThatThrownBy(() -> service.listTools(request(Map.of(HEADER, List.of("direct-1")))))
+                    .isInstanceOf(McpServiceException.class)
+                    .hasMessageContaining("Invalid direct-proxy Tool cursor");
+            assertThat(listCalls).hasValue(1);
+        }
+    }
+
+    @Test
+    void revokedGatewayCannotReturnCompletedToolResultAfterUpstreamExecution() throws Exception {
+        AtomicInteger upstreamToolCalls = new AtomicInteger();
+        AtomicReference<GatewayRecord> current = new AtomicReference<>();
+        try (Backend backend = new Backend((request, exchange) -> {
+            ObjectNode result = JSON.createObjectNode().put("resultType", "complete");
+            if ("tools/list".equals(request.path("method").asText())) {
+                result.put("ttlMs", 0).put("cacheScope", "private");
+                result.putArray("tools").addObject().put("name", "echo")
+                        .set("inputSchema", JSON.createObjectNode().put("type", "object"));
+            } else {
+                upstreamToolCalls.incrementAndGet();
+                GatewayRecord prior = current.get();
+                current.set(changed(prior, prior.visibility(), prior.ownerId(), false));
+                result.putArray("content").addObject()
+                        .put("type", "text").put("text", "should-not-be-disclosed");
+            }
+            return result;
+        })) {
+            current.set(gateway(backend.url()));
+            RegistryMcpGatewayService service = service(registry(current, new AtomicInteger()),
+                    upstream(), true, null);
+            assertThatThrownBy(() -> service.callTool("echo", parameters(),
+                    request(Map.of(HEADER, List.of("direct-1")))))
+                    .isInstanceOf(McpServiceException.class)
+                    .hasMessageContaining("Gateway changed during invocation")
+                    .hasMessageNotContaining("should-not-be-disclosed");
+            assertThat(upstreamToolCalls).hasValue(1);
+        }
+    }
+
+    @Test
     void tasksCapabilityIsRejectedBeforeAnyUpstreamCall() throws Exception {
         AtomicReference<GatewayRecord> current = new AtomicReference<>(gateway("http://127.0.0.1:1/mcp"));
         RegistryMcpGatewayService service = service(registry(current, new AtomicInteger()),

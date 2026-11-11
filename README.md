@@ -140,11 +140,14 @@ root-MCP `tools/list` and synchronous `tools/call` on `/mcp`.
 The selected registration must have `gateway_mode=direct_proxy` and current
 Gateway-level permission/visibility; scoped Virtual Server and AppBridge
 endpoints remain excluded. Tool definitions come from bounded, paginated live
-upstream `tools/list` discovery (at most 8 pages / 1,024 Tools per request).
+upstream `tools/list` discovery (at most 8 pages / 1,024 Tools per request,
+8 MiB serialized JSON bytes, 100,000 JSON nodes and 96 levels across pages;
+cursors are limited to 2,048 UTF-8 bytes).
 Each call validates the current inputSchema and SEP-2243 parameter headers
 before dispatch; this adds upstream discovery latency versus the ContextForge
 bypass mode. A fresh Gateway metadata fence runs before credential hydration,
-before every network attempt and again before any OAuth 401 retry.
+before every network attempt, again before any OAuth 401 retry, and after
+upstream responses before exposing Tool definitions or synchronous results.
 The upstream response must be synchronous: Direct Proxy Tasks and interactive
 input_required remain unsupported until durable task binding exists.
 An explicit invalid/unauthorized selector never falls back to cached Tools.

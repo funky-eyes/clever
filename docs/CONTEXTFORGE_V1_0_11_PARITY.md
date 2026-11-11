@@ -51,8 +51,9 @@ and workload-limited selectors. Preview still rejects selector-based dispatch, w
 Live root-MCP `tools/list` and synchronous `tools/call` now support
 explicit Gateway selection only with `CLEVER_DIRECT_PROXY_ENABLED=true`.
 Unlike ContextForge's validation bypass, Clever performs bounded live Tool
-discovery, input-schema and header validation, and pre-dispatch Gateway
-version/RBAC checks; invalid or inaccessible selectors never fall back
+discovery (8 MiB aggregate serialized JSON, 100,000 nodes, 96 levels,
+2 KiB cursors), input-schema and header validation, and pre/post-dispatch
+Gateway version/RBAC checks; invalid or inaccessible selectors never fall back
 to the regular catalog. This is intentionally **partial parity**:
 Gateway-scoped Tasks, interactive results, Virtual Server routes and
 AppBridge direct-proxy execution remain disabled.
