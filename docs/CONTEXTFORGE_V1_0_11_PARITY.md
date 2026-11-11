@@ -55,8 +55,14 @@ discovery (8 MiB aggregate serialized JSON, 100,000 nodes, 96 levels,
 2 KiB cursors), input-schema and header validation, and pre/post-dispatch
 Gateway version/RBAC checks; invalid or inaccessible selectors never fall back
 to the regular catalog. This is intentionally **partial parity**:
-Gateway-scoped Tasks, interactive results, Virtual Server routes and
-AppBridge direct-proxy execution remain disabled.
+Gateway-scoped `tasks/get`, `tasks/update` and `tasks/cancel` plus
+Task creation require a second explicit flag
+`CLEVER_DIRECT_PROXY_TASKS_ENABLED=true` and an available encrypted TaskStore.
+Task handles are opaque and permanently bound to the creator/workload,
+Gateway selector and Gateway version; revoked Task access is denied before
+upstream retries and after results. Task subscriptions, interactive
+`input_required` results, Virtual Server routes and AppBridge direct-proxy
+execution remain disabled.
 Catalog federated tools now revalidate their authoritative Tool, credential-free
 Gateway metadata, and (when scoped) current Virtual Server before credential
 hydration and immediately before each HTTP send, including OAuth 401

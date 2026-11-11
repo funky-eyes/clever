@@ -148,8 +148,17 @@ before dispatch; this adds upstream discovery latency versus the ContextForge
 bypass mode. A fresh Gateway metadata fence runs before credential hydration,
 before every network attempt, again before any OAuth 401 retry, and after
 upstream responses before exposing Tool definitions or synchronous results.
-The upstream response must be synchronous: Direct Proxy Tasks and interactive
-input_required remain unsupported until durable task binding exists.
+Direct Proxy continues to operate synchronously by default. To opt in to
+durable asynchronous Tasks, configure both `CLEVER_DIRECT_PROXY_ENABLED=true`
+and `CLEVER_DIRECT_PROXY_TASKS_ENABLED=true` with an available encrypted
+TaskStore (`CLEVER_ENCRYPTION_KEY`). Remote task IDs are replaced by locally
+persisted opaque handles. `tasks/get`, `tasks/update` and `tasks/cancel`
+require the exact original Gateway selector, creator subject/workload, current
+Gateway RBAC and the bound Gateway version. Each outbound attempt rechecks
+those constraints; a revocation after the reply blocks disclosure. Failed
+binding attempts best-effort cancel the unbound remote task without exposing
+its ID. Gateway-scoped Task subscriptions are still unavailable.
+Direct Proxy `input_required` (non-Task interactive result) remains unsupported.
 An explicit invalid/unauthorized selector never falls back to cached Tools.
 Preview remains read-only and does not perform upstream discovery.
 Federated catalog Tools now

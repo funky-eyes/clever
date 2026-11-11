@@ -123,8 +123,16 @@ public final class DirectProxyMcpDispatcher {
         if ("task".equals(result.path("resultType").asText())) {
             if (tasksSupported() && TaskCapability.declared(params)) {
                 check(target, trustedHeaders, "tools.execute");
-                JsonNode bound = tasks.bindDirectGatewayToolTask(
-                        target.gateway(), name, result, params, trustedHeaders);
+                JsonNode bound;
+                try {
+                    bound = tasks.bindDirectGatewayToolTask(
+                            target.gateway(), name, result, params, trustedHeaders);
+                } catch (Exception | Error bindFailure) {
+                    // A remote task exists but local persistence failed. The
+                    // user must never receive its unbound upstream taskId.
+                    cancelUnboundTaskBestEffort(target, trustedHeaders, result);
+                    throw bindFailure;
+                }
                 try {
                     // Revoke racing with persistence must remove the local
                     // capability handle before it can ever reach the client.
@@ -134,22 +142,12 @@ public final class DirectProxyMcpDispatcher {
                     try { tasks.discardBoundTaskIfPresent(bound); } catch (Exception ignored) {
                         // Never mask the authorization failure with cleanup details.
                     }
+                    cancelUnboundTaskBestEffort(target, trustedHeaders, result);
                     throw failed;
                 }
             }
             // Never return a taskId that the Clever Tasks API cannot resolve.
-            JsonNode taskId = result.get("taskId");
-            if (taskId != null && taskId.isTextual()) {
-                ObjectNode cancel = JSON.createObjectNode().put("taskId", taskId.asText());
-                try {
-                    check(target, trustedHeaders, "tools.execute");
-                    upstream.invoke(target.gateway(), "tasks/cancel", null, cancel,
-                            trustedHeaders, target.metadata().teamId(),
-                            () -> check(target, trustedHeaders, "tools.execute"));
-                } catch (Exception ignored) {
-                    // Best effort cleanup; never leak task IDs, tokens or backend internals.
-                }
-            }
+            cancelUnboundTaskBestEffort(target, trustedHeaders, result);
             throw new McpServiceException(-32603, "Direct-proxy asynchronous Tasks are not enabled");
         }
         // If access was revoked while upstream executed, the side effect
@@ -160,6 +158,21 @@ public final class DirectProxyMcpDispatcher {
                     "Direct-proxy interactive Tool results are not enabled");
         }
         return result;
+    }
+
+    private void cancelUnboundTaskBestEffort(Target target, GatewayRequest request, JsonNode result) {
+        JsonNode upstreamId = result == null ? null : result.get("taskId");
+        if (upstreamId == null || !upstreamId.isTextual() || upstreamId.asText().isBlank()) return;
+        try {
+            check(target, request, "tools.execute");
+            ObjectNode params = JSON.createObjectNode().put("taskId", upstreamId.asText());
+            params.putObject("_meta").putObject("io.modelcontextprotocol/clientCapabilities")
+                    .putObject("extensions").putObject(TaskCapability.EXTENSION_ID);
+            upstream.invoke(target.gateway(), "tasks/cancel", null, params, request,
+                    target.metadata().teamId(), () -> check(target, request, "tools.execute"));
+        } catch (Exception ignored) {
+            // Cleanup must never reveal secrets, task IDs or credentials.
+        }
     }
 
     /**
