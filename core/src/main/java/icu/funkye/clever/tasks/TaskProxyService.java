@@ -10,6 +10,7 @@ import icu.funkye.clever.mcp.McpServiceException;
 import icu.funkye.clever.localcatalog.BoundedJsonSchemaValidator;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.registry.GatewayRecord;
+import icu.funkye.clever.registry.GatewayPreviewMetadata;
 import icu.funkye.clever.registry.GatewayMode;
 import icu.funkye.clever.registry.GatewayDirectProxySelector;
 import icu.funkye.clever.registry.RegistryStore;
@@ -138,6 +139,23 @@ public final class TaskProxyService {
                     || toolName == null || toolName.isBlank() || request == null
                     || request.principal() == null || !request.principal().authenticated()) {
                 throw new McpServiceException(-32603, "Invalid direct-proxy Task binding context");
+            }
+            // This method is also callable without the dispatcher. Reuse its
+            // credential-free selector/RBAC preflight and compare the current
+            // persisted authorization version with the exact supplied Gateway
+            // snapshot BEFORE creating any local task handle. A mismatched
+            // selector, revoked permission or concurrently updated Gateway
+            // must never persist routing state under a different owner.
+            final GatewayPreviewMetadata authorizedGateway;
+            try {
+                authorizedGateway = GatewayDirectProxySelector.authorized(registry, request,
+                        request.principal(), "tools.execute", false).orElse(null);
+            } catch (IllegalArgumentException malformedSelector) {
+                throw new McpServiceException(-32602, "Invalid direct-proxy Task binding context");
+            }
+            if (authorizedGateway == null
+                    || !authorizedGateway.equals(GatewayPreviewMetadata.from(gateway))) {
+                throw new McpServiceException(-32602, "Invalid direct-proxy Task binding context");
             }
             if (!(result instanceof ObjectNode object)) {
                 throw new McpServiceException(-32603, "Upstream task result must be an object");

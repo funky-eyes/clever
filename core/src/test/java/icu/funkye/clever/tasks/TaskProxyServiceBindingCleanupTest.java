@@ -15,6 +15,7 @@ import icu.funkye.clever.auth.WorkloadIdentity;
 import icu.funkye.clever.auth.WorkloadKind;
 import icu.funkye.clever.registry.GatewayRecord;
 import icu.funkye.clever.registry.GatewayMode;
+import icu.funkye.clever.registry.GatewayPreviewMetadata;
 import icu.funkye.clever.registry.RegistryStore;
 import icu.funkye.clever.registry.ToolRecord;
 import icu.funkye.clever.registry.Visibility;
@@ -146,6 +147,62 @@ class TaskProxyServiceBindingCleanupTest {
         assertThatThrownBy(() -> new TaskProxyService(registry(catalog, null), store, null)
                 .requireAuthorized(taskParams, selected, null))
                 .isInstanceOf(McpServiceException.class).hasMessage("Task not found");
+    }
+
+    @Test
+    void directProxyBinderRejectsAbsentDuplicateOrDifferentSelectorsWithoutPersistence() throws Exception {
+        GatewayRecord gateway = new GatewayRecord("g1", "direct",
+                "https://example.test/mcp", "streamable-http", "open", null, true,
+                Visibility.PUBLIC, null, null, Map.of(), List.of(),
+                1L, 1L, 7L, 0, 0, 0, GatewayMode.DIRECT_PROXY);
+        RecordingTaskStore store = new RecordingTaskStore();
+        TaskProxyService service = new TaskProxyService(registry(gateway, null), store, null);
+        String createdAt = Instant.now().toString();
+        ObjectNode upstream = JSON.createObjectNode().put("resultType", "task")
+                .put("taskId", "secret-upstream-id").put("status", "working")
+                .put("createdAt", createdAt).put("lastUpdatedAt", createdAt)
+                .put("ttlMs", 60_000L);
+        ObjectNode params = JSON.createObjectNode();
+        params.putObject("_meta").putObject("io.modelcontextprotocol/clientCapabilities")
+                .putObject("extensions").putObject(TaskCapability.EXTENSION_ID);
+
+        for (Map<String, List<String>> headers : List.of(
+                Map.<String, List<String>>of(),
+                Map.of("X-Context-Forge-Gateway-Id", List.of("other")),
+                Map.of("X-Context-Forge-Gateway-Id", List.of("g1", "other")),
+                Map.of("X-Context-Forge-Gateway-Id", List.of("g1/invalid")))) {
+            GatewayRequest selected = new GatewayRequest("POST", "/mcp", null, headers,
+                    new byte[0], null).withPrincipal(Principal.bootstrap());
+            assertThatThrownBy(() -> service.bindDirectGatewayToolTask(
+                    gateway, "async-tool", upstream, params, selected))
+                    .isInstanceOf(McpServiceException.class)
+                    .hasMessage("Invalid direct-proxy Task binding context")
+                    .satisfies(error -> assertThat(((McpServiceException) error).code()).isEqualTo(-32602));
+            assertThat(store.createdBinding).isNull();
+        }
+
+        GatewayRequest selected = new GatewayRequest("POST", "/mcp", null,
+                Map.of("X-Context-Forge-Gateway-Id", List.of("g1")), new byte[0], null)
+                .withPrincipal(new Principal("read-only", CredentialType.SESSION,
+                        Set.of("tools.read"), Set.of(), false));
+        assertThatThrownBy(() -> service.bindDirectGatewayToolTask(
+                gateway, "async-tool", upstream, params, selected))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessage("Invalid direct-proxy Task binding context");
+        assertThat(store.createdBinding).isNull();
+
+        GatewayRecord modified = new GatewayRecord(gateway.id(), gateway.name(), gateway.url(),
+                gateway.transport(), gateway.authType(), gateway.oauthConfig(), true,
+                gateway.visibility(), gateway.teamId(), gateway.ownerId(), gateway.addHeaders(),
+                gateway.removeHeaders(), gateway.createdAt(), gateway.updatedAt() + 1,
+                gateway.version() + 1, 0, 0, 0, GatewayMode.DIRECT_PROXY);
+        TaskProxyService stale = new TaskProxyService(registry(modified, null), store, null);
+        GatewayRequest authorized = selected.withPrincipal(Principal.bootstrap());
+        assertThatThrownBy(() -> stale.bindDirectGatewayToolTask(
+                gateway, "async-tool", upstream, params, authorized))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessage("Invalid direct-proxy Task binding context");
+        assertThat(store.createdBinding).isNull();
     }
 
     @Test
@@ -284,6 +341,8 @@ class TaskProxyServiceBindingCleanupTest {
                 new Class<?>[] {RegistryStore.class},
                 (proxy, method, args) -> switch (method.getName()) {
                     case "getGateway" -> gateway.id().equals(args[0]) ? Optional.of(gateway) : Optional.empty();
+                    case "getGatewayPreviewMetadata" -> gateway.id().equals(args[0])
+                            ? Optional.of(GatewayPreviewMetadata.from(gateway)) : Optional.empty();
                     case "getTool" -> tool != null && tool.id().equals(args[0]) ? Optional.of(tool) : Optional.empty();
                     default -> throw new UnsupportedOperationException(method.getName());
                 });
