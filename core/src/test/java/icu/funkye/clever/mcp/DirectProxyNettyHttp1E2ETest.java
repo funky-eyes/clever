@@ -158,8 +158,12 @@ class DirectProxyNettyHttp1E2ETest {
                 assertThat(backend.toolCalls()).hasValue(1);
 
                 int previous = backend.totalCalls();
+                // Valid MCP 2026-07-28 subscription filter must reach the
+                // selected-Gateway fail-closed guard, not stop at ingress validation.
+                ObjectNode listenParams = JSON.createObjectNode();
+                listenParams.putObject("notifications").put("toolsListChanged", true);
                 HttpResponse<String> listen = netty.post("/mcp", auth.admin(),
-                        rpc("subscriptions/listen", JSON.createObjectNode()),
+                        rpc("subscriptions/listen", listenParams),
                         headers("subscriptions/listen", null));
                 assertThat(listen.statusCode()).isEqualTo(404);
                 assertRpcCode(listen, -32601);
