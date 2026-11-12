@@ -115,10 +115,13 @@ public final class McpGatewayHandler implements GatewayHandler {
         }
 
         if ("subscriptions/listen".equals(method)) {
-            // Direct Proxy Task subscriptions are not yet bound to an
-            // auditable Gateway-scoped notification stream. Never let a
-            // selected Gateway escape into the global subscription handler.
-            if (!request.headerValues("x-context-forge-gateway-id").isEmpty()) {
+            // A selected Gateway may subscribe only to durable, root-scoped
+            // Direct Proxy Tasks when that opt-in extension is actually active.
+            // The SubscriptionService additionally enforces the exact selector,
+            // Tool/Gateway ownership and a Task-only filter before any journal read.
+            if (!request.headerValues("x-context-forge-gateway-id").isEmpty()
+                    && (serverId != null || !service.capabilities(request)
+                        .path("extensions").path(TaskCapability.EXTENSION_ID).isObject())) {
                 return observed(method, "client_error", started, GatewayResponse.json(404,
                         rpcError(envelope.id(), -32601,
                                 "Direct-proxy Task subscriptions are not enabled").toString()));
