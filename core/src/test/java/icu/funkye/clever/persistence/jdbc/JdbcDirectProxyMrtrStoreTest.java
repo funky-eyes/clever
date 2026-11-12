@@ -18,7 +18,14 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.util.Base64;
+import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -84,6 +91,56 @@ class JdbcDirectProxyMrtrStoreTest {
         // Callers cannot mutate the returned input request snapshot in place.
         ((ObjectNode) consumed.inputRequests()).withObject("confirmation").put("method", "roots/list");
         assertThat(consumed.inputRequests()).isEqualTo(requests);
+    }
+
+    @Test
+    void simultaneousCrossReplicaClaimsConsumeTheOpaqueContinuationOnlyOnce() throws Exception {
+        Fixture fixture = fixture();
+        Principal identity = principal("user-1", null, CredentialType.SESSION);
+        long now = System.currentTimeMillis();
+        DirectProxyMrtrBinding binding = new DirectProxyMrtrBinding(
+                UUID.randomUUID().toString(), "gateway-1", 3, "tool",
+                identity.subject(), identity.credentialType(), null,
+                "upstream-secret", null, now, now + 60_000L);
+        fixture.writer().create(binding);
+
+        CountDownLatch bothReady = new CountDownLatch(2);
+        CountDownLatch go = new CountDownLatch(1);
+        Callable<Boolean> claimA = () -> {
+            bothReady.countDown();
+            if (!go.await(5, TimeUnit.SECONDS)) throw new AssertionError("replica B not ready");
+            return fixture.writer().consumeOnce(
+                    binding.id(), identity, "gateway-1", 3, "tool", now + 1).isPresent();
+        };
+        Callable<Boolean> claimB = () -> {
+            bothReady.countDown();
+            if (!go.await(5, TimeUnit.SECONDS)) throw new AssertionError("replica A not ready");
+            return fixture.reader().consumeOnce(
+                    binding.id(), identity, "gateway-1", 3, "tool", now + 1).isPresent();
+        };
+        boolean first;
+        boolean second;
+        try (ExecutorService pool = Executors.newFixedThreadPool(2)) {
+            Future<Boolean> a = pool.submit(claimA);
+            Future<Boolean> b = pool.submit(claimB);
+            assertThat(bothReady.await(5, TimeUnit.SECONDS)).isTrue();
+            go.countDown();
+            first = a.get(10, TimeUnit.SECONDS);
+            second = b.get(10, TimeUnit.SECONDS);
+        }
+        assertThat(List.of(first, second)).containsExactlyInAnyOrder(true, false);
+        assertThat(fixture.reader().consumeOnce(
+                binding.id(), identity, "gateway-1", 3, "tool", now + 2)).isEmpty();
+    }
+
+    @Test
+    void predictableClientStateHandleIsRejectedBeforePersistence() throws Exception {
+        assertThatThrownBy(() -> new DirectProxyMrtrBinding(
+                "user-supplied-token", "gateway-1", 1, "tool",
+                "user-1", CredentialType.SESSION, null,
+                "private-upstream-state", null, 1, 2))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("UUIDv4");
     }
 
     @Test
