@@ -13,6 +13,7 @@ import icu.funkye.clever.mcp.McpResultSemantics;
 import icu.funkye.clever.mcp.McpServiceException;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.registry.RegistryStore;
+import icu.funkye.clever.registry.GatewayDirectProxySelector;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.routing.GatewayStreamSink;
@@ -230,12 +231,20 @@ public final class SubscriptionService implements AutoCloseable {
         if (notifications == null || !notifications.isObject()) {
             throw new McpServiceException(-32602, "subscriptions/listen requires object params.notifications");
         }
+        // Preserve selector ownership across all replicas without reading secrets.
+        String directGatewayId;
+        try {
+            directGatewayId = GatewayDirectProxySelector.selectorId(request);
+        } catch (IllegalArgumentException invalid) {
+            throw new McpServiceException(-32602, "Invalid direct-proxy Gateway selector");
+        }
         boolean tools = requestedBoolean(notifications, "toolsListChanged") && supportsTools(server);
         boolean prompts = requestedBoolean(notifications, "promptsListChanged") && supportsPrompts(server);
         boolean resources = requestedBoolean(notifications, "resourcesListChanged") && supportsResources(server);
 
         // Resource-update relay is deliberately not advertised/honored until Clever has an upstream update source.
-        validateStringArray(notifications.get("resourceSubscriptions"), "resourceSubscriptions");
+        List<String> requestedResourceSubscriptions =
+                validateStringArray(notifications.get("resourceSubscriptions"), "resourceSubscriptions");
         List<String> resourceSubscriptions = List.of();
 
         LinkedHashSet<String> taskIds = new LinkedHashSet<>();
@@ -248,6 +257,21 @@ public final class SubscriptionService implements AutoCloseable {
                 && requestedTasks.size() > SubscriptionFilter.MAX_TASK_IDS) {
             throw new McpServiceException(-32602, "taskIds exceeds "
                     + SubscriptionFilter.MAX_TASK_IDS + " entries");
+        }
+        if (directGatewayId != null) {
+            // Direct Proxy is a root-only Task-ID-scoped stream; never inherit
+            // global list-change or resource subscription visibility.
+            if (server != null || tools || prompts || resources || !requestedResourceSubscriptions.isEmpty()
+                    || requestedTasks == null || !requestedTasks.isArray() || requestedTasks.isEmpty()) {
+                throw new McpServiceException(-32602,
+                        "Direct-proxy subscriptions require only non-empty taskIds");
+            }
+            // Check current secret-free Gateway authority before touching any
+            // Task binding. The raw Task ID budget above remains authoritative.
+            if (registry == null || GatewayDirectProxySelector.authorized(
+                    registry, request, request.principal(), "tools.execute", false).isEmpty()) {
+                throw new McpServiceException(-32602, "Task not found");
+            }
         }
         if (requestedTasks != null && !requestedTasks.isNull()) {
             if (!requestedTasks.isArray()) {
@@ -265,7 +289,17 @@ public final class SubscriptionService implements AutoCloseable {
                     }
                     String id = item.asText();
                     ObjectNode taskParams = taskParams(id, params.path("_meta"));
-                    taskProxy.requireAuthorized(taskParams, request, server == null ? null : server.id());
+                    TaskBinding binding = taskProxy.requireAuthorized(
+                            taskParams, request, server == null ? null : server.id());
+                    if (directGatewayId != null
+                            && (!directGatewayId.equals(binding.gatewayId())
+                                || binding.sourceEntityId() != null
+                                || binding.sourceEntityVersion() == null
+                                || !TaskBinding.PROVIDER_MCP_GATEWAY.equals(binding.providerType()))) {
+                        // A previous catalog-mode Task with the same Gateway id
+                        // cannot be misinterpreted as a direct Task.
+                        throw new McpServiceException(-32602, "Task not found");
+                    }
                     taskIds.add(id);
                 }
             }
