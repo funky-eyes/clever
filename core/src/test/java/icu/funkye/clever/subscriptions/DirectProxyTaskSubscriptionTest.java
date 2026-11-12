@@ -157,8 +157,10 @@ class DirectProxyTaskSubscriptionTest {
                     RegistryStore.class.getClassLoader(), new Class<?>[]{RegistryStore.class},
                     (proxy, method, args) -> switch (method.getName()) {
                         case "getGatewayPreviewMetadata" -> Optional.ofNullable(gateway.get())
+                                .filter(value -> value.id().equals(args[0]))
                                 .map(GatewayPreviewMetadata::from);
-                        case "getGateway" -> Optional.ofNullable(gateway.get());
+                        case "getGateway" -> Optional.ofNullable(gateway.get())
+                                .filter(value -> value.id().equals(args[0]));
                         default -> throw new AssertionError(
                                 "Task subscription cannot query unrelated registry data: " + method.getName());
                     });
