@@ -4,7 +4,9 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
+    # Validate independent PRs stacked on the long-lived GA development branch too.
+    # Native Image compilation remains reserved for exact release candidates.
+    branches: [main, feat/dual-jvm-aot-distribution]
   workflow_dispatch:
 
 permissions:
