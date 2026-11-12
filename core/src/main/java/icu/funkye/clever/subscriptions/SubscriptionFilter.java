@@ -12,6 +12,8 @@ public record SubscriptionFilter(
         Set<String> taskIds) {
     /** Prevent O(N) authorization/database work for attacker-supplied Task ID lists. */
     public static final int MAX_TASK_IDS = 128;
+    /** Bound the size of each local opaque Task handle before DB lookup. */
+    public static final int MAX_TASK_ID_CHARS = 128;
 
     public SubscriptionFilter {
         resourceSubscriptions = List.copyOf(resourceSubscriptions == null ? List.of() : resourceSubscriptions);
