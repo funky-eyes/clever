@@ -3,6 +3,7 @@ package icu.funkye.clever.mcp;
 import com.fasterxml.jackson.databind.JsonNode;
 import icu.funkye.clever.auth.CredentialType;
 import java.util.Objects;
+import java.util.UUID;
 
 /**
  * One opaque, time-limited Direct Proxy multi-round-trip continuation.
@@ -27,6 +28,17 @@ public record DirectProxyMrtrBinding(
 
     public DirectProxyMrtrBinding {
         requireNonblank(id, "local continuation id");
+        // A client-visible state handle must be unpredictable even if a
+        // future caller accidentally constructs it from request metadata.
+        UUID parsed;
+        try {
+            parsed = UUID.fromString(id);
+        } catch (IllegalArgumentException invalid) {
+            throw new IllegalArgumentException("MRTR local continuation must use a random UUIDv4");
+        }
+        if (parsed.version() != 4 || !parsed.toString().equals(id)) {
+            throw new IllegalArgumentException("MRTR local continuation must use a random UUIDv4");
+        }
         requireNonblank(gatewayId, "Gateway id");
         requireNonblank(toolName, "Tool name");
         requireNonblank(creatorSubject, "creator subject");
