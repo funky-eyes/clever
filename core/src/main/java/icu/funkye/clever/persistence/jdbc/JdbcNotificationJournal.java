@@ -4,6 +4,7 @@ import icu.funkye.clever.subscriptions.NotificationEvent;
 import icu.funkye.clever.subscriptions.NotificationEventDraft;
 import icu.funkye.clever.subscriptions.NotificationEventType;
 import icu.funkye.clever.subscriptions.NotificationJournal;
+import icu.funkye.clever.tasks.TaskStatusFingerprint;
 import icu.funkye.clever.tasks.TaskStore;
 import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.core.JsonToken;
@@ -76,9 +77,20 @@ public final class JdbcNotificationJournal implements NotificationJournal {
         Objects.requireNonNull(observedUpstreamUpdatedAt, "upstream observation timestamp");
         Objects.requireNonNull(fingerprint, "Task fingerprint");
         Objects.requireNonNull(event, "Task notification");
+        JsonNode payload = event.payload();
         if (event.type() != NotificationEventType.TASK_UPDATED
-                || !Objects.equals(event.entityId(), taskId)) {
+                || !Objects.equals(event.entityId(), taskId)
+                || payload == null || !payload.isObject()
+                || !Objects.equals(payload.path("taskId").textValue(), taskId)) {
             throw new IllegalArgumentException("Task outbox event must match its bound Task ID");
+        }
+        // A Task state and its published notification must describe exactly
+        // the same observation. Hash outside the JDBC transaction to avoid
+        // extending row locks for potentially large Tool results. The draft
+        // constructor has already copied the payload into private state.
+        if (!Objects.equals(fingerprint, TaskStatusFingerprint.of(payload))) {
+            throw new IllegalArgumentException(
+                    "Task outbox payload does not match its persisted fingerprint");
         }
 
         try (Connection c = dataSource.getConnection()) {

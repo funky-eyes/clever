@@ -12,6 +12,7 @@ import icu.funkye.clever.security.SecretCipher;
 import icu.funkye.clever.subscriptions.NotificationEventDraft;
 import icu.funkye.clever.subscriptions.NotificationEventType;
 import icu.funkye.clever.tasks.TaskBinding;
+import icu.funkye.clever.tasks.TaskStatusFingerprint;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.Statement;
@@ -38,12 +39,13 @@ class JdbcTaskStateOutboxTest {
                 .isTrue();
 
         NotificationEventDraft event = draft(now);
+        String fingerprint = TaskStatusFingerprint.of(event.payload());
         assertThat(journalB.commitTaskStateWithOutbox(
                 fixture.tasks(), "task-1", "replica-a", fixture.upstreamTime(),
-                "A:observed-state-1", now + 1, event)).contains(true);
+                fingerprint, now + 1, event)).contains(true);
 
         assertThat(fixture.tasks().get("task-1").orElseThrow().statusFingerprint())
-                .isEqualTo("A:observed-state-1");
+                .isEqualTo(fingerprint);
         // The Task state and the outbox are durable, but journal publication
         // remains explicitly delegated to the replica-safe dispatcher.
         assertThat(journalB.outboxStatus().pending()).isEqualTo(1);
@@ -53,10 +55,10 @@ class JdbcTaskStateOutboxTest {
         // original lease owner string, and cannot claim a different lease.
         assertThat(journalB.commitTaskStateWithOutbox(
                 replicaB, "task-1", "replica-a", fixture.upstreamTime(),
-                "A:observed-state-1", now + 2, event)).contains(false);
+                fingerprint, now + 2, event)).contains(false);
         assertThat(journalB.commitTaskStateWithOutbox(
                 replicaB, "task-1", "replica-b", fixture.upstreamTime(),
-                "A:other-state", now + 3, event)).contains(false);
+                fingerprint, now + 3, event)).contains(false);
         assertThat(journalB.outboxStatus().pending()).isEqualTo(1);
 
         assertThat(journalB.dispatchPending(10)).isEqualTo(1);
@@ -85,7 +87,7 @@ class JdbcTaskStateOutboxTest {
 
         assertThatThrownBy(() -> fixture.journal().commitTaskStateWithOutbox(
                 fixture.tasks(), "task-1", "replica-a", fixture.upstreamTime(),
-                "A:must-not-commit", now + 1, draft(now)))
+                TaskStatusFingerprint.of(draft(now).payload()), now + 1, draft(now)))
                 .isInstanceOf(Exception.class);
         TaskBinding persisted = fixture.tasks().get("task-1").orElseThrow();
         assertThat(persisted.statusFingerprint()).isNull();
@@ -102,7 +104,8 @@ class JdbcTaskStateOutboxTest {
 
         assertThat(fixture.journal().commitTaskStateWithOutbox(
                 fixture.tasks(), "task-1", "replica-a",
-                fixture.upstreamTime().minusNanos(1), "A:stale", now + 1, draft(now)))
+                fixture.upstreamTime().minusNanos(1), TaskStatusFingerprint.of(draft(now).payload()),
+                now + 1, draft(now)))
                 .contains(false);
         assertThat(fixture.journal().outboxStatus().pending()).isZero();
         assertThat(fixture.tasks().get("task-1").orElseThrow().statusFingerprint()).isNull();
@@ -114,15 +117,57 @@ class JdbcTaskStateOutboxTest {
         JdbcTaskStore otherStore = new JdbcTaskStore(differentPool, fixture.cipher());
         assertThat(fixture.journal().commitTaskStateWithOutbox(
                 otherStore, "task-1", "replica-a", fixture.upstreamTime(),
-                "A:wrong-pool", now + 2, draft(now))).isEmpty();
+                TaskStatusFingerprint.of(draft(now).payload()), now + 2, draft(now))).isEmpty();
         assertThat(fixture.journal().outboxStatus().pending()).isZero();
+    }
+
+    @Test
+    void forgedTaskPayloadOrFingerprintCannotCreatePartialTaskOrOutboxState() throws Exception {
+        Fixture fixture = fixture();
+        long now = System.currentTimeMillis();
+        assertThat(fixture.tasks().acquirePollLease("task-1", "replica-a", now + 60_000, now))
+                .isTrue();
+        NotificationEventDraft valid = draft(now);
+
+        // A caller must not atomically persist the fingerprint of one state
+        // while publishing a different Task state or identity.
+        assertThatThrownBy(() -> fixture.journal().commitTaskStateWithOutbox(
+                fixture.tasks(), "task-1", "replica-a", fixture.upstreamTime(),
+                "A:unrelated-state", now + 1, valid))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("persisted fingerprint");
+
+        ObjectNode otherTask = ((ObjectNode) valid.payload()).deepCopy();
+        otherTask.put("taskId", "another-tenant-task");
+        NotificationEventDraft swappedPayload = new NotificationEventDraft(
+                NotificationEventType.TASK_UPDATED, "tools.execute",
+                Visibility.PUBLIC, null, null, "user-1", "gateway-1",
+                "task-1", null, Set.of(), otherTask, now);
+        assertThatThrownBy(() -> fixture.journal().commitTaskStateWithOutbox(
+                fixture.tasks(), "task-1", "replica-a", fixture.upstreamTime(),
+                TaskStatusFingerprint.of(otherTask), now + 2, swappedPayload))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("bound Task ID");
+
+        assertThat(fixture.tasks().get("task-1").orElseThrow().statusFingerprint()).isNull();
+        assertThat(fixture.journal().outboxStatus().pending()).isZero();
+        assertThat(fixture.journal().readAfter(0, 10)).isEmpty();
+        // The failed attempts did not consume the Task lease or its version.
+        assertThat(fixture.journal().commitTaskStateWithOutbox(
+                fixture.tasks(), "task-1", "replica-a", fixture.upstreamTime(),
+                TaskStatusFingerprint.of(valid.payload()), now + 3, valid))
+                .contains(true);
+        assertThat(fixture.journal().outboxStatus().pending()).isEqualTo(1);
     }
 
     private static NotificationEventDraft draft(long now) {
         ObjectNode task = JSON.createObjectNode()
                 .put("resultType", "complete")
                 .put("taskId", "task-1")
-                .put("status", "working");
+                .put("status", "working")
+                .put("createdAt", Instant.ofEpochMilli(now - 1_000L).toString())
+                .put("lastUpdatedAt", Instant.ofEpochMilli(now).toString())
+                .put("ttlMs", 60_000L);
         return new NotificationEventDraft(
                 NotificationEventType.TASK_UPDATED, "tools.execute", Visibility.PUBLIC,
                 null, null, "user-1", "gateway-1", "task-1", null, Set.of(), task, now);
