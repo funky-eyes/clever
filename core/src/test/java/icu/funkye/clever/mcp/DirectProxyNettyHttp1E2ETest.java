@@ -139,6 +139,36 @@ class DirectProxyNettyHttp1E2ETest {
     }
 
     @Test
+    void realHttp1RejectsUnboundInteractiveRetriesWithoutContactingUpstream() throws Exception {
+        try (Backend backend = new Backend();
+             HttpClient http = HttpClient.newHttpClient()) {
+            AuthFixture auth = auth();
+            AtomicReference<GatewayRecord> gateway = new AtomicReference<>(gateway(backend.url()));
+            try (NettyHttp1TestServer netty =
+                         new NettyHttp1TestServer(router(gateway, http, auth.service()))) {
+                ObjectNode withState = JSON.createObjectNode().put("name", "echo");
+                withState.putObject("arguments");
+                withState.put("requestState", "private-upstream-state");
+
+                ObjectNode withResponses = JSON.createObjectNode().put("name", "echo");
+                withResponses.putObject("arguments");
+                withResponses.putObject("inputResponses")
+                        .putObject("approval").put("action", "accept");
+
+                for (ObjectNode retry : List.of(withState, withResponses)) {
+                    HttpResponse<String> blocked = netty.post("/mcp", auth.admin(),
+                            rpc("tools/call", retry), headers("tools/call", "echo"));
+                    assertThat(blocked.statusCode()).isEqualTo(200);
+                    assertRpcCode(blocked, -32601);
+                    assertThat(blocked.body()).doesNotContain(
+                            "private-upstream-state", backend.url());
+                }
+                assertThat(backend.totalCalls()).isZero();
+            }
+        }
+    }
+
+    @Test
     void realHttp1DoesNotExposeUnboundInteractiveStateOrRouteSelectedSubscriptions()
             throws Exception {
         try (Backend backend = new Backend();
