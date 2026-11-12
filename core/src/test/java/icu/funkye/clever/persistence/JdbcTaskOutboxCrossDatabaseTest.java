@@ -70,6 +70,10 @@ class JdbcTaskOutboxCrossDatabaseTest {
         JdbcNotificationJournal journalB = new JdbcNotificationJournal(ds, cipherB);
 
         String localId = UUID.randomUUID().toString();
+        // All other real-engine acceptance tests share one disposable schema.
+        // Ensure this test never leaves extra encrypted values that would alter
+        // later strict key-rotation and inventory cardinality assertions.
+        try {
         String privateUpstreamId = "upstream-secret-" + UUID.randomUUID();
         long now = System.currentTimeMillis();
         Instant upstreamVersion = Instant.now().minusSeconds(2);
@@ -136,6 +140,26 @@ class JdbcTaskOutboxCrossDatabaseTest {
         assertThat(encryptedValue(ds, "clever_notification_event",
                 "payload_enc", localId))
                 .startsWith(cipherA.currentEnvelopePrefix());
+        } finally {
+            cleanupOwnFixtureRows(ds, localId);
+        }
+    }
+
+    private static void cleanupOwnFixtureRows(DataSource ds, String taskId) throws Exception {
+        // These IDs belong only to this test, never to another acceptance test.
+        // Remove the encrypted journal before the Task binding to keep the
+        // next test's full-database secret inventory independent of execution order.
+        try (Connection connection = ds.getConnection()) {
+            for (String sql : List.of(
+                    "DELETE FROM clever_notification_outbox WHERE entity_id=?",
+                    "DELETE FROM clever_notification_event WHERE entity_id=?",
+                    "DELETE FROM clever_provider_task_binding WHERE id=?")) {
+                try (PreparedStatement ps = connection.prepareStatement(sql)) {
+                    ps.setString(1, taskId);
+                    ps.executeUpdate();
+                }
+            }
+        }
     }
 
     private static long countForId(DataSource ds, String table, String id) throws Exception {
