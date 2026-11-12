@@ -80,6 +80,17 @@ public final class DirectProxyMcpDispatcher {
         if (rawArguments != null && !rawArguments.isNull() && !rawArguments.isObject()) {
             throw new McpServiceException(-32602, "tools/call arguments must be an object");
         }
+        // An upstream MRTR requestState is an opaque bearer for an existing interactive
+        // round trip. Clever has not bound that state to an authenticated subject,
+        // workload, Gateway version and original Tool invocation. Do not forward
+        // user-supplied retries (including null or empty fields) until a durable,
+        // single-use replay fence exists. Otherwise an attacker could resume an
+        // upstream interaction initiated through a different identity or Gateway.
+        if (params.has("requestState") || params.has("inputResponses")) {
+            throw new McpServiceException(-32601,
+                    "Direct-proxy interactive Tool retries are not enabled");
+        }
+
         JsonNode extensions = params.path("_meta")
                 .path("io.modelcontextprotocol/clientCapabilities").path("extensions");
         if (extensions.isObject() && extensions.has(TaskCapability.EXTENSION_ID)) {
