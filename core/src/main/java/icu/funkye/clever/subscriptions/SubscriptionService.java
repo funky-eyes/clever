@@ -147,6 +147,10 @@ public final class SubscriptionService implements AutoCloseable {
         sink.write(sse(acknowledgement));
         long cursor = initialCursor;
         LinkedHashSet<String> activeTaskIds = new LinkedHashSet<>(filter.taskIds());
+        // Bounded by this stream's accepted Task IDs. This suppresses duplicate
+        // journal publications from the crash window between publish and
+        // durable fingerprint update, without claiming global exactly-once.
+        TaskEventStreamDeduplicator deliveredTaskStates = new TaskEventStreamDeduplicator();
         long lastHeartbeatNanos = System.nanoTime();
 
         while (sink.isOpen()) {
@@ -174,7 +178,14 @@ public final class SubscriptionService implements AutoCloseable {
                             continue;
                         }
                         if (staleTaskEvent(event)) continue;
-                        sink.write(sse(notification(event, requestId, requestMeta)));
+                        ObjectNode rendered = notification(event, requestId, requestMeta);
+                        // Validate the protocol result before hashing. Only a
+                        // successfully written event is remembered, so a failed
+                        // SSE write never falsely records delivery.
+                        String fingerprint = deliveredTaskStates.fingerprint(event);
+                        if (deliveredTaskStates.alreadySent(event, fingerprint)) continue;
+                        sink.write(sse(rendered));
+                        deliveredTaskStates.markSent(event, fingerprint);
                         metrics.subscriptionEventDelivered();
                         if (terminalTaskEvent(event)) {
                             activeTaskIds.remove(event.entityId());
