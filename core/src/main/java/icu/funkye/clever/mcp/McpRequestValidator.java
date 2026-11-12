@@ -8,6 +8,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.HttpMediaTypes;
 import icu.funkye.clever.tasks.TaskCapability;
+import icu.funkye.clever.subscriptions.SubscriptionFilter;
 import java.net.URI;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -287,8 +288,15 @@ final class McpRequestValidator {
                 "subscriptions/listen notifications.resourceSubscriptions", id);
         // taskIds is defined by the Tasks extension rather than the core filter. Preserve the extension
         // while applying the same structural fail-closed rule before policy/plugin execution.
-        validateStringArrayIfPresent(notifications.get("taskIds"),
+        JsonNode taskIds = notifications.get("taskIds");
+        validateStringArrayIfPresent(taskIds,
                 "subscriptions/listen notifications.taskIds", id);
+        if (taskIds != null && taskIds.isArray()
+                && taskIds.size() > SubscriptionFilter.MAX_TASK_IDS) {
+            throw new McpProtocolException(400, -32602,
+                    "subscriptions/listen notifications.taskIds exceeds "
+                            + SubscriptionFilter.MAX_TASK_IDS + " entries", id);
+        }
     }
 
     private static void validateStringArrayIfPresent(JsonNode value, String displayName, JsonNode id)

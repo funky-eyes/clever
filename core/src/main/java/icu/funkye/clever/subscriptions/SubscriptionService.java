@@ -148,6 +148,10 @@ public final class SubscriptionService implements AutoCloseable {
         sink.write(sse(acknowledgement));
         long cursor = initialCursor;
         LinkedHashSet<String> activeTaskIds = new LinkedHashSet<>(filter.taskIds());
+        // Bounded by this stream's accepted Task IDs. This suppresses duplicate
+        // journal publications from the crash window between publish and
+        // durable fingerprint update, without claiming global exactly-once.
+        TaskEventStreamDeduplicator deliveredTaskStates = new TaskEventStreamDeduplicator();
         long lastHeartbeatNanos = System.nanoTime();
 
         while (sink.isOpen()) {
@@ -166,8 +170,23 @@ public final class SubscriptionService implements AutoCloseable {
                 cursor = Math.max(cursor, event.sequence());
                 if (matches(event, filter, currentRequest.principal(), serverId, activeTaskIds)) {
                     try {
+                        // Journal rows are delivery hints, not authorization grants. An independently
+                        // running replica can delete a Task or revoke its Gateway after our earlier
+                        // poll/authorization check but before this event is read from the journal.
+                        if (!stillAuthorizedTaskEvent(
+                                event, requestMeta, currentRequest, serverId, taskProxy)) {
+                            activeTaskIds.remove(event.entityId());
+                            continue;
+                        }
                         if (staleTaskEvent(event)) continue;
-                        sink.write(sse(notification(event, requestId, requestMeta)));
+                        ObjectNode rendered = notification(event, requestId, requestMeta);
+                        // Validate the protocol result before hashing. Only a
+                        // successfully written event is remembered, so a failed
+                        // SSE write never falsely records delivery.
+                        String fingerprint = deliveredTaskStates.fingerprint(event);
+                        if (deliveredTaskStates.alreadySent(event, fingerprint)) continue;
+                        sink.write(sse(rendered));
+                        deliveredTaskStates.markSent(event, fingerprint);
                         metrics.subscriptionEventDelivered();
                         if (terminalTaskEvent(event)) {
                             activeTaskIds.remove(event.entityId());
@@ -212,6 +231,7 @@ public final class SubscriptionService implements AutoCloseable {
         if (notifications == null || !notifications.isObject()) {
             throw new McpServiceException(-32602, "subscriptions/listen requires object params.notifications");
         }
+        // Preserve selector ownership across all replicas without reading secrets.
         String directGatewayId;
         try {
             directGatewayId = GatewayDirectProxySelector.selectorId(request);
@@ -229,16 +249,25 @@ public final class SubscriptionService implements AutoCloseable {
 
         LinkedHashSet<String> taskIds = new LinkedHashSet<>();
         JsonNode requestedTasks = notifications.get("taskIds");
+        // Enforce the raw entry budget again at the service boundary because
+        // internal tests/providers may bypass HTTP validation. Duplicate IDs
+        // also consume budget: otherwise 10,000 repeats could cause 10,000
+        // authorization queries before the LinkedHashSet deduplicates them.
+        if (requestedTasks != null && requestedTasks.isArray()
+                && requestedTasks.size() > SubscriptionFilter.MAX_TASK_IDS) {
+            throw new McpServiceException(-32602, "taskIds exceeds "
+                    + SubscriptionFilter.MAX_TASK_IDS + " entries");
+        }
         if (directGatewayId != null) {
-            // The Direct Proxy selector is a root-only, Task-ID-scoped surface. It
-            // must never inherit global catalog/list-change subscriptions.
+            // Direct Proxy is a root-only Task-ID-scoped stream; never inherit
+            // global list-change or resource subscription visibility.
             if (server != null || tools || prompts || resources || !requestedResourceSubscriptions.isEmpty()
                     || requestedTasks == null || !requestedTasks.isArray() || requestedTasks.isEmpty()) {
                 throw new McpServiceException(-32602,
                         "Direct-proxy subscriptions require only non-empty taskIds");
             }
-            // Check secret-free metadata before touching a Task binding, and
-            // prevent a selector from probing an unrelated/private Gateway.
+            // Check current secret-free Gateway authority before touching any
+            // Task binding. The raw Task ID budget above remains authoritative.
             if (registry == null || GatewayDirectProxySelector.authorized(
                     registry, request, request.principal(), "tools.execute", false).isEmpty()) {
                 throw new McpServiceException(-32602, "Task not found");
@@ -267,8 +296,8 @@ public final class SubscriptionService implements AutoCloseable {
                                 || binding.sourceEntityId() != null
                                 || binding.sourceEntityVersion() == null
                                 || !TaskBinding.PROVIDER_MCP_GATEWAY.equals(binding.providerType()))) {
-                        // A legacy catalog Task from the same Gateway ID is
-                        // not a Direct Proxy Task, even if the Gateway switched modes.
+                        // A previous catalog-mode Task with the same Gateway id
+                        // cannot be misinterpreted as a direct Task.
                         throw new McpServiceException(-32602, "Task not found");
                     }
                     taskIds.add(id);
@@ -475,6 +504,36 @@ public final class SubscriptionService implements AutoCloseable {
     static boolean terminalTaskEvent(NotificationEvent event) {
         if (event.type() != NotificationEventType.TASK_UPDATED || event.payload() == null) return false;
         return TaskStatusFingerprint.terminal(event.payload().path("status").asText());
+    }
+
+    /**
+     * Re-authorize every durable Task notification at the final delivery boundary.
+     * The authoritative Task row and current Gateway/Tool/Server scope, not a
+     * potentially stale journal ACL snapshot, determine whether the event is visible.
+     * An ownerless/deleted Task or mismatched journal routing metadata is never emitted.
+     */
+    static boolean stillAuthorizedTaskEvent(
+            NotificationEvent event, JsonNode requestMeta, GatewayRequest request,
+            String serverId, TaskProxyService taskProxy) throws Exception {
+        if (event.type() != NotificationEventType.TASK_UPDATED) return true;
+        if (event.entityId() == null || event.entityId().isBlank()) return false;
+        TaskBinding binding;
+        try {
+            binding = taskProxy.requireAuthorized(taskParams(event.entityId(), requestMeta), request, serverId);
+        } catch (McpServiceException denied) {
+            if (denied.code() == -32602) return false;
+            throw denied;
+        }
+        // Refuse replay of an event from an unrelated or obsolete routing identity,
+        // even if its UUID happens to match a currently authorized Task.
+        return Objects.equals(event.gatewayId(), binding.gatewayId())
+                && Objects.equals(event.subjectId(), binding.creatorSubject())
+                && Objects.equals(event.requiredPermission(), binding.requiredPermission())
+                && event.visibility() == binding.visibility()
+                && Objects.equals(event.teamId(), binding.teamId())
+                && Objects.equals(event.ownerId(), binding.ownerId())
+                && event.serverIds().equals(binding.serverId() == null
+                    ? Set.of() : Set.of(binding.serverId()));
     }
 
     private boolean staleTaskEvent(NotificationEvent event) throws Exception {
