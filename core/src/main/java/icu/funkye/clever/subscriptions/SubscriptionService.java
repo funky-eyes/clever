@@ -277,6 +277,15 @@ public final class SubscriptionService implements AutoCloseable {
             if (!requestedTasks.isArray()) {
                 throw new McpServiceException(-32602, "taskIds must be an array of strings");
             }
+            // Internal callers can bypass the HTTP validator: reject huge
+            // opaque handles before checking encryption availability, reading
+            // a Gateway or issuing per-Task authorization database queries.
+            for (JsonNode item : requestedTasks) {
+                if (item.isTextual() && item.asText().length() > SubscriptionFilter.MAX_TASK_ID_CHARS) {
+                    throw new McpServiceException(-32602, "taskIds entry exceeds "
+                            + SubscriptionFilter.MAX_TASK_ID_CHARS + " characters");
+                }
+            }
             if (!requestedTasks.isEmpty()) {
                 if (!tasks.available()) {
                     throw new McpServiceException(-32602,

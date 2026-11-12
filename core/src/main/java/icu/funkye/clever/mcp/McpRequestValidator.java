@@ -297,6 +297,15 @@ final class McpRequestValidator {
                     "subscriptions/listen notifications.taskIds exceeds "
                             + SubscriptionFilter.MAX_TASK_IDS + " entries", id);
         }
+        if (taskIds != null && taskIds.isArray()) {
+            for (JsonNode entry : taskIds) {
+                if (entry.isTextual() && entry.asText().length() > SubscriptionFilter.MAX_TASK_ID_CHARS) {
+                    throw new McpProtocolException(400, -32602,
+                            "subscriptions/listen notifications.taskIds entry exceeds "
+                                    + SubscriptionFilter.MAX_TASK_ID_CHARS + " characters", id);
+                }
+            }
+        }
     }
 
     private static void validateStringArrayIfPresent(JsonNode value, String displayName, JsonNode id)
