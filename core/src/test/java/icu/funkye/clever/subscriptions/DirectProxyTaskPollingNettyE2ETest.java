@@ -171,9 +171,17 @@ class DirectProxyTaskPollingNettyE2ETest {
                     PlatformRuntimeMetrics.disabled(), null, new McpAppsPolicy(false),
                     PluginPipeline.disabled(), true, true);
             JdbcNotificationJournal readerJournal = new JdbcNotificationJournal(ds, cipherB);
-            try (SubscriptionService subscriptions = new SubscriptionService(
-                    auth, true, registry, null, readerTasks, upstream, readerJournal,
-                    CleverConfig.fromSystem())) {
+            // Task state now enters the transactional outbox first. Start the
+            // same background promoter used by the real application so this
+            // socket test observes end-to-end journal delivery, not only the
+            // earlier synchronous direct-publish code path.
+            try (NotificationOutboxDispatcher outbox = new NotificationOutboxDispatcher(
+                         readerJournal, new NotificationOutboxDispatcherSettings(
+                                 Duration.ofMillis(50), 16, 2));
+                 SubscriptionService subscriptions = new SubscriptionService(
+                         auth, true, registry, null, readerTasks, upstream, readerJournal,
+                         CleverConfig.fromSystem())) {
+                outbox.start();
                 Router router = new Router();
                 router.post("/mcp", new McpGatewayHandler(mcp, auth, true, subscriptions, null));
                 try (NettyHttp1TestServer netty = new NettyHttp1TestServer(router)) {

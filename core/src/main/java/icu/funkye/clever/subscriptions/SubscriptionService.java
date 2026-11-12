@@ -365,26 +365,38 @@ public final class SubscriptionService implements AutoCloseable {
                 if (observation.runtimeStateAccepted()
                         && !Objects.equals(fingerprint, leased.statusFingerprint())
                         && !Objects.equals(fingerprint, latest.statusFingerprint())) {
-                    journal.publish(new NotificationEventDraft(
+                    NotificationEventDraft event = new NotificationEventDraft(
                             NotificationEventType.TASK_UPDATED,
                             latest.requiredPermission(), latest.visibility(), latest.teamId(), latest.ownerId(),
                             latest.creatorSubject(), latest.gatewayId(), latest.id(), null,
-                            latest.serverId() == null ? Set.of() : Set.of(latest.serverId()), current, observedAt));
-                    // Publish first. A crash between publish and fingerprint update can duplicate, but cannot lose, a
-                    // change. Re-sample wall time after publication so a lease that expired while the journal write
-                    // was blocked cannot pass the owner fence using a stale pre-publication timestamp.
+                            latest.serverId() == null ? Set.of() : Set.of(latest.serverId()), current, observedAt);
+                    // JDBC installations use a single lease/version-fenced transaction
+                    // for the Task fingerprint and its durable encrypted outbox row.
+                    // The existing dispatcher later publishes ordered journal events.
+                    // Non-JDBC stores retain the original publish-first behavior.
                     long fingerprintAt = System.currentTimeMillis();
-                    if (!tasks.updateStatusFingerprint(
-                            taskId,
-                            leaseOwner,
-                            observation.upstreamUpdatedAt(),
-                            fingerprint,
-                            fingerprintAt)) {
-                        // The upstream poll itself succeeded, but either the lease or durable upstream version moved
-                        // while publication was in flight. Do not let this older observation become the persisted
-                        // fingerprint; stale durable events are suppressed again at subscription delivery.
-                        metrics.observeTask("poll", "success", pollStarted);
-                        continue;
+                    java.util.Optional<Boolean> atomic = journal.commitTaskStateWithOutbox(
+                            tasks, taskId, leaseOwner, observation.upstreamUpdatedAt(),
+                            fingerprint, fingerprintAt, event);
+                    if (atomic.isPresent()) {
+                        if (!atomic.orElseThrow()) {
+                            // A newer upstream observation or another replica's
+                            // poll lease already won. Never publish its stale row.
+                            metrics.observeTask("poll", "success", pollStarted);
+                            continue;
+                        }
+                    } else {
+                        journal.publish(event);
+                        // For non-transactional journals, publish before updating
+                        // the fingerprint: a crash may duplicate but must not lose
+                        // a notification. Never fall back after an atomic failure.
+                        fingerprintAt = System.currentTimeMillis();
+                        if (!tasks.updateStatusFingerprint(
+                                taskId, leaseOwner, observation.upstreamUpdatedAt(),
+                                fingerprint, fingerprintAt)) {
+                            metrics.observeTask("poll", "success", pollStarted);
+                            continue;
+                        }
                     }
                 }
                 Long pollIntervalMs = latest.pollIntervalMs();
