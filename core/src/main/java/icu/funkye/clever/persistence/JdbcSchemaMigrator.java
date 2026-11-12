@@ -229,7 +229,9 @@ public final class JdbcSchemaMigrator {
                         }),
                         new JdbcMigration(22, "persist Gateway catalog versus direct-proxy mode",
                                 connection -> ensureColumn(connection, "clever_gateway",
-                                        "gateway_mode", "VARCHAR(32) NOT NULL DEFAULT 'catalog'")));
+                                        "gateway_mode", "VARCHAR(32) NOT NULL DEFAULT 'catalog'")),
+                        new JdbcMigration(23, "encrypted one-use Direct Proxy MRTR continuations",
+                                JdbcSchemaMigrator.this::createDirectMrtrBindingTable));
             }
         };
     }
@@ -408,6 +410,33 @@ public final class JdbcSchemaMigrator {
                   created_at BIGINT NOT NULL
                 )
                 """).formatted(dialect.generatedBigintPrimaryKey()));
+    }
+
+    /**
+     * MRTR continuations are deliberately independent of cached Tool rows and
+     * are never made usable by schema presence alone. The request dispatcher
+     * must separately authorize current Gateway version, principal and Tool
+     * before allowing one-use state consumption.
+     */
+    private void createDirectMrtrBindingTable(Connection connection) throws SQLException {
+        execute(connection, """
+                CREATE TABLE IF NOT EXISTS clever_direct_mrtr_binding (
+                  id VARCHAR(36) PRIMARY KEY,
+                  gateway_id VARCHAR(36) NOT NULL,
+                  gateway_version BIGINT NOT NULL,
+                  tool_name VARCHAR(1024) NOT NULL,
+                  creator_subject VARCHAR(512) NOT NULL,
+                  credential_type VARCHAR(32) NOT NULL,
+                  creator_workload_id VARCHAR(64),
+                  upstream_state_enc TEXT NOT NULL,
+                  input_requests_enc TEXT,
+                  created_at BIGINT NOT NULL,
+                  expires_at BIGINT NOT NULL,
+                  consumed_at BIGINT
+                )
+                """);
+        ensureIndex(connection, "idx_clever_direct_mrtr_expiry",
+                "clever_direct_mrtr_binding", false, "expires_at", "id");
     }
 
     private void createAppBridgeSessionTable(Connection connection) throws SQLException {
