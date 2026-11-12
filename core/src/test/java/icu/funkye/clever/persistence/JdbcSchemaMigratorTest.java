@@ -30,6 +30,7 @@ class JdbcSchemaMigratorTest {
         assertProviderNeutralTaskBinding(ds);
         assertTaskRuntimeVersionColumns(ds);
         assertTaskExpiryIndexes(ds);
+        assertDirectMrtrStateSchema(ds);
         assertPasswordResetSchema(ds);
         assertNotificationPublishFence(ds);
         assertNotificationOutbox(ds);
@@ -52,6 +53,7 @@ class JdbcSchemaMigratorTest {
         assertProviderNeutralTaskBinding(ds);
         assertTaskRuntimeVersionColumns(ds);
         assertTaskExpiryIndexes(ds);
+        assertDirectMrtrStateSchema(ds);
         assertPasswordResetSchema(ds);
         assertNotificationPublishFence(ds);
         assertNotificationOutbox(ds);
@@ -406,6 +408,8 @@ class JdbcSchemaMigratorTest {
             assertThat(rs.getInt(1)).isEqualTo(21);
             assertThat(rs.next()).isTrue();
             assertThat(rs.getInt(1)).isEqualTo(22);
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getInt(1)).isEqualTo(23);
             assertThat(rs.next()).isFalse();
         }
     }
@@ -459,6 +463,18 @@ class JdbcSchemaMigratorTest {
                              + " FROM clever_task_binding WHERE 1=0")) {
             assertThat(legacy.getMetaData().getColumnCount()).isEqualTo(3);
         }
+    }
+
+    private static void assertDirectMrtrStateSchema(DataSource ds) throws Exception {
+        try (Connection c = ds.getConnection(); Statement s = c.createStatement();
+             ResultSet rs = s.executeQuery(
+                     "SELECT id,gateway_id,gateway_version,tool_name,creator_subject,"
+                             + "credential_type,creator_workload_id,upstream_state_enc,"
+                             + "input_requests_enc,created_at,expires_at,consumed_at "
+                             + "FROM clever_direct_mrtr_binding WHERE 1=0")) {
+            assertThat(rs.getMetaData().getColumnCount()).isEqualTo(12);
+        }
+        assertIndex(ds, "clever_direct_mrtr_binding", "idx_clever_direct_mrtr_expiry");
     }
 
     private static void assertTaskExpiryIndexes(DataSource ds) throws Exception {
