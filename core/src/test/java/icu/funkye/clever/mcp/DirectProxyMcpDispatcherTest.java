@@ -69,6 +69,37 @@ class DirectProxyMcpDispatcherTest {
     }
 
     @Test
+    void directProxyRejectsUnboundInteractiveRetriesBeforeReadingRegistryOrCallingUpstream() throws Exception {
+        AtomicInteger registryReads = new AtomicInteger();
+        AtomicReference<GatewayRecord> current = new AtomicReference<>(
+                gateway("http://127.0.0.1:1/mcp"));
+        RegistryMcpGatewayService service = service(
+                registry(current, registryReads), upstream(), true, null);
+        GatewayRequest selected = request(Map.of(HEADER, List.of("direct-1")));
+
+        ObjectNode withState = parameters();
+        withState.put("requestState", "unbound-upstream-state");
+        ObjectNode withResponses = parameters();
+        withResponses.putObject("inputResponses").putObject("confirm").put("action", "accept");
+        ObjectNode withNullState = parameters();
+        withNullState.putNull("requestState");
+        ObjectNode withEmptyResponses = parameters();
+        withEmptyResponses.putObject("inputResponses");
+
+        for (ObjectNode retry : List.of(
+                withState, withResponses, withNullState, withEmptyResponses)) {
+            assertThatThrownBy(() -> service.callTool("echo", retry, selected))
+                    .isInstanceOf(McpServiceException.class)
+                    .hasMessage("Direct-proxy interactive Tool retries are not enabled")
+                    .satisfies(error -> assertThat(((McpServiceException) error).code())
+                            .isEqualTo(-32601))
+                    .satisfies(error -> assertThat(error.getMessage())
+                            .doesNotContain("unbound-upstream-state", "confirm"));
+        }
+        assertThat(registryReads).hasValue(0);
+    }
+
+    @Test
     void directProxyListsLivePagesAndCallsWithValidatedParameterHeaders() throws Exception {
         AtomicInteger listCalls = new AtomicInteger();
         AtomicInteger toolCalls = new AtomicInteger();
