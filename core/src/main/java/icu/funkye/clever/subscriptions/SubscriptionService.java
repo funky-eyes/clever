@@ -229,6 +229,15 @@ public final class SubscriptionService implements AutoCloseable {
 
         LinkedHashSet<String> taskIds = new LinkedHashSet<>();
         JsonNode requestedTasks = notifications.get("taskIds");
+        // Enforce the raw entry budget again at the service boundary because
+        // internal tests/providers may bypass HTTP validation. Duplicate IDs
+        // also consume budget: otherwise 10,000 repeats could cause 10,000
+        // authorization queries before the LinkedHashSet deduplicates them.
+        if (requestedTasks != null && requestedTasks.isArray()
+                && requestedTasks.size() > SubscriptionFilter.MAX_TASK_IDS) {
+            throw new McpServiceException(-32602, "taskIds exceeds "
+                    + SubscriptionFilter.MAX_TASK_IDS + " entries");
+        }
         if (requestedTasks != null && !requestedTasks.isNull()) {
             if (!requestedTasks.isArray()) {
                 throw new McpServiceException(-32602, "taskIds must be an array of strings");
