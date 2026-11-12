@@ -41,6 +41,49 @@ class McpSubscriptionTaskIdBudgetTest {
     }
 
     @Test
+    void taskIdLengthIsCheckedAtIngressBeforeAnyDispatcherOrDatabaseWork() throws Exception {
+        McpRequestValidator validator = new McpRequestValidator(
+                JSON, McpGatewayHandler.PROTOCOL_VERSION);
+        String maximal = "t".repeat(SubscriptionFilter.MAX_TASK_ID_CHARS);
+        String oversized = maximal + "x";
+        assertThat(validator.validate(requestIds(List.of(maximal))).method())
+                .isEqualTo("subscriptions/listen");
+        for (List<String> ids : List.of(
+                List.of(oversized), List.of("short", oversized), List.of(oversized, oversized))) {
+            assertThatThrownBy(() -> validator.validate(requestIds(ids)))
+                    .isInstanceOf(McpProtocolException.class)
+                    .hasMessageContaining("taskIds entry exceeds "
+                            + SubscriptionFilter.MAX_TASK_ID_CHARS + " characters")
+                    .satisfies(error -> {
+                        McpProtocolException protocol = (McpProtocolException) error;
+                        assertThat(protocol.httpStatus()).isEqualTo(400);
+                        assertThat(protocol.rpcCode()).isEqualTo(-32602);
+                    });
+        }
+    }
+
+    @Test
+    void internalServiceRejectsOversizedOpaqueIdBeforeTouchingStores() {
+        String oversized = "opaque-".repeat(22);
+        ObjectNode params = JSON.createObjectNode();
+        params.putObject("notifications").putArray("taskIds").add(oversized);
+        // No stores exist: a DB query before the length fence would fail
+        // differently and expose a new unaudited code path.
+        try (SubscriptionService service = new SubscriptionService(
+                null, false, null, null, null, null, null, CleverConfig.fromSystem())) {
+            assertThatThrownBy(() -> service.listen(
+                    JSON.getNodeFactory().textNode("sub-long-id"),
+                    params, requestIds(List.of(oversized)).withPrincipal(Principal.bootstrap()), null))
+                    .isInstanceOf(McpServiceException.class)
+                    .hasMessageContaining("taskIds entry exceeds "
+                            + SubscriptionFilter.MAX_TASK_ID_CHARS + " characters")
+                    .satisfies(error ->
+                            assertThat(((McpServiceException) error).code()).isEqualTo(-32602));
+            assertThat(service.activeSubscriptions()).isZero();
+        }
+    }
+
+    @Test
     void internalSubscriptionApiRejectsOversizedFilterWithoutAccessingAnyStore() {
         // Deliberately null stores: crossing the resource budget into any
         // Gateway / Task / Journal lookup would fail the test immediately.
@@ -66,9 +109,15 @@ class McpSubscriptionTaskIdBudgetTest {
     }
 
     private static GatewayRequest request(int count, boolean duplicates) {
+        java.util.ArrayList<String> ids = new java.util.ArrayList<>();
+        for (int i = 0; i < count; i++) ids.add(duplicates ? "task-0" : "task-" + i);
+        return requestIds(ids);
+    }
+
+    private static GatewayRequest requestIds(List<String> taskIds) {
         ObjectNode params = JSON.createObjectNode();
         ArrayNode ids = params.putObject("notifications").putArray("taskIds");
-        for (int i = 0; i < count; i++) ids.add(duplicates ? "task-0" : "task-" + i);
+        taskIds.forEach(ids::add);
 
         ObjectNode meta = params.putObject("_meta");
         meta.put("io.modelcontextprotocol/protocolVersion", McpGatewayHandler.PROTOCOL_VERSION);
