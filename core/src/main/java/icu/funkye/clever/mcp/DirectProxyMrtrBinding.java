@@ -34,7 +34,7 @@ public record DirectProxyMrtrBinding(
         if (credentialType == CredentialType.ANONYMOUS) {
             throw new IllegalArgumentException("Anonymous MRTR continuations are forbidden");
         }
-        if (upstreamRequestState == null || upstreamRequestState.isEmpty()) {
+        if (upstreamRequestState == null || upstreamRequestState.isBlank()) {
             throw new IllegalArgumentException("Upstream requestState must be nonempty");
         }
         if (inputRequests != null && !inputRequests.isObject()) {
