@@ -152,7 +152,10 @@ class DirectProxyTaskPollingNettyE2ETest {
                     "private-upstream-task-1", admin.id(), null,
                     "tools/call", "echo", null, gateway.version(),
                     "tools.execute", Visibility.PUBLIC, null, null, null,
-                    now, now + 600_000L, now, 1_000L, now - 1_000L,
+                    // The original upstream createdAt is immutable Task identity.
+                    // Do not substitute the later local JDBC insertion wall clock.
+                    created.toEpochMilli(), created.toEpochMilli() + 600_000L,
+                    now, 1_000L, now - 1_000L,
                     null, null, null), created);
             assertThat(readerTasks.get("local-task-1")).isPresent();
 
@@ -198,6 +201,13 @@ class DirectProxyTaskPollingNettyE2ETest {
                         assertThat(reader.readLine()).isEmpty();
 
                         String notification = reader.readLine();
+                        // SSE heartbeats may legitimately race task polling on a
+                        // loaded CI worker; ignore comments, not task messages.
+                        for (int heartbeats = 0; heartbeats < 3
+                                && notification != null && notification.startsWith(":"); heartbeats++) {
+                            assertThat(reader.readLine()).isEmpty();
+                            notification = reader.readLine();
+                        }
                         assertThat(notification).startsWith("data: ");
                         JsonNode event = JSON.readTree(notification.substring(6));
                         assertThat(event.path("method").asText()).isEqualTo("notifications/tasks");
