@@ -10,6 +10,9 @@ public record SubscriptionFilter(
         boolean resourcesListChanged,
         List<String> resourceSubscriptions,
         Set<String> taskIds) {
+    /** Prevent O(N) authorization/database work for attacker-supplied Task ID lists. */
+    public static final int MAX_TASK_IDS = 128;
+
     public SubscriptionFilter {
         resourceSubscriptions = List.copyOf(resourceSubscriptions == null ? List.of() : resourceSubscriptions);
         taskIds = Set.copyOf(taskIds == null ? Set.of() : taskIds);
