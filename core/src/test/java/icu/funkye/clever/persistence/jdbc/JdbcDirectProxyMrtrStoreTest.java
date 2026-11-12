@@ -82,7 +82,7 @@ class JdbcDirectProxyMrtrStoreTest {
                 opaqueId, creator, "gateway-1", 7L, "risky-tool", now + 3)).isEmpty();
 
         // Callers cannot mutate the returned input request snapshot in place.
-        consumed.inputRequests().withObject("confirmation").put("method", "roots/list");
+        ((ObjectNode) consumed.inputRequests()).withObject("confirmation").put("method", "roots/list");
         assertThat(consumed.inputRequests()).isEqualTo(requests);
     }
 
