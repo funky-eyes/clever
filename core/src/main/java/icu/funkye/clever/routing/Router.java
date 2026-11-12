@@ -13,7 +13,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 public final class Router {
     private static final List<String> REQUEST_INTEGRITY_HEADERS = List.of(
             "host", "origin", "authorization", "clever-workload-authorization", "mcp-session-id",
-            "mcp-protocol-version", "mcp-method", "mcp-name");
+            "mcp-protocol-version", "mcp-method", "mcp-name", "x-context-forge-gateway-id");
     private static final List<String> MCP_REPRESENTATION_HEADERS = List.of("content-type", "accept");
     private static final List<String> A2A_JSON_HEADERS = List.of("content-type");
     private static final String MCP_PARAM_PREFIX = "mcp-param-";
