@@ -1,9 +1,38 @@
 package icu.funkye.clever.subscriptions;
 
+import icu.funkye.clever.tasks.TaskStore;
+import java.time.Instant;
 import java.util.List;
+import java.util.Optional;
 
 public interface NotificationJournal {
     long publish(NotificationEventDraft event) throws Exception;
+
+    /**
+     * Optional atomic Task state and durable-outbox transaction.
+     *
+     * <p>Returns {@code Optional.empty()} only when this journal cannot share
+     * the TaskStore's JDBC transaction (including non-JDBC test stores).
+     * {@code Optional.of(false)} indicates a lost poll lease, changed upstream
+     * version, or already-persisted fingerprint. Neither outcome may enqueue
+     * an event. {@code Optional.of(true)} means both the fingerprint and
+     * notification outbox row committed together; an independent dispatcher
+     * subsequently promotes that row into the ordered journal.</p>
+     *
+     * <p>On errors, an implementation must roll back the entire transaction.
+     * The caller must not fall back to non-transactional publication after an
+     * exception, since the transaction outcome may be uncertain.</p>
+     */
+    default Optional<Boolean> commitTaskStateWithOutbox(
+            TaskStore tasks,
+            String taskId,
+            String pollOwner,
+            Instant observedUpstreamUpdatedAt,
+            String fingerprint,
+            long now,
+            NotificationEventDraft event) throws Exception {
+        return Optional.empty();
+    }
 
     /**
      * Move durable transactional-outbox rows into the ordered journal.
