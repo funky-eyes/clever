@@ -11,13 +11,21 @@ import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.auth.WorkloadIdentity;
 import icu.funkye.clever.auth.WorkloadKind;
 import icu.funkye.clever.registry.Visibility;
+import icu.funkye.clever.registry.GatewayRecord;
+import icu.funkye.clever.registry.RegistryStore;
+import icu.funkye.clever.routing.GatewayRequest;
+import icu.funkye.clever.tasks.TaskBinding;
+import icu.funkye.clever.tasks.TaskStore;
 import icu.funkye.clever.tasks.TaskProxyService;
 import icu.funkye.clever.servers.ServerRecord;
 import java.time.Duration;
 import java.time.Instant;
+import java.lang.reflect.Proxy;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 
 class SubscriptionEventRoutingTest {
@@ -377,6 +385,92 @@ class SubscriptionEventRoutingTest {
                 new icu.funkye.clever.mcp.McpServiceException(-32603, "malformed upstream task"))).isFalse();
         assertThat(SubscriptionService.retiresTaskSubscription(
                 new icu.funkye.clever.mcp.McpServiceException(-32001, "upstream unavailable"))).isFalse();
+    }
+
+    @Test
+    void journalTaskNotificationRechecksLiveBindingAndGatewayAtDelivery() throws Exception {
+        long now = System.currentTimeMillis();
+        TaskBinding bound = new TaskBinding(
+                "clever-task-1", "gateway-1", "private-upstream-task",
+                PRINCIPAL.subject(), "tools/call", "echo", null, "tools.execute",
+                Visibility.PUBLIC, null, null, null, now, null, now,
+                null, null, null, null, null);
+        AtomicReference<TaskBinding> stored = new AtomicReference<>(bound);
+        TaskStore taskStore = (TaskStore) Proxy.newProxyInstance(
+                TaskStore.class.getClassLoader(), new Class<?>[]{TaskStore.class},
+                (proxy, method, args) -> {
+                    if ("get".equals(method.getName())) {
+                        return Optional.ofNullable(stored.get());
+                    }
+                    throw new AssertionError("Delivery authorization must not mutate Task rows: "
+                            + method.getName());
+                });
+        GatewayRecord gateway = new GatewayRecord(
+                "gateway-1", "gateway", "http://127.0.0.1:1/mcp",
+                "streamable-http", "open", null, true, Visibility.PUBLIC, null, null,
+                Map.of(), List.of(), 1L, 1L, 1L, 1, 0, 0);
+        AtomicReference<GatewayRecord> current = new AtomicReference<>(gateway);
+        RegistryStore registry = (RegistryStore) Proxy.newProxyInstance(
+                RegistryStore.class.getClassLoader(), new Class<?>[]{RegistryStore.class},
+                (proxy, method, args) -> {
+                    if ("getGateway".equals(method.getName())) {
+                        return Optional.ofNullable(current.get());
+                    }
+                    throw new AssertionError("Delivery authorization must not enumerate catalog: "
+                            + method.getName());
+                });
+        TaskProxyService proxy = new TaskProxyService(registry, taskStore, null);
+        GatewayRequest viewer = new GatewayRequest(
+                "POST", "/mcp", null, Map.of(), new byte[0], null)
+                .withPrincipal(PRINCIPAL);
+        ObjectNode payload = baseTask("working");
+        NotificationEvent valid = new NotificationEvent(
+                11L, NotificationEventType.TASK_UPDATED, "tools.execute",
+                Visibility.PUBLIC, null, null, PRINCIPAL.subject(), "gateway-1",
+                bound.id(), null, Set.of(), payload, now);
+        assertThat(SubscriptionService.stillAuthorizedTaskEvent(
+                valid, taskRequestMeta(false), viewer, null, proxy)).isTrue();
+
+        // Replica B deletes the task while replica A is consuming an already
+        // published journal row. A's old ACL snapshot must not authorize delivery.
+        stored.set(null);
+        assertThat(SubscriptionService.stillAuthorizedTaskEvent(
+                valid, taskRequestMeta(false), viewer, null, proxy)).isFalse();
+
+        stored.set(bound);
+        current.set(new GatewayRecord(
+                gateway.id(), gateway.name(), gateway.url(), gateway.transport(),
+                gateway.authType(), gateway.oauthConfig(), false,
+                gateway.visibility(), gateway.teamId(), gateway.ownerId(),
+                gateway.addHeaders(), gateway.removeHeaders(), gateway.createdAt(),
+                gateway.updatedAt() + 1, gateway.version() + 1,
+                gateway.toolCount(), gateway.promptCount(), gateway.resourceCount(), gateway.mode()));
+        assertThat(SubscriptionService.stillAuthorizedTaskEvent(
+                valid, taskRequestMeta(false), viewer, null, proxy)).isFalse();
+
+        current.set(gateway);
+        GatewayRequest anotherUser = viewer.withPrincipal(
+                new Principal("another-user", CredentialType.SESSION,
+                        Set.of("tools.execute"), Set.of(), false));
+        assertThat(SubscriptionService.stillAuthorizedTaskEvent(
+                valid, taskRequestMeta(false), anotherUser, null, proxy)).isFalse();
+        assertThat(SubscriptionService.stillAuthorizedTaskEvent(
+                valid, taskRequestMeta(false), viewer, "other-server", proxy)).isFalse();
+
+        NotificationEvent forgedRouting = new NotificationEvent(
+                valid.sequence() + 1, NotificationEventType.TASK_UPDATED,
+                valid.requiredPermission(), valid.visibility(), valid.teamId(),
+                valid.ownerId(), valid.subjectId(), "other-gateway", valid.entityId(),
+                null, Set.of(), payload, now);
+        assertThat(SubscriptionService.stillAuthorizedTaskEvent(
+                forgedRouting, taskRequestMeta(false), viewer, null, proxy)).isFalse();
+        NotificationEvent forgedSubject = new NotificationEvent(
+                valid.sequence() + 2, NotificationEventType.TASK_UPDATED,
+                valid.requiredPermission(), valid.visibility(), valid.teamId(),
+                valid.ownerId(), "other-user", valid.gatewayId(), valid.entityId(),
+                null, Set.of(), payload, now);
+        assertThat(SubscriptionService.stillAuthorizedTaskEvent(
+                forgedSubject, taskRequestMeta(false), viewer, null, proxy)).isFalse();
     }
 
     @Test
