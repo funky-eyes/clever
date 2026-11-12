@@ -165,6 +165,14 @@ public final class SubscriptionService implements AutoCloseable {
                 cursor = Math.max(cursor, event.sequence());
                 if (matches(event, filter, currentRequest.principal(), serverId, activeTaskIds)) {
                     try {
+                        // Journal rows are delivery hints, not authorization grants. An independently
+                        // running replica can delete a Task or revoke its Gateway after our earlier
+                        // poll/authorization check but before this event is read from the journal.
+                        if (!stillAuthorizedTaskEvent(
+                                event, requestMeta, currentRequest, serverId, taskProxy)) {
+                            activeTaskIds.remove(event.entityId());
+                            continue;
+                        }
                         if (staleTaskEvent(event)) continue;
                         sink.write(sse(notification(event, requestId, requestMeta)));
                         metrics.subscriptionEventDelivered();
@@ -442,6 +450,36 @@ public final class SubscriptionService implements AutoCloseable {
     static boolean terminalTaskEvent(NotificationEvent event) {
         if (event.type() != NotificationEventType.TASK_UPDATED || event.payload() == null) return false;
         return TaskStatusFingerprint.terminal(event.payload().path("status").asText());
+    }
+
+    /**
+     * Re-authorize every durable Task notification at the final delivery boundary.
+     * The authoritative Task row and current Gateway/Tool/Server scope, not a
+     * potentially stale journal ACL snapshot, determine whether the event is visible.
+     * An ownerless/deleted Task or mismatched journal routing metadata is never emitted.
+     */
+    static boolean stillAuthorizedTaskEvent(
+            NotificationEvent event, JsonNode requestMeta, GatewayRequest request,
+            String serverId, TaskProxyService taskProxy) throws Exception {
+        if (event.type() != NotificationEventType.TASK_UPDATED) return true;
+        if (event.entityId() == null || event.entityId().isBlank()) return false;
+        TaskBinding binding;
+        try {
+            binding = taskProxy.requireAuthorized(taskParams(event.entityId(), requestMeta), request, serverId);
+        } catch (McpServiceException denied) {
+            if (denied.code() == -32602) return false;
+            throw denied;
+        }
+        // Refuse replay of an event from an unrelated or obsolete routing identity,
+        // even if its UUID happens to match a currently authorized Task.
+        return Objects.equals(event.gatewayId(), binding.gatewayId())
+                && Objects.equals(event.subjectId(), binding.creatorSubject())
+                && Objects.equals(event.requiredPermission(), binding.requiredPermission())
+                && event.visibility() == binding.visibility()
+                && Objects.equals(event.teamId(), binding.teamId())
+                && Objects.equals(event.ownerId(), binding.ownerId())
+                && event.serverIds().equals(binding.serverId() == null
+                    ? Set.of() : Set.of(binding.serverId()));
     }
 
     private boolean staleTaskEvent(NotificationEvent event) throws Exception {
