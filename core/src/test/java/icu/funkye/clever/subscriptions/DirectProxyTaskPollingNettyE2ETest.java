@@ -157,7 +157,9 @@ class DirectProxyTaskPollingNettyE2ETest {
                     created.toEpochMilli(), created.toEpochMilli() + 600_000L,
                     now, 1_000L, now - 1_000L,
                     null, null, null), created);
-            assertThat(readerTasks.get("local-task-1")).isPresent();
+            TaskBinding persisted = readerTasks.get("local-task-1").orElseThrow();
+            assertThat(persisted.createdAt()).isEqualTo(created.toEpochMilli());
+            assertThat(persisted.upstreamTaskId()).isEqualTo("private-upstream-task-1");
 
             UpstreamTargetPolicy targetPolicy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
             GatewayOAuthTokenProvider oauth = UpstreamTestAccess.oauthTokenProvider(
