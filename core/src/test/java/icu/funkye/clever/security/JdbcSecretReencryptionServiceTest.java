@@ -85,7 +85,7 @@ final class JdbcSecretReencryptionServiceTest {
         SecretCipher rotated = SecretCipher.forTest(NEW, OLD);
         migrateAndInsertPrincipal(ds);
 
-        String pending = "{\\\"roots-1\\\":{\\\"method\\\":\\\"roots/list\\\"}}";
+        String pending = "{\"roots-1\":{\"method\":\"roots/list\"}}";
         try (Connection c = ds.getConnection(); PreparedStatement ps = c.prepareStatement("""
                 INSERT INTO clever_direct_mrtr_binding
                 (id,gateway_id,gateway_version,tool_name,arguments_fingerprint,
