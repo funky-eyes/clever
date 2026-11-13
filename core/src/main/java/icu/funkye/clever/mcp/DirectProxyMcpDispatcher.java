@@ -155,11 +155,22 @@ public final class DirectProxyMcpDispatcher {
                 () -> check(target, trustedHeaders, "tools.execute");
         // Never apply the standard OAuth exchange-401 automatic resend to an
         // already-consumed, one-use interactive continuation.
-        JsonNode result = interactiveRetry
-                ? upstream.invokeSingleAttempt(target.gateway(), "tools/call", name,
-                        forwarded, trustedHeaders, target.metadata().teamId(), beforeAttempt)
-                : upstream.invoke(target.gateway(), "tools/call", name,
+        JsonNode result;
+        if (interactiveRetry) {
+            try {
+                result = upstream.invokeSingleAttempt(target.gateway(), "tools/call", name,
                         forwarded, trustedHeaders, target.metadata().teamId(), beforeAttempt);
+            } catch (Exception upstreamFailure) {
+                // The remote error text (or exception detail) may reflect the
+                // private upstream requestState. Never put it in a client-facing
+                // JSON-RPC error. The consumed local handle cannot be retried.
+                throw new McpServiceException(-32001,
+                        "Direct-proxy interactive upstream attempt failed");
+            }
+        } else {
+            result = upstream.invoke(target.gateway(), "tools/call", name,
+                    forwarded, trustedHeaders, target.metadata().teamId(), beforeAttempt);
+        }
         if ("task".equals(result.path("resultType").asText())) {
             if (tasksSupported() && TaskCapability.declared(params)) {
                 check(target, trustedHeaders, "tools.execute");
