@@ -52,9 +52,10 @@ public final class JdbcDirectProxyMrtrStore {
 
         String sql = """
                 INSERT INTO clever_direct_mrtr_binding
-                (id,gateway_id,gateway_version,tool_name,creator_subject,credential_type,
-                 creator_workload_id,upstream_state_enc,input_requests_enc,created_at,expires_at)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?)
+                (id,gateway_id,gateway_version,tool_name,arguments_fingerprint,
+                 creator_subject,credential_type,creator_workload_id,upstream_state_enc,
+                 input_requests_enc,created_at,expires_at)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
                 """;
         try (Connection c = dataSource.getConnection();
              PreparedStatement ps = c.prepareStatement(sql)) {
@@ -62,13 +63,14 @@ public final class JdbcDirectProxyMrtrStore {
             ps.setString(2, binding.gatewayId());
             ps.setLong(3, binding.gatewayVersion());
             ps.setString(4, binding.toolName());
-            ps.setString(5, binding.creatorSubject());
-            ps.setString(6, binding.credentialType().name());
-            ps.setString(7, binding.creatorWorkloadId());
-            ps.setString(8, secretCipher.encrypt(binding.upstreamRequestState()));
-            ps.setString(9, requestsJson == null ? null : secretCipher.encrypt(requestsJson));
-            ps.setLong(10, binding.createdAt());
-            ps.setLong(11, binding.expiresAt());
+            ps.setString(5, binding.argumentsFingerprint());
+            ps.setString(6, binding.creatorSubject());
+            ps.setString(7, binding.credentialType().name());
+            ps.setString(8, binding.creatorWorkloadId());
+            ps.setString(9, secretCipher.encrypt(binding.upstreamRequestState()));
+            ps.setString(10, requestsJson == null ? null : secretCipher.encrypt(requestsJson));
+            ps.setLong(11, binding.createdAt());
+            ps.setLong(12, binding.expiresAt());
             if (ps.executeUpdate() != 1) throw new IllegalStateException("MRTR binding was not persisted");
         }
         return binding;
@@ -80,9 +82,10 @@ public final class JdbcDirectProxyMrtrStore {
      */
     public Optional<DirectProxyMrtrBinding> consumeOnce(
             String id, Principal principal, String gatewayId,
-            long gatewayVersion, String toolName, long now) throws Exception {
+            long gatewayVersion, String toolName, String argumentsFingerprint, long now) throws Exception {
         if (id == null || id.isBlank() || principal == null || !principal.authenticated()
-                || principal.subject() == null || gatewayId == null || toolName == null) {
+                || principal.subject() == null || gatewayId == null || toolName == null
+                || argumentsFingerprint == null || argumentsFingerprint.isBlank()) {
             return Optional.empty();
         }
         String workload = principal.workloadIdentity() == null
@@ -91,7 +94,8 @@ public final class JdbcDirectProxyMrtrStore {
         String claimSql = "UPDATE clever_direct_mrtr_binding SET consumed_at=?"
                 + " WHERE id=? AND creator_subject=? AND credential_type=? AND "
                 + workloadSql + " AND gateway_id=? AND gateway_version=?"
-                + " AND tool_name=? AND consumed_at IS NULL AND expires_at>?";
+                + " AND tool_name=? AND arguments_fingerprint=?"
+                + " AND consumed_at IS NULL AND expires_at>?";
         try (Connection c = dataSource.getConnection()) {
             boolean autoCommit = c.getAutoCommit();
             c.setAutoCommit(false);
@@ -107,6 +111,7 @@ public final class JdbcDirectProxyMrtrStore {
                     claim.setString(i++, gatewayId);
                     claim.setLong(i++, gatewayVersion);
                     claim.setString(i++, toolName);
+                    claim.setString(i++, argumentsFingerprint);
                     claim.setLong(i, now);
                     updated = claim.executeUpdate();
                 }
@@ -116,8 +121,8 @@ public final class JdbcDirectProxyMrtrStore {
                 }
                 DirectProxyMrtrBinding value;
                 try (PreparedStatement read = c.prepareStatement("""
-                        SELECT id,gateway_id,gateway_version,tool_name,creator_subject,
-                               credential_type,creator_workload_id,upstream_state_enc,
+                        SELECT id,gateway_id,gateway_version,tool_name,arguments_fingerprint,
+                               creator_subject,credential_type,creator_workload_id,upstream_state_enc,
                                input_requests_enc,created_at,expires_at
                         FROM clever_direct_mrtr_binding WHERE id=?
                         """)) {
@@ -131,6 +136,7 @@ public final class JdbcDirectProxyMrtrStore {
                                 rows.getString("gateway_id"),
                                 rows.getLong("gateway_version"),
                                 rows.getString("tool_name"),
+                                rows.getString("arguments_fingerprint"),
                                 rows.getString("creator_subject"),
                                 icu.funkye.clever.auth.CredentialType.valueOf(rows.getString("credential_type")),
                                 rows.getString("creator_workload_id"),
