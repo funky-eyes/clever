@@ -138,6 +138,44 @@ class UpgradeGateTest(unittest.TestCase):
                                             "lost or mutated"):
                     gate.require_migration_history_upgrade(original, after)
 
+    def test_real_v23_schema_gate_checks_migration_and_mysql_structure(self):
+        digest = lambda s: hashlib.sha256(s.encode("utf-8")).hexdigest()
+        old = ["migration:core:21:" + "a" * 64 + ":1",
+               "legacy-core:21:" + "b" * 64 + ":1"]
+        added = [f"{stem}{version}:{digest(description)}:2"
+                 for stem in ("migration:core:", "legacy-core:")
+                 for version, description in gate.REQUIRED_UPGRADE_CORE.items()]
+        cols = sorted(gate.EXPECTED_MRTR_COLUMNS)
+        good = (cols, ["gateway_mode"], ["1:expires_at", "2:id"], ["0"])
+        with patch.object(gate, "mysql_query", side_effect=good) as sql:
+            gate.require_v23_mrtr_upgrade(old, old + added, "a" * 64, "secret")
+        self.assertEqual(sql.call_count, 4)
+        queries = [record.args[1] for record in sql.call_args_list]
+        self.assertIn("information_schema", queries[0])
+        self.assertIn("idx_clever_direct_mrtr_expiry", queries[2])
+        self.assertIn("COUNT(*)", queries[3])
+        for name, before, after in (
+            ("missing history", [], old + added),
+            ("old binary already v23", old + added, old + added),
+            ("lost v23 entry", old, old + added[:-1]),
+            ("bad description digest", old, old + added[:-1] +
+             ["legacy-core:23:" + "f" * 64 + ":2"]),
+        ):
+            with self.subTest(name=name), patch.object(gate, "mysql_query") as sql:
+                with self.assertRaises(gate.UpgradeEvidenceError):
+                    gate.require_v23_mrtr_upgrade(before, after, "a" * 64, "secret")
+                sql.assert_not_called()
+        for name, evidence in (
+            ("missing column", (cols[:-1], *good[1:])),
+            ("extra column", (cols + ["invalid"], *good[1:])),
+            ("gateway mode absent", (good[0], [], good[2], good[3])),
+            ("bad expiry index", (good[0], good[1], ["1:id", "2:expires_at"], good[3])),
+            ("nonempty new table", (good[0], good[1], good[2], ["1"])),
+        ):
+            with self.subTest(name=name), patch.object(gate, "mysql_query", side_effect=evidence):
+                with self.assertRaises(gate.UpgradeEvidenceError):
+                    gate.require_v23_mrtr_upgrade(old, old + added, "a" * 64, "secret")
+
     def test_snapshot_requires_distinct_gateway_local_and_federated_tool_rows(self):
         identities = ["federated-tool:id-3:remote_upgrade_probe",
                       "gateway:id-1:upgrade_candidate_gateway",
@@ -477,6 +515,7 @@ class UpgradeGateTest(unittest.TestCase):
                   patch.object(gate, "fetch_previous_jar", side_effect=fake_fetch),
                   patch.object(gate, "mysql_query", return_value=[]),
                   patch.object(gate, "snapshot", side_effect=snapshots),
+                  patch.object(gate, "require_v23_mrtr_upgrade") as v23,
                   patch.object(gate, "post_json") as seed,
                   patch.object(gate, "verify_authorization_and_fixtures") as verify,
                   patch.object(gate, "seed_old_session",
@@ -507,6 +546,7 @@ class UpgradeGateTest(unittest.TestCase):
                 self.assertEqual(seed.call_count, 2)
                 self.assertEqual(verify.call_count, phases)
                 self.assertEqual(login.call_count, 1)
+                self.assertEqual(v23.call_count, 0 if failed_before_restart else 1)
                 self.assertEqual(active.call_count, phases - 1)
                 self.assertEqual(active.call_args_list[0].args[-1], "original-jti")
                 self.assertEqual(revoked.call_count, 0 if expected_error else 1)
