@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vite",
     "verify:antd": "node -e \"if (require('./node_modules/antd/package.json').version !== '6.6.5') throw Error('Ant Design 6.6.5 is required')\"",
-    "build": "npm run verify:antd && tsc -b && vite build"
+    "verify:i18n": "node --test tests/*.test.mjs",
+    "build": "npm run verify:antd && npm run verify:i18n && tsc -b && vite build"
   },
   "dependencies": {
     "antd": "6.6.5",

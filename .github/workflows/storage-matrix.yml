@@ -2,7 +2,9 @@ name: Storage Matrix
 
 on:
   pull_request:
-    branches: [main]
+    # Validate independent PRs stacked on the long-lived GA development branch too.
+    # Native Image compilation remains reserved for exact release candidates.
+    branches: [main, feat/dual-jvm-aot-distribution]
   push:
     branches: [main]
   workflow_dispatch:
@@ -68,7 +70,7 @@ jobs:
       - name: Run real PostgreSQL and MySQL acceptance tests
         run: |
           mvn -B -ntp -pl core -am \
-            -Dtest=JdbcCrossDatabaseIntegrationTest,JdbcCredentialFenceCrossDatabaseTest,JdbcLoginProtectionCrossDatabaseTest,JdbcPasswordResetCrossDatabaseTest,JdbcSessionTokenCrossDatabaseTest \
+            -Dtest=JdbcCrossDatabaseIntegrationTest,JdbcCredentialFenceCrossDatabaseTest,JdbcLoginProtectionCrossDatabaseTest,JdbcPasswordResetCrossDatabaseTest,JdbcSessionTokenCrossDatabaseTest,JdbcTaskOutboxCrossDatabaseTest,JdbcDirectMrtrCrossDatabaseTest,JdbcDirectMrtrRealUpgradeCrossDatabaseTest \
             -Dsurefire.failIfNoSpecifiedTests=false \
             test
 

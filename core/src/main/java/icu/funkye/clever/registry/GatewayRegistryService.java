@@ -44,7 +44,11 @@ public final class GatewayRegistryService {
         // Authorization Code and RFC 8693 token exchange credentials are caller-scoped. Creating a Gateway must
         // not require an anonymous upstream call (which can never have the required user credential). Explicit
         // authenticated refresh populates the catalog after consent/exchange context exists.
-        if (requiresCallerScopedAuthentication(created)) return created;
+        if (created.mode() == GatewayMode.DIRECT_PROXY || requiresCallerScopedAuthentication(created)) {
+            // A direct-proxy Gateway has no registered Tool snapshot. Never
+            // contact the upstream during registration.
+            return created;
+        }
         try {
             refresh(created.id(), null);
             return store.getGateway(created.id()).orElseThrow();
@@ -73,7 +77,9 @@ public final class GatewayRegistryService {
     public RefreshResult refreshCatalog(String gatewayId, icu.funkye.clever.routing.GatewayRequest inbound) throws Exception {
         GatewayRecord gateway = store.getGateway(gatewayId)
                 .orElseThrow(() -> new IllegalArgumentException("Gateway not found: " + gatewayId));
-        if (!gateway.enabled()) return RefreshResult.skipped(gateway);
+        if (!gateway.enabled() || gateway.mode() == GatewayMode.DIRECT_PROXY) {
+            return RefreshResult.skipped(gateway);
+        }
         if (requiresCallerScopedAuthentication(gateway) && inbound == null) return RefreshResult.skipped(gateway);
 
         JsonNode discovery = upstream.invoke(gateway, "server/discover", inbound);

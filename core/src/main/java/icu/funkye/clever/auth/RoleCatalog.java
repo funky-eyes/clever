@@ -18,7 +18,7 @@ public final class RoleCatalog {
             "gateways.read", "gateways.create", "gateways.update", "gateways.delete",
             "servers.read", "servers.use", "servers.create", "servers.update", "servers.delete",
             "teams.read", "teams.update", "teams.join", "teams.delete", "teams.manage_members",
-            "tools.read", "tools.create", "tools.update", "tools.delete", "tools.execute", "tools.manage_plugins",
+            "tools.read", "tools.create", "tools.update", "tools.delete", "tools.execute", "tools.preview", "tools.manage_plugins",
             "resources.read", "resources.create", "resources.update", "resources.delete",
             "prompts.read", "prompts.create", "prompts.update", "prompts.delete",
             "a2a.read", "a2a.create", "a2a.update", "a2a.delete", "a2a.invoke",
@@ -31,7 +31,7 @@ public final class RoleCatalog {
             "gateways.read", "gateways.create", "gateways.update", "gateways.delete",
             "servers.read", "servers.use", "servers.create", "servers.update", "servers.delete",
             "teams.read", "teams.join",
-            "tools.read", "tools.create", "tools.update", "tools.delete", "tools.execute",
+            "tools.read", "tools.create", "tools.update", "tools.delete", "tools.execute", "tools.preview",
             "resources.read", "resources.create", "resources.update", "resources.delete",
             "prompts.read", "prompts.create", "prompts.update", "prompts.delete",
             "a2a.read", "a2a.create", "a2a.update", "a2a.delete", "a2a.invoke",
@@ -41,12 +41,12 @@ public final class RoleCatalog {
 
     private static final Set<String> VIEWER = Set.of(
             "admin.dashboard", "admin.overview", "gateways.read", "servers.read", "servers.use",
-            "teams.read", "teams.join", "tools.read", "tools.execute", "resources.read", "prompts.read",
+            "teams.read", "teams.join", "tools.read", "tools.execute", "tools.preview", "resources.read", "prompts.read",
             "a2a.read", "grpc.read", "llm.read", "plugins.read", "tokens.create", "tokens.read", "tokens.update", "tokens.revoke");
 
     private static final Set<String> PLATFORM_VIEWER = Set.of(
             "admin.dashboard", "admin.overview", "gateways.read", "servers.read", "servers.use",
-            "teams.read", "teams.join", "tools.read", "resources.read", "prompts.read",
+            "teams.read", "teams.join", "tools.read", "tools.preview", "resources.read", "prompts.read",
             "a2a.read", "grpc.read", "llm.read", "plugins.read", "tokens.create", "tokens.read", "tokens.update", "tokens.revoke");
 
     private static final Map<String, RoleDefinition> BUILT_INS;

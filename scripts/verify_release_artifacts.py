@@ -140,7 +140,7 @@ def verify_elf64(stream, payload_size: int) -> None:
 
 
 def verify_artifacts(directory: Path, *, sha: str, tree: str, version: str,
-                     netty_version: str) -> None:
+                     netty_version: str, distributions_dir: Path | None = None) -> None:
     if not re.fullmatch(r"4\.2\.\d+\.Final", netty_version):
         raise EvidenceError("invalid Netty release version")
     if not re.fullmatch(r"[0-9a-f]{40}", sha) or not re.fullmatch(r"[0-9a-f]{40}", tree):
@@ -151,8 +151,14 @@ def verify_artifacts(directory: Path, *, sha: str, tree: str, version: str,
     native_name = f"clever-{version}-linux-amd64.tar.gz"
     manifest_name = "release-candidate.txt"
     checksum_name = "release-checksums.sha256"
-    expected_files = {jar_name, native_name, manifest_name}
-    required_entries = expected_files | {checksum_name}
+    raw_files = {jar_name, native_name, manifest_name}
+    distribution_files = (
+        {f"clever-{version}-jvm-linux-amd64.tar.gz",
+         f"clever-{version}-aot-linux-amd64.tar.gz"}
+        if distributions_dir is not None else set()
+    )
+    expected_files = raw_files | distribution_files
+    required_entries = raw_files | {checksum_name}
     actual_entries = {entry.name for entry in directory.iterdir()}
     if actual_entries != required_entries:
         raise EvidenceError(
@@ -165,6 +171,18 @@ def verify_artifacts(directory: Path, *, sha: str, tree: str, version: str,
         if path.is_symlink() or not path.is_file():
             raise EvidenceError(f"release artifact must be a regular non-symlink file: {name}")
 
+    # Native RC keeps raw evidence and installation tarballs in separate
+    # staging directories. A single public checksum manifest nevertheless
+    # covers the exact five payloads by basename, without requiring copying
+    # large Native/JVM distributions or weakening the raw directory inventory.
+    if distributions_dir is not None:
+        if distributions_dir.is_symlink() or not distributions_dir.is_dir():
+            raise EvidenceError("deployable distribution evidence directory is unsafe")
+        for name in distribution_files:
+            file = distributions_dir / name
+            if file.is_symlink() or not file.is_file():
+                raise EvidenceError(f"missing or symlinked deployment archive: {name}")
+
     recorded: dict[str, str] = {}
     for line in (directory / checksum_name).read_text(encoding="ascii").splitlines():
         match = re.fullmatch(r"([0-9a-f]{64})  ([^/\\\r\n]+)", line)
@@ -175,9 +193,12 @@ def verify_artifacts(directory: Path, *, sha: str, tree: str, version: str,
             raise EvidenceError(f"duplicate checksum entry: {name}")
         recorded[name] = digest
     if set(recorded) != expected_files:
+        if distributions_dir is not None:
+            raise EvidenceError("checksum manifest must cover exactly raw evidence and both deployments")
         raise EvidenceError("checksum manifest must cover exactly JAR, Native archive and provenance")
-    for name, digest in recorded.items():
-        if sha256(directory / name) != digest:
+    for name, expected_digest in recorded.items():
+        file = distributions_dir / name if name in distribution_files else directory / name
+        if sha256(file) != expected_digest:
             raise EvidenceError(f"SHA-256 mismatch: {name}")
 
     provenance = read_manifest(directory / manifest_name)
@@ -245,10 +266,13 @@ def main() -> int:
     parser.add_argument("--tree", required=True)
     parser.add_argument("--version", required=True)
     parser.add_argument("--netty-version", required=True)
+    parser.add_argument("--distributions-dir", type=Path,
+                        help="require both JVM and AOT deployment tarballs in the SHA-256 manifest")
     args = parser.parse_args()
     try:
         verify_artifacts(args.artifacts, sha=args.sha, tree=args.tree,
-                         version=args.version, netty_version=args.netty_version)
+                         version=args.version, netty_version=args.netty_version,
+                         distributions_dir=args.distributions_dir)
     except (EvidenceError, OSError, UnicodeError) as exc:
         print(f"Exact RC artifact verification FAILED: {exc}", file=sys.stderr)
         return 1

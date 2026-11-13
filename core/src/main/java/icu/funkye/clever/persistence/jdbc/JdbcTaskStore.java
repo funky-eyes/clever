@@ -477,6 +477,69 @@ public final class JdbcTaskStore implements TaskStore {
         }
     }
 
+    /** Exact same datasource object is required for a shared Task/outbox transaction. */
+    boolean sharesDataSource(DataSource candidate) {
+        return dataSource == candidate;
+    }
+
+    /**
+     * Called with the journal's open transaction: neither the owner/lease fence
+     * nor the upstream-version fence may be bypassed by a competing replica.
+     * An unchanged fingerprint must not create another outbox event.
+     */
+    int updateFingerprintInTransaction(
+            Connection connection,
+            String id,
+            String owner,
+            Instant expectedUpstreamUpdatedAt,
+            String fingerprint,
+            long now) throws Exception {
+        int changed = updateFingerprintInTransaction(
+                connection, PROVIDER_TABLE, id, owner, expectedUpstreamUpdatedAt, fingerprint, now);
+        if (changed == 1) return 1;
+        // Do not fall through to an old legacy row with the same ID if the
+        // canonical provider task still exists but failed its lease/version fence.
+        try (PreparedStatement exists = connection.prepareStatement(
+                "SELECT 1 FROM " + PROVIDER_TABLE + " WHERE id=?")) {
+            exists.setString(1, id);
+            try (ResultSet rows = exists.executeQuery()) {
+                if (rows.next()) return 0;
+            }
+        }
+        return updateFingerprintInTransaction(
+                connection, LEGACY_TABLE, id, owner, expectedUpstreamUpdatedAt, fingerprint, now);
+    }
+
+    private static int updateFingerprintInTransaction(
+            Connection connection,
+            String table,
+            String id,
+            String owner,
+            Instant expectedUpstreamUpdatedAt,
+            String fingerprint,
+            long now) throws Exception {
+        String sql = "UPDATE " + table
+                + " SET status_fingerprint=?,updated_at=?"
+                + " WHERE id=? AND poll_lease_owner=?"
+                + " AND poll_lease_until IS NOT NULL AND poll_lease_until>=?"
+                + " AND upstream_updated_at=?"
+                + " AND upstream_updated_at_seconds=?"
+                + " AND upstream_updated_at_nanos=?"
+                + " AND (status_fingerprint IS NULL OR status_fingerprint<>?)";
+        try (PreparedStatement ps = connection.prepareStatement(sql)) {
+            nullable(ps, 1, fingerprint);
+            ps.setLong(2, now);
+            ps.setString(3, id);
+            ps.setString(4, owner);
+            ps.setLong(5, now);
+            ps.setLong(6, expectedUpstreamUpdatedAt.toEpochMilli());
+            ps.setLong(7, expectedUpstreamUpdatedAt.getEpochSecond());
+            ps.setInt(8, expectedUpstreamUpdatedAt.getNano());
+            nullable(ps, 9, fingerprint);
+            return ps.executeUpdate();
+        }
+    }
+
     @Override
     public void updateStatusFingerprint(String id, String fingerprint, long now) throws Exception {
         if (updateStatusFingerprintInTable(PROVIDER_TABLE, id, fingerprint, now) == 0) {

@@ -6,6 +6,10 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.HexFormat;
 import org.junit.jupiter.api.Test;
 
 class TaskStatusFingerprintTest {
@@ -99,6 +103,63 @@ class TaskStatusFingerprintTest {
                 .isEqualTo(TaskStatusFingerprint.of(sameStateDifferentEnvelope));
         assertThat(TaskStatusFingerprint.of(a))
                 .isNotEqualTo(TaskStatusFingerprint.of(changedNestedMetadata));
+    }
+
+    @Test
+    void streamingHashMatchesPreviouslyPersistedCanonicalBytes() throws Exception {
+        JsonNode task = JSON.readTree("""
+                {
+                  "taskId":"abc",
+                  "resultType":"complete",
+                  "_meta":{"trace":"transport-only"},
+                  "status":"input_required",
+                  "inputRequests":{
+                    "confirm":{
+                      "params":{"_meta":{"vendor/state":"ok"}},
+                      "method":"roots/list"
+                    }
+                  }
+                }
+                """);
+        String canonical = """
+                {"inputRequests":{"confirm":{"method":"roots/list","params":{"_meta":{"vendor/state":"ok"}}}},"status":"input_required","taskId":"abc"}
+                """.trim();
+        String oldFingerprint = "A:" + HexFormat.of().formatHex(
+                MessageDigest.getInstance("SHA-256").digest(canonical.getBytes(StandardCharsets.UTF_8)));
+
+        // The streaming implementation must produce exactly the same hash as
+        // existing JDBC rows; a hash change would replay cross-replica notifications.
+        assertThat(TaskStatusFingerprint.of(task)).isEqualTo(oldFingerprint);
+    }
+
+    @Test
+    void largeResultFingerprintRemainsStableAcrossObjectOrderAndEnvelopeChanges() throws Exception {
+        String payload = "large result: ".repeat(80_000);
+        ObjectNode resultA = JSON.createObjectNode();
+        resultA.put("type", "text");
+        resultA.put("text", payload);
+        ObjectNode resultB = JSON.createObjectNode();
+        resultB.put("text", payload);
+        resultB.put("type", "text");
+
+        ObjectNode a = JSON.createObjectNode();
+        a.put("taskId", "t1");
+        a.put("status", "completed");
+        a.put("resultType", "complete");
+        a.putObject("_meta").put("trace", "replica-a");
+        a.putObject("result").putArray("content").add(resultA);
+
+        ObjectNode b = JSON.createObjectNode();
+        b.putObject("result").putArray("content").add(resultB);
+        b.put("status", "completed");
+        b.put("taskId", "t1");
+        b.put("resultType", "task");
+        b.putObject("_meta").put("trace", "replica-b");
+        assertThat(TaskStatusFingerprint.of(a)).isEqualTo(TaskStatusFingerprint.of(b))
+                .startsWith("T:");
+
+        ((ObjectNode) b.path("result").path("content").get(0)).put("text", payload + "changed");
+        assertThat(TaskStatusFingerprint.of(a)).isNotEqualTo(TaskStatusFingerprint.of(b));
     }
 
     @Test

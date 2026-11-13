@@ -7,11 +7,15 @@ import com.sun.net.httpserver.HttpServer;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import java.net.InetSocketAddress;
 import java.net.http.HttpClient;
+import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.util.zip.GZIPOutputStream;
 import org.junit.jupiter.api.Test;
 
@@ -123,6 +127,78 @@ class OpenApiSchemaCompatibilityServiceTest {
             assertThatThrownBy(() -> service(port, 32).fetchDocument("http://127.0.0.1:" + port + "/openapi.json"))
                     .isInstanceOf(IllegalArgumentException.class)
                     .hasMessageContaining("too large");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void specFetchCancelsStalledBodyAfterHeadersAtConfiguredDeadline() throws Exception {
+        CountDownLatch firstByteSent = new CountDownLatch(1);
+        CountDownLatch releaseBody = new CountDownLatch(1);
+        AtomicInteger upstreamHits = new AtomicInteger();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/stalled-spec", exchange -> {
+            try {
+                upstreamHits.incrementAndGet();
+                exchange.getRequestBody().readAllBytes();
+                exchange.getResponseHeaders().set("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, 2048);
+                exchange.getResponseBody().write('{');
+                exchange.getResponseBody().flush();
+                firstByteSent.countDown();
+                releaseBody.await(4, TimeUnit.SECONDS);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            } catch (IOException cancelled) {
+                // The HTTP exchange may be closed by the timeout cancellation.
+            } finally {
+                exchange.close();
+            }
+        });
+        server.start();
+        try {
+            int port = server.getAddress().getPort();
+            OpenApiSchemaCompatibilityService resolver = new OpenApiSchemaCompatibilityService(
+                    HttpClient.newHttpClient(),
+                    new UpstreamTargetPolicy(Set.of("127.0.0.1"), false),
+                    Duration.ofMillis(900), 4096);
+            assertThatThrownBy(() -> resolver.fetchDocument(
+                    "http://127.0.0.1:" + port + "/stalled-spec"))
+                    .isInstanceOf(HttpTimeoutException.class)
+                    .hasMessageContaining("deadline");
+            assertThat(firstByteSent.getCount()).isZero();
+            assertThat(upstreamHits).hasValue(1);
+        } finally {
+            releaseBody.countDown();
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void chunkedSpecWithoutContentLengthIsWireByteBounded() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/chunked-spec", exchange -> {
+            try {
+                exchange.getRequestBody().readAllBytes();
+                exchange.getResponseHeaders().set("Content-Type", "application/json");
+                // Zero means chunked encoding for this HttpServer API: the
+                // transport must enforce the cap without Content-Length.
+                exchange.sendResponseHeaders(200, 0);
+                exchange.getResponseBody().write("x".repeat(4096).getBytes(StandardCharsets.UTF_8));
+            } catch (IOException cancelled) {
+                // The size-limiting subscriber may cancel early.
+            } finally {
+                exchange.close();
+            }
+        });
+        server.start();
+        try {
+            int port = server.getAddress().getPort();
+            assertThatThrownBy(() -> service(port, 128).fetchDocument(
+                    "http://127.0.0.1:" + port + "/chunked-spec"))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("OpenAPI spec response too large");
         } finally {
             server.stop(0);
         }

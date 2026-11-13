@@ -11,7 +11,6 @@ import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.sql.SQLFeatureNotSupportedException;
 import java.sql.Statement;
-import java.util.List;
 import java.util.UUID;
 import java.util.logging.Logger;
 import javax.sql.DataSource;
@@ -31,14 +30,16 @@ class JdbcSessionTokenCrossDatabaseTest {
         String url = System.getenv(urlName);
         assumeTrue(url != null && !url.isBlank(), urlName + " not configured");
         DataSource ds = new DriverManagerDataSource(url, System.getenv(userName), System.getenv(passwordName));
-        new JdbcSchemaMigrator(ds, dialect, List.of(new AuthJdbcModule())).migrate();
+        // Integration tests share a disposable database containing all installed modules.
+        // Use production ServiceLoader migration discovery, not a partial Auth-only runner.
+        new JdbcSchemaMigrator(ds, dialect).migrate();
         try (Connection c = ds.getConnection(); Statement s = c.createStatement()) {
             assertThat(s.executeUpdate("DELETE FROM clever_schema_migration WHERE module_id='auth' AND version=2"))
                     .isEqualTo(1);
         }
         // A MySQL DDL statement can commit even though the surrounding migration transaction later rolls back.
         // With the table/indexes already present and history absent, replay must recreate only the history row.
-        new JdbcSchemaMigrator(ds, dialect, List.of(new AuthJdbcModule())).migrate();
+        new JdbcSchemaMigrator(ds, dialect).migrate();
         try (Connection c = ds.getConnection(); Statement s = c.createStatement();
              var rs = s.executeQuery("SELECT COUNT(*) FROM clever_schema_migration WHERE module_id='auth' AND version=2")) {
             assertThat(rs.next()).isTrue();

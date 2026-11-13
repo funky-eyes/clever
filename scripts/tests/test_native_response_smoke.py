@@ -1,6 +1,7 @@
 """Exact Native MCP/management response regressions, stdlib-only."""
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -134,6 +135,36 @@ class NativeResponseVerifierTest(unittest.TestCase):
 
 
 class NativeSmokeWiringTest(unittest.TestCase):
+    def test_openapi_smoke_request_is_a_single_valid_json_document(self):
+        # Verify the real shell fixture before it reaches packaged JVM or Native
+        # acceptance. Previous lenient parsing hid an extra closing brace.
+        shell = (ROOT / "smoke-native.sh").read_text()
+        matches = [line for line in shell.splitlines()
+                   if "--data " in line and "openapi-payload.json" in line]
+        self.assertEqual(1, len(matches))
+        match = re.search(r'--data "((?:\\.|[^"\\])*)"', matches[0])
+        self.assertIsNotNone(match)
+        wire_json = match.group(1).replace(r'\"', '"').replace("$MOCK_PORT", "18081")
+
+        def unique_pairs(pairs):
+            result = {}
+            for name, value in pairs:
+                if name in result:
+                    raise ValueError("duplicate field in OpenAPI smoke fixture: " + name)
+                result[name] = value
+            return result
+
+        spec = json.loads(wire_json, object_pairs_hook=unique_pairs,
+                          parse_constant=lambda value: self.fail("non-finite JSON: " + value))
+        self.assertEqual("3.0.3", spec["openapi"])
+        self.assertEqual("openapi_smoke",
+                         spec["paths"]["/openapi-payload.json"]["get"]["operationId"])
+        schema = (spec["paths"]["/openapi-payload.json"]["get"]
+                  ["responses"]["200"]["content"]["application/json"]["schema"])
+        self.assertEqual("string", schema["properties"]["source"]["type"])
+        self.assertEqual("boolean", schema["properties"]["ok"]["type"])
+        self.assertEqual(["source", "ok"], schema["required"])
+
     def test_exact_candidate_validates_health_and_all_ten_positive_responses(self):
         shell = (ROOT / "smoke-native.sh").read_text()
         items = (("MCP_DISCOVERY", "mcp-discover", 1), ("MCP_TOOLS", "mcp-list", 2),

@@ -4,7 +4,9 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
+    # Validate independent PRs stacked on the long-lived GA development branch too.
+    # Native Image compilation remains reserved for exact release candidates.
+    branches: [main, feat/dual-jvm-aot-distribution]
   workflow_dispatch:
 
 permissions:
@@ -43,7 +45,9 @@ jobs:
             scripts/check-native-image-metadata.sh \
             scripts/check-native-image-dynamic-features.py \
             scripts/build-native.sh \
-            scripts/smoke-native.sh; do
+            scripts/smoke-native.sh \
+            distribution/bin/clever \
+            distribution/package.py; do
             mode=$(git ls-files --stage -- "$script" | cut -d ' ' -f 1)
             if [ "$mode" != "100755" ] || [ ! -x "$script" ]; then
               echo "::error file=$script::expected git mode 100755 (executable), got ${mode:-missing}"

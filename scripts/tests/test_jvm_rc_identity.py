@@ -54,6 +54,23 @@ class JvmRcIdentityTest(unittest.TestCase):
         self.check(event="workflow_dispatch", requested_sha=SHA, requested_version=VERSION,
                    ref_type="", ref_name="")
 
+    def test_native_candidate_requires_exact_tag_and_frozen_version(self):
+        self.assertEqual(VERSION, self.check(candidate_kind="native", ref_type="tag",
+                                             ref_name=f"rc-{VERSION}-{SHA}")["version"])
+        for kw in (
+            dict(candidate_kind="native", ref_type="branch",
+                 ref_name=f"rc-{VERSION}-{SHA}"),
+            dict(candidate_kind="native", ref_type="tag",
+                 ref_name=f"jvm-rc-{VERSION}-{SHA}"),
+            dict(candidate_kind="native", ref_type="tag",
+                 ref_name=f"rc-{VERSION}-" + "b" * 40),
+            dict(candidate_kind="unknown"),
+        ):
+            with self.subTest(kw=kw), self.assertRaises(IdentityError):
+                self.check(**kw)
+        self.check(candidate_kind="native", event="workflow_dispatch",
+                   requested_sha=SHA, requested_version=VERSION)
+
     def test_rejects_wrong_ref_sha_event_and_manual_request(self):
         invalid = (
             dict(ref_name=f"jvm-rc-{VERSION}-" + "b" * 40),

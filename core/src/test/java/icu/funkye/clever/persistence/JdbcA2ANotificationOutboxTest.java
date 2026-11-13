@@ -3,13 +3,17 @@ package icu.funkye.clever.persistence;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import icu.funkye.clever.a2a.A2AAgentRecord;
 import icu.funkye.clever.persistence.jdbc.JdbcA2AAgentStore;
+import icu.funkye.clever.persistence.jdbc.JdbcNotificationJournal;
 import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.security.SecretCipher;
 import java.sql.Connection;
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.Statement;
 import java.util.Base64;
@@ -98,6 +102,121 @@ class JdbcA2ANotificationOutboxTest {
         A2AAgentRecord unchanged = store.get(created.id()).orElseThrow();
         assertThat(unchanged.name()).isEqualTo("before");
         assertThat(unchanged.version()).isEqualTo(created.version());
+    }
+
+    @Test
+    void credentialRotationAndDisableEraseEncryptedA2AAuthOnH2() throws Exception {
+        ObjectMapper json = new ObjectMapper();
+        String bearerSecret = "h2-bearer-secret";
+        JsonNode bearer = json.createObjectNode().put("token", bearerSecret);
+        A2AAgentRecord initial = agent(
+                "agent-auth-h2", "auth-h2", Visibility.PUBLIC, null, null, 0L, 1L);
+        A2AAgentRecord created = store.createAndEnqueueNotification(
+                withAuth(initial, "bearer", bearer));
+        String encrypted = readAuthCiphertext(created.id());
+        assertThat(encrypted).startsWith(cipher.currentEnvelopePrefix()).doesNotContain(bearerSecret);
+        assertThat(created.authConfig()).isEqualTo(bearer);
+
+        JsonNode apiKey = json.createObjectNode().put("header", "X-API-Key")
+                .put("value", "replacement-key");
+        A2AAgentRecord rotated = store.updateAndEnqueueNotification(
+                withAuth(created, "api_key", apiKey), created.version());
+        assertThat(rotated.authConfig()).isEqualTo(apiKey);
+        assertThat(cipher.decrypt(readAuthCiphertext(created.id()))).contains("replacement-key")
+                .doesNotContain(bearerSecret);
+        assertThatThrownBy(() -> store.updateAndEnqueueNotification(
+                withAuth(created, "bearer", bearer), created.version()))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("version conflict");
+
+        A2AAgentRecord disabled = store.updateAndEnqueueNotification(
+                withAuth(rotated, "none", null), rotated.version());
+        assertThat(disabled.authConfig()).isNull();
+        assertThat(readAuthCiphertext(created.id())).isNull();
+        assertThatThrownBy(() -> store.updateAndEnqueueNotification(
+                withAuth(rotated, "api_key", apiKey), rotated.version()))
+                .isInstanceOf(IllegalStateException.class);
+        assertThat(readAuthCiphertext(created.id())).isNull();
+    }
+
+    @Test
+    void replicasObserveCredentialRotationAndOrderedDurableA2AInvalidations() throws Exception {
+        JdbcA2AAgentStore replicaTwo = new JdbcA2AAgentStore(dataSource, cipher);
+        JdbcNotificationJournal journalOne = new JdbcNotificationJournal(dataSource, cipher);
+        JdbcNotificationJournal journalTwo = new JdbcNotificationJournal(dataSource, cipher);
+        ObjectMapper json = new ObjectMapper();
+        JsonNode originalAuth = json.createObjectNode().put("token", "replica-one-token");
+        A2AAgentRecord created = store.createAndEnqueueNotification(
+                withAuth(agent("agent-two-replicas", "replicated-agent",
+                        Visibility.PUBLIC, null, null, 0L, 1L), "bearer", originalAuth));
+        assertThat(journalTwo.readAfter(0L, 10)).isEmpty();
+        assertThat(journalOne.dispatchPending(10)).isEqualTo(1);
+        var createEvents = journalTwo.readAfter(0L, 10);
+        assertThat(createEvents).hasSize(1);
+        assertThat(createEvents.getFirst().entityId()).isEqualTo(created.id());
+        assertThat(createEvents.getFirst().payload()).isNull();
+        assertThat(createEvents.getFirst().entityKey()).isNull();
+        long cursor = createEvents.getFirst().sequence();
+
+        // Replica 2 reads the committed credential from the same durable JDBC
+        // store; no node-local credential cache should preserve the old value.
+        A2AAgentRecord secondView = replicaTwo.get(created.id()).orElseThrow();
+        assertThat(secondView.authConfig()).isEqualTo(originalAuth);
+        JsonNode rotatedConfig = json.createObjectNode().put("header", "X-API-Key")
+                .put("value", "replica-two-key");
+        A2AAgentRecord rotated = replicaTwo.updateAndEnqueueNotification(
+                withAuth(secondView, "api_key", rotatedConfig), secondView.version());
+        assertThat(store.get(created.id()).orElseThrow().authConfig()).isEqualTo(rotatedConfig);
+        assertThatThrownBy(() -> store.updateAndEnqueueNotification(
+                withAuth(created, "bearer", originalAuth), created.version()))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("version conflict");
+
+        assertThat(journalTwo.dispatchPending(10)).isEqualTo(1);
+        var rotateEvents = journalOne.readAfter(cursor, 10);
+        assertThat(rotateEvents).hasSize(1);
+        assertThat(rotateEvents.getFirst().sequence()).isGreaterThan(cursor);
+        assertThat(rotateEvents.getFirst().entityId()).isEqualTo(created.id());
+        assertThat(rotateEvents.getFirst().payload()).isNull();
+        cursor = rotateEvents.getFirst().sequence();
+
+        A2AAgentRecord cleared = store.updateAndEnqueueNotification(
+                withAuth(rotated, "none", null), rotated.version());
+        assertThat(replicaTwo.get(created.id()).orElseThrow().authConfig()).isNull();
+        assertThat(readAuthCiphertext(created.id())).isNull();
+        assertThat(journalOne.dispatchPending(10)).isEqualTo(1);
+        var clearEvents = journalTwo.readAfter(cursor, 10);
+        assertThat(clearEvents).hasSize(1);
+        assertThat(clearEvents.getFirst().sequence()).isGreaterThan(cursor);
+        assertThat(clearEvents.getFirst().entityId()).isEqualTo(created.id());
+        assertThat(clearEvents.getFirst().payload()).isNull();
+
+        assertThatThrownBy(() -> replicaTwo.updateAndEnqueueNotification(
+                withAuth(rotated, "api_key", rotatedConfig), rotated.version()))
+                .isInstanceOf(IllegalStateException.class);
+        assertThat(replicaTwo.get(cleared.id()).orElseThrow().authConfig()).isNull();
+        assertThat(journalTwo.dispatchPending(10)).isZero();
+        assertThat(journalOne.readAfter(clearEvents.getFirst().sequence(), 10)).isEmpty();
+    }
+
+    private static A2AAgentRecord withAuth(
+            A2AAgentRecord source, String type, JsonNode config) {
+        return new A2AAgentRecord(
+                source.id(), source.name(), source.endpointUrl(), source.agentType(),
+                source.protocolVersion(), source.description(), source.passthroughHeaders(),
+                type, config, source.tags(), source.timeoutMs(), source.enabled(),
+                source.visibility(), source.teamId(), source.ownerId(),
+                source.createdAt(), source.updatedAt() + 1, source.version());
+    }
+
+    private String readAuthCiphertext(String id) throws Exception {
+        try (Connection connection = dataSource.getConnection();
+                PreparedStatement ps = connection.prepareStatement(
+                        "SELECT auth_config_enc FROM clever_a2a_agent WHERE id=?")) {
+            ps.setString(1, id);
+            try (ResultSet rs = ps.executeQuery()) {
+                assertThat(rs.next()).isTrue();
+                return rs.getString(1);
+            }
+        }
     }
 
     private void createPrivateServerAssociation(String agentId) throws Exception {

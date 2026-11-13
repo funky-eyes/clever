@@ -97,7 +97,7 @@ class JdbcPendingExternalTeamMemberTest {
                 ISSUER, "existing-sub", "existing", "existing@example.com", true, "Existing", true);
         TeamRecord team = store.createTeam("Treasury", null, null, List.of());
         store.addPendingExternalTeamMember(team.id(),
-                new PendingExternalMemberSeed(ISSUER, "existing-sub", null, "team_admin"));
+                new PendingExternalMemberSeed(ISSUER, "existing-sub", null, "developer"));
 
         UserRecord again = store.findOrCreateOidcUser(
                 ISSUER, "existing-sub", "ignored", "ignored@example.com", false, "Ignored", false);
@@ -106,7 +106,47 @@ class JdbcPendingExternalTeamMemberTest {
         assertThat(store.listPendingExternalTeamMembers(team.id())).isEmpty();
         assertThat(store.listTeamMembers(team.id()))
                 .extracting(TeamMemberRecord::userId, TeamMemberRecord::role)
-                .containsExactly(org.assertj.core.groups.Tuple.tuple(user.id(), "team_admin"));
+                .containsExactly(org.assertj.core.groups.Tuple.tuple(user.id(), "developer"));
+    }
+
+    @Test
+    void legacyPrivilegedOidcPendingRuleFailsClosedBeforeProvisioningOrMembershipMutation() throws Exception {
+        JdbcIdentityStore store = store("pending_privileged_legacy");
+        TeamRecord team = store.createTeam("Security", null, null, List.of());
+        PendingExternalTeamMemberRecord legacy = store.addPendingExternalTeamMember(team.id(),
+                new PendingExternalMemberSeed(ISSUER, "legacy-sub", null, "team_admin"));
+
+        // Old persisted privileges are visible for operator cleanup, but no unattended IdP login may grant them.
+        assertThatThrownBy(() -> store.findOrCreateOidcUser(
+                ISSUER, "legacy-sub", "legacy", "legacy@example.com", true, "Legacy", false))
+                .isInstanceOf(AuthenticationException.class)
+                .hasMessageContaining("Privileged pending OIDC membership");
+        assertThatThrownBy(() -> store.findOrCreateOidcUser(
+                ISSUER, "legacy-sub", "legacy", "legacy@example.com", true, "Legacy", true))
+                .isInstanceOf(AuthenticationException.class)
+                .hasMessageContaining("Privileged pending OIDC membership");
+        assertThat(store.listUsers()).isEmpty();
+        assertThat(store.listTeamMembers(team.id())).isEmpty();
+        assertThat(store.listPendingExternalTeamMembers(team.id())).containsExactly(legacy);
+
+        // The same protection applies even if this identity is already mapped to a valid local user.
+        UserRecord user = store.findOrCreateOidcUser(
+                ISSUER, "legacy-existing", "prior", "prior@example.com", true, "Prior", true);
+        PendingExternalTeamMemberRecord later = store.addPendingExternalTeamMember(team.id(),
+                new PendingExternalMemberSeed(ISSUER, "legacy-existing", null, "team_admin"));
+        assertThatThrownBy(() -> store.findOrCreateOidcUser(
+                ISSUER, "legacy-existing", "prior", "prior@example.com", true, "Prior", false))
+                .isInstanceOf(AuthenticationException.class)
+                .hasMessageContaining("Privileged pending OIDC membership");
+        assertThat(store.findUserById(user.id())).isPresent();
+        assertThat(store.listTeamMembers(team.id())).isEmpty();
+        assertThat(store.listPendingExternalTeamMembers(team.id())).containsExactlyInAnyOrder(legacy, later);
+
+        // Once the stale rule is revoked, the mapped identity can authenticate again.
+        assertThat(store.removePendingExternalTeamMember(team.id(), later.id())).isTrue();
+        assertThat(store.findOrCreateOidcUser(
+                ISSUER, "legacy-existing", "prior", "prior@example.com", true, "Prior", false).id())
+                .isEqualTo(user.id());
     }
 
     @Test

@@ -4,6 +4,8 @@ import icu.funkye.clever.subscriptions.NotificationEvent;
 import icu.funkye.clever.subscriptions.NotificationEventDraft;
 import icu.funkye.clever.subscriptions.NotificationEventType;
 import icu.funkye.clever.subscriptions.NotificationJournal;
+import icu.funkye.clever.tasks.TaskStatusFingerprint;
+import icu.funkye.clever.tasks.TaskStore;
 import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.core.JsonToken;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -15,7 +17,10 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.Statement;
 import java.sql.Types;
+import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Objects;
+import java.util.Optional;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
@@ -49,6 +54,71 @@ public final class JdbcNotificationJournal implements NotificationJournal {
     public JdbcNotificationJournal(DataSource dataSource, SecretCipher secretCipher) {
         this.dataSource = dataSource;
         this.secretCipher = secretCipher;
+    }
+
+    /**
+     * Durable Task state and notification are committed in one database
+     * transaction, reusing the existing transactional outbox and lease fences.
+     * The global journal sequence is allocated later by the replica-safe
+     * outbox dispatcher, never while holding a Task row lock.
+     */
+    @Override
+    public Optional<Boolean> commitTaskStateWithOutbox(
+            TaskStore tasks,
+            String taskId,
+            String pollOwner,
+            Instant observedUpstreamUpdatedAt,
+            String fingerprint,
+            long now,
+            NotificationEventDraft event) throws Exception {
+        if (!(tasks instanceof JdbcTaskStore jdbc) || !jdbc.sharesDataSource(dataSource)) {
+            return Optional.empty();
+        }
+        Objects.requireNonNull(observedUpstreamUpdatedAt, "upstream observation timestamp");
+        Objects.requireNonNull(fingerprint, "Task fingerprint");
+        Objects.requireNonNull(event, "Task notification");
+        JsonNode payload = event.payload();
+        if (event.type() != NotificationEventType.TASK_UPDATED
+                || !Objects.equals(event.entityId(), taskId)
+                || payload == null || !payload.isObject()
+                || !Objects.equals(payload.path("taskId").textValue(), taskId)) {
+            throw new IllegalArgumentException("Task outbox event must match its bound Task ID");
+        }
+        // A Task state and its published notification must describe exactly
+        // the same observation. Hash outside the JDBC transaction to avoid
+        // extending row locks for potentially large Tool results. The draft
+        // constructor has already copied the payload into private state.
+        if (!Objects.equals(fingerprint, TaskStatusFingerprint.of(payload))) {
+            throw new IllegalArgumentException(
+                    "Task outbox payload does not match its persisted fingerprint");
+        }
+
+        try (Connection c = dataSource.getConnection()) {
+            boolean previousAutoCommit = c.getAutoCommit();
+            c.setAutoCommit(false);
+            try {
+                if (jdbc.updateFingerprintInTransaction(
+                        c, taskId, pollOwner, observedUpstreamUpdatedAt, fingerprint, now) != 1) {
+                    c.rollback();
+                    return Optional.of(false);
+                }
+                // An event is durable if and only if its exact fingerprint is
+                // durable. If encryption, constraint or INSERT fails, rollback
+                // both rows and leave the lease eligible for a safe retry.
+                enqueueOutbox(c, secretCipher, event);
+                c.commit();
+                return Optional.of(true);
+            } catch (Exception | Error failure) {
+                try {
+                    c.rollback();
+                } catch (Exception rollbackError) {
+                    failure.addSuppressed(rollbackError);
+                }
+                throw failure;
+            } finally {
+                c.setAutoCommit(previousAutoCommit);
+            }
+        }
     }
 
     @Override

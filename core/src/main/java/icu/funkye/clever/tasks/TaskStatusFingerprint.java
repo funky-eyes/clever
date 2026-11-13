@@ -15,9 +15,11 @@ public final class TaskStatusFingerprint {
     public static String of(JsonNode task) {
         String prefix = terminal(task.path("status").asText()) ? "T:" : "A:";
         try {
-            byte[] digest = MessageDigest.getInstance("SHA-256")
-                    .digest(canonical(task, true).getBytes(StandardCharsets.UTF_8));
-            return prefix + HexFormat.of().formatHex(digest);
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            // Stream the original canonical UTF-8 bytes directly into SHA-256.
+            // Do not materialize an additional copy of potentially large Tool results.
+            appendCanonical(digest, task, true);
+            return prefix + HexFormat.of().formatHex(digest.digest());
         } catch (Exception e) {
             throw new IllegalStateException("Unable to fingerprint task state", e);
         }
@@ -39,33 +41,53 @@ public final class TaskStatusFingerprint {
         }
     }
 
-    private static String canonical(JsonNode node, boolean taskRoot) {
-        if (node == null || node.isNull()) return "null";
+    private static final byte[] JSON_NULL = "null".getBytes(StandardCharsets.UTF_8);
+    private static final byte[] OBJECT_OPEN = "{".getBytes(StandardCharsets.UTF_8);
+    private static final byte[] OBJECT_CLOSE = "}".getBytes(StandardCharsets.UTF_8);
+    private static final byte[] ARRAY_OPEN = "[".getBytes(StandardCharsets.UTF_8);
+    private static final byte[] ARRAY_CLOSE = "]".getBytes(StandardCharsets.UTF_8);
+    private static final byte[] COMMA = ",".getBytes(StandardCharsets.UTF_8);
+    private static final byte[] COLON = ":".getBytes(StandardCharsets.UTF_8);
+
+    private static void appendCanonical(MessageDigest digest, JsonNode node, boolean taskRoot) {
+        if (node == null || node.isNull()) {
+            digest.update(JSON_NULL);
+            return;
+        }
         if (node.isObject()) {
             List<String> names = new ArrayList<>();
             node.fieldNames().forEachRemaining(names::add);
             Collections.sort(names);
-            StringBuilder out = new StringBuilder("{");
+            digest.update(OBJECT_OPEN);
             boolean first = true;
             for (String name : names) {
-                // resultType and Result._meta describe the transport envelope of the task snapshot itself.
-                // Nested fields with the same names belong to the underlying result/input request and are task state.
+                // Ignore only Task envelope metadata, never nested result metadata.
+                // Changing the canonical byte contract would cause duplicate events
+                // for fingerprints already persisted by older replicas.
                 if (taskRoot && ("resultType".equals(name) || "_meta".equals(name))) continue;
-                if (!first) out.append(',');
+                if (!first) digest.update(COMMA);
                 first = false;
-                out.append(quote(name)).append(':').append(canonical(node.get(name), false));
+                appendUtf8(digest, quote(name));
+                digest.update(COLON);
+                appendCanonical(digest, node.get(name), false);
             }
-            return out.append('}').toString();
+            digest.update(OBJECT_CLOSE);
+            return;
         }
         if (node.isArray()) {
-            StringBuilder out = new StringBuilder("[");
+            digest.update(ARRAY_OPEN);
             for (int i = 0; i < node.size(); i++) {
-                if (i != 0) out.append(',');
-                out.append(canonical(node.get(i), false));
+                if (i != 0) digest.update(COMMA);
+                appendCanonical(digest, node.get(i), false);
             }
-            return out.append(']').toString();
+            digest.update(ARRAY_CLOSE);
+            return;
         }
-        return node.toString();
+        appendUtf8(digest, node.toString());
+    }
+
+    private static void appendUtf8(MessageDigest digest, String value) {
+        digest.update(value.getBytes(StandardCharsets.UTF_8));
     }
 
     private static String quote(String value) {

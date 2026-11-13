@@ -15,6 +15,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 /** Minimal JDBC user/team/RBAC management surface needed to operate interactive sessions without Redis. */
@@ -52,6 +53,10 @@ public final class IdentityAdminApi {
         router.get("/teams/{id}/members", secure("teams.read", this::listMembers));
         router.post("/teams/{id}/members", secure("teams.manage_members", AuditAction.UPDATE, "team", this::addMembers));
         router.delete("/teams/{id}/members/{user}", secure("teams.manage_members", AuditAction.UPDATE, "team", this::removeMember));
+        router.put("/teams/{id}/members/{user}/role",
+                secure("teams.manage_members", AuditAction.UPDATE, "team", this::replaceMemberRole));
+        router.post("/teams/{id}/admin-transfer",
+                secure("teams.manage_members", AuditAction.UPDATE, "team", this::transferAdministrator));
         router.get("/teams/{id}/external-members", secure("teams.read", this::listExternalMembers));
         router.post("/teams/{id}/external-members",
                 secure("teams.manage_members", AuditAction.UPDATE, "team", this::addExternalMember));
@@ -67,13 +72,13 @@ public final class IdentityAdminApi {
         return request -> {
             Principal principal;
             try { principal = auth.authenticate(request); }
-            catch (AuthenticationException e) { return unauthorized(e.getMessage()); }
-            if (!principal.authenticated()) return unauthorized("Authentication required");
+            catch (AuthenticationException e) { return unauthorized(e.getMessage()).withNoStore(); }
+            if (!principal.authenticated()) return unauthorized("Authentication required").withNoStore();
             GatewayRequest authenticated = request.withPrincipal(principal);
             if (!principal.hasPermission(permission)) {
                 GatewayResponse denied = error(403, "Missing permission: " + permission);
                 ManagementAuditSupport.record(audit, authenticated, auditAction, resourceType, permission, denied);
-                return denied;
+                return denied.withNoStore();
             }
             GatewayResponse response;
             try { response = delegate.handle(authenticated); }
@@ -81,7 +86,7 @@ public final class IdentityAdminApi {
             catch (IdentityConflictException e) { response = error(409, e.getMessage()); }
             catch (Exception e) { response = error(500, "Identity operation failed"); }
             ManagementAuditSupport.record(audit, authenticated, auditAction, resourceType, permission, response);
-            return response;
+            return response.withNoStore();
         };
     }
 
@@ -102,13 +107,18 @@ public final class IdentityAdminApi {
         String displayName = nullableText(body, "display_name");
         JsonNode passwordNode = body.get("password");
         if (passwordNode == null || !passwordNode.isTextual()) throw new IllegalArgumentException("password is required");
-        char[] password = passwordNode.asText().toCharArray();
         List<RoleAssignmentSeed> assignments = roleAssignments(body.get("role_assignments"));
+        boolean createAdmin = booleanValue(body, "is_admin", false);
+        if ((createAdmin || assignments.stream().anyMatch(seed -> privilegedRole(seed.role())))
+                && !request.principal().managementSession()) {
+            return error(403, "Administrator provisioning requires an interactive management session");
+        }
+        char[] password = passwordNode.asText().toCharArray();
         UserRecord user;
         try {
             passwordPolicy.validate(password);
             user = identities.createUser(username, email, displayName, PasswordHasher.hash(password),
-                    booleanValue(body, "is_admin", false), assignments);
+                    createAdmin, assignments);
         } finally {
             Arrays.fill(password, '\0');
         }
@@ -119,12 +129,15 @@ public final class IdentityAdminApi {
         if (!request.principal().adminBypass()) return error(403, "Platform administrator required");
         UserRecord user = identities.findUserById(request.pathParam("id")).orElse(null);
         if (user == null) return error(404, "User not found");
-        applyRoleAssignment(user.id(), objectBody(request));
+        RoleAssignmentSeed seed = roleAssignment(objectBody(request));
+        if (privilegedRole(seed.role()) && !request.principal().managementSession()) {
+            return error(403, "Administrator grants require an interactive platform administrator");
+        }
+        applyRoleAssignment(user.id(), seed);
         return GatewayResponse.json(200, userJson(user).toString());
     }
 
-    private void applyRoleAssignment(String userId, JsonNode assignment) throws Exception {
-        RoleAssignmentSeed seed = roleAssignment(assignment);
+    private void applyRoleAssignment(String userId, RoleAssignmentSeed seed) throws Exception {
         if (seed.scope() == RoleCatalog.Scope.TEAM) {
             identities.addTeamMembers(seed.scopeId(), List.of(new MemberSeed(userId, seed.role())));
         } else {
@@ -152,19 +165,46 @@ public final class IdentityAdminApi {
 
     private GatewayResponse listTeams(GatewayRequest request) throws Exception {
         Principal principal = request.principal();
+        String search = teamSearchQuery(request);
         ArrayNode teams = JSON.createArrayNode();
         for (TeamRecord team : identities.listTeams()) {
-            if (principal.adminBypass() || (principal.teams() != null && principal.teams().contains(team.id()))) {
-                teams.add(teamJson(team, identities.listTeamMembers(team.id()).size()));
-            }
+            // Apply the caller's exact-team authorization before search, including
+            // before asking the store for membership counts or other team details.
+            if (!hasTeamPermission(principal, "teams.read", team.id())) continue;
+            if (!matchesTeamSearch(team, search)) continue;
+            ObjectNode visible = teamJson(team, identities.listTeamMembers(team.id()).size());
+            visible.put("can_manage_members", hasTeamPermission(principal, "teams.manage_members", team.id()));
+            teams.add(visible);
         }
         ObjectNode body = JSON.createObjectNode(); body.set("teams", teams); body.put("total", teams.size());
         return GatewayResponse.json(200, body.toString());
     }
 
+    private static String teamSearchQuery(GatewayRequest request) {
+        List<String> terms = request.queryParams().get("search_query");
+        if (terms == null) return "";
+        if (terms.size() != 1) throw new IllegalArgumentException("search_query must be specified only once");
+        String term = terms.getFirst().trim();
+        if (term.codePointCount(0, term.length()) > 500
+                || term.codePoints().anyMatch(Character::isISOControl)) {
+            throw new IllegalArgumentException("search_query must be at most 500 characters without control characters");
+        }
+        return term.toLowerCase(Locale.ROOT);
+    }
+
+    private static boolean matchesTeamSearch(TeamRecord team, String term) {
+        if (term.isEmpty()) return true;
+        return team.name().toLowerCase(Locale.ROOT).contains(term)
+                || (team.description() != null
+                    && team.description().toLowerCase(Locale.ROOT).contains(term));
+    }
+
     private GatewayResponse createTeam(GatewayRequest request) throws Exception {
         ObjectNode body = objectBody(request);
         List<MemberSeed> members = memberSeeds(body.get("members"));
+        if (members.stream().anyMatch(seed -> !ordinaryTeamRole(seed.role()))) {
+            return error(403, "Additional team administrators require interactive platform provisioning");
+        }
         TeamRecord team = identities.createTeam(requiredText(body, "name"), nullableText(body, "description"),
                 request.principal().subject(), members);
         ObjectNode response = teamJson(team, identities.listTeamMembers(team.id()).size());
@@ -177,16 +217,32 @@ public final class IdentityAdminApi {
     private GatewayResponse getTeam(GatewayRequest request) throws Exception {
         TeamRecord team = identities.findTeam(request.pathParam("id")).orElse(null);
         if (team == null) return error(404, "Team not found");
-        if (!teamVisible(request.principal(), team.id())) return error(403, "Team access denied");
-        return GatewayResponse.json(200, teamJson(team, identities.listTeamMembers(team.id()).size()).toString());
+        if (!hasTeamPermission(request.principal(), "teams.read", team.id())) {
+            return error(403, "Team access denied");
+        }
+        ObjectNode visible = teamJson(team, identities.listTeamMembers(team.id()).size());
+        visible.put("can_manage_members",
+                hasTeamPermission(request.principal(), "teams.manage_members", team.id()));
+        return GatewayResponse.json(200, visible.toString());
     }
 
     private GatewayResponse listMembers(GatewayRequest request) throws Exception {
         String teamId = request.pathParam("id");
         if (identities.findTeam(teamId).isEmpty()) return error(404, "Team not found");
-        if (!teamVisible(request.principal(), teamId)) return error(403, "Team access denied");
+        if (!hasTeamPermission(request.principal(), "teams.read", teamId)) {
+            return error(403, "Team access denied");
+        }
         ArrayNode members = JSON.createArrayNode();
-        for (TeamMemberRecord member : identities.listTeamMembers(teamId)) members.add(memberJson(member));
+        for (TeamMemberRecord member : identities.listTeamMembers(teamId)) {
+            ObjectNode visible = memberJson(member);
+            boolean canTransfer = "team_admin".equals(member.role())
+                    && request.principal().managementSession()
+                    && hasTeamPermission(request.principal(), "teams.manage_members", teamId)
+                    && (request.principal().adminBypass()
+                        || member.userId().equals(request.principal().subject()));
+            visible.put("can_transfer_admin", canTransfer);
+            members.add(visible);
+        }
         return GatewayResponse.json(200, members.toString());
     }
 
@@ -197,6 +253,9 @@ public final class IdentityAdminApi {
         }
         ObjectNode body = objectBody(request);
         List<MemberSeed> seeds = body.has("members") ? memberSeeds(body.get("members")) : List.of(memberSeed(body));
+        if (seeds.stream().anyMatch(seed -> !ordinaryTeamRole(seed.role()))) {
+            return error(403, "Team administrator grants require interactive platform provisioning");
+        }
         List<TeamMemberRecord> added = identities.addTeamMembers(teamId, seeds);
         if (seeds.size() == 1) {
             if (added.isEmpty()) throw new IllegalArgumentException("Team member was not added");
@@ -208,16 +267,53 @@ public final class IdentityAdminApi {
         return GatewayResponse.json(200, response.toString());
     }
 
+    private GatewayResponse replaceMemberRole(GatewayRequest request) throws Exception {
+        String teamId = request.pathParam("id");
+        if (!hasTeamPermission(request.principal(), "teams.manage_members", teamId)) {
+            return error(403, "Missing permission for team scope");
+        }
+        ObjectNode body = objectBody(request);
+        if (body.size() != 2 || !body.has("role") || !body.has("expected_role")) {
+            throw new IllegalArgumentException("role and expected_role are required");
+        }
+        String nextRole = requiredText(body, "role");
+        String expectedRole = requiredText(body, "expected_role");
+        TeamMemberRecord updated = identities.replaceTeamMemberRole(
+                teamId, request.pathParam("user"), expectedRole, nextRole);
+        return GatewayResponse.json(200, memberJson(updated).toString());
+    }
+
+    private GatewayResponse transferAdministrator(GatewayRequest request) throws Exception {
+        String teamId = request.pathParam("id");
+        Principal principal = request.principal();
+        if (!principal.managementSession()
+                || !hasTeamPermission(principal, "teams.manage_members", teamId)) {
+            return error(403, "Interactive team administrator authorization required");
+        }
+        ObjectNode body = objectBody(request);
+        if (body.size() != 2 || !body.has("from_user_id") || !body.has("to_user_id")) {
+            throw new IllegalArgumentException("from_user_id and to_user_id are required");
+        }
+        String fromUserId = requiredText(body, "from_user_id");
+        String toUserId = requiredText(body, "to_user_id");
+        if (!principal.adminBypass() && !fromUserId.equals(principal.subject())) {
+            return error(403, "Only the departing administrator may transfer this role");
+        }
+        TeamMemberRecord newAdmin = identities.transferTeamAdministrator(teamId, fromUserId, toUserId);
+        return GatewayResponse.json(200, memberJson(newAdmin).toString());
+    }
+
     private GatewayResponse removeMember(GatewayRequest request) throws Exception {
         String teamId = request.pathParam("id");
         if (!hasTeamPermission(request.principal(), "teams.manage_members", teamId)) {
             return error(403, "Missing permission for team scope");
         }
         String identifier = request.pathParam("user");
-        UserRecord user = identities.findUserByLogin(identifier).orElse(null);
-        if (user == null) user = identities.findUserById(identifier).orElse(null);
+        // Route values may be either IDs or aliases. An exact immutable ID wins over a colliding username.
+        UserRecord user = identities.findUserById(identifier).orElse(null);
+        if (user == null) user = identities.findUserByLogin(identifier).orElse(null);
         if (user == null) return error(404, "User not found");
-        return identities.removeTeamMember(teamId, user.id())
+        return identities.removeTeamMemberPreservingAdmin(teamId, user.id())
                 ? GatewayResponse.json(200, "{\"message\":\"Team member removed\"}")
                 : error(404, "Team member not found");
     }
@@ -225,7 +321,9 @@ public final class IdentityAdminApi {
     private GatewayResponse listExternalMembers(GatewayRequest request) throws Exception {
         String teamId = request.pathParam("id");
         if (identities.findTeam(teamId).isEmpty()) return error(404, "Team not found");
-        if (!teamVisible(request.principal(), teamId)) return error(403, "Team access denied");
+        if (!hasTeamPermission(request.principal(), "teams.read", teamId)) {
+            return error(403, "Team access denied");
+        }
         ArrayNode members = JSON.createArrayNode();
         for (PendingExternalTeamMemberRecord member : identities.listPendingExternalTeamMembers(teamId)) {
             members.add(externalMemberJson(member));
@@ -242,6 +340,9 @@ public final class IdentityAdminApi {
             return error(403, "Missing permission for team scope");
         }
         PendingExternalMemberSeed seed = pendingExternalMemberSeed(objectBody(request));
+        if (!ordinaryTeamRole(seed.role())) {
+            return error(403, "External OIDC invitations cannot grant administrator roles");
+        }
         PendingExternalTeamMemberRecord member = identities.addPendingExternalTeamMember(teamId, seed);
         return GatewayResponse.json(201, externalMemberJson(member).toString());
     }
@@ -256,14 +357,18 @@ public final class IdentityAdminApi {
                 : error(404, "Pending external Team member not found");
     }
 
-    private static boolean hasTeamPermission(Principal principal, String permission, String teamId) {
+    static boolean hasTeamPermission(Principal principal, String permission, String teamId) {
         if (principal.adminBypass()) return true;
         return principal.teams() != null && principal.teams().contains(teamId)
                 && principal.hasPermission(permission, teamId);
     }
 
-    private static boolean teamVisible(Principal principal, String teamId) {
-        return principal.adminBypass() || (principal.teams() != null && principal.teams().contains(teamId));
+    private static boolean ordinaryTeamRole(String role) {
+        return "viewer".equals(role) || "developer".equals(role);
+    }
+
+    private static boolean privilegedRole(String role) {
+        return "platform_admin".equals(role) || "team_admin".equals(role);
     }
 
     private static List<MemberSeed> memberSeeds(JsonNode node) {

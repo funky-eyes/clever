@@ -1,0 +1,165 @@
+package icu.funkye.clever.a2a;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.sun.net.httpserver.HttpServer;
+import icu.funkye.clever.auth.ApiTokenStore;
+import icu.funkye.clever.auth.AuthService;
+import icu.funkye.clever.auth.LocalJwtService;
+import icu.funkye.clever.auth.SessionTokenService;
+import icu.funkye.clever.auth.UserRecord;
+import icu.funkye.clever.config.CleverConfig;
+import icu.funkye.clever.persistence.JdbcSchemaMigrator;
+import icu.funkye.clever.persistence.StandardDatabaseDialect;
+import icu.funkye.clever.persistence.jdbc.JdbcApiTokenStore;
+import icu.funkye.clever.persistence.jdbc.JdbcIdentityStore;
+import icu.funkye.clever.persistence.jdbc.JdbcSessionTokenStore;
+import icu.funkye.clever.registry.Visibility;
+import icu.funkye.clever.routing.GatewayRequest;
+import icu.funkye.clever.routing.GatewayResponse;
+import icu.funkye.clever.routing.RouteMatch;
+import icu.funkye.clever.routing.Router;
+import icu.funkye.clever.upstream.UpstreamTargetPolicy;
+import java.net.InetSocketAddress;
+import java.net.http.HttpClient;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
+import org.h2.jdbcx.JdbcDataSource;
+import org.junit.jupiter.api.Test;
+
+class A2ACacheControlTest {
+    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final String JWT_SECRET = "a2a-cache-control-test-jwt-secret-123456789";
+
+    @Test
+    void authenticatedManagementAndDirectProxiesDoNotPermitResponseCaching() throws Exception {
+        JdbcDataSource ds = new JdbcDataSource();
+        ds.setURL("jdbc:h2:mem:a2a_cache_" + UUID.randomUUID().toString().replace("-", "")
+                + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1");
+        new JdbcSchemaMigrator(ds, StandardDatabaseDialect.H2).migrate();
+        JdbcIdentityStore identities = new JdbcIdentityStore(ds);
+        identities.ensureBuiltInRoles();
+        UserRecord admin = identities.createUser("a2a-admin", null, null, "hash", true, List.of());
+        UserRecord viewer = identities.createUser("a2a-viewer", null, null, "hash", false, List.of());
+        LocalJwtService jwt = new LocalJwtService(Optional.of(JWT_SECRET));
+        SessionTokenService sessions = new SessionTokenService(new JdbcSessionTokenStore(ds));
+        ApiTokenStore tokens = new JdbcApiTokenStore(ds);
+        AuthService auth = new AuthService(CleverConfig.fromSystem(), jwt, tokens, identities, sessions);
+        long now = Instant.now().getEpochSecond();
+        String adminSession = sessions.issue(jwt, admin.id(), null, admin.version(), now, now + 3600).token();
+        String viewerSession = sessions.issue(jwt, viewer.id(), null, viewer.version(), now, now + 3600).token();
+
+        AtomicInteger network = new AtomicInteger();
+        HttpServer upstream = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        upstream.createContext("/a2a", exchange -> {
+            try {
+                network.incrementAndGet();
+                JsonNode received = JSON.readTree(exchange.getRequestBody());
+                ObjectNode body = JSON.createObjectNode().put("jsonrpc", "2.0");
+                body.set("id", received.path("id").deepCopy());
+                body.putObject("result").put("private", "agent-task");
+                byte[] bytes = body.toString().getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("content-type", "application/json");
+                // This upstream caching policy must never override Clever's
+                // identity-scoped response caching fence.
+                exchange.getResponseHeaders().set("cache-control", "public, max-age=3600");
+                exchange.sendResponseHeaders(200, bytes.length);
+                exchange.getResponseBody().write(bytes);
+            } finally {
+                exchange.close();
+            }
+        });
+        upstream.start();
+        try {
+            String endpoint = "http://127.0.0.1:" + upstream.getAddress().getPort() + "/a2a";
+            A2AAgentRecord agent = new A2AAgentRecord(
+                    "agent-1", "planner", endpoint, "jsonrpc", "1.0", null,
+                    List.of(), "none", null, List.of(), 2_000L, true,
+                    Visibility.PUBLIC, null, null, 1, 1, 0);
+            A2AAgentStore store = new A2AAgentStore() {
+                @Override public List<A2AAgentRecord> list(boolean includeInactive) { return List.of(agent); }
+                @Override public Optional<A2AAgentRecord> get(String id) {
+                    return "agent-1".equals(id) ? Optional.of(agent) : Optional.empty();
+                }
+                @Override public Optional<A2AAgentRecord> findByName(String name) {
+                    return "planner".equals(name) ? Optional.of(agent) : Optional.empty();
+                }
+                @Override public A2AAgentRecord create(A2AAgentRecord value) {
+                    throw new UnsupportedOperationException();
+                }
+                @Override public A2AAgentRecord update(A2AAgentRecord value, long version) {
+                    throw new UnsupportedOperationException();
+                }
+                @Override public boolean delete(String id) { return false; }
+            };
+            UpstreamTargetPolicy targetPolicy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
+            A2AExecutor executor = new A2AExecutor(
+                    HttpClient.newHttpClient(), Duration.ofSeconds(2), 64 * 1024, targetPolicy);
+            Router router = new Router();
+            new A2AManagementApi(store, null, auth, identities, executor, targetPolicy).register(router);
+
+            GatewayResponse unauthenticated = call(router, "GET", "/a2a", null, "");
+            assertNoStore(unauthenticated, 401);
+            assertThat(unauthenticated.headers()).containsKey("www-authenticate");
+            assertNoStore(call(router, "GET", "/a2a", "not-a-jwt", ""), 401);
+            // The built-in platform_viewer role grants a2a.read, not a2a.create
+            // or a2a.invoke. Verify both allowed reads and denied operations.
+            GatewayResponse visibleToViewer = call(router, "GET", "/a2a", viewerSession, "");
+            assertNoStore(visibleToViewer, 200);
+            assertThat(JSON.readTree(visibleToViewer.body()).size()).isEqualTo(1);
+            assertNoStore(call(router, "POST", "/a2a", viewerSession, "{}"), 403);
+            assertNoStore(call(router, "POST", "/a2a/planner/invoke",
+                    viewerSession, "{\"parameters\":{}}"), 403);
+            assertNoStore(call(router, "GET", "/a2a", adminSession, ""), 200);
+            assertNoStore(call(router, "GET", "/a2a/agent-1", adminSession, ""), 200);
+            assertNoStore(call(router, "GET", "/a2a/unknown", adminSession, ""), 404);
+            assertNoStore(call(router, "POST", "/a2a", adminSession, "{"), 400);
+            assertThat(network).hasValue(0);
+
+            GatewayResponse invoke = call(router, "POST", "/a2a/planner/invoke",
+                    adminSession, "{\"parameters\":{\"query\":\"hello\"}}");
+            assertNoStore(invoke, 200);
+            assertThat(invoke.headers()).containsEntry("content-type", "application/json");
+            assertThat(JSON.readTree(invoke.body()).path("result").path("private").asText())
+                    .isEqualTo("agent-task");
+
+            GatewayResponse rpc = call(router, "POST", "/a2a/planner/jsonrpc",
+                    adminSession, "{\"jsonrpc\":\"2.0\",\"method\":\"SendMessage\",\"id\":7}");
+            assertNoStore(rpc, 200);
+            assertThat(rpc.headers()).containsEntry("content-type", "application/json");
+            assertThat(JSON.readTree(rpc.body()).path("id").asInt()).isEqualTo(7);
+            assertThat(network).hasValue(2);
+        } finally {
+            upstream.stop(0);
+        }
+    }
+
+    private static GatewayResponse call(Router router, String method, String path,
+                                        String token, String body) throws Exception {
+        Map<String, List<String>> headers = token == null
+                ? Map.of("content-type", List.of("application/json"))
+                : Map.of("content-type", List.of("application/json"),
+                        "authorization", List.of("Bearer " + token));
+        RouteMatch match = router.lookup(method, path);
+        assertThat(match).isNotNull();
+        GatewayRequest request = new GatewayRequest(method, path, null, headers,
+                body.getBytes(StandardCharsets.UTF_8), null);
+        return match.handler().handle(request.withPathParams(match.pathParams()));
+    }
+
+    private static void assertNoStore(GatewayResponse response, int status) {
+        assertThat(response.status()).isEqualTo(status);
+        assertThat(response.headers()).containsEntry("cache-control", "no-store")
+                .containsEntry("pragma", "no-cache");
+    }
+}

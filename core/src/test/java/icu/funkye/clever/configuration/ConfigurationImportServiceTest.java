@@ -21,6 +21,7 @@ import icu.funkye.clever.persistence.StandardDatabaseDialect;
 import icu.funkye.clever.persistence.jdbc.JdbcLocalCatalogStore;
 import icu.funkye.clever.persistence.jdbc.JdbcNotificationJournal;
 import icu.funkye.clever.registry.GatewayRecord;
+import icu.funkye.clever.registry.GatewayMode;
 import icu.funkye.clever.registry.GatewayRegistryService;
 import icu.funkye.clever.registry.PromptRecord;
 import icu.funkye.clever.registry.RegistryStore;
@@ -64,6 +65,34 @@ class ConfigurationImportServiceTest {
         assertThat(plan.valid()).isTrue();
         assertThat(plan.wouldCreate()).isEqualTo(1);
         assertThat(registry.gateways).isEmpty();
+    }
+
+    @Test
+    void directProxyModeImportsWithoutDiscoveryAndDryRunRejectsModeChange() throws Exception {
+        ObjectNode data = base();
+        ObjectNode gateway = data.with("entities").withArray("gateways").addObject();
+        gateway.put("name", "direct-import");
+        gateway.put("url", "https://direct.example.test/mcp");
+        gateway.put("gateway_mode", "direct_proxy");
+        TestRegistry registry = new TestRegistry();
+        TestServers servers = new TestServers();
+        ConfigurationImportService service = new ConfigurationImportService(
+                registry, servers, null, null, Optional.of("secret"),
+                new GatewayRegistryService(registry, null),
+                new ServerRegistryService(servers, registry));
+        var plan = service.dryRun(Principal.bootstrap(), data,
+                ConfigurationImportService.ConflictStrategy.UPDATE, null);
+        assertThat(plan.valid()).isTrue();
+        var result = service.apply(Principal.bootstrap(), data,
+                ConfigurationImportService.ConflictStrategy.UPDATE, null);
+        assertThat(result.created()).isEqualTo(1);
+        assertThat(registry.gateways).hasSize(1);
+        assertThat(registry.gateways.getFirst().mode()).isEqualTo(GatewayMode.DIRECT_PROXY);
+        gateway.put("gateway_mode", "catalog");
+        var invalid = service.dryRun(Principal.bootstrap(), data,
+                ConfigurationImportService.ConflictStrategy.UPDATE, null);
+        assertThat(invalid.valid()).isFalse();
+        assertThat(invalid.errors()).anyMatch(e -> e.contains("Gateway mode cannot be changed"));
     }
 
     @Test
@@ -562,7 +591,8 @@ class ConfigurationImportServiceTest {
                 GatewayRecord next = new GatewayRecord(gateway.id(), gateway.name(), gateway.url(), gateway.transport(),
                         gateway.authType(), gateway.oauthConfig(), gateway.enabled(), gateway.visibility(), gateway.teamId(),
                         gateway.ownerId(), gateway.addHeaders(), gateway.removeHeaders(), gateway.createdAt(), gateway.updatedAt(),
-                        gateway.version()+1, gateway.toolCount(), gateway.promptCount(), gateway.resourceCount());
+                        gateway.version()+1, gateway.toolCount(), gateway.promptCount(), gateway.resourceCount(),
+                        gateway.mode());
                 gateways.set(i,next); return next;
             }
             throw new IllegalArgumentException("missing gateway");

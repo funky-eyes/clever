@@ -13,7 +13,9 @@ public record AgentPreInvokeContext(
         String serverId, String audience) {
     public AgentPreInvokeContext {
         if (agentId == null || agentId.isBlank()) throw new IllegalArgumentException("agentId is required");
-        if (parameters == null || !parameters.isObject()) throw new IllegalArgumentException("agent parameters must be a JSON object");
+        if (parameters == null || (!parameters.isObject() && !parameters.isArray())) {
+            throw new IllegalArgumentException("agent parameters must be a JSON object or array");
+        }
         if (headers == null || !headers.isObject()) throw new IllegalArgumentException("agent headers must be a JSON object");
         parameters = parameters.deepCopy();
         headers = headers.deepCopy();

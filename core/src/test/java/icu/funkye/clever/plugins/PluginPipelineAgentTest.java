@@ -44,6 +44,47 @@ class PluginPipelineAgentTest {
         }
     }
 
+    @Test
+    void agentPreHooksMayInspectAndTransformPositionalParamsWithoutBypassingPolicies() throws Exception {
+        CleverPlugin transform = new CleverPlugin() {
+            public String name() { return "positional-transform"; }
+            public Set<PluginHook> hooks() { return Set.of(PluginHook.AGENT_PRE_INVOKE); }
+            public PluginDecision onAgentPreInvoke(AgentPreInvokeContext context) {
+                assertThat(context.parameters().isArray()).isTrue();
+                ObjectNode payload = context.mutablePayload();
+                ((com.fasterxml.jackson.databind.node.ArrayNode) payload.get("parameters"))
+                        .set(0, JSON.getNodeFactory().textNode("sanitized"));
+                return PluginDecision.allow(payload);
+            }
+        };
+        var positional = JSON.createArrayNode().add("sensitive").add(42);
+        try (PluginPipeline pipeline = pipeline(transform)) {
+            AgentInvocationInput result = pipeline.beforeAgent(
+                    "agent-1", positional, JSON.createObjectNode(), null, "virtual", "model");
+            assertThat(result.parameters().isArray()).isTrue();
+            assertThat(result.parameters().get(0).asText()).isEqualTo("sanitized");
+            assertThat(result.parameters().get(1).asInt()).isEqualTo(42);
+            assertThat(positional.get(0).asText()).isEqualTo("sensitive");
+        }
+        CleverPlugin deny = new CleverPlugin() {
+            public String name() { return "positional-deny"; }
+            public Set<PluginHook> hooks() { return Set.of(PluginHook.AGENT_PRE_INVOKE); }
+            public PluginDecision onAgentPreInvoke(AgentPreInvokeContext context) {
+                return PluginDecision.deny("positional policy denied");
+            }
+        };
+        try (PluginPipeline pipeline = pipeline(deny)) {
+            assertThatThrownBy(() -> pipeline.beforeAgent(
+                    "agent-1", positional, JSON.createObjectNode(), null, "virtual", "model"))
+                    .isInstanceOfSatisfying(PluginExecutionException.class,
+                            failure -> assertThat(failure.kind())
+                                    .isEqualTo(PluginExecutionException.Kind.DENIED));
+        }
+        assertThatThrownBy(() -> new AgentInvocationInput(
+                JSON.getNodeFactory().textNode("unstructured"), JSON.createObjectNode()))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
     @Test void postIsObservationOnlyAndFailOpenEvenForEnforcePlugin() {
         AtomicInteger calls=new AtomicInteger();
         CleverPlugin broken=new CleverPlugin(){

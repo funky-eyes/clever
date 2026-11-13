@@ -1,0 +1,240 @@
+"""Offline, strict Maven Shade overlap evidence regression tests."""
+from pathlib import Path
+import hashlib
+import json
+import os
+import sys
+import tempfile
+import unittest
+import warnings
+import zipfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from audit_maven_shade_overlaps import ShadeEvidenceError, audit, main, parse_warnings
+
+SHA = "a" * 40
+HEADER = "[INFO] --- shade:3.6.1:shade (default) @ clever-core ---\n"
+DONE = "[INFO] Replacing original artifact with shaded artifact.\n"
+COMPLETE = (
+    "[WARNING] jackson-annotations-2.20.jar, jackson-core-2.20.0.jar "
+    "define 1 overlapping resource: \n"
+    "[WARNING]   - META-INF/NOTICE\n"
+)
+TRUNCATED = (
+    "[WARNING] grpc-netty-shaded-1.83.1.jar, netty-codec-native-quic-4.2.19.Final-linux-x86_64.jar "
+    "define 36 overlapping resources: \n"
+    "[WARNING]   - META-INF/license/LICENSE.boringssl.txt\n"
+    "[WARNING]   - META-INF/license/LICENSE.mvn-wrapper.txt\n"
+    "[WARNING]   - 34 more...\n"
+)
+
+
+class MavenShadeOverlapAuditTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.jar = self.root / "clever-core-0.3.41.jar"
+        self.jar_resources = [
+            ("META-INF/NOTICE", b"retained notice"),
+            ("META-INF/license/LICENSE.mvn-wrapper.txt", b"retained license"),
+            ("META-INF/MANIFEST.MF", b"Manifest-Version: 1.0\n"),
+        ]
+        self.write_jar()
+        self.log = self.root / "package.log"
+        self.log.write_text(HEADER + COMPLETE + TRUNCATED + DONE, encoding="utf-8")
+
+    def write_jar(self):
+        with zipfile.ZipFile(self.jar, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            for name, content in self.jar_resources:
+                archive.writestr(name, content)
+
+    def test_captures_visible_legal_collisions_and_truncated_resources(self):
+        report = audit(self.log, self.jar, SHA)
+        self.assertEqual(report, audit(self.log, self.jar, SHA))
+        self.assertEqual(report["candidate_sha"], SHA)
+        self.assertEqual(report["verdict"], "SHADE_RESOURCE_COLLISIONS_REVIEW_REQUIRED_NOT_LEGAL_APPROVAL")
+        self.assertEqual(report["summary"]["overlap_groups"], 2)
+        self.assertEqual(report["summary"]["listed_resource_paths"], 3)
+        self.assertEqual(report["summary"]["unlisted_paths_due_to_maven_abbreviation"], 34)
+        self.assertEqual(report["summary"]["groups_with_visible_legal_notice_paths"], 2)
+        self.assertEqual(report["summary"]["groups_with_incomplete_listings"], 1)
+        self.assertEqual(report["summary"]["visible_paths_present_in_shaded_jar"], 2)
+        self.assertEqual(report["summary"]["visible_paths_missing_from_shaded_jar"], 1)
+        self.assertEqual(report["summary"]["visible_legal_paths_present_in_shaded_jar"], 2)
+        self.assertEqual(report["summary"]["visible_legal_paths_missing_from_shaded_jar"], 1)
+        self.assertEqual(report["summary"]["groups_with_missing_visible_legal_paths"], 1)
+        observations = [entry for group in report["groups"]
+                        for entry in group["shaded_jar_observations"]]
+        by_path = {entry["path"]: entry for entry in observations}
+        self.assertEqual(by_path["META-INF/NOTICE"]["surviving_sha256"],
+                         hashlib.sha256(b"retained notice").hexdigest())
+        self.assertNotIn("surviving_sha256",
+                         by_path["META-INF/license/LICENSE.boringssl.txt"])
+        self.assertFalse(
+            by_path["META-INF/license/LICENSE.boringssl.txt"]["present_in_shaded_jar"])
+        self.assertTrue(
+            by_path["META-INF/license/LICENSE.mvn-wrapper.txt"]["present_in_shaded_jar"])
+        self.assertIn("META-INF/license/LICENSE.boringssl.txt",
+                      [p for g in report["groups"] for p in g["listed_paths"]])
+        self.assertTrue(any("unlisted paths" in n for n in report["limitations"]))
+
+    def test_legal_survivor_snapshot_reflects_actual_jar_bytes(self):
+        before = audit(self.log, self.jar, SHA)
+        self.jar_resources[0] = ("META-INF/NOTICE", b"changed retained notice")
+        self.jar_resources.append(("META-INF/license/LICENSE.boringssl.txt",
+                                   b"boringssl original text remains unknown"))
+        self.write_jar()
+        after = audit(self.log, self.jar, SHA)
+        self.assertNotEqual(before["shaded_jar"]["sha256"], after["shaded_jar"]["sha256"])
+        self.assertEqual(after["summary"]["visible_legal_paths_missing_from_shaded_jar"], 0)
+        self.assertEqual(after["summary"]["visible_legal_paths_present_in_shaded_jar"], 3)
+        present = [entry for group in after["groups"]
+                   for entry in group["shaded_jar_observations"]
+                   if entry["path"] == "META-INF/NOTICE"]
+        self.assertEqual(present[0]["surviving_sha256"],
+                         hashlib.sha256(b"changed retained notice").hexdigest())
+        self.assertNotIn("sources", present[0])
+
+    def test_unreadable_duplicate_and_oversized_jar_survivors_are_rejected(self):
+        self.jar.write_bytes(b"not a ZIP")
+        with self.assertRaisesRegex(ShadeEvidenceError, "Cannot inspect shaded JAR"):
+            audit(self.log, self.jar, SHA)
+        self.write_jar()
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            with zipfile.ZipFile(self.jar, "a") as archive:
+                archive.writestr("META-INF/NOTICE", b"duplicate notice")
+        with self.assertRaisesRegex(ShadeEvidenceError, "Duplicate resource"):
+            audit(self.log, self.jar, SHA)
+        self.write_jar()
+
+        self.jar_resources[0] = ("META-INF/NOTICE", b"X" * (2 * 1024 * 1024 + 1))
+        self.write_jar()
+        with self.assertRaisesRegex(ShadeEvidenceError, "Oversized surviving legal resource"):
+            audit(self.log, self.jar, SHA)
+
+    def test_timestamp_prefixed_github_logs_match_raw_maven_log(self):
+        bare = HEADER + COMPLETE + TRUNCATED + DONE
+        stamped = "".join("2026-10-15T00:00:00.123Z " + line + "\n"
+                          for line in bare.splitlines())
+        self.assertEqual(parse_warnings(bare), parse_warnings(stamped))
+
+    def test_only_clever_core_shade_window_contributes_resource_collisions(self):
+        external_header = "[INFO] --- shade:3.6.1:shade (default) @ unrelated-module ---\n"
+        external = (
+            "[WARNING] another.jar, unrelated.jar define 1 overlapping resource:\n"
+            "[WARNING]   - META-INF/LICENSE.unrelated\n"
+        )
+        # External warnings may precede and follow the clever-core package.
+        mixed = external_header + external + DONE + HEADER + COMPLETE + DONE + external_header + external + DONE
+        expected = parse_warnings(HEADER + COMPLETE + DONE)
+        self.assertEqual(parse_warnings(mixed), expected)
+        self.assertEqual(len(expected), 1)
+        self.assertEqual(expected[0]["listed_paths"], ["META-INF/NOTICE"])
+
+    def test_missing_core_shade_or_multiple_core_executions_are_rejected(self):
+        unrelated = "[INFO] --- shade:3.6.1:shade (default) @ other-module ---\n"
+        for label, log, error in (
+            ("no core", unrelated + COMPLETE + DONE, "did not complete"),
+            ("two core executions", HEADER + COMPLETE + DONE + HEADER + DONE,
+             "exactly one clever-core"),
+            ("other shade starts before core completion",
+             HEADER + COMPLETE + unrelated + DONE, "did not complete"),
+        ):
+            with self.subTest(label=label):
+                with self.assertRaisesRegex(ShadeEvidenceError, error):
+                    parse_warnings(log)
+
+    def test_valid_shade_with_no_overlaps_is_not_a_license_approval(self):
+        self.log.write_text(HEADER + DONE)
+        result = audit(self.log, self.jar, SHA)
+        self.assertEqual(result["groups"], [])
+        self.assertIn("NOT_LEGAL_APPROVAL", result["verdict"])
+
+    def test_missing_start_or_completion_fails_closed(self):
+        for source in (COMPLETE + DONE, HEADER + COMPLETE, ""):
+            with self.subTest(source=source[:20]):
+                self.log.write_text(source)
+                with self.assertRaisesRegex(ShadeEvidenceError, "did not complete"):
+                    audit(self.log, self.jar, SHA)
+
+    def test_missing_warnings_or_abbreviation_mismatch_fails_closed(self):
+        for broken in (
+            "[WARNING] a.jar and b.jar define 1 overlapping resource:\n"
+            "[WARNING]   - META-INF/NOTICE\n",
+            "[WARNING] a.jar, b.jar define 2 overlapping resources:\n"
+            "[WARNING]   - META-INF/LICENSE\n",
+            "[WARNING] a.jar, b.jar define 2 overlapping resources:\n"
+            "[WARNING]   - META-INF/LICENSE\n[WARNING]   - 2 more...\n",
+            "[WARNING] a.jar, b.jar define 2 overlapping resources:\n"
+            "[WARNING]   - META-INF/LICENSE\n[WARNING]   - META-INF/LICENSE\n",
+            "[WARNING] a.jar, b.jar define 1 overlapping resource:\n"
+            "[WARNING]   - 1 more...\n[WARNING]   - 1 more...\n",
+        ):
+            with self.subTest(content=broken[:60]):
+                self.log.write_text(HEADER + broken + DONE)
+                with self.assertRaises(ShadeEvidenceError):
+                    audit(self.log, self.jar, SHA)
+
+    def test_bad_dependency_origins_or_resource_paths_rejected(self):
+        for warn in (
+            "[WARNING] ../../evil.jar, expected.jar define 1 overlapping resource:\n"
+            "[WARNING]   - META-INF/LICENSE\n",
+            "[WARNING] a.jar, a.jar define 1 overlapping resource:\n"
+            "[WARNING]   - META-INF/LICENSE\n",
+            "[WARNING] a.jar, b.jar define 1 overlapping resource:\n"
+            "[WARNING]   - ../LICENSE\n",
+            "[WARNING] a.jar, b.jar define 1 overlapping resource:\n"
+            "[WARNING]   - /etc/passwd\n",
+        ):
+            with self.subTest(warn=warn[:55]):
+                self.log.write_text(HEADER + warn + DONE)
+                with self.assertRaises(ShadeEvidenceError):
+                    audit(self.log, self.jar, SHA)
+
+    def test_rejects_wrong_candidate_sha_noncanonical_jar_and_symlinked_log(self):
+        with self.assertRaisesRegex(ShadeEvidenceError, "candidate SHA"):
+            audit(self.log, self.jar, "not-a-sha")
+        jar = self.root / "wrong-name.jar"
+        jar.write_bytes(b"bad name")
+        with self.assertRaisesRegex(ShadeEvidenceError, "exact-version"):
+            audit(self.log, jar, SHA)
+        original = self.root / "real.log"
+        self.log.rename(original)
+        self.log.symlink_to(original)
+        with self.assertRaisesRegex(ShadeEvidenceError, "symlinked"):
+            audit(self.log, self.jar, SHA)
+
+    def test_cli_writes_once_without_mutating_existing_evidence(self):
+        output = self.root / "shade-audit.json"
+        args = ["--build-log", str(self.log), "--jar", str(self.jar),
+                "--candidate-sha", SHA, "--output", str(output)]
+        self.assertEqual(main(args), 0)
+        self.assertEqual(main(args), 1)
+        self.assertEqual(json.loads(output.read_text())["summary"]["overlap_groups"], 2)
+
+
+    def test_rc_capture_is_piped_fail_closed_without_new_maven_build(self):
+        checkout = Path(__file__).resolve().parents[2]
+        for name in ("jvm-release-candidate.yml", "release-candidate.yml"):
+            path = checkout / ".github/workflows" / name
+            if not path.is_file():
+                self.skipTest("full checkout required for RC workflow contract")
+            with self.subTest(workflow=name):
+                text = path.read_text()
+                self.assertEqual(text.count("name: Record shaded dependency resource overlaps"), 1)
+                self.assertIn("set -euo pipefail\n          mvn -B -ntp", text)
+                self.assertIn('2>&1 | tee "$RUNNER_TEMP/clever-jvm-package.log"', text)
+                self.assertEqual(text.count("mvn -B -ntp -DskipTests"), 1)
+                self.assertIn("--candidate-sha \"$EXPECTED_SHA\"", text)
+                self.assertIn("clever-shade-overlaps.json >> clever-third-party-inventory.sha256", text)
+                self.assertLess(text.index("name: Fingerprint packaged JVM binary resources"),
+                                text.index("name: Record shaded dependency resource overlaps"))
+                self.assertLess(text.index("name: Record shaded dependency resource overlaps"),
+                                text.index("name: Preserve separate SHA-bound third-party audit Draft"))
+
+
+if __name__ == "__main__":
+    unittest.main()

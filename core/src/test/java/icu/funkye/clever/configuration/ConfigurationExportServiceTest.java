@@ -16,6 +16,7 @@ import icu.funkye.clever.localcatalog.LocalPromptRecord;
 import icu.funkye.clever.localcatalog.LocalResourceRecord;
 import icu.funkye.clever.localcatalog.LocalToolRecord;
 import icu.funkye.clever.registry.GatewayRecord;
+import icu.funkye.clever.registry.GatewayMode;
 import icu.funkye.clever.registry.PromptRecord;
 import icu.funkye.clever.registry.RegistryStore;
 import icu.funkye.clever.registry.ResourceRecord;
@@ -48,6 +49,23 @@ class ConfigurationExportServiceTest {
         String decoded = new ConfigurationExportCrypto("portable-secret").decrypt(item.path("auth_value").asText());
         assertThat(decoded).contains("Authorization").contains("Bearer super-secret");
         assertThat(item.path("clever_secret_envelope").asText()).isNotBlank();
+    }
+
+    @Test
+    void exportPreservesDirectProxyModeWithoutLeakingSecrets() throws Exception {
+        GatewayRecord source = gateway("dp", "direct", Map.of());
+        GatewayRecord direct = new GatewayRecord(source.id(), source.name(),
+                source.url(), source.transport(), source.authType(), source.oauthConfig(),
+                source.enabled(), source.visibility(), source.teamId(), source.ownerId(),
+                source.addHeaders(), source.removeHeaders(), source.createdAt(),
+                source.updatedAt(), source.version(), source.toolCount(),
+                source.promptCount(), source.resourceCount(), GatewayMode.DIRECT_PROXY);
+        ConfigurationExportService service = service(
+                new TestRegistry(List.of(direct), List.of(), List.of(), List.of()),
+                List.of(), Optional.of("portable-secret"));
+        ObjectNode exported = service.export(Principal.bootstrap(), options("gateways"));
+        assertThat(exported.path("entities").path("gateways").get(0)
+                .path("gateway_mode").asText()).isEqualTo("direct_proxy");
     }
 
     @Test

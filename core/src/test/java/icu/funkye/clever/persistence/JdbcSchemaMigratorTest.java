@@ -10,6 +10,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.SQLFeatureNotSupportedException;
 import java.sql.Statement;
+import java.util.List;
 import java.util.logging.Logger;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.Test;
@@ -29,6 +30,7 @@ class JdbcSchemaMigratorTest {
         assertProviderNeutralTaskBinding(ds);
         assertTaskRuntimeVersionColumns(ds);
         assertTaskExpiryIndexes(ds);
+        assertDirectMrtrStateSchema(ds);
         assertPasswordResetSchema(ds);
         assertNotificationPublishFence(ds);
         assertNotificationOutbox(ds);
@@ -51,11 +53,46 @@ class JdbcSchemaMigratorTest {
         assertProviderNeutralTaskBinding(ds);
         assertTaskRuntimeVersionColumns(ds);
         assertTaskExpiryIndexes(ds);
+        assertDirectMrtrStateSchema(ds);
         assertPasswordResetSchema(ds);
         assertNotificationPublishFence(ds);
         assertNotificationOutbox(ds);
         assertNotificationJournalRetentionClock(ds);
         assertMigrationHistory(ds);
+    }
+
+    @Test
+    void migration22UpgradesCatalogDefaultsIdempotentlyAcrossDialects() throws Exception {
+        for (StandardDatabaseDialect dialect : List.of(StandardDatabaseDialect.POSTGRESQL,
+                StandardDatabaseDialect.MYSQL, StandardDatabaseDialect.H2)) {
+            String compat = dialect == StandardDatabaseDialect.POSTGRESQL ? ";MODE=PostgreSQL"
+                    : dialect == StandardDatabaseDialect.MYSQL ? ";MODE=MySQL" : "";
+            DataSource ds = dataSource("jdbc:h2:mem:gateway-mode-v22-" + dialect.name()
+                    + compat + ";DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE");
+            JdbcSchemaMigrator migrator = new JdbcSchemaMigrator(ds, dialect);
+            migrator.migrate();
+            try (Connection c = ds.getConnection(); Statement s = c.createStatement()) {
+                s.executeUpdate("DELETE FROM clever_schema_migration WHERE module_id='core' AND version=22");
+                s.executeUpdate("DELETE FROM clever_schema_version WHERE version=22");
+                s.execute("ALTER TABLE clever_gateway DROP COLUMN gateway_mode");
+            }
+            migrator.migrate();
+            migrator.migrate();
+            try (Connection c = ds.getConnection(); Statement s = c.createStatement()) {
+                s.executeUpdate("""
+                        INSERT INTO clever_gateway
+                        (id,name,url,transport,auth_type,enabled,visibility,remove_headers_json,
+                         created_at,updated_at,version)
+                        VALUES ('mode-default','mode-default','https://example.test','streamable-http',
+                                'open',TRUE,'public','[]',1,1,0)
+                        """);
+                try (ResultSet rs = s.executeQuery(
+                        "SELECT gateway_mode FROM clever_gateway WHERE id='mode-default'")) {
+                    assertThat(rs.next()).isTrue();
+                    assertThat(rs.getString(1)).isEqualTo("catalog");
+                }
+            }
+        }
     }
 
     @Test
@@ -369,6 +406,10 @@ class JdbcSchemaMigratorTest {
             assertThat(rs.getInt(1)).isEqualTo(20);
             assertThat(rs.next()).isTrue();
             assertThat(rs.getInt(1)).isEqualTo(21);
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getInt(1)).isEqualTo(22);
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getInt(1)).isEqualTo(23);
             assertThat(rs.next()).isFalse();
         }
     }
@@ -422,6 +463,18 @@ class JdbcSchemaMigratorTest {
                              + " FROM clever_task_binding WHERE 1=0")) {
             assertThat(legacy.getMetaData().getColumnCount()).isEqualTo(3);
         }
+    }
+
+    private static void assertDirectMrtrStateSchema(DataSource ds) throws Exception {
+        try (Connection c = ds.getConnection(); Statement s = c.createStatement();
+             ResultSet rs = s.executeQuery(
+                     "SELECT id,gateway_id,gateway_version,tool_name,arguments_fingerprint,"
+                             + "creator_subject,credential_type,creator_workload_id,upstream_state_enc,"
+                             + "input_requests_enc,created_at,expires_at,consumed_at "
+                             + "FROM clever_direct_mrtr_binding WHERE 1=0")) {
+            assertThat(rs.getMetaData().getColumnCount()).isEqualTo(13);
+        }
+        assertIndex(ds, "clever_direct_mrtr_binding", "idx_clever_direct_mrtr_expiry");
     }
 
     private static void assertTaskExpiryIndexes(DataSource ds) throws Exception {
@@ -579,6 +632,244 @@ class JdbcSchemaMigratorTest {
                     || upper.startsWith("UNIQUE") || upper.startsWith("CONSTRAINT")) continue;
             String name = line.split("\\s+", 2)[0].replace(",", "").toLowerCase(java.util.Locale.ROOT);
             assertThat(columns.add(name)).as("duplicate column %s in DDL:%n%s", name, ddl).isTrue();
+        }
+    }
+
+    @Test
+    void legacyCoreHistoryBridgesWithoutLosingGatewayAndResourceData() throws Exception {
+        // This exercises the old unscoped core-history to module-history
+        // transition. It does NOT emulate an older executable or its schema.
+        for (StandardDatabaseDialect dialect : StandardDatabaseDialect.values()) {
+            String mode = switch (dialect) {
+                case POSTGRESQL -> ";MODE=PostgreSQL";
+                case MYSQL -> ";MODE=MySQL";
+                case H2 -> "";
+            };
+            DataSource ds = dataSource("jdbc:h2:mem:legacy-core-bridge-" + dialect.name()
+                    + ";DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE" + mode);
+            JdbcSchemaMigrator migrator = new JdbcSchemaMigrator(ds, dialect);
+            migrator.migrate();
+            String uri = "https://legacy.example/resource/" + dialect.name();
+            try (Connection connection = ds.getConnection();
+                 var gateway = connection.prepareStatement("""
+                         INSERT INTO clever_gateway
+                         (id,name,url,transport,auth_type,enabled,visibility,remove_headers_json,
+                          created_at,updated_at,version)
+                         VALUES (?,?,?,?,?,?,?,?,?,?,?)
+                         """);
+                 var resource = connection.prepareStatement("""
+                         INSERT INTO clever_resource
+                         (id,gateway_id,uri,uri_hash,enabled,visibility,created_at,updated_at,version)
+                         VALUES (?,?,?,?,?,?,?,?,?)
+                         """)) {
+                gateway.setString(1, "legacy-gateway");
+                gateway.setString(2, "legacy-gateway-name");
+                gateway.setString(3, "https://upstream.example/mcp");
+                gateway.setString(4, "streamable_http");
+                gateway.setString(5, "open");
+                gateway.setBoolean(6, true);
+                gateway.setString(7, "private");
+                gateway.setString(8, "[]");
+                gateway.setLong(9, 1);
+                gateway.setLong(10, 1);
+                gateway.setLong(11, 0);
+                assertThat(gateway.executeUpdate()).isEqualTo(1);
+
+                resource.setString(1, "legacy-resource");
+                resource.setString(2, "legacy-gateway");
+                resource.setString(3, uri);
+                resource.setString(4, StableKeyHash.sha256(uri));
+                resource.setBoolean(5, true);
+                resource.setString(6, "private");
+                resource.setLong(7, 1);
+                resource.setLong(8, 1);
+                resource.setLong(9, 0);
+                assertThat(resource.executeUpdate()).isEqualTo(1);
+            }
+
+            try (Connection connection = ds.getConnection();
+                 Statement statement = connection.createStatement()) {
+                assertThat(statement.executeUpdate("DELETE FROM clever_schema_migration"
+                        + " WHERE module_id='core' AND version BETWEEN 1 AND 8")).isEqualTo(8);
+                try (ResultSet legacy = statement.executeQuery("SELECT COUNT(*) FROM clever_schema_version"
+                        + " WHERE version BETWEEN 1 AND 8")) {
+                    assertThat(legacy.next()).isTrue();
+                    assertThat(legacy.getInt(1)).isEqualTo(8);
+                }
+            }
+
+            migrator.migrate();
+            migrator.migrate();
+            try (Connection connection = ds.getConnection(); Statement statement = connection.createStatement();
+                 ResultSet bridge = statement.executeQuery("SELECT version,description"
+                         + " FROM clever_schema_migration WHERE module_id='core'"
+                         + " AND version BETWEEN 1 AND 8 ORDER BY version")) {
+                for (int version = 1; version <= 8; version++) {
+                    assertThat(bridge.next()).as("legacy bridge %s for %s", version, dialect).isTrue();
+                    assertThat(bridge.getInt(1)).isEqualTo(version);
+                    assertThat(bridge.getString(2)).isEqualTo("bridged legacy core migration");
+                }
+                assertThat(bridge.next()).isFalse();
+            }
+            try (Connection connection = ds.getConnection(); Statement statement = connection.createStatement();
+                 ResultSet row = statement.executeQuery("SELECT g.name,r.uri FROM clever_gateway g"
+                         + " JOIN clever_resource r ON r.gateway_id=g.id"
+                         + " WHERE g.id='legacy-gateway' AND r.id='legacy-resource'")) {
+                assertThat(row.next()).isTrue();
+                assertThat(row.getString(1)).isEqualTo("legacy-gateway-name");
+                assertThat(row.getString(2)).isEqualTo(uri);
+                assertThat(row.next()).isFalse();
+            }
+        }
+    }
+
+    @Test
+    void futureCoreHistoryRejectsOlderBinariesAcrossSupportedSqlDialects() throws Exception {
+        for (StandardDatabaseDialect dialect : StandardDatabaseDialect.values()) {
+            String mode = switch (dialect) {
+                case POSTGRESQL -> ";MODE=PostgreSQL";
+                case MYSQL -> ";MODE=MySQL";
+                case H2 -> "";
+            };
+            DataSource ds = dataSource("jdbc:h2:mem:future-core-" + dialect.name()
+                    + ";DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE" + mode);
+            JdbcSchemaMigrator migrator = new JdbcSchemaMigrator(ds, dialect);
+            migrator.migrate();
+            try (Connection connection = ds.getConnection(); Statement statement = connection.createStatement()) {
+                statement.executeUpdate("INSERT INTO clever_schema_migration"
+                        + "(module_id,version,description,applied_at)"
+                        + " VALUES('core',2000000000,'future binary migration',1)");
+            }
+            assertThatThrownBy(migrator::migrate)
+                    .as("Older binary must reject a newer " + dialect + " schema")
+                    .isInstanceOf(SQLException.class)
+                    .hasMessageContaining("module 'core'")
+                    .hasMessageContaining("unsupported migration version 2000000000");
+        }
+    }
+
+    @Test
+    void legacyCoreHistoryCannotBypassTheDowngradeSafetyFence() throws Exception {
+        DataSource ds = dataSource(
+                "jdbc:h2:mem:future-legacy-core;MODE=PostgreSQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE");
+        JdbcSchemaMigrator migrator = new JdbcSchemaMigrator(ds, StandardDatabaseDialect.POSTGRESQL);
+        migrator.migrate();
+        try (Connection connection = ds.getConnection(); Statement statement = connection.createStatement()) {
+            statement.executeUpdate("INSERT INTO clever_schema_version"
+                    + "(version,description,applied_at) VALUES(2000000000,'future legacy migration',1)");
+        }
+        assertThatThrownBy(migrator::migrate)
+                .isInstanceOf(SQLException.class)
+                .hasMessageContaining("module 'core'")
+                .hasMessageContaining("unsupported migration version 2000000000");
+    }
+
+    @Test
+    void futureExtensionHistoryFailsBeforeAnyNewExtensionDdlIsApplied() throws Exception {
+        DataSource ds = dataSource(
+                "jdbc:h2:mem:future-extension;MODE=PostgreSQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE");
+        new JdbcSchemaMigrator(ds, StandardDatabaseDialect.POSTGRESQL, java.util.List.of()).migrate();
+        try (Connection connection = ds.getConnection(); Statement statement = connection.createStatement()) {
+            statement.executeUpdate("INSERT INTO clever_schema_migration"
+                    + "(module_id,version,description,applied_at)"
+                    + " VALUES('extension.future',2,'newer release',1)");
+        }
+        java.util.concurrent.atomic.AtomicBoolean attempted = new java.util.concurrent.atomic.AtomicBoolean();
+        JdbcMigrationModule extension = new JdbcMigrationModule() {
+            @Override public String id() { return "extension.future"; }
+            @Override public java.util.List<JdbcMigration> migrations(DatabaseDialect ignored) {
+                return java.util.List.of(new JdbcMigration(1, "old extension step", connection -> {
+                    attempted.set(true);
+                    try (Statement statement = connection.createStatement()) {
+                        statement.execute("CREATE TABLE unsafe_downgrade_side_effect (id INTEGER PRIMARY KEY)");
+                    }
+                }));
+            }
+        };
+        JdbcSchemaMigrator older = new JdbcSchemaMigrator(
+                ds, StandardDatabaseDialect.POSTGRESQL, java.util.List.of(extension));
+        assertThatThrownBy(older::migrate)
+                .isInstanceOf(SQLException.class)
+                .hasMessageContaining("module 'extension.future'")
+                .hasMessageContaining("unsupported migration version 2");
+        assertThat(attempted.get()).isFalse();
+        try (Connection connection = ds.getConnection(); Statement statement = connection.createStatement();
+             ResultSet history = statement.executeQuery("SELECT COUNT(*) FROM clever_schema_migration"
+                     + " WHERE module_id='extension.future' AND version=1")) {
+            assertThat(history.next()).isTrue();
+            assertThat(history.getInt(1)).isZero();
+        }
+    }
+
+    @Test
+    void previouslyMigratedExtensionCannotBeSilentlyUnloadedAtStartup() throws Exception {
+        DataSource ds = dataSource(
+                "jdbc:h2:mem:missing-migration-module;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1");
+        JdbcMigrationModule extension = new JdbcMigrationModule() {
+            @Override public String id() { return "removed.extension"; }
+            @Override public java.util.List<JdbcMigration> migrations(DatabaseDialect ignored) {
+                return java.util.List.of(new JdbcMigration(1, "installed extension", connection -> {
+                    try (Statement statement = connection.createStatement()) {
+                        statement.execute("CREATE TABLE IF NOT EXISTS clever_removed_extension_probe"
+                                + " (id VARCHAR(36) PRIMARY KEY)");
+                    }
+                }));
+            }
+        };
+        JdbcSchemaMigrator installed = new JdbcSchemaMigrator(
+                ds, StandardDatabaseDialect.POSTGRESQL, java.util.List.of(extension));
+        installed.migrate();
+
+        JdbcSchemaMigrator withoutExtension = new JdbcSchemaMigrator(
+                ds, StandardDatabaseDialect.POSTGRESQL, java.util.List.of());
+        assertThatThrownBy(withoutExtension::migrate)
+                .isInstanceOf(SQLException.class)
+                .hasMessageContaining("unloaded module 'removed.extension'")
+                .hasMessageContaining("refusing to start");
+
+        // Reinstalling the module restores startup without rewriting history.
+        installed.migrate();
+        try (Connection c = ds.getConnection(); Statement statement = c.createStatement();
+             ResultSet rs = statement.executeQuery(
+                     "SELECT COUNT(*) FROM clever_schema_migration WHERE module_id='removed.extension'")) {
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getInt(1)).isEqualTo(1);
+        }
+    }
+
+    @Test
+    void unknownUnloadedModuleRejectsBeforeUnrelatedExtensionDdl() throws Exception {
+        DataSource ds = dataSource(
+                "jdbc:h2:mem:unknown-unloaded-module;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1");
+        new JdbcSchemaMigrator(ds, StandardDatabaseDialect.MYSQL, java.util.List.of()).migrate();
+        try (Connection c = ds.getConnection(); Statement statement = c.createStatement()) {
+            statement.executeUpdate("INSERT INTO clever_schema_migration"
+                    + "(module_id,version,description,applied_at) VALUES"
+                    + "('not.in.this.distribution',1,'historical module',1)");
+        }
+        java.util.concurrent.atomic.AtomicBoolean attempted = new java.util.concurrent.atomic.AtomicBoolean();
+        JdbcMigrationModule unrelated = new JdbcMigrationModule() {
+            @Override public String id() { return "unrelated.pending"; }
+            @Override public java.util.List<JdbcMigration> migrations(DatabaseDialect ignored) {
+                return java.util.List.of(new JdbcMigration(1, "must not execute", connection -> {
+                    attempted.set(true);
+                    try (Statement statement = connection.createStatement()) {
+                        statement.execute("CREATE TABLE unexpected_module_ddl (id INTEGER PRIMARY KEY)");
+                    }
+                }));
+            }
+        };
+        JdbcSchemaMigrator withoutModule = new JdbcSchemaMigrator(
+                ds, StandardDatabaseDialect.MYSQL, java.util.List.of(unrelated));
+        assertThatThrownBy(withoutModule::migrate)
+                .isInstanceOf(SQLException.class)
+                .hasMessageContaining("unloaded module 'not.in.this.distribution'");
+        assertThat(attempted.get()).isFalse();
+        try (Connection c = ds.getConnection(); Statement statement = c.createStatement();
+             ResultSet rs = statement.executeQuery(
+                     "SELECT COUNT(*) FROM clever_schema_migration WHERE module_id='unrelated.pending'")) {
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getInt(1)).isZero();
         }
     }
 

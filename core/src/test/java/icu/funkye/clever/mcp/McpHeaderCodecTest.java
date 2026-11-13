@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.routing.GatewayRequest;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
@@ -67,6 +68,63 @@ class McpHeaderCodecTest {
     }
 
     @Test
+    void untrustedHeaderSchemaRecursionIsBoundedBeforeInvocation() {
+        ObjectNode schema = JSON.createObjectNode().put("type", "object");
+        ObjectNode cursor = schema;
+        for (int i = 0; i < 200; i++) {
+            cursor = cursor.putObject("properties").putObject("nested");
+            cursor.put("type", "object");
+        }
+        ObjectNode tool = JSON.createObjectNode();
+        tool.set("inputSchema", schema);
+
+        assertThat(McpHeaderCodec.validToolDefinition(tool)).isFalse();
+        assertThatThrownBy(() -> McpHeaderCodec.validateToolCall(
+                tool, JSON.createObjectNode(), request(Map.of())))
+                .isInstanceOf(McpServiceException.class)
+                .satisfies(error -> assertThat(((McpServiceException) error).code()).isEqualTo(-32602))
+                .hasMessageContaining("traversal limit");
+    }
+
+    @Test
+    void untrustedHeaderSchemaWidthIsBoundedWithoutHeaderAnnotations() {
+        ObjectNode schema = JSON.createObjectNode().put("type", "object");
+        ObjectNode properties = schema.putObject("properties");
+        for (int i = 0; i < 20_100; i++) {
+            properties.putObject("p" + i).put("type", "string");
+        }
+        ObjectNode tool = JSON.createObjectNode();
+        tool.set("inputSchema", schema);
+
+        assertThat(McpHeaderCodec.validToolDefinition(tool)).isFalse();
+        assertThatThrownBy(() -> McpHeaderCodec.prepareModelToolCall(
+                tool, JSON.createObjectNode(), request(Map.of())))
+                .isInstanceOf(McpServiceException.class)
+                .satisfies(error -> assertThat(((McpServiceException) error).code()).isEqualTo(-32602))
+                .hasMessageContaining("traversal limit");
+    }
+
+    @Test
+    void mirroredHeaderBindingCountHasAnExplicitCeiling() {
+        ObjectNode schema = JSON.createObjectNode().put("type", "object");
+        ObjectNode properties = schema.putObject("properties");
+        for (int i = 0; i < 128; i++) {
+            properties.putObject("p" + i).put("type", "string").put("x-mcp-header", "P" + i);
+        }
+        ObjectNode tool = JSON.createObjectNode();
+        tool.set("inputSchema", schema);
+        assertThat(McpHeaderCodec.validToolDefinition(tool)).isTrue();
+
+        properties.putObject("overflow").put("type", "string").put("x-mcp-header", "Overflow");
+        assertThat(McpHeaderCodec.validToolDefinition(tool)).isFalse();
+        assertThatThrownBy(() -> McpHeaderCodec.prepareAppToolCall(
+                tool, JSON.createObjectNode(), request(Map.of())))
+                .isInstanceOf(McpServiceException.class)
+                .satisfies(error -> assertThat(((McpServiceException) error).code()).isEqualTo(-32602))
+                .hasMessageContaining("binding limit");
+    }
+
+    @Test
     void integerMirroringIsNumericButRestrictedToJavascriptSafeRange() throws Exception {
         JsonNode tool = JSON.readTree("""
                 {"inputSchema":{"type":"object","properties":{"sequence":{"type":"integer","x-mcp-header":"Sequence"}}}}
@@ -110,6 +168,25 @@ class McpHeaderCodecTest {
                     .satisfies(error -> assertThat(((McpServiceException) error).code()).isEqualTo(-32020))
                     .hasMessageContaining("at most once");
         }
+    }
+
+    @Test
+    void caseVariantDuplicateMirroredHeadersAreNotCollapsedBeforeIntegrityValidation() throws Exception {
+        JsonNode tool = JSON.readTree("""
+                {"inputSchema":{"type":"object","properties":{
+                  "tenant":{"type":"string","x-mcp-header":"Tenant"}
+                }}}
+                """);
+        JsonNode arguments = JSON.createObjectNode().put("tenant", "acme");
+        GatewayRequest incoming = request(Map.of(
+                "Mcp-Param-Tenant", List.of("acme"),
+                "mcp-param-tenant", List.of("acme")));
+
+        assertThat(incoming.headerValues("mcp-param-tenant")).hasSize(2);
+        assertThatThrownBy(() -> McpHeaderCodec.validateToolCall(tool, arguments, incoming))
+                .isInstanceOf(McpServiceException.class)
+                .satisfies(error -> assertThat(((McpServiceException) error).code()).isEqualTo(-32020))
+                .hasMessageContaining("at most once");
     }
 
     @Test

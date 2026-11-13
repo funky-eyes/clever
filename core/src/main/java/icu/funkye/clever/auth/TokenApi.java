@@ -49,27 +49,27 @@ public final class TokenApi {
         return request -> {
             Principal principal;
             try { principal = auth.authenticate(request); }
-            catch (AuthenticationException e) { return unauthorized(e.getMessage()); }
-            if (!principal.authenticated()) return unauthorized("Authentication required");
+            catch (AuthenticationException e) { return unauthorized(e.getMessage()).withNoStore(); }
+            if (!principal.authenticated()) return unauthorized("Authentication required").withNoStore();
             GatewayRequest authenticated = request.withPrincipal(principal);
             // Critical token-chaining defense: permissions alone are insufficient.
             if (!principal.managementSession()) {
                 GatewayResponse denied = error(403,
                         "Token management requires an interactive session; API tokens cannot manage other tokens");
                 ManagementAuditSupport.record(audit, authenticated, auditAction, resourceType, permission, denied);
-                return denied;
+                return denied.withNoStore();
             }
             if (!principal.hasPermission(permission)) {
                 GatewayResponse denied = error(403, "Missing permission: " + permission);
                 ManagementAuditSupport.record(audit, authenticated, auditAction, resourceType, permission, denied);
-                return denied;
+                return denied.withNoStore();
             }
             GatewayResponse response;
             try { response = delegate.handle(authenticated); }
             catch (IllegalArgumentException e) { response = error(400, e.getMessage()); }
             catch (Exception e) { response = error(500, "Token operation failed"); }
             ManagementAuditSupport.record(audit, authenticated, auditAction, resourceType, permission, response);
-            return response;
+            return response.withNoStore();
         };
     }
 

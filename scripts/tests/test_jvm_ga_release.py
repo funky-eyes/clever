@@ -164,10 +164,16 @@ class FrontendAntDesignContractTest(unittest.TestCase):
         for component in ("Form", "Table", "Input", "Select", "Popconfirm", "Card", "ConfigProvider"):
             self.assertIn(component, source)
         self.assertNotRegex(source, r"<(button|input|form|select|table|textarea)\b")
-        self.assertNotIn("localStorage", source)
+        # Only a non-sensitive locale preference may survive a page reload.
+        # Credential material remains in React memory and is explicitly cleared.
+        storage_keys = re.findall(r"localStorage\.(?:getItem|setItem)\('([^']+)'", source)
+        self.assertEqual(["clever.console.locale", "clever.console.locale"], storage_keys)
+        self.assertEqual(2, source.count("localStorage."))
         self.assertNotIn("sessionStorage", source)
-        self.assertIn("Clear credentials", source)
+        self.assertIn("{t('clearCredentials')}", source)
+        self.assertIn("setToken('')", source)
         self.assertIn("setGateways([])", source)
+        self.assertIn("verify:i18n", package["scripts"]["build"])
 
     def test_jvm_rc_branch_ref_binds_frozen_version_and_exact_sha(self):
         workflow = (ROOT / ".github/workflows/jvm-release-candidate.yml").read_text()
@@ -197,13 +203,31 @@ class FrontendAntDesignContractTest(unittest.TestCase):
         self.assertLess(workflow.index("      - name: Preserve exact JVM candidate as draft Release assets"),
                         workflow.index("      - name: Verify downloaded draft Release assets and SHA-256"))
 
+    def test_jvm_rc_builds_and_revalidates_installable_distribution(self):
+        workflow = (ROOT / ".github/workflows/jvm-release-candidate.yml").read_text()
+        package_step = "      - name: Assemble and verify JVM deployment distribution"
+        self.assertIn(package_step, workflow)
+        self.assertIn("python3 distribution/package.py build --runtime jvm", workflow)
+        self.assertIn("--with-distribution --artifacts release-artifacts", workflow)
+        self.assertIn("--expect-distribution", workflow)
+        self.assertIn('clever-$EXPECTED_VERSION-jvm-linux-amd64.tar.gz', workflow)
+        self.assertLess(workflow.index("      - name: Independently verify JVM-only candidate"),
+                        workflow.index(package_step))
+        self.assertLess(workflow.index(package_step),
+                        workflow.index("      - name: Preserve exact JVM candidate as draft Release assets"))
+        self.assertIn("gh release download", workflow)
+        self.assertNotIn("distribution/package.py build --runtime aot", workflow)
+
     def test_jvm_rc_has_no_native_build_or_native_artifact(self):
         workflow = (ROOT / ".github/workflows/jvm-release-candidate.yml").read_text()
         self.assertIn("scripts/verify_jvm_release_artifacts.py", workflow)
         self.assertIn("npm", (ROOT / "console/pom.xml").read_text())
         self.assertIn("CLEVER_SMOKE_RUNTIME: jvm", workflow)
         self.assertIn("CLEVER_DB_DIALECT: mysql", workflow)
-        self.assertIn('smoke-native.sh "$jar"', workflow)
+        self.assertIn('smoke-native.sh "$launcher"', workflow)
+        self.assertIn("CLEVER_SMOKE_DISTRIBUTION: 'true'", workflow)
+        self.assertLess(workflow.index("Prepare verified JVM deployment archive for runtime smoke"),
+                        workflow.index("Smoke packaged JVM artifact on GraalVM 25"))
         self.assertNotIn("build-native.sh", workflow)
         self.assertNotIn("native-image", workflow.lower())
         self.assertNotIn("core/target/clever\n", workflow)

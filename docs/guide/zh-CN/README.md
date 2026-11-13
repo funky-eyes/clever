@@ -1,0 +1,149 @@
+# Clever 部署与使用指南
+
+[English](../en-US/README.md) | [简体中文](../zh-CN/README.md) | [繁體中文](../zh-TW/README.md) | [日本語](../ja-JP/README.md) | [한국어](../ko-KR/README.md)
+
+Clever 是使用 Java/GraalVM 数据平面、JDBC 持久化控制面的 MCP 网关。本文介绍 JVM 和 AOT（Native Image）两种完整部署包，它们采用统一目录与运维脚本。
+
+## 选择发行包
+
+| Runtime | Package | Notes |
+| --- | --- | --- |
+| JVM | `clever-0.3.41-jvm-linux-amd64.tar.gz` | 需要兼容的 Java 25 运行时（构建验证采用 GraalVM JDK 25）；安装包不捆绑 JDK。 |
+| AOT | `clever-0.3.41-aot-linux-amd64.tar.gz` | 以 Linux amd64 原生可执行文件运行，无需 Java，但仍要求兼容的系统库并完成独立 Native Image 发行验收。 |
+
+> 目前是候选发行包格式。JVM RC 通过不代表 Native GA，也不自动允许公开发布；正式公开发行前还必须获得项目批准的 LICENSE 和 NOTICE。
+
+## 解压与启动
+
+下载适用于目标平台、已通过校验的压缩包。使用 Native 版本时，将下面命令中的 `jvm` 改为 `aot`。
+
+```bash
+VERSION=0.3.41
+tar -xzf "clever-$VERSION-jvm-linux-amd64.tar.gz"
+cd "clever-$VERSION-jvm-linux-amd64"
+./bin/clever run
+```
+
+## 安全配置
+
+复制示例配置，在部署机器上写入真实凭证。环境文件会作为可信的 POSIX Shell 脚本加载，因此必须由管理员维护、严格限制权限，不得从不可信渠道直接复制执行。生产环境优先使用外部密钥管理和 MySQL/PostgreSQL；默认 H2 文件数据库不适合直接用于集群生产环境。
+
+```bash
+cp conf/clever.env.example conf/clever.env
+chmod 600 conf/clever.env
+# Edit conf/clever.env: protect real passwords, signing/encryption keys,
+# and configure CLEVER_DB_URL/CLEVER_DB_USER/CLEVER_DB_PASSWORD.
+# Typical production: CLEVER_AUTH_REQUIRED=true
+```
+
+### 可选的 Direct Proxy 多轮交互
+
+根路径 `/mcp` 的 Direct Proxy `input_required` **默认关闭**。仅在使用持久化 JDBC、已配置 `CLEVER_ENCRYPTION_KEY`，并显式设置 `CLEVER_DIRECT_PROXY_ENABLED=true` 与 `CLEVER_DIRECT_PROXY_MRTR_ENABLED=true` 时启用。异步 Tasks 使用独立开关。上游续传状态在数据库中加密保存，客户端只能拿到有效期两分钟的一次性本地不透明令牌；每轮交互生成新令牌，并绑定原始 Tool 参数、身份、Gateway 版本及请求方法。令牌领取后如遇上游失败或 OAuth 401，**不会自动重试**，应重新发起 Tool 交互。上游未同时返回非空的 `requestState` 与 `inputRequests` 时拒绝续传。此功能不开放给 Virtual Server 或 AppBridge 路由。
+
+## 管理控制台与登录
+
+访问服务 HTTP(S) 地址下的 `/console/`。前端支持**简体中文和英文**切换，只持久化语言偏好；Bearer 凭证仅存在于页面内存中。使用有效账户登录，或输入有权限范围的 Bearer Token。团队可见性和授权由服务端强制执行。
+
+```text
+https://your-clever-host.example/console/
+```
+
+## 注册 MCP 后端
+
+完成身份验证后，可在控制台注册可访问的 MCP 后端，也可调用管理 API。后端可能还需要单独完成 OAuth 授权；发现和访问受到 RBAC、可见性、OAuth 以及出站网络策略的限制。
+
+```bash
+# Read a scoped token interactively to avoid shell command history exposure.
+read -rs CLEVER_TOKEN
+echo
+curl --fail-with-body -H "Authorization: Bearer $CLEVER_TOKEN" \
+  https://your-clever-host.example/gateways
+curl --fail-with-body -X POST \
+  -H "Authorization: Bearer $CLEVER_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"my-mcp","url":"https://mcp.example.com/mcp","transport":"streamable-http","enabled":true,"visibility":"private"}' \
+  https://your-clever-host.example/gateways
+unset CLEVER_TOKEN
+```
+
+## 用户与团队管理
+
+在 `/console/` 的**用户与团队**页面中，**用户**标签通过 `GET /users` 读取列表，只有平台管理员可以访问；创建用户使用 `POST /users` 并遵守服务端密码策略。前端创建的新用户**默认不授予平台管理员权限**。密码不写入浏览器存储，无论提交成功还是失败都会清除表单中的密码。
+
+**团队**标签通过 `GET /teams` 展示服务端判定当前账号可见的团队。创建团队调用 `POST /teams`，需要服务端授予 `teams.create` 权限；没有权限时返回 403，前端不会绕过。点击**查看成员**可通过 `GET /teams/{id}/members` 查询可见团队的成员。仅当服务端返回 `can_manage_members=true` 时，页面才显示添加和移除入口；`POST /teams/{id}/members` 和 `DELETE /teams/{id}/members/{user}` 仍会对该团队执行 `teams.manage_members` 权限校验。页面仅允许分配 `viewer` 和 `developer`，不能在此授予管理员角色，敏感响应不写入浏览器存储。
+
+团队成员新增接口仅返回本次请求涉及的用户记录。新增或移除成员时，若用户 ID 与他人的用户名或邮箱发生冲突，优先按照精确用户 ID 解析，以免误操作其他账号。团队列表、详情、成员以及待加入的外部成员查询都必须具有**目标团队本身**的 `teams.read` 权限；仅为团队成员或在另一团队拥有读取权限均不足以访问。
+
+**OIDC 外部待加入成员：**在团队成员视图展开“待加入的 OIDC 外部成员”，调用 `GET /teams/{id}/external-members` 查看规则；具备服务端 `teams.manage_members` 权限后，可通过 `POST /teams/{id}/external-members` 添加、`DELETE /teams/{id}/external-members/{pending}` 移除。每条规则绑定可信的 HTTPS `issuer`，且必须二选一：精确区分大小写的 `sub` 或由 IdP 声明 `email_verified=true` 的邮箱。规则不会按邮箱自动关联已有本地用户。界面仅允许 `viewer`、`developer`。
+
+**原子化团队角色变更：**在成员列表中可为普通 `viewer`、`developer` 成员点击“修改角色”。页面使用 `PUT /teams/{id}/members/{user}/role`，请求体必须同时包含 `expected_role` 和 `role`。与仅追加授权的旧版 `POST /teams/{id}/members` 不同，新接口在一个数据库事务内锁定成员、校验原角色、移除当前团队旧普通角色，并仅赋予一个目标角色。并发导致预期角色过期返回 HTTP 409；提升或修改 `team_admin` 必须走单独审查的流程。其他团队及全局角色保持不变。撤销权限会在后续 Session/API Token 请求中生效；受影响的委托型 API Token 可能需要重新签发。
+
+**过期角色与权限撤销：**角色修改返回 HTTP 409 时，控制台关闭过期编辑窗口，重新读取团队成员和权限，要求管理员确认后再操作。返回 HTTP 403 时，当前团队弹窗的成员修改入口立即禁用；必须重新获取服务端权限后才能恢复。若团队已经不可见，会直接关闭对应弹窗。**管理员移交与兼容性：**`DELETE /teams/{id}/members/{user}` 现在禁止移除最后一名 `team_admin`，此时返回 **HTTP 409**。这是公开 HTTP API 的有意安全收紧；此前依赖移除唯一管理员的调用方需先完成移交。`POST /teams/{id}/admin-transfer` 的请求体必须包含 `from_user_id`、`to_user_id`，接任人必须是已有团队成员。仅允许离任管理员通过交互式 Session 自行移交，或者由交互式平台管理员代为移交；API Token 无权执行。事务会锁定团队和两名成员，先授予接任人 `team_admin`，再撤销离任者的管理员角色，保留离任者其他普通角色；如没有其他普通角色，则授予 `viewer`。并发过期、接任人被禁用或已经是管理员均返回 409，不产生部分更新。底层 Java `IdentityStore.removeTeamMember()` 为内部兼容仍保留原有语义，因此该保护适用于 HTTP 安全删除路径，而非直接数据库操作。
+
+**GA 安全变更——管理员权限授予：**常规团队成员添加（`POST /teams/{id}/members`）、创建团队时的 `members` 列表，以及外部 OIDC 待加入成员登记（`POST /teams/{id}/external-members`）现在只接受 `viewer`、`developer`。显式传入 `team_admin` 或旧别名 `owner` 一律返回 **HTTP 403**，即使调用方是管理员 Session 或高权限 API Token；批量添加在写入前整体拒绝。创建新团队时，创建者仍按 `teams.create` 原有契约成为该新团队的初始管理员。为已有本地用户授予管理员角色，须由**交互式平台管理员**通过独立审计的 `POST /users/{id}/roles` 完成；API Token 不得授予 `platform_admin` 或 `team_admin`，也不能通过 `is_admin=true` 或特权 `role_assignments` 创建管理员。普通用户与普通团队角色的自动化操作保持可用。`admin-transfer` 仍要求离任管理员交互式自助移交或交互式平台管理员代办。**迁移说明：**历史数据中的 OIDC 待加入 `team_admin` 记录，在登录兑现和本地用户创建/成员写入前直接拒绝，包括已映射的 OIDC 用户。具备 `teams.manage_members` 权限的管理员应先删除历史待加入记录，改用 `viewer`/`developer` 完成身份登记，再由交互式平台管理员审核提权；系统不会静默降权或自动兑现管理员权限。Java 存储层的可信内部种子接口为兼容保留，不视为公开授权接口。
+
+**禁用管理员保护：**受保护的 HTTP 团队成员删除不仅统计 `team_admin` 角色记录，还会检查删除时仍处于**启用状态**的管理员账号数量。已禁用的备用管理员不能视为可接任者；删除团队唯一可用的管理员将返回 HTTP 409。团队仍有可用管理员时，允许清理已禁用的备用管理员。若团队只剩下已禁用管理员，交互式平台管理员可通过原子移交将角色授予现有且启用的团队成员。此规则不等同于阻止直接 SQL 修改账号状态或旧版 Java 内部移除接口的数据库全局约束。
+
+### 身份与 API Token 安全
+
+身份和 API Token 管理接口（含认证失败响应）会返回 `Cache-Control: no-store`、`Pragma: no-cache`，避免浏览器或代理缓存敏感信息。用户委托签发的 API Token **每次鉴权** 都会通过 JDBC 重新校验账号是否启用、团队成员关系和角色权限。移除成员、撤销权限或禁用账号后，受影响的旧 Token 不会一直有效到 JWT 过期；运维时仍建议显式撤销并重新签发。历史 bootstrap 身份签发的 Token 仅在初始化管理凭证仍有配置时有效。Token 列表的 `is_active` 仅表示目录中的过期/撤销状态，不保证当前用户授权仍有效。
+
+### 交互式会话管理
+
+控制台“我的会话”通过 `GET /auth/sessions` 查询当前账号活跃会话。接口**仅接受交互式 Session JWT**，不接受 API Token 或初始化管理凭证。最多返回 100 条会话，时间字段为 Unix **秒**；`count` 是本次返回条数，不代表账号所有会话总数。使用 `DELETE /auth/sessions/{sessionId}` 撤销本账号单个会话，或使用 `POST /auth/logout-all` 退出该账号所有会话。撤销当前会话或退出所有设备后，控制台立即清除内存中的 Bearer 凭证；页面不展示原始 JWT 或完整 JTI，也不写入浏览器存储。
+
+**搜索团队：**`GET /teams?search_query=engineering` 仅在调用者已有权限查看的团队中搜索，按名称或描述进行不区分大小写的子串匹配，搜索词最多 500 字符。未提供或传入空白搜索词时返回原有列表；重复参数、控制字符及过长搜索词返回 HTTP 400。搜索不会泄露无权访问的团队。当前尚未支持上游团队 `slug`、游标和 `skip`/`limit` 分页契约，因此只是 ContextForge 团队搜索的**部分对齐**。
+
+
+## 审计日志
+
+登录 `/console/` 后，打开**审计日志**页。该页面为只读操作，服务端必须授予 `audit.read` 权限；仅登录但缺少权限的用户会收到 HTTP 403。支持按用户 ID、操作类型与成功/失败状态筛选。每页展示 20 条记录时使用 `/audit?limit=21&offset=0`：接口的 `count` 是**本次返回数量**，不能当作全量总数。切换或清除凭证时，页面会卸载审计列表并取消未完成请求。完整审计导出需要单独的 `audit.export` 权限，此只读页面不提供该操作。
+
+**JVM RC 异常退出恢复验收：**GA 候选使用已填充的 MySQL 数据库启动同一 JVM 发行包，验证 Gateway、Tool 持久化数据及匿名管理请求 HTTP 401，再向已验证进程发送 `SIGKILL`，使用同一发行包重启并重新校验。该检查仅在 JVM RC 与双包 RC 的 Native 编译前执行，日常 CI 不执行；它不能替代跨版本 Schema 降级或回滚验证。参见 [JVM GA](../../jvm-ga.md) 与 [双包 RC](../../release-candidate.md)。
+
+**旧版核心迁移历史兼容验收：**真实 PostgreSQL/MySQL 与 H2 测试会验证：只有旧式 `clever_schema_version`（版本 1–8）时，当前迁移器能补齐分模块历史记录，且不会丢失 Gateway、Resource 数据。这些测试使用的是当前物理 Schema，**不是**从历史 Clever 二进制及真实旧版数据库升级的证据；完整跨版本升级仍需固定的历史发行包和原版本数据库备份。
+
+**数据库降级保护：**启动时将先检查当前 Clever 已加载迁移模块和旧版核心模块的迁移历史。若数据库存在该二进制不认识的版本，将在执行后续 DDL 前拒绝启动，避免旧版程序静默写入新版本 Schema。若数据库仍有某个迁移模块的历史记录，但当前发行包**没有加载该模块**，也会拒绝启动，即使所有已加载模块的版本都能识别。必须恢复对应模块，或执行经过验证的数据与 Schema 退役迁移，不能通过直接删除迁移历史绕过检查。这**不代表**已支持自动回滚或备份恢复；实际回滚仍须按兼容方案恢复经过验证的数据库备份。
+
+**RC 阶段的 MySQL 逻辑备份恢复验收：**完成 JVM 崩溃恢复后，候选发布流程会对已填充的测试 MySQL 数据库生成逻辑备份，并恢复到**独立的临时数据库**。随后使用完全相同的 JVM 候选启动一次，再次核验 Gateway/Tool 持久化数据及匿名管理请求 HTTP 401。包含敏感数据的 SQL 备份仅存放于 CI Runner 临时目录，不作为发行资产上传。该验收只证明**同版本 MySQL 逻辑备份恢复**，不等于跨版本升级、数据库回滚或 PostgreSQL 备份恢复已通过。
+
+**JVM 正式 RC 双构建升级验收：**从 GitHub Draft Release 获取提交 `b7cf117c` 对应的历史 **0.3.41 JVM JAR**，严格验证其 SHA-256，先用旧构建在独立 MySQL 数据库创建 Gateway/Tool，再使用新的精确 SHA 候选在**同一数据库**启动，检查实体 ID、迁移历史和匿名访问 HTTP 401 都不变。这属于**同版本、不同构建间的真实 JVM 升级验证**；两个构建版本号都是 0.3.41，不等于跨语义版本升级、Schema 回滚或 AOT 已兼容。不会重新编译旧 JAR，也不会重复完整协议测试。
+
+## 运维命令
+
+systemd/Docker 建议使用前台 `run`；需要后台管理时可使用 `start`、`status`、`stop`、`restart`。服务未运行时 `status` 可返回退出码 3；启动失败查看 `logs/clever.log`。脚本检查 PID 身份，避免误杀无关进程。
+
+```bash
+./bin/clever run
+./bin/clever start
+./bin/clever status
+./bin/clever stop
+./bin/clever restart
+```
+
+## MCP 协议
+
+下游数据面**仅支持 MCP `2026-07-28`**；不支持旧版初始化握手或旧式会话 ID。客户端需使用对应协议版本；不提供旧协议兼容不等于其他网关功能已完全对齐。
+
+## 安全与生产检查
+
+- 生产环境启用 TLS 与身份验证，禁止将 Token 提交进代码仓库。
+- 保护数据库密码、JWT 签名密钥与加密密钥；只有无法通过外部环境安全注入时才使用管理员维护的私有 `conf/clever.env`。
+- 仅在确有必要时允许内网后端主机，避免降低 SSRF 防护能力。
+- JVM 与 Native 发行分别验收，上线前核对精确 SHA、压缩包摘要及真实运行证据。
+- 公开发布 GA 二进制之前确认 LICENSE、NOTICE 与第三方依赖声明合规。
+
+## 故障排查
+
+- 提示缺少 `java`：JVM 包需安装 Java 25，并设置 `JAVA_HOME` 或 `CLEVER_JAVA`。
+- 返回 401/403：检查会话/API Token、RBAC 权限及团队范围，不能通过关闭鉴权绕过。
+- 内网后端不可访问：检查后端主机白名单、网络及 TLS 配置。
+- HTTP/3 失败：检查证书、主机名信任和 UDP 监听端口。
+- `start` 报锁冲突或运行目录为符号链接：先调查运行状态并使用真实目录，切勿盲目删除活动锁。
+
+## 相关技术资料
+
+- [Clever distribution](../../../distribution/README.md)
+- [JVM release gate](../../jvm-ga.md)
+- [JVM/AOT release candidate](../../release-candidate.md)
+- [ContextForge capability baseline](../../CONTEXTFORGE_V1_0_11_PARITY.md)

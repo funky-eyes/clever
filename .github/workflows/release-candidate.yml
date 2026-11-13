@@ -16,7 +16,8 @@ on:
         type: string
 
 permissions:
-  contents: read
+  # Only an exact Native RC creates an unpublished SHA-bound draft release.
+  contents: write
 
 concurrency:
   group: release-candidate-${{ github.ref }}-${{ inputs.expected_sha || github.sha }}
@@ -80,66 +81,36 @@ jobs:
         env:
           REQUESTED_SHA: ${{ inputs.expected_sha }}
           REQUESTED_VERSION: ${{ inputs.expected_version }}
+          CLEVER_RC_CANDIDATE_KIND: native
         run: |
           python3 scripts/check-native-transport-dependencies.py
-          actual_sha=$(git rev-parse HEAD)
-          actual_version=$(mvn -q -Dstyle.color=never -DforceStdout help:evaluate -Dexpression=project.version)
-          actual_netty_version=$(mvn -q -Dstyle.color=never -DforceStdout help:evaluate -Dexpression=netty.version)
-
-          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
-            expected_sha="$REQUESTED_SHA"
-            expected_version="$REQUESTED_VERSION"
-          else
-            expected_sha="$actual_sha"
-            expected_version="$actual_version"
-            expected_tag="rc-$actual_version-$actual_sha"
-            if [ "$GITHUB_REF_NAME" != "$expected_tag" ]; then
-              echo "release-candidate tag mismatch: expected=$expected_tag actual=$GITHUB_REF_NAME" >&2
-              exit 1
-            fi
-          fi
-
-          case "$expected_sha" in
-            ''|*[!0-9a-f]*) echo "expected SHA must be lowercase hexadecimal" >&2; exit 2 ;;
-          esac
-          if [ "${#expected_sha}" -ne 40 ]; then
-            echo "expected SHA must contain exactly 40 hexadecimal characters" >&2
-            exit 2
-          fi
-          if [ "$actual_sha" != "$expected_sha" ]; then
-            echo "candidate SHA mismatch: expected=$expected_sha actual=$actual_sha" >&2
-            exit 1
-          fi
-          if [ "$actual_version" != "$expected_version" ]; then
-            echo "candidate version mismatch: expected=$expected_version actual=$actual_version" >&2
-            exit 1
-          fi
-          case "$actual_version" in
-            *SNAPSHOT*) echo "release candidate version must not be a SNAPSHOT: $actual_version" >&2; exit 1 ;;
-          esac
-
-          for pom in pom.xml dependencies/pom.xml console/pom.xml core/pom.xml; do
-            if grep -q -- '-SNAPSHOT' "$pom"; then
-              echo "release candidate POM still contains SNAPSHOT: $pom" >&2
-              exit 1
-            fi
-          done
-          for module_pom in dependencies/pom.xml console/pom.xml core/pom.xml; do
-            module_version=$(mvn -q -f "$module_pom" \
-              -Dstyle.color=never -DforceStdout \
-              help:evaluate -Dexpression=project.version)
-            if [ "$module_version" != "$actual_version" ]; then
-              echo "reactor version mismatch: $module_pom=$module_version root=$actual_version" >&2
-              exit 1
-            fi
-          done
-
-          echo "sha=$actual_sha" >> "$GITHUB_OUTPUT"
-          echo "version=$actual_version" >> "$GITHUB_OUTPUT"
-          echo "netty_version=$actual_netty_version" >> "$GITHUB_OUTPUT"
+          # Network-independent POM/SHA/branch-tag preflight. JVM and Native
+          # share the exact frozen reactor identity; only Native may use rc-*.
+          python3 scripts/verify_jvm_rc_identity.py
 
       - name: Run full JVM and real-database acceptance suite
         run: mvn -B -ntp test
+
+      # Release-only factual dependency evidence; the resulting manifest is
+      # not a copyright/licensing verdict or permission to publish GA.
+      # No new JVM/full-suite/Native Image build is started by this step.
+      - name: Inventory third-party release dependencies
+        run: |
+          set -euo pipefail
+          tree="$RUNNER_TEMP/clever-runtime-dependencies.json"
+          report="$RUNNER_TEMP/clever-third-party-inventory.json"
+          mvn -B -ntp -pl core -am \
+            org.apache.maven.plugins:maven-dependency-plugin:3.8.1:tree \
+            -Dscope=runtime -DoutputType=json -DoutputFile="$tree"
+          test -s "$tree"
+          python3 scripts/build_third_party_inventory.py --root . \
+            --maven-tree "$tree" --require-runtime-tree --output "$report"
+          echo 'Dependency inventory: metadata only; LEGAL REVIEW STILL REQUIRED' >> "$GITHUB_STEP_SUMMARY"
+          sha256sum "$report" >> "$GITHUB_STEP_SUMMARY"
+          # Only dependency metadata; do not mix with the exact deployable Release assets.
+          (cd "$RUNNER_TEMP" && sha256sum \
+            clever-runtime-dependencies.json \
+            clever-third-party-inventory.json > clever-third-party-inventory.sha256)
 
       - name: Retire PostgreSQL and prepare fresh JVM and Native MySQL databases
         run: |
@@ -148,12 +119,10 @@ jobs:
             'DROP DATABASE IF EXISTS clever_release_jvm; CREATE DATABASE clever_release_jvm; DROP DATABASE IF EXISTS clever_native; CREATE DATABASE clever_native'
 
       - name: Package JVM release artifact
-        run: >-
-          mvn -B -ntp
-          -DskipTests
-          -Dskip.installnodenpm
-          -Dskip.npm
-          package
+        run: |
+          set -euo pipefail
+          mvn -B -ntp -DskipTests -Dskip.installnodenpm -Dskip.npm package \
+            2>&1 | tee "$RUNNER_TEMP/clever-jvm-package.log"
 
       - name: Stage JVM release artifact before Native package pass
         env:
@@ -163,6 +132,37 @@ jobs:
           jar="core/target/clever-core-$EXPECTED_VERSION.jar"
           test -f "$jar"
           cp "$jar" "release-artifacts/clever-core-$EXPECTED_VERSION.jar"
+
+      # Bind actual shaded JVM/JNI/frontend bytes to the metadata-only Maven/npm
+      # audit. The extra file belongs solely to the separate audit-only Draft.
+      - name: Fingerprint packaged JVM binary resources for legal review
+        env:
+          EXPECTED_VERSION: ${{ steps.candidate.outputs.version }}
+        run: |
+          set -euo pipefail
+          python3 scripts/audit_jvm_binary_contents.py \
+            --jar "release-artifacts/clever-core-$EXPECTED_VERSION.jar" \
+            --inventory "$RUNNER_TEMP/clever-third-party-inventory.json" \
+            --output "$RUNNER_TEMP/clever-packaged-jvm-contents.json"
+          (cd "$RUNNER_TEMP" && sha256sum \
+            clever-packaged-jvm-contents.json >> clever-third-party-inventory.sha256)
+      # Preserve Maven Shade collision paths/source JAR names. Shade truncates
+      # long warnings ("- N more..."), so incomplete lists remain review flags.
+      # This reuses the *existing* Maven package stdout without rebuilding.
+      - name: Record shaded dependency resource overlaps for legal review
+        env:
+          EXPECTED_VERSION: ${{ steps.candidate.outputs.version }}
+          EXPECTED_SHA: ${{ steps.candidate.outputs.sha }}
+        run: |
+          set -euo pipefail
+          python3 scripts/audit_maven_shade_overlaps.py \
+            --build-log "$RUNNER_TEMP/clever-jvm-package.log" \
+            --jar "release-artifacts/clever-core-$EXPECTED_VERSION.jar" \
+            --candidate-sha "$EXPECTED_SHA" \
+            --output "$RUNNER_TEMP/clever-shade-overlaps.json"
+          (cd "$RUNNER_TEMP" && sha256sum \
+            clever-shade-overlaps.json >> clever-third-party-inventory.sha256)
+
 
       # Generate one-time release credentials; mask secrets before exposing them
       # to subsequent JVM and Native smoke steps through GITHUB_ENV.
@@ -219,13 +219,123 @@ jobs:
             -addext 'subjectAltName=DNS:localhost,IP:127.0.0.1' >/dev/null 2>&1
           ./scripts/smoke-native.sh "$jar"
 
+      # Release-only, no duplicate Maven or Native builds. The same JVM JAR
+      # must recover twice against the populated MySQL DB: after normal smoke
+      # shutdown and after an observed SIGKILL. Recheck persisted MCP and RBAC.
+      - name: Verify JVM crash recovery before Native compilation
+        env:
+          EXPECTED_VERSION: ${{ steps.candidate.outputs.version }}
+          CLEVER_PORT: '18080'
+          CLEVER_SMOKE_BASE_URL: https://127.0.0.1:18080
+          CLEVER_DB_DIALECT: mysql
+          CLEVER_DB_URL: jdbc:mysql://127.0.0.1:3306/clever_release_jvm?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
+          CLEVER_DB_USER: root
+          CLEVER_DB_PASSWORD: clever
+          CLEVER_AUTH_REQUIRED: 'true'
+          CLEVER_BOOTSTRAP_ADMIN_USERNAME: release_smoke_admin
+          CLEVER_UPSTREAM_ALLOWED_PRIVATE_HOSTS: 127.0.0.1
+          CLEVER_TLS_CERT: ${{ runner.temp }}/clever-release-jvm-http3.crt
+          CLEVER_TLS_KEY: ${{ runner.temp }}/clever-release-jvm-http3.key
+          CLEVER_HTTP3_ENABLED: 'true'
+          CLEVER_HTTP3_PORT: '18443'
+        run: |
+          jar="release-artifacts/clever-core-$EXPECTED_VERSION.jar"
+          test -s "$jar"
+          python3 scripts/smoke_jvm_restart.py \
+            --jar "$jar" \
+            --log "${{ runner.temp }}/clever-release-jvm-crash-recovery.log"
+
+      # Release-only: snapshot the populated MySQL from the completed smoke,
+      # restore to a separate disposable schema, then re-use the exact JVM
+      # candidate ONCE for data persistence and anonymous 401 verification.
+      # Do not publish the secret-containing dump or run a second full suite.
+      - name: Verify isolated MySQL backup restoration on JVM archive
+        env:
+          EXPECTED_VERSION: ${{ steps.candidate.outputs.version }}
+          CLEVER_PORT: '18080'
+          CLEVER_SMOKE_BASE_URL: https://127.0.0.1:18080
+          CLEVER_DB_DIALECT: mysql
+          CLEVER_DB_URL: jdbc:mysql://127.0.0.1:3306/clever_release_jvm?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
+          CLEVER_DB_USER: root
+          CLEVER_DB_PASSWORD: clever
+          CLEVER_AUTH_REQUIRED: 'true'
+          CLEVER_BOOTSTRAP_ADMIN_USERNAME: release_smoke_admin
+          CLEVER_UPSTREAM_ALLOWED_PRIVATE_HOSTS: 127.0.0.1
+          CLEVER_TLS_CERT: ${{ runner.temp }}/clever-release-jvm-http3.crt
+          CLEVER_TLS_KEY: ${{ runner.temp }}/clever-release-jvm-http3.key
+          CLEVER_HTTP3_ENABLED: 'true'
+          CLEVER_HTTP3_PORT: '18443'
+        run: |
+          jar="release-artifacts/clever-core-$EXPECTED_VERSION.jar"
+          test -s "$jar"
+          python3 scripts/smoke_mysql_backup_restore.py \
+            --mysql-container "${{ job.services.mysql.id }}" \
+            --jar "$jar" \
+            --log "${{ runner.temp }}/clever-mysql-backup-restore.log"
+      # Release-only binary-to-binary upgrade: use an independently SHA-pinned
+      # previous 0.3.41 Draft JVM, then this exact candidate, on an isolated DB.
+      # The two builds share Gateway/Tool IDs and SQL migration-history records.
+      # This is NOT a semantic-version upgrade, automatic rollback or AOT proof.
+      - name: Upgrade MySQL from SHA-pinned prior JVM candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_VERSION: ${{ steps.candidate.outputs.version }}
+          CLEVER_PORT: '18080'
+          CLEVER_SMOKE_BASE_URL: https://127.0.0.1:18080
+          CLEVER_DB_DIALECT: mysql
+          CLEVER_DB_URL: jdbc:mysql://127.0.0.1:3306/clever_release_upgrade?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
+          CLEVER_DB_USER: root
+          CLEVER_DB_PASSWORD: clever
+          CLEVER_AUTH_REQUIRED: 'true'
+          CLEVER_BOOTSTRAP_ADMIN_USERNAME: release_smoke_admin
+          CLEVER_UPSTREAM_ALLOWED_PRIVATE_HOSTS: 127.0.0.1
+          CLEVER_TLS_CERT: ${{ runner.temp }}/clever-release-jvm-http3.crt
+          CLEVER_TLS_KEY: ${{ runner.temp }}/clever-release-jvm-http3.key
+        run: |
+          jar="release-artifacts/clever-core-$EXPECTED_VERSION.jar"
+          test -s "$jar"
+          python3 scripts/smoke_jvm_candidate_upgrade.py \
+            --jar "$jar" \
+            --mysql-container "${{ job.services.mysql.id }}" \
+            --log "${{ runner.temp }}/clever-cross-build-upgrade.log"
       - name: Build exact Native Image
         env:
           CLEVER_REUSE_JVM_TEST_OUTPUT: '1'
         run: ./scripts/build-native.sh
 
+      # Assemble the exact payloads BEFORE native protocol smoke so the
+      # already-required runtime gate exercises the unpacked AOT distribution.
+      # No additional Native build and no duplicate full protocol run.
+      - name: Prepare verified JVM and AOT archives for Native smoke
+        env:
+          EXPECTED_SHA: ${{ steps.candidate.outputs.sha }}
+          EXPECTED_VERSION: ${{ steps.candidate.outputs.version }}
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          tree=$(git rev-parse HEAD^{tree})
+          for runtime in jvm aot; do
+            if [ "$runtime" = jvm ]; then
+              payload="release-artifacts/clever-core-$EXPECTED_VERSION.jar"
+            else
+              payload=core/target/clever
+            fi
+            python3 distribution/package.py build --runtime "$runtime" \
+              --platform linux-amd64 --version "$EXPECTED_VERSION" \
+              --sha "$EXPECTED_SHA" --tree "$tree" \
+              --payload "$payload" --out-dir dist-artifacts
+            python3 distribution/package.py verify --runtime "$runtime" \
+              --platform linux-amd64 --version "$EXPECTED_VERSION" \
+              --sha "$EXPECTED_SHA" --tree "$tree" \
+              --payload "$payload" \
+              --archive "dist-artifacts/clever-$EXPECTED_VERSION-$runtime-linux-amd64.tar.gz"
+          done
+
       - name: Smoke Native Image against fresh MySQL
         env:
+          EXPECTED_VERSION: ${{ steps.candidate.outputs.version }}
+          CLEVER_SMOKE_RUNTIME: native
+          CLEVER_SMOKE_DISTRIBUTION: 'true'
           CLEVER_DB_DIALECT: mysql
           CLEVER_DB_URL: jdbc:mysql://127.0.0.1:3306/clever_native?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
           CLEVER_DB_USER: root
@@ -246,7 +356,10 @@ jobs:
             -keyout "$CLEVER_TLS_KEY" -out "$CLEVER_TLS_CERT" \
             -subj '/CN=localhost' \
             -addext 'subjectAltName=DNS:localhost,IP:127.0.0.1'
-          ./scripts/smoke-native.sh core/target/clever
+          tar -C "$RUNNER_TEMP" -xzf             "dist-artifacts/clever-$EXPECTED_VERSION-aot-linux-amd64.tar.gz"
+          launcher="$RUNNER_TEMP/clever-$EXPECTED_VERSION-aot-linux-amd64/bin/clever"
+          test -x "$launcher"
+          ./scripts/smoke-native.sh "$launcher"
 
       - name: Verify build did not mutate tracked source
         run: git diff --exit-code
@@ -293,6 +406,15 @@ jobs:
               release-candidate.txt \
               > release-checksums.sha256
           )
+          # A single public manifest covers all five payloads; generate
+          # basename-only entries so 'sha256sum -c' works after downloading
+          # the six GitHub Release assets into one directory.
+          (
+            cd dist-artifacts
+            sha256sum \
+              "clever-$EXPECTED_VERSION-jvm-linux-amd64.tar.gz" \
+              "clever-$EXPECTED_VERSION-aot-linux-amd64.tar.gz"
+          ) >> release-artifacts/release-checksums.sha256
 
       # Independent stdlib verification before any candidate artifact can be uploaded.
       - name: Verify exact RC artifacts and provenance
@@ -303,28 +425,148 @@ jobs:
         run: |
           python3 scripts/verify_release_artifacts.py \
             --artifacts release-artifacts \
+            --distributions-dir dist-artifacts \
             --sha "$EXPECTED_SHA" \
             --tree "$(git rev-parse HEAD^{tree})" \
             --version "$EXPECTED_VERSION" \
             --netty-version "$NETTY_VERSION"
 
-      - name: Upload exact candidate artifacts
-        id: candidate_upload
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6 (Node 24)
-        with:
-          name: clever-${{ steps.candidate.outputs.version }}-${{ steps.candidate.outputs.sha }}
-          path: release-artifacts/
-          if-no-files-found: error
-          retention-days: 14
-
-      - name: Record GitHub artifact digest for exact candidate
+      # Revalidate the already exercised distribution bytes AFTER raw
+      # provenance verification, then stage the six exact candidate assets.
+      - name: Assemble and verify JVM and AOT deployment distributions
         env:
-          ARTIFACT_DIGEST: ${{ steps.candidate_upload.outputs.artifact-digest }}
-          ARTIFACT_URL: ${{ steps.candidate_upload.outputs.artifact-url }}
+          EXPECTED_SHA: ${{ steps.candidate.outputs.sha }}
+          EXPECTED_VERSION: ${{ steps.candidate.outputs.version }}
         run: |
-          test -n "$ARTIFACT_DIGEST"
-          test -n "$ARTIFACT_URL"
+          set -euo pipefail
+          tree=$(git rev-parse HEAD^{tree})
+          for runtime in jvm aot; do
+            if [ "$runtime" = jvm ]; then
+              payload="release-artifacts/clever-core-$EXPECTED_VERSION.jar"
+            else
+              payload=core/target/clever
+            fi
+            python3 distribution/package.py verify --runtime "$runtime" \
+              --platform linux-amd64 --version "$EXPECTED_VERSION" \
+              --sha "$EXPECTED_SHA" --tree "$tree" \
+              --payload "$payload" \
+              --archive "dist-artifacts/clever-$EXPECTED_VERSION-$runtime-linux-amd64.tar.gz"
+          done
+          mkdir -p candidate-upload
+          cp release-artifacts/* dist-artifacts/* candidate-upload/
+          test "$(find candidate-upload -maxdepth 1 -type f | wc -l)" -eq 6
+
+      # Legal sign-off is independent of executable RC acceptance. Keep unsigned
+      # candidates unpublished Drafts; fail closed if either approval is configured.
+      - name: Verify reviewed LICENSE and NOTICE when approved
+        env:
+          REVIEWED_LICENSE_SHA256: ${{ vars.CLEVER_APPROVED_LICENSE_SHA256 }}
+          REVIEWED_NOTICE_SHA256: ${{ vars.CLEVER_APPROVED_NOTICE_SHA256 }}
+          EXPECTED_VERSION: ${{ steps.candidate.outputs.version }}
+        run: |
+          set -euo pipefail
+          if [ -z "$REVIEWED_LICENSE_SHA256" ] && [ -z "$REVIEWED_NOTICE_SHA256" ]; then
+            echo "::notice::Draft-only: GA legal approval not configured; public GA remains blocked."
+            echo "Legal gate: DRAFT-ONLY (approval pending)" >> "$GITHUB_STEP_SUMMARY"
+          else
+            python3 scripts/verify_release_legal.py --root . --release-grade \
+              --expected-archive-count 2 \
+              --approved-license-sha256 "$REVIEWED_LICENSE_SHA256" \
+              --approved-notice-sha256 "$REVIEWED_NOTICE_SHA256" \
+              --archive "dist-artifacts/clever-$EXPECTED_VERSION-jvm-linux-amd64.tar.gz" \
+              --archive "dist-artifacts/clever-$EXPECTED_VERSION-aot-linux-amd64.tar.gz"
+            echo "Legal gate: APPROVED DOCUMENT BYTES MATCH RC ARCHIVES" >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Preserve exact Native RC as unpublished draft Release
+        id: native_draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_SHA: ${{ steps.candidate.outputs.sha }}
+          EXPECTED_VERSION: ${{ steps.candidate.outputs.version }}
+        run: |
+          set -euo pipefail
+          tag="candidate-aot-$EXPECTED_VERSION-$EXPECTED_SHA"
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" >/dev/null 2>&1; then
+            echo "Native RC tag already exists; refusing overwrite" >&2
+            exit 1
+          fi
+          gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" \
+            --field "ref=refs/tags/$tag" --field "sha=$EXPECTED_SHA" \
+            > "$RUNNER_TEMP/native-created-tag.json"
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --draft --prerelease \
+            --title "Clever $EXPECTED_VERSION JVM+AOT candidate $EXPECTED_SHA" \
+            --notes "Unpublished exact candidate, NOT the formal GA version." \
+            candidate-upload/*
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Verify downloaded six-file Native candidate Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_SHA: ${{ steps.candidate.outputs.sha }}
+          EXPECTED_VERSION: ${{ steps.candidate.outputs.version }}
+          NETTY_VERSION: ${{ steps.candidate.outputs.netty_version }}
+          CANDIDATE_TAG: ${{ steps.native_draft.outputs.tag }}
+        run: |
+          set -euo pipefail
+          rid=$(gh release view "$CANDIDATE_TAG" --repo "$GITHUB_REPOSITORY" \
+            --json databaseId --jq '.databaseId')
+          test -n "$rid"
+          gh api "repos/$GITHUB_REPOSITORY/releases/$rid" > "$RUNNER_TEMP/native-release.json"
+          gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$CANDIDATE_TAG" \
+            > "$RUNNER_TEMP/native-release-ref.json"
+          python3 scripts/verify_native_draft_release.py \
+            --release-json "$RUNNER_TEMP/native-release.json" \
+            --tag-ref-json "$RUNNER_TEMP/native-release-ref.json" \
+            --artifacts candidate-upload --sha "$EXPECTED_SHA" --version "$EXPECTED_VERSION"
+          mkdir -p "$RUNNER_TEMP/native-downloaded"
+          gh release download "$CANDIDATE_TAG" --repo "$GITHUB_REPOSITORY" \
+            --dir "$RUNNER_TEMP/native-downloaded"
+          python3 scripts/verify_native_draft_release.py \
+            --release-json "$RUNNER_TEMP/native-release.json" \
+            --tag-ref-json "$RUNNER_TEMP/native-release-ref.json" \
+            --artifacts "$RUNNER_TEMP/native-downloaded" \
+            --sha "$EXPECTED_SHA" --version "$EXPECTED_VERSION"
+          for original in candidate-upload/*; do
+            cmp -s "$original" "$RUNNER_TEMP/native-downloaded/$(basename "$original")"
+          done
+          mkdir -p "$RUNNER_TEMP/native-raw"
+          for name in "clever-core-$EXPECTED_VERSION.jar" \
+                      "clever-$EXPECTED_VERSION-linux-amd64.tar.gz" \
+                      release-candidate.txt release-checksums.sha256; do
+            cp "$RUNNER_TEMP/native-downloaded/$name" "$RUNNER_TEMP/native-raw/"
+          done
+          python3 scripts/verify_release_artifacts.py \
+            --artifacts "$RUNNER_TEMP/native-raw" \
+            --distributions-dir "$RUNNER_TEMP/native-downloaded" \
+            --sha "$EXPECTED_SHA" --tree "$(git rev-parse HEAD^{tree})" \
+            --version "$EXPECTED_VERSION" --netty-version "$NETTY_VERSION"
+          tar -xOzf "$RUNNER_TEMP/native-raw/clever-$EXPECTED_VERSION-linux-amd64.tar.gz" clever \
+            > "$RUNNER_TEMP/native-downloaded-executable"
+          for runtime in jvm aot; do
+            if [ "$runtime" = jvm ]; then
+              payload="$RUNNER_TEMP/native-raw/clever-core-$EXPECTED_VERSION.jar"
+            else
+              payload="$RUNNER_TEMP/native-downloaded-executable"
+            fi
+            python3 distribution/package.py verify --runtime "$runtime" \
+              --platform linux-amd64 --version "$EXPECTED_VERSION" \
+              --sha "$EXPECTED_SHA" --tree "$(git rev-parse HEAD^{tree})" \
+              --payload "$payload" \
+              --archive "$RUNNER_TEMP/native-downloaded/clever-$EXPECTED_VERSION-$runtime-linux-amd64.tar.gz"
+          done
           {
-            echo "Exact RC artifact URL: $ARTIFACT_URL"
-            echo "Exact RC Actions artifact SHA-256: $ARTIFACT_DIGEST"
+            echo "Exact Native RC: https://github.com/$GITHUB_REPOSITORY/releases/tag/$CANDIDATE_TAG"
+            echo "Six source-bound JVM/AOT assets re-downloaded and verified."
+            echo "Release remains DRAFT; no production GA publication."
           } >> "$GITHUB_STEP_SUMMARY"
+
+      # Only after all exact-candidate checks have passed, retain dependency
+      # metadata in a separate SHA-bound unpublished Draft Release. Never use
+      # the exhausted Actions artifact storage or change the 4/6 GA assets.
+      - name: Preserve separate SHA-bound third-party audit Draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_SHA: ${{ steps.candidate.outputs.sha }}
+          EXPECTED_VERSION: ${{ steps.candidate.outputs.version }}
+        run: bash scripts/preserve_third_party_audit.sh "$EXPECTED_SHA" "$EXPECTED_VERSION" aot "$RUNNER_TEMP"

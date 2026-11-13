@@ -92,12 +92,13 @@ class WorkflowActionIntegrityTest(unittest.TestCase):
                 self.assertIn("persist-credentials: false", next_step)
 
     def test_release_only_node24_artifact_uploads(self):
-        for name in ("native-image.yml", "release-candidate.yml"):
+        for name in ("native-image.yml",):
             with self.subTest(workflow=name):
                 text = (WORKFLOWS / name).read_text()
                 self.assertEqual(1, text.count(f"uses: actions/upload-artifact@{UPLOAD}"))
         for name in ("graalvm-jvm.yml", "storage-matrix.yml",
-                     "validate-resource-policy-041.yml", "jvm-release-candidate.yml"):
+                     "validate-resource-policy-041.yml", "jvm-release-candidate.yml",
+                     "release-candidate.yml"):
             self.assertNotIn("actions/upload-artifact", (WORKFLOWS / name).read_text())
 
     def test_native_build_cannot_be_triggered_by_development_push_or_pr(self):
@@ -161,7 +162,7 @@ class WorkflowActionIntegrityTest(unittest.TestCase):
     def test_release_verifier_runs_before_exact_candidate_upload(self):
         workflow = (WORKFLOWS / "release-candidate.yml").read_text()
         verifier = "      - name: Verify exact RC artifacts and provenance"
-        upload = "      - name: Upload exact candidate artifacts"
+        upload = "      - name: Preserve exact Native RC as unpublished draft Release"
         self.assertIn(verifier, workflow)
         self.assertLess(workflow.index(verifier), workflow.index(upload))
         self.assertIn("scripts/verify_release_artifacts.py", workflow)
@@ -174,7 +175,19 @@ class WorkflowActionIntegrityTest(unittest.TestCase):
             workflow.index("      - name: Run full JVM and real-database acceptance suite"),
         )
         self.assertIn("release-candidate.txt \\", workflow)
-        self.assertIn("steps.candidate_upload.outputs.artifact-digest", workflow)
+        self.assertIn("scripts/verify_native_draft_release.py", workflow)
+        self.assertIn("gh release download", workflow)
+        # Native RC checksum file covers the two deployable tarballs as well
+        # as raw evidence. Validate it both locally and after Release download.
+        self.assertIn(") >> release-artifacts/release-checksums.sha256", workflow)
+        self.assertIn('"clever-$EXPECTED_VERSION-jvm-linux-amd64.tar.gz"', workflow)
+        self.assertIn('"clever-$EXPECTED_VERSION-aot-linux-amd64.tar.gz"', workflow)
+        self.assertIn("--distributions-dir dist-artifacts", workflow)
+        self.assertIn('--distributions-dir "$RUNNER_TEMP/native-downloaded"', workflow)
+        self.assertLess(
+            workflow.index("Prepare verified JVM and AOT archives for Native smoke"),
+            workflow.index("Record exact candidate identity and checksums"),
+        )
 
     def test_release_candidate_keeps_jvm_and_native_runtime_smoke_gates(self):
         release = (WORKFLOWS / "release-candidate.yml").read_text()
@@ -185,7 +198,8 @@ class WorkflowActionIntegrityTest(unittest.TestCase):
             "Build exact Native Image",
             "Smoke Native Image against fresh MySQL",
             "Verify exact RC artifacts and provenance",
-            "Upload exact candidate artifacts",
+            "Assemble and verify JVM and AOT deployment distributions",
+            "Preserve exact Native RC as unpublished draft Release",
         )
         positions = [release.index("      - name: " + name) for name in ordered_steps]
         self.assertEqual(sorted(positions), positions)
@@ -224,7 +238,10 @@ class WorkflowActionIntegrityTest(unittest.TestCase):
         self.assertIn("CLEVER_REUSE_JVM_TEST_OUTPUT: '1'", build)
 
         native_smoke = step("Smoke Native Image against fresh MySQL")
-        self.assertIn("./scripts/smoke-native.sh core/target/clever", native_smoke)
+        self.assertIn('./scripts/smoke-native.sh "$launcher"', native_smoke)
+        self.assertIn("CLEVER_SMOKE_DISTRIBUTION: 'true'", native_smoke)
+        self.assertLess(release.index("Prepare verified JVM and AOT archives for Native smoke"),
+                        release.index("Smoke Native Image against fresh MySQL"))
         for required in (
             "CLEVER_DB_DIALECT: mysql",
             "CLEVER_HTTP3_ENABLED: 'true'",
@@ -236,7 +253,10 @@ class WorkflowActionIntegrityTest(unittest.TestCase):
 
         evidence = step("Verify exact RC artifacts and provenance")
         self.assertIn("scripts/verify_release_artifacts.py", evidence)
-        self.assertIn("actions/upload-artifact@", step("Upload exact candidate artifacts"))
+        self.assertIn("gh release create", step("Preserve exact Native RC as unpublished draft Release"))
+        distro = step("Assemble and verify JVM and AOT deployment distributions")
+        self.assertIn('for runtime in jvm aot', distro)
+        self.assertIn("distribution/package.py verify", distro)
 
     def test_release_smoke_credentials_are_masked_and_unique_per_run(self):
         import base64

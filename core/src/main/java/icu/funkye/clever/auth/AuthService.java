@@ -120,10 +120,41 @@ public final class AuthService {
                 || !record.permissions().equals(claims.permissions()) || !equalNullable(record.teams(), claims.teams())) {
             throw new AuthenticationException("API token claims do not match the authoritative catalog");
         }
+        // Refresh human delegation against the authoritative JDBC identity, not a JWT/DB token snapshot.
+        // Transitional bootstrap-issued tokens have no database user: their continued validity is tied to
+        // the bootstrap credential still being explicitly configured by the operator.
+        requireCurrentApiTokenDelegation(record);
         boolean bypass = record.admin() && record.teams() == null;
-        // Existing API tokens are user-delegated capability tokens, not workload identities. A workload is authenticated
-        // only through the explicit workload credential catalog above.
         return new Principal(record.subject(), CredentialType.API_TOKEN, record.permissions(), record.teams(), bypass);
+    }
+
+    private void requireCurrentApiTokenDelegation(ApiTokenRecord record) throws AuthenticationException {
+        if ("bootstrap".equals(record.subject())) {
+            if (bootstrapToken.isEmpty() || !record.admin()) {
+                throw new AuthenticationException("Bootstrap-issued API token is no longer authorized");
+            }
+            return;
+        }
+        try {
+            Principal owner = identities.resolveSessionPrincipal(record.subject(), record.teams(), true);
+            if (record.admin() && !owner.adminBypass()) {
+                throw new AuthenticationException("API token owner is no longer a platform administrator");
+            }
+            if (record.teams() == null) {
+                if (!record.admin()) throw new AuthenticationException("Unrestricted API token requires administrator");
+            } else if (!owner.adminBypass()
+                    && (owner.teams() == null || !owner.teams().containsAll(record.teams()))) {
+                throw new AuthenticationException("API token team membership has been revoked");
+            }
+            java.util.Set<String> available = owner.delegablePermissions(record.teams());
+            if (!available.contains("*") && !available.containsAll(record.permissions())) {
+                throw new AuthenticationException("API token delegated permissions have been revoked");
+            }
+        } catch (AuthenticationException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new AuthenticationException("API token identity authorization unavailable");
+        }
     }
 
     private WorkloadRecord authenticateWorkload(String raw) throws AuthenticationException {

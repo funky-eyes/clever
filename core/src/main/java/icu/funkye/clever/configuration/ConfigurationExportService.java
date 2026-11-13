@@ -302,6 +302,7 @@ public final class ConfigurationExportService {
         node.put("url", gateway.url());
         node.put("transport", gateway.transport());
         node.put("auth_type", gateway.authType());
+        node.put("gateway_mode", gateway.mode().wireValue());
         node.put("is_active", gateway.enabled());
         node.put("enabled", gateway.enabled());
         node.put("visibility", gateway.visibility().wireValue());

@@ -45,6 +45,34 @@ class McpAppsAudienceIntegrationTest {
     }
 
     @Test
+    void appToolRejectsExplicitNonObjectArgumentsBeforeAnyPluginOrUpstreamCall() throws Exception {
+        ObjectNode meta = (ObjectNode) JSON.readTree("""
+                {"ui":{"visibility":["app"],"resourceUri":"ui://widgets/helper"}}
+                """);
+        ToolRecord tool = new ToolRecord("t1", "g1", "helper", null,
+                JSON.createObjectNode().put("type", "object"), null, null, meta, true,
+                Visibility.PRIVATE, null, "bootstrap", 1, 1, 0);
+        // No upstream client is deliberately supplied: invalid input must be rejected
+        // by the service boundary rather than reaching network dispatch.
+        RegistryMcpGatewayService service = new RegistryMcpGatewayService(
+                new FixedRegistry(tool), null, disabledTasks(), null, null,
+                null, null, null, null, PlatformRuntimeMetrics.disabled(), null,
+                new McpAppsPolicy(true));
+        GatewayRequest request = request(Principal.bootstrap());
+        assertThat(service.listAppTools(request)).hasSize(1);
+        ObjectNode params = JSON.createObjectNode().put("name", "helper");
+        for (com.fasterxml.jackson.databind.JsonNode invalid : List.of(
+                JSON.createArrayNode(), JSON.getNodeFactory().textNode("invalid"),
+                JSON.getNodeFactory().numberNode(42), JSON.nullNode())) {
+            params.set("arguments", invalid);
+            assertThatThrownBy(() -> service.callAppTool("helper", params, request))
+                    .isInstanceOf(McpServiceException.class)
+                    .satisfies(error -> assertThat(((McpServiceException) error).code()).isEqualTo(-32602))
+                    .hasMessageContaining("tools/call arguments must be an object");
+        }
+    }
+
+    @Test
     void descriptorExtensionMetadataControlsFederatedListAndCallAudienceConsistently() throws Exception {
         ObjectNode descriptor = JSON.createObjectNode();
         descriptor.put("name", "descriptorApp");
@@ -178,9 +206,10 @@ class McpAppsAudienceIntegrationTest {
         };
         try (PluginPipeline pipeline = new PluginPipeline(new PluginRegistry(true, List.of(rewrite)),
                 new PluginExecutionSettings(Duration.ofMillis(200), 4))) {
-            // listGateways keeps the tool active, but exact gateway resolution intentionally fails after header
-            // derivation. Reaching this error proves the caller's spoofed header was stripped and the rewritten
-            // argument was rebound successfully; the old path failed earlier with HEADER_MISMATCH (-32020).
+            // listGateways keeps the tool active, but the current registration lookup fails after header
+            // derivation. The new pre-dispatch fence now rejects missing backend state before credentials
+            // are read. Reaching this error proves caller headers were stripped and policy arguments
+            // rebound successfully; the prior unsafe path failed with HEADER_MISMATCH (-32020).
             RegistryMcpGatewayService service = new RegistryMcpGatewayService(
                     new FixedRegistry(appTool, false), null, disabledTasks(), null, null,
                     null, null, null, null, PlatformRuntimeMetrics.disabled(), null, new McpAppsPolicy(true), pipeline);
@@ -192,8 +221,8 @@ class McpAppsAudienceIntegrationTest {
 
             assertThatThrownBy(() -> service.callAppTool("appHeaderTool", params, spoofed))
                     .isInstanceOf(McpServiceException.class)
-                    .hasMessage("Registered backend no longer exists")
-                    .satisfies(error -> assertThat(((McpServiceException) error).code()).isEqualTo(-32603));
+                    .hasMessage("Federated Tool registration changed during invocation")
+                    .satisfies(error -> assertThat(((McpServiceException) error).code()).isEqualTo(-32003));
         }
     }
 

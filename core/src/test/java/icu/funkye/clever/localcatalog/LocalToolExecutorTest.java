@@ -6,14 +6,18 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import icu.funkye.clever.mcp.McpServiceException;
 import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import java.net.InetSocketAddress;
 import java.net.http.HttpClient;
+import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.zip.GZIPOutputStream;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -693,6 +697,92 @@ class LocalToolExecutorTest {
                 JSON.createObjectNode().put("type", "object"), null, null, null, JSON.createArrayNode(),
                 null, null, null, 5_000L, baseUrl, pathTemplate, queryMapping, headerMapping, true,
                 allowlist, pluginPre, pluginPost, true, Visibility.PUBLIC, null, null, 1, 1, 0);
+    }
+
+
+    @Test
+    void responseBodyStallAfterHeadersRespectsLocalToolDeadline() throws Exception {
+        CountDownLatch bodyStarted = new CountDownLatch(1);
+        CountDownLatch releaseBody = new CountDownLatch(1);
+        AtomicInteger requests = new AtomicInteger();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/stalled-body", exchange -> {
+            try {
+                requests.incrementAndGet();
+                exchange.getRequestBody().readAllBytes();
+                exchange.getResponseHeaders().set("content-type", "application/json");
+                // Announce a nonempty body, send its first byte and intentionally
+                // stall before completion. A headers-only timeout would miss it.
+                exchange.sendResponseHeaders(200, 1024);
+                exchange.getResponseBody().write('{');
+                exchange.getResponseBody().flush();
+                bodyStarted.countDown();
+                releaseBody.await(4, TimeUnit.SECONDS);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            } catch (IOException cancelled) {
+                // The bounded HTTP transport is expected to cancel the stream.
+            } finally {
+                exchange.close();
+            }
+        });
+        server.start();
+        try {
+            int port = server.getAddress().getPort();
+            LocalToolRecord tool = tool("http://127.0.0.1:" + port + "/stalled-body",
+                    "http://127.0.0.1:" + port, "/stalled-body",
+                    JSON.createObjectNode(), JSON.createObjectNode(),
+                    JSON.createArrayNode().add("127.0.0.1:" + port),
+                    JSON.createArrayNode(), JSON.createArrayNode());
+            try (LocalToolExecutor executor = new LocalToolExecutor(
+                    HttpClient.newHttpClient(), Duration.ofMillis(900), 1024,
+                    new UpstreamTargetPolicy(Set.of("127.0.0.1"), false))) {
+                assertThatThrownBy(() -> executor.execute(tool, JSON.createObjectNode()))
+                        .isInstanceOf(HttpTimeoutException.class);
+            }
+            assertThat(bodyStarted.getCount()).isZero();
+            assertThat(requests).hasValue(1);
+        } finally {
+            releaseBody.countDown();
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void rawResponseBodyByteLimitAppliesBeforeMaterializingText() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/large-body", exchange -> {
+            try {
+                exchange.getRequestBody().readAllBytes();
+                byte[] bytes = "x".repeat(4096).getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("content-type", "text/plain");
+                exchange.sendResponseHeaders(200, bytes.length);
+                exchange.getResponseBody().write(bytes);
+            } catch (IOException cancelled) {
+                // A streaming response-size subscriber may cancel early.
+            } finally {
+                exchange.close();
+            }
+        });
+        server.start();
+        try {
+            int port = server.getAddress().getPort();
+            LocalToolRecord tool = tool("http://127.0.0.1:" + port + "/large-body",
+                    "http://127.0.0.1:" + port, "/large-body",
+                    JSON.createObjectNode(), JSON.createObjectNode(),
+                    JSON.createArrayNode().add("127.0.0.1:" + port),
+                    JSON.createArrayNode(), JSON.createArrayNode());
+            try (LocalToolExecutor executor = new LocalToolExecutor(
+                    HttpClient.newHttpClient(), Duration.ofSeconds(2), 1024, 256,
+                    new UpstreamTargetPolicy(Set.of("127.0.0.1"), false))) {
+                assertThatThrownBy(() -> executor.execute(tool, JSON.createObjectNode()))
+                        .isInstanceOf(McpServiceException.class)
+                        .hasMessageContaining("CLEVER_UPSTREAM_MAX_RESPONSE_BYTES")
+                        .satisfies(error -> assertThat(((McpServiceException) error).code()).isEqualTo(-32001));
+            }
+        } finally {
+            server.stop(0);
+        }
     }
 
     @Test

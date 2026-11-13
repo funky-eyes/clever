@@ -1,0 +1,135 @@
+# Clever binary distributions (JVM / GraalVM AOT)
+
+Usage guides: [简体中文](../docs/guide/zh-CN/README.md) · [English](../docs/guide/en-US/README.md) · [日本語](../docs/guide/ja-JP/README.md) · [한국어](../docs/guide/ko-KR/README.md) · [繁體中文](../docs/guide/zh-TW/README.md).
+
+
+The layout borrows Apache Seata 2.x distribution concepts: scripts, config,
+runtime payload and versioned archive belong to one install directory.
+Do not copy Seata's bundled NOTICE or third-party licenses verbatim.
+One user-facing service and configuration contract supports two runtimes.
+
+## Linux amd64 archive layout
+
+    clever-<version>-jvm-linux-amd64/
+      bin/clever                    common launcher
+      lib/clever-core.jar           shaded Java 25 JVM JAR
+      conf/clever.env.example       operator template (no secrets)
+      meta/runtime                  jvm
+      meta/manifest.properties      exact source SHA/tree and payload digest
+      data/ logs/ run/              writable directories
+
+    clever-<version>-aot-linux-amd64/
+      bin/clever                    same launcher
+      bin/clever-server             GraalVM Native Image executable
+      lib/                          empty, for symmetric layout
+      conf/clever.env.example
+      meta/runtime                  aot
+      meta/manifest.properties
+      data/ logs/ run/
+
+No Java runtime is bundled in JVM distributions. Supply a Java 25 runtime via
+JAVA_HOME or CLEVER_JAVA. The common launcher now checks the **selected**
+Java executable's `-version` output before starting a JVM service and refuses
+JDK 17/21/26 (or malformed/unusable versions) instead of deferring a classfile
+compatibility failure to the service. The AOT variant does not invoke Java or
+enforce any Java-version gate. The AOT distribution does not require Java but must
+run on a compatible Linux amd64 machine with required system libraries.
+No Native binary is built by this distribution generator.
+
+**Offline multilingual guides:** Both packages embed `docs/guide/README.md`
+and `docs/guide/{en-US,zh-CN,ja-JP,ko-KR,zh-TW}/README.md`. They
+also embed technical release and parity references. The packager verifies
+their bytes, just like its runtime payload; missing guides fail the build.
+
+## Operator commands
+
+    ./bin/clever run              foreground (Docker, systemd, supervisor)
+    ./bin/clever start            background, logs/clever.log
+    ./bin/clever status
+    ./bin/clever stop             TERM only; no unsafe SIGKILL
+    ./bin/clever restart
+
+The launcher changes to the extracted installation directory before starting,
+so relative H2 paths resolve into its data/ directory regardless of cwd.
+The managed start/stop commands fence Linux PID reuse using the process start
+time AND the expected executable path. The Linux `/proc/<pid>/stat` parser
+isolates the parenthesized process-name field before reading starttime, so a
+process that renames itself to a name containing spaces or parentheses does
+not become an orphaned false-negative for `status`/`stop`. `start`, `stop`
+and `restart` share one lifecycle lock under `run/.clever.lock`: concurrent lifecycle
+operations fail closed rather than terminating a process while it starts.
+A leftover lock after a crash must be investigated before manual removal.
+`status` checks the process identity but is not an HTTP health/readiness
+probe. Run the service under an external supervisor for automatic recovery.
+Do not move a running installation.
+If the archive is unpacked by root but the service runs as a non-root user,
+assign ownership of the installation or bind-mount the writable `data/`,
+`logs/`, and `run/` paths to that user. The packaged directories default
+to 0750; `root` ownership is not a deployment privilege grant.
+Both foreground `run` and managed lifecycle commands reject symlinked
+`data/`, `logs/`, and `run/` directories before starting the process;
+configure real directories or trusted bind mounts instead.
+
+Supply secrets through a secure service environment or a trusted locally
+created conf/clever.env file (POSIX shell syntax, 0600, administrator owned).
+The installer requires conf/ itself to be a real directory, not a symlink.
+Any conf/clever.env symlink is rejected, **including dangling links** that
+would otherwise look like a missing file. An absent optional env file remains
+supported. These restrictions apply to JVM and AOT foreground/background
+startup; no external config directory is silently trusted.
+The latter is never included in a release tarball. Both variants take the same
+CLEVER_* environment variables. The example file does not turn off auth or
+inject credentials. Explicit TLS certificate/key paths are needed for HTTPS
+and QUIC/HTTP/3. Prefer a production database for clustered deployments.
+
+## From immutable release-candidate binaries
+
+    python3 distribution/package.py build --runtime jvm \
+      --platform linux-amd64 --version 0.3.41 --sha "$SHA" --tree "$TREE" \
+      --payload "core/target/clever-core-0.3.41.jar" --out-dir dist-artifacts
+
+    python3 distribution/package.py build --runtime aot \
+      --platform linux-amd64 --version 0.3.41 --sha "$SHA" --tree "$TREE" \
+      --payload core/target/clever --out-dir dist-artifacts
+
+    python3 distribution/package.py verify --runtime jvm \
+      --platform linux-amd64 --version 0.3.41 --sha "$SHA" --tree "$TREE" \
+      --payload "core/target/clever-core-0.3.41.jar" \
+      --archive dist-artifacts/clever-0.3.41-jvm-linux-amd64.tar.gz
+
+    python3 distribution/package.py verify --runtime aot \
+      --platform linux-amd64 --version 0.3.41 --sha "$SHA" --tree "$TREE" \
+      --payload core/target/clever \
+      --archive dist-artifacts/clever-0.3.41-aot-linux-amd64.tar.gz
+
+Use a new empty out-dir per candidate; the builder refuses overwrite.
+Builds are deterministic: gzip mtime, tar metadata, path order, permission
+bits and root folder names are stable. Verification compares all archive bytes
+to the matching immutable raw candidate without extracting any tar contents.
+
+**Actual runtime acceptance:** the JVM exact-candidate workflow now extracts
+the generated JVM distribution and performs the existing full
+Logback/MySQL/QUIC JNI/HTTP/3/MCP protocol smoke through `bin/clever run`.
+The persistence restart also relaunches that same installed JVM package,
+checking that its shaded JAR exactly matches the previously verified bytes.
+The Native exact-candidate workflow compiles the real binary once, builds
+both packages, and executes the existing strict Native Image protocol smoke
+through the unpacked AOT `bin/clever run`. Distribution smoke replaces
+rather than duplicates the raw-payload protocol run. After each full
+acceptance, the archives and released SHA-256 manifests are verified again.
+
+
+**Legal/public GA blocker:** the Clever repository currently has no root
+LICENSE/NOTICE, while Seata explicitly distributes legal files. We must not
+assume or fabricate the project's chosen license. Add reviewed LICENSE and
+the applicable third-party notices before public release; `--release-grade`
+fails closed unless both LICENSE and NOTICE exist. Before publishing, run
+`scripts/verify_release_legal.py --release-grade` with both reviewer-approved
+SHA-256 digests against every exact-candidate tarball; see
+`docs/GA_RELEASE_LEGAL_GATE.md`. A Draft RC built without legal files cannot
+later be promoted just by adding legal files to the Git tree. Internal candidate packaging may
+continue without claiming public GA readiness.
+
+A successful JVM-only Release Candidate never authorizes AOT GA. AOT must
+also pass a fresh exact-SHA Native Image build and real Logback, QUIC/JNI,
+HTTP/3, MySQL and MCP runtime acceptance, with its own checksums.
