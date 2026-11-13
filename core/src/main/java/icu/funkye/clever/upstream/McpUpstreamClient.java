@@ -210,6 +210,29 @@ public final class McpUpstreamClient {
     public JsonNode invoke(GatewayRecord gateway, String method, String name, JsonNode params,
                            GatewayRequest inbound, String identityTeamId,
                            PreDispatchAuthorizationCheck authorizationCheck) throws Exception {
+        return invokeInternal(gateway, method, name, params, inbound, identityTeamId,
+                authorizationCheck, true);
+    }
+
+    /**
+     * Resuming a consumed interactive requestState is not replayable. Even if an
+     * OAuth exchange is rejected, do not send the same tools/call twice with
+     * the same private upstream continuation. Return the 401 path to Clever
+     * instead and require a new stateful interaction for any future attempt.
+     */
+    public JsonNode invokeSingleAttempt(
+            GatewayRecord gateway, String method, String name, JsonNode params,
+            GatewayRequest inbound, String identityTeamId,
+            PreDispatchAuthorizationCheck authorizationCheck) throws Exception {
+        return invokeInternal(gateway, method, name, params, inbound, identityTeamId,
+                authorizationCheck, false);
+    }
+
+    private JsonNode invokeInternal(
+            GatewayRecord gateway, String method, String name, JsonNode params,
+            GatewayRequest inbound, String identityTeamId,
+            PreDispatchAuthorizationCheck authorizationCheck,
+            boolean allowExchange401Retry) throws Exception {
         URI uri = targetPolicy.validate(gateway.url());
         Principal upstreamPrincipal = inbound == null || inbound.principal() == null
                 ? Principal.anonymous() : inbound.principal();
@@ -328,7 +351,7 @@ public final class McpUpstreamClient {
             if (authorizationCheck != null) authorizationCheck.check();
             UpstreamResponse response = sendGoverned(gateway.id(), builder, outboundBody, method);
             boolean tokenExchangeRetried = false;
-            if (oauth && response.statusCode() == 401
+            if (allowExchange401Retry && oauth && response.statusCode() == 401
                     && oauthTokenProvider.invalidateTokenExchange(oauthCredential)) {
                 finishResponseObservation(response, true);
                 // A 401 means the exchanged credential was rejected before the MCP request could be authorized.
