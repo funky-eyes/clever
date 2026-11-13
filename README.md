@@ -160,7 +160,28 @@ when its workload ID remains unchanged. Each outbound attempt rechecks
 those constraints; a revocation after the reply blocks disclosure. Failed
 binding attempts best-effort cancel the unbound remote task without exposing
 its ID. Gateway-scoped Task subscriptions are still unavailable.
-Direct Proxy `input_required` (non-Task interactive result) remains unsupported.
+
+Non-Task Direct Proxy `input_required` requires a separate explicit opt-in:
+`CLEVER_DIRECT_PROXY_MRTR_ENABLED=true`, together with
+`CLEVER_DIRECT_PROXY_ENABLED=true` and a configured `CLEVER_ENCRYPTION_KEY`
+on durable JDBC storage. This feature is **disabled by default**, independent
+of asynchronous Tasks, and is exposed only on root `/mcp` Direct Proxy;
+Virtual Server and AppBridge routes remain excluded. The upstream's private
+`requestState` and outstanding `inputRequests` are encrypted at rest,
+while the client receives only a fresh, locally generated opaque UUIDv4.
+Each continuation is bound to the original Tool arguments, Gateway ID/version,
+subject, credential type, Workload identity, and issued input-request methods.
+It expires after two minutes and can be claimed only once across replicas.
+Clever currently accepts only a nonempty upstream `requestState` together
+with nonempty `inputRequests`; requestState-only responses fail closed.
+The store enforces an 8 KiB upstream state limit and a 32 KiB input-request
+limit, with at most 32 outstanding requests. Retries must match the client's
+current declared capabilities; unknown response IDs, wrong response methods,
+changed Tool arguments, expired handles and revoked access are rejected.
+A claimed continuation is **never automatically resent** after an ambiguous
+upstream failure or OAuth 401; restart the interaction instead. Successfully
+completed rounds may issue another fresh `input_required` handle.
+
 An explicit invalid/unauthorized selector never falls back to cached Tools.
 Preview remains read-only and does not perform upstream discovery.
 Federated catalog Tools now

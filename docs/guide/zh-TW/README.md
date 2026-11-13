@@ -36,6 +36,10 @@ chmod 600 conf/clever.env
 # Typical production: CLEVER_AUTH_REQUIRED=true
 ```
 
+### 可選的 Direct Proxy 多輪互動
+
+根路徑 `/mcp` 的 Direct Proxy `input_required` **預設停用**。僅在使用持久化 JDBC、已設定 `CLEVER_ENCRYPTION_KEY`，且明確開啟 `CLEVER_DIRECT_PROXY_ENABLED=true` 與 `CLEVER_DIRECT_PROXY_MRTR_ENABLED=true` 時啟用。非同步 Tasks 使用獨立開關。上游續傳狀態在資料庫中加密保存，客戶端只取得有效期限兩分鐘的一次性本機不透明權杖；每輪互動核發新權杖，並綁定原始 Tool 參數、身分、Gateway 版本與請求方法。領取權杖後若遇上游失敗或 OAuth 401，**不會自動重試**，請重新啟動 Tool 互動。上游未同時提供非空的 `requestState` 與 `inputRequests` 時將拒絕續傳。本功能不適用於 Virtual Server 或 AppBridge 路由。
+
 ## 管理主控台與登入
 
 開啟服務 HTTP(S) 位址下的 `/console/`。前端僅提供**簡體中文和英文**介面；繁體中文支援限於文件。介面只儲存語言偏好，Bearer 憑證只留在頁面記憶體。以合法帳戶或受限範圍的 Bearer Token 操作，授權與團隊可見性由伺服器執行。

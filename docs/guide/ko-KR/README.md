@@ -36,6 +36,10 @@ chmod 600 conf/clever.env
 # Typical production: CLEVER_AUTH_REQUIRED=true
 ```
 
+### 선택적 Direct Proxy 다중 라운드 상호작용
+
+루트 `/mcp`의 Direct Proxy `input_required` 기능은 **기본적으로 비활성화**되어 있습니다. 영구 JDBC 스토리지와 `CLEVER_ENCRYPTION_KEY`를 설정한 후 `CLEVER_DIRECT_PROXY_ENABLED=true` 및 `CLEVER_DIRECT_PROXY_MRTR_ENABLED=true`를 명시적으로 활성화해야 합니다. 비동기 Tasks 설정은 별개입니다. 업스트림 연속 상태는 암호화되며 클라이언트에는 만료 시간이 2분인 일회용 로컬 핸들만 전달됩니다. 핸들은 원래 Tool 인수, 인증 주체, Gateway 버전 및 요청 메서드에 연결되고 매 라운드 새로 발급됩니다. 이미 소비한 핸들이 업스트림 실패 또는 OAuth 401을 만나면 **자동 재시도하지 않습니다**. Tool 상호작용을 처음부터 다시 시작하세요. 업스트림에 비어 있지 않은 `requestState`와 `inputRequests`가 모두 없으면 거부합니다. Virtual Server 및 AppBridge 경로는 지원하지 않습니다.
+
 ## 관리 콘솔 및 로그인
 
 서비스 HTTP(S) 주소의 `/console/`로 접속합니다. **웹 UI는 중국어 간체 및 영어만** 지원하며 한국어는 문서로 제공합니다. 언어 설정만 저장하고 Bearer 인증 정보는 페이지 메모리에만 둡니다. RBAC 및 팀 가시성은 서버가 강제 적용합니다.

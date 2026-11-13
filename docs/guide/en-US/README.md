@@ -36,6 +36,10 @@ chmod 600 conf/clever.env
 # Typical production: CLEVER_AUTH_REQUIRED=true
 ```
 
+### Optional Direct Proxy interactive continuations
+
+MCP `input_required` on the root Direct Proxy endpoint is **disabled by default**. Enable it only with `CLEVER_DIRECT_PROXY_ENABLED=true`, `CLEVER_DIRECT_PROXY_MRTR_ENABLED=true`, durable JDBC storage, and a configured `CLEVER_ENCRYPTION_KEY`. Async Tasks use a separate flag. The upstream continuation state is encrypted and replaced with a local single-use handle that expires after two minutes. It is bound to the original Tool arguments, identity, Gateway version, and issued input methods; every round receives a fresh handle. There is **no automatic retry** after a consumed handle encounters an upstream failure or OAuth 401: restart the Tool interaction. Upstream responses without both nonempty `requestState` and `inputRequests` fail closed. This opt-in does not authorize Virtual Server or AppBridge routing.
+
 ## Control plane and login
 
 Open `/console/` on the configured HTTP(S) listener. The UI supports **Simplified Chinese and English** and remembers only the chosen language; bearer credentials remain in page memory. Log in with a valid account, or provide a scoped bearer token. Authorization and team visibility are enforced by the server, not by the UI.
