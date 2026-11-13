@@ -62,6 +62,8 @@ import icu.funkye.clever.localcatalog.JqWorkerMain;
 import icu.funkye.clever.management.ManagementApi;
 import icu.funkye.clever.mcp.RegistryMcpGatewayService;
 import icu.funkye.clever.mcp.DirectProxySettings;
+import icu.funkye.clever.mcp.DirectProxyMrtrCoordinator;
+import icu.funkye.clever.mcp.DirectProxyMrtrStore;
 import icu.funkye.clever.mcp.McpGatewayHandler;
 import icu.funkye.clever.mcpapps.AppBridgeApi;
 import icu.funkye.clever.mcpapps.AppBridgeSessionCleanupService;
@@ -237,13 +239,25 @@ public final class CleverApplication {
         router.get("/health", request -> GatewayResponse.json(200,
                 "{\"status\":\"UP\",\"name\":\"clever\",\"protocol\":\"2026-07-28\"}"));
         DirectProxySettings directProxySettings = DirectProxySettings.fromSystem();
+        if (directProxySettings.mrtrEnabled() && !secretCipher.configured()) {
+            throw new IllegalStateException(
+                    "CLEVER_DIRECT_PROXY_MRTR_ENABLED requires CLEVER_ENCRYPTION_KEY and durable JDBC storage");
+        }
+        // The feature flag alone never authorizes a continuation. Each
+        // request still passes current Gateway/Tool/Workload scope checks and
+        // the store's identity/version/single-use SQL claim.
+        DirectProxyMrtrCoordinator directMrtr = directProxySettings.mrtrEnabled()
+                ? new DirectProxyMrtrCoordinator(
+                        stores.require(DirectProxyMrtrStore.class), java.time.Duration.ofMinutes(2))
+                : null;
         router.get("/", request -> GatewayResponse.redirect("/console/"));
         router.getPrefix("/console/", request -> GatewayResponse.classpathAsset(request.path(), "/static/"));
         router.post("/mcp", new McpGatewayHandler(
                 new AuditedMcpGatewayService(
                         new RegistryMcpGatewayService(store, upstream, taskStore, serverStore, null, localCatalog,
                                 localToolExecutor, a2aAgents, a2aExecutor, platformMetrics, grpcTools, mcpAppsPolicy,
-                                pluginPipeline, directProxySettings.enabled(), directProxySettings.tasksEnabled()),
+                                pluginPipeline, directProxySettings.enabled(), directProxySettings.tasksEnabled(),
+                                directMrtr),
                         dataPlaneAudit, null),
                 auth, config.authRequired(), subscriptions, null, platformMetrics, pluginPipeline));
         router.post("/servers/{id}/mcp", new VirtualServerMcpHandler(
