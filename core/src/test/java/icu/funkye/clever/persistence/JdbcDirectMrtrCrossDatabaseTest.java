@@ -34,6 +34,7 @@ import org.junit.jupiter.api.Test;
  */
 class JdbcDirectMrtrCrossDatabaseTest {
     private static final ObjectMapper JSON = new ObjectMapper();
+    private static final String ARG_FINGERPRINT = "A:" + "a".repeat(64);
 
     @Test
     void postgresEncryptedContinuationIsSingleUse() throws Exception {
@@ -66,20 +67,23 @@ class JdbcDirectMrtrCrossDatabaseTest {
         ObjectNode requests = JSON.createObjectNode();
         requests.putObject("roots-1").put("method", "roots/list");
         DirectProxyMrtrBinding original = new DirectProxyMrtrBinding(
-                id, "gateway-1", 7, "tool-alpha", subject,
+                id, "gateway-1", 7, "tool-alpha", ARG_FINGERPRINT, subject,
                 CredentialType.SESSION, null, secret, requests, now, now + 60_000);
         Principal owner = new Principal(subject, CredentialType.SESSION,
                 Set.of("tools.execute"), Set.of(), false);
         try {
             writer.create(original);
             assertThat(reader.consumeOnce(
-                    id, owner, "gateway-1", 8, "tool-alpha", now + 1)).isEmpty();
+                    id, owner, "gateway-1", 8, "tool-alpha", ARG_FINGERPRINT, now + 1)).isEmpty();
             assertThat(reader.consumeOnce(
-                    id, owner, "gateway-2", 7, "tool-alpha", now + 1)).isEmpty();
+                    id, owner, "gateway-1", 7, "tool-alpha",
+                    "A:" + "b".repeat(64), now + 1)).isEmpty();
+            assertThat(reader.consumeOnce(
+                    id, owner, "gateway-2", 7, "tool-alpha", ARG_FINGERPRINT, now + 1)).isEmpty();
             assertThat(reader.consumeOnce(id,
                     new Principal(subject, CredentialType.API_TOKEN,
                             Set.of("tools.execute"), Set.of(), false),
-                    "gateway-1", 7, "tool-alpha", now + 1)).isEmpty();
+                    "gateway-1", 7, "tool-alpha", ARG_FINGERPRINT, now + 1)).isEmpty();
 
             try (Connection c = ds.getConnection();
                  PreparedStatement ps = c.prepareStatement(
@@ -99,11 +103,12 @@ class JdbcDirectMrtrCrossDatabaseTest {
             }
 
             DirectProxyMrtrBinding consumed = reader.consumeOnce(
-                    id, owner, "gateway-1", 7, "tool-alpha", now + 1).orElseThrow();
+                    id, owner, "gateway-1", 7, "tool-alpha", ARG_FINGERPRINT, now + 1).orElseThrow();
             assertThat(consumed.upstreamRequestState()).isEqualTo(secret);
             assertThat(consumed.inputRequests()).isEqualTo(requests);
+            assertThat(consumed.argumentsFingerprint()).isEqualTo(ARG_FINGERPRINT);
             assertThat(writer.consumeOnce(
-                    id, owner, "gateway-1", 7, "tool-alpha", now + 2)).isEmpty();
+                    id, owner, "gateway-1", 7, "tool-alpha", ARG_FINGERPRINT, now + 2)).isEmpty();
 
             try (Connection c = ds.getConnection();
                  PreparedStatement ps = c.prepareStatement(
