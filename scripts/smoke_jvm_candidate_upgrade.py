@@ -12,6 +12,8 @@ restart, can be revoked afterwards, and that restart is migration-idempotent.
 
 This does NOT prove an older semantic-version binary/schema upgrades, or that
 schema downgrade/automatic rollback is supported. It is never daily CI.
+The real MySQL old->new transition must also install exact v22/v23 core
+migrations, the Gateway mode column, and an empty MRTR table/expiry index.
 """
 from __future__ import annotations
 
@@ -268,6 +270,76 @@ def require_migration_history_upgrade(old: list[str] | None, current: list[str])
     # New migrations are legal, rewriting or deleting an already-applied row is not.
     if not old or not set(old).issubset(set(current)):
         raise UpgradeEvidenceError("Migration history lost or mutated across candidate upgrade")
+
+
+
+# The independently pinned old JVM exposes core migrations only through v21.
+# A successful restart is not enough: assert the real binary transition
+# installed *both* exact additive migrations, not just the previous history.
+REQUIRED_UPGRADE_CORE = {
+    22: "persist Gateway catalog versus direct-proxy mode",
+    23: "encrypted one-use Direct Proxy MRTR continuations",
+}
+EXPECTED_MRTR_COLUMNS = {
+    "id", "gateway_id", "gateway_version", "tool_name",
+    "arguments_fingerprint", "creator_subject", "credential_type",
+    "creator_workload_id", "upstream_state_enc", "input_requests_enc",
+    "created_at", "expires_at", "consumed_at",
+}
+
+
+def require_v23_mrtr_upgrade(old: list[str] | None, current: list[str],
+                            container: str, password: str) -> None:
+    """Evidence that the *real* old -> new MySQL candidate transition applied v22/v23.
+
+    This does not exercise rollback to the old binary, nor assert MRTR is
+    enabled: the continuation table must start empty with MRTR default off.
+    """
+    if not old:
+        raise UpgradeEvidenceError("Missing historical migration history")
+    for stem in ("migration:core:", "legacy-core:"):
+        if sum(row.startswith(stem + "21:") for row in old) != 1:
+            raise UpgradeEvidenceError("Pinned historical JVM did not reach core migration v21")
+        for version, description in REQUIRED_UPGRADE_CORE.items():
+            prefix = f"{stem}{version}:"
+            if any(row.startswith(prefix) for row in old):
+                raise UpgradeEvidenceError("Pinned historical JVM unexpectedly already applied v22/v23")
+            digest = hashlib.sha256(description.encode("utf-8")).hexdigest()
+            expected = f"{prefix}{digest}:"
+            matching = [row for row in current if row.startswith(prefix)]
+            if len(matching) != 1 or not matching[0].startswith(expected):
+                raise UpgradeEvidenceError("Core v22/v23 migration evidence is absent or altered")
+
+    # INFORMATION_SCHEMA evidence checks the actual MySQL upgrade target,
+    # rather than trusting migration-history rows alone (MySQL DDL autocommits).
+    cols = mysql_query(container,
+        "SELECT COLUMN_NAME FROM information_schema.COLUMNS "
+        "WHERE TABLE_SCHEMA='" + UPGRADE_SCHEMA + "' "
+        "AND TABLE_NAME='clever_direct_mrtr_binding' ORDER BY ORDINAL_POSITION",
+        password)
+    if len(cols) != len(EXPECTED_MRTR_COLUMNS) or set(cols) != EXPECTED_MRTR_COLUMNS:
+        raise UpgradeEvidenceError("Real MySQL v23 MRTR table columns are missing or unexpected")
+    mode = mysql_query(container,
+        "SELECT COLUMN_NAME FROM information_schema.COLUMNS "
+        "WHERE TABLE_SCHEMA='" + UPGRADE_SCHEMA + "' "
+        "AND TABLE_NAME='clever_gateway' AND COLUMN_NAME='gateway_mode'",
+        password)
+    if mode != ["gateway_mode"]:
+        raise UpgradeEvidenceError("Real MySQL v22 Gateway mode column is absent")
+    index = mysql_query(container,
+        "SELECT CONCAT(SEQ_IN_INDEX, ':', COLUMN_NAME) "
+        "FROM information_schema.STATISTICS "
+        "WHERE TABLE_SCHEMA='" + UPGRADE_SCHEMA + "' "
+        "AND TABLE_NAME='clever_direct_mrtr_binding' "
+        "AND INDEX_NAME='idx_clever_direct_mrtr_expiry' ORDER BY SEQ_IN_INDEX",
+        password)
+    if index != ["1:expires_at", "2:id"]:
+        raise UpgradeEvidenceError("Real MySQL v23 MRTR expiry index is missing or altered")
+    rows = mysql_query(container,
+        "SELECT COUNT(*) FROM " + UPGRADE_SCHEMA + ".clever_direct_mrtr_binding",
+        password)
+    if rows != ["0"]:
+        raise UpgradeEvidenceError("Newly migrated MRTR table must start empty and default-off")
 
 
 def post_json(opener, base: str, suffix: str, token: str, payload: dict, expected: int) -> None:
@@ -571,6 +643,8 @@ def upgrade(new_jar: Path, log: Path, container: str,
                                         raise UpgradeEvidenceError(
                                             "Gateway/Tool SQL identity changed across builds")
                                     require_migration_history_upgrade(old_history, new_history)
+                                    require_v23_mrtr_upgrade(
+                                        old_history, new_history, container, password)
                                     upgraded_rows, upgraded_history = new_rows, new_history
                                 else:
                                     if new_rows != upgraded_rows or new_history != upgraded_history:
