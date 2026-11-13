@@ -253,6 +253,112 @@ class JdbcDirectMrtrRealUpgradeCrossDatabaseTest {
         }
     }
 
+    @Test
+    @Timeout(120)
+    void postgresConcurrentExpiryMaintenancePreservesLiveTokens() throws Exception {
+        verifyConcurrentExpiryCleanup("POSTGRES", StandardDatabaseDialect.POSTGRESQL);
+    }
+
+    @Test
+    @Timeout(120)
+    void mysqlConcurrentExpiryMaintenancePreservesLiveTokens() throws Exception {
+        verifyConcurrentExpiryCleanup("MYSQL", StandardDatabaseDialect.MYSQL);
+    }
+
+    /**
+     * Replicas may trigger the same bounded maintenance cycle concurrently.
+     * Each must report at most its configured deletion limit; after both have
+     * finished, no live continuation may have been removed or consumed.
+     */
+    private static void verifyConcurrentExpiryCleanup(String engine, StandardDatabaseDialect dialect)
+            throws Exception {
+        String url = env("CLEVER_TEST_" + engine + "_URL");
+        assumeTrue(url != null, engine + " is not configured");
+        try (IsolatedSqlNamespace isolated = new IsolatedSqlNamespace(
+                url, env("CLEVER_TEST_" + engine + "_USER"),
+                env("CLEVER_TEST_" + engine + "_PASSWORD"), dialect)) {
+            DataSource ds = isolated.dataSource();
+            new JdbcSchemaMigrator(ds, dialect).migrate();
+            String key = Base64.getEncoder().encodeToString(
+                    "0123456789abcdef0123456789abcdef".getBytes(StandardCharsets.US_ASCII));
+            JdbcDirectProxyMrtrStore replicaA = new JdbcDirectProxyMrtrStore(
+                    ds, SecretCipher.fromBase64(Optional.of(key)));
+            JdbcDirectProxyMrtrStore replicaB = new JdbcDirectProxyMrtrStore(
+                    ds, SecretCipher.fromBase64(Optional.of(key)));
+            String subject = "maintenance-" + UUID.randomUUID();
+            long now = System.currentTimeMillis();
+            ObjectNode requests = JSON.createObjectNode();
+            requests.putObject("roots-1").put("method", "roots/list");
+            String live = UUID.randomUUID().toString();
+            for (int i = 0; i < 4; i++) {
+                String id = UUID.randomUUID().toString();
+                replicaA.create(new DirectProxyMrtrBinding(
+                        id, "gateway-1", 7L, "tool-alpha", ARG_FINGERPRINT,
+                        subject, CredentialType.SESSION, null,
+                        "expired-" + id, requests, now - 20_000L, now - 1L));
+            }
+            replicaA.create(new DirectProxyMrtrBinding(
+                    live, "gateway-1", 7L, "tool-alpha", ARG_FINGERPRINT,
+                    subject, CredentialType.SESSION, null,
+                    "live-" + live, requests, now, now + 60_000L));
+
+            java.util.concurrent.CountDownLatch ready = new java.util.concurrent.CountDownLatch(2);
+            java.util.concurrent.CountDownLatch begin = new java.util.concurrent.CountDownLatch(1);
+            java.util.concurrent.Callable<Integer> cleanupA = () -> {
+                ready.countDown();
+                if (!begin.await(10, java.util.concurrent.TimeUnit.SECONDS))
+                    throw new AssertionError("Replica B missed cleanup barrier");
+                return replicaA.deleteExpired(now, 1);
+            };
+            java.util.concurrent.Callable<Integer> cleanupB = () -> {
+                ready.countDown();
+                if (!begin.await(10, java.util.concurrent.TimeUnit.SECONDS))
+                    throw new AssertionError("Replica A missed cleanup barrier");
+                return replicaB.deleteExpired(now, 1);
+            };
+            int a, b;
+            try (java.util.concurrent.ExecutorService executor =
+                         java.util.concurrent.Executors.newFixedThreadPool(2)) {
+                java.util.concurrent.Future<Integer> fa = executor.submit(cleanupA);
+                java.util.concurrent.Future<Integer> fb = executor.submit(cleanupB);
+                assertThat(ready.await(10, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+                begin.countDown();
+                a = fa.get(15, java.util.concurrent.TimeUnit.SECONDS);
+                b = fb.get(15, java.util.concurrent.TimeUnit.SECONDS);
+            }
+            assertThat(a).isBetween(0, 1);
+            assertThat(b).isBetween(0, 1);
+            int remainingExpired = 4 - a - b;
+            try (Connection c = ds.getConnection();
+                 PreparedStatement select = c.prepareStatement(
+                         "SELECT COUNT(*) FROM clever_direct_mrtr_binding WHERE expires_at<=?")) {
+                select.setLong(1, now);
+                try (ResultSet rows = select.executeQuery()) {
+                    assertThat(rows.next()).isTrue();
+                    assertThat(rows.getInt(1)).isEqualTo(remainingExpired);
+                }
+            }
+            for (int i = 0; i < remainingExpired; i++) {
+                assertThat(replicaA.deleteExpired(now, 1)).isEqualTo(1);
+            }
+            assertThat(replicaB.deleteExpired(now, 1)).isZero();
+            Principal owner = new Principal(subject, CredentialType.SESSION,
+                    Set.of("tools.execute"), Set.of(), false);
+            assertThat(replicaB.consumeOnce(live, owner, "gateway-1", 7L,
+                    "tool-alpha", ARG_FINGERPRINT, now)).isPresent();
+            assertThat(replicaA.consumeOnce(live, owner, "gateway-1", 7L,
+                    "tool-alpha", ARG_FINGERPRINT, now + 1)).isEmpty();
+            try (Connection c = ds.getConnection();
+                 Statement select = c.createStatement();
+                 ResultSet rows = select.executeQuery(
+                         "SELECT id FROM clever_direct_mrtr_binding")) {
+                assertThat(rows.next()).isTrue();
+                assertThat(rows.getString(1)).isEqualTo(live);
+                assertThat(rows.next()).isFalse();
+            }
+        }
+    }
+
     private static String env(String name) {
         String value = System.getenv(name);
         return value == null || value.isBlank() ? null : value;
