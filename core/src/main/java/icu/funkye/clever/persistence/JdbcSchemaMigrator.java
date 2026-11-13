@@ -425,6 +425,7 @@ public final class JdbcSchemaMigrator {
                   gateway_id VARCHAR(36) NOT NULL,
                   gateway_version BIGINT NOT NULL,
                   tool_name VARCHAR(1024) NOT NULL,
+                  arguments_fingerprint VARCHAR(66) NOT NULL,
                   creator_subject VARCHAR(512) NOT NULL,
                   credential_type VARCHAR(32) NOT NULL,
                   creator_workload_id VARCHAR(64),
