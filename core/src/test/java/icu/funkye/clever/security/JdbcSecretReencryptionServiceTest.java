@@ -178,7 +178,7 @@ final class JdbcSecretReencryptionServiceTest {
         SecretMaintenance.WriteFenceResult wide = service.widenWriteFenceToConfiguredKeyring();
         assertThat(wide.mode()).isEqualTo("keyring");
         assertThat(wide.legacyV1Allowed()).isTrue();
-        assertThat(wide.protectedColumns()).isEqualTo(19);
+        assertThat(wide.protectedColumns()).isEqualTo(21);
         assertThat(wide.retirementReady()).isFalse();
         setGatewaySecret(ds, "gateway-1", oldCipher.encrypt("historical-v2"));
         setGatewaySecret(ds, "gateway-1", legacyV1(OLD, "historical-v1"));
@@ -188,7 +188,7 @@ final class JdbcSecretReencryptionServiceTest {
         assertThat(narrow.mode()).isEqualTo("current");
         assertThat(narrow.allowedKeyIds()).containsExactly(rotated.currentKeyId());
         assertThat(narrow.legacyV1Allowed()).isFalse();
-        assertThat(narrow.protectedColumns()).isEqualTo(19);
+        assertThat(narrow.protectedColumns()).isEqualTo(21);
         assertThat(narrow.retirementReady()).isTrue();
 
         assertThatThrownBy(() -> setGatewaySecret(ds, "gateway-1", oldCipher.encrypt("blocked-old-v2")))
