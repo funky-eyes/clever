@@ -39,6 +39,8 @@ public final class JdbcSecretReencryptionService implements SecretMaintenance {
             new SecretColumn("clever_oauth_registered_client", List.of("gateway_id", "issuer_hash"), "registration_access_token_enc"),
             new SecretColumn("clever_oauth_exchange_token",
                     List.of("gateway_id", "user_id", "audience_hash", "exchange_key_hash"), "access_token_enc"),
+            new SecretColumn("clever_direct_mrtr_binding", List.of("id"), "upstream_state_enc"),
+            new SecretColumn("clever_direct_mrtr_binding", List.of("id"), "input_requests_enc"),
             new SecretColumn("clever_provider_task_binding", List.of("id"), "provider_task_id_enc"),
             new SecretColumn("clever_task_binding", List.of("id"), "upstream_task_id_enc"),
             new SecretColumn("clever_notification_event", List.of("sequence"), "entity_key_enc"),

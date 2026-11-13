@@ -79,6 +79,43 @@ final class JdbcSecretReencryptionServiceTest {
     }
 
     @Test
+    void encryptedInteractiveContinuationStateParticipatesInKeyRetirement() throws Exception {
+        DataSource ds = dataSource("mrtr-secret-rotation");
+        SecretCipher historical = SecretCipher.forTest(OLD);
+        SecretCipher rotated = SecretCipher.forTest(NEW, OLD);
+        migrateAndInsertPrincipal(ds);
+
+        String pending = "{\"roots-1\":{\"method\":\"roots/list\"}}";
+        try (Connection c = ds.getConnection(); PreparedStatement ps = c.prepareStatement("""
+                INSERT INTO clever_direct_mrtr_binding
+                (id,gateway_id,gateway_version,tool_name,arguments_fingerprint,
+                 creator_subject,credential_type,upstream_state_enc,input_requests_enc,created_at,expires_at)
+                VALUES ('mrtr-rotate','gateway-1',5,'tool',?, 'user-1','SESSION',?,?,1,10000)
+                """)) {
+            ps.setString(1, "A:" + "a".repeat(64));
+            ps.setString(2, historical.encrypt("opaque-old-upstream-state"));
+            ps.setString(3, historical.encrypt(pending));
+            assertThat(ps.executeUpdate()).isEqualTo(1);
+        }
+
+        JdbcSecretReencryptionService service = new JdbcSecretReencryptionService(ds, rotated);
+        assertThat(service.inspect()).filteredOn(value -> value.staleCount() > 0)
+                .extracting(value -> value.table() + "." + value.column())
+                .containsExactlyInAnyOrder(
+                        "clever_direct_mrtr_binding.upstream_state_enc",
+                        "clever_direct_mrtr_binding.input_requests_enc");
+        assertThat(service.reencryptBatch(100).staleAfter()).isZero();
+
+        assertEncryptedValue(ds, rotated,
+                "SELECT upstream_state_enc FROM clever_direct_mrtr_binding WHERE id='mrtr-rotate'",
+                "opaque-old-upstream-state");
+        assertEncryptedValue(ds, rotated,
+                "SELECT input_requests_enc FROM clever_direct_mrtr_binding WHERE id='mrtr-rotate'",
+                pending);
+        assertThat(service.verifyDecryptable().encryptedValuesChecked()).isGreaterThanOrEqualTo(2);
+    }
+
+    @Test
     void rotatesPendingNotificationOutboxBeforeHistoricalKeyRetirement() throws Exception {
         DataSource ds = dataSource("secret-outbox-rotation");
         SecretCipher oldCipher = SecretCipher.forTest(OLD);
@@ -178,7 +215,7 @@ final class JdbcSecretReencryptionServiceTest {
         SecretMaintenance.WriteFenceResult wide = service.widenWriteFenceToConfiguredKeyring();
         assertThat(wide.mode()).isEqualTo("keyring");
         assertThat(wide.legacyV1Allowed()).isTrue();
-        assertThat(wide.protectedColumns()).isEqualTo(19);
+        assertThat(wide.protectedColumns()).isEqualTo(21);
         assertThat(wide.retirementReady()).isFalse();
         setGatewaySecret(ds, "gateway-1", oldCipher.encrypt("historical-v2"));
         setGatewaySecret(ds, "gateway-1", legacyV1(OLD, "historical-v1"));
@@ -188,7 +225,7 @@ final class JdbcSecretReencryptionServiceTest {
         assertThat(narrow.mode()).isEqualTo("current");
         assertThat(narrow.allowedKeyIds()).containsExactly(rotated.currentKeyId());
         assertThat(narrow.legacyV1Allowed()).isFalse();
-        assertThat(narrow.protectedColumns()).isEqualTo(19);
+        assertThat(narrow.protectedColumns()).isEqualTo(21);
         assertThat(narrow.retirementReady()).isTrue();
 
         assertThatThrownBy(() -> setGatewaySecret(ds, "gateway-1", oldCipher.encrypt("blocked-old-v2")))

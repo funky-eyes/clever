@@ -12,6 +12,8 @@ import icu.funkye.clever.persistence.jdbc.JdbcNotificationJournal;
 import icu.funkye.clever.persistence.jdbc.JdbcRegistryStore;
 import icu.funkye.clever.persistence.jdbc.JdbcServerStore;
 import icu.funkye.clever.persistence.jdbc.JdbcTaskStore;
+import icu.funkye.clever.persistence.jdbc.JdbcDirectProxyMrtrStore;
+import icu.funkye.clever.mcp.DirectProxyMrtrStore;
 import icu.funkye.clever.registry.RegistryStore;
 import icu.funkye.clever.security.JdbcSecretReencryptionService;
 import icu.funkye.clever.security.SecretMaintenance;
@@ -28,6 +30,8 @@ public final class CoreJdbcStoreModule implements JdbcStoreModule {
         stores.add(RegistryStore.class, new JdbcRegistryStore(context.dataSource(), context.secretCipher()))
                 .add(ServerStore.class, new JdbcServerStore(context.dataSource(), context.secretCipher()))
                 .add(TaskStore.class, new JdbcTaskStore(context.dataSource(), context.secretCipher()))
+                .add(DirectProxyMrtrStore.class,
+                        new JdbcDirectProxyMrtrStore(context.dataSource(), context.secretCipher()))
                 .add(NotificationJournal.class, new JdbcNotificationJournal(context.dataSource(), context.secretCipher()))
                 .add(ApiTokenStore.class, new JdbcApiTokenStore(context.dataSource()))
                 .add(IdentityStore.class, new JdbcIdentityStore(context.dataSource()))

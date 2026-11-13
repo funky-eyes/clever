@@ -41,19 +41,27 @@ public final class DirectProxyMcpDispatcher {
     private final McpAppsPolicy mcpApps;
     private final boolean enabled;
     private final TaskProxyService tasks;
+    private final DirectProxyMrtrCoordinator mrtr;
 
     public DirectProxyMcpDispatcher(RegistryStore registry, McpUpstreamClient upstream,
                                     McpAppsPolicy mcpApps, boolean enabled) {
-        this(registry, upstream, mcpApps, enabled, null);
+        this(registry, upstream, mcpApps, enabled, null, null);
     }
 
     public DirectProxyMcpDispatcher(RegistryStore registry, McpUpstreamClient upstream,
                                     McpAppsPolicy mcpApps, boolean enabled, TaskProxyService tasks) {
+        this(registry, upstream, mcpApps, enabled, tasks, null);
+    }
+
+    public DirectProxyMcpDispatcher(RegistryStore registry, McpUpstreamClient upstream,
+                                    McpAppsPolicy mcpApps, boolean enabled, TaskProxyService tasks,
+                                    DirectProxyMrtrCoordinator mrtr) {
         this.registry = registry;
         this.upstream = upstream;
         this.mcpApps = Objects.requireNonNull(mcpApps, "mcpApps");
         this.enabled = enabled;
         this.tasks = tasks;
+        this.mrtr = mrtr;
     }
 
     public boolean tasksSupported() { return enabled && tasks != null; }
@@ -86,9 +94,15 @@ public final class DirectProxyMcpDispatcher {
         // user-supplied retries (including null or empty fields) until a durable,
         // single-use replay fence exists. Otherwise an attacker could resume an
         // upstream interaction initiated through a different identity or Gateway.
-        if (params.has("requestState") || params.has("inputResponses")) {
+        boolean interactiveRetry = params.has("requestState") || params.has("inputResponses");
+        if (interactiveRetry && mrtr == null) {
             throw new McpServiceException(-32601,
                     "Direct-proxy interactive Tool retries are not enabled");
+        }
+        if (interactiveRetry && (!params.path("requestState").isTextual()
+                || !params.path("inputResponses").isObject())) {
+            throw new McpServiceException(-32602,
+                    "Interactive continuation is unavailable");
         }
 
         JsonNode extensions = params.path("_meta")
@@ -128,9 +142,35 @@ public final class DirectProxyMcpDispatcher {
         forwarded.set("arguments", arguments.deepCopy());
 
         check(target, trustedHeaders, "tools.execute");
-        JsonNode result = upstream.invoke(target.gateway(), "tools/call", name,
-                forwarded, trustedHeaders, target.metadata().teamId(),
-                () -> check(target, trustedHeaders, "tools.execute"));
+        if (interactiveRetry) {
+            // The original argument hash, owner, credential, Workload, Gateway
+            // version and issued input-response methods are all checked
+            // before the private upstream state is reconstructed. A consumed
+            // state cannot be replayed after an ambiguous network failure.
+            forwarded = mrtr.prepareRetry(forwarded, trustedHeaders.principal(),
+                    target.metadata().id(), target.metadata().version(), name,
+                    System.currentTimeMillis());
+        }
+        McpUpstreamClient.PreDispatchAuthorizationCheck beforeAttempt =
+                () -> check(target, trustedHeaders, "tools.execute");
+        // Never apply the standard OAuth exchange-401 automatic resend to an
+        // already-consumed, one-use interactive continuation.
+        JsonNode result;
+        if (interactiveRetry) {
+            try {
+                result = upstream.invokeSingleAttempt(target.gateway(), "tools/call", name,
+                        forwarded, trustedHeaders, target.metadata().teamId(), beforeAttempt);
+            } catch (Exception upstreamFailure) {
+                // The remote error text (or exception detail) may reflect the
+                // private upstream requestState. Never put it in a client-facing
+                // JSON-RPC error. The consumed local handle cannot be retried.
+                throw new McpServiceException(-32001,
+                        "Direct-proxy interactive upstream attempt failed");
+            }
+        } else {
+            result = upstream.invoke(target.gateway(), "tools/call", name,
+                    forwarded, trustedHeaders, target.metadata().teamId(), beforeAttempt);
+        }
         if ("task".equals(result.path("resultType").asText())) {
             if (tasksSupported() && TaskCapability.declared(params)) {
                 check(target, trustedHeaders, "tools.execute");
@@ -164,6 +204,15 @@ public final class DirectProxyMcpDispatcher {
         // If access was revoked while upstream executed, the side effect
         // cannot be undone, but the result must not cross Clever's boundary.
         check(target, trustedHeaders, "tools.execute");
+        if (McpResultSemantics.isInputRequired(result) && mrtr != null) {
+            ObjectNode publicResult = mrtr.bindInputRequired(
+                    result, params, trustedHeaders.principal(), target.metadata().id(),
+                    target.metadata().version(), name, System.currentTimeMillis());
+            // Never release a freshly bound token if authorization was
+            // revoked between upstream response and durable persistence.
+            check(target, trustedHeaders, "tools.execute");
+            return publicResult;
+        }
         if (!"complete".equals(result.path("resultType").asText())) {
             throw new McpServiceException(-32603,
                     "Direct-proxy interactive Tool results are not enabled");

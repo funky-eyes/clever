@@ -158,6 +158,24 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
                                      PlatformRuntimeMetrics metrics, GrpcMcpToolProvider grpcTools,
                                      McpAppsPolicy mcpApps, PluginPipeline plugins,
                                      boolean directProxyEnabled, boolean directProxyTasksEnabled) {
+        this(store, upstream, taskStore, serverStore, serverScope, localCatalog,
+                localToolExecutor, a2aAgents, a2aExecutor, metrics, grpcTools,
+                mcpApps, plugins, directProxyEnabled, directProxyTasksEnabled, null);
+    }
+
+    /**
+     * The MRTR coordinator is injected only for an explicitly enabled,
+     * encrypted durable store. Every other constructor preserves default-off
+     * behavior, including Virtual Server and AppBridge routes.
+     */
+    public RegistryMcpGatewayService(RegistryStore store, McpUpstreamClient upstream, TaskStore taskStore,
+                                     ServerStore serverStore, ServerRecord serverScope,
+                                     LocalCatalogStore localCatalog, LocalToolExecutor localToolExecutor,
+                                     A2AAgentStore a2aAgents, A2AExecutor a2aExecutor,
+                                     PlatformRuntimeMetrics metrics, GrpcMcpToolProvider grpcTools,
+                                     McpAppsPolicy mcpApps, PluginPipeline plugins,
+                                     boolean directProxyEnabled, boolean directProxyTasksEnabled,
+                                     DirectProxyMrtrCoordinator mrtrCoordinator) {
         this.store = store;
         this.upstream = upstream;
         this.tasks = new TaskProxyService(store, taskStore, upstream, serverStore, metrics);
@@ -172,7 +190,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         this.mcpApps = java.util.Objects.requireNonNull(mcpApps, "mcpApps");
         this.plugins = java.util.Objects.requireNonNull(plugins, "plugins");
         this.directProxy = new DirectProxyMcpDispatcher(store, upstream, mcpApps, directProxyEnabled,
-                directProxyTasksEnabled && tasksAvailable ? tasks : null);
+                directProxyTasksEnabled && tasksAvailable ? tasks : null, mrtrCoordinator);
     }
 
     @Override
