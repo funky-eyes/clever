@@ -36,6 +36,10 @@ chmod 600 conf/clever.env
 # Typical production: CLEVER_AUTH_REQUIRED=true
 ```
 
+### オプションの Direct Proxy 多段階対話
+
+ルート `/mcp` の Direct Proxy `input_required` は**デフォルトで無効**です。有効にするには、永続 JDBC ストレージと `CLEVER_ENCRYPTION_KEY` を設定し、`CLEVER_DIRECT_PROXY_ENABLED=true` および `CLEVER_DIRECT_PROXY_MRTR_ENABLED=true` を明示してください。非同期 Tasks の設定は別です。上流の継続状態は暗号化され、クライアントには有効期限 2 分の使い捨てローカルハンドルのみを返します。ハンドルは元の Tool 引数、認証情報、Gateway バージョン、要求メソッドに結び付き、各段階で新しく発行されます。消費済みハンドルの上流失敗や OAuth 401 を**自動再送しません**。その場合は Tool 対話を最初からやり直してください。上流応答に空でない `requestState` と `inputRequests` の両方がない場合は拒否します。Virtual Server と AppBridge には適用されません。
+
 ## 管理コンソールと認証
 
 サービスの HTTP(S) アドレスの `/console/` を開きます。UI は**簡体字中国語と英語のみ**に対応し、日本語はドキュメントで提供します。画面は言語設定だけを保存し、Bearer 認証情報はページメモリ内に保持します。RBAC とチームの可視性はサーバー側で検証されます。
