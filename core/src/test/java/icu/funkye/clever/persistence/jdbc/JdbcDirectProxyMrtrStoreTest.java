@@ -58,6 +58,13 @@ class JdbcDirectProxyMrtrStoreTest {
                 upstreamState, requests, now, now + 60_000L);
         writer.create(binding);
 
+        // A record may appear in an exception, trace or an accidentally
+        // added log statement. Neither bearer handle nor any secret/identity
+        // is permitted in its generated diagnostic representation.
+        assertThat(binding.toString()).doesNotContain(
+                opaqueId, upstreamState, "secret", "user-1", "agent-a",
+                "Confirm action", "confirmation");
+
         String[] row = ciphertext(fixture.ds(), opaqueId);
         assertThat(row[0]).startsWith(fixture.cipher().currentEnvelopePrefix())
                 .doesNotContain(upstreamState, "secret");
