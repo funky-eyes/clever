@@ -56,8 +56,18 @@ class JdbcCrossDatabaseIntegrationTest {
                 "CLEVER_TEST_" + engine + "_URL is not configured");
         String user = valueOrEmpty(System.getenv("CLEVER_TEST_" + engine + "_USER"));
         String password = valueOrEmpty(System.getenv("CLEVER_TEST_" + engine + "_PASSWORD"));
-        DataSource dataSource = new DriverManagerDataSource(url, user, password);
+        // This acceptance flow installs a current-key-only CHECK fence on
+        // every encrypted column. Never leave those DDL constraints on the
+        // shared matrix schema: independent test fixtures intentionally use
+        // independent encryption keys and may run in either class order.
+        try (IsolatedSqlNamespace isolated = new IsolatedSqlNamespace(
+                url, user, password, expected)) {
+            runIsolated(isolated.dataSource(), expected);
+        }
+    }
 
+    private static void runIsolated(DataSource dataSource, StandardDatabaseDialect expected)
+            throws Exception {
         try (Connection connection = dataSource.getConnection()) {
             assertThat(DatabaseDialectResolver.resolve(connection, "auto")).isEqualTo(expected);
         }
@@ -616,10 +626,71 @@ class JdbcCrossDatabaseIntegrationTest {
         return value == null ? "" : value;
     }
 
-    private record DriverManagerDataSource(String url, String user, String password) implements DataSource {
-        @Override public Connection getConnection() throws SQLException { return DriverManager.getConnection(url, user, password); }
+    /**
+     * A real, randomly named namespace keeps destructive credential/secret
+     * rotation DDL away from other tests sharing the disposable CI database.
+     * The schema/database is created and removed only with its own generated
+     * identifier; no cross-test table is ever dropped or re-fenced.
+     */
+    private static final class IsolatedSqlNamespace implements AutoCloseable {
+        private final String url;
+        private final String user;
+        private final String password;
+        private final StandardDatabaseDialect dialect;
+        private final String name;
+
+        private IsolatedSqlNamespace(String url, String user, String password,
+                                     StandardDatabaseDialect dialect) throws SQLException {
+            this.url = url;
+            this.user = user;
+            this.password = password;
+            this.dialect = dialect;
+            this.name = "clever_fence_" + UUID.randomUUID().toString().replace("-", "");
+            if (dialect != StandardDatabaseDialect.POSTGRESQL
+                    && dialect != StandardDatabaseDialect.MYSQL) {
+                throw new IllegalArgumentException("Only disposable PostgreSQL/MySQL schemas are supported");
+            }
+            try (Connection connection = DriverManager.getConnection(url, user, password);
+                 Statement ddl = connection.createStatement()) {
+                ddl.execute(dialect == StandardDatabaseDialect.POSTGRESQL
+                        ? "CREATE SCHEMA " + name : "CREATE DATABASE " + name);
+            }
+        }
+
+        private DataSource dataSource() {
+            return new DriverManagerDataSource(url, user, password, name, dialect);
+        }
+
+        @Override public void close() throws SQLException {
+            try (Connection connection = DriverManager.getConnection(url, user, password);
+                 Statement ddl = connection.createStatement()) {
+                ddl.execute(dialect == StandardDatabaseDialect.POSTGRESQL
+                        ? "DROP SCHEMA " + name + " CASCADE" : "DROP DATABASE " + name);
+            }
+        }
+    }
+
+    private record DriverManagerDataSource(
+            String url, String user, String password, String namespace,
+            StandardDatabaseDialect dialect) implements DataSource {
+        @Override public Connection getConnection() throws SQLException {
+            return getConnection(user, password);
+        }
         @Override public Connection getConnection(String username, String secret) throws SQLException {
-            return DriverManager.getConnection(url, username, secret);
+            Connection connection = DriverManager.getConnection(url, username, secret);
+            try {
+                if (dialect == StandardDatabaseDialect.POSTGRESQL) {
+                    connection.setSchema(namespace);
+                } else {
+                    connection.setCatalog(namespace);
+                }
+                return connection;
+            } catch (SQLException setupFailure) {
+                try { connection.close(); } catch (SQLException closeFailure) {
+                    setupFailure.addSuppressed(closeFailure);
+                }
+                throw setupFailure;
+            }
         }
         @Override public PrintWriter getLogWriter() { return DriverManager.getLogWriter(); }
         @Override public void setLogWriter(PrintWriter out) { DriverManager.setLogWriter(out); }
