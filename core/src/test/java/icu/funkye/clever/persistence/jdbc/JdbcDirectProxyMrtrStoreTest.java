@@ -10,10 +10,13 @@ import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.auth.WorkloadIdentity;
 import icu.funkye.clever.auth.WorkloadKind;
 import icu.funkye.clever.mcp.DirectProxyMrtrBinding;
+import icu.funkye.clever.mcp.DirectProxyMrtrCoordinator;
+import icu.funkye.clever.mcp.McpServiceException;
 import icu.funkye.clever.persistence.JdbcSchemaMigrator;
 import icu.funkye.clever.persistence.StandardDatabaseDialect;
 import icu.funkye.clever.security.SecretCipher;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -95,6 +98,68 @@ class JdbcDirectProxyMrtrStoreTest {
         // Callers cannot mutate the returned input request snapshot in place.
         ((ObjectNode) consumed.inputRequests()).withObject("confirmation").put("method", "roots/list");
         assertThat(consumed.inputRequests()).isEqualTo(requests);
+    }
+
+    @Test
+    void coordinatorHidesPrivateUpstreamStateAndAuthorizesExactRetryAcrossReplicas()
+            throws Exception {
+        Fixture fixture = fixture();
+        Principal identity = principal("user-1", null, CredentialType.SESSION);
+        long now = System.currentTimeMillis();
+        DirectProxyMrtrCoordinator initial = new DirectProxyMrtrCoordinator(
+                fixture.writer(), Duration.ofSeconds(60));
+        DirectProxyMrtrCoordinator resume = new DirectProxyMrtrCoordinator(
+                fixture.reader(), Duration.ofSeconds(60));
+
+        ObjectNode invocation = JSON.createObjectNode().put("name", "approval-tool");
+        invocation.putObject("arguments").put("value", 7);
+        invocation.putObject("_meta")
+                .putObject("io.modelcontextprotocol/clientCapabilities").putObject("roots");
+        ObjectNode upstream = JSON.createObjectNode().put("resultType", "input_required")
+                .put("requestState", "private-upstream-continuation-token");
+        ObjectNode issued = upstream.putObject("inputRequests");
+        issued.putObject("roots-1").put("method", "roots/list");
+
+        ObjectNode shownToClient = initial.bindInputRequired(
+                upstream, invocation, identity, "gateway-1", 7L, "approval-tool", now);
+        String local = shownToClient.path("requestState").asText();
+        assertThat(local).isNotEqualTo("private-upstream-continuation-token");
+        assertThat(UUID.fromString(local).version()).isEqualTo(4);
+        assertThat(shownToClient.toString()).doesNotContain("private-upstream-continuation-token");
+        assertThat(shownToClient.path("inputRequests")).isEqualTo(issued);
+
+        ObjectNode submitted = invocation.deepCopy();
+        submitted.put("requestState", local);
+        submitted.putObject("inputResponses").putObject("roots-1")
+                .putArray("roots").addObject().put("uri", "file:///tmp/work");
+
+        ObjectNode alteredArguments = submitted.deepCopy();
+        alteredArguments.withObject("arguments").put("value", 8);
+        assertThatThrownBy(() -> resume.prepareRetry(
+                alteredArguments, identity, "gateway-1", 7L, "approval-tool", now + 1))
+                .isInstanceOf(McpServiceException.class)
+                .satisfies(error -> assertThat(((McpServiceException) error).code()).isEqualTo(-32602));
+        assertThatThrownBy(() -> resume.prepareRetry(
+                submitted, principal("other-user", null, CredentialType.SESSION),
+                "gateway-1", 7L, "approval-tool", now + 1))
+                .isInstanceOf(McpServiceException.class)
+                .satisfies(error -> assertThat(((McpServiceException) error).code()).isEqualTo(-32602));
+        assertThatThrownBy(() -> resume.prepareRetry(
+                submitted, identity, "gateway-1", 8L, "approval-tool", now + 1))
+                .isInstanceOf(McpServiceException.class)
+                .satisfies(error -> assertThat(((McpServiceException) error).code()).isEqualTo(-32602));
+
+        ObjectNode trustedUpstreamParams = resume.prepareRetry(
+                submitted, identity, "gateway-1", 7L, "approval-tool", now + 2);
+        assertThat(trustedUpstreamParams.path("requestState").asText())
+                .isEqualTo("private-upstream-continuation-token");
+        assertThat(trustedUpstreamParams.path("inputResponses").path("roots-1")
+                .path("roots").get(0).path("uri").asText()).isEqualTo("file:///tmp/work");
+        assertThat(submitted.path("requestState").asText()).isEqualTo(local);
+        assertThatThrownBy(() -> resume.prepareRetry(
+                submitted, identity, "gateway-1", 7L, "approval-tool", now + 3))
+                .isInstanceOf(McpServiceException.class)
+                .satisfies(error -> assertThat(((McpServiceException) error).code()).isEqualTo(-32602));
     }
 
     @Test
