@@ -1,6 +1,7 @@
 package icu.funkye.clever.upstream;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -142,6 +143,72 @@ class McpUpstreamOAuthTest {
         assertThat(spans.get(1).events().getFirst().attributes()).containsExactlyInAnyOrderEntriesOf(Map.of(
                 "retry.reason", "oauth_token_exchange_401",
                 "retry.attempt", 2L));
+    }
+
+    @Test
+    void interactiveContinuationSingleAttemptNeverResendsAfterOauthExchange401() throws Exception {
+        AtomicInteger tokenRequests = new AtomicInteger();
+        AtomicInteger upstreamAttempts = new AtomicInteger();
+        AtomicInteger authorizationChecks = new AtomicInteger();
+        AtomicReference<String> upstreamAuth = new AtomicReference<>();
+        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/token", exchange -> {
+            tokenRequests.incrementAndGet();
+            json(exchange, 200, "{\"access_token\":\"one-time-exchanged\","
+                    + "\"token_type\":\"Bearer\",\"expires_in\":300}");
+        });
+        server.createContext("/mcp", exchange -> {
+            upstreamAttempts.incrementAndGet();
+            upstreamAuth.set(exchange.getRequestHeaders().getFirst("Authorization"));
+            // Even if a backend reports 401 after receiving the stateful
+            // request body, Clever must never replay the consumed MRTR token.
+            text(exchange, 401, "rejected");
+        });
+        server.start();
+
+        int port = server.getAddress().getPort();
+        ObjectNode oauth = JSON.createObjectNode();
+        oauth.put("grant_type", "token-exchange");
+        oauth.put("token_url", "http://localhost:" + port + "/token");
+        oauth.put("client_id", "client");
+        oauth.put("client_secret", "secret");
+        oauth.put("target_audience", "https://downstream.example/mcp");
+        GatewayRecord gateway = new GatewayRecord(
+                "mrtr-gateway", "mrtr", "http://localhost:" + port + "/mcp",
+                "STREAMABLEHTTP", "oauth", oauth, true,
+                Visibility.PRIVATE, null, "owner",
+                Map.of(), List.of(), 1L, 1L, 1L, 0, 0, 0);
+
+        HttpClient http = HttpClient.newBuilder()
+                .followRedirects(HttpClient.Redirect.NEVER).build();
+        UpstreamTargetPolicy policy = new UpstreamTargetPolicy(Set.of("localhost"), false);
+        GatewayOAuthTokenProvider oauthProvider = new GatewayOAuthTokenProvider(
+                http, Duration.ofSeconds(2), 1024 * 1024, 0, policy);
+        McpUpstreamClient client = new McpUpstreamClient(
+                http, Duration.ofSeconds(2), 1024 * 1024, policy, oauthProvider);
+        String jwt = jwt("user-1");
+        Principal principal = new Principal(
+                "user-1", CredentialType.SESSION, Set.of("tools.execute"), Set.of(), false);
+        GatewayRequest inbound = new GatewayRequest(
+                "POST", "/mcp", null,
+                Map.of("Authorization", List.of("Bearer " + jwt)), new byte[0], null)
+                .withPrincipal(principal);
+        ObjectNode params = JSON.createObjectNode()
+                .put("name", "interactive").put("requestState", "one-use-upstream-state");
+        params.putObject("arguments").put("id", 123);
+        params.putObject("inputResponses").putObject("roots-1").putArray("roots");
+        params.putObject("_meta")
+                .putObject("io.modelcontextprotocol/clientCapabilities").putObject("roots");
+
+        assertThatThrownBy(() -> client.invokeSingleAttempt(
+                gateway, "tools/call", "interactive", params, inbound, null,
+                authorizationChecks::incrementAndGet))
+                .isInstanceOf(Exception.class);
+        assertThat(upstreamAttempts).hasValue(1);
+        assertThat(tokenRequests).hasValue(1);
+        assertThat(authorizationChecks).hasValue(1);
+        assertThat(upstreamAuth.get()).isEqualTo("Bearer one-time-exchanged")
+                .doesNotContain(jwt);
     }
 
     private static String jwt(String subject) {
