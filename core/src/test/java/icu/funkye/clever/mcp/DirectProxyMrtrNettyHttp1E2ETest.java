@@ -141,6 +141,32 @@ class DirectProxyMrtrNettyHttp1E2ETest {
                 assertRpcCode(replay, -32602);
                 assertThat(toolCalls).hasValue(2);
                 assertThat(replay.body()).doesNotContain(UPSTREAM_STATE);
+
+                // A trusted upstream can reflect its private state in a
+                // JSON-RPC error; never propagate that remote error text to
+                // an MCP client holding only the local opaque state handle.
+                ObjectNode failingCall = JSON.createObjectNode().put("name", "interactive");
+                failingCall.putObject("arguments").put("fail", true);
+                HttpResponse<String> secondOpening = nettyA.post(
+                        "/mcp", auth.bearer(), rpc(failingCall), headers());
+                assertThat(secondOpening.statusCode()).isEqualTo(200);
+                String failureHandle = JSON.readTree(secondOpening.body()).path("result")
+                        .path("requestState").asText();
+                assertThat(UUID.fromString(failureHandle).version()).isEqualTo(4);
+                ObjectNode failingRetry = failingCall.deepCopy();
+                failingRetry.put("requestState", failureHandle);
+                failingRetry.putObject("inputResponses").putObject("roots-1")
+                        .putArray("roots").addObject().put("uri", "file:///tmp/allowed-root");
+                HttpResponse<String> redacted = nettyB.post(
+                        "/mcp", auth.bearer(), rpc(failingRetry), headers());
+                assertRpcCode(redacted, -32001);
+                assertThat(redacted.body()).doesNotContain(UPSTREAM_STATE, backend.url());
+                assertThat(toolCalls).hasValue(4);
+
+                HttpResponse<String> noReplay = nettyA.post(
+                        "/mcp", auth.bearer(), rpc(failingRetry), headers());
+                assertRpcCode(noReplay, -32602);
+                assertThat(toolCalls).hasValue(4);
             }
         }
     }
@@ -274,7 +300,14 @@ class DirectProxyMrtrNettyHttp1E2ETest {
                     }
                     ObjectNode envelope = JSON.createObjectNode().put("jsonrpc", "2.0");
                     envelope.set("id", rpc.path("id").deepCopy());
-                    envelope.set("result", result);
+                    if ("tools/call".equals(rpc.path("method").asText())
+                            && rpc.path("params").has("requestState")
+                            && rpc.path("params").path("arguments").path("fail").asBoolean(false)) {
+                        envelope.putObject("error").put("code", -32001)
+                                .put("message", "private-remote-error:" + UPSTREAM_STATE);
+                    } else {
+                        envelope.set("result", result);
+                    }
                     byte[] payload = envelope.toString().getBytes(StandardCharsets.UTF_8);
                     exchange.getResponseHeaders().set("content-type", "application/json");
                     exchange.sendResponseHeaders(200, payload.length);
