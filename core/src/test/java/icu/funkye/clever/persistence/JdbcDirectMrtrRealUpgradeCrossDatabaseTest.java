@@ -179,6 +179,80 @@ class JdbcDirectMrtrRealUpgradeCrossDatabaseTest {
         }
     }
 
+    @Test
+    @Timeout(120)
+    void postgresExpiredTokensAreRejectedAndCleanupIsBounded() throws Exception {
+        verifyExpiryCleanup("POSTGRES", StandardDatabaseDialect.POSTGRESQL);
+    }
+
+    @Test
+    @Timeout(120)
+    void mysqlExpiredTokensAreRejectedAndCleanupIsBounded() throws Exception {
+        verifyExpiryCleanup("MYSQL", StandardDatabaseDialect.MYSQL);
+    }
+
+    /**
+     * Run cleanup exclusively inside a disposable SQL namespace. A global
+     * DELETE must never affect other concurrent acceptance tests sharing the
+     * same physical PostgreSQL/MySQL service.
+     */
+    private static void verifyExpiryCleanup(String engine, StandardDatabaseDialect dialect)
+            throws Exception {
+        String url = env("CLEVER_TEST_" + engine + "_URL");
+        assumeTrue(url != null, engine + " is not configured");
+        try (IsolatedSqlNamespace isolated = new IsolatedSqlNamespace(
+                url, env("CLEVER_TEST_" + engine + "_USER"),
+                env("CLEVER_TEST_" + engine + "_PASSWORD"), dialect)) {
+            DataSource db = isolated.dataSource();
+            new JdbcSchemaMigrator(db, dialect).migrate();
+            String key = Base64.getEncoder().encodeToString(
+                    "0123456789abcdef0123456789abcdef".getBytes(StandardCharsets.US_ASCII));
+            JdbcDirectProxyMrtrStore a = new JdbcDirectProxyMrtrStore(
+                    db, SecretCipher.fromBase64(Optional.of(key)));
+            JdbcDirectProxyMrtrStore b = new JdbcDirectProxyMrtrStore(
+                    db, SecretCipher.fromBase64(Optional.of(key)));
+            String subject = "cleanup-owner-" + UUID.randomUUID();
+            Principal principal = new Principal(subject, CredentialType.SESSION,
+                    Set.of("tools.execute"), Set.of(), false);
+            ObjectNode pending = JSON.createObjectNode();
+            pending.putObject("roots-1").put("method", "roots/list");
+            long now = System.currentTimeMillis();
+            String expiredOne = UUID.randomUUID().toString();
+            String expiredTwo = UUID.randomUUID().toString();
+            String live = UUID.randomUUID().toString();
+            for (String id : new String[] { expiredOne, expiredTwo, live }) {
+                long expiresAt = id.equals(live) ? now + 60_000L : now - 1L;
+                a.create(new DirectProxyMrtrBinding(
+                        id, "gateway-1", 7L, "tool-alpha", ARG_FINGERPRINT,
+                        subject, CredentialType.SESSION, null,
+                        "private-upstream-" + id, pending,
+                        now - 30_000L, expiresAt));
+            }
+            // Expired handles must not be claimable even when still persisted.
+            assertThat(b.consumeOnce(expiredOne, principal, "gateway-1", 7L,
+                    "tool-alpha", ARG_FINGERPRINT, now)).isEmpty();
+            assertThat(b.consumeOnce(expiredTwo, principal, "gateway-1", 7L,
+                    "tool-alpha", ARG_FINGERPRINT, now)).isEmpty();
+            assertThat(a.deleteExpired(now, 1)).isEqualTo(1);
+            assertThat(b.deleteExpired(now, 1)).isEqualTo(1);
+            assertThat(a.deleteExpired(now, 1)).isZero();
+            // Nothing unexpired may be removed by the cleanup batch.
+            try (Connection c = db.getConnection();
+                 Statement s = c.createStatement();
+                 ResultSet rows = s.executeQuery(
+                         "SELECT id FROM clever_direct_mrtr_binding")) {
+                assertThat(rows.next()).isTrue();
+                assertThat(rows.getString(1)).isEqualTo(live);
+                assertThat(rows.next()).isFalse();
+            }
+            assertThat(b.consumeOnce(live, principal, "gateway-1", 7L,
+                    "tool-alpha", ARG_FINGERPRINT, now)).isPresent();
+            assertThat(a.consumeOnce(live, principal, "gateway-1", 7L,
+                    "tool-alpha", ARG_FINGERPRINT, now + 1)).isEmpty();
+            assertThat(b.deleteExpired(now, 10)).isZero();
+        }
+    }
+
     private static String env(String name) {
         String value = System.getenv(name);
         return value == null || value.isBlank() ? null : value;
