@@ -18,6 +18,7 @@ public record DirectProxyMrtrBinding(
         String gatewayId,
         long gatewayVersion,
         String toolName,
+        String argumentsFingerprint,
         String creatorSubject,
         CredentialType credentialType,
         String creatorWorkloadId,
@@ -41,6 +42,11 @@ public record DirectProxyMrtrBinding(
         }
         requireNonblank(gatewayId, "Gateway id");
         requireNonblank(toolName, "Tool name");
+        // The original Tool argument snapshot is also bound to the state.
+        // A malicious retry cannot reuse a valid state handle for a different invocation.
+        if (argumentsFingerprint == null || !argumentsFingerprint.matches("A:[0-9a-f]{64}")) {
+            throw new IllegalArgumentException("MRTR Tool arguments fingerprint is invalid");
+        }
         requireNonblank(creatorSubject, "creator subject");
         Objects.requireNonNull(credentialType, "credential type");
         if (credentialType == CredentialType.ANONYMOUS) {
