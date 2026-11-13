@@ -19,12 +19,20 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.SQLFeatureNotSupportedException;
 import java.util.Base64;
+import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.Set;
 import java.util.UUID;
 import java.util.logging.Logger;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 /**
  * Native SQL acceptance for the encrypted, single-use MRTR store.
@@ -44,6 +52,110 @@ class JdbcDirectMrtrCrossDatabaseTest {
     @Test
     void mysqlEncryptedContinuationIsSingleUse() throws Exception {
         testRealDatabase("MYSQL", StandardDatabaseDialect.MYSQL);
+    }
+
+    @Test
+    @Timeout(40)
+    void postgresTwoIndependentReplicasCannotBothClaimTheSameContinuation() throws Exception {
+        raceRealDatabase("POSTGRES", StandardDatabaseDialect.POSTGRESQL);
+    }
+
+    @Test
+    @Timeout(40)
+    void mysqlTwoIndependentReplicasCannotBothClaimTheSameContinuation() throws Exception {
+        raceRealDatabase("MYSQL", StandardDatabaseDialect.MYSQL);
+    }
+
+    /**
+     * The H2 concurrency test does not prove how a real engine locks the
+     * consumed_at CAS UPDATE. Both independent connection pools must see one
+     * successful claim, including after the loser reopens its JDBC store.
+     */
+    private static void raceRealDatabase(String engine, StandardDatabaseDialect dialect)
+            throws Exception {
+        String url = env("CLEVER_TEST_" + engine + "_URL");
+        assumeTrue(url != null, engine + " is not configured");
+        String user = env("CLEVER_TEST_" + engine + "_USER");
+        String password = env("CLEVER_TEST_" + engine + "_PASSWORD");
+        DataSource database = new JdbcTestDataSource(url, user, password);
+        new JdbcSchemaMigrator(database, dialect).migrate();
+        String id = UUID.randomUUID().toString();
+        String subject = "mrtr-race-" + id;
+        long now = System.currentTimeMillis();
+        String encodedKey = Base64.getEncoder().encodeToString(
+                "0123456789abcdef0123456789abcdef".getBytes(StandardCharsets.US_ASCII));
+        SecretCipher keyA = SecretCipher.fromBase64(Optional.of(encodedKey));
+        SecretCipher keyB = SecretCipher.fromBase64(Optional.of(encodedKey));
+        // These stores do not share connections, Java objects or cipher objects.
+        JdbcDirectProxyMrtrStore replicaA = new JdbcDirectProxyMrtrStore(
+                new JdbcTestDataSource(url, user, password), keyA);
+        JdbcDirectProxyMrtrStore replicaB = new JdbcDirectProxyMrtrStore(
+                new JdbcTestDataSource(url, user, password), keyB);
+        Principal owner = new Principal(subject, CredentialType.SESSION,
+                Set.of("tools.execute"), Set.of(), false);
+        ObjectNode requests = JSON.createObjectNode();
+        requests.putObject("roots-1").put("method", "roots/list");
+        try {
+            replicaA.create(new DirectProxyMrtrBinding(
+                    id, "gateway-1", 7L, "tool-alpha", ARG_FINGERPRINT,
+                    subject, CredentialType.SESSION, null,
+                    "upstream-race-secret-" + id, requests, now, now + 60_000L));
+
+            CountDownLatch ready = new CountDownLatch(2);
+            CountDownLatch begin = new CountDownLatch(1);
+            Callable<Boolean> claimA = () -> {
+                ready.countDown();
+                if (!begin.await(10, TimeUnit.SECONDS)) {
+                    throw new AssertionError("Replica B never reached the claim barrier");
+                }
+                return replicaA.consumeOnce(id, owner, "gateway-1", 7L,
+                        "tool-alpha", ARG_FINGERPRINT, now + 1).isPresent();
+            };
+            Callable<Boolean> claimB = () -> {
+                ready.countDown();
+                if (!begin.await(10, TimeUnit.SECONDS)) {
+                    throw new AssertionError("Replica A never reached the claim barrier");
+                }
+                return replicaB.consumeOnce(id, owner, "gateway-1", 7L,
+                        "tool-alpha", ARG_FINGERPRINT, now + 1).isPresent();
+            };
+            List<Boolean> outcomes;
+            try (ExecutorService workers = Executors.newFixedThreadPool(2)) {
+                Future<Boolean> a = workers.submit(claimA);
+                Future<Boolean> b = workers.submit(claimB);
+                assertThat(ready.await(10, TimeUnit.SECONDS)).isTrue();
+                begin.countDown();
+                outcomes = List.of(a.get(10, TimeUnit.SECONDS), b.get(10, TimeUnit.SECONDS));
+            }
+            assertThat(outcomes).as("atomic SQL CAS on real " + engine)
+                    .containsExactlyInAnyOrder(true, false);
+
+            // Simulate replacement/restart of both JVMs after a claim.
+            JdbcDirectProxyMrtrStore restarted = new JdbcDirectProxyMrtrStore(
+                    new JdbcTestDataSource(url, user, password),
+                    SecretCipher.fromBase64(Optional.of(encodedKey)));
+            assertThat(restarted.consumeOnce(id, owner, "gateway-1", 7L,
+                    "tool-alpha", ARG_FINGERPRINT, now + 2)).isEmpty();
+            try (Connection connection = database.getConnection();
+                 PreparedStatement select = connection.prepareStatement(
+                         "SELECT consumed_at FROM clever_direct_mrtr_binding WHERE id=?")) {
+                select.setString(1, id);
+                try (ResultSet rs = select.executeQuery()) {
+                    assertThat(rs.next()).isTrue();
+                    assertThat(rs.getLong(1)).isEqualTo(now + 1);
+                    assertThat(rs.next()).isFalse();
+                }
+            }
+        } finally {
+            // Scope fixture cleanup to our own UUID; other matrix tests use
+            // exact encrypted-value inventory counts on this shared database.
+            try (Connection connection = database.getConnection();
+                 PreparedStatement delete = connection.prepareStatement(
+                         "DELETE FROM clever_direct_mrtr_binding WHERE id=?")) {
+                delete.setString(1, id);
+                delete.executeUpdate();
+            }
+        }
     }
 
     private static void testRealDatabase(String engine, StandardDatabaseDialect dialect)
