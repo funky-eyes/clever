@@ -72,13 +72,11 @@ public record DirectProxyMrtrBinding(
     /** Never include confidential upstream state, embedded inputs or subject identifiers in logs. */
     @Override
     public String toString() {
-        return "DirectProxyMrtrBinding[id=" + id
-                + ", gatewayId=" + gatewayId
-                + ", gatewayVersion=" + gatewayVersion
-                + ", toolName=" + toolName
+        return "DirectProxyMrtrBinding[gatewayVersion=" + gatewayVersion
                 + ", createdAt=" + createdAt
                 + ", expiresAt=" + expiresAt
-                + ", sensitiveFields=REDACTED]";
+                + ", localHandle=REDACTED, upstreamState=REDACTED,"
+                + " inputRequests=REDACTED, identity=REDACTED]";
     }
 
     private static void requireNonblank(String value, String field) {
