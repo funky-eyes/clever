@@ -69,6 +69,18 @@ public record DirectProxyMrtrBinding(
         return inputRequests == null ? null : inputRequests.deepCopy();
     }
 
+    /** Never include confidential upstream state, embedded inputs or subject identifiers in logs. */
+    @Override
+    public String toString() {
+        return "DirectProxyMrtrBinding[id=" + id
+                + ", gatewayId=" + gatewayId
+                + ", gatewayVersion=" + gatewayVersion
+                + ", toolName=" + toolName
+                + ", createdAt=" + createdAt
+                + ", expiresAt=" + expiresAt
+                + ", sensitiveFields=REDACTED]";
+    }
+
     private static void requireNonblank(String value, String field) {
         if (value == null || value.isBlank()) {
             throw new IllegalArgumentException(field + " is required");
