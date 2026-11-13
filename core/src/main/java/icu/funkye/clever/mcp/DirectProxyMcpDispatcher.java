@@ -151,9 +151,15 @@ public final class DirectProxyMcpDispatcher {
                     target.metadata().id(), target.metadata().version(), name,
                     System.currentTimeMillis());
         }
-        JsonNode result = upstream.invoke(target.gateway(), "tools/call", name,
-                forwarded, trustedHeaders, target.metadata().teamId(),
-                () -> check(target, trustedHeaders, "tools.execute"));
+        McpUpstreamClient.PreDispatchAuthorizationCheck beforeAttempt =
+                () -> check(target, trustedHeaders, "tools.execute");
+        // Never apply the standard OAuth exchange-401 automatic resend to an
+        // already-consumed, one-use interactive continuation.
+        JsonNode result = interactiveRetry
+                ? upstream.invokeSingleAttempt(target.gateway(), "tools/call", name,
+                        forwarded, trustedHeaders, target.metadata().teamId(), beforeAttempt)
+                : upstream.invoke(target.gateway(), "tools/call", name,
+                        forwarded, trustedHeaders, target.metadata().teamId(), beforeAttempt);
         if ("task".equals(result.path("resultType").asText())) {
             if (tasksSupported() && TaskCapability.declared(params)) {
                 check(target, trustedHeaders, "tools.execute");
