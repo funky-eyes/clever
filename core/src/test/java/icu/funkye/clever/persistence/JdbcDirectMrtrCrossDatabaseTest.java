@@ -1,6 +1,7 @@
 package icu.funkye.clever.persistence;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -150,6 +151,100 @@ class JdbcDirectMrtrCrossDatabaseTest {
             // Scope fixture cleanup to our own UUID; other matrix tests use
             // exact encrypted-value inventory counts on this shared database.
             try (Connection connection = database.getConnection();
+                 PreparedStatement delete = connection.prepareStatement(
+                         "DELETE FROM clever_direct_mrtr_binding WHERE id=?")) {
+                delete.setString(1, id);
+                delete.executeUpdate();
+            }
+        }
+    }
+
+    @Test
+    @Timeout(40)
+    void postgresWrongKeyReplicaCannotConsumeBeforeValidReplica() throws Exception {
+        wrongKeyReplicaCannotConsume("POSTGRES", StandardDatabaseDialect.POSTGRESQL);
+    }
+
+    @Test
+    @Timeout(40)
+    void mysqlWrongKeyReplicaCannotConsumeBeforeValidReplica() throws Exception {
+        wrongKeyReplicaCannotConsume("MYSQL", StandardDatabaseDialect.MYSQL);
+    }
+
+    /**
+     * The SQL claim and envelope decryption must form one transaction. A
+     * misconfigured replica that cannot decrypt must roll back its attempted
+     * claim; a correctly keyed replacement still gets the one permitted use.
+     */
+    private static void wrongKeyReplicaCannotConsume(String engine, StandardDatabaseDialect dialect)
+            throws Exception {
+        String url = env("CLEVER_TEST_" + engine + "_URL");
+        assumeTrue(url != null, engine + " is not configured");
+        String user = env("CLEVER_TEST_" + engine + "_USER");
+        String password = env("CLEVER_TEST_" + engine + "_PASSWORD");
+        DataSource db = new JdbcTestDataSource(url, user, password);
+        new JdbcSchemaMigrator(db, dialect).migrate();
+
+        String id = UUID.randomUUID().toString();
+        String ownerSubject = "mrtr-key-rollback-" + id;
+        String privateUpstreamState = "unexposed-upstream-" + id;
+        String writerKey = Base64.getEncoder().encodeToString(
+                "0123456789abcdef0123456789abcdef".getBytes(StandardCharsets.US_ASCII));
+        String incompatibleKey = Base64.getEncoder().encodeToString(
+                "fedcba9876543210fedcba9876543210".getBytes(StandardCharsets.US_ASCII));
+        JdbcDirectProxyMrtrStore writer = new JdbcDirectProxyMrtrStore(
+                new JdbcTestDataSource(url, user, password),
+                SecretCipher.fromBase64(Optional.of(writerKey)));
+        JdbcDirectProxyMrtrStore misconfiguredReplica = new JdbcDirectProxyMrtrStore(
+                new JdbcTestDataSource(url, user, password),
+                SecretCipher.fromBase64(Optional.of(incompatibleKey)));
+        JdbcDirectProxyMrtrStore correctlyKeyedReplica = new JdbcDirectProxyMrtrStore(
+                new JdbcTestDataSource(url, user, password),
+                SecretCipher.fromBase64(Optional.of(writerKey)));
+        Principal principal = new Principal(ownerSubject, CredentialType.SESSION,
+                Set.of("tools.execute"), Set.of(), false);
+        ObjectNode requests = JSON.createObjectNode();
+        requests.putObject("roots-1").put("method", "roots/list");
+        long now = System.currentTimeMillis();
+        try {
+            writer.create(new DirectProxyMrtrBinding(
+                    id, "gateway-1", 7L, "tool-alpha", ARG_FINGERPRINT,
+                    ownerSubject, CredentialType.SESSION, null,
+                    privateUpstreamState, requests, now, now + 60_000L));
+
+            assertThatThrownBy(() -> misconfiguredReplica.consumeOnce(
+                    id, principal, "gateway-1", 7L, "tool-alpha", ARG_FINGERPRINT,
+                    now + 1)).isInstanceOf(IllegalStateException.class);
+            try (Connection connection = db.getConnection();
+                 PreparedStatement query = connection.prepareStatement(
+                         "SELECT consumed_at FROM clever_direct_mrtr_binding WHERE id=?")) {
+                query.setString(1, id);
+                try (ResultSet rows = query.executeQuery()) {
+                    assertThat(rows.next()).isTrue();
+                    assertThat(rows.getObject(1)).as("decrypt failure must roll back CAS").isNull();
+                    assertThat(rows.next()).isFalse();
+                }
+            }
+
+            DirectProxyMrtrBinding resumed = correctlyKeyedReplica.consumeOnce(
+                    id, principal, "gateway-1", 7L, "tool-alpha", ARG_FINGERPRINT,
+                    now + 2).orElseThrow();
+            assertThat(resumed.upstreamRequestState()).isEqualTo(privateUpstreamState);
+            assertThat(resumed.inputRequests()).isEqualTo(requests);
+            assertThat(writer.consumeOnce(id, principal, "gateway-1", 7L,
+                    "tool-alpha", ARG_FINGERPRINT, now + 3)).isEmpty();
+            try (Connection connection = db.getConnection();
+                 PreparedStatement query = connection.prepareStatement(
+                         "SELECT consumed_at FROM clever_direct_mrtr_binding WHERE id=?")) {
+                query.setString(1, id);
+                try (ResultSet rows = query.executeQuery()) {
+                    assertThat(rows.next()).isTrue();
+                    assertThat(rows.getLong(1)).isEqualTo(now + 2);
+                    assertThat(rows.next()).isFalse();
+                }
+            }
+        } finally {
+            try (Connection connection = db.getConnection();
                  PreparedStatement delete = connection.prepareStatement(
                          "DELETE FROM clever_direct_mrtr_binding WHERE id=?")) {
                 delete.setString(1, id);
