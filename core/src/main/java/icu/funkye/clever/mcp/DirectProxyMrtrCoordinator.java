@@ -41,7 +41,8 @@ public final class DirectProxyMrtrCoordinator {
             String gatewayId, long gatewayVersion, String toolName, long now) throws Exception {
         if (originalParams == null || !originalParams.isObject() || principal == null
                 || !principal.authenticated() || principal.subject() == null
-                || !principal.hasPermission("tools.execute")) {
+                || !principal.hasPermission("tools.execute")
+                || toolName == null || !toolName.equals(originalParams.path("name").asText())) {
             throw denied();
         }
         McpResultSemantics.validateInputRequiredResult("tools/call", upstreamResult);
@@ -88,7 +89,8 @@ public final class DirectProxyMrtrCoordinator {
         if (clientParams == null || !clientParams.isObject() || principal == null
                 || !principal.authenticated() || !principal.hasPermission("tools.execute")
                 || !clientParams.path("requestState").isTextual()
-                || !clientParams.path("inputResponses").isObject()) {
+                || !clientParams.path("inputResponses").isObject()
+                || toolName == null || !toolName.equals(clientParams.path("name").asText())) {
             throw denied();
         }
         McpResultSemantics.validateRetryParams("tools/call", clientParams);
