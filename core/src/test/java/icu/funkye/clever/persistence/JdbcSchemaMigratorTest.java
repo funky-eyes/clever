@@ -468,11 +468,11 @@ class JdbcSchemaMigratorTest {
     private static void assertDirectMrtrStateSchema(DataSource ds) throws Exception {
         try (Connection c = ds.getConnection(); Statement s = c.createStatement();
              ResultSet rs = s.executeQuery(
-                     "SELECT id,gateway_id,gateway_version,tool_name,creator_subject,"
-                             + "credential_type,creator_workload_id,upstream_state_enc,"
+                     "SELECT id,gateway_id,gateway_version,tool_name,arguments_fingerprint,"
+                             + "creator_subject,credential_type,creator_workload_id,upstream_state_enc,"
                              + "input_requests_enc,created_at,expires_at,consumed_at "
                              + "FROM clever_direct_mrtr_binding WHERE 1=0")) {
-            assertThat(rs.getMetaData().getColumnCount()).isEqualTo(12);
+            assertThat(rs.getMetaData().getColumnCount()).isEqualTo(13);
         }
         assertIndex(ds, "clever_direct_mrtr_binding", "idx_clever_direct_mrtr_expiry");
     }
