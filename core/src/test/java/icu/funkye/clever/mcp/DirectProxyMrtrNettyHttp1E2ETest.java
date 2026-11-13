@@ -171,6 +171,96 @@ class DirectProxyMrtrNettyHttp1E2ETest {
         }
     }
 
+    /**
+     * A successful first continuation may itself return input_required.
+     * It must issue a new local state ID without reviving or sharing the
+     * already consumed ID from round one.
+     */
+    @Test
+    @Timeout(30)
+    void twoConsecutiveInputRequiredRoundsUseFreshOneUseHandlesAcrossReplicas()
+            throws Exception {
+        AtomicInteger upstreamCalls = new AtomicInteger();
+        try (HttpClient http = HttpClient.newHttpClient();
+             Upstream backend = new Upstream(upstreamCalls, true)) {
+            AtomicReference<GatewayRecord> gateway =
+                    new AtomicReference<>(gateway(backend.url()));
+            Auth auth = auth();
+            JdbcDataSource ds = database("mrtr_two_rounds");
+            String key = Base64.getEncoder().encodeToString(
+                    "0123456789abcdef0123456789abcdef".getBytes(StandardCharsets.US_ASCII));
+            DirectProxyMrtrCoordinator coordinatorA = new DirectProxyMrtrCoordinator(
+                    new JdbcDirectProxyMrtrStore(ds,
+                            SecretCipher.fromBase64(Optional.of(key))), Duration.ofSeconds(60));
+            DirectProxyMrtrCoordinator coordinatorB = new DirectProxyMrtrCoordinator(
+                    new JdbcDirectProxyMrtrStore(ds,
+                            SecretCipher.fromBase64(Optional.of(key))), Duration.ofSeconds(60));
+
+            try (NettyHttp1TestServer nettyA = new NettyHttp1TestServer(
+                         router(gateway, http, auth.service(), coordinatorA));
+                 NettyHttp1TestServer nettyB = new NettyHttp1TestServer(
+                         router(gateway, http, auth.service(), coordinatorB))) {
+                ObjectNode original = JSON.createObjectNode().put("name", "interactive");
+                original.putObject("arguments").put("number", 42);
+
+                HttpResponse<String> opening = nettyA.post(
+                        "/mcp", auth.bearer(), rpc(original), headers());
+                assertThat(opening.statusCode()).isEqualTo(200);
+                JsonNode result1 = JSON.readTree(opening.body()).path("result");
+                assertThat(result1.path("resultType").asText()).isEqualTo("input_required");
+                assertThat(result1.path("inputRequests").path("roots-1")
+                        .path("method").asText()).isEqualTo("roots/list");
+                String local1 = result1.path("requestState").asText();
+                assertThat(UUID.fromString(local1).version()).isEqualTo(4);
+                assertThat(opening.body()).doesNotContain(UPSTREAM_STATE);
+                assertThat(upstreamCalls).hasValue(1);
+
+                ObjectNode retry1 = original.deepCopy();
+                retry1.put("requestState", local1);
+                retry1.putObject("inputResponses").putObject("roots-1")
+                        .putArray("roots").addObject().put("uri", "file:///tmp/allowed-root");
+                HttpResponse<String> next = nettyB.post(
+                        "/mcp", auth.bearer(), rpc(retry1), headers());
+                assertThat(next.statusCode()).isEqualTo(200);
+                JsonNode result2 = JSON.readTree(next.body()).path("result");
+                assertThat(result2.path("resultType").asText()).isEqualTo("input_required");
+                assertThat(result2.path("inputRequests").path("roots-2")
+                        .path("method").asText()).isEqualTo("roots/list");
+                String local2 = result2.path("requestState").asText();
+                assertThat(local2).isNotEqualTo(local1);
+                assertThat(UUID.fromString(local2).version()).isEqualTo(4);
+                assertThat(next.body()).doesNotContain(UPSTREAM_STATE, local1);
+                assertThat(upstreamCalls).hasValue(2);
+
+                // Round one stays spent even after round two has been issued.
+                HttpResponse<String> firstReplay = nettyA.post(
+                        "/mcp", auth.bearer(), rpc(retry1), headers());
+                assertRpcCode(firstReplay, -32602);
+                assertThat(upstreamCalls).hasValue(2);
+
+                ObjectNode retry2 = original.deepCopy();
+                retry2.put("requestState", local2);
+                retry2.putObject("inputResponses").putObject("roots-2")
+                        .putArray("roots").addObject().put("uri", "file:///tmp/allowed-root");
+                HttpResponse<String> completed = nettyA.post(
+                        "/mcp", auth.bearer(), rpc(retry2), headers());
+                assertThat(completed.statusCode()).isEqualTo(200);
+                JsonNode done = JSON.readTree(completed.body()).path("result");
+                assertThat(done.path("resultType").asText()).isEqualTo("complete");
+                assertThat(done.path("content").path(0).path("text").asText())
+                        .isEqualTo("resumed-ok");
+                assertThat(completed.body()).doesNotContain(
+                        UPSTREAM_STATE, local1, local2, backend.url());
+                assertThat(upstreamCalls).hasValue(3);
+
+                HttpResponse<String> secondReplay = nettyB.post(
+                        "/mcp", auth.bearer(), rpc(retry2), headers());
+                assertRpcCode(secondReplay, -32602);
+                assertThat(upstreamCalls).hasValue(3);
+            }
+        }
+    }
+
     private static Router router(AtomicReference<GatewayRecord> current,
                                  HttpClient http, AuthService auth,
                                  DirectProxyMrtrCoordinator coordinator) {
@@ -266,6 +356,10 @@ class DirectProxyMrtrNettyHttp1E2ETest {
         private final HttpServer server;
 
         private Upstream(AtomicInteger calls) throws Exception {
+            this(calls, false);
+        }
+
+        private Upstream(AtomicInteger calls, boolean multiRound) throws Exception {
             server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
             server.createContext("/mcp", exchange -> {
                 try {
@@ -281,14 +375,26 @@ class DirectProxyMrtrNettyHttp1E2ETest {
                             calls.incrementAndGet();
                             JsonNode params = rpc.path("params");
                             if (params.has("requestState")) {
-                                if (!UPSTREAM_STATE.equals(params.path("requestState").asText())
+                                String state = params.path("requestState").asText();
+                                boolean roundOne = UPSTREAM_STATE.equals(state);
+                                boolean roundTwo = multiRound
+                                        && (UPSTREAM_STATE + "-round-2").equals(state);
+                                String requestId = roundOne ? "roots-1" : "roots-2";
+                                if ((!roundOne && !roundTwo)
                                         || !"file:///tmp/allowed-root".equals(params
-                                                .path("inputResponses").path("roots-1")
+                                                .path("inputResponses").path(requestId)
                                                 .path("roots").path(0).path("uri").asText())) {
                                     throw new IllegalStateException("Private state was not restored accurately");
                                 }
-                                result.putArray("content").addObject()
-                                        .put("type", "text").put("text", "resumed-ok");
+                                if (multiRound && roundOne) {
+                                    result.put("resultType", "input_required")
+                                            .put("requestState", UPSTREAM_STATE + "-round-2");
+                                    result.putObject("inputRequests").putObject("roots-2")
+                                            .put("method", "roots/list");
+                                } else {
+                                    result.putArray("content").addObject()
+                                            .put("type", "text").put("text", "resumed-ok");
+                                }
                             } else {
                                 result.put("resultType", "input_required")
                                         .put("requestState", UPSTREAM_STATE);
