@@ -1,0 +1,255 @@
+package icu.funkye.clever.persistence;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import icu.funkye.clever.auth.CredentialType;
+import icu.funkye.clever.auth.Principal;
+import icu.funkye.clever.mcp.DirectProxyMrtrBinding;
+import icu.funkye.clever.persistence.jdbc.JdbcDirectProxyMrtrStore;
+import icu.funkye.clever.security.SecretCipher;
+import java.io.PrintWriter;
+import java.nio.charset.StandardCharsets;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.SQLFeatureNotSupportedException;
+import java.sql.Statement;
+import java.util.Base64;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+import java.util.logging.Logger;
+import javax.sql.DataSource;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+
+/**
+ * Real PostgreSQL 16 and MySQL 8.4 upgrade-shape acceptance for the v23 MRTR
+ * migration, preserving an existing v22 Direct Proxy Gateway and validating
+ * encrypted, one-time resume from a separate connection after re-migration.
+ *
+ * <p>This creates a unique disposable schema/database per test. It does NOT
+ * execute an archived v22 Clever binary or establish release rollback safety.</p>
+ */
+class JdbcDirectMrtrRealUpgradeCrossDatabaseTest {
+    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final String ARG_FINGERPRINT = "A:" + "a".repeat(64);
+
+    @Test
+    @Timeout(120)
+    void postgresV22ToV23PreservesGatewayAndCrossInstanceOneUse() throws Exception {
+        runUpgradeShape("POSTGRES", StandardDatabaseDialect.POSTGRESQL);
+    }
+
+    @Test
+    @Timeout(120)
+    void mysqlV22ToV23PreservesGatewayAndCrossInstanceOneUse() throws Exception {
+        runUpgradeShape("MYSQL", StandardDatabaseDialect.MYSQL);
+    }
+
+    private static void runUpgradeShape(String engine, StandardDatabaseDialect dialect)
+            throws Exception {
+        String url = env("CLEVER_TEST_" + engine + "_URL");
+        assumeTrue(url != null, engine + " is not configured");
+        String user = env("CLEVER_TEST_" + engine + "_USER");
+        String password = env("CLEVER_TEST_" + engine + "_PASSWORD");
+
+        // The rollback of v23's table/history below MUST NOT touch the shared
+        // Storage Matrix database or any other independent acceptance case.
+        try (IsolatedSqlNamespace isolated =
+                     new IsolatedSqlNamespace(url, user, password, dialect)) {
+            DataSource ds = isolated.dataSource();
+            JdbcSchemaMigrator migrator = new JdbcSchemaMigrator(ds, dialect);
+            migrator.migrate();
+
+            String gatewayId = UUID.randomUUID().toString();
+            try (Connection c = ds.getConnection();
+                 PreparedStatement gateway = c.prepareStatement("""
+                         INSERT INTO clever_gateway
+                         (id,name,url,transport,auth_type,enabled,visibility,remove_headers_json,
+                          created_at,updated_at,version,gateway_mode)
+                         VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+                         """)) {
+                gateway.setString(1, gatewayId);
+                gateway.setString(2, "existing-registered-direct-proxy");
+                gateway.setString(3, "https://upstream.example/mcp");
+                gateway.setString(4, "streamable_http");
+                gateway.setString(5, "open");
+                gateway.setBoolean(6, true);
+                gateway.setString(7, "private");
+                gateway.setString(8, "[]");
+                gateway.setLong(9, 1);
+                gateway.setLong(10, 1);
+                gateway.setLong(11, 17);
+                gateway.setString(12, "direct_proxy");
+                assertThat(gateway.executeUpdate()).isEqualTo(1);
+            }
+
+            // Mimic the absence of v23 on a stopped v22 installation. This
+            // starts from an isolated current real-engine schema then undoes only
+            // the additive v23 table and its two matching core history entries.
+            // It intentionally does NOT claim a previous-binary upgrade run.
+            try (Connection c = ds.getConnection();
+                 Statement ddl = c.createStatement()) {
+                ddl.executeUpdate("DROP TABLE clever_direct_mrtr_binding");
+                assertThat(ddl.executeUpdate(
+                        "DELETE FROM clever_schema_migration WHERE module_id='core' AND version=23"))
+                        .isEqualTo(1);
+                assertThat(ddl.executeUpdate("DELETE FROM clever_schema_version WHERE version=23"))
+                        .isEqualTo(1);
+            }
+            migrator.migrate();
+            // A restarted second node must see the same version and not run DDL twice.
+            new JdbcSchemaMigrator(ds, dialect).migrate();
+
+            try (Connection c = ds.getConnection();
+                 PreparedStatement gateway = c.prepareStatement("""
+                         SELECT gateway_mode,version FROM clever_gateway WHERE id=?
+                         """);
+                 Statement history = c.createStatement()) {
+                gateway.setString(1, gatewayId);
+                try (ResultSet rs = gateway.executeQuery()) {
+                    assertThat(rs.next()).as("preserve Gateway after v23 on %s", dialect).isTrue();
+                    assertThat(rs.getString(1)).isEqualTo("direct_proxy");
+                    assertThat(rs.getLong(2)).isEqualTo(17);
+                    assertThat(rs.next()).isFalse();
+                }
+                try (ResultSet rs = history.executeQuery(
+                        "SELECT COUNT(*) FROM clever_schema_migration "
+                                + "WHERE module_id='core' AND version=23")) {
+                    assertThat(rs.next()).isTrue();
+                    assertThat(rs.getLong(1)).isEqualTo(1);
+                }
+                try (ResultSet rs = history.executeQuery(
+                        "SELECT COUNT(*) FROM clever_schema_version WHERE version=23")) {
+                    assertThat(rs.next()).isTrue();
+                    assertThat(rs.getLong(1)).isEqualTo(1);
+                }
+            }
+
+            String localId = UUID.randomUUID().toString();
+            String subject = "owner-" + UUID.randomUUID();
+            long now = System.currentTimeMillis();
+            String upstreamState = "private-upstream-resume-" + UUID.randomUUID();
+            String key = Base64.getEncoder().encodeToString(
+                    "0123456789abcdef0123456789abcdef".getBytes(StandardCharsets.US_ASCII));
+            JdbcDirectProxyMrtrStore beforeRestart = new JdbcDirectProxyMrtrStore(
+                    ds, SecretCipher.fromBase64(Optional.of(key)));
+            ObjectNode pending = JSON.createObjectNode();
+            pending.putObject("roots-1").put("method", "roots/list");
+            beforeRestart.create(new DirectProxyMrtrBinding(
+                    localId, gatewayId, 17L, "tool-alpha", ARG_FINGERPRINT, subject,
+                    CredentialType.SESSION, null, upstreamState, pending,
+                    now, now + 60_000L));
+
+            // A different store/cipher reconstructs the encrypted state after
+            // the schema upgrade and initial node restart; no in-memory cache.
+            JdbcDirectProxyMrtrStore afterRestart = new JdbcDirectProxyMrtrStore(
+                    ds, SecretCipher.fromBase64(Optional.of(key)));
+            Principal owner = new Principal(subject, CredentialType.SESSION,
+                    Set.of("tools.execute"), Set.of(), false);
+            DirectProxyMrtrBinding restored = afterRestart.consumeOnce(
+                    localId, owner, gatewayId, 17L, "tool-alpha",
+                    ARG_FINGERPRINT, now + 1).orElseThrow();
+            assertThat(restored.upstreamRequestState()).isEqualTo(upstreamState);
+            assertThat(restored.inputRequests()).isEqualTo(pending);
+            assertThat(restored.gatewayVersion()).isEqualTo(17L);
+            assertThat(beforeRestart.consumeOnce(localId, owner, gatewayId, 17L,
+                    "tool-alpha", ARG_FINGERPRINT, now + 2)).isEmpty();
+
+            try (Connection c = ds.getConnection();
+                 PreparedStatement check = c.prepareStatement("""
+                         SELECT upstream_state_enc,consumed_at
+                         FROM clever_direct_mrtr_binding WHERE id=?
+                         """)) {
+                check.setString(1, localId);
+                try (ResultSet rs = check.executeQuery()) {
+                    assertThat(rs.next()).isTrue();
+                    assertThat(rs.getString(1)).doesNotContain(upstreamState)
+                            .startsWith("v2:");
+                    assertThat(rs.getLong(2)).isEqualTo(now + 1);
+                    assertThat(rs.next()).isFalse();
+                }
+            }
+        }
+    }
+
+    private static String env(String name) {
+        String value = System.getenv(name);
+        return value == null || value.isBlank() ? null : value;
+    }
+
+    private static final class IsolatedSqlNamespace implements AutoCloseable {
+        private final String url;
+        private final String user;
+        private final String password;
+        private final StandardDatabaseDialect dialect;
+        private final String name;
+
+        private IsolatedSqlNamespace(String url, String user, String password,
+                                     StandardDatabaseDialect dialect) throws SQLException {
+            this.url = url;
+            this.user = user;
+            this.password = password;
+            this.dialect = dialect;
+            this.name = "clever_mrtr_upgrade_" + UUID.randomUUID().toString().replace("-", "");
+            if (dialect != StandardDatabaseDialect.POSTGRESQL
+                    && dialect != StandardDatabaseDialect.MYSQL) {
+                throw new IllegalArgumentException("Only disposable PostgreSQL/MySQL schemas are supported");
+            }
+            try (Connection connection = DriverManager.getConnection(url, user, password);
+                 Statement ddl = connection.createStatement()) {
+                ddl.execute(dialect == StandardDatabaseDialect.POSTGRESQL
+                        ? "CREATE SCHEMA " + name : "CREATE DATABASE " + name);
+            }
+        }
+
+        private DataSource dataSource() {
+            return new DriverManagerDataSource(url, user, password, name, dialect);
+        }
+
+        @Override public void close() throws SQLException {
+            try (Connection connection = DriverManager.getConnection(url, user, password);
+                 Statement ddl = connection.createStatement()) {
+                ddl.execute(dialect == StandardDatabaseDialect.POSTGRESQL
+                        ? "DROP SCHEMA " + name + " CASCADE" : "DROP DATABASE " + name);
+            }
+        }
+    }
+
+    private record DriverManagerDataSource(
+            String url, String user, String password, String namespace,
+            StandardDatabaseDialect dialect) implements DataSource {
+        @Override public Connection getConnection() throws SQLException {
+            return getConnection(user, password);
+        }
+        @Override public Connection getConnection(String username, String secret) throws SQLException {
+            Connection connection = DriverManager.getConnection(url, username, secret);
+            try {
+                if (dialect == StandardDatabaseDialect.POSTGRESQL) {
+                    connection.setSchema(namespace);
+                } else {
+                    connection.setCatalog(namespace);
+                }
+                return connection;
+            } catch (SQLException setupFailure) {
+                try { connection.close(); } catch (SQLException closeFailure) {
+                    setupFailure.addSuppressed(closeFailure);
+                }
+                throw setupFailure;
+            }
+        }
+        @Override public PrintWriter getLogWriter() { return DriverManager.getLogWriter(); }
+        @Override public void setLogWriter(PrintWriter out) { DriverManager.setLogWriter(out); }
+        @Override public void setLoginTimeout(int seconds) { DriverManager.setLoginTimeout(seconds); }
+        @Override public int getLoginTimeout() { return DriverManager.getLoginTimeout(); }
+        @Override public Logger getParentLogger() throws SQLFeatureNotSupportedException { throw new SQLFeatureNotSupportedException(); }
+        @Override public <T> T unwrap(Class<T> iface) throws SQLException { throw new SQLException("not a wrapper"); }
+        @Override public boolean isWrapperFor(Class<?> iface) { return false; }
+    }
+}
