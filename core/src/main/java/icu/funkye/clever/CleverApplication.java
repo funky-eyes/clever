@@ -63,6 +63,7 @@ import icu.funkye.clever.management.ManagementApi;
 import icu.funkye.clever.mcp.RegistryMcpGatewayService;
 import icu.funkye.clever.mcp.DirectProxySettings;
 import icu.funkye.clever.mcp.DirectProxyMrtrCoordinator;
+import icu.funkye.clever.mcp.DirectProxyMrtrCleanupService;
 import icu.funkye.clever.mcp.DirectProxyMrtrStore;
 import icu.funkye.clever.mcp.McpGatewayHandler;
 import icu.funkye.clever.mcpapps.AppBridgeApi;
@@ -246,10 +247,13 @@ public final class CleverApplication {
         // The feature flag alone never authorizes a continuation. Each
         // request still passes current Gateway/Tool/Workload scope checks and
         // the store's identity/version/single-use SQL claim.
-        DirectProxyMrtrCoordinator directMrtr = directProxySettings.mrtrEnabled()
-                ? new DirectProxyMrtrCoordinator(
-                        stores.require(DirectProxyMrtrStore.class), java.time.Duration.ofMinutes(2))
-                : null;
+        DirectProxyMrtrStore directMrtrStore = directProxySettings.mrtrEnabled()
+                ? stores.require(DirectProxyMrtrStore.class) : null;
+        DirectProxyMrtrCoordinator directMrtr = directMrtrStore == null
+                ? null : new DirectProxyMrtrCoordinator(
+                        directMrtrStore, java.time.Duration.ofMinutes(2));
+        DirectProxyMrtrCleanupService directMrtrCleanup = directMrtrStore == null
+                ? null : new DirectProxyMrtrCleanupService(directMrtrStore);
         router.get("/", request -> GatewayResponse.redirect("/console/"));
         router.getPrefix("/console/", request -> GatewayResponse.classpathAsset(request.path(), "/static/"));
         router.post("/mcp", new McpGatewayHandler(
@@ -334,6 +338,7 @@ public final class CleverApplication {
             taskCleanup.close();
             auditRetention.close();
             appBridgeCleanup.close();
+            if (directMrtrCleanup != null) directMrtrCleanup.close();
             if (localToolExecutor != null) localToolExecutor.close();
             pluginPipeline.close();
             try { server.close(); } finally {
@@ -347,6 +352,7 @@ public final class CleverApplication {
             taskCleanup.start();
             auditRetention.start();
             appBridgeCleanup.start();
+            if (directMrtrCleanup != null) directMrtrCleanup.start();
             LOG.info("Clever started: tcpPort={}, http3Port={}, workerThreads={}, protocol={}, storage={}/{}, management={}",
                     config.tcpPort(), config.http3Port(), config.workerThreads(), config.mcpProtocolVersion(),
                     storage.backendType(), storage.dialect(),
@@ -359,6 +365,7 @@ public final class CleverApplication {
             taskCleanup.close();
             auditRetention.close();
             appBridgeCleanup.close();
+            if (directMrtrCleanup != null) directMrtrCleanup.close();
             if (localToolExecutor != null) localToolExecutor.close();
             pluginPipeline.close();
             try { server.close(); } finally {
