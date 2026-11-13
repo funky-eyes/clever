@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.mcp.DirectProxyMrtrBinding;
+import icu.funkye.clever.mcp.DirectProxyMrtrStore;
 import icu.funkye.clever.security.SecretCipher;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
@@ -23,7 +24,7 @@ import javax.sql.DataSource;
  * ambiguous network outcome is not safe without a separate idempotency
  * protocol. This store is inert until the Direct Proxy dispatcher is wired.</p>
  */
-public final class JdbcDirectProxyMrtrStore {
+public final class JdbcDirectProxyMrtrStore implements DirectProxyMrtrStore {
     public static final int MAX_UPSTREAM_STATE_BYTES = 8 * 1024;
     public static final int MAX_INPUT_REQUESTS_BYTES = 32 * 1024;
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -37,6 +38,7 @@ public final class JdbcDirectProxyMrtrStore {
     }
 
     /** Persist only encrypted upstream state and input requests; never persist a client token in plaintext. */
+    @Override
     public DirectProxyMrtrBinding create(DirectProxyMrtrBinding binding) throws Exception {
         java.util.Objects.requireNonNull(binding, "binding");
         byte[] opaqueBytes = binding.upstreamRequestState().getBytes(StandardCharsets.UTF_8);
@@ -80,6 +82,7 @@ public final class JdbcDirectProxyMrtrStore {
      * One atomic CAS fenced by every ownership and replay boundary. Never
      * read or decrypt a row before its one-use claim is successful.
      */
+    @Override
     public Optional<DirectProxyMrtrBinding> consumeOnce(
             String id, Principal principal, String gatewayId,
             long gatewayVersion, String toolName, String argumentsFingerprint, long now) throws Exception {
@@ -162,6 +165,7 @@ public final class JdbcDirectProxyMrtrStore {
     }
 
     /** Bounded portable cleanup; no full-table unbounded DELETE on request paths. */
+    @Override
     public int deleteExpired(long now, int limit) throws Exception {
         if (limit <= 0 || limit > 10_000) throw new IllegalArgumentException("Invalid MRTR cleanup limit");
         try (Connection c = dataSource.getConnection()) {
