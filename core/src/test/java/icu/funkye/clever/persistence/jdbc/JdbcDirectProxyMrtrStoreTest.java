@@ -35,6 +35,7 @@ import org.junit.jupiter.api.Test;
 /** Encrypted, identity-bound, one-use MRTR continuation lifecycle across independent JDBC instances. */
 class JdbcDirectProxyMrtrStoreTest {
     private static final ObjectMapper JSON = new ObjectMapper();
+    private static final String ARG_FINGERPRINT = "A:" + "a".repeat(64);
 
     @Test
     void encryptedContinuationCanBeConsumedOnceAcrossJdBcReplicasWithExactScope() throws Exception {
@@ -49,7 +50,7 @@ class JdbcDirectProxyMrtrStoreTest {
         requests.putObject("confirmation").put("method", "elicitation/create")
                 .putObject("params").put("message", "Confirm action");
         DirectProxyMrtrBinding binding = new DirectProxyMrtrBinding(
-                opaqueId, "gateway-1", 7L, "risky-tool",
+                opaqueId, "gateway-1", 7L, "risky-tool", ARG_FINGERPRINT,
                 creator.subject(), creator.credentialType(), "agent-a",
                 upstreamState, requests, now, now + 60_000L);
         writer.create(binding);
@@ -62,31 +63,34 @@ class JdbcDirectProxyMrtrStoreTest {
 
         assertThat(reader.consumeOnce(opaqueId,
                 principal("other-user", "agent-a", CredentialType.SESSION),
-                "gateway-1", 7L, "risky-tool", now + 1)).isEmpty();
+                "gateway-1", 7L, "risky-tool", ARG_FINGERPRINT, now + 1)).isEmpty();
         assertThat(reader.consumeOnce(opaqueId,
                 principal("user-1", "other-agent", CredentialType.SESSION),
-                "gateway-1", 7L, "risky-tool", now + 1)).isEmpty();
+                "gateway-1", 7L, "risky-tool", ARG_FINGERPRINT, now + 1)).isEmpty();
         assertThat(reader.consumeOnce(opaqueId,
                 principal("user-1", "agent-a", CredentialType.API_TOKEN),
-                "gateway-1", 7L, "risky-tool", now + 1)).isEmpty();
+                "gateway-1", 7L, "risky-tool", ARG_FINGERPRINT, now + 1)).isEmpty();
         assertThat(reader.consumeOnce(opaqueId, creator,
-                "other-gateway", 7L, "risky-tool", now + 1)).isEmpty();
+                "other-gateway", 7L, "risky-tool", ARG_FINGERPRINT, now + 1)).isEmpty();
         assertThat(reader.consumeOnce(opaqueId, creator,
-                "gateway-1", 8L, "risky-tool", now + 1)).isEmpty();
+                "gateway-1", 8L, "risky-tool", ARG_FINGERPRINT, now + 1)).isEmpty();
         assertThat(reader.consumeOnce(opaqueId, creator,
-                "gateway-1", 7L, "another-tool", now + 1)).isEmpty();
+                "gateway-1", 7L, "another-tool", ARG_FINGERPRINT, now + 1)).isEmpty();
+        assertThat(reader.consumeOnce(opaqueId, creator,
+                "gateway-1", 7L, "risky-tool", "A:" + "b".repeat(64), now + 1)).isEmpty();
         assertThat(reader.consumeOnce("missing-id", creator,
-                "gateway-1", 7L, "risky-tool", now + 1)).isEmpty();
+                "gateway-1", 7L, "risky-tool", ARG_FINGERPRINT, now + 1)).isEmpty();
 
         DirectProxyMrtrBinding consumed = reader.consumeOnce(
-                opaqueId, creator, "gateway-1", 7L, "risky-tool", now + 2)
+                opaqueId, creator, "gateway-1", 7L, "risky-tool", ARG_FINGERPRINT, now + 2)
                 .orElseThrow();
         assertThat(consumed.id()).isEqualTo(opaqueId);
         assertThat(consumed.upstreamRequestState()).isEqualTo(upstreamState);
         assertThat(consumed.inputRequests()).isEqualTo(requests);
         assertThat(consumed.creatorWorkloadId()).isEqualTo("agent-a");
+        assertThat(consumed.argumentsFingerprint()).isEqualTo(ARG_FINGERPRINT);
         assertThat(writer.consumeOnce(
-                opaqueId, creator, "gateway-1", 7L, "risky-tool", now + 3)).isEmpty();
+                opaqueId, creator, "gateway-1", 7L, "risky-tool", ARG_FINGERPRINT, now + 3)).isEmpty();
 
         // Callers cannot mutate the returned input request snapshot in place.
         ((ObjectNode) consumed.inputRequests()).withObject("confirmation").put("method", "roots/list");
@@ -99,7 +103,7 @@ class JdbcDirectProxyMrtrStoreTest {
         Principal identity = principal("user-1", null, CredentialType.SESSION);
         long now = System.currentTimeMillis();
         DirectProxyMrtrBinding binding = new DirectProxyMrtrBinding(
-                UUID.randomUUID().toString(), "gateway-1", 3, "tool",
+                UUID.randomUUID().toString(), "gateway-1", 3, "tool", ARG_FINGERPRINT,
                 identity.subject(), identity.credentialType(), null,
                 "upstream-secret", null, now, now + 60_000L);
         fixture.writer().create(binding);
@@ -110,13 +114,13 @@ class JdbcDirectProxyMrtrStoreTest {
             bothReady.countDown();
             if (!go.await(5, TimeUnit.SECONDS)) throw new AssertionError("replica B not ready");
             return fixture.writer().consumeOnce(
-                    binding.id(), identity, "gateway-1", 3, "tool", now + 1).isPresent();
+                    binding.id(), identity, "gateway-1", 3, "tool", ARG_FINGERPRINT, now + 1).isPresent();
         };
         Callable<Boolean> claimB = () -> {
             bothReady.countDown();
             if (!go.await(5, TimeUnit.SECONDS)) throw new AssertionError("replica A not ready");
             return fixture.reader().consumeOnce(
-                    binding.id(), identity, "gateway-1", 3, "tool", now + 1).isPresent();
+                    binding.id(), identity, "gateway-1", 3, "tool", ARG_FINGERPRINT, now + 1).isPresent();
         };
         boolean first;
         boolean second;
@@ -130,13 +134,13 @@ class JdbcDirectProxyMrtrStoreTest {
         }
         assertThat(List.of(first, second)).containsExactlyInAnyOrder(true, false);
         assertThat(fixture.reader().consumeOnce(
-                binding.id(), identity, "gateway-1", 3, "tool", now + 2)).isEmpty();
+                binding.id(), identity, "gateway-1", 3, "tool", ARG_FINGERPRINT, now + 2)).isEmpty();
     }
 
     @Test
     void predictableClientStateHandleIsRejectedBeforePersistence() throws Exception {
         assertThatThrownBy(() -> new DirectProxyMrtrBinding(
-                "user-supplied-token", "gateway-1", 1, "tool",
+                "user-supplied-token", "gateway-1", 1, "tool", ARG_FINGERPRINT,
                 "user-1", CredentialType.SESSION, null,
                 "private-upstream-state", null, 1, 2))
                 .isInstanceOf(IllegalArgumentException.class)
@@ -149,18 +153,18 @@ class JdbcDirectProxyMrtrStoreTest {
         Principal user = principal("user-2", null, CredentialType.SESSION);
         long now = System.currentTimeMillis();
         DirectProxyMrtrBinding expired = new DirectProxyMrtrBinding(
-                UUID.randomUUID().toString(), "gateway-2", 1, "tool",
+                UUID.randomUUID().toString(), "gateway-2", 1, "tool", ARG_FINGERPRINT,
                 user.subject(), user.credentialType(), null, "secret-state",
                 null, now - 5_000, now - 1_000);
         fixture.writer().create(expired);
         assertThat(fixture.reader().consumeOnce(
-                expired.id(), user, "gateway-2", 1, "tool", now)).isEmpty();
+                expired.id(), user, "gateway-2", 1, "tool", ARG_FINGERPRINT, now)).isEmpty();
         assertThat(fixture.reader().deleteExpired(now, 1)).isEqualTo(1);
         assertThat(fixture.writer().deleteExpired(now, 1)).isZero();
         assertThat(rowCount(fixture.ds(), expired.id())).isZero();
 
         DirectProxyMrtrBinding oversizedState = new DirectProxyMrtrBinding(
-                UUID.randomUUID().toString(), "gateway-2", 1, "tool",
+                UUID.randomUUID().toString(), "gateway-2", 1, "tool", ARG_FINGERPRINT,
                 user.subject(), user.credentialType(), null,
                 "x".repeat(JdbcDirectProxyMrtrStore.MAX_UPSTREAM_STATE_BYTES + 1),
                 null, now, now + 5_000);
@@ -173,7 +177,7 @@ class JdbcDirectProxyMrtrStoreTest {
         hugeInput.putObject("request").put("raw",
                 "x".repeat(JdbcDirectProxyMrtrStore.MAX_INPUT_REQUESTS_BYTES + 1));
         DirectProxyMrtrBinding oversizedRequests = new DirectProxyMrtrBinding(
-                UUID.randomUUID().toString(), "gateway-2", 1, "tool",
+                UUID.randomUUID().toString(), "gateway-2", 1, "tool", ARG_FINGERPRINT,
                 user.subject(), user.credentialType(), null,
                 "short-upstream-state", hugeInput, now, now + 5_000);
         assertThatThrownBy(() -> fixture.writer().create(oversizedRequests))
