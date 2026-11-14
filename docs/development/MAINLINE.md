@@ -1,6 +1,6 @@
 # Clever JVM-first mainline: what to finish, what not to do
 
-**Status note (2026-11-14):** Draft [#54](https://github.com/funky-eyes/clever/pull/54) was double-green on integrated SHA `acf55d10502ac7a8c0b8b026c2d8b414fce941e8`. [#88](https://github.com/funky-eyes/clever/pull/88) is a separate SQL-connection-fault PR and **must not** be counted as integrated until its own checks and post-merge checks succeed. The previously verified, unpublished JVM RC is frozen on `4b2f378315c2cdaf16c37e31d39d4cb1a2e08b70`; it does not include later development changes. **These are dated snapshots, not a live status feed.** Use [#72](https://github.com/funky-eyes/clever/issues/72) for decisions.
+**This is a stable priority and delivery policy, not a CI status report.** Read the [live JVM GA ledger #72](https://github.com/funky-eyes/clever/issues/72), [Draft integration PR #54](https://github.com/funky-eyes/clever/pull/54), [legal approval #85](https://github.com/funky-eyes/clever/issues/85) and [load/HA acceptance #86](https://github.com/funky-eyes/clever/issues/86) for current evidence. The previously accepted, unpublished JVM RC at `4b2f378315c2cdaf16c37e31d39d4cb1a2e08b70` remains historical **exact-tree** evidence, not a substitute for validation of later commits.
 
 ## One deliverable
 
