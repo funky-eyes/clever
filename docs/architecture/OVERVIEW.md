@@ -46,7 +46,7 @@ The diagram shows conceptual trust boundaries, **not** a guarantee that every op
 | P0 | Bounded two-JVM/MySQL crash and revocation passed, but real multi-host/soak/throughput/SQL fault budgets are not signed off | Work against [#86](https://github.com/funky-eyes/clever/issues/86); measure predefined error rate, p95/p99, resource and recovery targets |
 | P0 | Partial ContextForge non-protocol compatibility and optional auth/SSO/OAuth surface | Define **explicit supported JVM GA scope**. Verify only security-critical promised paths; document or leave nonessential adapters disabled rather than implementing every competitor feature |
 | P1 | Large individual core files increase review/testing surface: `ConfigurationImportService` (~150 KB), `RegistryMcpGatewayService` (~82 KB), `LocalCatalogManagementApi` (~81 KB) | **Do not rewrite by file size.** Extract a cohesive validator/assembler only when a real bug or a required feature touches the boundary, with tests and zero behavior drift |
-| P1 | Historical progress scattered at repository root; old parity tables contain snapshot-qualified CI claims | Archive old snapshots, centralize navigation and distinguish current contracts from dated audits |
+| P1 | Old progress/checkpoints and parity audits can be confused with current product guarantees | Use the [documentation hub](../README.md) and [dated archive](../archive/README.md); prevent another accumulation of root-level status snapshots |
 | P2 | Extra storage engines, new orchestration layer, alternate plugin runtime, blanket cache, speculative notification fence changes | **Defer** until the simple design shows a measured, user-impacting deficiency |
 
 ### Outbox optimization discipline
