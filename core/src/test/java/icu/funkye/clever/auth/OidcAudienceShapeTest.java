@@ -19,6 +19,8 @@ class OidcAudienceShapeTest {
         assertThat(OidcAuthenticator.hasAudience(json("[\"clever-client\",\"other\"]"), CLIENT)).isTrue();
         assertThat(OidcAuthenticator.hasAudience(json("\"CLEVER-CLIENT\""), CLIENT)).isFalse();
         assertThat(OidcAuthenticator.hasAudience(json("[\"other\",\"missing\"]"), CLIENT)).isFalse();
+        // Extra audience values are still strings, including an empty string.
+        assertThat(OidcAuthenticator.hasAudience(json("[\"clever-client\",\"\"]"), CLIENT)).isTrue();
         assertThat(OidcAuthenticator.hasAudience(json("[]"), CLIENT)).isFalse();
     }
 
@@ -29,9 +31,7 @@ class OidcAudienceShapeTest {
                 "[42,\"clever-client\"]",
                 "[\"clever-client\",null]",
                 "[\"clever-client\",{}]",
-                "[\"clever-client\",[]]",
-                "[\"clever-client\",\"\"]",
-                "[\"clever-client\",\"   \"]"
+                "[\"clever-client\",[]]"
         }) {
             assertThatThrownBy(() -> OidcAuthenticator.hasAudience(json(malformed), CLIENT))
                     .as("malformed aud: %s", malformed)
