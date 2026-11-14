@@ -246,12 +246,21 @@ public final class OidcAuthenticator {
         return (RSAPublicKey) KeyFactory.getInstance("RSA").generatePublic(new RSAPublicKeySpec(modulus, exponent));
     }
 
-    private static boolean hasAudience(JsonNode aud, String expected) throws AuthenticationException {
+    static boolean hasAudience(JsonNode aud, String expected) throws AuthenticationException {
         if (aud == null) throw new AuthenticationException("OIDC JWT missing aud");
-        if (aud.isTextual()) return MessageDigest.isEqual(aud.asText().getBytes(StandardCharsets.UTF_8), expected.getBytes(StandardCharsets.UTF_8));
+        if (aud.isTextual()) return MessageDigest.isEqual(
+                aud.asText().getBytes(StandardCharsets.UTF_8), expected.getBytes(StandardCharsets.UTF_8));
         if (!aud.isArray()) throw new AuthenticationException("OIDC aud must be a string or array");
-        for (JsonNode value : aud) if (value.isTextual() && value.asText().equals(expected)) return true;
-        return false;
+        // RFC 7519 requires every member of an aud array to be a string. Inspect the *entire*
+        // array even after finding this client, or a valid prefix could hide a malformed suffix.
+        boolean matched = false;
+        for (JsonNode value : aud) {
+            if (!value.isTextual() || value.asText().isBlank()) {
+                throw new AuthenticationException("OIDC aud array must contain only non-empty strings");
+            }
+            if (value.asText().equals(expected)) matched = true;
+        }
+        return matched;
     }
     private static String requiredText(JsonNode node,String field) throws AuthenticationException {String v=optionalText(node,field);if(v==null||v.isBlank())throw new AuthenticationException("OIDC JWT missing "+field);return v;}
     private static String optionalText(JsonNode node,String field){JsonNode v=node.get(field);return v!=null&&v.isTextual()?v.asText():null;}
