@@ -255,8 +255,8 @@ public final class OidcAuthenticator {
         // array even after finding this client, or a valid prefix could hide a malformed suffix.
         boolean matched = false;
         for (JsonNode value : aud) {
-            if (!value.isTextual() || value.asText().isBlank()) {
-                throw new AuthenticationException("OIDC aud array must contain only non-empty strings");
+            if (!value.isTextual()) {
+                throw new AuthenticationException("OIDC aud array must contain only strings");
             }
             if (value.asText().equals(expected)) matched = true;
         }
