@@ -96,6 +96,21 @@ class OidcAuthorizedPartyBindingTest {
                         .isInstanceOf(AuthenticationException.class).hasMessageContaining("azp");
             }
 
+            // Even a single-audience token must reject a present but malformed azp.
+            for (com.fasterxml.jackson.databind.JsonNode invalidAzp : new com.fasterxml.jackson.databind.JsonNode[] {
+                    JSON.getNodeFactory().nullNode(),
+                    JSON.getNodeFactory().numberNode(42),
+                    JSON.getNodeFactory().booleanNode(false),
+                    audiences(CLIENT_ID),
+                    JSON.createObjectNode().put("client", CLIENT_ID)
+            }) {
+                assertThatThrownBy(() -> auth.verify(tokenWithAzpNode(signingKey, issuer,
+                        JSON.getNodeFactory().textNode(CLIENT_ID), invalidAzp)))
+                        .isInstanceOf(AuthenticationException.class).hasMessageContaining("azp");
+            }
+            assertThatThrownBy(() -> auth.verify(token(signingKey, issuer, CLIENT_ID, "   ")))
+                    .isInstanceOf(AuthenticationException.class).hasMessageContaining("azp");
+
             // This never relaxes the separate mandatory audience check.
             assertThatThrownBy(() -> auth.verify(token(signingKey, issuer, OTHER_CLIENT, CLIENT_ID)))
                     .isInstanceOf(AuthenticationException.class).hasMessageContaining("audience");
