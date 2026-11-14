@@ -23,6 +23,15 @@ before making a public GA claim. The authoritative changing acceptance state is
 | OIDC/SSO/mTLS and other integrations | OIDC issuer and audience are absent unless configured; when OIDC is configured, JIT provisioning defaults true. Decide the supported paths and required security tests explicitly. Unreviewed integrations must not be advertised as generally supported. |
 | Out of scope for initial JVM GA | AOT/Native Image binaries, blanket ContextForge parity, guaranteed cross-semver upgrade or downgrade/automatic rollback, and unmeasured production capacity/availability. |
 
+**OIDC ID Token compatibility:** When OIDC is enabled, a signed ID Token with
+more than one `aud` value must carry an `azp` that exactly matches the
+configured `CLEVER_OIDC_AUDIENCE`. If `azp` is present on a single-audience
+token it must also match. This is a fail-closed relying-party binding check;
+identity providers issuing multi-audience ID Tokens without `azp` need a
+correctly bound token before they can authenticate. Test the actual IdP
+configuration during product/security approval; no OIDC default is enabled
+by this compatibility change.
+
 ### Release-scope sign-off, before public promotion
 
 1. Product/security owners confirm the exact supported APIs, protocols,
