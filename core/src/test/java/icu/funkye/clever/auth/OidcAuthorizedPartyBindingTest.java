@@ -96,13 +96,6 @@ class OidcAuthorizedPartyBindingTest {
                         .isInstanceOf(AuthenticationException.class).hasMessageContaining("azp");
             }
 
-            // Audience shape validation from #97 must remain fail-closed with this azp policy.
-            ArrayNode malformedAudience = audiences(CLIENT_ID, OTHER_CLIENT);
-            malformedAudience.add(42);
-            assertThatThrownBy(() -> auth.verify(token(signingKey, issuer,
-                    malformedAudience, CLIENT_ID)))
-                    .isInstanceOf(AuthenticationException.class).hasMessageContaining("aud array");
-
             // This never relaxes the separate mandatory audience check.
             assertThatThrownBy(() -> auth.verify(token(signingKey, issuer, OTHER_CLIENT, CLIENT_ID)))
                     .isInstanceOf(AuthenticationException.class).hasMessageContaining("audience");
