@@ -83,6 +83,26 @@ class OidcAuthorizedPartyBindingTest {
             assertThatThrownBy(() -> auth.verify(token(signingKey, issuer, CLIENT_ID, "")))
                     .isInstanceOf(AuthenticationException.class).hasMessageContaining("azp");
 
+            // A present azp must be a single client-id string, not another JSON type.
+            for (com.fasterxml.jackson.databind.JsonNode invalidAzp : new com.fasterxml.jackson.databind.JsonNode[] {
+                    JSON.getNodeFactory().nullNode(),
+                    JSON.getNodeFactory().numberNode(42),
+                    JSON.getNodeFactory().booleanNode(true),
+                    audiences(CLIENT_ID),
+                    JSON.createObjectNode().put("client", CLIENT_ID)
+            }) {
+                assertThatThrownBy(() -> auth.verify(token(signingKey, issuer,
+                        audiences(CLIENT_ID, OTHER_CLIENT), invalidAzp)))
+                        .isInstanceOf(AuthenticationException.class).hasMessageContaining("azp");
+            }
+
+            // Audience shape validation from #97 must remain fail-closed with this azp policy.
+            ArrayNode malformedAudience = audiences(CLIENT_ID, OTHER_CLIENT);
+            malformedAudience.add(42);
+            assertThatThrownBy(() -> auth.verify(token(signingKey, issuer,
+                    malformedAudience, CLIENT_ID)))
+                    .isInstanceOf(AuthenticationException.class).hasMessageContaining("aud array");
+
             // This never relaxes the separate mandatory audience check.
             assertThatThrownBy(() -> auth.verify(token(signingKey, issuer, OTHER_CLIENT, CLIENT_ID)))
                     .isInstanceOf(AuthenticationException.class).hasMessageContaining("audience");
@@ -103,6 +123,13 @@ class OidcAuthorizedPartyBindingTest {
 
     private static String token(KeyPair signingKey, String issuer,
                                 com.fasterxml.jackson.databind.JsonNode audience, String azp) throws Exception {
+        return token(signingKey, issuer, audience,
+                azp == null ? null : JSON.getNodeFactory().textNode(azp));
+    }
+
+    private static String token(KeyPair signingKey, String issuer,
+                                com.fasterxml.jackson.databind.JsonNode audience,
+                                com.fasterxml.jackson.databind.JsonNode azp) throws Exception {
         ObjectNode header = JSON.createObjectNode();
         header.put("alg", "RS256");
         header.put("kid", "azp-test-key");
@@ -111,7 +138,7 @@ class OidcAuthorizedPartyBindingTest {
         claims.put("iss", issuer);
         claims.put("sub", "test-user");
         claims.set("aud", audience);
-        if (azp != null) claims.put("azp", azp);
+        if (azp != null) claims.set("azp", azp);
         claims.put("iat", Instant.now().minusSeconds(10).getEpochSecond());
         claims.put("exp", Instant.now().plusSeconds(300).getEpochSecond());
         String signingInput = B64.encodeToString(JSON.writeValueAsBytes(header))
