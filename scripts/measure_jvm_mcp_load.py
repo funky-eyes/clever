@@ -69,10 +69,18 @@ def validate_response(status: int, content_type: str, data: bytes,
                       request_id: int, method: str) -> bool:
     if status != 200 or len(data) > MAX_RESPONSE:
         return False
-    if "application/json" not in content_type.lower():
+    if content_type.split(";", 1)[0].strip().lower() != "application/json":
         return False
+    def unique_members(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("duplicate JSON-RPC member")
+            result[key] = value
+        return result
     try:
-        value = json.loads(data)
+        value = json.loads(data, object_pairs_hook=unique_members,
+                           parse_constant=lambda _: (_ for _ in ()).throw(ValueError("non-JSON constant")))
     except (ValueError, UnicodeDecodeError):
         return False
     if (not isinstance(value, dict) or value.get("jsonrpc") != "2.0"
