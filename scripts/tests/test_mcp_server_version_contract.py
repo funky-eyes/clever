@@ -18,11 +18,31 @@ class McpServerVersionContractTest(unittest.TestCase):
                 pom = ET.parse(ROOT / module / "pom.xml").getroot()
                 self.assertEqual(pom.findtext("m:parent/m:version", namespaces=NS), version)
 
-        handler = (ROOT / "core/src/main/java/icu/funkye/clever/mcp/McpGatewayHandler.java").read_text()
-        declared = re.findall(r'\bSERVER_VERSION\s*=\s*"([^"]+)"\s*;', handler)
+        base = ROOT / "core/src/main/java/icu/funkye/clever"
+        shared = (base / "CleverVersion.java").read_text()
+        declared = re.findall(r'\bVERSION\s*=\s*"([^"]+)"\s*;', shared)
         self.assertEqual(declared, [version])
-        # Both discovery and normal Tool responses use a single shared version constant.
-        self.assertEqual(handler.count('serverInfo.put("version", SERVER_VERSION);'), 2)
+        uses = {
+            "mcp/McpGatewayHandler.java": (
+                "static final String SERVER_VERSION = CleverVersion.VERSION;",
+                'serverInfo.put("version", SERVER_VERSION);', 2),
+            "mcpapps/AppBridgeApi.java": (
+                "private static final String HOST_VERSION = CleverVersion.VERSION;",
+                'hostInfo.put("version", HOST_VERSION);', 1),
+            "upstream/McpUpstreamClient.java": (
+                'clientInfo.put("version", CleverVersion.VERSION);',
+                'clientInfo.put("version", CleverVersion.VERSION);', 1),
+            "subscriptions/SubscriptionService.java": (
+                'serverInfo.put("version", CleverVersion.VERSION);',
+                'serverInfo.put("version", CleverVersion.VERSION);', 1),
+        }
+        for relative, (declaration, usage, count) in uses.items():
+            with self.subTest(relative=relative):
+                code = (base / relative).read_text()
+                self.assertIn("import icu.funkye.clever.CleverVersion;", code)
+                self.assertIn(declaration, code)
+                self.assertEqual(code.count(usage), count)
+                self.assertNotIn("0.3.0-SNAPSHOT", code)
 
 
 if __name__ == "__main__":

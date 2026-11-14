@@ -1,5 +1,7 @@
 package icu.funkye.clever.upstream;
 
+import icu.funkye.clever.CleverVersion;
+
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -249,7 +251,7 @@ public final class McpUpstreamClient {
         if (!meta.path("io.modelcontextprotocol/clientInfo").isObject()) {
             ObjectNode clientInfo = meta.putObject("io.modelcontextprotocol/clientInfo");
             clientInfo.put("name", "clever");
-            clientInfo.put("version", "0.3.0-SNAPSHOT");
+            clientInfo.put("version", CleverVersion.VERSION);
         }
         // Per-request capabilities are security-sensitive extension opt-ins. Preserve the caller's
         // declaration; only synthesize an empty object when absent.

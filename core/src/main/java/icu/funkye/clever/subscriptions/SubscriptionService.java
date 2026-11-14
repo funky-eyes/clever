@@ -1,5 +1,7 @@
 package icu.funkye.clever.subscriptions;
 
+import icu.funkye.clever.CleverVersion;
+
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -665,7 +667,7 @@ public final class SubscriptionService implements AutoCloseable {
         meta.set(SUBSCRIPTION_ID_META_KEY, requestId.deepCopy());
         ObjectNode serverInfo = meta.putObject("io.modelcontextprotocol/serverInfo");
         serverInfo.put("name", "clever");
-        serverInfo.put("version", "0.3.0-SNAPSHOT");
+        serverInfo.put("version", CleverVersion.VERSION);
         return response;
     }
 
