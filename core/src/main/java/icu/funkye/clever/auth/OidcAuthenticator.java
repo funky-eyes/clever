@@ -111,6 +111,10 @@ public final class OidcAuthenticator {
             if (claims == null || !claims.isObject()) throw new AuthenticationException("Malformed OIDC JWT claims");
             if (!issuer.orElseThrow().equals(requiredText(claims, "iss"))) throw new AuthenticationException("Invalid OIDC issuer");
             if (!hasAudience(claims.get("aud"), audience.orElseThrow())) throw new AuthenticationException("Invalid OIDC audience");
+            // OIDC Core 1.0 section 3.1.3.7: when the ID Token has multiple audiences,
+            // azp must identify this client. If azp is present on a single-audience token,
+            // it must also match. Never accept a signed multi-client token intended for a different RP.
+            requireAuthorizedParty(claims.get("aud"), claims.get("azp"), audience.orElseThrow());
             String subject = requiredText(claims, "sub");
             long exp = requiredIntegral(claims, "exp");
             long now = Instant.now().getEpochSecond();
@@ -252,6 +256,16 @@ public final class OidcAuthenticator {
         if (!aud.isArray()) throw new AuthenticationException("OIDC aud must be a string or array");
         for (JsonNode value : aud) if (value.isTextual() && value.asText().equals(expected)) return true;
         return false;
+    }
+    private static void requireAuthorizedParty(JsonNode aud, JsonNode azp, String clientId)
+            throws AuthenticationException {
+        boolean multipleAudiences = aud != null && aud.isArray() && aud.size() > 1;
+        if (azp == null && !multipleAudiences) return;
+        if (azp == null || !azp.isTextual() || azp.asText().isBlank()
+                || !MessageDigest.isEqual(azp.asText().getBytes(StandardCharsets.UTF_8),
+                        clientId.getBytes(StandardCharsets.UTF_8))) {
+            throw new AuthenticationException("Invalid OIDC authorized party (azp)");
+        }
     }
     private static String requiredText(JsonNode node,String field) throws AuthenticationException {String v=optionalText(node,field);if(v==null||v.isBlank())throw new AuthenticationException("OIDC JWT missing "+field);return v;}
     private static String optionalText(JsonNode node,String field){JsonNode v=node.get(field);return v!=null&&v.isTextual()?v.asText():null;}
