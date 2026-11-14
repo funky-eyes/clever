@@ -4,6 +4,8 @@ Clever is a Java-native MCP gateway intended to replace the operational role of 
 
 The current source is a **0.3 development line**, not a production compatibility release. JVM GA and Native Image GA are separate deliverables; a passing JVM test suite alone does not promote either artifact.
 
+**Engineering documentation:** [central index](docs/README.md) · [architecture review](docs/architecture/OVERVIEW.md) · [JVM-first mainline plan](docs/development/MAINLINE.md) · [historical archive](docs/archive/README.md). Developer guardrails remain in [AGENTS.md](AGENTS.md).
+
 ## Architecture
 
 ```text
@@ -74,7 +76,7 @@ Redis is not required. Durable control-plane and extension state use JDBC.
 
 ## Build
 
-The Maven reactor version is frozen at `0.3.41` for JVM release-candidate validation. The release is not GA until the exact JVM RC artifact gate passes.
+The Maven reactor version is `0.3.41`. An exact-SHA, unpublished JVM Release Candidate has passed its candidate runtime checks, but **JVM GA is still NOT_READY**: legal/third-party approval, representative HA/performance sign-off, and the final source-tree candidate remain separate release gates. See [JVM GA issue #72](https://github.com/funky-eyes/clever/issues/72).
 
 ```bash
 mvn clean test
