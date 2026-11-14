@@ -1,5 +1,7 @@
 package icu.funkye.clever.mcp;
 
+import icu.funkye.clever.CleverVersion;
+
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -18,8 +20,7 @@ import icu.funkye.clever.tasks.TaskCapability;
 
 public final class McpGatewayHandler implements GatewayHandler {
     public static final String PROTOCOL_VERSION = "2026-07-28";
-    // Keep in sync with the four Maven reactor POMs when cutting a new JVM candidate.
-    static final String SERVER_VERSION = "0.3.41";
+    static final String SERVER_VERSION = CleverVersion.VERSION;
     private static final int CACHE_TTL_MS = 0;
     private static final int PLUGIN_POLICY_DENIED = -32004;
     private static final ObjectMapper JSON = new ObjectMapper();
