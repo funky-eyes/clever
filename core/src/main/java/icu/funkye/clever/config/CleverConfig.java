@@ -188,7 +188,7 @@ public record CleverConfig(
         Optional<Path> key = optionalPath("CLEVER_TLS_KEY");
         boolean tlsConfigured = cert.isPresent() && key.isPresent();
         return new CleverConfig(
-                value("CLEVER_HOST", "0.0.0.0"),
+                value("CLEVER_HOST", "127.0.0.1"),
                 intValue("CLEVER_PORT", 8080),
                 intValue("CLEVER_HTTP3_PORT", 8443),
                 intValue("CLEVER_WORKER_THREADS", Math.max(2, processors * 2)),

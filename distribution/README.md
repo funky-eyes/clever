@@ -82,6 +82,17 @@ CLEVER_* environment variables. The example file does not turn off auth or
 inject credentials. Explicit TLS certificate/key paths are needed for HTTPS
 and QUIC/HTTP/3. Prefer a production database for clustered deployments.
 
+**Listener exposure:** By default `CLEVER_HOST` is `127.0.0.1`, so an
+unconfigured service listens only on the local machine. The packaged
+`conf/clever.env.example` uses the same safe address. To accept requests from
+another machine, a container bridge, or an external reverse proxy, **explicitly**
+set `CLEVER_HOST` to the intended interface (for example `0.0.0.0`) and
+restrict access with firewall/network rules and an authenticated TLS endpoint.
+Setting the listener to all interfaces does **not** enable TLS automatically.
+Keep `CLEVER_AUTH_REQUIRED=true` and configure the necessary signing and
+bootstrap secrets. In container environments that require `0.0.0.0`, make
+this an intentional deployment setting rather than an implicit default.
+
 ## From immutable release-candidate binaries
 
     python3 distribution/package.py build --runtime jvm \
