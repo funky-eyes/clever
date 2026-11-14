@@ -68,3 +68,56 @@ Run contract tests:
 ```bash
 python3 -m unittest discover -s scripts/tests -p 'test_jvm_health_load_evidence.py' -v
 ```
+
+
+## Bounded authenticated MCP baseline (separate from /health)
+
+For a **synthetic** Local Tool on a disposable loopback JVM, use the
+`scripts/measure_jvm_mcp_load.py` script. Unlike the health-only probe, it
+requires HTTPS peer verification and a real Bearer credential, sends MCP
+`2026-07-28` JSON-RPC requests, and checks the matching result ID/shape.
+It does **not** follow redirects or use proxies.
+
+Create a least-privileged test identity and a harmless, already-registered
+synthetic Tool. Supply its short-lived session token via a masked environment
+variable (never CLI arguments); the script never prints the token or Tool
+responses:
+
+```bash
+export CLEVER_MCP_BENCH_TOKEN='<masked synthetic session token>'
+python3 scripts/measure_jvm_mcp_load.py \
+  --url https://localhost:8443/mcp \
+  --ca-file /path/to/ephemeral-test-ca.pem \
+  --method tools/list --requests 200 --concurrency 4 \
+  > mcp-list-baseline.json
+python3 scripts/measure_jvm_mcp_load.py \
+  --url https://localhost:8443/mcp \
+  --ca-file /path/to/ephemeral-test-ca.pem \
+  --method tools/call --tool sample_tool \
+  --requests 200 --concurrency 4 \
+  > mcp-call-baseline.json
+unset CLEVER_MCP_BENCH_TOKEN
+```
+
+**Safety bounds:** explicit loopback `https://.../mcp` only; 1–1,000
+requests, 1–16 workers, 0.2–10-second per-request timeout, at most 1 MiB
+of response per call. Only an existing Tool with harmless empty-object
+arguments is supported; never load test mutation, payment, account or
+production Tools. Client-side success requires HTTP 200, correlated
+JSON-RPC and a valid `tools/list` or `tools/call` result. Non-200,
+malformed response, MCP error and transport errors count as failures.
+The process exits nonzero if any request failed while **still emitting**
+the machine-readable sample.
+
+The sample gives p50/p95/p99, throughput and error counts **only for this
+single-client-machine loopback scenario**. It does not measure two-host
+placement, full end-user Tool workload, GC/SQL resource usage, sustained
+soak, availability budget, or SLO acceptance. The human release owner
+must choose thresholds and production-representative staging topology
+*before* using data for [GA acceptance #86](https://github.com/funky-eyes/clever/issues/86).
+
+Contract regressions:
+
+```bash
+python3 -m unittest discover -s scripts/tests -p 'test_jvm_mcp_load_evidence.py' -v
+```
