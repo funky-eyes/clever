@@ -23,14 +23,18 @@ before making a public GA claim. The authoritative changing acceptance state is
 | OIDC/SSO/mTLS and other integrations | OIDC issuer and audience are absent unless configured; when OIDC is configured, JIT provisioning defaults true. Decide the supported paths and required security tests explicitly. Unreviewed integrations must not be advertised as generally supported. |
 | Out of scope for initial JVM GA | AOT/Native Image binaries, blanket ContextForge parity, guaranteed cross-semver upgrade or downgrade/automatic rollback, and unmeasured production capacity/availability. |
 
-**OIDC ID Token compatibility:** When OIDC is enabled, a signed ID Token with
-more than one `aud` value must carry an `azp` that exactly matches the
-configured `CLEVER_OIDC_AUDIENCE`. If `azp` is present on a single-audience
-token it must also match. This is a fail-closed relying-party binding check;
-identity providers issuing multi-audience ID Tokens without `azp` need a
-correctly bound token before they can authenticate. Test the actual IdP
-configuration during product/security approval; no OIDC default is enabled
-by this compatibility change.
+**External OIDC Bearer JWT compatibility (proposed, not yet approved):** When
+OIDC is configured, `AuthService` may pass an externally supplied Bearer JWT to
+`OidcAuthenticator` after local JWT verification fails. This path does **not**
+currently distinguish an OIDC ID Token from an OAuth JWT access token. The
+proposed fail-closed relying-party policy requires a multi-value `aud` to have
+an `azp` equal to `CLEVER_OIDC_AUDIENCE`, and requires any present `azp` to
+match even with a single audience. This is a stricter Clever policy, **not**
+an unconditional OIDC Core MUST. Existing signed multi-audience Bearer tokens
+without a matching `azp` may stop authenticating. Keep this change in Draft
+until product/security owners define supported token profiles and validate
+actual IdP-issued tokens end to end; a green signed-JWT unit test alone does
+not establish deployment compatibility. OIDC remains opt-in.
 
 ### Release-scope sign-off, before public promotion
 
