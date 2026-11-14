@@ -49,14 +49,16 @@ def request_payload(method: str, request_id: int, tool: str | None) -> bytes:
         raise McpLoadError("only tools/list or tools/call can be measured")
     if not isinstance(request_id, int) or request_id < 1:
         raise McpLoadError("request id must be positive")
-    params = {} if method == "tools/list" else {
-        "name": tool,
-        "arguments": {},
+    # Every request, including tools/list, must carry MCP 2026-07-28
+    # protocol metadata. The server rejects an empty params object.
+    params = {
         "_meta": {
             "io.modelcontextprotocol/protocolVersion": PROTOCOL,
             "io.modelcontextprotocol/clientCapabilities": {},
         },
     }
+    if method == "tools/call":
+        params.update({"name": tool, "arguments": {}})
     if method == "tools/call" and (not tool or len(tool) > 128
                                    or not all(c.isascii() and (c.isalnum() or c in "_-.")
                                                for c in tool)):
@@ -104,7 +106,7 @@ def send_once(host: str, port: int, context: ssl.SSLContext, token: str,
                      headers={
                          "Authorization": "Bearer " + token,
                          "Content-Type": "application/json",
-                         "Accept": "application/json",
+                         "Accept": "application/json, text/event-stream",
                          "MCP-Protocol-Version": PROTOCOL,
                          "MCP-Method": method,
                          **({"MCP-Name": tool} if method == "tools/call" else {}),
