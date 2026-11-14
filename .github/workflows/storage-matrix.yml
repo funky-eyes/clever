@@ -161,3 +161,24 @@ jobs:
           test -s "$jar"
           python3 scripts/smoke_jvm_multi_replica.py --jar "$jar"
           echo "Two JVM processes with shared MySQL: bounded crash/restart, authenticated MCP and Session revocation PASS (not soak)" >> "$GITHUB_STEP_SUMMARY"
+
+      # Bounded SQL connection-loss injection: only the disposable HA schema
+      # is affected; two real JVM processes must reconnect, preserve MCP
+      # authorization and reject a revoked cross-replica JWT Session.
+      # This does NOT simulate a MySQL server outage or an HA load/soak.
+      - name: Verify dual JVM recovery after scoped MySQL session termination
+        env:
+          CLEVER_DB_PASSWORD: clever
+          CLEVER_BOOTSTRAP_ADMIN_USERNAME: release_smoke_admin
+          CLEVER_TLS_CERT: ${{ runner.temp }}/clever-jvm-http3.crt
+          CLEVER_TLS_KEY: ${{ runner.temp }}/clever-jvm-http3.key
+        run: |
+          set -euo pipefail
+          docker exec "${{ job.services.mysql.id }}" mysql -uroot -pclever -e \
+            'DROP DATABASE IF EXISTS clever_jvm_ha_matrix; CREATE DATABASE clever_jvm_ha_matrix'
+          version=$(mvn -q -Dstyle.color=never -DforceStdout help:evaluate -Dexpression=project.version)
+          jar="core/target/clever-core-$version.jar"
+          test -s "$jar"
+          python3 scripts/smoke_jvm_mysql_connection_recovery.py \
+            --jar "$jar" --mysql-container "${{ job.services.mysql.id }}"
+          echo "JVM SQL connection-loss recovery: scoped CI MySQL sessions terminated, both replicas reconnected with MCP authorization and cross-node revocation (not DB outage or soak)" >> "$GITHUB_STEP_SUMMARY"
