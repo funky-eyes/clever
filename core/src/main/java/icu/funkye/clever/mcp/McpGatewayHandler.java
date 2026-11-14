@@ -18,6 +18,8 @@ import icu.funkye.clever.tasks.TaskCapability;
 
 public final class McpGatewayHandler implements GatewayHandler {
     public static final String PROTOCOL_VERSION = "2026-07-28";
+    // Keep in sync with the four Maven reactor POMs when cutting a new JVM candidate.
+    static final String SERVER_VERSION = "0.3.41";
     private static final int CACHE_TTL_MS = 0;
     private static final int PLUGIN_POLICY_DENIED = -32004;
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -237,7 +239,7 @@ public final class McpGatewayHandler implements GatewayHandler {
         result.put("cacheScope", "private");
         ObjectNode serverInfo = result.withObject("_meta").withObject("io.modelcontextprotocol/serverInfo");
         serverInfo.put("name", "clever");
-        serverInfo.put("version", "0.3.0-SNAPSHOT");
+        serverInfo.put("version", SERVER_VERSION);
         McpResultSemantics.validateResultMeta(result);
         McpResultSemantics.validateCacheableResult("server/discover", result);
         McpResultSemantics.validateMethodResultShape("server/discover", result);
@@ -316,7 +318,7 @@ public final class McpGatewayHandler implements GatewayHandler {
         ObjectNode meta = object.withObject("_meta");
         ObjectNode serverInfo = meta.putObject("io.modelcontextprotocol/serverInfo");
         serverInfo.put("name", "clever");
-        serverInfo.put("version", "0.3.0-SNAPSHOT");
+        serverInfo.put("version", SERVER_VERSION);
     }
 
     private static GatewayResponse unauthorized(String message) {
