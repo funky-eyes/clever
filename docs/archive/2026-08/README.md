@@ -4,13 +4,16 @@ This folder consolidates the checkpoint and recovery notes that previously appea
 
 **Preservation:** all moved records use their **exact original Git blob SHA**, including the tracked-diff `.patch` files. Moves do not imply that an old claim remains correct on today's source. Some old relative Markdown links and shell paths assume their original layout and are intentionally not edited.
 
-## What is here
+## Old-to-new locations (all 42 files)
 
-- `DEV_PROGRESS_20260826*`, `DEV_PROGRESS_20260827*`, `DEV_PROGRESS_20260828*` — incremental dated feature milestones; `CURRENT` in a filename meant **current in August**, not current now.
-- `CURRENT_STATE_20260827.md`, `CHECKPOINT.md`, `RECOVERY_NOTE.md` and `SESSION_DELTA_NOT_MATERIALIZED.md` — old source/recovery boundaries.
-- `DEV_CHECKPOINT_20260830_0334.md` — historical 0.3.34 gRPC/AppBridge checkpoint, previously stored in `docs/`.
-- [checkpoint-notes](checkpoint-notes/) — old status/inventory and tracked diffs.
-- [recovery-notes](recovery-notes/) — old source restoration status, inventories and diffs.
+| Old location | New location | Count |
+| --- | --- | ---: |
+| Root: `DEV_PROGRESS_*`, `CURRENT_STATE_*`, `CHECKPOINT.md`, `RECOVERY_NOTE.md`, `SESSION_DELTA_NOT_MATERIALIZED.md` | This folder, with the **same filenames** | 27 |
+| `docs/DEV_CHECKPOINT_20260830_0334.md` | `DEV_CHECKPOINT_20260830_0334.md` here | 1 |
+| `checkpoint-notes/*` | [checkpoint-notes/](checkpoint-notes/) | 7 |
+| `recovery-notes/*` | [recovery-notes/](recovery-notes/) | 7 |
+
+The `DEV_PROGRESS_20260826*`–`DEV_PROGRESS_20260828*` series captures incremental feature milestones; `CURRENT` meant *current in August 2026*, not current today. The former `docs/DEV_CHECKPOINT_20260830_0334.md` describes a historical gRPC/AppBridge checkpoint, not a current feature backlog. The other files contain historical Git status, restore evidence and original patches.
 
 ## How to interpret
 
