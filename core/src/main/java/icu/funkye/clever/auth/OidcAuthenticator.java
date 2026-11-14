@@ -111,9 +111,9 @@ public final class OidcAuthenticator {
             if (claims == null || !claims.isObject()) throw new AuthenticationException("Malformed OIDC JWT claims");
             if (!issuer.orElseThrow().equals(requiredText(claims, "iss"))) throw new AuthenticationException("Invalid OIDC issuer");
             if (!hasAudience(claims.get("aud"), audience.orElseThrow())) throw new AuthenticationException("Invalid OIDC audience");
-            // OIDC Core 1.0 section 3.1.3.7: when the ID Token has multiple audiences,
-            // azp must identify this client. If azp is present on a single-audience token,
-            // it must also match. Never accept a signed multi-client token intended for a different RP.
+            // Conservative RP policy based on OIDC Core 1.0 section 3.1.3.7 (SHOULD):
+            // require azp for multiple audiences and match this client's configured audience
+            // whenever azp is present. Reject tokens explicitly authorized for another client.
             requireAuthorizedParty(claims.get("aud"), claims.get("azp"), audience.orElseThrow());
             String subject = requiredText(claims, "sub");
             long exp = requiredIntegral(claims, "exp");
