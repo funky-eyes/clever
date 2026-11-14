@@ -5,6 +5,40 @@ The independent `JVM Release Candidate` and original `Release Candidate` workflo
 
 **UI scope:** The current console exposes interactive login, bearer credentials and Gateway management. Migrating all of these widgets to Ant Design does not imply that every backend MCP/OAuth/A2A/Plugin API has a corresponding graphical page. Other management capabilities remain API-first until explicitly implemented and accepted.
 
+## Proposed first JVM GA feature boundary (review required)
+
+This is a **release-scope proposal**, not an approved compatibility guarantee or
+proof that every branch is secure. Product and security owners must approve the
+final enabled/disabled list and verify the shipped **effective** configuration
+before making a public GA claim. The authoritative changing acceptance state is
+[GA ledger #72](https://github.com/funky-eyes/clever/issues/72).
+
+| Category | Proposed first JVM GA commitment / action |
+| --- | --- |
+| Core runtime | Java 25 shaded JVM distribution; authenticated Netty/MCP 2026-07-28 Tool discovery and calls, documented Local/Federated/OpenAPI examples, current RBAC/Workload checks, and JDBC on PostgreSQL/MySQL. Evidence must be tied to the **final** release SHA, not this provisional statement. |
+| Operations | Exact-candidate startup, package/provenance, real SQL migration, JWT revocation, bounded two-JVM failure recovery and **documented** backup/upgrade limits. Multi-host load/soak and release-owner SLO acceptance remain blocked by [#86](https://github.com/funky-eyes/clever/issues/86). |
+| Console | Login and Gateway administration that is actually implemented/tested. Unimplemented backend-feature pages remain API-first; complete ContextForge UI parity is **not** promised. |
+| Explicit optional features | `CLEVER_DIRECT_PROXY_ENABLED`, `CLEVER_DIRECT_PROXY_TASKS_ENABLED`, `CLEVER_DIRECT_PROXY_MRTR_ENABLED` and `CLEVER_MCP_APPS_ENABLED` default **false** in code. MRTR does not activate merely because its SQL table exists. Rate limiting also defaults off; external MCP plugins require explicit JSON configuration. Do not silently expand the GA promise by enabling these. |
+| OAuth/DCR feature decision | **Do not call these default-off.** `CleverConfig.fromSystem()` currently defaults `CLEVER_OAUTH_DISCOVERY_ENABLED=true`, `CLEVER_OAUTH_PROTECTED_RESOURCE_METADATA_ENABLED=true`, `CLEVER_DCR_ENABLED=true`, and `CLEVER_DCR_AUTO_REGISTER_ON_MISSING_CREDENTIALS=true`. Runtime availability may depend on further configuration. Owners must either (a) explicitly include and verify the relevant OAuth/DCR paths, or (b) choose and test explicit off-values in the effective release deployment configuration. Do **not** change production defaults without reviewing compatibility/security impacts. |
+| OIDC/SSO/mTLS and other integrations | OIDC issuer and audience are absent unless configured; when OIDC is configured, JIT provisioning defaults true. Decide the supported paths and required security tests explicitly. Unreviewed integrations must not be advertised as generally supported. |
+| Out of scope for initial JVM GA | AOT/Native Image binaries, blanket ContextForge parity, guaranteed cross-semver upgrade or downgrade/automatic rollback, and unmeasured production capacity/availability. |
+
+### Release-scope sign-off, before public promotion
+
+1. Product/security owners confirm the exact supported APIs, protocols,
+   opt-in paths and exceptions; write down the **actual active environment
+   values**, not only the defaults of individual settings classes.
+2. Re-run authenticated positive and negative-path tests for every
+   **enabled** externally exposed OAuth/DCR/SSO/mTLS/Plugin/Direct Proxy path;
+   if excluded, verify its explicit off-configuration and absence from the
+   advertised user-facing scope. Never claim exclusion solely from this table.
+3. Keep durable MySQL/PostgreSQL and JVM first. Approve [#86](https://github.com/funky-eyes/clever/issues/86)
+   load/soak evidence and [#85](https://github.com/funky-eyes/clever/issues/85)
+   LICENSE/NOTICE/third-party attributions separately.
+4. After any code, example or document changes, validate a new exact tree,
+   both automatic workflows and the **new** independent JVM RC before GA;
+   the older Draft RC cannot be promoted on behalf of a different source tree.
+
 ## Prerequisites
 
 1. Migrate the existing management console fully to Ant Design **6.6.5**.
