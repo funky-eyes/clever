@@ -69,8 +69,8 @@ class TwoReplicaContracts(unittest.TestCase):
         self.assertLess(first, second)
         self.assertEqual(workflow.count("python3 scripts/smoke_jvm_multi_replica.py"), 1)
         self.assertIn("clever_jvm_ha_matrix", workflow)
-        self.assertNotIn("native-image", workflow.lower().split(
-            "Verify real JVM replica failover and cross-node session revocation", 1)[1])
+        self.assertNotIn("native-image", workflow.split(
+            "Verify real JVM replica failover and cross-node session revocation", 1)[1].lower())
 
     def test_tool_fixture_returns_expected_source(self):
         self.assertEqual(ha.VERSION, "2026-07-28")
