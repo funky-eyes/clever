@@ -91,7 +91,7 @@ class OidcAuthorizedPartyBindingTest {
                     audiences(CLIENT_ID),
                     JSON.createObjectNode().put("client", CLIENT_ID)
             }) {
-                assertThatThrownBy(() -> auth.verify(token(signingKey, issuer,
+                assertThatThrownBy(() -> auth.verify(tokenWithAzpNode(signingKey, issuer,
                         audiences(CLIENT_ID, OTHER_CLIENT), invalidAzp)))
                         .isInstanceOf(AuthenticationException.class).hasMessageContaining("azp");
             }
@@ -123,13 +123,13 @@ class OidcAuthorizedPartyBindingTest {
 
     private static String token(KeyPair signingKey, String issuer,
                                 com.fasterxml.jackson.databind.JsonNode audience, String azp) throws Exception {
-        return token(signingKey, issuer, audience,
+        return tokenWithAzpNode(signingKey, issuer, audience,
                 azp == null ? null : JSON.getNodeFactory().textNode(azp));
     }
 
-    private static String token(KeyPair signingKey, String issuer,
-                                com.fasterxml.jackson.databind.JsonNode audience,
-                                com.fasterxml.jackson.databind.JsonNode azp) throws Exception {
+    private static String tokenWithAzpNode(KeyPair signingKey, String issuer,
+                                           com.fasterxml.jackson.databind.JsonNode audience,
+                                           com.fasterxml.jackson.databind.JsonNode azp) throws Exception {
         ObjectNode header = JSON.createObjectNode();
         header.put("alg", "RS256");
         header.put("kid", "azp-test-key");
