@@ -56,6 +56,10 @@ class AuthenticatedMcpLoadTest(unittest.TestCase):
             (200, "application/json", body(9, {"content": [], "isError": True}), "tools/call"),
             (200, "application/json", b"not-json", "tools/list"),
             (200, "application/json", b"[]" , "tools/list"),
+            (200, "x-application/json", body(9, {"tools": []}), "tools/list"),
+            (200, "application/json", b'{"jsonrpc":"2.0","id":9,"id":9,"result":{"tools":[]}}', "tools/list"),
+            (200, "application/json", b'{"jsonrpc":"2.0","id":9,"result":{"tools":[],"tools":[]}}', "tools/list"),
+            (200, "application/json", b'{"jsonrpc":"2.0","id":9,"result":{"tools":NaN}}', "tools/list"),
         ):
             with self.subTest(status=status, method=method, raw=raw):
                 self.assertFalse(probe.validate_response(status, mime, raw, 9, method))
