@@ -23,6 +23,7 @@ import time
 from urllib import error, request
 
 from smoke_session_auth import SessionHttpsClient, SESSION_TOKEN
+from measure_jvm_mcp_load import measure as measure_mcp
 from smoke_jvm_restart import strict_json
 from verify_native_smoke_response import check_response
 
@@ -210,6 +211,15 @@ def run(jar: Path) -> None:
             check_response(body, "tool-create", status, expected_name=name)
             inspect(b, token, name)
             mcp_call(base(PORTS[1]), token, ca, name)
+            # Check the manual MCP measurement client against a real JVM before
+            # treating its metrics as meaningful. Two low-rate calls per method
+            # here are a protocol smoke, never load/soak or capacity evidence.
+            for method, sampled_tool in (("tools/list", None), ("tools/call", name)):
+                report = measure_mcp(
+                    base(PORTS[1]) + "/mcp", token, method, sampled_tool,
+                    requests=2, concurrency=1, timeout=8, ca_file=ca)
+                if report["errors"] != 0 or report["status_counts"] != {"200": 2}:
+                    raise HaFailure("authenticated MCP measurement protocol smoke failed")
             shutdown(procs[0], force=True)
             if procs[0].returncode != -signal.SIGKILL:
                 raise HaFailure("faulted replica did not exit via SIGKILL")

@@ -28,7 +28,10 @@ class AuthenticatedMcpLoadTest(unittest.TestCase):
     def test_request_payload_is_bounded_and_synthetic(self):
         listing = json.loads(probe.request_payload("tools/list", 2, None))
         self.assertEqual(listing["method"], "tools/list")
-        self.assertEqual(listing["params"], {})
+        self.assertEqual(listing["params"]["_meta"][
+            "io.modelcontextprotocol/protocolVersion"], "2026-07-28")
+        self.assertEqual(listing["params"]["_meta"][
+            "io.modelcontextprotocol/clientCapabilities"], {})
         call = json.loads(probe.request_payload("tools/call", 3, "sample_tool"))
         self.assertEqual(call["params"]["name"], "sample_tool")
         self.assertEqual(call["params"]["arguments"], {})
@@ -39,6 +42,46 @@ class AuthenticatedMcpLoadTest(unittest.TestCase):
                 probe.request_payload("tools/call", 1, name)
         with self.assertRaises(probe.McpLoadError):
             probe.request_payload("tasks/list", 1, None)
+
+    def test_http_request_has_dual_accept_and_correlated_metadata(self):
+        class Response:
+            status = 200
+
+            def getheader(self, name, default=""):
+                return "application/json" if name == "content-type" else default
+
+            def read(self, _):
+                return b'{"jsonrpc":"2.0","id":7,"result":{"tools":[]}}'
+
+        class Connection:
+            headers = None
+            body = None
+
+            def request(self, method, path, body, headers):
+                self.headers = headers
+                self.body = json.loads(body)
+                self.method = method
+                self.path = path
+
+            def getresponse(self):
+                return Response()
+
+            def close(self):
+                pass
+
+        connection = Connection()
+        with patch.object(probe.http.client, "HTTPSConnection", return_value=connection):
+            status, _, error = probe.send_once("127.0.0.1", 8443, object(),
+                                                "test-token", "tools/list", None, 7, 1)
+        self.assertEqual((status, error), (200, None))
+        self.assertEqual((connection.method, connection.path), ("POST", "/mcp"))
+        self.assertEqual(connection.headers["Accept"], "application/json, text/event-stream")
+        self.assertEqual(connection.headers["MCP-Protocol-Version"], "2026-07-28")
+        self.assertEqual(connection.headers["MCP-Method"], "tools/list")
+        self.assertEqual(connection.body["params"]["_meta"][
+            "io.modelcontextprotocol/protocolVersion"], "2026-07-28")
+        self.assertEqual(connection.body["params"]["_meta"][
+            "io.modelcontextprotocol/clientCapabilities"], {})
 
     def test_response_requires_correlated_jsonrpc_success(self):
         def body(request_id, result):
