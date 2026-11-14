@@ -1,5 +1,7 @@
 # Clever vs. ContextForge v1.0.11 — non-MCP-protocol capability audit
 
+> **Historical audit, not live GA scope (reviewed 2026-10-12).** All implemented/partial/CI-pending entries refer to the inspected source baseline below; later PRs, including Direct Proxy MRTR and newer cross-replica acceptance, may have changed behavior. Check [mainline scope](development/MAINLINE.md), [architecture](architecture/OVERVIEW.md) and [GA ledger #72](https://github.com/funky-eyes/clever/issues/72) before planning work. Do not automatically turn every parity gap into a release blocker.
+
 **Audit date:** 2026-10-12. **Upstream released baseline:** [ContextForge v1.0.11](https://github.com/IBM/mcp-context-forge/releases/tag/v1.0.11), published 2026-09-28. **Clever inspected baseline:** PR #54, `61a1f3566ddd2b5e3e103f10132c7f6bb7079f1c` and its existing [v1.0.8 matrix](./CONTEXTFORGE_V1_0_8_BASELINE.md). This audit is not a promise of complete compatibility.
 
 ## Scope and rules
