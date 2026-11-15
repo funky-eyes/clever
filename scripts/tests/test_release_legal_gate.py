@@ -147,6 +147,26 @@ class ReleaseLegalGateTest(unittest.TestCase):
             verify(self.root, [path], self.approved, True)
 
 
+class ProjectApacheLicenseContractTest(unittest.TestCase):
+    def test_project_uses_full_apache2_license_and_independent_notice(self):
+        repo = Path(__file__).resolve().parents[2]
+        license_text = (repo / "LICENSE").read_text()
+        notice_text = (repo / "NOTICE").read_text()
+        pom_text = (repo / "pom.xml").read_text()
+        self.assertGreater(len(license_text), 11000)
+        self.assertIn("Apache License", license_text)
+        self.assertIn("Version 2.0, January 2004", license_text)
+        self.assertIn("TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION",
+                      license_text)
+        self.assertIn("APPENDIX: How to apply the Apache License to your work.",
+                      license_text)
+        self.assertIn("Clever", notice_text)
+        self.assertIn("Copyright 2026 Clever contributors", notice_text)
+        self.assertIn("not an Apache Software Foundation project", notice_text)
+        self.assertNotIn("Copyright 2026 The Apache Software Foundation", notice_text)
+        self.assertIn("<name>Apache License, Version 2.0</name>", pom_text)
+
+
 class LegalWorkflowContractTest(unittest.TestCase):
     def test_both_rc_workflows_verify_source_license_bytes_before_draft(self):
         repo = Path(__file__).resolve().parents[2]
