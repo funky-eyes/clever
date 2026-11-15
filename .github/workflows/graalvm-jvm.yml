@@ -107,7 +107,9 @@ jobs:
       - name: Reconcile real Shade legal collisions with source JARs
         run: |
           set -euo pipefail
-          jar="core/target/clever-core-0.3.41.jar"
+          jars=(core/target/clever-core-*.jar)
+          [[ ${#jars[@]} -eq 1 ]]
+          jar="${jars[0]}"
           test -s "$jar"
           python3 scripts/audit_maven_shade_overlaps.py \
             --build-log "$RUNNER_TEMP/clever-pr-package.log" \
