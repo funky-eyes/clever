@@ -7,9 +7,11 @@ changing MCP, authentication, management, or Virtual Server services.
 ## PostgreSQL (preferred JVM GA production backend)
 
 For the initial JVM GA deployment, use a real PostgreSQL server, not the
-zero-configuration development H2 file. The distributed
-`conf/clever.env.example` selects PostgreSQL and must be copied to a private
-`conf/clever.env` with an operator-managed password or secrets provider.
+zero-configuration development H2 file. The distributed `bin/clever` launcher also defaults to PostgreSQL
+(`localhost:5432/clever`) even before a private `conf/clever.env` is
+installed. The example selects the same PostgreSQL profile; copy it
+to a private `conf/clever.env` and provide a real database URL and
+operator-managed password or secrets provider.
 
 ```sh
 export CLEVER_STORAGE_BACKEND=jdbc
