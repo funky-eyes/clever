@@ -1,7 +1,5 @@
 """Offline report verifier contracts: no network, no credentials."""
-import copy
 import json
-import math
 import sys
 import tempfile
 import unittest
@@ -70,6 +68,13 @@ class McpEvidenceVerifierTest(unittest.TestCase):
             with self.subTest(change=changes.index(change)), self.assertRaises(
                     verifier.EvidenceError):
                 verifier.audit_report(report)
+
+    def test_http_200_invalid_mcp_response_counts_as_error(self):
+        report = good_report()
+        for host in report["hosts"]:
+            host["samples"][2]["status"] = 200
+            host["status_counts"] = {"200": 3}
+        self.assertEqual(verifier.audit_report(report)["errors"], 2)
 
     def test_file_rejects_duplicate_members_nonfinite_and_truncated_samples(self):
         with tempfile.TemporaryDirectory() as folder:
