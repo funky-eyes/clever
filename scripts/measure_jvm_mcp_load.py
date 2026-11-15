@@ -133,7 +133,8 @@ def send_once(host: str, port: int, context: ssl.SSLContext, token: str,
 
 def measure(url: str, token: str, method: str, tool: str | None,
             requests: int, concurrency: int, timeout: float,
-            ca_file: str | None, approved_host: str | None = None) -> dict:
+            ca_file: str | None, approved_host: str | None = None,
+            include_samples: bool = False) -> dict:
     host, port = validate_endpoint(url, approved_host)
     request_payload(method, 1, tool)
     if (not isinstance(requests, int) or not 1 <= requests <= MAX_REQUESTS
@@ -146,9 +147,12 @@ def measure(url: str, token: str, method: str, tool: str | None,
     context = ssl.create_default_context(cafile=ca_file)
     started = time.perf_counter()
     with ThreadPoolExecutor(max_workers=concurrency) as pool:
-        tasks = [pool.submit(send_once, host, port, context, token, method, tool,
-                             i + 1, timeout) for i in range(requests)]
-        results = [future.result() for future in as_completed(tasks)]
+        tasks = {pool.submit(send_once, host, port, context, token, method, tool,
+                             i + 1, timeout): i + 1 for i in range(requests)}
+        completed = [(tasks[future], future.result()) for future in as_completed(tasks)]
+    # Completion order is inherently nondeterministic. Retain request IDs so
+    # auditors can reproduce statistics without leaking tokens or body data.
+    results = [result for _, result in completed]
     elapsed = max(time.perf_counter() - started, 1e-9)
     latencies = [ms for _, ms, _ in results]
     statuses: dict[str, int] = {}
@@ -158,7 +162,7 @@ def measure(url: str, token: str, method: str, tool: str | None,
         statuses[key] = statuses.get(key, 0) + 1
         if reason is not None:
             errors += 1
-    return {
+    report = {
         "kind": ("bounded_authenticated_staging_mcp_v1" if approved_host
                  else "bounded_authenticated_loopback_mcp_v1"),
         "endpoint": f"https://{host}:{port}/mcp",
@@ -184,6 +188,15 @@ def measure(url: str, token: str, method: str, tool: str | None,
             "failure samples included in latency; check errors separately",
         ],
     }
+    if include_samples:
+        report["samples"] = [
+            {"request_id": request_id,
+             "status": status,
+             "latency_ms": round(latency, 3),
+             "error_kind": reason}
+            for request_id, (status, latency, reason) in sorted(completed)
+        ]
+    return report
 
 
 def main() -> int:
@@ -195,11 +208,14 @@ def main() -> int:
     p.add_argument("--concurrency", type=int, default=4)
     p.add_argument("--timeout", type=float, default=3.0)
     p.add_argument("--ca-file", help="CA cert for local HTTPS; verification never disabled")
+    p.add_argument("--include-samples", action="store_true",
+                   help="include bounded per-request latency/status samples without token or body")
     a = p.parse_args()
     try:
         token = os.environ.get("CLEVER_MCP_BENCH_TOKEN", "")
         result = measure(a.url, token, a.method, a.tool,
-                         a.requests, a.concurrency, a.timeout, a.ca_file)
+                         a.requests, a.concurrency, a.timeout, a.ca_file,
+                         include_samples=a.include_samples)
         print(json.dumps(result, sort_keys=True, separators=(",", ":")))
         return 0 if result["errors"] == 0 else 2
     except (McpLoadError, ValueError, OSError) as exc:
