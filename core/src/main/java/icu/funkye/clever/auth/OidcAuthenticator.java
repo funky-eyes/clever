@@ -178,6 +178,11 @@ public final class OidcAuthenticator {
                 String kid = optionalText(key, "kid");
                 String n = optionalText(key, "n"); String e = optionalText(key, "e");
                 if (kid == null || n == null || e == null) continue;
+                // A kid must identify exactly one verification key within this JWKS.
+                // Last-wins would make verification depend on provider key ordering.
+                if (parsed.containsKey(kid)) {
+                    throw new AuthenticationException("OIDC JWKS contains duplicate signing key ids");
+                }
                 parsed.put(kid, rsaKey(n, e));
             }
             if (parsed.isEmpty()) throw new AuthenticationException("OIDC JWKS contains no usable RS256 keys");
