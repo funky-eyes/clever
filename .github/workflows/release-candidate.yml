@@ -144,7 +144,11 @@ jobs:
           test -s "$driver"
           jars=(core/target/clever-core-*.jar)
           [[ ${#jars[@]} -eq 1 ]]
-          if jar tf "${jars[0]}" | grep -Eq '^com/mysql/cj/|^META-INF/maven/com.mysql/mysql-connector-j/'; then
+          # Do not use grep -q in a pipefail pipeline: an early SIGPIPE
+          # could mask a positive match in a large shaded JAR.
+          entries="$RUNNER_TEMP/clever-mysql-boundary-entries.txt"
+          jar tf "${jars[0]}" > "$entries"
+          if grep -Eq '^com/mysql/cj/|^META-INF/maven/com.mysql/mysql-connector-j/' "$entries"; then
             echo "MySQL Connector/J must not be redistributed in the Clever JVM JAR" >&2
             exit 1
           fi
