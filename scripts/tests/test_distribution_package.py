@@ -180,6 +180,48 @@ class DualDistributionTest(unittest.TestCase):
         self.assertEqual([str(base), "hello"], res.stdout.splitlines())
         self.assertEqual(0, res.returncode, res.stderr)
 
+    def test_copied_ga_template_explicitly_disables_optional_oauth_dcr_features(self):
+        # The Java defaults deliberately remain unchanged; the operator must
+        # copy the distributed example for this core-only deployment profile.
+        settings = (
+            "CLEVER_OAUTH_DISCOVERY_ENABLED",
+            "CLEVER_OAUTH_PROTECTED_RESOURCE_METADATA_ENABLED",
+            "CLEVER_DCR_ENABLED",
+            "CLEVER_DCR_AUTO_REGISTER_ON_MISSING_CREDENTIALS",
+            "CLEVER_OIDC_JIT_PROVISIONING",
+            "CLEVER_DIRECT_PROXY_ENABLED",
+            "CLEVER_DIRECT_PROXY_TASKS_ENABLED",
+            "CLEVER_DIRECT_PROXY_MRTR_ENABLED",
+            "CLEVER_MCP_APPS_ENABLED",
+        )
+        example = (ROOT / "distribution/conf/clever.env.example").read_text()
+        for name in settings:
+            self.assertEqual(example.count(name + "=false"), 1)
+        self.assertIn("CLEVER_AUTH_REQUIRED=true", example)
+        base = self.root / "profile install"
+        for d in ("bin", "conf", "meta"):
+            (base / d).mkdir(parents=True)
+        launcher = base / "bin/clever"
+        launcher.write_bytes((ROOT / "distribution/bin/clever").read_bytes())
+        launcher.chmod(0o755)
+        (base / "meta/runtime").write_text("aot\n")
+        config = base / "conf/clever.env"
+        config.write_text(example)
+        config.chmod(0o600)
+        native = base / "bin/clever-server"
+        checks = "\n".join("printenv " + name for name in (*settings, "CLEVER_AUTH_REQUIRED"))
+        native.write_text("#!/bin/sh\n" + checks + "\n")
+        native.chmod(0o755)
+        # Explicit values from the private env file override inherited defaults.
+        env = {**os.environ, **{name: "true" for name in settings}}
+        result = subprocess.run([str(launcher), "run"], env=env,
+                                capture_output=True, text=True, timeout=8)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        observed = dict(zip((*settings, "CLEVER_AUTH_REQUIRED"), result.stdout.splitlines(), strict=True))
+        for name in settings:
+            self.assertEqual(observed.get(name), "false", name)
+        self.assertEqual(observed.get("CLEVER_AUTH_REQUIRED"), "true")
+
     def test_launcher_requires_java25_from_selected_executable_but_not_for_aot(self):
         base = self.root / "jvm-version-guard"
         for directory in ("bin", "conf", "lib", "meta"):
