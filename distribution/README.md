@@ -140,23 +140,24 @@ acceptance, the archives and released SHA-256 manifests are verified again.
 
 **Standalone JVM JAR legal files:** The shaded JAR carries
 project-owned `META-INF/clever/LICENSE` and `META-INF/clever/NOTICE`
-byte-identical to the root source files. Maven Shade also aggregates
+plus `META-INF/clever/LICENSES/{Apache-2.0.txt,Anti-996-1.0.txt}`
+byte-identical to the corresponding source files. Maven Shade also aggregates
 conventional upstream `META-INF/NOTICE.TXT` inputs where present, but
 that mechanism does **not** cover every third-party dependency notice.
 
-**Project licensing and redistribution:** The proposed new project license is
-[Anti 996 License Version 1.0 (Draft)](../LICENSE), accompanied by [NOTICE](../NOTICE).
-This change requires verification of rights for all included contributions before
-any release. Earlier Apache-2.0 grants remain effective, with their license text
-preserved at [LICENSES/Apache-2.0.txt](../LICENSES/Apache-2.0.txt); the packager
-embeds and byte-verifies the same historical text in **both** JVM and AOT archives.
-See the [licensing policy](../docs/LICENSE_POLICY.md). Root `LICENSE` and `NOTICE` are
-included byte-identically in JVM/AOT archives; `--release-grade` checks their
-presence and `scripts/verify_release_legal.py --release-grade` checks archive-to-source
-integrity, **not** copyright clearance or license enforceability. Dependencies
-retain their own licenses and attributions: inspect the Maven/npm/native inventory
-and Shade collision audit before publication. Build a new exact-SHA candidate
-after any legal-file change; never repackage historical Draft candidate bytes.
+**Conjunctive project license:** Clever-owned material is licensed under
+`Apache-2.0 AND LicenseRef-Anti-996-1.0` — **both are mandatory, not alternatives**.
+The root [LICENSE](../LICENSE) states the combined grant; the complete texts
+are [Apache License 2.0](../LICENSES/Apache-2.0.txt) and
+[Anti 996 License 1.0 (Draft)](../LICENSES/Anti-996-1.0.txt).
+The [NOTICE](../NOTICE) and [licensing policy](../docs/LICENSE_POLICY.md)
+state the same scope. Both JVM and AOT archives include all four legal files
+byte-identically; `--release-grade` verifies their contents against checked-out
+source. The standalone JVM JAR also embeds both full texts. Third-party
+components retain their own licenses and attribution obligations: inspect
+Maven/npm/native inventory and Shade collision evidence before publication.
+Build a new exact-SHA candidate after any legal-file change and never repackage
+historical Draft candidate bytes.
 
 A successful JVM-only Release Candidate never authorizes AOT GA. AOT must
 also pass a fresh exact-SHA Native Image build and real Logback, QUIC/JNI,

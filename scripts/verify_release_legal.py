@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Fail-closed checks for project LICENSE/NOTICE source-to-archive integrity.
 
-The project maintainers select the upstream license by committing the exact
-LICENSE and NOTICE bytes. An independent external legal sign-off is not a
+The project maintainers select the conjunctive terms by committing the exact
+LICENSE and NOTICE bytes plus both complete texts referenced by LICENSE. An independent external legal sign-off is not a
 technical prerequisite. Third-party license/NOTICE compliance is separate.
 Optional expected digests can still pin reviewed bytes when supplied.
 """
