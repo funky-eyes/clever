@@ -4,7 +4,7 @@
 
 Clever 是基于 Java 25 / Netty 的 AI 与 MCP 网关，控制面由 JDBC 支持，数据面采用 MCP `2026-07-28` 协议。它面向类似 ContextForge 的网关场景设计，运行时不依赖 Redis。
 
-**发布状态：** `0.3.41` 源代码树仍是开发/发布候选基线，**尚未声明正式 GA**。JVM JAR 与 Native Image 必须分别针对精确候选构建产物完成独立验收；参见[当前状态](docs/CURRENT_STATE.md)和[发布与验证](docs/README.zh-CN.md)。
+**发布状态：** `0.3.41` 源代码树仍是开发/发布候选基线，**尚未声明正式 GA**。JVM JAR 与 Native Image 必须分别针对精确候选构建产物完成独立验收；参见[当前状态](docs/CURRENT_STATE.md)和[发布与验证](docs/README.zh-CN.md#发布与验证)。
 
 ## 快速开始
 
