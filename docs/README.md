@@ -1,6 +1,10 @@
 # Clever documentation
 
-This is the **single navigation entry point** for active project documentation. The repository root intentionally contains only `README.md` and `AGENTS.md` as maintained Markdown entry points. Old daily development notes, recovered-worktree inventories and patch dumps are summarized in [the historical archive](archive/development-history.md), not treated as current specifications.
+**Languages:** [English](README.md) | [简体中文](README.zh-CN.md) | [한국어](README.ko-KR.md) | [日本語](README.ja-JP.md)
+
+**Project overview:** [README](../README.md).
+
+This is the **single navigation entry point** for active project documentation. The repository root keeps `README.md`, its `README.<locale>.md` translations and `AGENTS.md` as maintained Markdown entry points. Old daily development notes, recovered-worktree inventories and patch dumps are summarized in [the historical archive](archive/development-history.md), not treated as current specifications.
 
 ## Read in this order
 
@@ -37,5 +41,6 @@ This is the **single navigation entry point** for active project documentation. 
 3. **One owner per fact.** Keep commands/config in CONFIGURATION, architecture in ARCHITECTURE, progress and evidence gaps in CURRENT_STATE, release gates in the corresponding runbooks. Link instead of copying paragraphs.
 4. **No dated progress-note sprawl.** Put historical summaries under `docs/archive/` and rely on Git history for old exact snapshots/patches. No new `DEV_PROGRESS_*`, `CHECKPOINT_*` or recovery Markdown at the root.
 5. **Keep docs reviewable.** Short sections, named source/test references, relative Markdown links, no credentials or environment-specific secrets. Prefer correcting the canonical page over adding a second conflicting page.
+6. **Keep README translations synchronized.** Maintain root `README.md` and `docs/README.md` navigation in English, Simplified Chinese, Korean and Japanese in the same PR. Preserve commands, version numbers, link targets and GA qualification. Translate the entry points, but link to the canonical English technical specifications instead of duplicating them.
 
 **Freshness:** CURRENT_STATE is an explicitly dated assessment of its cited source commit; it is not a live CI dashboard. For actual status, inspect the relevant workflow run on the exact candidate SHA and update the assessment when the baseline changes.
