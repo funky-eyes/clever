@@ -46,7 +46,7 @@ def validate_plan(url_a: str, url_b: str, host_a: str, host_b: str,
 def sample_pair(url_a: str, url_b: str, host_a: str, host_b: str, *,
                 approved: bool, token: str, method: str, tool: str | None,
                 requests: int, concurrency: int, timeout: float,
-                ca_file: str | None) -> dict:
+                ca_file: str | None, include_samples: bool = False) -> dict:
     validate_plan(url_a, url_b, host_a, host_b, approved, requests, concurrency)
     if not token or len(token) > 8192 or "\r" in token or "\n" in token:
         raise McpLoadError("invalid or missing synthetic credential")
@@ -55,10 +55,10 @@ def sample_pair(url_a: str, url_b: str, host_a: str, host_b: str, *,
     with ThreadPoolExecutor(max_workers=2) as executor:
         one = executor.submit(measure, url_a, token, method, tool,
                               requests, concurrency, timeout, ca_file,
-                              approved_host=host_a)
+                              approved_host=host_a, include_samples=include_samples)
         two = executor.submit(measure, url_b, token, method, tool,
                               requests, concurrency, timeout, ca_file,
-                              approved_host=host_b)
+                              approved_host=host_b, include_samples=include_samples)
         report_a = one.result()
         report_b = two.result()
     return {
@@ -91,6 +91,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--concurrency", type=int, default=4)
     parser.add_argument("--timeout", type=float, default=3.0)
     parser.add_argument("--ca-file", help="CA certificate; TLS verification cannot be disabled")
+    parser.add_argument("--include-samples", action="store_true",
+                        help="include up to 1000 redacted latency/status records per host")
     args = parser.parse_args(argv)
     try:
         result = sample_pair(
@@ -98,7 +100,8 @@ def main(argv: list[str] | None = None) -> int:
             approved=args.ack_isolated_staging,
             token=os.environ.get("CLEVER_MCP_BENCH_TOKEN", ""),
             method=args.method, tool=args.tool, requests=args.requests,
-            concurrency=args.concurrency, timeout=args.timeout, ca_file=args.ca_file)
+            concurrency=args.concurrency, timeout=args.timeout, ca_file=args.ca_file,
+            include_samples=args.include_samples)
         print(json.dumps(result, sort_keys=True, separators=(",", ":")))
         return 0 if result["total_errors"] == 0 else 2
     except (McpLoadError, ValueError, OSError) as exc:

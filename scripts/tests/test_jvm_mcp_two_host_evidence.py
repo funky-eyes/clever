@@ -48,7 +48,7 @@ class TwoHostEvidenceContracts(unittest.TestCase):
 
     def test_two_parallel_samples_preserve_host_identity_and_redact_token(self):
         def mocked_measure(url, token, method, tool, requests, concurrency, timeout,
-                           ca_file, approved_host=None):
+                           ca_file, approved_host=None, include_samples=False):
             self.assertEqual(token, "secret-synthetic-token")
             self.assertEqual(url.split("/")[2].split(":")[0], approved_host)
             self.assertEqual(method, "tools/list")
@@ -64,6 +64,25 @@ class TwoHostEvidenceContracts(unittest.TestCase):
         self.assertEqual(len(report["hosts"]), 2)
         self.assertEqual(set(x["endpoint"] for x in report["hosts"]), {A, B})
         self.assertNotIn("secret-synthetic-token", repr(report))
+
+    def test_opt_in_raw_samples_propagate_to_both_approved_hosts(self):
+        def mocked_measure(url, token, method, tool, requests, concurrency, timeout,
+                           ca_file, approved_host=None, include_samples=False):
+            self.assertTrue(include_samples)
+            self.assertIn(approved_host, ("jvm-a.staging.internal", "jvm-b.staging.internal"))
+            return {"endpoint": url, "errors": 0, "requests": requests,
+                    "samples": [{"request_id": 1, "status": 200,
+                                 "latency_ms": 1.25, "error_kind": None}]}
+        with patch.object(dual, "measure", side_effect=mocked_measure) as called:
+            report = dual.sample_pair(
+                A, B, "jvm-a.staging.internal", "jvm-b.staging.internal",
+                approved=True, token="synthetic-token", method="tools/list",
+                tool=None, requests=1, concurrency=1, timeout=2,
+                ca_file=None, include_samples=True)
+        self.assertEqual(called.call_count, 2)
+        self.assertEqual([x["samples"][0]["latency_ms"] for x in report["hosts"]],
+                         [1.25, 1.25])
+        self.assertNotIn("synthetic-token", repr(report))
 
     def test_missing_or_invalid_token_rejected_before_network(self):
         with patch.object(dual, "measure") as mocked:

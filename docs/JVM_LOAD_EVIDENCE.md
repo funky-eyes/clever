@@ -174,3 +174,51 @@ Run the no-network contract tests:
 ```bash
 python3 -m unittest discover -s scripts/tests -p 'test_jvm_mcp_two_host_evidence.py' -v
 ```
+
+## Optional per-request evidence for GA review
+
+For a bounded authenticated MCP run, pass `--include-samples` to either
+`measure_jvm_mcp_load.py` or `measure_jvm_mcp_two_host.py`. By default, the
+existing summary-only JSON shape is preserved; no per-request records are
+emitted. When explicitly enabled, each host report includes up to 1,000
+`samples` entries sorted by request ID:
+
+```json
+{"request_id":1,"status":200,"latency_ms":2.5,"error_kind":null}
+```
+
+The only allowed fields are synthetic request ID, HTTP status (or null
+on a transport error), client-observed elapsed milliseconds, and a fixed
+error category (`invalid_mcp_response` or `transport_error`). No
+Bearer token, response body, request arguments, headers or exception text
+is collected. Keep the resulting evidence private and follow staging
+data-retention rules.
+
+This makes per-host p50/p95/p99 and error totals independently
+recalculable from a small sample, and preserves failed requests in
+the latency distribution. Request IDs are correlation identifiers,
+**not** wall-clock timestamps. They cannot reconstruct the exact
+ordering of simultaneous completions, determine server queueing,
+or prove recovery time. The underlying client currently opens a new
+HTTPS connection for each request; throughput is therefore not a
+pooled-connection or HTTP/2 benchmark.
+
+Example (in the already-approved isolated staging environment):
+
+```bash
+python3 scripts/measure_jvm_mcp_two_host.py \
+  --url-a https://jvm-a.staging.internal:8443/mcp \
+  --url-b https://jvm-b.staging.internal:8443/mcp \
+  --approved-host-a jvm-a.staging.internal \
+  --approved-host-b jvm-b.staging.internal \
+  --ack-isolated-staging \
+  --ca-file /path/to/staging-ca.pem \
+  --method tools/list --requests 200 --concurrency 4 \
+  --include-samples > two-host-mcp-raw-evidence.json
+```
+
+The existing explicit authorization, endpoint allowlist, HTTPS,
+bounded concurrency, timeout and request count still apply.
+Neither raw samples nor a green CI status satisfy #86 without
+preapproved SLOs, physical topology proof, fault/soak evidence
+and independent release-owner review.

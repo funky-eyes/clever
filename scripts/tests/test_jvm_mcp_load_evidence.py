@@ -121,6 +121,35 @@ class AuthenticatedMcpLoadTest(unittest.TestCase):
             with self.subTest(k=k), self.assertRaises(probe.McpLoadError):
                 probe.measure(**{**options, k: v})
 
+    def test_opt_in_samples_preserve_request_identity_and_redact_data(self):
+        # The request results can complete out of order under concurrency.
+        # Stable request IDs, not completion order, identify independent samples.
+        with patch.object(probe.ssl, "create_default_context", return_value=object()), \
+             patch.object(probe, "send_once", side_effect=[
+                 (200, 1.0, None), (503, 8.0, "invalid_mcp_response"),
+                 (None, 12.0, "transport_error")
+             ]):
+            report = probe.measure("https://localhost:8443/mcp",
+                                   "secret-synthetic-credential", "tools/list", None,
+                                   3, 1, 1, None, include_samples=True)
+        self.assertEqual(report["requests"], 3)
+        self.assertEqual(report["errors"], 2)
+        self.assertEqual([sample["request_id"] for sample in report["samples"]], [1, 2, 3])
+        self.assertEqual(report["samples"], [
+            {"request_id": 1, "status": 200, "latency_ms": 1.0, "error_kind": None},
+            {"request_id": 2, "status": 503, "latency_ms": 8.0,
+             "error_kind": "invalid_mcp_response"},
+            {"request_id": 3, "status": None, "latency_ms": 12.0,
+             "error_kind": "transport_error"},
+        ])
+        self.assertNotIn("secret-synthetic-credential", json.dumps(report))
+        with patch.object(probe.ssl, "create_default_context", return_value=object()), \
+             patch.object(probe, "send_once", return_value=(200, 1.0, None)):
+            default_report = probe.measure("https://localhost:8443/mcp",
+                                           "secret-synthetic-credential", "tools/list", None,
+                                           1, 1, 1, None)
+        self.assertNotIn("samples", default_report)
+
     def test_metrics_and_error_reporting_with_mocked_loopback(self):
         with patch.object(probe.ssl, "create_default_context", return_value=object()), \
              patch.object(probe, "send_once", side_effect=[
