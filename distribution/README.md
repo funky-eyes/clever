@@ -60,8 +60,10 @@ CLEVER_DB_URL='jdbc:mysql://db.example:3306/clever?sslMode=REQUIRED'
 The launcher validates the real `libs/` directory (no symlinks or
 group/world write access), and accepts only readable, nonempty, regular
 `*.jar` entries at the top level. When at least one is present, it
-starts Java with a `lib/clever-core.jar:libs/*` classpath so the JVM
-automatically loads the driver through its existing JDBC mechanisms.
+starts Java with a classpath containing `lib/clever-core.jar` followed by
+the verified `libs/*.jar` files (in deterministic filename order), so JDBC
+can discover the driver through the standard JVM loading mechanism.
+It never passes an unchecked wildcard to the JVM.
 If `libs/` is empty, the default `java -jar` path is unchanged. No extra
 driver-specific configuration or dynamic classloader framework is needed.
 The older optional `CLEVER_MYSQL_DRIVER_JAR` environment override is kept
