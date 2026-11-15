@@ -67,8 +67,12 @@ PostgreSQL 16 is exercised by the current [Storage Matrix](../.github/workflows/
 
 ## Development H2
 
-The zero-configuration development URL uses H2 in MySQL compatibility mode so common MySQL portability
-problems are exposed earlier. H2 compatibility mode is not a substitute for the real MySQL smoke test.
+The zero-configuration **development** URL still uses H2 in MySQL
+compatibility mode for existing test coverage. This does **not** select
+MySQL as a recommended production database. The packaged GA environment
+template explicitly selects PostgreSQL. H2 is not supported for multi-node
+production deployments; both real PostgreSQL and optional MySQL have
+separate integration tests.
 
 ## Observability and audit note
 
