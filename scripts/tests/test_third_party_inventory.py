@@ -156,6 +156,27 @@ class ThirdPartyInventoryTest(unittest.TestCase):
         with self.assertRaisesRegex(InventoryError, "requires a resolved runtime tree"):
             generate(self.root, maven_repository=repo)
 
+    def test_original_maven_pom_without_namespace_preserves_direct_licenses(self):
+        repo = self.make_original_maven_files()
+        pom = repo / "io/netty/netty-common/4.2.19.Final/netty-common-4.2.19.Final.pom"
+        pom.write_text('<project><licenses><license><name> MPL 2.0 </name>'
+                       '<url>https://example.org/mpl</url><distribution>repo</distribution>'
+                       '</license></licenses></project>', encoding="utf-8")
+        report = generate(self.root, maven_tree=self.tree, maven_repository=repo)
+        source = next(x for x in report["maven"]["original_license_sources"]
+                      if x["name"] == "netty-common")
+        self.assertEqual(source["pom_direct_licenses"], [{"name": "MPL 2.0",
+                          "url": "https://example.org/mpl", "distribution": "repo"}])
+        self.assertEqual(source["pom_sha256"], hashlib.sha256(pom.read_bytes()).hexdigest())
+        pom.write_text('<project xmlns="https://example.org/not-maven"><licenses/>'
+                       '</project>', encoding="utf-8")
+        with self.assertRaisesRegex(InventoryError, "Invalid Maven namespace"):
+            generate(self.root, maven_tree=self.tree, maven_repository=repo)
+        (self.root / "pom.xml").write_text('<project><version>0.3.41</version></project>',
+                                           encoding="utf-8")
+        with self.assertRaisesRegex(InventoryError, "Invalid Maven namespace"):
+            generate(self.root)
+
     def test_missing_tree_explicitly_incomplete_and_release_mode_rejects(self):
         partial = generate(self.root)
         self.assertIsNone(partial["maven"]["resolved_runtime"])

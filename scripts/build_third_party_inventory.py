@@ -64,7 +64,7 @@ def read_json(path: Path):
         raise InventoryError("Invalid JSON dependency evidence: " + path.name) from exc
 
 
-def read_pom(path: Path):
+def read_pom(path: Path, *, allow_unqualified: bool = False):
     content = load_bytes(path)
     if b"<!DOCTYPE" in content.upper() or b"<!ENTITY" in content.upper():
         raise InventoryError("External entities are not permitted in Maven evidence")
@@ -72,7 +72,7 @@ def read_pom(path: Path):
         root = ET.fromstring(content)
     except ET.ParseError as exc:
         raise InventoryError("Invalid Maven POM: " + path.name) from exc
-    if root.tag != "{" + NS["m"] + "}project":
+    if root.tag != "{" + NS["m"] + "}project" and not (allow_unqualified and root.tag == "project"):
         raise InventoryError("Invalid Maven namespace: " + path.name)
     return root
 
@@ -265,10 +265,16 @@ def original_maven_evidence(repository: Path, runtime: list[dict]) -> tuple[list
         stem = name + "-" + version
         folder = repository.joinpath(*group.split("."), name, version)
         pom = folder / (stem + ".pom")
-        parsed = read_pom(pom)
+        parsed = read_pom(pom, allow_unqualified=True)
         licenses = []
-        for license_node in parsed.findall("m:licenses/m:license", NS):
-            license_info = {key: get_text(license_node, key) for key in ("name", "url", "distribution")}
+        unqualified = parsed.tag == "project"
+        license_path = "licenses/license" if unqualified else "m:licenses/m:license"
+        for license_node in parsed.findall(license_path, NS):
+            if unqualified:
+                license_info = {key: (license_node.findtext(key) or "").strip() or None
+                                for key in ("name", "url", "distribution")}
+            else:
+                license_info = {key: get_text(license_node, key) for key in ("name", "url", "distribution")}
             if any(license_info.values()):
                 licenses.append(license_info)
         report = {
