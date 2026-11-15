@@ -26,6 +26,8 @@ public final class LocalJwtService {
     private static final Base64.Decoder B64D = Base64.getUrlDecoder();
     private static final String ISSUER = "clever";
     private static final long CLOCK_SKEW_SECONDS = 30;
+    // Match the external OIDC verifier and reject oversized input before any base64/JSON/HMAC work.
+    private static final int MAX_TOKEN_CHARS = 64 * 1024;
     private final byte[] secret;
 
     public LocalJwtService(Optional<String> configured) {
@@ -85,6 +87,9 @@ public final class LocalJwtService {
 
     public TokenClaims verify(String token) throws AuthenticationException {
         requireConfiguredAuth();
+        if (token == null || token.length() > MAX_TOKEN_CHARS) {
+            throw new AuthenticationException("Malformed bearer token");
+        }
         String[] parts = token.split("\\.", -1);
         if (parts.length != 3 || parts[0].isEmpty() || parts[1].isEmpty() || parts[2].isEmpty()) {
             throw new AuthenticationException("Malformed bearer token");
