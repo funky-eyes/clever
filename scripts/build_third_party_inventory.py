@@ -16,13 +16,14 @@ from pathlib import Path
 import re
 import sys
 import zipfile
+import stat
 from urllib.parse import urlsplit
 import xml.etree.ElementTree as ET
 
 MAX_SOURCE_BYTES = 8 * 1024 * 1024
 MAVEN_NAME = re.compile(r"^[A-Za-z0-9_.-]+$")
 MAVEN_VERSION = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.+-]*$")
-ORIGINAL_LEGAL = re.compile(r"(?:^|/)(?:LICENSE|NOTICE|COPYING|COPYRIGHT|DEPENDENCIES|THIRD[-_]PARTY)(?:$|[._/-])", re.I)
+ORIGINAL_LEGAL = re.compile(r"(?:^|/)(?:LICENSE|NOTICE|COPYING|COPYRIGHT|DEPENDENCIES|THIRD[-_]PARTY)(?:$|[._/-])|^META-INF/LICENSES?/", re.I)
 MAX_ORIGINAL_JAR_ENTRIES = 120_000
 MAX_ORIGINAL_JAR_BYTES = 256 * 1024 * 1024
 MAX_ORIGINAL_LEGAL_BYTES = 2 * 1024 * 1024
@@ -303,6 +304,9 @@ def original_maven_evidence(repository: Path, runtime: list[dict]) -> tuple[list
                                 or any(p in ("", ".", "..") for p in name_in_jar.split("/"))):
                             raise InventoryError("Ambiguous original Maven license path: " + stem)
                         legal_paths.add(name_in_jar)
+                        kind = stat.S_IFMT((item.external_attr >> 16) & 0xFFFF)
+                        if kind not in (0, stat.S_IFREG):
+                            raise InventoryError("Non-regular original Maven legal resource: " + stem)
                         if item.file_size > MAX_ORIGINAL_LEGAL_BYTES:
                             raise InventoryError("Oversized original Maven legal resource: " + stem)
                         legal_bytes += item.file_size
