@@ -10,6 +10,18 @@
   <packaging>pom</packaging>
   <name>Clever</name>
   <description>Java-native MCP gateway inspired by ContextForge v1.0.7, targeting MCP 2026-07-28.</description>
+  <url>https://github.com/funky-eyes/clever</url>
+  <licenses>
+    <license>
+      <name>Apache License, Version 2.0</name>
+      <url>https://www.apache.org/licenses/LICENSE-2.0</url>
+      <distribution>repo</distribution>
+    </license>
+  </licenses>
+  <scm>
+    <connection>scm:git:https://github.com/funky-eyes/clever.git</connection>
+    <url>https://github.com/funky-eyes/clever</url>
+  </scm>
 
   <modules>
     <module>dependencies</module>

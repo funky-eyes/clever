@@ -177,7 +177,9 @@ public final class PluginRegistry {
 
     public boolean supportsToolBinding(String pluginId) {
         return installedRuntime(pluginId).map(runtime -> runtime.hooks().contains(PluginHook.TOOL_PRE_INVOKE)
-                || runtime.hooks().contains(PluginHook.TOOL_POST_INVOKE)).orElse(false);
+                || runtime.hooks().contains(PluginHook.TOOL_POST_INVOKE)
+                || (runtime.hooks().contains(PluginHook.TOOL_PREVIEW)
+                    && runtime.plugin() instanceof ToolPreviewSafePlugin)).orElse(false);
     }
 
     public boolean installed(String pluginId) { return installedRuntime(pluginId).isPresent(); }

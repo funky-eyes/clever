@@ -18,6 +18,7 @@ import icu.funkye.clever.localcatalog.LocalPromptRecord;
 import icu.funkye.clever.localcatalog.LocalResourceRecord;
 import icu.funkye.clever.localcatalog.LocalToolRecord;
 import icu.funkye.clever.registry.GatewayRecord;
+import icu.funkye.clever.registry.GatewayMode;
 import icu.funkye.clever.registry.GatewayRegistryService;
 import icu.funkye.clever.registry.ToolRecord;
 import icu.funkye.clever.registry.ResourceRecord;
@@ -226,6 +227,8 @@ public final class ConfigurationImportService {
                 String ownerId = principal.subject();
                 warnings.add("Imported Gateway scope metadata is ignored; apply defaults to private ownership by the importer");
                 GatewayRecord existing = registry.listGateways().stream().filter(g -> g.name().equals(name)).findFirst().orElse(null);
+                GatewayMode importedMode = GatewayMode.parse(text(item, "gateway_mode",
+                        existing == null ? "catalog" : existing.mode().wireValue()));
                 if (existing == null) {
                     PermissionPolicy.requireForTarget(principal, "gateways.create", visibility, teamId, ownerId);
                     creates++;
@@ -236,7 +239,9 @@ public final class ConfigurationImportService {
                         case RENAME -> { PermissionPolicy.requireForTarget(principal, "gateways.create", visibility, teamId, ownerId); creates++; }
                         case FAIL -> errors.add("Gateway name conflict: " + name);
                         case UPDATE -> {
-                            if (!PermissionPolicy.can(principal, "gateways.update", existing.visibility(), existing.teamId(), existing.ownerId())) {
+                            if (importedMode != existing.mode()) {
+                                errors.add("Gateway mode cannot be changed after creation: " + name);
+                            } else if (!PermissionPolicy.can(principal, "gateways.update", existing.visibility(), existing.teamId(), existing.ownerId())) {
                                 errors.add("No permission to update existing Gateway: " + name);
                             } else {
                                 PermissionPolicy.requireForTarget(principal, "gateways.update", visibility, teamId, ownerId);
@@ -727,6 +732,11 @@ public final class ConfigurationImportService {
         String url = requiredText(item, "url");
         String transport = normalizeTransport(text(item, "transport", "STREAMABLEHTTP"));
         String authType = text(item, "auth_type", existing == null ? "open" : existing.authType());
+        GatewayMode mode = GatewayMode.parse(text(item, "gateway_mode",
+                existing == null ? "catalog" : existing.mode().wireValue()));
+        if (existing != null && mode != existing.mode()) {
+            throw new IllegalArgumentException("Gateway mode cannot be changed after creation");
+        }
         boolean enabled = booleanValue(item, existing == null ? true : existing.enabled(), "enabled", "is_active");
         List<String> removeHeaders = stringList(item.get("remove_headers"), existing == null ? List.of() : existing.removeHeaders());
         Map<String, String> addHeaders = secret.present ? secret.addHeaders : existing == null ? Map.of() : existing.addHeaders();
@@ -737,7 +747,7 @@ public final class ConfigurationImportService {
         if (existing == null) {
             String id = importId(item, registry::getGateway);
             GatewayRecord candidate = new GatewayRecord(id, name, url, transport, authType, oauthConfig, enabled,
-                    visibility, null, ownerId, addHeaders, removeHeaders, now, now, 0, 0, 0, 0);
+                    visibility, null, ownerId, addHeaders, removeHeaders, now, now, 0, 0, 0, 0, mode);
             return new GatewayApply(gatewayRegistry.createAndRefresh(candidate), ApplyAction.CREATED, renamedFrom);
         }
         if (!PermissionPolicy.can(principal, "gateways.update", existing.visibility(), existing.teamId(), existing.ownerId())) {
@@ -745,7 +755,7 @@ public final class ConfigurationImportService {
         }
         GatewayRecord candidate = new GatewayRecord(existing.id(), name, url, transport, authType, oauthConfig, enabled,
                 visibility, null, ownerId, addHeaders, removeHeaders, existing.createdAt(), now, existing.version(),
-                existing.toolCount(), existing.promptCount(), existing.resourceCount());
+                existing.toolCount(), existing.promptCount(), existing.resourceCount(), existing.mode());
         boolean audienceChanged = existing.enabled() != candidate.enabled()
                 || existing.visibility() != candidate.visibility()
                 || !java.util.Objects.equals(existing.teamId(), candidate.teamId())
@@ -778,7 +788,8 @@ public final class ConfigurationImportService {
         GatewayRecord rollback = new GatewayRecord(previous.id(), previous.name(), previous.url(), previous.transport(),
                 previous.authType(), previous.oauthConfig(), previous.enabled(), previous.visibility(), previous.teamId(),
                 previous.ownerId(), previous.addHeaders(), previous.removeHeaders(), previous.createdAt(),
-                System.currentTimeMillis(), current.version(), current.toolCount(), current.promptCount(), current.resourceCount());
+                System.currentTimeMillis(), current.version(), current.toolCount(), current.promptCount(), current.resourceCount(),
+                previous.mode());
         if (changes != null && registry.supportsTransactionalNotificationOutbox()) {
             registry.updateGatewayAndEnqueueNotifications(rollback);
         } else {

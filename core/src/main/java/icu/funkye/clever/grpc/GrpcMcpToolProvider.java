@@ -51,6 +51,58 @@ public final class GrpcMcpToolProvider {
         return List.copyOf(result);
     }
 
+    /**
+     * Resolves registered unary methods for Tool Preview without executing a
+     * unary RPC or re-running Reflection. The name prefix eliminates unrelated
+     * discovery reads. A Virtual Server supplies its exact associated service
+     * IDs so it never scans the global gRPC service catalog.
+     *
+     * <p>Returns all exact matches rather than the first one: provider/name
+     * collisions must remain visible to the caller's ambiguity guard.</p>
+     *
+     * @param allowedServiceIds null for unscoped lookup; otherwise only the
+     *                          explicitly associated service IDs are eligible
+     */
+    public List<Binding> findForPreview(String toolName, Principal principal,
+                                        Set<String> allowedServiceIds) throws Exception {
+        if (toolName == null || !toolName.startsWith("grpc_")
+                || principal == null || !principal.hasPermission("grpc.read")
+                || (allowedServiceIds != null && allowedServiceIds.isEmpty())) {
+            return List.of();
+        }
+
+        List<GrpcServiceRecord> candidates;
+        if (allowedServiceIds == null) {
+            candidates = store.list(false);
+        } else {
+            ArrayList<GrpcServiceRecord> associated = new ArrayList<>();
+            for (String id : allowedServiceIds) {
+                if (id != null && !id.isBlank()) store.get(id).ifPresent(associated::add);
+            }
+            candidates = associated;
+        }
+
+        ArrayList<Binding> matches = new ArrayList<>();
+        for (GrpcServiceRecord service : candidates) {
+            if (!eligible(service, principal, "grpc.read")) continue;
+            // The exported Tool name starts with this stable service slug.
+            // Do not read the Reflection Snapshot for nonmatching services.
+            String prefix = "grpc_" + slug(service.name(), "service") + "_";
+            if (!toolName.startsWith(prefix)) continue;
+
+            Optional<GrpcDiscoverySnapshot> snapshot = freshSnapshot(service);
+            if (snapshot.isEmpty()) continue;
+            for (GrpcMethodDefinition method : snapshot.get().methods()) {
+                if (method.clientStreaming() || method.serverStreaming()) continue;
+                String candidate = toolName(service, method);
+                if (candidate.equals(toolName)) {
+                    matches.add(new Binding(service, snapshot.get(), method, candidate));
+                }
+            }
+        }
+        return List.copyOf(matches);
+    }
+
     public Optional<Binding> findForInvoke(String toolName, Principal principal) throws Exception {
         if (toolName == null || toolName.isBlank() || principal == null || !principal.hasPermission("grpc.invoke")) {
             return Optional.empty();

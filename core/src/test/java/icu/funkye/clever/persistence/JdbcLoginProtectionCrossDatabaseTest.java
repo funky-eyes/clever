@@ -10,7 +10,6 @@ import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.sql.SQLFeatureNotSupportedException;
 import java.sql.Statement;
-import java.util.List;
 import java.util.UUID;
 import java.util.logging.Logger;
 import javax.sql.DataSource;
@@ -34,7 +33,9 @@ class JdbcLoginProtectionCrossDatabaseTest {
         String url = System.getenv(urlName);
         assumeTrue(url != null && !url.isBlank(), urlName + " not configured");
         DataSource dataSource = new DriverManagerDataSource(url, System.getenv(userName), System.getenv(passwordName));
-        new JdbcSchemaMigrator(dataSource, dialect, List.of(new AuthJdbcModule())).migrate();
+        // Integration tests share a disposable database containing all installed modules.
+        // Use production ServiceLoader migration discovery, not a partial Auth-only runner.
+        new JdbcSchemaMigrator(dataSource, dialect).migrate();
         String userId = UUID.randomUUID().toString();
         String username = "login-" + userId.substring(0, 8);
         try (Connection connection = dataSource.getConnection(); Statement statement = connection.createStatement()) {

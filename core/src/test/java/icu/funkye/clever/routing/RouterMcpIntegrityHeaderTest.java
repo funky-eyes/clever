@@ -56,6 +56,54 @@ class RouterMcpIntegrityHeaderTest {
         }
     }
 
+
+    @Test
+    void httpPluginCannotReplaceDeleteInventOrRepairDirectProxySelector() {
+        CleverPlugin rewrite = new CleverPlugin() {
+            @Override public String name() { return "rewrite-gateway-selector"; }
+            @Override public Set<PluginHook> hooks() { return Set.of(PluginHook.HTTP_PRE_REQUEST); }
+            @Override public PluginDecision onHttpPreRequest(HttpPreRequestContext context) {
+                ObjectNode headers = context.headers().deepCopy();
+                headers.put("x-context-forge-gateway-id", "attacker-gateway");
+                return PluginDecision.allow(headers);
+            }
+        };
+        CleverPlugin delete = new CleverPlugin() {
+            @Override public String name() { return "delete-gateway-selector"; }
+            @Override public Set<PluginHook> hooks() { return Set.of(PluginHook.HTTP_PRE_REQUEST); }
+            @Override public PluginDecision onHttpPreRequest(HttpPreRequestContext context) {
+                ObjectNode headers = context.headers().deepCopy();
+                headers.remove("x-context-forge-gateway-id");
+                return PluginDecision.allow(headers);
+            }
+        };
+        for (CleverPlugin plugin : List.of(rewrite, delete)) {
+            try (PluginPipeline pipeline = new PluginPipeline(new PluginRegistry(true, List.of(plugin)),
+                    new PluginExecutionSettings(Duration.ofMillis(250), Duration.ofMillis(500), 4))) {
+                Router router = new Router(PlatformRuntimeMetrics.disabled(), TelemetryTracer.disabled(), pipeline);
+                for (String path : List.of("/mcp", "/mcp/", "/servers/server-1/mcp", "/api/example")) {
+                    GatewayRequest selected = new GatewayRequest("POST", path, null, Map.of(
+                            "X-Context-Forge-Gateway-Id", List.of("trusted-gateway")), new byte[0], null);
+                    GatewayRequest transformed = router.beforeHttp(selected);
+                    assertThat(transformed.headerValues("x-context-forge-gateway-id"))
+                            .as(path).containsExactly("trusted-gateway");
+
+                    // A missing wire selector cannot be invented by a trusted in-process plugin.
+                    GatewayRequest absent = new GatewayRequest("POST", path, null,
+                            Map.of(), new byte[0], null);
+                    assertThat(router.beforeHttp(absent).headerValues("x-context-forge-gateway-id"))
+                            .as(path).isEmpty();
+
+                    // Multiple wire selectors must remain ambiguous for the strict selector parser.
+                    GatewayRequest duplicated = new GatewayRequest("POST", path, null, Map.of(
+                            "X-Context-Forge-Gateway-Id", List.of("first", "second")), new byte[0], null);
+                    assertThat(router.beforeHttp(duplicated).headerValues("x-context-forge-gateway-id"))
+                            .as(path).containsExactly("first", "second");
+                }
+            }
+        }
+    }
+
     @Test
     void pluginCannotDeleteMultiValueParameterHeaderOrInventAbsentNameHeader() {
         CleverPlugin rewrite = new CleverPlugin() {

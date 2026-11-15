@@ -14,10 +14,28 @@ from verify_release_artifacts import EvidenceError, jar_main_class, read_manifes
 from verify_console_assets import AssetError, extract_assets
 
 EXPECTED_ANTD = "6.6.5"
+PROJECT_LEGAL_ENTRIES = ("LICENSE", "NOTICE")
+MAX_PROJECT_LEGAL_BYTES = 2 * 1024 * 1024
+
+
+def verify_embedded_project_legal(jar: zipfile.ZipFile, root: Path) -> None:
+    """The independently downloadable shaded JAR must carry Clever legal bytes."""
+    entries = jar.infolist()
+    for name in PROJECT_LEGAL_ENTRIES:
+        source = root / name
+        if source.is_symlink() or not source.is_file() or source.stat().st_size > MAX_PROJECT_LEGAL_BYTES:
+            raise EvidenceError("Missing or unsafe project legal source: " + name)
+        target = "META-INF/clever/" + name
+        matches = [info for info in entries if info.filename == target and not info.is_dir()]
+        if len(matches) != 1 or matches[0].file_size > MAX_PROJECT_LEGAL_BYTES:
+            raise EvidenceError("JVM shaded JAR missing or ambiguous project " + name)
+        if jar.read(matches[0]) != source.read_bytes():
+            raise EvidenceError("JVM shaded JAR project " + name + " differs from source")
 
 
 def verify_jvm_artifacts(directory: Path, *, sha: str, tree: str, version: str,
-                         netty_version: str, antd_version: str = EXPECTED_ANTD) -> None:
+                         netty_version: str, antd_version: str = EXPECTED_ANTD,
+                         with_distribution: bool = False) -> None:
     if not re.fullmatch(r"[0-9a-f]{40}", sha) or not re.fullmatch(r"[0-9a-f]{40}", tree):
         raise EvidenceError("JVM RC SHA/tree must be exact lowercase 40-character hexadecimal")
     if not re.fullmatch(r"[0-9A-Za-z][0-9A-Za-z.+-]{0,63}", version) or "SNAPSHOT" in version:
@@ -29,7 +47,10 @@ def verify_jvm_artifacts(directory: Path, *, sha: str, tree: str, version: str,
     jar_name = f"clever-core-{version}.jar"
     manifest_name = "jvm-candidate.txt"
     checksum_name = "jvm-checksums.sha256"
+    distro_name = f"clever-{version}-jvm-linux-amd64.tar.gz"
     expected_files = {jar_name, manifest_name}
+    if with_distribution:
+        expected_files.add(distro_name)
     required = expected_files | {checksum_name}
     actual = {entry.name for entry in directory.iterdir()}
     if actual != required:
@@ -50,7 +71,7 @@ def verify_jvm_artifacts(directory: Path, *, sha: str, tree: str, version: str,
             raise EvidenceError("duplicate JVM checksum entry")
         recorded[name] = digest
     if set(recorded) != expected_files:
-        raise EvidenceError("JVM checksums must cover exactly the JAR and provenance")
+        raise EvidenceError("JVM checksum inventory disagrees with exact candidate files")
     for name, digest in recorded.items():
         if sha256(directory / name) != digest:
             raise EvidenceError(f"JVM SHA-256 mismatch: {name}")
@@ -106,8 +127,19 @@ def verify_jvm_artifacts(directory: Path, *, sha: str, tree: str, version: str,
                            if entry.filename == filename and not entry.is_dir()]
                 if len(matches) != 1:
                     raise EvidenceError(f"JVM JAR referenced frontend asset missing: {filename}")
+            verify_embedded_project_legal(archive, Path(__file__).resolve().parents[1])
     except (zipfile.BadZipFile, KeyError, EOFError) as exc:
         raise EvidenceError("JVM JAR is not a readable executable ZIP") from exc
+
+    if with_distribution:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        from distribution.package import DistributionError, verify as verify_distribution
+        try:
+            verify_distribution(directory / distro_name, directory / jar_name,
+                                runtime="jvm", platform="linux-amd64",
+                                version=version, sha=sha, tree=tree)
+        except DistributionError as exc:
+            raise EvidenceError(f"invalid JVM deployable distribution: {exc}") from exc
 
 
 def main() -> int:
@@ -117,10 +149,12 @@ def main() -> int:
     parser.add_argument("--tree", required=True)
     parser.add_argument("--version", required=True)
     parser.add_argument("--netty-version", required=True)
+    parser.add_argument("--with-distribution", action="store_true")
     args = parser.parse_args()
     try:
         verify_jvm_artifacts(args.artifacts, sha=args.sha, tree=args.tree,
-                             version=args.version, netty_version=args.netty_version)
+                             version=args.version, netty_version=args.netty_version,
+                             with_distribution=args.with_distribution)
     except (OSError, UnicodeError, EvidenceError) as exc:
         print(f"JVM RC artifact verification FAILED: {exc}", file=sys.stderr)
         return 1

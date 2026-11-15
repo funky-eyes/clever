@@ -38,3 +38,9 @@ Core design: Netty I/O dispatches bounded immutable requests to Java virtual-thr
 - [ContextForge compatibility scope](docs/COMPATIBILITY.md) and [historical development archive](docs/archive/development-history.md)
 
 For contributor/agent constraints see [AGENTS.md](AGENTS.md). Release candidates must pass the checks on the **exact commit and exact packaged binary**; green unit tests alone are not a GA declaration.
+
+## Distributions and license
+
+The [distribution guide](distribution/README.md) describes the JVM and Native Image archive layouts and the checks applied to exact release candidates. The [operator guide](docs/guide/README.md) is available in five languages; the management console supports Chinese and English.
+
+Clever is an independent project distributed under the [Apache License 2.0](LICENSE), with its own [NOTICE](NOTICE). Bundled dependencies retain their own license and attribution requirements; see [third-party release integrity](docs/GA_RELEASE_LEGAL_GATE.md).

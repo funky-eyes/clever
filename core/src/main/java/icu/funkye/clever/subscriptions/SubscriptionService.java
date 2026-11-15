@@ -1,5 +1,7 @@
 package icu.funkye.clever.subscriptions;
 
+import icu.funkye.clever.CleverVersion;
+
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -13,6 +15,7 @@ import icu.funkye.clever.mcp.McpResultSemantics;
 import icu.funkye.clever.mcp.McpServiceException;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.registry.RegistryStore;
+import icu.funkye.clever.registry.GatewayDirectProxySelector;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.routing.GatewayStreamSink;
@@ -147,6 +150,10 @@ public final class SubscriptionService implements AutoCloseable {
         sink.write(sse(acknowledgement));
         long cursor = initialCursor;
         LinkedHashSet<String> activeTaskIds = new LinkedHashSet<>(filter.taskIds());
+        // Bounded by this stream's accepted Task IDs. This suppresses duplicate
+        // journal publications from the crash window between publish and
+        // durable fingerprint update, without claiming global exactly-once.
+        TaskEventStreamDeduplicator deliveredTaskStates = new TaskEventStreamDeduplicator();
         long lastHeartbeatNanos = System.nanoTime();
 
         while (sink.isOpen()) {
@@ -165,8 +172,23 @@ public final class SubscriptionService implements AutoCloseable {
                 cursor = Math.max(cursor, event.sequence());
                 if (matches(event, filter, currentRequest.principal(), serverId, activeTaskIds)) {
                     try {
+                        // Journal rows are delivery hints, not authorization grants. An independently
+                        // running replica can delete a Task or revoke its Gateway after our earlier
+                        // poll/authorization check but before this event is read from the journal.
+                        if (!stillAuthorizedTaskEvent(
+                                event, requestMeta, currentRequest, serverId, taskProxy)) {
+                            activeTaskIds.remove(event.entityId());
+                            continue;
+                        }
                         if (staleTaskEvent(event)) continue;
-                        sink.write(sse(notification(event, requestId, requestMeta)));
+                        ObjectNode rendered = notification(event, requestId, requestMeta);
+                        // Validate the protocol result before hashing. Only a
+                        // successfully written event is remembered, so a failed
+                        // SSE write never falsely records delivery.
+                        String fingerprint = deliveredTaskStates.fingerprint(event);
+                        if (deliveredTaskStates.alreadySent(event, fingerprint)) continue;
+                        sink.write(sse(rendered));
+                        deliveredTaskStates.markSent(event, fingerprint);
                         metrics.subscriptionEventDelivered();
                         if (terminalTaskEvent(event)) {
                             activeTaskIds.remove(event.entityId());
@@ -211,19 +233,60 @@ public final class SubscriptionService implements AutoCloseable {
         if (notifications == null || !notifications.isObject()) {
             throw new McpServiceException(-32602, "subscriptions/listen requires object params.notifications");
         }
+        // Preserve selector ownership across all replicas without reading secrets.
+        String directGatewayId;
+        try {
+            directGatewayId = GatewayDirectProxySelector.selectorId(request);
+        } catch (IllegalArgumentException invalid) {
+            throw new McpServiceException(-32602, "Invalid direct-proxy Gateway selector");
+        }
         boolean tools = requestedBoolean(notifications, "toolsListChanged") && supportsTools(server);
         boolean prompts = requestedBoolean(notifications, "promptsListChanged") && supportsPrompts(server);
         boolean resources = requestedBoolean(notifications, "resourcesListChanged") && supportsResources(server);
 
         // Resource-update relay is deliberately not advertised/honored until Clever has an upstream update source.
-        validateStringArray(notifications.get("resourceSubscriptions"), "resourceSubscriptions");
+        List<String> requestedResourceSubscriptions =
+                validateStringArray(notifications.get("resourceSubscriptions"), "resourceSubscriptions");
         List<String> resourceSubscriptions = List.of();
 
         LinkedHashSet<String> taskIds = new LinkedHashSet<>();
         JsonNode requestedTasks = notifications.get("taskIds");
+        // Enforce the raw entry budget again at the service boundary because
+        // internal tests/providers may bypass HTTP validation. Duplicate IDs
+        // also consume budget: otherwise 10,000 repeats could cause 10,000
+        // authorization queries before the LinkedHashSet deduplicates them.
+        if (requestedTasks != null && requestedTasks.isArray()
+                && requestedTasks.size() > SubscriptionFilter.MAX_TASK_IDS) {
+            throw new McpServiceException(-32602, "taskIds exceeds "
+                    + SubscriptionFilter.MAX_TASK_IDS + " entries");
+        }
+        if (directGatewayId != null) {
+            // Direct Proxy is a root-only Task-ID-scoped stream; never inherit
+            // global list-change or resource subscription visibility.
+            if (server != null || tools || prompts || resources || !requestedResourceSubscriptions.isEmpty()
+                    || requestedTasks == null || !requestedTasks.isArray() || requestedTasks.isEmpty()) {
+                throw new McpServiceException(-32602,
+                        "Direct-proxy subscriptions require only non-empty taskIds");
+            }
+            // Check current secret-free Gateway authority before touching any
+            // Task binding. The raw Task ID budget above remains authoritative.
+            if (registry == null || GatewayDirectProxySelector.authorized(
+                    registry, request, request.principal(), "tools.execute", false).isEmpty()) {
+                throw new McpServiceException(-32602, "Task not found");
+            }
+        }
         if (requestedTasks != null && !requestedTasks.isNull()) {
             if (!requestedTasks.isArray()) {
                 throw new McpServiceException(-32602, "taskIds must be an array of strings");
+            }
+            // Internal callers can bypass the HTTP validator: reject huge
+            // opaque handles before checking encryption availability, reading
+            // a Gateway or issuing per-Task authorization database queries.
+            for (JsonNode item : requestedTasks) {
+                if (item.isTextual() && item.asText().length() > SubscriptionFilter.MAX_TASK_ID_CHARS) {
+                    throw new McpServiceException(-32602, "taskIds entry exceeds "
+                            + SubscriptionFilter.MAX_TASK_ID_CHARS + " characters");
+                }
             }
             if (!requestedTasks.isEmpty()) {
                 if (!tasks.available()) {
@@ -237,7 +300,17 @@ public final class SubscriptionService implements AutoCloseable {
                     }
                     String id = item.asText();
                     ObjectNode taskParams = taskParams(id, params.path("_meta"));
-                    taskProxy.requireAuthorized(taskParams, request, server == null ? null : server.id());
+                    TaskBinding binding = taskProxy.requireAuthorized(
+                            taskParams, request, server == null ? null : server.id());
+                    if (directGatewayId != null
+                            && (!directGatewayId.equals(binding.gatewayId())
+                                || binding.sourceEntityId() != null
+                                || binding.sourceEntityVersion() == null
+                                || !TaskBinding.PROVIDER_MCP_GATEWAY.equals(binding.providerType()))) {
+                        // A previous catalog-mode Task with the same Gateway id
+                        // cannot be misinterpreted as a direct Task.
+                        throw new McpServiceException(-32602, "Task not found");
+                    }
                     taskIds.add(id);
                 }
             }
@@ -294,26 +367,38 @@ public final class SubscriptionService implements AutoCloseable {
                 if (observation.runtimeStateAccepted()
                         && !Objects.equals(fingerprint, leased.statusFingerprint())
                         && !Objects.equals(fingerprint, latest.statusFingerprint())) {
-                    journal.publish(new NotificationEventDraft(
+                    NotificationEventDraft event = new NotificationEventDraft(
                             NotificationEventType.TASK_UPDATED,
                             latest.requiredPermission(), latest.visibility(), latest.teamId(), latest.ownerId(),
                             latest.creatorSubject(), latest.gatewayId(), latest.id(), null,
-                            latest.serverId() == null ? Set.of() : Set.of(latest.serverId()), current, observedAt));
-                    // Publish first. A crash between publish and fingerprint update can duplicate, but cannot lose, a
-                    // change. Re-sample wall time after publication so a lease that expired while the journal write
-                    // was blocked cannot pass the owner fence using a stale pre-publication timestamp.
+                            latest.serverId() == null ? Set.of() : Set.of(latest.serverId()), current, observedAt);
+                    // JDBC installations use a single lease/version-fenced transaction
+                    // for the Task fingerprint and its durable encrypted outbox row.
+                    // The existing dispatcher later publishes ordered journal events.
+                    // Non-JDBC stores retain the original publish-first behavior.
                     long fingerprintAt = System.currentTimeMillis();
-                    if (!tasks.updateStatusFingerprint(
-                            taskId,
-                            leaseOwner,
-                            observation.upstreamUpdatedAt(),
-                            fingerprint,
-                            fingerprintAt)) {
-                        // The upstream poll itself succeeded, but either the lease or durable upstream version moved
-                        // while publication was in flight. Do not let this older observation become the persisted
-                        // fingerprint; stale durable events are suppressed again at subscription delivery.
-                        metrics.observeTask("poll", "success", pollStarted);
-                        continue;
+                    java.util.Optional<Boolean> atomic = journal.commitTaskStateWithOutbox(
+                            tasks, taskId, leaseOwner, observation.upstreamUpdatedAt(),
+                            fingerprint, fingerprintAt, event);
+                    if (atomic.isPresent()) {
+                        if (!atomic.orElseThrow()) {
+                            // A newer upstream observation or another replica's
+                            // poll lease already won. Never publish its stale row.
+                            metrics.observeTask("poll", "success", pollStarted);
+                            continue;
+                        }
+                    } else {
+                        journal.publish(event);
+                        // For non-transactional journals, publish before updating
+                        // the fingerprint: a crash may duplicate but must not lose
+                        // a notification. Never fall back after an atomic failure.
+                        fingerprintAt = System.currentTimeMillis();
+                        if (!tasks.updateStatusFingerprint(
+                                taskId, leaseOwner, observation.upstreamUpdatedAt(),
+                                fingerprint, fingerprintAt)) {
+                            metrics.observeTask("poll", "success", pollStarted);
+                            continue;
+                        }
                     }
                 }
                 Long pollIntervalMs = latest.pollIntervalMs();
@@ -444,6 +529,36 @@ public final class SubscriptionService implements AutoCloseable {
         return TaskStatusFingerprint.terminal(event.payload().path("status").asText());
     }
 
+    /**
+     * Re-authorize every durable Task notification at the final delivery boundary.
+     * The authoritative Task row and current Gateway/Tool/Server scope, not a
+     * potentially stale journal ACL snapshot, determine whether the event is visible.
+     * An ownerless/deleted Task or mismatched journal routing metadata is never emitted.
+     */
+    static boolean stillAuthorizedTaskEvent(
+            NotificationEvent event, JsonNode requestMeta, GatewayRequest request,
+            String serverId, TaskProxyService taskProxy) throws Exception {
+        if (event.type() != NotificationEventType.TASK_UPDATED) return true;
+        if (event.entityId() == null || event.entityId().isBlank()) return false;
+        TaskBinding binding;
+        try {
+            binding = taskProxy.requireAuthorized(taskParams(event.entityId(), requestMeta), request, serverId);
+        } catch (McpServiceException denied) {
+            if (denied.code() == -32602) return false;
+            throw denied;
+        }
+        // Refuse replay of an event from an unrelated or obsolete routing identity,
+        // even if its UUID happens to match a currently authorized Task.
+        return Objects.equals(event.gatewayId(), binding.gatewayId())
+                && Objects.equals(event.subjectId(), binding.creatorSubject())
+                && Objects.equals(event.requiredPermission(), binding.requiredPermission())
+                && event.visibility() == binding.visibility()
+                && Objects.equals(event.teamId(), binding.teamId())
+                && Objects.equals(event.ownerId(), binding.ownerId())
+                && event.serverIds().equals(binding.serverId() == null
+                    ? Set.of() : Set.of(binding.serverId()));
+    }
+
     private boolean staleTaskEvent(NotificationEvent event) throws Exception {
         if (event.type() != NotificationEventType.TASK_UPDATED || event.entityId() == null) return false;
         JsonNode payload = event.payload();
@@ -552,7 +667,7 @@ public final class SubscriptionService implements AutoCloseable {
         meta.set(SUBSCRIPTION_ID_META_KEY, requestId.deepCopy());
         ObjectNode serverInfo = meta.putObject("io.modelcontextprotocol/serverInfo");
         serverInfo.put("name", "clever");
-        serverInfo.put("version", "0.3.0-SNAPSHOT");
+        serverInfo.put("version", CleverVersion.VERSION);
         return response;
     }
 

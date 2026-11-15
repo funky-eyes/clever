@@ -46,6 +46,18 @@ class McpGatewayHandlerTest {
         assertThat(body.path("result").path("ttlMs").asInt()).isZero();
         assertThat(body.path("result").path("_meta")
                 .path("io.modelcontextprotocol/serverInfo").path("name").asText()).isEqualTo("clever");
+        assertThat(body.path("result").path("_meta")
+                .path("io.modelcontextprotocol/serverInfo").path("version").asText()).isEqualTo("0.3.41");
+    }
+
+    @Test
+    void listToolsAlsoPublishesCurrentMavenServerVersion() throws Exception {
+        GatewayResponse response = new McpGatewayHandler().handle(request(
+                "tools/list", Map.of(), Map.of(), "2026-07-28"));
+        assertThat(response.status()).isEqualTo(200);
+        JsonNode body = JSON.readTree(response.body());
+        assertThat(body.path("result").path("_meta")
+                .path("io.modelcontextprotocol/serverInfo").path("version").asText()).isEqualTo("0.3.41");
     }
 
     @Test

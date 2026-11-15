@@ -3,11 +3,16 @@ package icu.funkye.clever.persistence;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import icu.funkye.clever.auth.IdentityConflictException;
+import icu.funkye.clever.auth.MemberSeed;
+import icu.funkye.clever.auth.TeamRecord;
+import icu.funkye.clever.auth.UserRecord;
 import icu.funkye.clever.oauth.GatewayOAuthExchangeToken;
 import icu.funkye.clever.oauth.GatewayOAuthState;
 import icu.funkye.clever.oauth.GatewayOAuthToken;
 import icu.funkye.clever.oauth.RegisteredOAuthClient;
 import icu.funkye.clever.persistence.jdbc.JdbcGatewayOAuthStore;
+import icu.funkye.clever.persistence.jdbc.JdbcIdentityStore;
 import icu.funkye.clever.security.JdbcSecretReencryptionService;
 import icu.funkye.clever.security.SecretCipher;
 import java.io.PrintWriter;
@@ -20,6 +25,7 @@ import java.sql.SQLFeatureNotSupportedException;
 import java.sql.Statement;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.logging.Logger;
@@ -50,8 +56,18 @@ class JdbcCrossDatabaseIntegrationTest {
                 "CLEVER_TEST_" + engine + "_URL is not configured");
         String user = valueOrEmpty(System.getenv("CLEVER_TEST_" + engine + "_USER"));
         String password = valueOrEmpty(System.getenv("CLEVER_TEST_" + engine + "_PASSWORD"));
-        DataSource dataSource = new DriverManagerDataSource(url, user, password);
+        // This acceptance flow installs a current-key-only CHECK fence on
+        // every encrypted column. Never leave those DDL constraints on the
+        // shared matrix schema: independent test fixtures intentionally use
+        // independent encryption keys and may run in either class order.
+        try (IsolatedSqlNamespace isolated = new IsolatedSqlNamespace(
+                url, user, password, expected)) {
+            runIsolated(isolated.dataSource(), expected);
+        }
+    }
 
+    private static void runIsolated(DataSource dataSource, StandardDatabaseDialect expected)
+            throws Exception {
         try (Connection connection = dataSource.getConnection()) {
             assertThat(DatabaseDialectResolver.resolve(connection, "auto")).isEqualTo(expected);
         }
@@ -60,8 +76,10 @@ class JdbcCrossDatabaseIntegrationTest {
         migrator.migrate();
         migrator.migrate();
         assertThat(appliedMigrationCount(dataSource)).isGreaterThanOrEqualTo(4);
+        verifyDatabaseDowngradeIsRejected(dataSource, migrator);
 
         String suffix = UUID.randomUUID().toString().replace("-", "");
+        verifyLastEnabledAdministratorFence(dataSource, suffix);
         String gatewayId = UUID.randomUUID().toString();
         String userId = UUID.randomUUID().toString();
         String resourceId = UUID.randomUUID().toString();
@@ -175,7 +193,7 @@ class JdbcCrossDatabaseIntegrationTest {
             assertThat(rotation.staleAfter()).isZero();
             assertThat(reencryption.migrationComplete()).isTrue();
             assertThat(reencryption.verifyDecryptable().encryptedValuesChecked()).isGreaterThanOrEqualTo(1);
-            assertThat(reencryption.widenWriteFenceToConfiguredKeyring().protectedColumns()).isEqualTo(19);
+            assertThat(reencryption.widenWriteFenceToConfiguredKeyring().protectedColumns()).isEqualTo(21);
             try (PreparedStatement legacyWrite = connection.prepareStatement(
                     "UPDATE clever_oauth_token SET access_token_enc=? WHERE gateway_id=? AND user_id=?")) {
                 legacyWrite.setString(1, legacyV1(encryptionKey, "portable-access-secret"));
@@ -306,6 +324,7 @@ class JdbcCrossDatabaseIntegrationTest {
 
             verifyOAuthStateBindingUpgrade(
                     dataSource, expected, migrator, gatewayId, userId, secretCipher, suffix);
+            verifyLegacyCoreHistoryBridge(dataSource, migrator, gatewayId, resourceId, suffix, longUri);
         } finally {
             try (Connection connection = dataSource.getConnection()) {
                 if (sequence > 0) {
@@ -330,6 +349,57 @@ class JdbcCrossDatabaseIntegrationTest {
                     deleteUser.setString(1, userId);
                     deleteUser.executeUpdate();
                 }
+            }
+        }
+    }
+
+    /**
+     * Bridge legacy unscoped core migration history to module history on real
+     * PostgreSQL/MySQL while preserving existing Gateway/Resource data.
+     * This is history-format compatibility, NOT an older-binary upgrade test.
+     */
+    private static void verifyLegacyCoreHistoryBridge(
+            DataSource ds, JdbcSchemaMigrator migrator, String gatewayId, String resourceId,
+            String suffix, String originalUri) throws Exception {
+        try (Connection connection = ds.getConnection();
+             Statement statement = connection.createStatement()) {
+            try (ResultSet legacy = statement.executeQuery(
+                    "SELECT COUNT(*) FROM clever_schema_version WHERE version BETWEEN 1 AND 8")) {
+                assertThat(legacy.next()).isTrue();
+                assertThat(legacy.getInt(1)).isEqualTo(8);
+            }
+            assertThat(statement.executeUpdate(
+                    "DELETE FROM clever_schema_migration WHERE module_id='core'"
+                            + " AND version BETWEEN 1 AND 8")).isEqualTo(8);
+        }
+
+        migrator.migrate();
+        migrator.migrate();
+
+        try (Connection connection = ds.getConnection();
+             Statement statement = connection.createStatement();
+             ResultSet bridged = statement.executeQuery(
+                     "SELECT version,description FROM clever_schema_migration"
+                             + " WHERE module_id='core' AND version BETWEEN 1 AND 8 ORDER BY version")) {
+            for (int version = 1; version <= 8; version++) {
+                assertThat(bridged.next()).isTrue();
+                assertThat(bridged.getInt(1)).isEqualTo(version);
+                assertThat(bridged.getString(2)).isEqualTo("bridged legacy core migration");
+            }
+            assertThat(bridged.next()).isFalse();
+        }
+        try (Connection connection = ds.getConnection();
+             PreparedStatement data = connection.prepareStatement(
+                     "SELECT g.name,r.uri FROM clever_gateway g"
+                             + " JOIN clever_resource r ON r.gateway_id=g.id"
+                             + " WHERE g.id=? AND r.id=?")) {
+            data.setString(1, gatewayId);
+            data.setString(2, resourceId);
+            try (ResultSet row = data.executeQuery()) {
+                assertThat(row.next()).isTrue();
+                assertThat(row.getString(1)).isEqualTo("portable-" + suffix);
+                assertThat(row.getString(2)).isEqualTo(originalUri);
+                assertThat(row.next()).isFalse();
             }
         }
     }
@@ -404,6 +474,89 @@ class JdbcCrossDatabaseIntegrationTest {
         }
     }
 
+    /** Prove older binaries refuse newer persisted DDL history on real PostgreSQL and MySQL. */
+    private static void verifyDatabaseDowngradeIsRejected(
+            DataSource dataSource, JdbcSchemaMigrator migrator) throws Exception {
+        try (Connection connection = dataSource.getConnection();
+             PreparedStatement insert = connection.prepareStatement(
+                     "INSERT INTO clever_schema_migration"
+                             + "(module_id,version,description,applied_at) VALUES(?,?,?,?)")) {
+            insert.setString(1, "core");
+            insert.setInt(2, 2000000000);
+            insert.setString(3, "future schema preflight acceptance");
+            insert.setLong(4, 1L);
+            assertThat(insert.executeUpdate()).isEqualTo(1);
+        }
+        try {
+            assertThatThrownBy(migrator::migrate)
+                    .isInstanceOf(SQLException.class)
+                    .hasMessageContaining("module 'core'")
+                    .hasMessageContaining("unsupported migration version 2000000000");
+        } finally {
+            try (Connection connection = dataSource.getConnection();
+                 PreparedStatement delete = connection.prepareStatement(
+                         "DELETE FROM clever_schema_migration WHERE module_id=? AND version=?")) {
+                delete.setString(1, "core");
+                delete.setInt(2, 2000000000);
+                assertThat(delete.executeUpdate()).isEqualTo(1);
+            }
+        }
+        migrator.migrate();
+
+        // A module present in the persisted database but missing from this binary
+        // is also an incompatible downgrade, even if core schema versions are known.
+        try (Connection connection = dataSource.getConnection();
+             PreparedStatement insert = connection.prepareStatement(
+                     "INSERT INTO clever_schema_migration"
+                             + "(module_id,version,description,applied_at) VALUES(?,?,?,?)")) {
+            insert.setString(1, "historical.unloaded.module");
+            insert.setInt(2, 1);
+            insert.setString(3, "previously installed extension");
+            insert.setLong(4, 1L);
+            assertThat(insert.executeUpdate()).isEqualTo(1);
+        }
+        try {
+            assertThatThrownBy(migrator::migrate)
+                    .isInstanceOf(SQLException.class)
+                    .hasMessageContaining("unloaded module 'historical.unloaded.module'");
+        } finally {
+            try (Connection connection = dataSource.getConnection();
+                 PreparedStatement delete = connection.prepareStatement(
+                         "DELETE FROM clever_schema_migration WHERE module_id=? AND version=?")) {
+                delete.setString(1, "historical.unloaded.module");
+                delete.setInt(2, 1);
+                assertThat(delete.executeUpdate()).isEqualTo(1);
+            }
+        }
+        migrator.migrate();
+    }
+
+    /** Exercise the production enabled-admin counting SQL on both real PostgreSQL and MySQL. */
+    private static void verifyLastEnabledAdministratorFence(DataSource ds, String suffix) throws Exception {
+        JdbcIdentityStore identities = new JdbcIdentityStore(ds);
+        identities.ensureBuiltInRoles();
+        UserRecord owner = identities.createUser(
+                "portable-active-team-admin-" + suffix, null, null, "test-only-password-hash", false, List.of());
+        UserRecord standby = identities.createUser(
+                "portable-disabled-team-admin-" + suffix, null, null, "test-only-password-hash", false, List.of());
+        TeamRecord team = identities.createTeam(
+                "portable-disabled-backup-" + suffix, null, owner.id(), List.of());
+        identities.addTeamMembers(team.id(), List.of(new MemberSeed(standby.id(), "team_admin")));
+        try (Connection connection = ds.getConnection();
+             PreparedStatement ps = connection.prepareStatement(
+                     "UPDATE clever_user SET enabled=FALSE WHERE id=?")) {
+            ps.setString(1, standby.id());
+            assertThat(ps.executeUpdate()).isEqualTo(1);
+        }
+        assertThatThrownBy(() -> identities.removeTeamMemberPreservingAdmin(team.id(), owner.id()))
+                .isInstanceOf(IdentityConflictException.class)
+                .hasMessageContaining("last enabled team administrator");
+        assertThat(identities.listTeamMembers(team.id())).hasSize(2);
+        // A disabled backup can still be removed when the real administrator is preserved.
+        assertThat(identities.removeTeamMemberPreservingAdmin(team.id(), standby.id())).isTrue();
+        assertThat(identities.listTeamMembers(team.id())).hasSize(1);
+    }
+
     private static void insertOAuthUpgradeState(
             Connection connection,
             String stateHash,
@@ -473,10 +626,71 @@ class JdbcCrossDatabaseIntegrationTest {
         return value == null ? "" : value;
     }
 
-    private record DriverManagerDataSource(String url, String user, String password) implements DataSource {
-        @Override public Connection getConnection() throws SQLException { return DriverManager.getConnection(url, user, password); }
+    /**
+     * A real, randomly named namespace keeps destructive credential/secret
+     * rotation DDL away from other tests sharing the disposable CI database.
+     * The schema/database is created and removed only with its own generated
+     * identifier; no cross-test table is ever dropped or re-fenced.
+     */
+    private static final class IsolatedSqlNamespace implements AutoCloseable {
+        private final String url;
+        private final String user;
+        private final String password;
+        private final StandardDatabaseDialect dialect;
+        private final String name;
+
+        private IsolatedSqlNamespace(String url, String user, String password,
+                                     StandardDatabaseDialect dialect) throws SQLException {
+            this.url = url;
+            this.user = user;
+            this.password = password;
+            this.dialect = dialect;
+            this.name = "clever_fence_" + UUID.randomUUID().toString().replace("-", "");
+            if (dialect != StandardDatabaseDialect.POSTGRESQL
+                    && dialect != StandardDatabaseDialect.MYSQL) {
+                throw new IllegalArgumentException("Only disposable PostgreSQL/MySQL schemas are supported");
+            }
+            try (Connection connection = DriverManager.getConnection(url, user, password);
+                 Statement ddl = connection.createStatement()) {
+                ddl.execute(dialect == StandardDatabaseDialect.POSTGRESQL
+                        ? "CREATE SCHEMA " + name : "CREATE DATABASE " + name);
+            }
+        }
+
+        private DataSource dataSource() {
+            return new DriverManagerDataSource(url, user, password, name, dialect);
+        }
+
+        @Override public void close() throws SQLException {
+            try (Connection connection = DriverManager.getConnection(url, user, password);
+                 Statement ddl = connection.createStatement()) {
+                ddl.execute(dialect == StandardDatabaseDialect.POSTGRESQL
+                        ? "DROP SCHEMA " + name + " CASCADE" : "DROP DATABASE " + name);
+            }
+        }
+    }
+
+    private record DriverManagerDataSource(
+            String url, String user, String password, String namespace,
+            StandardDatabaseDialect dialect) implements DataSource {
+        @Override public Connection getConnection() throws SQLException {
+            return getConnection(user, password);
+        }
         @Override public Connection getConnection(String username, String secret) throws SQLException {
-            return DriverManager.getConnection(url, username, secret);
+            Connection connection = DriverManager.getConnection(url, username, secret);
+            try {
+                if (dialect == StandardDatabaseDialect.POSTGRESQL) {
+                    connection.setSchema(namespace);
+                } else {
+                    connection.setCatalog(namespace);
+                }
+                return connection;
+            } catch (SQLException setupFailure) {
+                try { connection.close(); } catch (SQLException closeFailure) {
+                    setupFailure.addSuppressed(closeFailure);
+                }
+                throw setupFailure;
+            }
         }
         @Override public PrintWriter getLogWriter() { return DriverManager.getLogWriter(); }
         @Override public void setLogWriter(PrintWriter out) { DriverManager.setLogWriter(out); }

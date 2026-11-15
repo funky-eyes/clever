@@ -1,10 +1,15 @@
 package icu.funkye.clever.mcp;
 
 import icu.funkye.clever.a2a.A2AAgentRecord;
+import icu.funkye.clever.a2a.A2AMcpToolDescriptor;
 import icu.funkye.clever.a2a.A2AAgentStore;
 import icu.funkye.clever.a2a.A2AExecutor;
+import icu.funkye.clever.a2a.A2ARegistrationFence;
+import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.ObjectReader;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.auth.PermissionPolicy;
@@ -27,17 +32,25 @@ import icu.funkye.clever.mcpapps.AppBridgeScopedMcpService;
 import icu.funkye.clever.mcpapps.McpAppsMetadataNormalizer;
 import icu.funkye.clever.mcpapps.McpAppsPolicy;
 import icu.funkye.clever.registry.GatewayRecord;
+import icu.funkye.clever.registry.GatewayPreviewMetadata;
+import icu.funkye.clever.registry.GatewayMode;
+import icu.funkye.clever.registry.GatewayDirectProxySelector;
 import icu.funkye.clever.registry.PromptRecord;
 import icu.funkye.clever.registry.RegistryStore;
 import icu.funkye.clever.registry.ResourceRecord;
 import icu.funkye.clever.registry.ToolRecord;
 import icu.funkye.clever.routing.GatewayRequest;
+import icu.funkye.clever.routing.JsonContentType;
 import icu.funkye.clever.servers.ServerRecord;
 import icu.funkye.clever.servers.ServerStore;
 import icu.funkye.clever.tasks.TaskCapability;
 import icu.funkye.clever.tasks.TaskProxyService;
 import icu.funkye.clever.tasks.TaskStore;
 import icu.funkye.clever.upstream.McpUpstreamClient;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CodingErrorAction;
+import java.nio.charset.StandardCharsets;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -47,11 +60,15 @@ import java.util.Set;
 /** Aggregates federated and locally-authored entities into one stateless MCP data plane. */
 public final class RegistryMcpGatewayService implements McpGatewayService, AppBridgeScopedMcpService {
     private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectReader STRICT_A2A_JSON = JSON.readerFor(JsonNode.class)
+            .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+            .with(JsonParser.Feature.STRICT_DUPLICATE_DETECTION);
     private static final BoundedJsonSchemaValidator LOCAL_SCHEMA_VALIDATOR = new BoundedJsonSchemaValidator();
     private final RegistryStore store;
     private final McpUpstreamClient upstream;
     private final TaskProxyService tasks;
     private final boolean tasksAvailable;
+    private final ServerStore serverStore;
     private final ServerRecord serverScope;
     private final LocalCatalogStore localCatalog;
     private final LocalToolExecutor localToolExecutor;
@@ -60,6 +77,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
     private final GrpcMcpToolProvider grpcTools;
     private final McpAppsPolicy mcpApps;
     private final PluginPipeline plugins;
+    private final DirectProxyMcpDispatcher directProxy;
 
     public RegistryMcpGatewayService(RegistryStore store, McpUpstreamClient upstream, TaskStore taskStore) {
         this(store, upstream, taskStore, null, null, null, null, null, null);
@@ -118,10 +136,51 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
                                      A2AAgentStore a2aAgents, A2AExecutor a2aExecutor,
                                      PlatformRuntimeMetrics metrics, GrpcMcpToolProvider grpcTools,
                                      McpAppsPolicy mcpApps, PluginPipeline plugins) {
+        this(store, upstream, taskStore, serverStore, serverScope, localCatalog, localToolExecutor,
+                a2aAgents, a2aExecutor, metrics, grpcTools, mcpApps, plugins, false);
+    }
+
+    public RegistryMcpGatewayService(RegistryStore store, McpUpstreamClient upstream, TaskStore taskStore,
+                                     ServerStore serverStore, ServerRecord serverScope,
+                                     LocalCatalogStore localCatalog, LocalToolExecutor localToolExecutor,
+                                     A2AAgentStore a2aAgents, A2AExecutor a2aExecutor,
+                                     PlatformRuntimeMetrics metrics, GrpcMcpToolProvider grpcTools,
+                                     McpAppsPolicy mcpApps, PluginPipeline plugins,
+                                     boolean directProxyEnabled) {
+        this(store, upstream, taskStore, serverStore, serverScope, localCatalog, localToolExecutor,
+                a2aAgents, a2aExecutor, metrics, grpcTools, mcpApps, plugins, directProxyEnabled, false);
+    }
+
+    public RegistryMcpGatewayService(RegistryStore store, McpUpstreamClient upstream, TaskStore taskStore,
+                                     ServerStore serverStore, ServerRecord serverScope,
+                                     LocalCatalogStore localCatalog, LocalToolExecutor localToolExecutor,
+                                     A2AAgentStore a2aAgents, A2AExecutor a2aExecutor,
+                                     PlatformRuntimeMetrics metrics, GrpcMcpToolProvider grpcTools,
+                                     McpAppsPolicy mcpApps, PluginPipeline plugins,
+                                     boolean directProxyEnabled, boolean directProxyTasksEnabled) {
+        this(store, upstream, taskStore, serverStore, serverScope, localCatalog,
+                localToolExecutor, a2aAgents, a2aExecutor, metrics, grpcTools,
+                mcpApps, plugins, directProxyEnabled, directProxyTasksEnabled, null);
+    }
+
+    /**
+     * The MRTR coordinator is injected only for an explicitly enabled,
+     * encrypted durable store. Every other constructor preserves default-off
+     * behavior, including Virtual Server and AppBridge routes.
+     */
+    public RegistryMcpGatewayService(RegistryStore store, McpUpstreamClient upstream, TaskStore taskStore,
+                                     ServerStore serverStore, ServerRecord serverScope,
+                                     LocalCatalogStore localCatalog, LocalToolExecutor localToolExecutor,
+                                     A2AAgentStore a2aAgents, A2AExecutor a2aExecutor,
+                                     PlatformRuntimeMetrics metrics, GrpcMcpToolProvider grpcTools,
+                                     McpAppsPolicy mcpApps, PluginPipeline plugins,
+                                     boolean directProxyEnabled, boolean directProxyTasksEnabled,
+                                     DirectProxyMrtrCoordinator mrtrCoordinator) {
         this.store = store;
         this.upstream = upstream;
         this.tasks = new TaskProxyService(store, taskStore, upstream, serverStore, metrics);
         this.tasksAvailable = taskStore.available();
+        this.serverStore = serverStore;
         this.serverScope = serverScope;
         this.localCatalog = localCatalog;
         this.localToolExecutor = localToolExecutor;
@@ -130,6 +189,8 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         this.grpcTools = grpcTools;
         this.mcpApps = java.util.Objects.requireNonNull(mcpApps, "mcpApps");
         this.plugins = java.util.Objects.requireNonNull(plugins, "plugins");
+        this.directProxy = new DirectProxyMcpDispatcher(store, upstream, mcpApps, directProxyEnabled,
+                directProxyTasksEnabled && tasksAvailable ? tasks : null, mrtrCoordinator);
     }
 
     @Override
@@ -188,6 +249,17 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
 
     @Override
     public ObjectNode capabilities(GatewayRequest request) {
+        // A selected Direct Proxy Gateway is a Tool-only protocol surface.
+        // Never advertise local Tasks, prompts or resources for its selector.
+        if (request != null
+                && !request.headerValues(GatewayDirectProxySelector.HEADER).isEmpty()) {
+            ObjectNode selected = JSON.createObjectNode();
+            selected.putObject("tools").put("listChanged", true);
+            if (serverScope == null && directProxy.tasksSupported()) {
+                selected.withObject("extensions").putObject(TaskCapability.EXTENSION_ID);
+            }
+            return selected;
+        }
         ObjectNode capabilities = capabilities();
         Principal principal = request == null ? null : request.principal();
         if (mcpApps.enabled() && principal != null && principal.authenticated()
@@ -200,6 +272,11 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
     @Override
     public ArrayNode listTools(GatewayRequest request) throws Exception {
         ArrayNode result = JSON.createArrayNode();
+        if (directProxy.selected(request)) {
+            // Gateway-level RBAC can grant tools.read within one team even
+            // when the caller has no global tools.read permission.
+            return directProxy.listTools(request, serverScope != null);
+        }
         requirePermission(request.principal(), "tools.read");
         Map<String, GatewayRecord> enabledGateways = enabledGateways();
         for (ToolRecord tool : store.listTools()) {
@@ -329,6 +406,16 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
 
     private JsonNode callToolForAudience(String name, JsonNode params, GatewayRequest request, ToolAudience audience)
             throws Exception {
+        // A selected Gateway has no persistent Tool snapshot: resolve and
+        // validate its current upstream schema, then invoke with a fresh
+        // version-bound permission fence at each HTTP send/retry.
+        if (directProxy.selected(request)) {
+            if (audience != ToolAudience.MODEL) {
+                throw new McpServiceException(-32601,
+                        "Direct Proxy is unavailable to MCP Apps");
+            }
+            return directProxy.callTool(name, params, request, serverScope != null);
+        }
         requirePermission(request.principal(), "tools.execute");
         if (audience == ToolAudience.APP) requirePermission(request.principal(), "tools.read");
         Map<String, GatewayRecord> enabledGateways = enabledGateways();
@@ -365,8 +452,22 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
                         .filter(value -> inServer(value.service().id(), EntityKind.GRPC));
         requireExactlyOne(federated.size() + (local.isPresent() ? 1 : 0) + (a2a.isPresent() ? 1 : 0)
                 + (grpc.isPresent() ? 1 : 0), "tool", name);
-        JsonNode arguments = params.path("arguments");
-        if (!arguments.isObject()) arguments = JSON.createObjectNode();
+        // Capture the Gateway version from the same authorized registry snapshot
+        // used for target selection; the execution method receives it explicitly.
+        GatewayRecord authorizedGateway = federated.isEmpty()
+                ? null : enabledGateways.get(federated.getFirst().gatewayId());
+        // MCP allows omitting arguments, but any explicitly supplied arguments must be
+        // an object. Enforce this at the shared service boundary as well as the HTTP
+        // parser: AppBridge and internal callers do not use McpRequestValidator.
+        if (params == null || !params.isObject()) {
+            throw new McpServiceException(-32602, "tools/call params must be an object");
+        }
+        JsonNode arguments = params.get("arguments");
+        if (arguments == null) {
+            arguments = JSON.createObjectNode();
+        } else if (!arguments.isObject()) {
+            throw new McpServiceException(-32602, "tools/call arguments must be an object");
+        }
         if (audience == ToolAudience.MODEL) {
             ObjectNode definition = grpc.isPresent() ? grpcTools.toolJson(grpc.get())
                     : a2a.isPresent() ? a2aToolJson(a2a.get())
@@ -388,7 +489,8 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         final JsonNode effectiveArguments = arguments;
         final Optional<A2AAgentRecord> resolvedA2a = a2a;
         JsonNode result = ToolRetryExecutor.execute(
-                () -> invokeToolAttempt(name, params, effectiveArguments, request, audienceName, grpc, resolvedA2a, local, federated),
+                () -> invokeToolAttempt(name, params, effectiveArguments, request, audienceName,
+                        grpc, resolvedA2a, local, federated, authorizedGateway),
                 (attemptResult, retriesPerformed) -> {
                     try {
                         return plugins.retryAfterTool(name, effectiveArguments, attemptResult, request.principal(),
@@ -436,7 +538,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
     private JsonNode invokeToolAttempt(String name, JsonNode params, JsonNode arguments, GatewayRequest request,
                                        String audienceName, Optional<GrpcMcpToolProvider.Binding> grpc,
                                        Optional<A2AAgentRecord> a2a, Optional<LocalToolRecord> local,
-                                       List<ToolRecord> federated) throws Exception {
+                                       List<ToolRecord> federated, GatewayRecord authorizedGateway) throws Exception {
         if (grpc.isPresent()) {
             ObjectNode definition = grpcTools.toolJson(grpc.get());
             validateToolCallForAudience(definition, arguments, request, audienceName);
@@ -457,9 +559,12 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
             ObjectNode definition = a2aToolJson(agent);
             validateToolCallForAudience(definition, arguments, request, audienceName);
             validateGeneratedToolArguments(definition, arguments, "A2A");
+            // JSON-RPC 2.0 supports both by-name object params and positional
+            // array params. The plugin boundary must see the original shape:
+            // replacing arrays with {} silently discards invocation data.
             JsonNode rawAgentParams = arguments.get("params");
-            ObjectNode agentParams = rawAgentParams != null && rawAgentParams.isObject()
-                    ? (ObjectNode) rawAgentParams.deepCopy() : JSON.createObjectNode();
+            JsonNode agentParams = rawAgentParams == null ? JSON.createObjectNode()
+                    : rawAgentParams.deepCopy();
             ObjectNode pluginHeaders = pluginHeaderJson(icu.funkye.clever.a2a.A2AExecutor.safePluginHeaders(agent, request));
             AgentInvocationInput agentInput;
             try {
@@ -474,7 +579,12 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
             JsonNode agentResult = null;
             boolean agentSuccess = false;
             try {
-                agentResult = invokeA2ATool(agent, effectiveArguments, request, effectiveHeaders);
+                // The transport prepares auth and validates the destination
+                // after hooks/retry. Recheck the authoritative Agent and
+                // Virtual Server at the transport's final pre-dispatch fence,
+                // not before DNS and bearer-header preparation.
+                agentResult = invokeA2ATool(agent, effectiveArguments, request, effectiveHeaders,
+                        () -> requireCurrentA2ARegistration(agent, request));
                 agentSuccess = !agentResult.path("isError").asBoolean(false);
                 return agentResult;
             } finally {
@@ -492,9 +602,98 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         ToolRecord tool = federated.getFirst();
         ObjectNode definition = toolJson(tool);
         GatewayRequest toolRequest = validateToolCallForAudience(definition, arguments, request, audienceName);
+        // Enforce the registered upstream inputSchema on the *effective* arguments after TOOL_PRE_INVOKE.
+        // Header/body consistency alone cannot reject missing required fields, wrong JSON types, or
+        // unsafe external $ref. Fail closed before any federated MCP network call or retry.
+        validateGeneratedToolArguments(definition, arguments, "Federated");
         ObjectNode forwarded = params.deepCopy();
         forwarded.set("arguments", arguments.deepCopy());
-        return upstream.invoke(gateway(tool.gatewayId()), "tools/call", name, forwarded, toolRequest);
+        // The pre-invoke policy, identity preparation and retry delays can
+        // outlive a Tool/Gateway/Server mutation. Revalidate once before
+        // reading credential-bearing Gateway fields, then at the HTTP send
+        // boundary (and before any OAuth 401 retry).
+        requireCurrentFederatedToolRegistration(tool, authorizedGateway, toolRequest, audienceName);
+        GatewayRecord dispatchGateway = gateway(tool.gatewayId());
+        return upstream.invoke(dispatchGateway, "tools/call", name, forwarded, toolRequest, null,
+                () -> requireCurrentFederatedToolRegistration(
+                        tool, authorizedGateway, toolRequest, audienceName));
+    }
+
+    private void requireCurrentFederatedToolRegistration(
+            ToolRecord resolved, GatewayRecord initiallyAuthorizedGateway,
+            GatewayRequest request, String audienceName) throws Exception {
+        // Compare immutable registration identities and versions, not a
+        // caller-supplied Tool name or cache snapshot. A revoked/retargeted
+        // Tool must never be executed through stale permissions.
+        ToolRecord currentTool = store.getTool(resolved.id()).orElse(null);
+        GatewayPreviewMetadata currentGateway =
+                store.getGatewayPreviewMetadata(resolved.gatewayId()).orElse(null);
+        boolean app = "app".equals(audienceName);
+        Principal principal = request.principal();
+        if (initiallyAuthorizedGateway == null || currentTool == null || !currentTool.enabled()
+                || !java.util.Objects.equals(currentTool.gatewayId(), resolved.gatewayId())
+                || !java.util.Objects.equals(currentTool.name(), resolved.name())
+                || currentTool.version() != resolved.version()
+                || currentGateway == null || !currentGateway.enabled()
+                || currentGateway.mode() != GatewayMode.CATALOG
+                || currentGateway.version() != initiallyAuthorizedGateway.version()
+                || !PermissionPolicy.can(principal, "tools.execute",
+                        currentTool.visibility(), currentTool.teamId(), currentTool.ownerId())
+                || !PermissionPolicy.can(principal, "tools.execute",
+                        currentGateway.visibility(), currentGateway.teamId(), currentGateway.ownerId())
+                || (app && (!PermissionPolicy.can(principal, "tools.read",
+                        currentTool.visibility(), currentTool.teamId(), currentTool.ownerId())
+                        || !PermissionPolicy.can(principal, "tools.read",
+                                currentGateway.visibility(), currentGateway.teamId(), currentGateway.ownerId())))
+                || !audienceVisible(app ? ToolAudience.APP : ToolAudience.MODEL,
+                        federatedExtensionMetadata(currentTool))) {
+            throw new McpServiceException(-32003, "Federated Tool registration changed during invocation");
+        }
+        if (serverScope == null) {
+            if (principal.workloadIdentity() != null
+                    && !principal.workloadIdentity().unrestrictedServers()) {
+                throw new McpServiceException(-32003,
+                        "Federated Tool registration changed during invocation");
+            }
+            return;
+        }
+        // Scoped requests must never use a stale Server association after
+        // TOOL_PRE_INVOKE or while an upstream token is prepared.
+        ServerRecord currentServer = serverStore == null
+                ? null : serverStore.get(serverScope.id()).orElse(null);
+        if (currentServer == null || !currentServer.enabled()
+                || currentServer.version() != serverScope.version()
+                || !currentServer.toolIds().contains(resolved.id())
+                || !PermissionPolicy.can(principal, "servers.use", currentServer.visibility(),
+                        currentServer.teamId(), currentServer.ownerId())
+                || (principal.workloadIdentity() != null
+                        && !principal.workloadIdentity().allowsServer(currentServer.id()))) {
+            throw new McpServiceException(-32003, "Federated Tool registration changed during invocation");
+        }
+    }
+
+    private void requireCurrentA2ARegistration(A2AAgentRecord resolved, GatewayRequest request)
+            throws Exception {
+        if (!A2ARegistrationFence.matches(a2aAgents, resolved, request.principal())
+                || !inServer(resolved.id(), EntityKind.A2A)) {
+            throw new McpServiceException(-32003, "A2A agent changed during invocation");
+        }
+        if (serverScope == null) return;
+
+        // VirtualServerMcpHandler loads the Server at request entry. A plugin
+        // or retry delay can outlive a concurrent association/scope update.
+        // Revalidate the authoritative Server before dispatch, just like the
+        // Agent registration. Scoped A2A must not fall back to a stale snapshot
+        // when its ServerStore is unavailable.
+        ServerRecord current = serverStore == null ? null : serverStore.get(serverScope.id()).orElse(null);
+        if (current == null || !current.enabled() || current.version() != serverScope.version()
+                || !current.a2aAgentIds().contains(resolved.id())
+                || !PermissionPolicy.can(request.principal(), "servers.use",
+                        current.visibility(), current.teamId(), current.ownerId())
+                || (request.principal().workloadIdentity() != null
+                        && !request.principal().workloadIdentity().allowsServer(current.id()))) {
+            throw new McpServiceException(-32003, "A2A agent changed during invocation");
+        }
     }
 
     private static GatewayRequest validateToolCallForAudience(ObjectNode definition, JsonNode arguments,
@@ -748,9 +947,21 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         return new ResolvedResource(federated.isEmpty() ? null : federated.getFirst(), local.orElse(null));
     }
 
-    @Override public JsonNode getTask(JsonNode params, GatewayRequest request) throws Exception { requireTasksAvailable(); return tasks.get(params, request, serverScopeId()); }
-    @Override public JsonNode updateTask(JsonNode params, GatewayRequest request) throws Exception { requireTasksAvailable(); return tasks.update(params, request, serverScopeId()); }
-    @Override public JsonNode cancelTask(JsonNode params, GatewayRequest request) throws Exception { requireTasksAvailable(); return tasks.cancel(params, request, serverScopeId()); }
+    @Override public JsonNode getTask(JsonNode params, GatewayRequest request) throws Exception {
+        if (directProxy.selected(request)) return directProxy.getTask("tasks/get", params, request, serverScope != null);
+        requireTasksAvailable();
+        return tasks.get(params, request, serverScopeId());
+    }
+    @Override public JsonNode updateTask(JsonNode params, GatewayRequest request) throws Exception {
+        if (directProxy.selected(request)) return directProxy.getTask("tasks/update", params, request, serverScope != null);
+        requireTasksAvailable();
+        return tasks.update(params, request, serverScopeId());
+    }
+    @Override public JsonNode cancelTask(JsonNode params, GatewayRequest request) throws Exception {
+        if (directProxy.selected(request)) return directProxy.getTask("tasks/cancel", params, request, serverScope != null);
+        requireTasksAvailable();
+        return tasks.cancel(params, request, serverScopeId());
+    }
 
     private JsonNode readLocalResource(LocalResourceRecord resource) {
         ObjectNode result = JSON.createObjectNode();
@@ -837,7 +1048,9 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
     private Map<String, GatewayRecord> enabledGateways() throws Exception {
         java.util.LinkedHashMap<String, GatewayRecord> result = new java.util.LinkedHashMap<>();
         for (GatewayRecord gateway : store.listGateways()) {
-            if (gateway.enabled()) result.put(gateway.id(), gateway);
+            if (gateway.enabled() && gateway.mode() == GatewayMode.CATALOG) {
+                result.put(gateway.id(), gateway);
+            }
         }
         return Map.copyOf(result);
     }
@@ -851,7 +1064,9 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
 
     private GatewayRecord gateway(String gatewayId) throws Exception {
         GatewayRecord gateway = store.getGateway(gatewayId).orElseThrow(() -> new McpServiceException(-32603, "Registered backend no longer exists"));
-        if (!gateway.enabled()) throw new McpServiceException(-32601, "Backend gateway is disabled");
+        if (!gateway.enabled() || gateway.mode() != GatewayMode.CATALOG) {
+            throw new McpServiceException(-32601, "Backend gateway is disabled or not a catalog");
+        }
         return gateway;
     }
 
@@ -984,34 +1199,88 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
     }
 
     private JsonNode invokeA2ATool(A2AAgentRecord agent, JsonNode arguments, GatewayRequest request,
-                                   Map<String, List<String>> pluginHeaders) throws Exception {
+                                   Map<String, List<String>> pluginHeaders,
+                                   A2AExecutor.BeforeDispatch beforeDispatch) throws Exception {
         ObjectNode jsonrpc = JSON.createObjectNode();
         jsonrpc.put("jsonrpc", "2.0");
-        String method = arguments.path("method").asText("");
-        if (method.isBlank()) method = "SendMessage";
-        jsonrpc.put("method", method);
+        String requestedMethod = arguments.path("method").asText("");
+        // MCP-exposed A2A Tools must use the same per-agent method dialect as
+        // the direct A2A API: 0.x accepts message/send; 1.x uses SendMessage.
+        jsonrpc.put("method", A2AExecutor.normalizeMethod(
+                requestedMethod.isBlank() ? "SendMessage" : requestedMethod, agent.protocolVersion()));
         JsonNode rawParams = arguments.get("params");
         jsonrpc.set("params", rawParams == null || rawParams.isNull() ? JSON.createObjectNode() : rawParams.deepCopy());
         jsonrpc.put("id", java.util.UUID.randomUUID().toString());
-        icu.funkye.clever.routing.GatewayResponse response = a2aExecutor.invokeJsonRpc(agent, jsonrpc, request, pluginHeaders);
-        String raw = new String(response.body(), java.nio.charset.StandardCharsets.UTF_8);
+        icu.funkye.clever.routing.GatewayResponse response =
+                a2aExecutor.invokeJsonRpc(agent, jsonrpc, request, pluginHeaders, beforeDispatch);
+        // A successful JSON-RPC message is UTF-8. String(byte[], UTF_8)
+        // silently replaces malformed byte sequences with U+FFFD, which can
+        // turn a corrupt upstream response into a seemingly valid Tool result.
+        // Non-2xx responses remain textual Tool errors; the direct A2A proxy
+        // continues to preserve the original response bytes.
+        boolean success = response.status() >= 200 && response.status() < 300;
+        String raw;
+        if (success) {
+            try {
+                raw = StandardCharsets.UTF_8.newDecoder()
+                        .onMalformedInput(CodingErrorAction.REPORT)
+                        .onUnmappableCharacter(CodingErrorAction.REPORT)
+                        .decode(ByteBuffer.wrap(response.body())).toString();
+            } catch (CharacterCodingException malformed) {
+                throw new McpServiceException(-32603, "A2A upstream returned invalid JSON-RPC response");
+            }
+        } else {
+            raw = new String(response.body(), StandardCharsets.UTF_8);
+        }
         JsonNode parsed;
-        try { parsed = raw.isBlank() ? JSON.nullNode() : JSON.readTree(raw); }
+        try { parsed = raw.isBlank() ? JSON.nullNode() : STRICT_A2A_JSON.readValue(raw); }
         catch (Exception e) { parsed = JSON.getNodeFactory().textNode(raw); }
+        // An HTTP 2xx response is not proof of a successful A2A JSON-RPC exchange.
+        // Do not mark a different request's response, HTML, or malformed JSON-RPC
+        // as a successful MCP Tool invocation. HTTP error bodies remain Tool errors.
+        if (success
+                && (!JsonContentType.matches(response.headers().get("content-type"))
+                        || !validA2AJsonRpcReply(parsed, jsonrpc.get("id")))) {
+            throw new McpServiceException(-32603, "A2A upstream returned invalid JSON-RPC response");
+        }
         ObjectNode result = JSON.createObjectNode().put("resultType", "complete");
         ObjectNode content = result.putArray("content").addObject();
         content.put("type", "text");
         content.put("text", parsed.isTextual() ? parsed.asText() : parsed.toString());
         result.set("structuredContent", parsed.deepCopy());
-        boolean failed = response.status() >= 400 || (parsed.isObject() && parsed.has("error"));
+        boolean failed = response.status() < 200 || response.status() >= 300
+                || (parsed.isObject() && parsed.has("error"));
         result.put("isError", failed);
         return result;
+    }
+
+    private static boolean validA2AJsonRpcReply(JsonNode reply, JsonNode requestId) {
+        if (reply == null || !reply.isObject()) return false;
+        JsonNode version = reply.get("jsonrpc");
+        if (version == null || !version.isTextual() || !"2.0".equals(version.textValue())) return false;
+        if (requestId == null || !requestId.equals(reply.get("id"))) return false;
+        boolean hasResult = reply.has("result");
+        boolean hasError = reply.has("error");
+        if (hasResult == hasError) return false;
+        if (!hasError) return true;
+        JsonNode error = reply.get("error");
+        return error != null && error.isObject()
+                && error.path("code").isIntegralNumber() && error.path("message").isTextual();
     }
 
     private static ObjectNode pluginHeaderJson(Map<String, List<String>> headers) {
         ObjectNode out = JSON.createObjectNode();
         headers.forEach((name, values) -> {
-            if (values != null && !values.isEmpty() && values.getFirst() != null) out.put(name, values.getFirst());
+            if (values == null) return;
+            List<String> forwarded = values.stream()
+                    .filter(value -> value != null && !value.isBlank()).toList();
+            if (forwarded.size() == 1) {
+                // Preserve the existing singleton Plugin contract.
+                out.put(name, forwarded.getFirst());
+            } else if (forwarded.size() > 1) {
+                // Do not discard repeated allowlisted values before AGENT_PRE_INVOKE.
+                out.set(name, JSON.valueToTree(forwarded));
+            }
         });
         return out;
     }
@@ -1023,31 +1292,29 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         while (fields.hasNext()) {
             var entry = fields.next();
             JsonNode value = entry.getValue();
-            if (entry.getKey() == null || entry.getKey().isBlank() || value == null || !value.isTextual()) {
-                throw new McpServiceException(-32603, "Agent plugin headers must contain string values");
+            if (entry.getKey() == null || entry.getKey().isBlank() || value == null) {
+                throw new McpServiceException(-32603, "Agent plugin headers must contain string or string-array values");
             }
-            if (!value.asText().isBlank()) out.put(entry.getKey(), List.of(value.asText()));
+            java.util.ArrayList<String> forwarded = new java.util.ArrayList<>();
+            if (value.isTextual()) {
+                if (!value.textValue().isBlank()) forwarded.add(value.textValue());
+            } else if (value.isArray()) {
+                for (JsonNode item : value) {
+                    if (item == null || !item.isTextual()) {
+                        throw new McpServiceException(-32603, "Agent plugin headers must contain string or string-array values");
+                    }
+                    if (!item.textValue().isBlank()) forwarded.add(item.textValue());
+                }
+            } else {
+                throw new McpServiceException(-32603, "Agent plugin headers must contain string or string-array values");
+            }
+            if (!forwarded.isEmpty()) out.put(entry.getKey(), List.copyOf(forwarded));
         }
         return Map.copyOf(out);
     }
 
     private static ObjectNode a2aToolJson(A2AAgentRecord agent) {
-        ObjectNode node = JSON.createObjectNode();
-        node.put("name", "a2a_" + agent.name());
-        if (agent.description() != null) node.put("description", agent.description());
-        else node.put("description", "Invoke A2A agent " + agent.name());
-        ObjectNode schema = node.putObject("inputSchema");
-        schema.put("type", "object");
-        ObjectNode properties = schema.putObject("properties");
-        properties.putObject("method").put("type", "string")
-                .put("description", "A2A JSON-RPC method, for example SendMessage or GetTask");
-        properties.putObject("params").put("type", "object");
-        schema.putArray("required").add("params");
-        ObjectNode meta = node.putObject("_meta");
-        meta.put("clever/provider", "a2a");
-        meta.put("clever/a2aAgentId", agent.id());
-        meta.put("clever/a2aProtocolVersion", agent.protocolVersion());
-        return node;
+        return A2AMcpToolDescriptor.describe(agent);
     }
 
     private static ObjectNode toolJson(LocalToolRecord tool) {

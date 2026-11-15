@@ -24,6 +24,12 @@ This is the **single navigation entry point** for active project documentation. 
 - [Historical development timeline](archive/development-history.md) — archived decisions and source-recovery context, **not a current QA report**.
 - [Agent/contributor rules](../AGENTS.md) — kept at the root because project agents consume it there.
 
+## Additional integration guides
+
+- [Architecture overview and review](architecture/OVERVIEW.md) and [JVM-first mainline plan](development/MAINLINE.md).
+- [Distribution and launcher](../distribution/README.md), [five-language operator guides](guide/README.md), and [third-party release integrity](GA_RELEASE_LEGAL_GATE.md).
+- [JVM load evidence](JVM_LOAD_EVIDENCE.md) and [dated ContextForge v1.0.11 audit](CONTEXTFORGE_V1_0_11_PARITY.md).
+
 ## Documentation maintenance standard
 
 1. **Code and workflows win.** `pom.xml`, `CleverConfig.java`, production code and `.github/workflows/` define what the checked-out commit actually implements. Correct the relevant document in the **same PR** when behavior, config, version or a release gate changes.

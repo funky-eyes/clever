@@ -181,6 +181,79 @@ public final class PluginPipeline implements AutoCloseable {
         return ToolRetryDirective.none();
     }
 
+    /** Preview hooks are distinct from executable Tool hooks and only accept explicit trusted Java implementations. */
+    public ToolPreviewResult previewTool(String name, JsonNode arguments, Principal principal,
+                                         String serverId, String audience, String activeTeamId)
+            throws PluginExecutionException {
+        return previewTool(name, arguments, principal, serverId, audience, activeTeamId, Map.of());
+    }
+
+    /** Only explicitly allowlisted, non-credential request metadata can reach trusted preview hooks. */
+    public ToolPreviewResult previewTool(String name, JsonNode arguments, Principal principal,
+                                         String serverId, String audience, String activeTeamId,
+                                         Map<String, String> previewHeaders) throws PluginExecutionException {
+        Map<String, String> safeHeaders = ToolPreviewSafeHeaders.sanitize(previewHeaders);
+        // Preview is the only Tool path with this response budget. Apply it
+        // before deepCopy and before any trusted preview policy receives data.
+        ToolPreviewOutputBudget.check(arguments);
+        JsonNode current = requireObject(arguments == null ? null : arguments.deepCopy(), "preview arguments");
+        if (executor == null) return new ToolPreviewResult(current, List.of(), List.of());
+        // Describe active live pre-invoke policies, including effective
+        // team/tool binding overrides, without ever invoking their callbacks.
+        // This must use the same selection logic as actual tools/call.
+        List<String> skippedLiveHooks = toolExecutions(PluginHook.TOOL_PRE_INVOKE, activeTeamId, name)
+                .stream().map(execution -> execution.runtime().name()).toList();
+        long stageDeadline = deadlineAfter(stageTimeout);
+        List<String> executed = new ArrayList<>();
+        for (ToolExecution execution : toolExecutions(PluginHook.TOOL_PREVIEW, activeTeamId, name)) {
+            PluginRegistry.RuntimePlugin runtime = execution.runtime();
+            // A declared hook or "security" tag cannot make an external adapter preview-safe.
+            if (!(runtime.plugin() instanceof ToolPreviewSafePlugin safe)) continue;
+            ToolPreInvokeContext context = ToolPreInvokeContext.of(
+                    name, current, principal, serverId, audience, activeTeamId);
+            PluginDecision decision = invoke(runtime, stageDeadline, () ->
+                    safe.onToolPreview(context, execution.bound() ? execution.config() : null, safeHeaders));
+            if (decision == null) continue;
+            executed.add(runtime.name());
+            if (!decision.allowed()) {
+                if (runtime.mode() == PluginMode.PERMISSIVE) {
+                    LOG.warn("Permissive preview plugin {} denied preview; continuing", runtime.name());
+                    continue;
+                }
+                throw new PluginExecutionException(PluginExecutionException.Kind.DENIED,
+                        "Tool preview blocked by plugin policy");
+            }
+            if (decision.value() == null || !decision.value().isObject()) {
+                handleInvalid(runtime, "preview plugin returned non-object arguments");
+                continue;
+            }
+            // A trusted preview plugin may enlarge the JSON dramatically.
+            // Reject depth/width/byte growth before our next deep copy.
+            ToolPreviewOutputBudget.check(decision.value());
+            current = decision.value().deepCopy();
+        }
+        return new ToolPreviewResult(current, executed, skippedLiveHooks);
+    }
+
+    /**
+     * Defensively copied preview-only result. Skipped hooks represent the
+     * effective live pre-invoke policy and are descriptive only; they do not
+     * execute during preview and therefore cannot authorize or reject it.
+     */
+    public record ToolPreviewResult(JsonNode arguments, List<String> preHooksRun,
+                                    List<String> skippedLiveHooks) {
+        public ToolPreviewResult {
+            ToolPreviewOutputBudget.check(arguments);
+            arguments = requireObject(arguments, "preview arguments").deepCopy();
+            preHooksRun = List.copyOf(preHooksRun);
+            skippedLiveHooks = List.copyOf(skippedLiveHooks);
+        }
+
+        public ToolPreviewResult(JsonNode arguments, List<String> preHooksRun) {
+            this(arguments, preHooksRun, List.of());
+        }
+    }
+
     private List<ToolExecution> toolExecutions(PluginHook hook, String activeTeamId, String toolName)
             throws PluginExecutionException {
         if (!registry.globallyEnabled()) return List.of();
@@ -587,7 +660,7 @@ public final class PluginPipeline implements AutoCloseable {
     public AgentInvocationInput beforeAgent(String agentId, String agentName, String activeTeamId,
                                             JsonNode parameters, JsonNode headers, Principal principal,
                                             String serverId, String audience) throws PluginExecutionException {
-        JsonNode currentParameters = requireObject(parameters == null ? null : parameters.deepCopy(), "agent parameters");
+        JsonNode currentParameters = requireAgentParameters(parameters == null ? null : parameters.deepCopy());
         JsonNode currentHeaders = requireObject(headers == null ? null : headers.deepCopy(), "agent headers");
         if (executor == null) return new AgentInvocationInput(currentParameters, currentHeaders);
         long stageDeadline = deadlineAfter(stageTimeout);
@@ -613,7 +686,8 @@ public final class PluginPipeline implements AutoCloseable {
                 }
                 JsonNode nextParameters = decision.value().get("parameters");
                 JsonNode nextHeaders = decision.value().get("headers");
-                if (nextParameters == null || !nextParameters.isObject() || nextHeaders == null || !nextHeaders.isObject()) {
+                if (nextParameters == null || (!nextParameters.isObject() && !nextParameters.isArray())
+                        || nextHeaders == null || !nextHeaders.isObject()) {
                     handleInvalid(runtime, "agent pre-invoke plugin returned invalid parameters/headers");
                     continue;
                 }
@@ -921,6 +995,13 @@ public final class PluginPipeline implements AutoCloseable {
 
     private static long remainingNanos(long deadline, long now) {
         return deadline <= now ? 0L : deadline - now;
+    }
+
+    private static JsonNode requireAgentParameters(JsonNode node) {
+        if (node == null || (!node.isObject() && !node.isArray())) {
+            throw new IllegalArgumentException("agent parameters must be a JSON object or array");
+        }
+        return node;
     }
 
     private static JsonNode requireObject(JsonNode node, String label) {

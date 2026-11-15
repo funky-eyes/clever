@@ -1,5 +1,7 @@
 package icu.funkye.clever.mcp;
 
+import icu.funkye.clever.CleverVersion;
+
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -18,6 +20,7 @@ import icu.funkye.clever.tasks.TaskCapability;
 
 public final class McpGatewayHandler implements GatewayHandler {
     public static final String PROTOCOL_VERSION = "2026-07-28";
+    static final String SERVER_VERSION = CleverVersion.VERSION;
     private static final int CACHE_TTL_MS = 0;
     private static final int PLUGIN_POLICY_DENIED = -32004;
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -115,6 +118,17 @@ public final class McpGatewayHandler implements GatewayHandler {
         }
 
         if ("subscriptions/listen".equals(method)) {
+            // A selected Gateway may subscribe only to durable, root-scoped
+            // Direct Proxy Tasks when that opt-in extension is actually active.
+            // The SubscriptionService additionally enforces the exact selector,
+            // Tool/Gateway ownership and a Task-only filter before any journal read.
+            if (!request.headerValues("x-context-forge-gateway-id").isEmpty()
+                    && (serverId != null || !service.capabilities(request)
+                        .path("extensions").path(TaskCapability.EXTENSION_ID).isObject())) {
+                return observed(method, "client_error", started, GatewayResponse.json(404,
+                        rpcError(envelope.id(), -32601,
+                                "Direct-proxy Task subscriptions are not enabled").toString()));
+            }
             if (subscriptions == null) {
                 return observed(method, "client_error", started, GatewayResponse.json(404,
                         rpcError(envelope.id(), -32601, "Method not found: subscriptions/listen").toString()));
@@ -226,7 +240,7 @@ public final class McpGatewayHandler implements GatewayHandler {
         result.put("cacheScope", "private");
         ObjectNode serverInfo = result.withObject("_meta").withObject("io.modelcontextprotocol/serverInfo");
         serverInfo.put("name", "clever");
-        serverInfo.put("version", "0.3.0-SNAPSHOT");
+        serverInfo.put("version", SERVER_VERSION);
         McpResultSemantics.validateResultMeta(result);
         McpResultSemantics.validateCacheableResult("server/discover", result);
         McpResultSemantics.validateMethodResultShape("server/discover", result);
@@ -305,7 +319,7 @@ public final class McpGatewayHandler implements GatewayHandler {
         ObjectNode meta = object.withObject("_meta");
         ObjectNode serverInfo = meta.putObject("io.modelcontextprotocol/serverInfo");
         serverInfo.put("name", "clever");
-        serverInfo.put("version", "0.3.0-SNAPSHOT");
+        serverInfo.put("version", SERVER_VERSION);
     }
 
     private static GatewayResponse unauthorized(String message) {

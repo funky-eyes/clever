@@ -22,6 +22,11 @@ public final class McpHeaderCodec {
     private static final String BASE64_SUFFIX = "?=";
     private static final BigInteger MAX_SAFE_INTEGER = BigInteger.valueOf(9_007_199_254_740_991L);
     private static final BigInteger MIN_SAFE_INTEGER = MAX_SAFE_INTEGER.negate();
+    // The registered upstream schema is not necessarily trusted. Match the bounded
+    // JSON Schema engine's structural budget and independently bound mirrored headers.
+    private static final int MAX_HEADER_SCHEMA_DEPTH = 96;
+    private static final int MAX_HEADER_SCHEMA_NODES = 20_000;
+    private static final int MAX_HEADER_BINDINGS = 128;
 
     private McpHeaderCodec() {}
 
@@ -214,15 +219,19 @@ public final class McpHeaderCodec {
         if (!inputSchema.isObject()) throw new IllegalArgumentException("inputSchema must be an object");
         List<Binding> result = new ArrayList<>();
         Map<String, String> seenHeaders = new HashMap<>();
-        walkSchema(inputSchema, true, false, List.of(), result, seenHeaders);
+        walkSchema(inputSchema, true, false, List.of(), result, seenHeaders, new TraversalBudget(), 0);
         return List.copyOf(result);
     }
 
     private static void walkSchema(JsonNode node, boolean reachable, boolean propertyNode, List<String> path,
-                                   List<Binding> result, Map<String, String> seenHeaders) {
+                                   List<Binding> result, Map<String, String> seenHeaders,
+                                   TraversalBudget budget, int depth) {
         if (node == null) return;
+        budget.visit(depth);
         if (node.isArray()) {
-            for (JsonNode child : node) walkSchema(child, false, false, path, result, seenHeaders);
+            for (JsonNode child : node) {
+                walkSchema(child, false, false, path, result, seenHeaders, budget, depth + 1);
+            }
             return;
         }
         if (!node.isObject()) return;
@@ -244,6 +253,9 @@ public final class McpHeaderCodec {
             if (seenHeaders.putIfAbsent(lower, displayPath) != null) {
                 throw new IllegalArgumentException("x-mcp-header names must be case-insensitively unique");
             }
+            if (result.size() >= MAX_HEADER_BINDINGS) {
+                throw new IllegalArgumentException("x-mcp-header binding limit exceeded");
+            }
             result.add(new Binding(List.copyOf(path), header, type));
         }
 
@@ -254,13 +266,24 @@ public final class McpHeaderCodec {
                 child.fields().forEachRemaining(property -> {
                     List<String> childPath = new ArrayList<>(path);
                     childPath.add(property.getKey());
-                    walkSchema(property.getValue(), true, true, List.copyOf(childPath), result, seenHeaders);
+                    walkSchema(property.getValue(), true, true, List.copyOf(childPath),
+                            result, seenHeaders, budget, depth + 1);
                 });
             } else if (!"x-mcp-header".equals(key)) {
                 // Crossing any keyword other than properties makes later annotations non-statically-reachable.
-                walkSchema(child, false, false, path, result, seenHeaders);
+                walkSchema(child, false, false, path, result, seenHeaders, budget, depth + 1);
             }
         });
+    }
+
+    private static final class TraversalBudget {
+        private int visited;
+
+        void visit(int depth) {
+            if (depth > MAX_HEADER_SCHEMA_DEPTH || ++visited > MAX_HEADER_SCHEMA_NODES) {
+                throw new IllegalArgumentException("x-mcp-header schema traversal limit exceeded");
+            }
+        }
     }
 
     private static JsonNode valueAt(JsonNode root, List<String> path) {

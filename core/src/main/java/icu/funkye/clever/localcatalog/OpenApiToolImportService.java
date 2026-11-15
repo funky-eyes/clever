@@ -1,7 +1,10 @@
 package icu.funkye.clever.localcatalog;
 
+import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.ObjectReader;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
@@ -23,6 +26,17 @@ import java.util.Set;
 public final class OpenApiToolImportService {
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final ObjectMapper YAML = new ObjectMapper(new YAMLFactory());
+    // Both JSON and YAML can express duplicate keys; accepting the last value
+    // would make authentication, server URLs and imported operation settings ambiguous.
+    // Also consume the entire input so a second JSON value/YAML document cannot be ignored.
+    private static final ObjectReader STRICT_JSON_DOCUMENT = JSON.readerFor(JsonNode.class)
+            .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+            .with(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY)
+            .with(JsonParser.Feature.STRICT_DUPLICATE_DETECTION);
+    private static final ObjectReader STRICT_YAML_DOCUMENT = YAML.readerFor(JsonNode.class)
+            .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+            .with(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY)
+            .with(JsonParser.Feature.STRICT_DUPLICATE_DETECTION);
     private static final Set<String> METHODS = Set.of("get", "post", "put", "patch", "delete", "head", "options");
     private static final int MAX_DOCUMENT_DEPTH = 256;
     private static final int MAX_DOCUMENT_NODES = 250_000;
@@ -122,10 +136,11 @@ public final class OpenApiToolImportService {
         String type = contentType == null ? "" : contentType.toLowerCase(Locale.ROOT);
         try {
             JsonNode parsed;
-            if (type.contains("yaml") || type.contains("yml")) parsed = YAML.readTree(raw);
+            if (type.contains("yaml") || type.contains("yml")) parsed = STRICT_YAML_DOCUMENT.readValue(raw);
             else {
                 String trimmed = raw.stripLeading();
-                parsed = trimmed.startsWith("{") || trimmed.startsWith("[") ? JSON.readTree(raw) : YAML.readTree(raw);
+                parsed = trimmed.startsWith("{") || trimmed.startsWith("[")
+                        ? STRICT_JSON_DOCUMENT.readValue(raw) : STRICT_YAML_DOCUMENT.readValue(raw);
             }
             validateDocumentComplexity(parsed);
             return parsed;

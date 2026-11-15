@@ -1,0 +1,49 @@
+"""Prevent MCP-advertised server version drifting away from Maven release version."""
+import pathlib
+import re
+import unittest
+import xml.etree.ElementTree as ET
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+NS = {"m": "http://maven.apache.org/POM/4.0.0"}
+
+
+class McpServerVersionContractTest(unittest.TestCase):
+    def test_server_info_version_matches_all_maven_reactor_modules(self):
+        root_pom = ET.parse(ROOT / "pom.xml").getroot()
+        version = root_pom.findtext("m:version", namespaces=NS)
+        self.assertRegex(version or "", r"^\d+\.\d+\.\d+$")
+        for module in ("core", "console", "dependencies"):
+            with self.subTest(module=module):
+                pom = ET.parse(ROOT / module / "pom.xml").getroot()
+                self.assertEqual(pom.findtext("m:parent/m:version", namespaces=NS), version)
+
+        base = ROOT / "core/src/main/java/icu/funkye/clever"
+        shared = (base / "CleverVersion.java").read_text()
+        declared = re.findall(r'\bVERSION\s*=\s*"([^"]+)"\s*;', shared)
+        self.assertEqual(declared, [version])
+        uses = {
+            "mcp/McpGatewayHandler.java": (
+                "static final String SERVER_VERSION = CleverVersion.VERSION;",
+                'serverInfo.put("version", SERVER_VERSION);', 2),
+            "mcpapps/AppBridgeApi.java": (
+                "private static final String HOST_VERSION = CleverVersion.VERSION;",
+                'hostInfo.put("version", HOST_VERSION);', 1),
+            "upstream/McpUpstreamClient.java": (
+                'clientInfo.put("version", CleverVersion.VERSION);',
+                'clientInfo.put("version", CleverVersion.VERSION);', 1),
+            "subscriptions/SubscriptionService.java": (
+                'serverInfo.put("version", CleverVersion.VERSION);',
+                'serverInfo.put("version", CleverVersion.VERSION);', 1),
+        }
+        for relative, (declaration, usage, count) in uses.items():
+            with self.subTest(relative=relative):
+                code = (base / relative).read_text()
+                self.assertIn("import icu.funkye.clever.CleverVersion;", code)
+                self.assertIn(declaration, code)
+                self.assertEqual(code.count(usage), count)
+                self.assertNotIn("0.3.0-SNAPSHOT", code)
+
+
+if __name__ == "__main__":
+    unittest.main()

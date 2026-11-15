@@ -5,6 +5,40 @@ The independent `JVM Release Candidate` and original `Release Candidate` workflo
 
 **UI scope:** The current console exposes interactive login, bearer credentials and Gateway management. Migrating all of these widgets to Ant Design does not imply that every backend MCP/OAuth/A2A/Plugin API has a corresponding graphical page. Other management capabilities remain API-first until explicitly implemented and accepted.
 
+## Proposed first JVM GA feature boundary (review required)
+
+This is a **release-scope proposal**, not an approved compatibility guarantee or
+proof that every branch is secure. Product and security owners must approve the
+final enabled/disabled list and verify the shipped **effective** configuration
+before making a public GA claim. The authoritative changing acceptance state is
+[GA ledger #72](https://github.com/funky-eyes/clever/issues/72).
+
+| Category | Proposed first JVM GA commitment / action |
+| --- | --- |
+| Core runtime | Java 25 shaded JVM distribution; authenticated Netty/MCP 2026-07-28 Tool discovery and calls, documented Local/Federated/OpenAPI examples, current RBAC/Workload checks, and JDBC on PostgreSQL/MySQL. Evidence must be tied to the **final** release SHA, not this provisional statement. |
+| Operations | Exact-candidate startup, package/provenance, real SQL migration, JWT revocation, bounded two-JVM failure recovery and **documented** backup/upgrade limits. Multi-host load/soak and release-owner SLO acceptance remain blocked by [#86](https://github.com/funky-eyes/clever/issues/86). |
+| Console | Login and Gateway administration that is actually implemented/tested. Unimplemented backend-feature pages remain API-first; complete ContextForge UI parity is **not** promised. |
+| Explicit optional features | `CLEVER_DIRECT_PROXY_ENABLED`, `CLEVER_DIRECT_PROXY_TASKS_ENABLED`, `CLEVER_DIRECT_PROXY_MRTR_ENABLED` and `CLEVER_MCP_APPS_ENABLED` default **false** in code. MRTR does not activate merely because its SQL table exists. Rate limiting also defaults off; external MCP plugins require explicit JSON configuration. Do not silently expand the GA promise by enabling these. |
+| OAuth/DCR feature decision | **Do not call these default-off.** `CleverConfig.fromSystem()` currently defaults `CLEVER_OAUTH_DISCOVERY_ENABLED=true`, `CLEVER_OAUTH_PROTECTED_RESOURCE_METADATA_ENABLED=true`, `CLEVER_DCR_ENABLED=true`, and `CLEVER_DCR_AUTO_REGISTER_ON_MISSING_CREDENTIALS=true`. Runtime availability may depend on further configuration. Owners must either (a) explicitly include and verify the relevant OAuth/DCR paths, or (b) choose and test explicit off-values in the effective release deployment configuration. Do **not** change production defaults without reviewing compatibility/security impacts. |
+| OIDC/SSO/mTLS and other integrations | OIDC issuer and audience are absent unless configured; when OIDC is configured, JIT provisioning defaults true. Decide the supported paths and required security tests explicitly. Unreviewed integrations must not be advertised as generally supported. |
+| Out of scope for initial JVM GA | AOT/Native Image binaries, blanket ContextForge parity, guaranteed cross-semver upgrade or downgrade/automatic rollback, and unmeasured production capacity/availability. |
+
+### Release-scope sign-off, before public promotion
+
+1. Product/security owners confirm the exact supported APIs, protocols,
+   opt-in paths and exceptions; write down the **actual active environment
+   values**, not only the defaults of individual settings classes.
+2. Re-run authenticated positive and negative-path tests for every
+   **enabled** externally exposed OAuth/DCR/SSO/mTLS/Plugin/Direct Proxy path;
+   if excluded, verify its explicit off-configuration and absence from the
+   advertised user-facing scope. Never claim exclusion solely from this table.
+3. Keep durable MySQL/PostgreSQL and JVM first. Approve [#86](https://github.com/funky-eyes/clever/issues/86)
+   load/soak evidence and [#85](https://github.com/funky-eyes/clever/issues/85)
+   LICENSE/NOTICE/third-party attributions separately.
+4. After any code, example or document changes, validate a new exact tree,
+   both automatic workflows and the **new** independent JVM RC before GA;
+   the older Draft RC cannot be promoted on behalf of a different source tree.
+
 ## Prerequisites
 
 1. Migrate the existing management console fully to Ant Design **6.6.5**.
@@ -34,18 +68,51 @@ The RC identity preflight reads checked-out POM XML and Git ref metadata using P
 - A fresh MySQL database and ephemeral JWT/QUIC/bootstrap credentials
 - `scripts/smoke-native.sh` with `CLEVER_SMOKE_RUNTIME=jvm`, exercising HTTPS, QUIC/JNI, HTTP/3 ALPN h3, JWT revocation, authenticated and anonymous MCP, Local/Federated MCP Tool execution and OpenAPI
 - Real HTTPS 200 /console/ plus independently fetched Vite JS/CSS assets with correct MIME types
-- **Release-only restart** of the same JAR against the same populated MySQL schema, confirming persisted Gateway, Local Tool and OpenAPI Tool records and a 401 for anonymous management requests
+- **Release-only recovery** of the same installed JVM archive against the same populated MySQL schema: first verify persisted Gateway, Local Tool and OpenAPI Tool records and HTTP 401 for anonymous management, then force-kill the verified JVM with `SIGKILL`, restart the exact same launcher, and repeat persistence/RBAC checks. This proves recovery after abrupt process loss, **not** full upgrade/downgrade or in-flight transaction recovery.
+- **Release-only MySQL backup/restore:** after JVM crash recovery, dump the already-smoked disposable MySQL schema into a private Runner temp file, restore into a **different** disposable schema, and start the **same tested JVM package** once. Require persisted Gateway/Local/OpenAPI Tool listings and anonymous HTTP 401. Never upload the secret-containing dump or rebuild the JAR; the command prints its SHA-256 and immediately removes the dump. This proves **same-version MySQL logical backup recovery only**. Older-version-to-newer-version upgrades, cross-version rollback, and PostgreSQL backup recovery remain separate release evidence gaps.
+- **SHA-pinned previous-to-current JVM binary gate (release-only):** Fetch the independently verified **Draft 0.3.41 JVM candidate** built from commit `b7cf117c3c0acce0b1a5c8b4fbd146a993b41321` (JAR SHA-256 `2a2a71cf6980666eb2e7d1b96b8dc10ba006cfe5cbf66e5f529ebf67d981bd99`). In a third isolated disposable MySQL schema, the old executable creates Gateway/Tool data, and the new exact-candidate executable starts on that **same** schema and must preserve stable database IDs, migration-history entries, anonymous management HTTP 401, and **real authenticated TCP/TLS MCP `tools/call` execution** for the persisted Local Tool and Federated Gateway Tool. The tested predecessor and successor have the **same semantic version 0.3.41**, so this is genuine **cross-build, same-version binary upgrade evidence**, not a historical semver upgrade, old database fixture, supported downgrade or AOT equivalence. A previous **released version** and its authentic database baseline are still necessary to claim full cross-version GA compatibility. The snapshot tracks three distinct persisted identities: Gateway in `clever_gateway`, Local Tool in `clever_local_tool`, and gateway-discovered Federated Tool in `clever_tool` (joined by `gateway_id`). It must not look for Local Tools in the registry `clever_tool` table. The old JVM must first execute its own seeded Local/Federated Tools and create a durable, authenticated JWT Session. The current JVM and its next restart must both accept the identical historic Session JTI and execute the persisted Tools. Migration witnesses include the complete `clever_schema_migration` and legacy `clever_schema_version` histories, with description SHA-256 and `applied_at`, not just module/version numbers. Any already-applied row rewrite or deletion blocks upgrading; new migrations are allowed. The restart must not change stable SQL IDs or any migration-history witnesses; after the restart the historic Session must be revoked, with both its session and management routes returning HTTP 401. JWT/bootstrap secrets are ephemeral to the RC, the previous JAR is used as-is, and no extra HTTP/3/QUIC/Native test run is added. This remains a **0.3.41 → 0.3.41 cross-build** gate, not semantic-version upgrade or downgrade evidence.
+- **Legacy core history bridge:** H2 (PostgreSQL/MySQL/H2 modes) and real PostgreSQL/MySQL acceptance now simulate an old `clever_schema_version`-only core history by removing its duplicated modular rows, then verify that current startup rebuilds the module-history bridge *without reapplying DDL* and preserves the existing Gateway/Resource records. This validates history-format compatibility and idempotent bridge behavior. It **does not** execute a genuine older Clever binary or prove a real cross-version upgrade of historical schema bytes; a pinned previous-version runtime and representative source database backup remain mandatory for that GA claim.
+- **Database downgrade fence:** prior to any pending migration DDL, the JDBC migrator rejects applied migration versions it does not recognize in every loaded module or the legacy core history, **and rejects any persisted module ID not loaded by this binary**. H2 and real PostgreSQL/MySQL tests verify this fail-closed check; it **prevents an unsafe older binary from starting** but does not provide a rollback mechanism, backup, or evidence of prior-version forward compatibility.
 - Unchanged tracked sources and independent JAR/checksum/provenance verification
 
 The workflow **must not run Native Image** or package any native executable. The later Native GA workflow stays separate.
 
+## JVM and AOT deployment packages
+
+A Seata-style `distribution/` facility assembles **two distinct** Linux-amd64
+installable archives from exact candidate inputs, preserving the same launch
+script, non-secret configuration template and operations layout.
+The JVM RC unpacks the *actual* JVM tarball and runs its required strict
+Logback/MySQL/QUIC/HTTP3/MCP smoke through `bin/clever run`. The same
+installed package is then restarted against the populated database after
+verifying its bundled JAR matches the exact original candidate. JVM ships its
+Java 25 shaded JAR under `lib/`; AOT ships the platform-specific executable
+under `bin/`, without requiring a Java runtime. See
+`distribution/README.md` for packaging, independent verification and operator
+commands. Distribution assembly never rebuilds release binaries and cannot
+substitute for the independent JVM or Native Image smoke.
+
+The package format is currently an internal release candidate capability.
+**Public JVM GA** uses Clever's committed [Apache-2.0 LICENSE](../LICENSE)
+and independent [NOTICE](../NOTICE), with any applicable third-party
+attribution included in the exact distribution. The release-grade packaging
+mode checks their presence; `scripts/verify_release_legal.py --release-grade`
+verifies both files against every archive byte-for-byte, without needing
+external approval variables or an ASF PMC vote. The maintainers must still
+check the actual bundled dependencies and notices; project's Apache-2.0
+license does not supersede other copyright holders' conditions. See
+[ASF-style release integrity](GA_RELEASE_LEGAL_GATE.md). Every change to
+LICENSE/NOTICE changes the release tree and requires a **new exact-SHA JVM
+RC**; old unpublished Draft assets cannot be repackaged or reused.
+
 ## Artifacts and promotion
 
-Exact uploaded JVM RC artifacts consist of only:
+Exact uploaded JVM RC assets are four files:
 
 - `clever-core-0.3.41.jar`
+- `clever-0.3.41-jvm-linux-amd64.tar.gz` — Seata-style, installable JVM distribution
 - `jvm-candidate.txt` — SHA, tree, frozen Maven version, JVM runtime, Netty and Ant Design 6.6.5 versions, pinned HTTP/3 probe and toolchains/DB images
-- `jvm-checksums.sha256` — digests for the JAR and provenance
+- `jvm-checksums.sha256` — digests for the JAR, provenance and JVM deployment tarball
 
 After downloading the exact run's files, independently verify:
 
@@ -60,9 +127,9 @@ python3 scripts/verify_jvm_release_artifacts.py \
 
 The verifier rejects unexpected files, symlinks, missing checksums, wrong identity, duplicate provenance, invalid Java 25 entry point, missing bundled console assets and frontend-version mismatch. Offline checks **supplement** live JVM runtime acceptance.
 
-**JVM RC artifact carrier:** GitHub Draft Release assets replace the Actions upload-artifact step, which previously failed due to the shared Actions/Packages storage quota. After all runtime and structural gates succeed, the workflow creates an exact-SHA lightweight `candidate-jvm-0.3.41-<SHA>` tag and an **unpublished** draft prerelease with exactly the three files above. The tag prefix triggers neither JVM nor Native RC. The workflow requires `GITHUB_TOKEN` with `contents: write` only for RC operations; the release is never automatically published. `gh release create --verify-tag` prevents targeting a different default-branch commit.
+**JVM RC artifact carrier:** GitHub Draft Release assets replace the Actions upload-artifact step, which previously failed due to the shared Actions/Packages storage quota. After all runtime and structural gates succeed, the workflow creates an exact-SHA lightweight `candidate-jvm-0.3.41-<SHA>` tag and an **unpublished** draft prerelease with exactly the four JVM assets listed above. The tag prefix triggers neither JVM nor Native RC. The workflow requires `GITHUB_TOKEN` with `contents: write` only for RC operations; the release is never automatically published. `gh release create --verify-tag` prevents targeting a different default-branch commit.
 
-The RC verifies the tag ref against the canonical SHA, rejects a published release, checks the asset inventory, uploaded states, sizes and GitHub-recorded SHA-256 digests, then **re-downloads all three assets** and reruns the independent JAR/provenance/checksum verifier. If any check fails, the release remains a draft and JVM GA stays blocked. An already-existing candidate tag is not silently overwritten.
+The RC verifies the tag ref against the canonical SHA, rejects a published release, checks the asset inventory, uploaded states, sizes and GitHub-recorded SHA-256 digests, then **re-downloads all four assets** and reruns the independent JAR/provenance/checksum and distribution verifiers. If any check fails, the release remains a draft and JVM GA stays blocked. An already-existing candidate tag is not silently overwritten.
 
 For final JVM promotion, independently re-download and verify the draft assets, check their SHA-256 digests and tag commit identity, and require the exact-candidate workflow to be green. Only then fast-forward `main`, create the formal `v0.3.41` tag and publish **the identical JAR bytes without rebuilding**. Draft assets remain mutable until promotion, so repeat the integrity check immediately before publishing. Neither this draft nor its candidate tag represents a GA release.
 

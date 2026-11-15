@@ -15,7 +15,6 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.SQLFeatureNotSupportedException;
 import java.sql.Statement;
-import java.util.List;
 import java.util.UUID;
 import java.util.logging.Logger;
 import javax.sql.DataSource;
@@ -25,7 +24,9 @@ class JdbcPasswordResetCrossDatabaseTest {
     @Test void mysql() throws Exception { String u=env("CLEVER_TEST_MYSQL_URL"); assumeTrue(u!=null,"real MySQL not configured"); exercise(new D(u,env("CLEVER_TEST_MYSQL_USER"),env("CLEVER_TEST_MYSQL_PASSWORD")),StandardDatabaseDialect.MYSQL); }
     @Test void postgres() throws Exception { String u=env("CLEVER_TEST_POSTGRES_URL"); assumeTrue(u!=null,"real PostgreSQL not configured"); exercise(new D(u,env("CLEVER_TEST_POSTGRES_USER"),env("CLEVER_TEST_POSTGRES_PASSWORD")),StandardDatabaseDialect.POSTGRESQL); }
     private static void exercise(DataSource ds, DatabaseDialect dialect) throws Exception {
-        new JdbcSchemaMigrator(ds,dialect,List.of(new AuthJdbcModule())).migrate();
+        // Integration tests share a disposable database containing all installed modules.
+        // Use production ServiceLoader migration discovery, not a partial Auth-only runner.
+        new JdbcSchemaMigrator(ds, dialect).migrate();
         String id=UUID.randomUUID().toString(); String token="reset-"+UUID.randomUUID();
         try(Connection c=ds.getConnection();Statement s=c.createStatement()){s.executeUpdate("INSERT INTO clever_user(id,username,email,display_name,password_hash,enabled,is_admin,created_at,updated_at,version) VALUES('"+id+"','reset-"+id.substring(0,8)+"','"+id.substring(0,8)+"@example.com','Reset','old-hash',TRUE,FALSE,1,1,0)");}
         JdbcSessionTokenStore sessions=new JdbcSessionTokenStore(ds); sessions.createForUserVersion(new SessionTokenRecord("session-"+id,id,1,1000,0),0);

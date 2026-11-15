@@ -36,7 +36,10 @@ def read_pom(path: Path) -> ET.Element:
 
 def verify_identity(root: Path, *, sha: str, event: str,
                     ref_type: str = "", ref_name: str = "",
-                    requested_sha: str = "", requested_version: str = "") -> dict[str, str]:
+                    requested_sha: str = "", requested_version: str = "",
+                    candidate_kind: str = "jvm") -> dict[str, str]:
+    if candidate_kind not in ("jvm", "native"):
+        raise IdentityError("unsupported release-candidate kind")
     if re.fullmatch(r"[0-9a-f]{40}", sha) is None:
         raise IdentityError("candidate SHA must be exactly 40 lowercase hex characters")
     parent = read_pom(root / "pom.xml")
@@ -63,11 +66,17 @@ def verify_identity(root: Path, *, sha: str, event: str,
         if child_version is not None and child_version != version:
             raise IdentityError(f"{module}: explicit version conflicts with release parent")
     if event == "push":
-        if ref_type not in ("branch", "tag"):
-            raise IdentityError(f"unsupported JVM RC ref type: {ref_type}")
-        expected_ref = f"jvm-rc-{version}-{sha}"
+        if candidate_kind == "native":
+            # Native must never build for a movable branch ref, only SHA-tagged RC.
+            if ref_type != "tag":
+                raise IdentityError("Native RC push requires an exact candidate tag")
+            expected_ref = f"rc-{version}-{sha}"
+        else:
+            if ref_type not in ("branch", "tag"):
+                raise IdentityError(f"unsupported JVM RC ref type: {ref_type}")
+            expected_ref = f"jvm-rc-{version}-{sha}"
         if ref_name != expected_ref:
-            raise IdentityError(f"JVM RC ref identity mismatch: expected={expected_ref} actual={ref_name}")
+            raise IdentityError(f"RC ref identity mismatch: expected={expected_ref} actual={ref_name}")
     elif event == "workflow_dispatch":
         if requested_sha != sha or requested_version != version:
             raise IdentityError("manually requested SHA/version does not match checkout and reactor")
@@ -86,6 +95,7 @@ def main() -> int:
             ref_name=os.environ.get("GITHUB_REF_NAME", ""),
             requested_sha=os.environ.get("REQUESTED_SHA", ""),
             requested_version=os.environ.get("REQUESTED_VERSION", ""),
+            candidate_kind=os.environ.get("CLEVER_RC_CANDIDATE_KIND", "jvm"),
         )
         with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
             for key, value in result.items():

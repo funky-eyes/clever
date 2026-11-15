@@ -8,7 +8,9 @@ import java.sql.SQLException;
 import java.sql.Savepoint;
 import java.sql.Statement;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.Locale;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -46,13 +48,75 @@ public final class JdbcSchemaMigrator {
         try (Connection connection = dataSource.getConnection()) {
             ensureSchemaHistory(connection);
             ensureModuleSchemaHistory(connection);
+            // Fail before performing ANY module's new DDL on a database touched by a
+            // newer Clever binary. Without this preflight, old servers can silently
+            // start against a schema version whose constraints they do not understand.
+            ArrayList<MigrationPlan> plans = new ArrayList<>();
+            Set<String> loadedModuleIds = new HashSet<>();
             for (JdbcMigrationModule module : migrationModules()) {
                 String moduleId = normalizeModuleId(module.id());
-                for (JdbcMigration migration : normalizedMigrations(module)) {
-                    if (migrationApplied(connection, moduleId, migration.version())) continue;
-                    runMigration(connection, moduleId, migration);
+                List<JdbcMigration> migrations = normalizedMigrations(module);
+                rejectUnsupportedMigrationHistory(connection, moduleId, migrations);
+                plans.add(new MigrationPlan(moduleId, migrations));
+                loadedModuleIds.add(moduleId);
+            }
+            // A missing ServiceLoader module is not a supported downgrade path.
+            // Its historical schema could still be present and unsafe for this binary.
+            rejectUnloadedMigrationModules(connection, loadedModuleIds);
+            for (MigrationPlan plan : plans) {
+                for (JdbcMigration migration : plan.migrations()) {
+                    if (migrationApplied(connection, plan.moduleId(), migration.version())) continue;
+                    runMigration(connection, plan.moduleId(), migration);
                 }
             }
+        }
+    }
+
+    private record MigrationPlan(String moduleId, List<JdbcMigration> migrations) {}
+
+    private static void rejectUnloadedMigrationModules(Connection connection, Set<String> loadedModuleIds)
+            throws SQLException {
+        try (Statement statement = connection.createStatement();
+             ResultSet rs = statement.executeQuery("SELECT DISTINCT module_id FROM clever_schema_migration")) {
+            while (rs.next()) {
+                String recordedId = rs.getString(1);
+                if (!loadedModuleIds.contains(recordedId)) {
+                    throw new SQLException("Database schema contains migration history for unloaded module '"
+                            + recordedId + "'; refusing to start without its migration implementation");
+                }
+            }
+        }
+    }
+
+    private static void rejectUnsupportedMigrationHistory(
+            Connection connection, String moduleId, List<JdbcMigration> supported) throws SQLException {
+        Set<Integer> versions = new HashSet<>();
+        for (JdbcMigration migration : supported) versions.add(migration.version());
+        // The module history is authoritative for independently versioned extensions.
+        try (PreparedStatement ps = connection.prepareStatement(
+                "SELECT version FROM clever_schema_migration WHERE module_id=?")) {
+            ps.setString(1, moduleId);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) rejectUnsupportedVersion(moduleId, rs.getInt(1), versions);
+            }
+        }
+        // Older Clever releases used an unscoped core-only migration history.
+        // That table must be checked as well, even if the bridge is not needed
+        // for any of the declared migration steps in this release.
+        if ("core".equals(moduleId)) {
+            try (Statement statement = connection.createStatement();
+                 ResultSet rs = statement.executeQuery("SELECT version FROM clever_schema_version")) {
+                while (rs.next()) rejectUnsupportedVersion(moduleId, rs.getInt(1), versions);
+            }
+        }
+    }
+
+    private static void rejectUnsupportedVersion(String moduleId, int version, Set<Integer> supported)
+            throws SQLException {
+        if (!supported.contains(version)) {
+            throw new SQLException("Database schema for module '" + moduleId
+                    + "' contains unsupported migration version " + version
+                    + "; refusing to start an incompatible or downgraded Clever binary");
         }
     }
 
@@ -162,7 +226,12 @@ public final class JdbcSchemaMigrator {
                         new JdbcMigration(21, "preserve asynchronous task runtime version precision", connection -> {
                             addTaskRuntimeVersionPrecision(connection, "clever_task_binding");
                             addTaskRuntimeVersionPrecision(connection, "clever_provider_task_binding");
-                        }));
+                        }),
+                        new JdbcMigration(22, "persist Gateway catalog versus direct-proxy mode",
+                                connection -> ensureColumn(connection, "clever_gateway",
+                                        "gateway_mode", "VARCHAR(32) NOT NULL DEFAULT 'catalog'")),
+                        new JdbcMigration(23, "encrypted one-use Direct Proxy MRTR continuations",
+                                JdbcSchemaMigrator.this::createDirectMrtrBindingTable));
             }
         };
     }
@@ -343,6 +412,34 @@ public final class JdbcSchemaMigrator {
                 """).formatted(dialect.generatedBigintPrimaryKey()));
     }
 
+    /**
+     * MRTR continuations are deliberately independent of cached Tool rows and
+     * are never made usable by schema presence alone. The request dispatcher
+     * must separately authorize current Gateway version, principal and Tool
+     * before allowing one-use state consumption.
+     */
+    private void createDirectMrtrBindingTable(Connection connection) throws SQLException {
+        execute(connection, """
+                CREATE TABLE IF NOT EXISTS clever_direct_mrtr_binding (
+                  id VARCHAR(36) PRIMARY KEY,
+                  gateway_id VARCHAR(36) NOT NULL,
+                  gateway_version BIGINT NOT NULL,
+                  tool_name VARCHAR(1024) NOT NULL,
+                  arguments_fingerprint VARCHAR(66) NOT NULL,
+                  creator_subject VARCHAR(512) NOT NULL,
+                  credential_type VARCHAR(32) NOT NULL,
+                  creator_workload_id VARCHAR(64),
+                  upstream_state_enc TEXT NOT NULL,
+                  input_requests_enc TEXT,
+                  created_at BIGINT NOT NULL,
+                  expires_at BIGINT NOT NULL,
+                  consumed_at BIGINT
+                )
+                """);
+        ensureIndex(connection, "idx_clever_direct_mrtr_expiry",
+                "clever_direct_mrtr_binding", false, "expires_at", "id");
+    }
+
     private void createAppBridgeSessionTable(Connection connection) throws SQLException {
         execute(connection, """
                 CREATE TABLE IF NOT EXISTS clever_appbridge_session (
@@ -423,6 +520,7 @@ public final class JdbcSchemaMigrator {
                   url VARCHAR(2048) NOT NULL,
                   transport VARCHAR(64) NOT NULL,
                   auth_type VARCHAR(64) NOT NULL DEFAULT 'open',
+                  gateway_mode VARCHAR(32) NOT NULL DEFAULT 'catalog',
                   oauth_config_enc TEXT,
                   enabled BOOLEAN NOT NULL,
                   visibility VARCHAR(16) NOT NULL,

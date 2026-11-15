@@ -1,5 +1,7 @@
 package icu.funkye.clever.mcpapps;
 
+import icu.funkye.clever.CleverVersion;
+
 import java.io.IOException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -32,7 +34,7 @@ public final class AppBridgeApi {
             .enable(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
     private static final String HOST_SESSION_HEADER = "Mcp-Session-Id";
     private static final String HOST_NAME = "clever";
-    private static final String HOST_VERSION = "0.3.0-SNAPSHOT";
+    private static final String HOST_VERSION = CleverVersion.VERSION;
     private static final Set<String> DISPLAY_MODES = Set.of("inline", "fullscreen", "pip");
 
     @FunctionalInterface

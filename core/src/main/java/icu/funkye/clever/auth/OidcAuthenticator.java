@@ -133,22 +133,32 @@ public final class OidcAuthenticator {
     }
 
     private RSAPublicKey key(String kid) throws AuthenticationException {
+        // Keep valid cached keys on the lock-free request path.
         long now = System.currentTimeMillis();
         KeyCache current = keyCache;
         RSAPublicKey found = current.keys.get(kid);
         if (found != null && now < current.expiresAt) return found;
-        boolean unknownKid = found == null && !current.keys.isEmpty();
-        if (unknownKid && now - current.refreshedAt < UNKNOWN_KID_REFRESH_FLOOR_MILLIS) {
-            throw new AuthenticationException("Unknown OIDC signing key");
+
+        // Every cache-miss/expiry cohort must recheck the cache *inside* the
+        // refresh monitor. Otherwise queued callers repeatedly fetch the same
+        // JWKS after the first caller has already populated a valid cache.
+        synchronized (this) {
+            now = System.currentTimeMillis();
+            current = keyCache;
+            found = current.keys.get(kid);
+            if (found != null && now < current.expiresAt) return found;
+            boolean unknownKid = found == null && !current.keys.isEmpty();
+            if (unknownKid && now - current.refreshedAt < UNKNOWN_KID_REFRESH_FLOOR_MILLIS) {
+                throw new AuthenticationException("Unknown OIDC signing key");
+            }
+            KeyCache refreshed = refreshKeys();
+            found = refreshed.keys.get(kid);
+            if (found == null) throw new AuthenticationException("Unknown OIDC signing key");
+            return found;
         }
-        KeyCache refreshed = refreshKeys();
-        found = refreshed.keys.get(kid);
-        if (found == null) throw new AuthenticationException("Unknown OIDC signing key");
-        return found;
     }
 
     private synchronized KeyCache refreshKeys() throws AuthenticationException {
-        long now = System.currentTimeMillis();
         URI jwks = configuredJwksUri.orElseGet(() -> {
             URI value = discoveredJwksUri;
             if (value != null) return value;
@@ -168,10 +178,17 @@ public final class OidcAuthenticator {
                 String kid = optionalText(key, "kid");
                 String n = optionalText(key, "n"); String e = optionalText(key, "e");
                 if (kid == null || n == null || e == null) continue;
+                // A kid must identify exactly one verification key within this JWKS.
+                // Last-wins would make verification depend on provider key ordering.
+                if (parsed.containsKey(kid)) {
+                    throw new AuthenticationException("OIDC JWKS contains duplicate signing key ids");
+                }
                 parsed.put(kid, rsaKey(n, e));
             }
             if (parsed.isEmpty()) throw new AuthenticationException("OIDC JWKS contains no usable RS256 keys");
-            KeyCache refreshed = new KeyCache(Map.copyOf(parsed), now + cacheTtlMillis, now);
+            // Start the TTL after the HTTP fetch completes, not before a slow IdP response.
+            long refreshedAt = System.currentTimeMillis();
+            KeyCache refreshed = new KeyCache(Map.copyOf(parsed), refreshedAt + cacheTtlMillis, refreshedAt);
             keyCache = refreshed; return refreshed;
         } catch (DiscoveryRuntimeException e) {
             throw e.cause;
@@ -246,12 +263,21 @@ public final class OidcAuthenticator {
         return (RSAPublicKey) KeyFactory.getInstance("RSA").generatePublic(new RSAPublicKeySpec(modulus, exponent));
     }
 
-    private static boolean hasAudience(JsonNode aud, String expected) throws AuthenticationException {
+    static boolean hasAudience(JsonNode aud, String expected) throws AuthenticationException {
         if (aud == null) throw new AuthenticationException("OIDC JWT missing aud");
-        if (aud.isTextual()) return MessageDigest.isEqual(aud.asText().getBytes(StandardCharsets.UTF_8), expected.getBytes(StandardCharsets.UTF_8));
+        if (aud.isTextual()) return MessageDigest.isEqual(
+                aud.asText().getBytes(StandardCharsets.UTF_8), expected.getBytes(StandardCharsets.UTF_8));
         if (!aud.isArray()) throw new AuthenticationException("OIDC aud must be a string or array");
-        for (JsonNode value : aud) if (value.isTextual() && value.asText().equals(expected)) return true;
-        return false;
+        // RFC 7519 requires every member of an aud array to be a string. Inspect the *entire*
+        // array even after finding this client, or a valid prefix could hide a malformed suffix.
+        boolean matched = false;
+        for (JsonNode value : aud) {
+            if (!value.isTextual()) {
+                throw new AuthenticationException("OIDC aud array must contain only strings");
+            }
+            if (value.asText().equals(expected)) matched = true;
+        }
+        return matched;
     }
     private static String requiredText(JsonNode node,String field) throws AuthenticationException {String v=optionalText(node,field);if(v==null||v.isBlank())throw new AuthenticationException("OIDC JWT missing "+field);return v;}
     private static String optionalText(JsonNode node,String field){JsonNode v=node.get(field);return v!=null&&v.isTextual()?v.asText():null;}

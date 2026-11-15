@@ -141,7 +141,23 @@ class NativeAuthenticationContractTest(unittest.TestCase):
         release = (ROOT / ".github/workflows/release-candidate.yml").read_text()
         manual = (ROOT / ".github/workflows/native-image.yml").read_text()
         smoke = (ROOT / "scripts/smoke-native.sh").read_text()
-        self.assertEqual(2, release.count("CLEVER_AUTH_REQUIRED: 'true'"))
+        # Verify the explicit runtime acceptance steps, not the global number
+        # of YAML matches: adding a new REQUIRED auth-enabled recovery step
+        # must not invalidate unrelated protocol smoke contracts.
+        def required_step(workflow: str, name: str) -> str:
+            marker = "      - name: " + name + "\n"
+            self.assertEqual(workflow.count(marker), 1, name)
+            return workflow.split(marker, 1)[1].split("\n      - name:", 1)[0]
+
+        for step_name in (
+                "Smoke packaged JVM artifact on GraalVM 25",
+                "Verify JVM crash recovery before Native compilation",
+                "Verify isolated MySQL backup restoration on JVM archive",
+                "Smoke Native Image against fresh MySQL"):
+            with self.subTest(step=step_name):
+                body = required_step(release, step_name)
+                self.assertIn("CLEVER_AUTH_REQUIRED: 'true'", body)
+                self.assertNotIn("CLEVER_AUTH_REQUIRED: 'false'", body)
         self.assertEqual(1, manual.count("CLEVER_AUTH_REQUIRED: 'true'"))
         shared = './scripts/smoke-native.sh "$jar"'
         self.assertIn(shared, release)

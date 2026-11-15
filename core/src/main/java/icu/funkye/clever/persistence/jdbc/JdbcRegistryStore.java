@@ -1,6 +1,8 @@
 package icu.funkye.clever.persistence.jdbc;
 
 import icu.funkye.clever.registry.GatewayRecord;
+import icu.funkye.clever.registry.GatewayMode;
+import icu.funkye.clever.registry.GatewayPreviewMetadata;
 import icu.funkye.clever.registry.OptimisticLockException;
 import icu.funkye.clever.registry.PromptRecord;
 import icu.funkye.clever.registry.RegistryStore;
@@ -71,13 +73,35 @@ public final class JdbcRegistryStore implements RegistryStore {
         }
     }
 
+    /**
+     * Preview must never hydrate the full Gateway row: OAuth config and
+     * upstream headers are encrypted credential columns, not preview data.
+     */
+    @Override
+    public Optional<GatewayPreviewMetadata> getGatewayPreviewMetadata(String id) throws Exception {
+        try (Connection c = dataSource.getConnection();
+             PreparedStatement ps = c.prepareStatement(
+                     "SELECT id,name,enabled,visibility,team_id,owner_id,version,gateway_mode "
+                             + "FROM clever_gateway WHERE id=?")) {
+            ps.setString(1, id);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) return Optional.empty();
+                return Optional.of(new GatewayPreviewMetadata(
+                        rs.getString("id"), rs.getString("name"), rs.getBoolean("enabled"),
+                        Visibility.parse(rs.getString("visibility")),
+                        rs.getString("team_id"), rs.getString("owner_id"),
+                        rs.getLong("version"), GatewayMode.parse(rs.getString("gateway_mode"))));
+            }
+        }
+    }
+
     @Override
     public GatewayRecord createGateway(GatewayRecord gateway) throws Exception {
         String sql = """
                 INSERT INTO clever_gateway
                 (id,name,url,transport,auth_type,oauth_config_enc,enabled,visibility,team_id,owner_id,add_headers_enc,remove_headers_json,
-                 created_at,updated_at,version)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                 created_at,updated_at,version,gateway_mode)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 """;
         try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
             bindGateway(ps, gateway);
@@ -106,7 +130,7 @@ public final class JdbcRegistryStore implements RegistryStore {
         String sql = """
                 UPDATE clever_gateway SET
                   name=?,url=?,transport=?,auth_type=?,oauth_config_enc=?,enabled=?,visibility=?,team_id=?,owner_id=?,add_headers_enc=?,
-                  remove_headers_json=?,updated_at=?,version=version+1
+                  remove_headers_json=?,updated_at=?,gateway_mode=?,version=version+1
                 WHERE id=? AND version=?
                 """;
         try (Connection c = dataSource.getConnection()) {
@@ -119,6 +143,19 @@ public final class JdbcRegistryStore implements RegistryStore {
                 if (current == null || current.version() != gateway.version()) {
                     throw new OptimisticLockException(
                             "Gateway was modified concurrently or does not exist: " + gateway.id());
+                }
+                // Immutable mode is a storage invariant, not only a REST API
+                // validation: importers and older callers still use the
+                // backward-compatible GatewayRecord constructor.
+                try (PreparedStatement mode = c.prepareStatement(
+                        "SELECT gateway_mode FROM clever_gateway WHERE id=?")) {
+                    mode.setString(1, gateway.id());
+                    try (ResultSet result = mode.executeQuery()) {
+                        if (!result.next() || GatewayMode.parse(result.getString(1)) != gateway.mode()) {
+                            throw new OptimisticLockException(
+                                    "Gateway mode cannot be changed after creation: " + gateway.id());
+                        }
+                    }
                 }
 
                 boolean currentEnabled = currentGatewayEnabled(c, gateway.id());
@@ -161,6 +198,7 @@ public final class JdbcRegistryStore implements RegistryStore {
                     ps.setString(i++, encryptedHeaders(gateway.addHeaders()));
                     ps.setString(i++, JSON.writeValueAsString(gateway.removeHeaders()));
                     ps.setLong(i++, gateway.updatedAt());
+                    ps.setString(i++, gateway.mode().wireValue());
                     ps.setString(i++, gateway.id());
                     ps.setLong(i, gateway.version());
                     if (ps.executeUpdate() != 1) {
@@ -616,7 +654,8 @@ public final class JdbcRegistryStore implements RegistryStore {
                 Visibility.parse(rs.getString("visibility")), rs.getString("team_id"),
                 rs.getString("owner_id"), addHeaders, removeHeaders, rs.getLong("created_at"),
                 rs.getLong("updated_at"), rs.getLong("version"), rs.getInt("tool_count"),
-                rs.getInt("prompt_count"), rs.getInt("resource_count"));
+                rs.getInt("prompt_count"), rs.getInt("resource_count"),
+                GatewayMode.parse(rs.getString("gateway_mode")));
     }
 
     private void bindGateway(PreparedStatement ps, GatewayRecord gateway) throws Exception {
@@ -635,7 +674,8 @@ public final class JdbcRegistryStore implements RegistryStore {
         ps.setString(i++, JSON.writeValueAsString(gateway.removeHeaders()));
         ps.setLong(i++, gateway.createdAt());
         ps.setLong(i++, gateway.updatedAt());
-        ps.setLong(i, gateway.version());
+        ps.setLong(i++, gateway.version());
+        ps.setString(i, gateway.mode().wireValue());
     }
 
     private String encryptedHeaders(Map<String, String> headers) throws Exception {

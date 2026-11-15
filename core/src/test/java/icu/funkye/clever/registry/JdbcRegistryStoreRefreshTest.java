@@ -61,6 +61,65 @@ class JdbcRegistryStoreRefreshTest {
         assertThat(loaded.addHeaders()).containsEntry("Authorization", "Bearer " + secret);
     }
 
+    @Test
+    void previewGatewayMetadataNeverDecryptsUpstreamCredentialsOrHeaders() throws Exception {
+        GatewayRecord gateway = new GatewayRecord("preview-secret-projection", "preview-secret",
+                "https://private.example.test/mcp", "streamable-http", "static-bearer", null, true,
+                Visibility.PRIVATE, null, "owner-1",
+                Map.of("Authorization", "Bearer secret-value"), List.of(),
+                10L, 10L, 0L, 0, 0, 0);
+        store.createGateway(gateway);
+
+        // Deliberately make both encrypted fields unreadable. A full Gateway
+        // hydration fails; the metadata-only Preview SQL must not touch either.
+        try (Connection c = dataSource.getConnection();
+             var ps = c.prepareStatement(
+                     "UPDATE clever_gateway SET oauth_config_enc=?,add_headers_enc=? WHERE id=?")) {
+            ps.setString(1, "invalid-oauth-envelope");
+            ps.setString(2, "invalid-header-envelope");
+            ps.setString(3, gateway.id());
+            assertThat(ps.executeUpdate()).isEqualTo(1);
+        }
+        assertThatThrownBy(() -> store.getGateway(gateway.id()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("secret envelope");
+
+        GatewayPreviewMetadata preview = store.getGatewayPreviewMetadata(gateway.id()).orElseThrow();
+        assertThat(preview.id()).isEqualTo(gateway.id());
+        assertThat(preview.name()).isEqualTo(gateway.name());
+        assertThat(preview.enabled()).isTrue();
+        assertThat(preview.visibility()).isEqualTo(Visibility.PRIVATE);
+        assertThat(preview.ownerId()).isEqualTo("owner-1");
+        assertThat(preview.version()).isEqualTo(0L);
+        assertThat(store.getGatewayPreviewMetadata("absent-gateway")).isEmpty();
+    }
+
+    @Test
+    void directProxyModeRoundTripsAndUsesNonSecretPreviewMetadata() throws Exception {
+        GatewayRecord gateway = new GatewayRecord("mode-proxy", "mode-proxy",
+                "https://example.test/mcp", "streamable-http", "open", null, true,
+                Visibility.PUBLIC, null, "owner-1", Map.of(), List.of(),
+                1L, 1L, 0L, 0, 0, 0, GatewayMode.DIRECT_PROXY);
+        store.createGateway(gateway);
+        assertThat(store.getGateway(gateway.id()).orElseThrow().mode())
+                .isEqualTo(GatewayMode.DIRECT_PROXY);
+        GatewayPreviewMetadata metadata = store.getGatewayPreviewMetadata(gateway.id()).orElseThrow();
+        assertThat(metadata.mode()).isEqualTo(GatewayMode.DIRECT_PROXY);
+        assertThat(metadata.name()).isEqualTo(gateway.name());
+        GatewayRecord incompatibleLegacyUpdate = new GatewayRecord(
+                gateway.id(), gateway.name(), gateway.url(), gateway.transport(),
+                gateway.authType(), gateway.oauthConfig(), gateway.enabled(),
+                gateway.visibility(), gateway.teamId(), gateway.ownerId(),
+                gateway.addHeaders(), gateway.removeHeaders(),
+                gateway.createdAt(), gateway.updatedAt() + 1, gateway.version(),
+                gateway.toolCount(), gateway.promptCount(), gateway.resourceCount());
+        assertThatThrownBy(() -> store.updateGateway(incompatibleLegacyUpdate))
+                .isInstanceOf(OptimisticLockException.class)
+                .hasMessageContaining("mode cannot be changed");
+        assertThat(store.getGateway(gateway.id()).orElseThrow().mode())
+                .isEqualTo(GatewayMode.DIRECT_PROXY);
+    }
+
     private static final ObjectMapper JSON = new ObjectMapper();
     private HikariDataSource dataSource;
     private JdbcRegistryStore store;

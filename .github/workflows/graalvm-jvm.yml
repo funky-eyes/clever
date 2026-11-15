@@ -4,7 +4,9 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
+    # Validate independent PRs stacked on the long-lived GA development branch too.
+    # Native Image compilation remains reserved for exact release candidates.
+    branches: [main, feat/dual-jvm-aot-distribution]
   workflow_dispatch:
 
 permissions:
@@ -43,7 +45,9 @@ jobs:
             scripts/check-native-image-metadata.sh \
             scripts/check-native-image-dynamic-features.py \
             scripts/build-native.sh \
-            scripts/smoke-native.sh; do
+            scripts/smoke-native.sh \
+            distribution/bin/clever \
+            distribution/package.py; do
             mode=$(git ls-files --stage -- "$script" | cut -d ' ' -f 1)
             if [ "$mode" != "100755" ] || [ ! -x "$script" ]; then
               echo "::error file=$script::expected git mode 100755 (executable), got ${mode:-missing}"
@@ -64,3 +68,19 @@ jobs:
           sh -n scripts/smoke-native.sh
       - name: Run full JVM suite on GraalVM 25
         run: mvn -B -ntp test
+      - name: Package JVM JAR and verify embedded project legal bytes
+        run: |
+          mvn -B -ntp -DskipTests package
+          python3 - <<'PY'
+          from pathlib import Path
+          import sys
+          from zipfile import ZipFile
+          sys.path.insert(0, "scripts")
+          from verify_jvm_release_artifacts import verify_embedded_project_legal
+          jars = list(Path("core/target").glob("clever-core-*.jar"))
+          if len(jars) != 1:
+              raise SystemExit("Expected exactly one shaded Clever JVM JAR")
+          with ZipFile(jars[0]) as jar:
+              verify_embedded_project_legal(jar, Path("."))
+          print("Shaded JVM LICENSE/NOTICE match committed sources")
+          PY

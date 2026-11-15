@@ -6,6 +6,15 @@ import java.util.Optional;
 public interface RegistryStore {
     List<GatewayRecord> listGateways() throws Exception;
     Optional<GatewayRecord> getGateway(String id) throws Exception;
+
+    /**
+     * Read-only authorization projection used by Tool Preview.
+     * JDBC stores override this method to avoid querying/decrypting secrets.
+     * Other stores retain compatibility via the full Gateway row fallback.
+     */
+    default Optional<GatewayPreviewMetadata> getGatewayPreviewMetadata(String id) throws Exception {
+        return getGateway(id).map(GatewayPreviewMetadata::from);
+    }
     GatewayRecord createGateway(GatewayRecord gateway) throws Exception;
     GatewayRecord updateGateway(GatewayRecord gateway) throws Exception;
 

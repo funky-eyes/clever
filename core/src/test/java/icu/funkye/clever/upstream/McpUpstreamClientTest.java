@@ -23,10 +23,58 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 
 class McpUpstreamClientTest {
     private static final ObjectMapper JSON = new ObjectMapper();
+
+    @Test
+    void preDispatchCheckRunsAfterPreparingRequestAndBeforeAnyNetworkBytes() throws Exception {
+        AtomicInteger network = new AtomicInteger();
+        AtomicInteger checks = new AtomicInteger();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/mcp", exchange -> {
+            try {
+                network.incrementAndGet();
+                var request = JSON.readTree(exchange.getRequestBody().readAllBytes());
+                ObjectNode envelope = JSON.createObjectNode().put("jsonrpc", "2.0");
+                envelope.set("id", request.get("id").deepCopy());
+                envelope.putObject("result").put("resultType", "complete").putArray("content");
+                byte[] payload = envelope.toString().getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("content-type", "application/json");
+                exchange.sendResponseHeaders(200, payload.length);
+                exchange.getResponseBody().write(payload);
+            } finally {
+                exchange.close();
+            }
+        });
+        server.start();
+        try {
+            McpUpstreamClient client = clientForLoopback();
+            GatewayRecord gateway = gateway(server);
+            GatewayRequest inbound = new GatewayRequest(
+                    "POST", "/mcp", null, Map.of(), new byte[0], null);
+            ObjectNode arguments = JSON.createObjectNode().putObject("arguments");
+
+            assertThatThrownBy(() -> client.invoke(gateway, "tools/call", "echo",
+                    arguments, inbound, null, () -> {
+                        checks.incrementAndGet();
+                        throw new McpServiceException(-32003, "Federated registration revoked");
+                    })).isInstanceOf(McpServiceException.class)
+                    .hasMessageContaining("revoked");
+            assertThat(checks).hasValue(1);
+            assertThat(network).hasValue(0);
+
+            assertThat(client.invoke(gateway, "tools/call", "echo", arguments,
+                    inbound, null, checks::incrementAndGet)
+                    .path("resultType").asText()).isEqualTo("complete");
+            assertThat(checks).hasValue(2);
+            assertThat(network).hasValue(1);
+        } finally {
+            server.stop(0);
+        }
+    }
 
     @Test
     void boundedReaderAcceptsExactLimitAndRejectsOverflow() throws Exception {

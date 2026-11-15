@@ -15,7 +15,8 @@ class DraftReleaseError(ValueError):
 
 
 def verify_draft_release(release: dict, tag_ref: dict, directory: Path,
-                         *, sha: str, version: str) -> None:
+                         *, sha: str, version: str,
+                         expect_distribution: bool = False) -> None:
     if not re.fullmatch(r"[0-9a-f]{40}", sha):
         raise DraftReleaseError("invalid canonical SHA")
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
@@ -32,6 +33,8 @@ def verify_draft_release(release: dict, tag_ref: dict, directory: Path,
         raise DraftReleaseError("draft tag does not point to the exact canonical commit")
 
     expected = {f"clever-core-{version}.jar", "jvm-candidate.txt", "jvm-checksums.sha256"}
+    if expect_distribution:
+        expected.add(f"clever-{version}-jvm-linux-amd64.tar.gz")
     if not directory.is_dir():
         raise DraftReleaseError("draft asset directory is missing")
     disk_files = {entry.name for entry in directory.iterdir()}
@@ -39,7 +42,7 @@ def verify_draft_release(release: dict, tag_ref: dict, directory: Path,
         raise DraftReleaseError("draft asset set differs from the exact JVM RC manifest")
     assets = release.get("assets")
     if not isinstance(assets, list) or len(assets) != len(expected):
-        raise DraftReleaseError("draft release must contain exactly three assets")
+        raise DraftReleaseError("draft release asset inventory mismatch")
     matched: set[str] = set()
     for asset in assets:
         if not isinstance(asset, dict):
@@ -77,6 +80,7 @@ def main() -> int:
     parser.add_argument("--artifacts", type=Path, required=True)
     parser.add_argument("--sha", required=True)
     parser.add_argument("--version", required=True)
+    parser.add_argument("--expect-distribution", action="store_true")
     args = parser.parse_args()
     try:
         release = json.loads(args.release_json.read_text(), object_pairs_hook=no_duplicate_fields)
@@ -84,7 +88,8 @@ def main() -> int:
         if not isinstance(release, dict) or not isinstance(tag_ref, dict):
             raise DraftReleaseError("invalid draft release API response")
         verify_draft_release(release, tag_ref, args.artifacts,
-                             sha=args.sha, version=args.version)
+                             sha=args.sha, version=args.version,
+                             expect_distribution=args.expect_distribution)
     except (DraftReleaseError, OSError, ValueError) as exc:
         print(f"JVM draft Release verification FAILED: {exc}", file=sys.stderr)
         return 1

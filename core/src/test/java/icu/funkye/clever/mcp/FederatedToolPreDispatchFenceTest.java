@@ -1,0 +1,211 @@
+package icu.funkye.clever.mcp;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.sun.net.httpserver.HttpServer;
+import icu.funkye.clever.auth.Principal;
+import icu.funkye.clever.mcpapps.McpAppsPolicy;
+import icu.funkye.clever.observability.PlatformRuntimeMetrics;
+import icu.funkye.clever.observability.TelemetryTracer;
+import icu.funkye.clever.plugins.CleverPlugin;
+import icu.funkye.clever.plugins.PluginDecision;
+import icu.funkye.clever.plugins.PluginExecutionSettings;
+import icu.funkye.clever.plugins.PluginHook;
+import icu.funkye.clever.plugins.PluginPipeline;
+import icu.funkye.clever.plugins.PluginRegistry;
+import icu.funkye.clever.plugins.ToolPreInvokeContext;
+import icu.funkye.clever.registry.GatewayMode;
+import icu.funkye.clever.registry.GatewayPreviewMetadata;
+import icu.funkye.clever.registry.GatewayRecord;
+import icu.funkye.clever.registry.RegistryStore;
+import icu.funkye.clever.registry.ToolRecord;
+import icu.funkye.clever.registry.Visibility;
+import icu.funkye.clever.routing.GatewayRequest;
+import icu.funkye.clever.servers.ServerRecord;
+import icu.funkye.clever.servers.ServerStore;
+import icu.funkye.clever.tasks.TaskBinding;
+import icu.funkye.clever.tasks.TaskStore;
+import icu.funkye.clever.upstream.GatewayOAuthTokenProvider;
+import icu.funkye.clever.upstream.McpUpstreamClient;
+import icu.funkye.clever.upstream.UpstreamTestAccess;
+import icu.funkye.clever.upstream.UpstreamTargetPolicy;
+import java.lang.reflect.Proxy;
+import java.net.InetSocketAddress;
+import java.net.http.HttpClient;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
+import org.junit.jupiter.api.Test;
+
+/**
+ * An in-flight Tool may be revoked while a pre-invoke plugin executes. The
+ * last-mile authorization fence must prevent even one upstream HTTP request.
+ */
+class FederatedToolPreDispatchFenceTest {
+    private static final ObjectMapper JSON = new ObjectMapper();
+
+    @Test
+    void disabledToolIsNeverDispatchedAfterPreInvokePlugin() throws Exception {
+        verifyMutation(false, state -> {
+            ToolRecord old = state.tool().get();
+            state.tool().set(new ToolRecord(old.id(), old.gatewayId(), old.name(),
+                    old.description(), old.inputSchema(), old.outputSchema(), old.annotations(),
+                    old.meta(), old.descriptor(), false, old.visibility(), old.teamId(),
+                    old.ownerId(), old.createdAt(), old.updatedAt() + 1, old.version() + 1));
+        }, false);
+    }
+
+    @Test
+    void gatewayScopeChangeIsNeverDispatchedAfterPreInvokePlugin() throws Exception {
+        verifyMutation(false, state -> {
+            GatewayRecord old = state.gateway().get();
+            state.gateway().set(new GatewayRecord(old.id(), old.name(), old.url(),
+                    old.transport(), old.authType(), old.oauthConfig(), old.enabled(),
+                    Visibility.PRIVATE, null, "another-owner", old.addHeaders(),
+                    old.removeHeaders(), old.createdAt(), old.updatedAt() + 1,
+                    old.version() + 1, old.toolCount(), old.promptCount(),
+                    old.resourceCount(), GatewayMode.CATALOG));
+        }, false);
+    }
+
+    @Test
+    void revokedVirtualServerAssociationIsNeverDispatchedAfterPreInvokePlugin() throws Exception {
+        verifyMutation(true, state -> {
+            ServerRecord old = state.server().get();
+            state.server().set(new ServerRecord(old.id(), old.name(), old.description(),
+                    old.icon(), old.tags(), old.enabled(), old.visibility(),
+                    old.teamId(), old.ownerId(), Set.of(), old.resourceIds(),
+                    old.promptIds(), old.a2aAgentIds(), old.grpcServiceIds(),
+                    old.createdAt(), old.updatedAt() + 1, old.version() + 1));
+        }, false);
+    }
+
+    @Test
+    void unchangedRegisteredToolStillReachesUpstreamExactlyOnce() throws Exception {
+        verifyMutation(false, state -> {}, true);
+    }
+
+    private static void verifyMutation(boolean scoped, Consumer<State> mutation,
+                                       boolean shouldSucceed) throws Exception {
+        AtomicInteger upstreamCalls = new AtomicInteger();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/mcp", exchange -> {
+            try {
+                upstreamCalls.incrementAndGet();
+                JsonNode request = JSON.readTree(exchange.getRequestBody().readAllBytes());
+                ObjectNode envelope = JSON.createObjectNode().put("jsonrpc", "2.0");
+                envelope.set("id", request.get("id").deepCopy());
+                envelope.putObject("result").put("resultType", "complete").putArray("content");
+                byte[] body = envelope.toString().getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("content-type", "application/json");
+                exchange.sendResponseHeaders(200, body.length);
+                exchange.getResponseBody().write(body);
+            } finally {
+                exchange.close();
+            }
+        });
+        server.start();
+        try {
+            String url = "http://127.0.0.1:" + server.getAddress().getPort() + "/mcp";
+            GatewayRecord gateway = new GatewayRecord("g1", "gateway", url,
+                    "streamable-http", "open", null, true, Visibility.PUBLIC,
+                    null, null, Map.of(), List.of(), 1L, 1L, 2L, 1, 0, 0);
+            ToolRecord tool = new ToolRecord("t1", gateway.id(), "echo", null,
+                    JSON.createObjectNode().put("type", "object"), null, null,
+                    null, true, Visibility.PUBLIC, null, null, 1L, 1L, 3L);
+            ServerRecord assigned = new ServerRecord("s1", "server", null, null,
+                    List.of(), true, Visibility.PUBLIC, null, null,
+                    Set.of(tool.id()), Set.of(), Set.of(), 1L, 1L, 5L);
+            State state = new State(new AtomicReference<>(gateway),
+                    new AtomicReference<>(tool), new AtomicReference<>(assigned));
+            RegistryStore registry = (RegistryStore) Proxy.newProxyInstance(
+                    RegistryStore.class.getClassLoader(), new Class<?>[]{RegistryStore.class},
+                    (proxy, method, args) -> switch (method.getName()) {
+                        case "listGateways" -> List.of(state.gateway().get());
+                        case "getGateway" -> Optional.of(state.gateway().get());
+                        case "getGatewayPreviewMetadata" -> Optional.of(
+                                GatewayPreviewMetadata.from(state.gateway().get()));
+                        case "findToolsByName" -> tool.name().equals(args[0])
+                                ? List.of(state.tool().get()) : List.of();
+                        case "getTool" -> Optional.of(state.tool().get());
+                        default -> throw new AssertionError(
+                                "Unexpected registry operation: " + method.getName());
+                    });
+            ServerStore serverStore = (ServerStore) Proxy.newProxyInstance(
+                    ServerStore.class.getClassLoader(), new Class<?>[]{ServerStore.class},
+                    (proxy, method, args) -> {
+                        if ("get".equals(method.getName())) return Optional.of(state.server().get());
+                        throw new AssertionError("Unexpected Server operation: " + method.getName());
+                    });
+            HttpClient http = HttpClient.newHttpClient();
+            UpstreamTargetPolicy targets = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
+            GatewayOAuthTokenProvider oauth = UpstreamTestAccess.oauthTokenProvider(
+                    http, Duration.ofSeconds(5), 64 * 1024, 0, targets);
+            McpUpstreamClient upstream = UpstreamTestAccess.mcpClient(
+                    http, Duration.ofSeconds(5), 64 * 1024, targets, oauth,
+                    PlatformRuntimeMetrics.disabled(), TelemetryTracer.disabled());
+            CleverPlugin plug = new CleverPlugin() {
+                @Override public String name() { return "revoke-during-preview-window"; }
+                @Override public Set<PluginHook> hooks() { return Set.of(PluginHook.TOOL_PRE_INVOKE); }
+                @Override public PluginDecision onToolPreInvoke(ToolPreInvokeContext ctx) {
+                    mutation.accept(state);
+                    return PluginDecision.allow(ctx.arguments());
+                }
+            };
+            try (PluginPipeline pipeline = new PluginPipeline(
+                    new PluginRegistry(true, List.of(plug)),
+                    new PluginExecutionSettings(Duration.ofSeconds(1)))) {
+                RegistryMcpGatewayService service = new RegistryMcpGatewayService(
+                        registry, upstream, unavailableTasks(),
+                        scoped ? serverStore : null, scoped ? assigned : null,
+                        null, null, null, null, PlatformRuntimeMetrics.disabled(), null,
+                        new McpAppsPolicy(false), pipeline);
+                ObjectNode params = JSON.createObjectNode().put("name", "echo");
+                params.putObject("arguments");
+                GatewayRequest request = new GatewayRequest(
+                        "POST", "/mcp", null, Map.of(), new byte[0], null)
+                        .withPrincipal(Principal.bootstrap());
+                if (shouldSucceed) {
+                    assertThat(service.callTool(tool.name(), params, request)
+                            .path("resultType").asText()).isEqualTo("complete");
+                    assertThat(upstreamCalls).hasValue(1);
+                } else {
+                    assertThatThrownBy(() -> service.callTool(tool.name(), params, request))
+                            .isInstanceOf(McpServiceException.class)
+                            .hasMessageContaining("registration changed during invocation");
+                    assertThat(upstreamCalls).hasValue(0);
+                }
+            }
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    private record State(AtomicReference<GatewayRecord> gateway,
+                         AtomicReference<ToolRecord> tool,
+                         AtomicReference<ServerRecord> server) {}
+
+    private static TaskStore unavailableTasks() {
+        return new TaskStore() {
+            @Override public boolean available() { return false; }
+            @Override public TaskBinding create(TaskBinding record) { throw new UnsupportedOperationException(); }
+            @Override public Optional<TaskBinding> get(String id) { return Optional.empty(); }
+            @Override public boolean delete(String id) { return false; }
+            @Override public boolean acquirePollLease(String id, String owner, long until, long now) { return false; }
+            @Override public void updateRuntimeHints(String id, Long expiresAt, Long poll, long now) {}
+            @Override public void completePoll(String id, String owner, Long next, long now) {}
+            @Override public void failPoll(String id, String owner, Long next, long now) {}
+            @Override public void updateStatusFingerprint(String id, String fingerprint, long now) {}
+        };
+    }
+}

@@ -14,7 +14,19 @@ import icu.funkye.clever.persistence.jdbc.JdbcLoginProtectionStore;
 import icu.funkye.clever.persistence.jdbc.JdbcSessionTokenStore;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
+import com.sun.net.httpserver.HttpServer;
+import java.math.BigInteger;
+import java.net.InetSocketAddress;
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
+import java.security.Signature;
+import java.security.interfaces.RSAPublicKey;
+import java.time.Instant;
+import java.util.Arrays;
+import java.util.Base64;
 import java.io.PrintWriter;
+import java.net.URI;
+import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.DriverManager;
@@ -51,6 +63,115 @@ class PasswordApiE2ETest {
         assertThat(f.login.login(f.loginRequest(OLD)).status()).isEqualTo(401);
         assertThat(f.login.login(f.loginRequest(NEXT)).status()).isEqualTo(200);
         assertThat(f.identities.findUserById(f.user.id())).get().extracting(UserRecord::version).isEqualTo(1L);
+    }
+
+    @Test
+    void tamperedLocalSessionJwtIsRejectedAtAuthenticationEntry() throws Exception {
+        Fixture f = fixture();
+        GatewayResponse login = f.login.login(f.loginRequest(OLD));
+        assertThat(login.status()).isEqualTo(200);
+        String token = JSON.readTree(login.body()).path("access_token").asText();
+        assertThat(f.auth.authenticate(bearerRequest(token)).credentialType())
+                .isEqualTo(CredentialType.SESSION);
+
+        // Preserve the HS256 header and claims but corrupt the signature.
+        // A failed local verification must not authenticate the request.
+        int signatureStart = token.lastIndexOf('.') + 1;
+        String signature = token.substring(signatureStart);
+        String replacement = signature.startsWith("A") ? "B" : "A";
+        String tampered = token.substring(0, signatureStart) + replacement + signature.substring(1);
+        assertThat(AuthService.isLocalJwtAlgorithm(tampered)).isTrue();
+        assertThatThrownBy(() -> f.auth.authenticate(bearerRequest(tampered)))
+                .isInstanceOf(AuthenticationException.class);
+    }
+
+    @Test
+    void tamperedLocalSessionJwtCannotFallbackWhenOidcVerifierIsConfigured() throws Exception {
+        Fixture f = fixture();
+        String token = JSON.readTree(f.login.login(f.loginRequest(OLD)).body())
+                .path("access_token").asText();
+        assertThat(f.auth.authenticate(bearerRequest(token)).credentialType())
+                .isEqualTo(CredentialType.SESSION);
+        int signatureStart = token.lastIndexOf('.') + 1;
+        String signature = token.substring(signatureStart);
+        String tampered = token.substring(0, signatureStart)
+                + (signature.startsWith("A") ? "B" : "A") + signature.substring(1);
+
+        // A configured external verifier is present. A local HS256 failure must
+        // retain its local rejection without ever reaching the external JWKS.
+        OidcAuthenticator configuredOidc = new OidcAuthenticator(
+                "http://127.0.0.1:1/issuer", "clever-test-client",
+                URI.create("http://127.0.0.1:1/jwks"), Duration.ofMillis(100),
+                HttpClient.newHttpClient());
+        AuthService withOidc = new AuthService(CleverConfig.fromSystem(),
+                new LocalJwtService(Optional.of(JWT_SECRET)), new EmptyApiTokenStore(),
+                f.identities, new SessionTokenService(new JdbcSessionTokenStore(f.dataSource)),
+                null, configuredOidc);
+        assertThatThrownBy(() -> withOidc.authenticate(bearerRequest(tampered)))
+                .isInstanceOf(AuthenticationException.class)
+                .hasMessageContaining("Invalid JWT signature");
+    }
+
+    @Test
+    void validSignedExternalRs256TokenStillAuthenticatesThroughConfiguredOidc() throws Exception {
+        Fixture f = fixture();
+        KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA");
+        generator.initialize(2048);
+        KeyPair pair = generator.generateKeyPair();
+        RSAPublicKey publicKey = (RSAPublicKey) pair.getPublic();
+        Base64.Encoder encoder = Base64.getUrlEncoder().withoutPadding();
+        byte[] modulus = publicKey.getModulus().toByteArray();
+        byte[] exponent = publicKey.getPublicExponent().toByteArray();
+        com.fasterxml.jackson.databind.node.ObjectNode jwksDocument = JSON.createObjectNode();
+        jwksDocument.putArray("keys").addObject()
+                .put("kty", "RSA").put("kid", "external-test-key").put("alg", "RS256")
+                .put("use", "sig")
+                .put("n", encoder.encodeToString(modulus[0] == 0
+                        ? Arrays.copyOfRange(modulus, 1, modulus.length) : modulus))
+                .put("e", encoder.encodeToString(exponent[0] == 0
+                        ? Arrays.copyOfRange(exponent, 1, exponent.length) : exponent))
+                ;
+        byte[] jwks = JSON.writeValueAsBytes(jwksDocument);
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/jwks", exchange -> {
+            try {
+                exchange.getResponseHeaders().add("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, jwks.length);
+                exchange.getResponseBody().write(jwks);
+            } finally {
+                exchange.close();
+            }
+        });
+        server.start();
+        try {
+            String base = "http://127.0.0.1:" + server.getAddress().getPort();
+            String issuer = base + "/issuer";
+            f.identities.findOrCreateOidcUser(issuer, "external-test-sub",
+                    "external-test-user", "external@example.invalid", false,
+                    "External Test", true);
+            OidcAuthenticator verifier = new OidcAuthenticator(issuer, "clever-api",
+                    URI.create(base + "/jwks"), Duration.ofSeconds(3), HttpClient.newHttpClient());
+            AuthService withOidc = new AuthService(CleverConfig.fromSystem(),
+                    new LocalJwtService(Optional.of(JWT_SECRET)), new EmptyApiTokenStore(),
+                    f.identities, new SessionTokenService(new JdbcSessionTokenStore(f.dataSource)),
+                    null, verifier);
+            String header = encoder.encodeToString(JSON.writeValueAsBytes(
+                    JSON.createObjectNode().put("alg", "RS256").put("kid", "external-test-key").put("typ", "JWT")));
+            long now = Instant.now().getEpochSecond();
+            String payload = encoder.encodeToString(JSON.writeValueAsBytes(JSON.createObjectNode()
+                    .put("iss", issuer).put("sub", "external-test-sub").put("aud", "clever-api")
+                    .put("iat", now - 10).put("exp", now + 300)));
+            String input = header + "." + payload;
+            Signature signer = Signature.getInstance("SHA256withRSA");
+            signer.initSign(pair.getPrivate());
+            signer.update(input.getBytes(StandardCharsets.US_ASCII));
+            String signed = input + "." + encoder.encodeToString(signer.sign());
+            assertThat(AuthService.isLocalJwtAlgorithm(signed)).isFalse();
+            assertThat(withOidc.authenticate(bearerRequest(signed)).credentialType())
+                    .isEqualTo(CredentialType.OIDC);
+        } finally {
+            server.stop(0);
+        }
     }
 
     @Test
@@ -100,7 +221,7 @@ class PasswordApiE2ETest {
                 System::currentTimeMillis, System::nanoTime, ignored -> { });
         PasswordApi passwords = new PasswordApi(auth, identities, new JdbcLocalCredentialStore(ds), protection, settings,
                 policy, System::currentTimeMillis, System::nanoTime, ignored -> { });
-        return new Fixture(identities, user, auth, login, passwords);
+        return new Fixture(ds, identities, user, auth, login, passwords);
     }
 
     private static String hash(String raw) {
@@ -135,7 +256,7 @@ class PasswordApiE2ETest {
         @Override public boolean revoke(String jti, String subject, boolean allSubjects, long revokedAt) { return false; }
     }
 
-    private record Fixture(JdbcIdentityStore identities, UserRecord user, AuthService auth, AuthApi login, PasswordApi passwords) {
+    private record Fixture(DataSource dataSource, JdbcIdentityStore identities, UserRecord user, AuthService auth, AuthApi login, PasswordApi passwords) {
         private GatewayRequest loginRequest(String password) {
             return PasswordApiE2ETest.loginRequest(user.username(), password);
         }

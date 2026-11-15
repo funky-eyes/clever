@@ -40,7 +40,7 @@ class AppBridgeLifecycleTest {
         assertThat(response.status()).isEqualTo(200);
         assertThat(result.path("protocolVersion").asText()).isEqualTo("2026-01-26");
         assertThat(result.path("hostInfo").path("name").asText()).isEqualTo("clever");
-        assertThat(result.path("hostInfo").path("version").asText()).isEqualTo("0.3.0-SNAPSHOT");
+        assertThat(result.path("hostInfo").path("version").asText()).isEqualTo(icu.funkye.clever.CleverVersion.VERSION);
         assertThat(result.path("hostCapabilities").has("serverTools")).isTrue();
         assertThat(result.path("hostCapabilities").has("serverResources")).isTrue();
         assertThat(result.path("hostCapabilities").has("openLinks")).isFalse();

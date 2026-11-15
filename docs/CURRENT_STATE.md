@@ -1,4 +1,6 @@
-# Current source baseline and release evidence
+# Historical source baseline and release evidence
+
+This assessment describes the cited prior `main` commit; it does not describe the later integration of PR #54. Consult [the GA ledger](https://github.com/funky-eyes/clever/issues/72) and the current source for current status.
 
 **Reviewed 2026-11-15 against `main` commit `c0760b5c05993bbd44355d15ff6cfac60a746b94`.** The four Maven POMs use `0.3.41`. This document distinguishes source presence from runtime verification; it does **not** assert that the present or a future commit has passed release acceptance.
 

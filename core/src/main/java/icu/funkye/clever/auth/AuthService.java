@@ -1,16 +1,20 @@
 package icu.funkye.clever.auth;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.routing.GatewayRequest;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Instant;
+import java.util.Base64;
 import java.util.Map;
 import java.util.Optional;
 
 /** Authentication entry point. Credential interpretation and authorization remain separate concerns. */
 public final class AuthService {
     public static final String WORKLOAD_AUTHORIZATION_HEADER = "Clever-Workload-Authorization";
+    private static final ObjectMapper JWT_JSON = new ObjectMapper();
 
     private final Optional<String> bootstrapToken;
     private final LocalJwtService jwt;
@@ -28,12 +32,19 @@ public final class AuthService {
 
     public AuthService(CleverConfig config, LocalJwtService jwt, ApiTokenStore tokenStore, IdentityStore identities,
                        SessionTokenService sessions, WorkloadCredentialService workloadCredentials) {
+        this(config, jwt, tokenStore, identities, sessions, workloadCredentials, new OidcAuthenticator(config));
+    }
+
+    /** Package-private verifier injection for deterministic authentication-entry tests. */
+    AuthService(CleverConfig config, LocalJwtService jwt, ApiTokenStore tokenStore, IdentityStore identities,
+                SessionTokenService sessions, WorkloadCredentialService workloadCredentials,
+                OidcAuthenticator oidc) {
         this.bootstrapToken = config.managementBootstrapToken();
         this.jwt = jwt;
         this.tokenStore = tokenStore;
         this.identities = identities;
         this.sessions = java.util.Objects.requireNonNull(sessions, "sessions");
-        this.oidc = new OidcAuthenticator(config);
+        this.oidc = java.util.Objects.requireNonNull(oidc, "oidc");
         this.oidcJitProvisioning = config.oidcJitProvisioning();
         this.workloadCredentials = workloadCredentials;
     }
@@ -73,7 +84,9 @@ public final class AuthService {
         try { claims = jwt.verify(raw); }
         catch (AuthenticationException e) { localJwtError = e; }
         if (claims == null) {
-            if (!oidc.configured()) throw localJwtError;
+            // Locally issued tokens are HS256; external OIDC JWTs are RS256.
+            // An invalid local token must never be offered to another verifier.
+            if (!oidc.configured() || isLocalJwtAlgorithm(raw)) throw localJwtError;
             OidcAuthenticator.OidcIdentity external = oidc.verify(raw);
             try {
                 UserRecord user = identities.findOrCreateOidcUser(external.issuer(), external.subject(),
@@ -120,15 +133,61 @@ public final class AuthService {
                 || !record.permissions().equals(claims.permissions()) || !equalNullable(record.teams(), claims.teams())) {
             throw new AuthenticationException("API token claims do not match the authoritative catalog");
         }
+        // Refresh human delegation against the authoritative JDBC identity, not a JWT/DB token snapshot.
+        // Transitional bootstrap-issued tokens have no database user: their continued validity is tied to
+        // the bootstrap credential still being explicitly configured by the operator.
+        requireCurrentApiTokenDelegation(record);
         boolean bypass = record.admin() && record.teams() == null;
-        // Existing API tokens are user-delegated capability tokens, not workload identities. A workload is authenticated
-        // only through the explicit workload credential catalog above.
         return new Principal(record.subject(), CredentialType.API_TOKEN, record.permissions(), record.teams(), bypass);
+    }
+
+    private void requireCurrentApiTokenDelegation(ApiTokenRecord record) throws AuthenticationException {
+        if ("bootstrap".equals(record.subject())) {
+            if (bootstrapToken.isEmpty() || !record.admin()) {
+                throw new AuthenticationException("Bootstrap-issued API token is no longer authorized");
+            }
+            return;
+        }
+        try {
+            Principal owner = identities.resolveSessionPrincipal(record.subject(), record.teams(), true);
+            if (record.admin() && !owner.adminBypass()) {
+                throw new AuthenticationException("API token owner is no longer a platform administrator");
+            }
+            if (record.teams() == null) {
+                if (!record.admin()) throw new AuthenticationException("Unrestricted API token requires administrator");
+            } else if (!owner.adminBypass()
+                    && (owner.teams() == null || !owner.teams().containsAll(record.teams()))) {
+                throw new AuthenticationException("API token team membership has been revoked");
+            }
+            java.util.Set<String> available = owner.delegablePermissions(record.teams());
+            if (!available.contains("*") && !available.containsAll(record.permissions())) {
+                throw new AuthenticationException("API token delegated permissions have been revoked");
+            }
+        } catch (AuthenticationException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new AuthenticationException("API token identity authorization unavailable");
+        }
     }
 
     private WorkloadRecord authenticateWorkload(String raw) throws AuthenticationException {
         if (workloadCredentials == null) throw new AuthenticationException("Workload authentication is unavailable");
         return workloadCredentials.authenticate(raw, Instant.now().getEpochSecond());
+    }
+
+    /** Only a negative dispatch hint: unsigned header data never authorizes a principal. */
+    static boolean isLocalJwtAlgorithm(String raw) {
+        if (raw == null || raw.length() > 64 * 1024) return false;
+        int dot = raw.indexOf('.');
+        if (dot <= 0 || dot > 2048) return false;
+        try {
+            byte[] bytes = Base64.getUrlDecoder().decode(raw.substring(0, dot));
+            if (bytes.length > 2048) return false;
+            JsonNode header = JWT_JSON.readTree(bytes);
+            return header != null && header.isObject() && "HS256".equals(header.path("alg").asText());
+        } catch (Exception ignored) {
+            return false;
+        }
     }
 
     private static String requireBearer(String authorization) throws AuthenticationException {
