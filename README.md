@@ -1,5 +1,7 @@
 # Clever
 
+**Languages:** [English](README.md) | [简体中文](README.zh-CN.md) | [한국어](README.ko-KR.md) | [日本語](README.ja-JP.md)
+
 Clever is a Java 25 / Netty-based AI and MCP gateway, with a JDBC-backed control plane and an MCP `2026-07-28` data plane. It is designed for ContextForge-style gateway use cases without a Redis runtime dependency.
 
 **Release status:** the `0.3.41` source tree is a development/release-candidate baseline, **not a declared GA release**. JVM JAR and Native Image have separate, exact-artifact acceptance gates; see [current state](docs/CURRENT_STATE.md) and [release runbooks](docs/README.md#release-and-validation).
