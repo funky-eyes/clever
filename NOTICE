@@ -20,4 +20,11 @@ redistribution requirements in source and binary releases.
 The PostgreSQL JDBC driver 42.7.13 is distributed under the PostgreSQL
 License, with the required copyright, conditions and disclaimer retained
 in LICENSES/third-party/postgresql-42.7.13.txt (independent of the
-project-owned license). Other dependency requirements remain separate.
+project-owned license).
+
+Checker Qual 3.55.1 is independently MIT-licensed, with copyright by
+the Checker Framework developers and terms preserved at
+LICENSES/third-party/checker-qual-3.55.1.txt.
+SLF4J API 2.0.17 is independently MIT-licensed, with QOS.ch copyright
+and terms preserved at LICENSES/third-party/slf4j-api-2.0.17.txt.
+Other dependency requirements remain separate.
