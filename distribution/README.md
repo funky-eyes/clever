@@ -23,6 +23,7 @@ One user-facing service and configuration contract supports two runtimes.
       bin/clever                    same launcher
       bin/clever-server             GraalVM Native Image executable
       lib/                          empty, for symmetric layout
+      libs/                         empty, unused by Native Image
       conf/clever.env.example
       meta/runtime                  aot
       meta/manifest.properties
