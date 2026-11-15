@@ -36,7 +36,7 @@ GUIDE_FILES = (
     "distribution/README.md",
 )
 DIRECTORIES = (
-    "bin", "conf", "lib", "meta", "data", "logs", "run",
+    "bin", "conf", "lib", "libs", "meta", "data", "logs", "run",
     "docs", "docs/guide", *(f"docs/guide/{language}" for language in LANGUAGES),
     "distribution", "LICENSES", "LICENSES/third-party",
 )
@@ -133,6 +133,9 @@ def expected_files(runtime: str, version: str, platform: str, sha: str, tree: st
         if legal.is_symlink() or not legal.is_file():
             raise DistributionError(f"missing or unsafe conjunctive license: {name}")
         files[f"LICENSES/{name}"] = legal.read_bytes()
+    # The libs/ directory is empty in every immutable release archive; deployers
+    # install externally licensed drivers after extracting the verified archive.
+    # Never add any libs/*.jar to expected_files() or their checksums here.
     # Preserve independent third-party binary redistribution terms. This does
     # not make them part of Clever's cumulative project-owned license.
     for name in ("postgresql-42.7.13.txt", "checker-qual-3.55.1.txt",
