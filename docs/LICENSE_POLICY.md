@@ -27,7 +27,7 @@ Clever revisions distributed under Apache License 2.0 already carry irrevocable
 grants for those versions. A new root license **cannot withdraw those grants**.
 The historical full Apache-2.0 text is preserved at
 [LICENSES/Apache-2.0.txt](../LICENSES/Apache-2.0.txt) for attribution and
-previous-version provenance. Its presence **does not** indicate a choice of
+previous-version provenance and packaged byte-identically in JVM/AOT distributions. Its presence **does not** indicate a choice of
 Apache-2.0 *or* Anti-996 for newly authored Clever material.
 
 Existing contributions or reused code may require original authors' consent

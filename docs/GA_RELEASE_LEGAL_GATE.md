@@ -14,7 +14,10 @@ replace copyright authorization or third-party license compliance.
 ## Release archive byte-integrity gate
 
 The checked-out source is authoritative: the final canonical Git tree
-contains `LICENSE` and `NOTICE`. JVM and Native RC workflows invoke
+contains `LICENSE`, `NOTICE` and retained `LICENSES/Apache-2.0.txt`.
+The distribution packager separately includes/verifies the historical
+Apache license text in JVM and AOT archives; the root LICENSE/NOTICE verifier
+checks the two primary legal files, not every third-party or legacy license. JVM and Native RC workflows invoke
 `scripts/verify_release_legal.py --release-grade` without any approval
 environment variables. The verifier requires each archived LICENSE/NOTICE
 to match the checked-out source byte-for-byte and emits SHA-256 digests for

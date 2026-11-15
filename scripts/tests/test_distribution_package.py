@@ -88,6 +88,12 @@ class DualDistributionTest(unittest.TestCase):
                         self.assertIn(f"docs/guide/{language}/README.md", names)
                     self.assertIn("docs/CONTEXTFORGE_V1_0_11_PARITY.md", names)
                     self.assertIn("distribution/README.md", names)
+                    self.assertIn("LICENSES/Apache-2.0.txt", names)
+                    original = (ROOT / "LICENSES/Apache-2.0.txt").read_bytes()
+                    member_name = (one.name.removesuffix(".tar.gz")
+                                   + "/LICENSES/Apache-2.0.txt")
+                    with tar.extractfile(member_name) as member:
+                        self.assertEqual(member.read(), original)
                     if runtime == "jvm":
                         self.assertIn("lib/clever-core.jar", names)
                         self.assertNotIn("bin/clever-server", names)

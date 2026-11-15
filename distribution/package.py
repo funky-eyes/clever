@@ -38,7 +38,7 @@ GUIDE_FILES = (
 DIRECTORIES = (
     "bin", "conf", "lib", "meta", "data", "logs", "run",
     "docs", "docs/guide", *(f"docs/guide/{language}" for language in LANGUAGES),
-    "distribution",
+    "distribution", "LICENSES",
 )
 
 
@@ -127,6 +127,12 @@ def expected_files(runtime: str, version: str, platform: str, sha: str, tree: st
         path = ROOT / legal
         if path.is_file() and not path.is_symlink():
             files[legal] = path.read_bytes()
+    # Earlier Apache-licensed components retain their original grants.
+    # Include their historical license text in both JVM and Native archives.
+    legacy_license = ROOT / "LICENSES/Apache-2.0.txt"
+    if legacy_license.is_symlink() or not legacy_license.is_file():
+        raise DistributionError("missing or unsafe historical Apache-2.0 license")
+    files["LICENSES/Apache-2.0.txt"] = legacy_license.read_bytes()
     identity = {
         "version": version, "runtime": runtime, "platform": platform,
         "sha": sha, "tree": tree, "payload_sha256": digest(payload),

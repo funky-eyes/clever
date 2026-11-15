@@ -148,8 +148,9 @@ that mechanism does **not** cover every third-party dependency notice.
 [Anti 996 License Version 1.0 (Draft)](../LICENSE), accompanied by [NOTICE](../NOTICE).
 This change requires verification of rights for all included contributions before
 any release. Earlier Apache-2.0 grants remain effective, with their license text
-preserved at [LICENSES/Apache-2.0.txt](../LICENSES/Apache-2.0.txt); see the
-[licensing policy](../docs/LICENSE_POLICY.md). Root `LICENSE` and `NOTICE` are
+preserved at [LICENSES/Apache-2.0.txt](../LICENSES/Apache-2.0.txt); the packager
+embeds and byte-verifies the same historical text in **both** JVM and AOT archives.
+See the [licensing policy](../docs/LICENSE_POLICY.md). Root `LICENSE` and `NOTICE` are
 included byte-identically in JVM/AOT archives; `--release-grade` checks their
 presence and `scripts/verify_release_legal.py --release-grade` checks archive-to-source
 integrity, **not** copyright clearance or license enforceability. Dependencies
