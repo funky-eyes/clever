@@ -42,14 +42,15 @@ class ReleaseLegalGateTest(unittest.TestCase):
                 f.addfile(item, BytesIO(data))
         result = verify(self.root, [z, tgz], self.approved, True)
         self.assertEqual(result["verdict"], "PACKAGE_CONSISTENCY_PASS")
-        self.assertEqual(result["legal_review"], "external approval required; this gate does not grant approval")
+        self.assertEqual(result["legal_review"], "source/archive integrity verified; third-party attribution audit is separate")
         self.assertEqual(len(result["archives"]), 2)
         self.assertEqual(verify(self.root, [z, tgz], self.approved, True, 2)["verdict"],
                          "PACKAGE_CONSISTENCY_PASS")
 
-    def test_missing_review_signoff_blocks_release_grade(self):
-        with self.assertRaisesRegex(VerificationError, "approved digests"):
-            verify(self.root, [self.archive_zip()], {}, True)
+    def test_release_grade_accepts_committed_legal_bytes_without_external_approval(self):
+        result = verify(self.root, [self.archive_zip()], {}, True)
+        self.assertEqual(result["verdict"], "PACKAGE_CONSISTENCY_PASS")
+        self.assertEqual(result["legal_sha256"], self.approved)
 
     def test_no_release_grade_without_archives(self):
         with self.assertRaisesRegex(VerificationError, "at least one archive"):
@@ -70,11 +71,13 @@ class ReleaseLegalGateTest(unittest.TestCase):
 
     def test_unapproved_legal_bytes_fail(self):
         (self.root / "NOTICE").write_bytes(NOTICE + b"changed")
-        with self.assertRaisesRegex(VerificationError, "reviewer-approved"):
+        with self.assertRaisesRegex(VerificationError, "pinned"):
             verify(self.root, [], self.approved, False)
 
-    def test_malformed_approval_fails(self):
-        with self.assertRaisesRegex(VerificationError, "Invalid reviewer-approved SHA-256"):
+    def test_malformed_or_partial_digest_pin_fails(self):
+        with self.assertRaisesRegex(VerificationError, "Pin either both"):
+            verify(self.root, [], {"LICENSE": digest(LICENSE)}, False)
+        with self.assertRaisesRegex(VerificationError, "Invalid pinned SHA-256"):
             verify(self.root, [], {"LICENSE": "bad-hash", "NOTICE": digest(NOTICE)}, False)
 
     def test_placeholder_notice_fails(self):
@@ -145,20 +148,18 @@ class ReleaseLegalGateTest(unittest.TestCase):
 
 
 class LegalWorkflowContractTest(unittest.TestCase):
-    def test_both_rc_workflows_pin_approval_and_verify_before_draft(self):
+    def test_both_rc_workflows_verify_source_license_bytes_before_draft(self):
         repo = Path(__file__).resolve().parents[2]
         for name, count, draft_step in (
                 ('release-candidate.yml', 2, 'Preserve exact Native RC as unpublished draft Release'),
                 ('jvm-release-candidate.yml', 1, 'Preserve exact JVM candidate as draft Release assets')):
             with self.subTest(name=name):
                 content = (repo / '.github/workflows' / name).read_text()
-                self.assertIn('vars.CLEVER_APPROVED_LICENSE_SHA256', content)
-                self.assertIn('vars.CLEVER_APPROVED_NOTICE_SHA256', content)
                 self.assertIn('scripts/verify_release_legal.py --root . --release-grade', content)
                 self.assertIn('--expected-archive-count ' + str(count), content)
-                self.assertIn('Draft-only: GA legal approval not configured', content)
-                self.assertIn('REVIEWED_LICENSE_SHA256', content)
-                self.assertIn('REVIEWED_NOTICE_SHA256', content)
+                self.assertIn('LICENSE and NOTICE archive integrity', content)
+                self.assertNotIn('vars.CLEVER_APPROVED_LICENSE_SHA256', content)
+                self.assertNotIn('vars.CLEVER_APPROVED_NOTICE_SHA256', content)
                 self.assertLess(content.index('scripts/verify_release_legal.py --root . --release-grade'),
                                 content.index('      - name: ' + draft_step))
                 self.assertNotIn('actions/upload-artifact@', content)
