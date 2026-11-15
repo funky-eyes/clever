@@ -1,16 +1,20 @@
 package icu.funkye.clever.auth;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.routing.GatewayRequest;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Instant;
+import java.util.Base64;
 import java.util.Map;
 import java.util.Optional;
 
 /** Authentication entry point. Credential interpretation and authorization remain separate concerns. */
 public final class AuthService {
     public static final String WORKLOAD_AUTHORIZATION_HEADER = "Clever-Workload-Authorization";
+    private static final ObjectMapper JWT_JSON = new ObjectMapper();
 
     private final Optional<String> bootstrapToken;
     private final LocalJwtService jwt;
@@ -28,12 +32,19 @@ public final class AuthService {
 
     public AuthService(CleverConfig config, LocalJwtService jwt, ApiTokenStore tokenStore, IdentityStore identities,
                        SessionTokenService sessions, WorkloadCredentialService workloadCredentials) {
+        this(config, jwt, tokenStore, identities, sessions, workloadCredentials, new OidcAuthenticator(config));
+    }
+
+    /** Package-private verifier injection for deterministic authentication-entry tests. */
+    AuthService(CleverConfig config, LocalJwtService jwt, ApiTokenStore tokenStore, IdentityStore identities,
+                SessionTokenService sessions, WorkloadCredentialService workloadCredentials,
+                OidcAuthenticator oidc) {
         this.bootstrapToken = config.managementBootstrapToken();
         this.jwt = jwt;
         this.tokenStore = tokenStore;
         this.identities = identities;
         this.sessions = java.util.Objects.requireNonNull(sessions, "sessions");
-        this.oidc = new OidcAuthenticator(config);
+        this.oidc = java.util.Objects.requireNonNull(oidc, "oidc");
         this.oidcJitProvisioning = config.oidcJitProvisioning();
         this.workloadCredentials = workloadCredentials;
     }
@@ -73,7 +84,9 @@ public final class AuthService {
         try { claims = jwt.verify(raw); }
         catch (AuthenticationException e) { localJwtError = e; }
         if (claims == null) {
-            if (!oidc.configured()) throw localJwtError;
+            // Locally issued tokens are HS256; external OIDC JWTs are RS256.
+            // An invalid local token must never be offered to another verifier.
+            if (!oidc.configured() || isLocalJwtAlgorithm(raw)) throw localJwtError;
             OidcAuthenticator.OidcIdentity external = oidc.verify(raw);
             try {
                 UserRecord user = identities.findOrCreateOidcUser(external.issuer(), external.subject(),
@@ -160,6 +173,21 @@ public final class AuthService {
     private WorkloadRecord authenticateWorkload(String raw) throws AuthenticationException {
         if (workloadCredentials == null) throw new AuthenticationException("Workload authentication is unavailable");
         return workloadCredentials.authenticate(raw, Instant.now().getEpochSecond());
+    }
+
+    /** Only a negative dispatch hint: unsigned header data never authorizes a principal. */
+    static boolean isLocalJwtAlgorithm(String raw) {
+        if (raw == null || raw.length() > 64 * 1024) return false;
+        int dot = raw.indexOf('.');
+        if (dot <= 0 || dot > 2048) return false;
+        try {
+            byte[] bytes = Base64.getUrlDecoder().decode(raw.substring(0, dot));
+            if (bytes.length > 2048) return false;
+            JsonNode header = JWT_JSON.readTree(bytes);
+            return header != null && header.isObject() && "HS256".equals(header.path("alg").asText());
+        } catch (Exception ignored) {
+            return false;
+        }
     }
 
     private static String requireBearer(String authorization) throws AuthenticationException {
