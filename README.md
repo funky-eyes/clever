@@ -1,5 +1,7 @@
 # Clever
 
+**Languages:** [English](README.md) | [简体中文](README.zh-CN.md) | [한국어](README.ko-KR.md) | [日本語](README.ja-JP.md)
+
 Clever is a Java 25 / Netty-based AI and MCP gateway, with a JDBC-backed control plane and an MCP `2026-07-28` data plane. It is designed for ContextForge-style gateway use cases without a Redis runtime dependency.
 
 **Release status:** the `0.3.41` source tree is a development/release-candidate baseline, **not a declared GA release**. JVM JAR and Native Image have separate, exact-artifact acceptance gates; see [current state](docs/CURRENT_STATE.md) and [release runbooks](docs/README.md#release-and-validation).
@@ -43,4 +45,4 @@ For contributor/agent constraints see [AGENTS.md](AGENTS.md). Release candidates
 
 The [distribution guide](distribution/README.md) describes the JVM and Native Image archive layouts and the checks applied to exact release candidates. The [operator guide](docs/guide/README.md) is available in five languages; the management console supports Chinese and English.
 
-Clever proposes to adopt the [Anti 996 License Version 1.0 (Draft)](LICENSE) from [996.ICU](https://github.com/996icu/996.ICU), subject to confirmation of all contributors' relicensing rights. This is a labor-law-compliance condition, **not** a company blacklist or automated enforcement. Prior Apache-2.0 grants remain in force; see [licensing policy](docs/LICENSE_POLICY.md), [NOTICE](NOTICE) and [third-party release integrity](docs/GA_RELEASE_LEGAL_GATE.md).
+Clever-owned material is licensed under **both** [Apache License 2.0](LICENSES/Apache-2.0.txt) **AND** the [Anti-996 License 1.0 (Draft)](LICENSES/Anti-996-1.0.txt); compliance with both is required, not a license choice. See [LICENSE](LICENSE), [NOTICE](NOTICE), [licensing policy](docs/LICENSE_POLICY.md) and [third-party release integrity](docs/GA_RELEASE_LEGAL_GATE.md). Third-party dependencies retain their own terms.

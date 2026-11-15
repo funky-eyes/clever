@@ -1,0 +1,48 @@
+# Clever
+
+**언어:** [English](README.md) | [简体中文](README.zh-CN.md) | [한국어](README.ko-KR.md) | [日本語](README.ja-JP.md)
+
+Clever는 Java 25 / Netty 기반 AI 및 MCP 게이트웨이입니다. JDBC 기반 제어 플레인과 MCP `2026-07-28` 데이터 플레인을 사용하며, 런타임에 Redis를 요구하지 않는 ContextForge 유형의 게이트웨이 사용 사례를 위해 설계되었습니다.
+
+**릴리스 상태:** `0.3.41` 소스 트리는 개발/릴리스 후보 기준선이며 **GA로 선언된 릴리스가 아닙니다.** JVM JAR와 Native Image는 각각 정확한 후보 산출물을 기준으로 별도의 검증 관문을 통과해야 합니다. [현재 상태](docs/CURRENT_STATE.md) 및 [릴리스와 검증](docs/README.ko-KR.md#릴리스-및-검증)을 참고하세요.
+
+## 빠른 시작
+
+**GraalVM JDK 25**(CI에서는 GraalVM 25.4 계열 사용)와 Maven을 사용하세요. Maven 멀티 모듈 빌드는 `--release 25`로 컴파일합니다.
+
+```bash
+mvn clean test
+mvn clean package
+java -jar core/target/clever-core-0.3.41.jar
+```
+
+설정 없이 사용할 수 있는 H2 데이터베이스는 **개발 전용**입니다. 실제 배포에서는 데이터베이스, 암호화 키, 인증 자격 증명 및 TLS를 명시적으로 구성하세요. [설정](docs/CONFIGURATION.md)과 [스토리지](docs/STORAGE.md)를 먼저 읽고, 개발 인스턴스를 운영 서비스로 외부에 노출하지 마세요.
+
+## 저장소 구성
+
+| Module | 역할 |
+| --- | --- |
+| `dependencies/` | Maven 의존성 버전 고정 및 관리 |
+| `core/` | Netty HTTP/1.1, HTTP/2, HTTP/3; MCP/REST/A2A/gRPC 어댑터; 인증, JDBC 영속성, 플러그인 및 관측성 |
+| `console/` | Maven으로 패키징하는 React/TypeScript/Vite 관리 콘솔 |
+
+핵심 설계: Netty I/O가 크기가 제한된 불변 요청을 Java 가상 스레드의 비즈니스 처리로 전달합니다. HTTP/3은 HTTP/1.1, HTTP/2와 라우팅 및 정책을 공유합니다. 데이터 플레인에는 상태 비저장 MCP 요청, JDBC 기반 Tasks와 구독, Virtual Servers 및 정책으로 관리되는 업스트림 접근이 포함됩니다. 현재 gRPC-to-MCP Tool 투영은 **unary 호출만 지원**합니다.
+
+## 문서
+
+프로젝트 문서 목록과 유지보수 규칙은 **[docs/README.ko-KR.md](docs/README.ko-KR.md)**에서 확인하세요. 상세 기술 명세는 링크된 영어 원문을 기준으로 합니다.
+
+- [현재 구현 상태와 남은 GA 검증 항목](docs/CURRENT_STATE.md)
+- [아키텍처 및 프로토콜 계약](docs/ARCHITECTURE.md)
+- [런타임 설정](docs/CONFIGURATION.md), [OAuth/보안](docs/OAUTH_SECURITY.md) & [스토리지](docs/STORAGE.md)
+- [운영 및 관측성](docs/OPERATIONS.md), [Workload ID 전파](docs/WORKLOAD_IDENTITY_PROPAGATION.md) & [알림 outbox 성능 근거](docs/NOTIFICATION_OUTBOX_PERFORMANCE.md)
+- [Native Image 엔지니어링](docs/NATIVE_IMAGE.md), [JVM GA](docs/jvm-ga.md) & [Native GA](docs/release-candidate.md)
+- [ContextForge 호환 범위](docs/COMPATIBILITY.md) & [과거 개발 기록](docs/archive/development-history.md)
+
+기여자 및 에이전트 규칙은 [AGENTS.md](AGENTS.md)를 참고하세요. 릴리스 후보는 **정확한 커밋 및 실제 패키징된 바이너리**를 기준으로 검증되어야 하며, 단위 테스트 통과만으로 GA를 선언할 수 없습니다.
+
+## 배포 패키지와 라이선스
+
+[배포 패키지 가이드](distribution/README.md)에 JVM 및 Native Image 아카이브 구조와 정확한 릴리스 후보의 검증 방법이 설명되어 있습니다. [한국어 운영 가이드](docs/guide/ko-KR/README.md)를 이용할 수 있으며, 운영 가이드는 영어, 중국어 간체/번체, 일본어로도 제공됩니다. 관리 콘솔 UI는 중국어 간체와 영어만 지원합니다.
+
+Clever 자체 저작물에는 [Apache License 2.0](LICENSES/Apache-2.0.txt) **AND** [Anti-996 License 1.0 (Draft)](LICENSES/Anti-996-1.0.txt)이 **동시에 적용**됩니다. 둘 중 하나를 선택하는 OR 방식이 아닙니다. [LICENSE](LICENSE), [NOTICE](NOTICE), [라이선스 정책](docs/LICENSE_POLICY.md) 및 [서드파티 배포 무결성](docs/GA_RELEASE_LEGAL_GATE.md)을 참고하세요. 외부 의존성에는 각각의 라이선스가 유지됩니다.
