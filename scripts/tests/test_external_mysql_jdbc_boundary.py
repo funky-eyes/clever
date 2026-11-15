@@ -46,7 +46,7 @@ class ExternalMysqlDriverTest(unittest.TestCase):
             mysql = package_root / "libs/mysql-connector-j-9.7.0.jar"
             mysql.write_bytes(b"operator-provided")
             self.assertEqual(jvm_command(packaged), [
-                "java", "-cp", str(packaged) + ":" + str(package_root / "libs") + "/*",
+                "java", "-cp", str(packaged) + ":" + str(mysql),
                 "icu.funkye.clever.CleverApplication"])
             mysql.unlink()
             mysql.symlink_to(self.driver)
