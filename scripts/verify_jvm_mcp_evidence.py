@@ -12,6 +12,7 @@ import json
 import math
 from pathlib import Path
 import sys
+from urllib.parse import urlsplit
 
 MAX_FILE_BYTES = 2 * 1024 * 1024
 MAX_SAMPLES = 1000
@@ -65,8 +66,19 @@ def audit_host(host: object, count: int, method: str) -> str:
     require(type(host.get("requests")) is int and host["requests"] == count,
             "host request count mismatch")
     endpoint = host.get("endpoint")
-    require(isinstance(endpoint, str) and endpoint.startswith("https://")
-            and endpoint.endswith("/mcp") and len(endpoint) < 1024,
+    require(isinstance(endpoint, str) and len(endpoint) < 1024,
+            "invalid endpoint label")
+    try:
+        parsed = urlsplit(endpoint)
+        hostname = parsed.hostname
+        port = parsed.port
+    except ValueError as exc:
+        raise EvidenceError("invalid endpoint label") from exc
+    require(parsed.scheme == "https" and hostname is not None
+            and hostname not in ("localhost", "127.0.0.1", "::1")
+            and port is not None and parsed.path == "/mcp"
+            and not parsed.username and not parsed.password
+            and not parsed.query and not parsed.fragment,
             "invalid endpoint label")
     samples = host.get("samples")
     require(isinstance(samples, list) and len(samples) == count,
@@ -131,7 +143,8 @@ def audit_report(report: object) -> dict:
     hosts = report.get("hosts")
     require(isinstance(hosts, list) and len(hosts) == 2, "exactly two hosts required")
     endpoints = [audit_host(host, count, method) for host in hosts]
-    require(endpoints[0] != endpoints[1], "duplicate endpoints")
+    require(urlsplit(endpoints[0]).hostname != urlsplit(endpoints[1]).hostname,
+            "duplicate staging hostname")
     error_total = sum(host["errors"] for host in hosts)
     require(type(report.get("total_errors")) is int and report["total_errors"] == error_total,
             "two-host error total mismatch")
