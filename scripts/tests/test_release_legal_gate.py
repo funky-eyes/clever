@@ -219,7 +219,7 @@ class PostgreSQLJDBCRelicensingGuardTest(unittest.TestCase):
         source = (root / name).read_bytes()
         # Git blob at https://github.com/pgjdbc/pgjdbc/blob/REL42.7.13/LICENSE
         # SHA-1 here checks upstream Git object identity, not cryptographic security.
-        git_blob = b"blob " + str(len(source)).encode("ascii") + b"\\x00" + source
+        git_blob = b"blob " + str(len(source)).encode("ascii") + b"\x00" + source
         self.assertEqual(hashlib.sha1(git_blob).hexdigest(),
                          "5d3a0018c70cc0879c56f1f35370a923a7f00a74")
         self.assertIn(b"PostgreSQL Global Development Group", source)
