@@ -1,0 +1,47 @@
+# Operations: metrics, tracing, audit and retention
+
+This page is the operational entry point. It documents **available controls**, not a production SLO or a benchmark result.
+
+## Metrics and tracing
+
+- RBAC-protected `GET /metrics` exposes bounded Prometheus families for route-template HTTP traffic, MCP logical requests vs actual upstream attempts, A2A, Task/subscription operations, OAuth exchange, JDBC/Hikari, Netty and JVM/runtime state.
+- Never use User/Gateway/Task/token IDs, target URLs, SQL text or bind values as metric labels. SQL metrics classify fixed operation families.
+- Optional W3C Trace Context + bounded OTLP/HTTP JSON spans have no mandatory OpenTelemetry SDK dependency. Upstream exporter errors are best-effort and **must not** fail business requests.
+- The exporter is disabled by default. Example:
+
+```text
+CLEVER_OTEL_ENABLED=true
+CLEVER_OTEL_TRACES_ENDPOINT=http://otel-collector:4318/v1/traces
+CLEVER_OTEL_SERVICE_NAME=clever
+CLEVER_OTEL_TRACE_SAMPLE_RATIO=0.10
+```
+
+Review `CLEVER_OTEL_QUEUE_CAPACITY`, `CLEVER_OTEL_BATCH_SIZE`, `CLEVER_OTEL_MAX_REQUEST_BYTES` and exporter timeout before production use. Never put collector credentials in public logs or documentation.
+
+## Durable audit
+
+- `GET /audit` and `GET /audit/{id}` require global `audit.read`; `GET /audit/export` uses global `audit.export`. Archive acknowledgement uses global `audit.archive.ack`. Team-narrowed permissions do not implicitly become global.
+- Control-plane mutation audit is durable in JDBC, recursively redacted and bounded. Enable synchronous MCP data-plane audit only when needed: `CLEVER_DATA_PLANE_AUDIT_ENABLED=true` (default off).
+- The [AuditRetentionService](../core/src/main/java/icu/funkye/clever/audit/AuditRetentionService.java) **exists** and can delete old records in bounded batches after startup; it is not an unimplemented TODO.
+
+```text
+CLEVER_AUDIT_RETENTION_DAYS=90
+CLEVER_AUDIT_RETENTION_INTERVAL_SECONDS=300
+CLEVER_AUDIT_RETENTION_BATCH_SIZE=500
+CLEVER_AUDIT_RETENTION_MAX_BATCHES=20
+CLEVER_AUDIT_RETENTION_REQUIRED_ARCHIVE_DESTINATION=compliance-primary
+```
+
+Use the archive destination fence for compliance: only rows with a durable acknowledgement for **that exact destination** may be deleted. Other destinations' receipts and timestamp-only watermarks cannot justify deletion. Without a required destination, retention follows the explicitly configured bounded policy; review legal/operational requirements before enabling.
+
+## Outbox and subscription health
+
+Monitor `clever_notification_outbox_ready`, `clever_notification_outbox_oldest_ready_age_seconds` and `clever_notification_outbox_status_last_success_unixtime_seconds` together. Old `pending` rows may simply be poison rows in backoff; **stale samples must not drive architectural changes**.
+
+Maintain the publication order `due-row probe → publish fence → outbox FOR UPDATE → journal/outbox mutations → COMMIT` to avoid upgrade-time lock inversions. Diagnose real pressure using [the evidence gate](NOTIFICATION_OUTBOX_PERFORMANCE.md), not a single scrape.
+
+Notification retention and subscription lifetime use bounded monotonic scheduling; durable row timestamps remain epoch-based. Expired Task state is not deleted under an active poll lease. See [storage invariants](STORAGE.md).
+
+## Operational evidence rules
+
+A green static metadata job is not proof that HTTP/3 handshakes, JWT revocation, MySQL migrations or Native Image startup work. Inspect actual logs and run the same packaged artifact through the [JVM GA](jvm-ga.md) or [Native GA](release-candidate.md) runbook. Do not infer benchmark throughput or SLOs from unit tests.

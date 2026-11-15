@@ -1,0 +1,51 @@
+# Runtime configuration and local setup
+
+The implementation, not this illustrative list, is authoritative: [CleverConfig.java](../core/src/main/java/icu/funkye/clever/config/CleverConfig.java) and the relevant subsystem `*Settings` class define accepted variables, validation and defaults. Do not put real credentials in source control.
+
+## Local build
+
+Requires **GraalVM JDK 25**, Maven and the pinned frontend toolchain through Maven. The default `jdbc:h2:file:./data/clever;MODE=MySQL;DATABASE_TO_LOWER=TRUE` is suitable only for development.
+
+```bash
+mvn clean test
+mvn clean package
+java -jar core/target/clever-core-0.3.41.jar
+```
+
+For a manually provisioned MySQL database, use the [storage runbook](STORAGE.md). PostgreSQL acceptance tests are available in the [Storage Matrix](../.github/workflows/storage-matrix.yml); do not treat H2 as a production database.
+
+## Core settings
+
+| Group | Key(s) | Guidance |
+| --- | --- | --- |
+| Listener | `CLEVER_HOST`, `CLEVER_PORT` (8080), `CLEVER_HTTP3_PORT` (8443), `CLEVER_HTTP3_ENABLED` | Enable HTTP/3 only with configured TLS; validate ALPN `h3` in smoke |
+| TLS | `CLEVER_TLS_CERT`, `CLEVER_TLS_KEY` | Provide a matching trusted cert/key for exposed TLS endpoints |
+| Storage | `CLEVER_STORAGE_BACKEND`, `CLEVER_DB_DIALECT`, `CLEVER_DB_URL`, `CLEVER_DB_USER`, `CLEVER_DB_PASSWORD`, `CLEVER_DB_MAX_POOL_SIZE` | JDBC is built in; use least-privilege DB credentials |
+| Auth | `CLEVER_AUTH_REQUIRED` (true), `CLEVER_JWT_SECRET`, `CLEVER_BOOTSTRAP_ADMIN_USERNAME`, `CLEVER_BOOTSTRAP_ADMIN_PASSWORD` | Keep auth enabled and bootstrap credentials ephemeral/secret |
+| Encryption | `CLEVER_ENCRYPTION_KEY`, `CLEVER_EXPORT_SECRET` | AES-GCM secret-at-rest / encrypted export; required for sensitive Task journaling |
+| Outbound | `CLEVER_UPSTREAM_ALLOWED_PRIVATE_HOSTS`, `CLEVER_UPSTREAM_ALLOW_PRIVATE_NETWORKS` (false), `CLEVER_UPSTREAM_MAX_RESPONSE_BYTES` | Default deny private targets; allowlist only known services |
+| OIDC | `CLEVER_OIDC_ISSUER`, `CLEVER_OIDC_AUDIENCE`, `CLEVER_OIDC_JWKS_URI` | Issuer and audience must be configured together |
+| Gateway OAuth | `CLEVER_OAUTH_*`, `CLEVER_DCR_*` | Discovery, protected-resource metadata, DCR and exchange bounds; see [OAuth/security](OAUTH_SECURITY.md) |
+| Telemetry | `CLEVER_OTEL_*`, `CLEVER_DATA_PLANE_AUDIT_ENABLED` | Opt-in tracing / synchronous data-plane audit; see [operations](OPERATIONS.md) |
+
+Typical local overrides, **not a production template**:
+
+```text
+CLEVER_PORT=8080
+CLEVER_DB_URL=jdbc:h2:file:./data/clever;MODE=MySQL;DATABASE_TO_LOWER=TRUE
+CLEVER_AUTH_REQUIRED=true
+CLEVER_JWT_SECRET=<long random secret>
+CLEVER_ENCRYPTION_KEY=<base64 32-byte AES key>
+```
+
+## Outbound target policy
+
+For an explicitly trusted private MCP backend, specify e.g. `CLEVER_UPSTREAM_ALLOWED_PRIVATE_HOSTS=mcp.internal.example,*.trusted.example`. The broader `CLEVER_UPSTREAM_ALLOW_PRIVATE_NETWORKS=true` option **does not** automatically allow loopback, link-local or metadata endpoints. Do not disable SSRF checking to make tests or demo Gateways pass.
+
+## Configuration import/export
+
+`GET /export` and `POST /import` support an encrypted portable secret envelope. `POST /import` supports `dry_run`, `conflict_strategy=skip|update|rename|fail` and `rekey_secret`. Imported owner/team/visibility data must never become authorization without re-binding to the importing principal; the source environment's UUIDs are not an authorization grant. gRPC/A2A extensions live under versioned `clever_extensions`, with gRPC entries under `clever_extensions.grpc_services`.
+
+## Console and release build
+
+The console uses React 19.2.8, Ant Design 6.6.5, Vite 8.2.2, TypeScript 7.0.2 and an npm lockfile; Maven uses `npm ci`. The console's independent package version must **not** be bumped just to match the Maven reactor. Use [JVM GA](jvm-ga.md) and [Native GA](release-candidate.md) for exact-candidate release gates.
