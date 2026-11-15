@@ -230,7 +230,9 @@ class PostgreSQLJDBCRelicensingGuardTest(unittest.TestCase):
         self.assertIn("<resource>META-INF/clever/" + name + "</resource>", core)
         self.assertIn("<file>${project.basedir}/../" + name + "</file>", core)
         self.assertIn(name, (root / "NOTICE").read_text())
-        self.assertIn(name, (root / "distribution/package.py").read_text())
+        package_source = (root / "distribution/package.py").read_text()
+        self.assertIn("LICENSES/third-party/", package_source)
+        self.assertIn("postgresql-42.7.13.txt", package_source)
 
 
 class MITBinaryAttributionGuardTest(unittest.TestCase):
