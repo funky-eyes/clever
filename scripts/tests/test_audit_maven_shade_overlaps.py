@@ -310,6 +310,23 @@ class MavenShadeOverlapAuditTest(unittest.TestCase):
         self.assertEqual(json.loads(output.read_text())["summary"]["overlap_groups"], 2)
 
 
+    def test_jvm_ci_compares_real_original_jars_with_packaged_shade_log(self):
+        root = Path(__file__).resolve().parents[2]
+        path = root / ".github/workflows/graalvm-jvm.yml"
+        if not path.is_file():
+            self.skipTest("full checkout required")
+        source = path.read_text(encoding="utf-8")
+        self.assertIn('mvn -B -ntp -DskipTests package 2>&1 | tee', source)
+        self.assertEqual(source.count(
+            "name: Reconcile real Shade legal collisions with source JARs"), 1)
+        self.assertIn("--build-log \"$RUNNER_TEMP/clever-pr-package.log\"", source)
+        self.assertIn("--inventory \"$RUNNER_TEMP/clever-original-legal/original-maven-legal-evidence.json\"",
+                      source)
+        self.assertLess(source.index("name: Package JVM JAR"),
+                        source.index("name: Validate original Maven legal evidence"))
+        self.assertLess(source.index("name: Validate original Maven legal evidence"),
+                        source.index("name: Reconcile real Shade legal collisions"))
+
     def test_rc_capture_is_piped_fail_closed_without_new_maven_build(self):
         checkout = Path(__file__).resolve().parents[2]
         for name in ("jvm-release-candidate.yml", "release-candidate.yml"):
@@ -323,6 +340,7 @@ class MavenShadeOverlapAuditTest(unittest.TestCase):
                 self.assertIn('2>&1 | tee "$RUNNER_TEMP/clever-jvm-package.log"', text)
                 self.assertEqual(text.count("mvn -B -ntp -DskipTests"), 1)
                 self.assertIn("--candidate-sha \"$EXPECTED_SHA\"", text)
+                self.assertIn("--inventory \"$RUNNER_TEMP/clever-third-party-inventory.json\"", text)
                 self.assertIn("clever-shade-overlaps.json >> clever-third-party-inventory.sha256", text)
                 self.assertLess(text.index("name: Fingerprint packaged JVM binary resources"),
                                 text.index("name: Record shaded dependency resource overlaps"))
