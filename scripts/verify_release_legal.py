@@ -214,7 +214,7 @@ def verify(root: Path, archives: list[Path], approved: dict[str, str], release_g
         packaged = docs_from_archive(archive)
         expected = set(docs)
         if set(packaged) != expected:
-            raise VerificationError(f"{archive.name}: missing or unexpected required legal docs: "
+            raise VerificationError(f"{archive.name}: missing root-level legal docs or conjunctive terms: "
                                     f"{sorted(expected - set(packaged))}")
         for name in docs:
             checked_document(packaged[name], name)
@@ -223,7 +223,7 @@ def verify(root: Path, archives: list[Path], approved: dict[str, str], release_g
         results.append({"path": str(archive), "sha256": digest_file(archive), "legal_docs_match": True})
     return {"verdict": "PACKAGE_CONSISTENCY_PASS", "release_grade": release_grade,
             "legal_review": "source/archive integrity verified; third-party attribution audit is separate",
-            "legal_sha256": {name: digest(docs[name]) for name in DOC_NAMES},
+            "legal_sha256": {name: digest(docs[name]) for name in docs},
             "archives": results}
 
 
