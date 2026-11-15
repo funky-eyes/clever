@@ -1,6 +1,8 @@
 """Offline, strict Maven Shade overlap evidence regression tests."""
 from pathlib import Path
 import hashlib
+import io
+from contextlib import redirect_stdout
 import json
 import os
 import sys
@@ -309,6 +311,25 @@ class MavenShadeOverlapAuditTest(unittest.TestCase):
         self.assertEqual(main(args), 1)
         self.assertEqual(json.loads(output.read_text())["summary"]["overlap_groups"], 2)
 
+
+    def test_cli_logs_specific_mismatched_legal_sources_without_copying_text(self):
+        inventory, _ = self.write_original_inventory()
+        output = self.root / "shade-review-with-originals.json"
+        args = ["--build-log", str(self.log), "--jar", str(self.jar),
+                "--candidate-sha", SHA, "--inventory", str(inventory),
+                "--output", str(output)]
+        captured = io.StringIO()
+        with redirect_stdout(captured):
+            self.assertEqual(main(args), 0)
+        rendered = captured.getvalue()
+        self.assertIn("SHADE_LEGAL_ORIGIN_SUMMARY", rendered)
+        self.assertIn("SHADE_LEGAL_REVIEW", rendered)
+        self.assertIn('"state": "different_from_surviving_bytes"', rendered)
+        self.assertIn('"state": "missing_from_shaded_jar"', rendered)
+        self.assertIn('"source_jar": "jackson-core-2.20.0.jar"', rendered)
+        self.assertIn("omitted paths=34", rendered)
+        self.assertNotIn("different Jackson notice", rendered)
+        self.assertEqual(json.loads(output.read_text())["summary"]["original_changed"], 2)
 
     def test_jvm_ci_compares_real_original_jars_with_packaged_shade_log(self):
         root = Path(__file__).resolve().parents[2]

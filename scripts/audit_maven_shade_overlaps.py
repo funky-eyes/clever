@@ -389,6 +389,30 @@ def main(argv: list[str] | None = None) -> int:
               + hashlib.sha256(output).hexdigest()
               + f"; visible legal collision groups={result['summary']['groups_with_visible_legal_notice_paths']}"
               + f"; omitted paths={result['summary']['unlisted_paths_due_to_maven_abbreviation']}")
+        if args.inventory is not None:
+            # Actual upstream legal inputs require concrete review; the archived
+            # full report remains authoritative. Only print bounded path-level
+            # findings in CI to drive attribution work, never full legal texts.
+            counts = {key: result["summary"][key] for key in
+                      ("original_exact", "original_changed", "original_missing",
+                       "original_unmapped", "original_path_unrecorded")}
+            print("SHADE_LEGAL_ORIGIN_SUMMARY " + json.dumps(
+                counts, sort_keys=True, ensure_ascii=True))
+            findings = set()
+            for group in result["groups"]:
+                for observation in group["shaded_jar_observations"]:
+                    for source in observation.get("original_source_comparisons", []):
+                        if source["state"] != "retained_exact_original":
+                            findings.add((observation["path"], source["source_jar"],
+                                          source["state"]))
+            ordered = sorted(findings)
+            for path, jar_name, state in ordered[:40]:
+                print("SHADE_LEGAL_REVIEW " + json.dumps(
+                    {"path": path, "source_jar": jar_name, "state": state},
+                    sort_keys=True, ensure_ascii=True))
+            if len(ordered) > 40:
+                print(f"SHADE_LEGAL_REVIEW omitted_additional_findings={len(ordered) - 40}; "
+                      "see the exact-SHA JSON audit report")
         return 0
     except (OSError, UnicodeError, ShadeEvidenceError) as exc:
         print("Maven Shade overlap audit FAILED: " + str(exc), file=sys.stderr)
