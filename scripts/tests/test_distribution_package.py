@@ -299,6 +299,43 @@ class DualDistributionTest(unittest.TestCase):
         self.assertEqual(failed.returncode, 2, failed.stderr)
         self.assertIn("libs must be a real", failed.stderr)
 
+    def test_installed_launcher_defaults_to_postgresql_not_dev_h2(self):
+        base = self.root / "postgres default install"
+        for folder in ("bin", "conf", "lib", "libs", "meta"):
+            (base / folder).mkdir(parents=True)
+        launcher = base / "bin/clever"
+        launcher.write_bytes((ROOT / "distribution/bin/clever").read_bytes())
+        launcher.chmod(0o755)
+        (base / "lib/clever-core.jar").write_bytes(self.jvm_file.read_bytes())
+        (base / "meta/runtime").write_text("jvm\n")
+        fakejava = self.root / "fake-java-pg"
+        fakejava.write_text(
+            '#!/bin/sh\n'
+            'if [ "$1" = "-version" ]; then\n'
+            '  echo \'openjdk version "25.0.4" 2026-08-18\' >&2\n'
+            '  exit 0\n'
+            'fi\n'
+            'printf "%s\\n" "$CLEVER_DB_DIALECT" "$CLEVER_DB_URL" "$CLEVER_DB_USER"\n')
+        fakejava.chmod(0o755)
+        env = {**os.environ, "CLEVER_JAVA": str(fakejava)}
+        for key in ("CLEVER_DB_DIALECT", "CLEVER_DB_URL", "CLEVER_DB_USER",
+                    "CLEVER_MYSQL_DRIVER_JAR"):
+            env.pop(key, None)
+        def run():
+            return subprocess.run([str(launcher), "run"], env=env, capture_output=True,
+                                  text=True, timeout=8)
+        default = run()
+        self.assertEqual(default.returncode, 0, default.stderr)
+        self.assertEqual(default.stdout.splitlines(),
+                         ["postgresql", "jdbc:postgresql://127.0.0.1:5432/clever", "clever"])
+        # Existing URL-only operator environments still use auto dialect.
+        env["CLEVER_DB_URL"] = "jdbc:mysql://127.0.0.1:3306/clever"
+        self.assertEqual(run().stdout.splitlines(),
+                         ["auto", "jdbc:mysql://127.0.0.1:3306/clever", "clever"])
+        env["CLEVER_DB_DIALECT"] = "mysql"
+        self.assertEqual(run().stdout.splitlines(),
+                         ["mysql", "jdbc:mysql://127.0.0.1:3306/clever", "clever"])
+
     def test_ga_distribution_template_selects_postgresql_over_mysql(self):
         example = (ROOT / "distribution/conf/clever.env.example").read_text()
         self.assertIn("CLEVER_DB_DIALECT=postgresql\n", example)
