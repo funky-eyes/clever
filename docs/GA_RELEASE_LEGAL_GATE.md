@@ -66,6 +66,15 @@ python3 scripts/build_third_party_inventory.py --root . \
 sha256sum "$review_dir/third-party-inventory.json"
 ```
 
+For each resolved Maven runtime artifact, the release inventory also fingerprints
+its original local-repository POM and JAR, records directly declared POM
+license metadata, and hashes original LICENSE/NOTICE/COPYING-like JAR resources.
+These are **source-input fingerprints**, not automatically inherited Maven
+license declarations or evidence the particular dependency bytes survived
+shading. Review them alongside the shipped-JAR resource hashes and Shade
+collision report. Missing original runtime POM/JAR bytes fail the release
+inventory step rather than silently becoming a license approval.
+
 The CLI fails closed for missing/duplicate npm metadata, lock/POM drift,
 incomplete or mismatched Maven direct dependencies, missing classifiers,
 invalid provenance and unsafe output replacement. Both RC workflows
