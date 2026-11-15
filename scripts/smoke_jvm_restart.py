@@ -16,6 +16,7 @@ import json
 import os
 import signal
 from pathlib import Path
+from jvm_driver_command import jvm_command
 import socket
 import ssl
 import subprocess
@@ -211,7 +212,7 @@ def restart(jar: Path, log: Path, launcher: Path | None = None, *, restored: boo
         command_launcher, run_cwd = validate_distribution_launcher(launcher, jar)
         command = [str(command_launcher), "run"]
     else:
-        command = ["java", "-jar", str(jar.resolve())]
+        command = jvm_command(jar)
         run_cwd = Path(__file__).resolve().parents[1]
     log.parent.mkdir(parents=True, exist_ok=True)
     with log.open("wb") as output:
