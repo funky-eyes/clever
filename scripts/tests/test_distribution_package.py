@@ -192,6 +192,48 @@ class DualDistributionTest(unittest.TestCase):
         self.assertEqual([str(base), "hello"], res.stdout.splitlines())
         self.assertEqual(0, res.returncode, res.stderr)
 
+    def test_launcher_uses_external_mysql_classpath_without_bundling_driver(self):
+        base = self.root / "mysql-install"
+        for folder in ("bin", "conf", "lib", "meta"):
+            (base / folder).mkdir(parents=True)
+        launcher = base / "bin/clever"
+        launcher.write_bytes((ROOT / "distribution/bin/clever").read_bytes())
+        launcher.chmod(0o755)
+        (base / "lib/clever-core.jar").write_bytes(self.jvm_file.read_bytes())
+        (base / "meta/runtime").write_text("jvm\n")
+        driver = self.root / "external mysql connector.jar"
+        driver.write_bytes(b"user-provided external driver")
+        fakejava = self.root / "fake-java-mysql"
+        fakejava.write_text(
+            '#!/bin/sh\n'
+            'if [ "$1" = "-version" ]; then\n'
+            '  echo \'openjdk version "25.0.4" 2026-08-18\' >&2\n'
+            '  exit 0\n'
+            'fi\n'
+            'printf "%s\\n" "$@"\n')
+        fakejava.chmod(0o755)
+        env = {**os.environ, "CLEVER_JAVA": str(fakejava),
+               "CLEVER_MYSQL_DRIVER_JAR": str(driver)}
+        result = subprocess.run([str(launcher), "run", "hello"], env=env,
+                                capture_output=True, text=True, timeout=8)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(),
+                         ["-cp", str(base / "lib/clever-core.jar") + ":" + str(driver),
+                          "icu.funkye.clever.CleverApplication", "hello"])
+        for invalid in ("not-absolute.jar", str(self.root / "missing.jar")):
+            env["CLEVER_MYSQL_DRIVER_JAR"] = invalid
+            failed = subprocess.run([str(launcher), "run"], env=env,
+                                    capture_output=True, text=True, timeout=8)
+            self.assertEqual(failed.returncode, 2, failed.stderr)
+            self.assertIn("CLEVER_MYSQL_DRIVER_JAR", failed.stderr)
+        alias = self.root / "driver-symlink.jar"
+        alias.symlink_to(driver)
+        env["CLEVER_MYSQL_DRIVER_JAR"] = str(alias)
+        failed = subprocess.run([str(launcher), "run"], env=env,
+                                capture_output=True, text=True, timeout=8)
+        self.assertEqual(failed.returncode, 2, failed.stderr)
+        self.assertIn("CLEVER_MYSQL_DRIVER_JAR", failed.stderr)
+
     def test_copied_ga_template_explicitly_disables_optional_oauth_dcr_features(self):
         # The Java defaults deliberately remain unchanged; the operator must
         # copy the distributed example for this core-only deployment profile.
