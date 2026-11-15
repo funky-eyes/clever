@@ -29,12 +29,16 @@ One user-facing service and configuration contract supports two runtimes.
       meta/manifest.properties
       data/ logs/ run/
 
-**PostgreSQL is the primary JVM GA production database**. Copy the
-packaged `conf/clever.env.example` into private `conf/clever.env`
-(`chmod 600`), set a real PostgreSQL URL, username and externally supplied
-secret. The source-only zero-config **H2** development database is not an HA
-or production default; it is used only when the operator has not configured
-a production backend. PostgreSQL JDBC is already included in the shaded JVM
+**PostgreSQL is the default JVM distribution database.** Even if no private
+`conf/clever.env` has been installed, the packaged `bin/clever` launcher
+exports `CLEVER_DB_DIALECT=postgresql` and
+`CLEVER_DB_URL=jdbc:postgresql://127.0.0.1:5432/clever`, with username
+`clever`. Copy `conf/clever.env.example` to private
+`conf/clever.env` (`chmod 600`) and supply a real URL, database credentials
+and managed secrets. An explicitly set JDBC URL without a dialect retains the
+original `auto` detection behavior. **Only direct source JAR development**
+without the distribution launcher retains the zero-config H2 fallback;
+that is not an HA or production database. PostgreSQL JDBC is already included in the shaded JVM
 JAR and needs no external driver installation.
 
 **MySQL is optional, and Connector/J is not redistributed.** As with
