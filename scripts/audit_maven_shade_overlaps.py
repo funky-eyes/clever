@@ -17,6 +17,7 @@ import sys
 import zipfile
 
 MAX_LOG_BYTES = 24 * 1024 * 1024
+MAX_INVENTORY_BYTES = 8 * 1024 * 1024
 MAX_GROUPS = 400
 MAX_RESOURCE_COUNT = 20_000
 MAX_SOURCE_COUNT = 300
@@ -32,7 +33,8 @@ SHADE_FINISHED = "Replacing original artifact with shaded artifact"
 HEADER = re.compile(r"^(.*?) define ([1-9][0-9]*) overlapping resources?:\s*$")
 ITEM = re.compile(r"^-\s+(.+?)\s*$")
 MORE = re.compile(r"^([1-9][0-9]*) more\.\.\.$")
-LEGAL_RESOURCE = re.compile(r"(?:^|/)(?:license|notice|copying|copyright)(?:$|[._/-])", re.I)
+LEGAL_RESOURCE = re.compile(r"(?:^|/)(?:license|notice|copying|copyright|dependencies|third[-_]party)(?:$|[._/-])|^META-INF/licenses?/", re.I)
+DIGEST_PATTERN = re.compile(r"^[0-9a-f]{64}$")
 
 
 class ShadeEvidenceError(ValueError):
@@ -214,7 +216,110 @@ def observe_shaded_resources(jar: Path, groups: list[dict]) -> dict[str, int]:
     }
 
 
-def audit(log: Path, jar: Path, candidate_sha: str) -> dict:
+def reconcile_original_license_sources(groups: list[dict], inventory: Path,
+                                       candidate_version: str) -> dict[str, int]:
+    """Compare visible collision survivors with EACH original Maven input JAR.
+
+    A path surviving Shade may preserve one source and discard another. The
+    result lists both outcomes; it never claims that retained bytes satisfy
+    redistribution duties or that truncated Shade warnings are complete.
+    """
+    if (inventory.is_symlink() or not inventory.is_file()
+            or inventory.stat().st_size > MAX_INVENTORY_BYTES):
+        raise ShadeEvidenceError("Missing or oversized original Maven license inventory")
+    try:
+        data = json.loads(inventory.read_text(encoding="utf-8"))
+    except (UnicodeError, ValueError) as exc:
+        raise ShadeEvidenceError("Malformed original Maven license inventory") from exc
+    if (not isinstance(data, dict) or data.get("format_version") != 1
+            or data.get("project") != "icu.funkye.clever:clever-core:" + candidate_version
+            or data.get("verdict") != "INVENTORY_ONLY_NOT_LEGAL_APPROVAL"
+            or not isinstance(data.get("maven"), dict)):
+        raise ShadeEvidenceError("Original Maven license inventory is not this JVM candidate")
+    origins = data["maven"].get("original_license_sources")
+    if not isinstance(origins, list) or not origins or len(origins) > 4000:
+        raise ShadeEvidenceError("Missing original Maven runtime source records")
+    jars: dict[str, list[dict]] = {}
+    for source in origins:
+        if not isinstance(source, dict):
+            raise ShadeEvidenceError("Invalid original Maven runtime source record")
+        group, name, version = (source.get("group"), source.get("name"), source.get("version"))
+        classifier = source.get("classifier")
+        if (not all(isinstance(v, str) and v and re.fullmatch(r"[A-Za-z0-9_.+-]+", v)
+                    for v in (group, name, version))
+                or not isinstance(classifier, str)
+                or (classifier and not re.fullmatch(r"[A-Za-z0-9_.-]+", classifier))):
+            raise ShadeEvidenceError("Invalid original Maven runtime source identity")
+        if source.get("type") != "jar":
+            continue
+        metadata = source.get("jar")
+        paths = source.get("original_legal_resources")
+        if (not isinstance(metadata, dict)
+                or not DIGEST_PATTERN.fullmatch(str(metadata.get("sha256")))
+                or not isinstance(paths, list) or len(paths) > MAX_RESOURCE_COUNT):
+            raise ShadeEvidenceError("Missing original runtime JAR legal fingerprints")
+        by_path = {}
+        for item in paths:
+            if not isinstance(item, dict):
+                raise ShadeEvidenceError("Malformed original runtime JAR legal resource")
+            path, fingerprint, size = item.get("path"), item.get("sha256"), item.get("bytes")
+            if (not isinstance(path, str) or not LEGAL_RESOURCE.search(path)
+                    or not path or path.startswith("/") or chr(92) in path
+                    or any(p in ("", ".", "..") for p in path.split("/"))
+                    or path in by_path or not DIGEST_PATTERN.fullmatch(str(fingerprint))
+                    or type(size) is not int or size < 0 or size > MAX_LEGAL_ENTRY_BYTES):
+                raise ShadeEvidenceError("Invalid original runtime JAR legal fingerprint")
+            by_path[path] = (fingerprint, size)
+        filename = name + "-" + version + ("-" + classifier if classifier else "") + ".jar"
+        jars.setdefault(filename, []).append({
+            "coordinate": group + ":" + name + ":" + version
+                          + (":" + classifier if classifier else ""),
+            "paths": by_path,
+        })
+
+    counts = {"original_exact": 0, "original_changed": 0, "original_missing": 0,
+              "original_unmapped": 0, "original_path_unrecorded": 0}
+    for collision in groups:
+        for observation in collision["shaded_jar_observations"]:
+            if not observation["legal_notice_like"]:
+                continue
+            comparisons = []
+            for source_name in collision["sources"]:
+                candidates = jars.get(source_name, [])
+                if len(candidates) != 1:
+                    state = "ambiguous_source_jar" if candidates else "unmapped_source_jar"
+                    comparisons.append({"source_jar": source_name, "state": state})
+                    counts["original_unmapped"] += 1
+                    continue
+                origin = candidates[0]
+                fingerprint = origin["paths"].get(observation["path"])
+                if fingerprint is None:
+                    comparisons.append({
+                        "source_jar": source_name, "coordinate": origin["coordinate"],
+                        "state": "path_not_recorded_in_source"})
+                    counts["original_path_unrecorded"] += 1
+                    continue
+                source_sha, source_size = fingerprint
+                if not observation["present_in_shaded_jar"]:
+                    state = "missing_from_shaded_jar"
+                    counts["original_missing"] += 1
+                elif observation["surviving_sha256"] == source_sha:
+                    state = "retained_exact_original"
+                    counts["original_exact"] += 1
+                else:
+                    state = "different_from_surviving_bytes"
+                    counts["original_changed"] += 1
+                comparisons.append({
+                    "source_jar": source_name, "coordinate": origin["coordinate"],
+                    "state": state, "original_sha256": source_sha,
+                    "original_bytes": source_size,
+                })
+            observation["original_source_comparisons"] = comparisons
+    return counts
+
+
+def audit(log: Path, jar: Path, candidate_sha: str,
+          original_inventory: Path | None = None) -> dict:
     if not SHA_PATTERN.fullmatch(candidate_sha):
         raise ShadeEvidenceError("Missing exact lowercase candidate SHA")
     if jar.is_symlink() or not jar.is_file() or not JAR_PATTERN.fullmatch(jar.name):
@@ -225,7 +330,12 @@ def audit(log: Path, jar: Path, candidate_sha: str) -> dict:
     total_missing = sum(g["unlisted_count"] for g in groups)
     legal_groups = sum(bool(g["legal_notice_collision"]) for g in groups)
     survivor_summary = observe_shaded_resources(jar, groups)
-    return {
+    original_summary = None
+    if original_inventory is not None:
+        version = jar.name.removeprefix("clever-core-").removesuffix(".jar")
+        original_summary = reconcile_original_license_sources(
+            groups, original_inventory, version)
+    report = {
         "format_version": 1,
         "verdict": "SHADE_RESOURCE_COLLISIONS_REVIEW_REQUIRED_NOT_LEGAL_APPROVAL",
         "candidate_sha": candidate_sha,
@@ -238,19 +348,24 @@ def audit(log: Path, jar: Path, candidate_sha: str) -> dict:
             "groups_with_visible_legal_notice_paths": legal_groups,
             "groups_with_incomplete_listings": sum(g["listing_incomplete"] for g in groups),
             **survivor_summary,
+            **(original_summary or {}),
         },
         "groups": groups,
         "limitations": [
             "Maven Shade abbreviates some resource listings; unlisted paths are not assumed safe.",
             "This is a warning-derived collision inventory, not a list of every packaged dependency.",
             "Identically named licenses/notices may contain distinct legal terms or acknowledgements.",
-            "A retained resource is not attributed to any specific original source JAR.",
+            "A matching source SHA indicates equal bytes only, not completed notice obligations.",
+            "A surviving path may retain one source while replacing another source with different text.",
             "Missing paths reflect the final JAR only; omitted Shade warning paths remain unknown.",
             "Survivor counts are per collision-group listing, not unique resource paths.",
             "The submitted build log is not redistributed; reviewers need original dependency license files.",
             "A successful scan is not proof of license compliance or permission to publish.",
         ],
     }
+    if original_inventory is not None:
+        report["original_maven_inventory_sha256"] = sha256_file(original_inventory)
+    return report
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -258,10 +373,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--build-log", type=Path, required=True)
     parser.add_argument("--jar", type=Path, required=True)
     parser.add_argument("--candidate-sha", required=True)
+    parser.add_argument("--inventory", type=Path,
+                        help="Resolved original Maven POM/JAR license fingerprints")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args(argv)
     try:
-        result = audit(args.build_log, args.jar, args.candidate_sha)
+        result = audit(args.build_log, args.jar, args.candidate_sha, args.inventory)
         if args.output.is_symlink() or args.output.exists() or not args.output.parent.is_dir():
             raise ShadeEvidenceError("Refusing to overwrite Maven Shade review evidence")
         output = (json.dumps(result, sort_keys=True, indent=2, ensure_ascii=False)
