@@ -23,6 +23,16 @@ before making a public GA claim. The authoritative changing acceptance state is
 | OIDC/SSO/mTLS and other integrations | OIDC issuer and audience are absent unless configured; when OIDC is configured, JIT provisioning defaults true. Decide the supported paths and required security tests explicitly. Unreviewed integrations must not be advertised as generally supported. |
 | Out of scope for initial JVM GA | AOT/Native Image binaries, blanket ContextForge parity, guaranteed cross-semver upgrade or downgrade/automatic rollback, and unmeasured production capacity/availability. |
 
+**Fail-closed configuration invariant:** Java 25 startup now rejects malformed
+boolean environment values (for example `CLEVER_AUTH_REQUIRED=treu`)
+instead of silently parsing them as `false`. This applies to the core
+authentication, OAuth/DCR, OIDC, network and Root switches and to MCP
+rate-limit, durable data-plane audit, and Vault credential enable flags.
+Operators must explicitly use `true` or `false`. An absent or blank
+setting retains its prior default; this fix does **not** silently change
+the supported GA feature set. The ordinary JVM CI additionally exercises
+malformed auth and DCR values against the *packaged* application entrypoint.
+
 ### Release-scope sign-off, before public promotion
 
 1. Product/security owners confirm the exact supported APIs, protocols,

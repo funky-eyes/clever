@@ -26,6 +26,22 @@ class VaultCredentialSettingsTest {
                 .hasMessageContaining("origin URL");
     }
 
+    @Test
+    void rejectsInvalidVaultEnableFlagInsteadOfSilentlySkippingCredentials() {
+        org.assertj.core.api.Assertions.assertThat(VaultCredentialSettings.parseBooleanSetting(
+                "CLEVER_VAULT_CREDENTIALS_ENABLED", null, false)).isFalse();
+        org.assertj.core.api.Assertions.assertThat(VaultCredentialSettings.parseBooleanSetting(
+                "CLEVER_VAULT_CREDENTIALS_ENABLED", "TRUE", false)).isTrue();
+        org.assertj.core.api.Assertions.assertThat(VaultCredentialSettings.parseBooleanSetting(
+                "CLEVER_VAULT_CREDENTIALS_ENABLED", "false", true)).isFalse();
+        for (String typo : new String[] {"treu", "1", "yes", "falsee"}) {
+            assertThatThrownBy(() -> VaultCredentialSettings.parseBooleanSetting(
+                    "CLEVER_VAULT_CREDENTIALS_ENABLED", typo, false))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessage("CLEVER_VAULT_CREDENTIALS_ENABLED must be true or false");
+        }
+    }
+
     private static VaultCredentialSettings settings(String address) {
         return new VaultCredentialSettings(true, URI.create(address), "vault-token", "",
                 "secret", "contextforge/oauth", Duration.ofSeconds(1), Duration.ofSeconds(1), 65536);

@@ -35,6 +35,16 @@ An example per-user Gateway credential configuration:
 
 Exchange uses `grant_type=token-exchange`, an explicitly configured `token_url`, `client_id`, `client_secret` and `target_audience`; never expose user Bearer credentials as a generic upstream passthrough header. Exchange cache keys use credential/configuration fingerprints, not raw secrets; a rejected 401 evicts/fences affected cache state.
 
+## Explicit boolean settings
+
+Do not use `1`, `yes`, or misspelled values for Clever security toggles.
+The core configuration rejects values other than `true` or `false`
+(case-insensitive, surrounding spaces allowed). In particular,
+`CLEVER_AUTH_REQUIRED=treu` must fail startup, never disable
+authentication by accident. Missing settings still retain their documented
+defaults. This input validation is **not** a substitute for approving
+the deployed OAuth, DCR, and OIDC feature scope.
+
 ## Configuration guardrails
 
 - Set `CLEVER_OIDC_ISSUER` with `CLEVER_OIDC_AUDIENCE`; optionally use a pinned `CLEVER_OIDC_JWKS_URI`.

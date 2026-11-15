@@ -3,8 +3,14 @@ package icu.funkye.clever.audit;
 /** Runtime switch for synchronous durable MCP data-plane audit writes. */
 public record DataPlaneAuditSettings(boolean enabled) {
     public static DataPlaneAuditSettings fromSystem() {
-        String value = System.getenv("CLEVER_DATA_PLANE_AUDIT_ENABLED");
-        return new DataPlaneAuditSettings(value != null && !value.isBlank()
-                && Boolean.parseBoolean(value.trim()));
+        return new DataPlaneAuditSettings(parseBooleanSetting(
+                "CLEVER_DATA_PLANE_AUDIT_ENABLED", System.getenv("CLEVER_DATA_PLANE_AUDIT_ENABLED"), false));
+    }
+
+    static boolean parseBooleanSetting(String name, String raw, boolean fallback) {
+        if (raw == null || raw.isBlank()) return fallback;
+        if ("true".equalsIgnoreCase(raw.trim())) return true;
+        if ("false".equalsIgnoreCase(raw.trim())) return false;
+        throw new IllegalArgumentException(name + " must be true or false");
     }
 }
