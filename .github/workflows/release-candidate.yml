@@ -160,6 +160,7 @@ jobs:
             --build-log "$RUNNER_TEMP/clever-jvm-package.log" \
             --jar "release-artifacts/clever-core-$EXPECTED_VERSION.jar" \
             --candidate-sha "$EXPECTED_SHA" \
+            --inventory "$RUNNER_TEMP/clever-third-party-inventory.json" \
             --output "$RUNNER_TEMP/clever-shade-overlaps.json"
           (cd "$RUNNER_TEMP" && sha256sum \
             clever-shade-overlaps.json >> clever-third-party-inventory.sha256)
