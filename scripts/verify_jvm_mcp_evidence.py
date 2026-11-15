@@ -50,7 +50,7 @@ def finite_number(value: object, *, nonnegative: bool = False) -> float:
 
 def nearest_rank(samples: list[float], percentile: int) -> float:
     ordered = sorted(samples)
-    return round(ordered[max(0, math.ceil(percent / 100 * len(ordered)) - 1)], 3)
+    return round(ordered[max(0, math.ceil(percentile / 100 * len(ordered)) - 1)], 3)
 
 
 def close(actual: object, expected: float, field: str, tolerance: float = 0.001) -> None:
