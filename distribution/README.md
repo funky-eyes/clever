@@ -104,8 +104,10 @@ their bytes, just like its runtime payload; missing guides fail the build.
     ./bin/clever stop             TERM only; no unsafe SIGKILL
     ./bin/clever restart
 
-The launcher changes to the extracted installation directory before starting,
-so relative H2 paths resolve into its data/ directory regardless of cwd.
+The launcher changes to the extracted installation directory before starting.
+PostgreSQL is its default production database; if an operator explicitly
+selects development H2, relative H2 paths resolve into data/ regardless
+of the launcher's invocation directory.
 The managed start/stop commands fence Linux PID reuse using the process start
 time AND the expected executable path. The Linux `/proc/<pid>/stat` parser
 isolates the parenthesized process-name field before reading starttime, so a
