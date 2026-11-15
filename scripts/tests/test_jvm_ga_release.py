@@ -38,6 +38,8 @@ class JvmArtifactEvidenceTest(unittest.TestCase):
                          '</head><body></body></html>')
             jar.writestr("static/assets/index-123.js", "console.log('test');")
             jar.writestr("static/assets/index-123.css", "body{}")
+            for name in ("LICENSE", "NOTICE"):
+                jar.writestr("META-INF/clever/" + name, (ROOT / name).read_bytes())
         self.provenance = {
             "sha": SHA, "tree": TREE, "version": VERSION,
             "runtime": "graalvm-25-jvm", "netty_version": NETTY,
@@ -125,6 +127,39 @@ class JvmArtifactEvidenceTest(unittest.TestCase):
                 archive.writestr(name, data)
         self.write_checksums()
         with self.assertRaisesRegex(EvidenceError, "referenced frontend asset missing"):
+            self.verify()
+
+    def test_standalone_shaded_jar_must_carry_own_license_and_notice(self):
+        self.verify()
+        jar_path = self.root / JAR
+        with zipfile.ZipFile(jar_path) as jar:
+            original = {name: jar.read(name) for name in jar.namelist()}
+        for name in ("LICENSE", "NOTICE"):
+            with self.subTest(name=name):
+                contents = original.copy()
+                contents.pop("META-INF/clever/" + name)
+                with zipfile.ZipFile(jar_path, "w") as jar:
+                    for path, data in contents.items():
+                        jar.writestr(path, data)
+                self.write_checksums()
+                with self.assertRaisesRegex(EvidenceError, "missing or ambiguous project " + name):
+                    self.verify()
+        with zipfile.ZipFile(jar_path, "w") as jar:
+            for path, data in original.items():
+                jar.writestr(path, data)
+        self.write_checksums()
+        self.verify()
+
+    def test_standalone_jar_notice_bytes_cannot_be_changed_independently(self):
+        jar_path = self.root / JAR
+        with zipfile.ZipFile(jar_path) as jar:
+            contents = {name: jar.read(name) for name in jar.namelist()}
+        contents["META-INF/clever/NOTICE"] += b"\nTampered\n"
+        with zipfile.ZipFile(jar_path, "w") as jar:
+            for name, data in contents.items():
+                jar.writestr(name, data)
+        self.write_checksums()
+        with self.assertRaisesRegex(EvidenceError, "NOTICE differs from source"):
             self.verify()
 
     def test_snapshot_identity_and_untrusted_antd_override_rejected(self):
