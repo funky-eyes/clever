@@ -4,7 +4,27 @@ Clever core depends on store interfaces and opens persistence through `StorageBa
 The built-in backend is JDBC; additional backends can be supplied with Java `ServiceLoader` without
 changing MCP, authentication, management, or Virtual Server services.
 
-## MySQL (release acceptance target)
+## PostgreSQL (preferred JVM GA production backend)
+
+For the initial JVM GA deployment, use a real PostgreSQL server, not the
+zero-configuration development H2 file. The distributed
+`conf/clever.env.example` selects PostgreSQL and must be copied to a private
+`conf/clever.env` with an operator-managed password or secrets provider.
+
+```sh
+export CLEVER_STORAGE_BACKEND=jdbc
+export CLEVER_DB_DIALECT=postgresql
+export CLEVER_DB_URL='jdbc:postgresql://127.0.0.1:5432/clever'
+export CLEVER_DB_USER=clever
+export CLEVER_DB_PASSWORD='set-via-secret-manager'
+```
+
+PostgreSQL JDBC is already inside the Clever shaded JVM JAR; `libs/`
+may stay empty, and the JVM launcher then keeps `java -jar`. Actual
+PostgreSQL readiness, TLS/database permissions, migrations, backup/restore
+and load/soak must still be verified against a frozen release candidate.
+
+## MySQL (optional compatible backend)
 
 ```bash
 export CLEVER_STORAGE_BACKEND=jdbc
