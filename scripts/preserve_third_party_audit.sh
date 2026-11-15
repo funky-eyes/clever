@@ -96,12 +96,14 @@ jq -e --arg version "$version" --arg inventory_sha "$inventory_sha" '
   .shaded_jar.filename == ("clever-core-" + $version + ".jar") and
   .frozen_maven_npm_inventory.sha256 == $inventory_sha
 ' "$audit_dir/clever-packaged-jvm-contents.json" >/dev/null
-jq -e --arg sha "$sha" --arg version "$version" --arg jar_sha "$jar_sha" '
+jq -e --arg sha "$sha" --arg version "$version" --arg jar_sha "$jar_sha" \
+  --arg inventory_sha "$inventory_sha" '
   .format_version == 1 and
   .verdict == "SHADE_RESOURCE_COLLISIONS_REVIEW_REQUIRED_NOT_LEGAL_APPROVAL" and
   .candidate_sha == $sha and
   .shaded_jar.filename == ("clever-core-" + $version + ".jar") and
-  .shaded_jar.sha256 == $jar_sha
+  .shaded_jar.sha256 == $jar_sha and
+  .original_maven_inventory_sha256 == $inventory_sha
 ' "$audit_dir/clever-shade-overlaps.json" >/dev/null
 
 tag="candidate-audit-$mode-$version-$sha"
