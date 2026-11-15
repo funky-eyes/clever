@@ -135,11 +135,12 @@ A green inventory check therefore does **not** unblock public GA.
 ## Exact-SHA release safety
 
 **Never** take a Draft RC built without LICENSE/NOTICE, add those documents
-later, and publish the old Draft bytes as GA. Legal additions change the
-source tree and deployable archive bytes. Commit the *approved* legal files
-before canonical freeze, rerun the exact-SHA candidate and download its
-assets, then complete this gate before public promotion. Retain approval
-records and verification JSON as immutable release evidence.
+later, and publish the old Draft bytes as GA. License and NOTICE changes
+alter the source tree and deployable archive bytes. Commit the final project
+files before canonical freeze, rerun the exact-SHA candidate and download
+its assets, then complete the archive integrity and third-party attribution
+checks before public promotion. Retain source SHA, license hashes, inventory
+and verification JSON as immutable release evidence.
 
 The workflows create Draft Releases only. A human publisher must not
 publish them without this gate and all other GA criteria satisfied.
