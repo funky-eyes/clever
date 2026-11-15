@@ -267,6 +267,21 @@ class ReleaseInventoryWorkflowTest(unittest.TestCase):
                 self.assertEqual(source.count("gh release download"), 1)
                 self.assertTrue(source.rstrip().endswith(call))
 
+    def test_pr_ci_exercises_original_license_metadata_on_real_maven_tree(self):
+        root = Path(__file__).resolve().parents[2]
+        workflow = root / ".github/workflows/graalvm-jvm.yml"
+        if not workflow.is_file():
+            self.skipTest("full GitHub Actions checkout required")
+        text = workflow.read_text(encoding="utf-8")
+        self.assertEqual(text.count(
+            "name: Validate original Maven legal evidence against resolved dependencies"), 1)
+        self.assertIn("-Dscope=runtime -DoutputType=json", text)
+        self.assertIn("--maven-repository \"$HOME/.m2/repository\"", text)
+        self.assertIn("--require-runtime-tree", text)
+        self.assertLess(text.index("name: Package JVM JAR"),
+                        text.index("name: Validate original Maven legal evidence"))
+        self.assertNotIn("actions/upload-artifact", text)
+
     def test_shipped_jvm_binary_evidence_is_release_only_and_checksum_bound(self):
         root = Path(__file__).resolve().parents[2]
         if not (root / ".github/workflows/jvm-release-candidate.yml").is_file():
