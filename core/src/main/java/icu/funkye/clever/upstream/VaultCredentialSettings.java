@@ -47,7 +47,13 @@ public record VaultCredentialSettings(
         String v = System.getenv(key); return v == null || v.isBlank() ? fallback : Integer.parseInt(v.trim());
     }
     private static boolean bool(String key, boolean fallback) {
-        String v = System.getenv(key); return v == null || v.isBlank() ? fallback : Boolean.parseBoolean(v.trim());
+        return parseBooleanSetting(key, System.getenv(key), fallback);
+    }
+    static boolean parseBooleanSetting(String key, String raw, boolean fallback) {
+        if (raw == null || raw.isBlank()) return fallback;
+        if ("true".equalsIgnoreCase(raw.trim())) return true;
+        if ("false".equalsIgnoreCase(raw.trim())) return false;
+        throw new IllegalArgumentException(key + " must be true or false");
     }
     private static String cleanSegment(String value, String label) {
         String v = value == null ? "" : value.trim();
