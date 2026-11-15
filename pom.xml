@@ -13,8 +13,8 @@
   <url>https://github.com/funky-eyes/clever</url>
   <licenses>
     <license>
-      <name>Anti 996 License Version 1.0 (Draft)</name>
-      <url>https://github.com/996icu/996.ICU/blob/master/LICENSE</url>
+      <name>Apache-2.0 AND LicenseRef-Anti-996-1.0</name>
+      <url>https://github.com/funky-eyes/clever/blob/main/LICENSE</url>
       <distribution>repo</distribution>
     </license>
   </licenses>

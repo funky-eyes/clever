@@ -108,6 +108,14 @@
                   <resource>META-INF/clever/NOTICE</resource>
                   <file>${project.basedir}/../NOTICE</file>
                 </transformer>
+                <transformer implementation="org.apache.maven.plugins.shade.resource.IncludeResourceTransformer">
+                  <resource>META-INF/clever/LICENSES/Apache-2.0.txt</resource>
+                  <file>${project.basedir}/../LICENSES/Apache-2.0.txt</file>
+                </transformer>
+                <transformer implementation="org.apache.maven.plugins.shade.resource.IncludeResourceTransformer">
+                  <resource>META-INF/clever/LICENSES/Anti-996-1.0.txt</resource>
+                  <file>${project.basedir}/../LICENSES/Anti-996-1.0.txt</file>
+                </transformer>
                 <!-- Collect conventional upstream NOTICE.TXT resources where present;
                      other nonstandard notices still require the third-party audit. -->
                 <transformer implementation="org.apache.maven.plugins.shade.resource.ApacheNoticeResourceTransformer">
