@@ -272,11 +272,14 @@ class DualDistributionTest(unittest.TestCase):
         mysql = run()
         self.assertEqual(mysql.returncode, 0, mysql.stderr)
         self.assertEqual(mysql.stdout.splitlines(), [
-            "-cp", str(base / "lib/clever-core.jar") + ":" + str(base / "libs") + "/*",
+            "-cp", str(base / "lib/clever-core.jar") + ":" + str(driver),
             "icu.funkye.clever.CleverApplication"])
         # Generic external JDBC libs work too, without a custom classloader.
-        (base / "libs/other-driver.jar").write_bytes(b"operator plugin")
-        self.assertEqual(run().stdout.splitlines(), mysql.stdout.splitlines())
+        other = base / "libs/other-driver.jar"
+        other.write_bytes(b"operator plugin")
+        self.assertEqual(run().stdout.splitlines(), [
+            "-cp", str(base / "lib/clever-core.jar") + ":" + str(driver) + ":" + str(other),
+            "icu.funkye.clever.CleverApplication"])
         driver.unlink()
         (base / "libs/other-driver.jar").unlink()
         symlink = base / "libs/mysql-connector-j-symlink.jar"
