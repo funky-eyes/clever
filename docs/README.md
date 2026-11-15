@@ -1,47 +1,41 @@
-# Clever documentation hub
+# Clever documentation
 
-**Start here for current engineering and design.** This index distinguishes maintained contracts from historical checkpoints. It does not supersede the GitHub GA acceptance ledger or claim a GA release.
+This is the **single navigation entry point** for active project documentation. The repository root intentionally contains only `README.md` and `AGENTS.md` as maintained Markdown entry points. Old daily development notes, recovered-worktree inventories and patch dumps are summarized in [the historical archive](archive/development-history.md), not treated as current specifications.
 
 ## Read in this order
 
-1. [Architecture overview and bounded review](architecture/OVERVIEW.md) — the runtime, boundaries, strong points, and evidence-based design risks.
-2. [JVM-first mainline development plan](development/MAINLINE.md) — what blocks the product milestone, what can wait, and the PR acceptance rule.
-3. [Repository README](../README.md) — installation, protocols, commands and runtime configuration.
-4. [Developer guardrails](../AGENTS.md) — detailed compatibility, security and GraalVM instructions; intentionally retained in repository root for coding agents.
-5. [Historical archive](archive/README.md) — dated progress snapshots, old recovery notes, and checkpoint evidence; **not** the current roadmap.
+| Need | Authoritative document |
+| --- | --- |
+| Current source baseline, implemented vs pending, verification boundaries | [CURRENT_STATE.md](CURRENT_STATE.md) |
+| Component and protocol architecture | [ARCHITECTURE.md](ARCHITECTURE.md) |
+| Production configuration and examples | [CONFIGURATION.md](CONFIGURATION.md) |
+| OAuth, OIDC, outbound network trust | [OAUTH_SECURITY.md](OAUTH_SECURITY.md) |
+| Database backends and durable Task state | [STORAGE.md](STORAGE.md) |
+| Delegated Workload identity and audit | [WORKLOAD_IDENTITY_PROPAGATION.md](WORKLOAD_IDENTITY_PROPAGATION.md) |
+| Metrics, tracing, audit retention | [OPERATIONS.md](OPERATIONS.md) |
+| Notification-outbox performance decision gate | [NOTIFICATION_OUTBOX_PERFORMANCE.md](NOTIFICATION_OUTBOX_PERFORMANCE.md) |
+| ContextForge comparison, not parity certification | [COMPATIBILITY.md](COMPATIBILITY.md) |
+| Native Image engineering invariants | [NATIVE_IMAGE.md](NATIVE_IMAGE.md) |
 
-The **current acceptance state** belongs in [JVM GA issue #72](https://github.com/funky-eyes/clever/issues/72), with [legal approval #85](https://github.com/funky-eyes/clever/issues/85) and [multi-replica/soak #86](https://github.com/funky-eyes/clever/issues/86). [Draft integration PR #54](https://github.com/funky-eyes/clever/pull/54) is the code workstream. Issue/PR status changes; dated documents should never be treated as live CI status.
+## Release and validation
 
-## Maintained technical contracts
+- [JVM GA runbook](jvm-ga.md) — GraalVM 25 shaded JAR, independent exact-candidate evidence.
+- [Native Image GA runbook](release-candidate.md) — separate, strict Native binary and QUIC/HTTP/3 runtime gate.
+- [Historical development timeline](archive/development-history.md) — archived decisions and source-recovery context, **not a current QA report**.
+- [Agent/contributor rules](../AGENTS.md) — kept at the root because project agents consume it there.
 
-| Area | Maintained source | Use |
-| --- | --- | --- |
-| Runtime components and decisions | [Architecture overview](architecture/OVERVIEW.md) | End-to-end boundaries, scoped risks and deliberate non-goals |
-| JDBC storage and migrations | [STORAGE.md](STORAGE.md) | MySQL/PostgreSQL/H2, backend SPI and SQL durability |
-| Identity/workload enforcement | [WORKLOAD_IDENTITY_PROPAGATION.md](WORKLOAD_IDENTITY_PROPAGATION.md) | Delegated permission intersection, MCP authorization and audit |
-| Notification/Task Outbox evidence | [NOTIFICATION_OUTBOX_PERFORMANCE.md](NOTIFICATION_OUTBOX_PERFORMANCE.md) | **Do not optimize** the publication fence without measured symptoms |
-| ContextForge non-protocol comparison | [CONTEXTFORGE_V1_0_11_PARITY.md](CONTEXTFORGE_V1_0_11_PARITY.md) | **Dated audit**, not proof of current implementation or a blanket GA feature promise |
-| Previous comparison baseline | [CONTEXTFORGE_V1_0_8_BASELINE.md](CONTEXTFORGE_V1_0_8_BASELINE.md) | Historical comparison referenced by v1.0.11 audit |
+## Additional integration guides
 
-## Development and validation
+- [Architecture overview and review](architecture/OVERVIEW.md) and [JVM-first mainline plan](development/MAINLINE.md).
+- [Distribution and launcher](../distribution/README.md), [five-language operator guides](guide/README.md), and [third-party release integrity](GA_RELEASE_LEGAL_GATE.md).
+- [JVM load evidence](JVM_LOAD_EVIDENCE.md) and [dated ContextForge v1.0.11 audit](CONTEXTFORGE_V1_0_11_PARITY.md).
 
-- [JVM-first mainline](development/MAINLINE.md) — deliverable, P0/P1/P2 and completion gates.
-- [JVM load evidence helper](JVM_LOAD_EVIDENCE.md) — bounded local `/health` instrumentation, **not** representative MCP soak.
-- [Native Image engineering contract](NATIVE_IMAGE.md) — compatibility guardrails; real Native build is a later milestone.
+## Documentation maintenance standard
 
-## Release and operations
+1. **Code and workflows win.** `pom.xml`, `CleverConfig.java`, production code and `.github/workflows/` define what the checked-out commit actually implements. Correct the relevant document in the **same PR** when behavior, config, version or a release gate changes.
+2. **No speculative green status.** Label claims precisely as *implemented in source*, *covered by a test*, *passed on exact SHA*, *pending PR* or *GA promoted*. A passed static check does not prove a Native runtime; a feature on an unmerged PR is not in `main`.
+3. **One owner per fact.** Keep commands/config in CONFIGURATION, architecture in ARCHITECTURE, progress and evidence gaps in CURRENT_STATE, release gates in the corresponding runbooks. Link instead of copying paragraphs.
+4. **No dated progress-note sprawl.** Put historical summaries under `docs/archive/` and rely on Git history for old exact snapshots/patches. No new `DEV_PROGRESS_*`, `CHECKPOINT_*` or recovery Markdown at the root.
+5. **Keep docs reviewable.** Short sections, named source/test references, relative Markdown links, no credentials or environment-specific secrets. Prefer correcting the canonical page over adding a second conflicting page.
 
-- [JVM GA runbook](jvm-ga.md) — canonical SHA, exact JVM RC, SHA-256 and promotion.
-- [Native release-candidate runbook](release-candidate.md) — **deferred** Native Image release path.
-- [Legal/third-party release gate](GA_RELEASE_LEGAL_GATE.md) — reviewer-approved LICENSE/NOTICE, packed copies and source digests.
-- [Distribution layout and launcher](../distribution/README.md) — kept next to packaging implementation.
-- [Five-language operator guides](guide/README.md) — kept together because the distributions embed these stable paths.
-
-## Directory policy (effective from this review)
-
-- `docs/` is the **single documentation index**. New active design docs go in `docs/architecture/` and new work plans in `docs/development/`. Keep existing referenced technical/runbook paths stable unless migration has a clear benefit and all links are updated.
-- Version/date-specific engineering checkpoints and recovery artifacts go under `docs/archive/<period>/`. Do not create more `DEV_PROGRESS_*` files in the repository root. Use Git history, issue/PR conversations and a concise current plan instead.
-- `README.md` and `AGENTS.md` remain at root for onboarding and tool discovery; `distribution/README.md` stays by its implementation. This is deliberate, not uncontrolled scattering.
-- Historical material is retained **byte-for-byte**, not silently rewritten to fit present assumptions. Its old relative links are references to the original checkout; use the archive inventory and Git history for recovery.
-- A docs-only change still alters the Git tree: it must not be retroactively attached to an already-frozen exact-SHA JVM RC.
-
+**Freshness:** CURRENT_STATE is an explicitly dated assessment of its cited source commit; it is not a live CI dashboard. For actual status, inspect the relevant workflow run on the exact candidate SHA and update the assessment when the baseline changes.

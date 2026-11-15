@@ -1,6 +1,6 @@
 # Clever JVM-first mainline: what to finish, what not to do
 
-**This is a stable priority and delivery policy, not a CI status report.** Read the [live JVM GA ledger #72](https://github.com/funky-eyes/clever/issues/72), [Draft integration PR #54](https://github.com/funky-eyes/clever/pull/54), [legal approval #85](https://github.com/funky-eyes/clever/issues/85) and [load/HA acceptance #86](https://github.com/funky-eyes/clever/issues/86) for current evidence. The previously accepted, unpublished JVM RC at `4b2f378315c2cdaf16c37e31d39d4cb1a2e08b70` remains historical **exact-tree** evidence, not a substitute for validation of later commits.
+**This is a stable priority and delivery policy, not a CI status report.** Read the [live JVM GA ledger #72](https://github.com/funky-eyes/clever/issues/72), [Draft integration PR #54](https://github.com/funky-eyes/clever/pull/54), [third-party redistribution #85](https://github.com/funky-eyes/clever/issues/85) and [load/HA acceptance #86](https://github.com/funky-eyes/clever/issues/86) for current evidence. The previously accepted, unpublished JVM RC at `4b2f378315c2cdaf16c37e31d39d4cb1a2e08b70` remains historical **exact-tree** evidence, not a substitute for validation of later commits.
 
 ## One deliverable
 

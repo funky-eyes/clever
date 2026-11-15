@@ -215,11 +215,12 @@ Only publish with the project's **reviewed** LICENSE and NOTICE included
 in the exact canonical source tree and **both** deployment archives. Before
 publication, independently re-download the six Draft assets, verify
 `release-checksums.sha256`, run `scripts/verify_release_legal.py` with
-`--release-grade --expected-archive-count 2`, supply the two approved SHA-256
-digests, and retain the JSON evidence. See
+`--release-grade --expected-archive-count 2` to compare the archives with the
+canonical source bytes, and retain the JSON evidence. Independent digest pins
+are optional; third-party redistribution requirements remain separate. See
 [GA legal release gate](GA_RELEASE_LEGAL_GATE.md).
-Both RC workflows allow an unpublished Draft without legal approval, but never
-interpret such a green Draft as public GA authorization. Adding LICENSE/NOTICE
+A green unpublished Draft does not establish public GA readiness or satisfy
+third-party redistribution requirements. Adding LICENSE/NOTICE
 after building an RC changes the exact source tree/archive identity and
 requires a **fresh exact-SHA candidate run**, not a post-hoc GA promotion.
 
