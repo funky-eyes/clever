@@ -174,6 +174,16 @@ and `LICENSES/third-party/slf4j-api-2.0.17.txt`, embedded into the JVM JAR
 and included in both distribution formats. This does not establish that all
 gRPC/Jackson/native/GUI components or GPL/MySQL grants are satisfied.
 
+**JVM MySQL redistribution boundary:** The Maven Shade configuration excludes
+`com.mysql:mysql-connector-j` from `clever-core.jar`. Runtime MySQL support
+instead uses the separately obtained Connector/J 9.7.0 via
+`CLEVER_MYSQL_DRIVER_JAR`, with the JVM launcher selecting an explicit
+classpath. Real MySQL CI resolves its own driver outside the generated JAR
+and fails if `com/mysql/cj/` or Connector/J Maven metadata survives the shaded
+output. Neither the JVM release archive nor Clever-owned licensing may
+redistribute that test driver, and no presumed Universal FOSS Exception
+coverage is asserted. AOT/Native licensing remains out of JVM-first GA scope.
+
 **Still required:** maintainers must inspect actual Maven POM license
 files and binary/resource attributions, the real frontend Vite bundle and any
 vendored/native/JNI components, transitive notices, copyright ownership,
