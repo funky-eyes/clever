@@ -322,6 +322,7 @@ class ReleaseInventoryWorkflowTest(unittest.TestCase):
         self.assertIn("clever-packaged-jvm-contents.json", script)
         self.assertIn('-eq 5', script)
         self.assertIn('clever-shade-overlaps.json', script)
+        self.assertIn(".original_maven_inventory_sha256 == $inventory_sha", script)
         self.assertNotIn('actions/upload-artifact', script)
         for name in ("jvm-release-candidate.yml", "release-candidate.yml"):
             with self.subTest(name=name):
