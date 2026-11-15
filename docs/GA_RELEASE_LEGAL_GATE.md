@@ -176,10 +176,14 @@ gRPC/Jackson/native/GUI components or GPL/MySQL grants are satisfied.
 
 **JVM MySQL redistribution boundary:** The Maven Shade configuration excludes
 `com.mysql:mysql-connector-j` from `clever-core.jar`. Runtime MySQL support
-instead uses the separately obtained Connector/J 9.7.0 via
-`CLEVER_MYSQL_DRIVER_JAR`, with the JVM launcher selecting an explicit
-classpath. Real MySQL CI resolves its own driver outside the generated JAR
-and fails if `com/mysql/cj/` or Connector/J Maven metadata survives the shaded
+instead uses an independently obtained Connector/J 9.7.0 JAR placed by the
+operator under `libs/`. The JVM launcher validates that directory and each
+listed JAR and adds only those approved local paths to its classpath.
+The release archive contains **an empty `libs/`**; the older
+`CLEVER_MYSQL_DRIVER_JAR` setting is a compatibility/CI override, not the
+normal installation procedure. Real MySQL CI resolves its own driver outside
+the generated JAR and verifies actual installed-launcher `libs/` startup,
+while failing if `com/mysql/cj/` or Connector/J Maven metadata survives the shaded
 output. Neither the JVM release archive nor Clever-owned licensing may
 redistribute that test driver, and no presumed Universal FOSS Exception
 coverage is asserted. AOT/Native licensing remains out of JVM-first GA scope.
