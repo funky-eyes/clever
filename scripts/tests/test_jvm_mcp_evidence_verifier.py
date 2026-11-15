@@ -58,6 +58,10 @@ class McpEvidenceVerifierTest(unittest.TestCase):
             lambda r: r["hosts"][0]["samples"][0].update(latency_ms=float("nan")),
             lambda r: r["hosts"][0]["samples"][0].update(authorization="Bearer secret"),
             lambda r: r["hosts"][1].update(endpoint=r["hosts"][0]["endpoint"]),
+            lambda r: r["hosts"][1].update(
+                endpoint="https://jvm-a.staging.internal:9443/mcp"),
+            lambda r: r["hosts"][0].update(
+                endpoint="https://credential@jvm-a.staging.internal:8443/mcp"),
             lambda r: r.update(requests_per_host=1001),
             lambda r: r.update(concurrency_per_host=17),
             lambda r: r.update(approval="none"),
