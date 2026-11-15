@@ -105,6 +105,7 @@ class ThirdPartyInventoryTest(unittest.TestCase):
                 jar = folder / f"{name}-{version}{('-' + classifier) if classifier else ''}.jar"
                 with zipfile.ZipFile(jar, "w") as archive:
                     archive.writestr("META-INF/LICENSE.txt", f"source {name}")
+                    archive.writestr("META-INF/licenses/BSD-3-Clause", "third-party license")
                     archive.writestr("data/file.txt", b"payload")
         return repository
 
@@ -117,11 +118,14 @@ class ThirdPartyInventoryTest(unittest.TestCase):
         sources = report["maven"]["original_license_sources"]
         self.assertEqual(len(sources), 3)
         self.assertEqual(report["maven"]["original_license_source_counts"]["resolved_jars"], 3)
-        self.assertEqual(report["maven"]["original_license_source_counts"]["original_jar_legal_resources"], 3)
+        self.assertEqual(report["maven"]["original_license_source_counts"]["original_jar_legal_resources"], 6)
         quic = next(x for x in sources if x["name"] == "netty-codec-native-quic")
         self.assertEqual(quic["classifier"], "linux-x86_64")
         self.assertEqual(quic["pom_direct_licenses"][0]["name"], "Apache-2.0")
-        self.assertEqual(quic["original_legal_resources"][0]["sha256"],
+        self.assertEqual({x["path"] for x in quic["original_legal_resources"]},
+                         {"META-INF/LICENSE.txt", "META-INF/licenses/BSD-3-Clause"})
+        self.assertEqual(next(x["sha256"] for x in quic["original_legal_resources"]
+                              if x["path"] == "META-INF/LICENSE.txt"),
                          hashlib.sha256(b"source netty-codec-native-quic").hexdigest())
         self.assertIn("not inherited", report["coverage"]["java_original_sources"])
 
@@ -141,6 +145,13 @@ class ThirdPartyInventoryTest(unittest.TestCase):
             archive.writestr("META-INF/LICENSE.txt", b"A")
             archive.writestr("META-INF/LICENSE.txt", b"B")
         with self.assertRaisesRegex(InventoryError, "Ambiguous original Maven"):
+            generate(self.root, maven_tree=self.tree, maven_repository=repo)
+        with zipfile.ZipFile(jar, "w") as archive:
+            info = zipfile.ZipInfo("META-INF/LICENSE")
+            info.create_system = 3
+            info.external_attr = (0o120777 << 16)
+            archive.writestr(info, b"link-target")
+        with self.assertRaisesRegex(InventoryError, "Non-regular original Maven"):
             generate(self.root, maven_tree=self.tree, maven_repository=repo)
         with self.assertRaisesRegex(InventoryError, "requires a resolved runtime tree"):
             generate(self.root, maven_repository=repo)
