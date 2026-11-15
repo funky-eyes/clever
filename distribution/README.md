@@ -138,16 +138,17 @@ rather than duplicates the raw-payload protocol run. After each full
 acceptance, the archives and released SHA-256 manifests are verified again.
 
 
-**Legal/public GA blocker:** the Clever repository currently has no root
-LICENSE/NOTICE, while Seata explicitly distributes legal files. We must not
-assume or fabricate the project's chosen license. Add reviewed LICENSE and
-the applicable third-party notices before public release; `--release-grade`
-fails closed unless both LICENSE and NOTICE exist. Before publishing, run
-`scripts/verify_release_legal.py --release-grade` with both reviewer-approved
-SHA-256 digests against every exact-candidate tarball; see
-`docs/GA_RELEASE_LEGAL_GATE.md`. A Draft RC built without legal files cannot
-later be promoted just by adding legal files to the Git tree. Internal candidate packaging may
-continue without claiming public GA readiness.
+**Apache-2.0 licensing and redistribution:** Clever ships its own
+[Apache License 2.0](../LICENSE) and [NOTICE](../NOTICE), following ASF-style
+source/NOTICE layout without claiming ASF membership. Both are included
+byte-identically in JVM/AOT archives; `--release-grade` checks their presence
+and `scripts/verify_release_legal.py --release-grade` checks archive-to-source
+integrity without external sign-off variables. Dependencies retain their
+own licenses and required attributions: consult the exact Maven/npm/native
+inventory and Shade collision audit before publishing binaries. A root
+Apache-2.0 LICENSE does not relicense bundled dependencies or override their
+redistribution conditions. Build a new exact-SHA RC after these file changes;
+never repackage or promote historical Draft candidate bytes.
 
 A successful JVM-only Release Candidate never authorizes AOT GA. AOT must
 also pass a fresh exact-SHA Native Image build and real Logback, QUIC/JNI,
