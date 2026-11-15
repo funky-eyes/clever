@@ -82,6 +82,9 @@ class DualDistributionTest(unittest.TestCase):
                     self.assertIn("bin/clever", names)
                     self.assertIn("conf/clever.env.example", names)
                     self.assertIn("meta/runtime", names)
+                    self.assertIn("libs", names)
+                    self.assertFalse(any(name.startswith("libs/") for name in names),
+                                     "Immutable release must never contain operator JDBC drivers")
                     self.assertIn("data", names)
                     self.assertIn("docs/guide/README.md", names)
                     for language in ("en-US", "zh-CN", "ja-JP", "ko-KR", "zh-TW"):
@@ -233,6 +236,112 @@ class DualDistributionTest(unittest.TestCase):
                                 capture_output=True, text=True, timeout=8)
         self.assertEqual(failed.returncode, 2, failed.stderr)
         self.assertIn("CLEVER_MYSQL_DRIVER_JAR", failed.stderr)
+
+    def test_launcher_auto_loads_valid_operator_jars_in_libs_without_env(self):
+        base = self.root / "external jdbc libs install"
+        for folder in ("bin", "conf", "lib", "libs", "meta"):
+            (base / folder).mkdir(parents=True)
+        launcher = base / "bin/clever"
+        launcher.write_bytes((ROOT / "distribution/bin/clever").read_bytes())
+        launcher.chmod(0o755)
+        (base / "lib/clever-core.jar").write_bytes(self.jvm_file.read_bytes())
+        (base / "meta/runtime").write_text("jvm\n")
+        fakejava = self.root / "java 25 for libs"
+        fakejava.write_text(
+            '#!/bin/sh\n'
+            'if [ "$1" = "-version" ]; then\n'
+            '  echo \'openjdk version "25.0.4" 2026-08-18\' >&2\n'
+            '  exit 0\n'
+            'fi\n'
+            'printf "%s\\n" "$@"\n')
+        fakejava.chmod(0o755)
+        env = {**os.environ, "CLEVER_JAVA": str(fakejava)}
+        env.pop("CLEVER_MYSQL_DRIVER_JAR", None)
+
+        def run():
+            return subprocess.run([str(launcher), "run"], env=env, capture_output=True,
+                                  text=True, timeout=8)
+
+        # PostgreSQL with no external JAR keeps the regular executable JAR.
+        empty = run()
+        self.assertEqual(empty.returncode, 0, empty.stderr)
+        self.assertEqual(empty.stdout.splitlines(),
+                         ["-jar", str(base / "lib/clever-core.jar")])
+        driver = base / "libs/mysql-connector-j-9.7.0.jar"
+        driver.write_bytes(b"independently-provided driver")
+        mysql = run()
+        self.assertEqual(mysql.returncode, 0, mysql.stderr)
+        self.assertEqual(mysql.stdout.splitlines(), [
+            "-cp", str(base / "lib/clever-core.jar") + ":" + str(driver),
+            "icu.funkye.clever.CleverApplication"])
+        # Generic external JDBC libs work too, without a custom classloader.
+        other = base / "libs/other-driver.jar"
+        other.write_bytes(b"operator plugin")
+        self.assertEqual(run().stdout.splitlines(), [
+            "-cp", str(base / "lib/clever-core.jar") + ":" + str(driver) + ":" + str(other),
+            "icu.funkye.clever.CleverApplication"])
+        driver.unlink()
+        (base / "libs/other-driver.jar").unlink()
+        symlink = base / "libs/mysql-connector-j-symlink.jar"
+        symlink.symlink_to(self.jvm_file)
+        failed = run()
+        self.assertEqual(failed.returncode, 2, failed.stderr)
+        self.assertIn("libs must contain only", failed.stderr)
+        symlink.unlink()
+        (base / "libs").chmod(0o777)
+        failed = run()
+        self.assertEqual(failed.returncode, 2, failed.stderr)
+        self.assertIn("group/world writable", failed.stderr)
+        (base / "libs").chmod(0o755)
+        (base / "libs").rmdir()
+        (base / "libs").symlink_to(self.root)
+        failed = run()
+        self.assertEqual(failed.returncode, 2, failed.stderr)
+        self.assertIn("libs must be a real", failed.stderr)
+
+    def test_installed_launcher_defaults_to_postgresql_not_dev_h2(self):
+        base = self.root / "postgres default install"
+        for folder in ("bin", "conf", "lib", "libs", "meta"):
+            (base / folder).mkdir(parents=True)
+        launcher = base / "bin/clever"
+        launcher.write_bytes((ROOT / "distribution/bin/clever").read_bytes())
+        launcher.chmod(0o755)
+        (base / "lib/clever-core.jar").write_bytes(self.jvm_file.read_bytes())
+        (base / "meta/runtime").write_text("jvm\n")
+        fakejava = self.root / "fake-java-pg"
+        fakejava.write_text(
+            '#!/bin/sh\n'
+            'if [ "$1" = "-version" ]; then\n'
+            '  echo \'openjdk version "25.0.4" 2026-08-18\' >&2\n'
+            '  exit 0\n'
+            'fi\n'
+            'printf "%s\\n" "$CLEVER_DB_DIALECT" "$CLEVER_DB_URL" "$CLEVER_DB_USER"\n')
+        fakejava.chmod(0o755)
+        env = {**os.environ, "CLEVER_JAVA": str(fakejava)}
+        for key in ("CLEVER_DB_DIALECT", "CLEVER_DB_URL", "CLEVER_DB_USER",
+                    "CLEVER_MYSQL_DRIVER_JAR"):
+            env.pop(key, None)
+        def run():
+            return subprocess.run([str(launcher), "run"], env=env, capture_output=True,
+                                  text=True, timeout=8)
+        default = run()
+        self.assertEqual(default.returncode, 0, default.stderr)
+        self.assertEqual(default.stdout.splitlines(),
+                         ["postgresql", "jdbc:postgresql://127.0.0.1:5432/clever", "clever"])
+        # Existing URL-only operator environments still use auto dialect.
+        env["CLEVER_DB_URL"] = "jdbc:mysql://127.0.0.1:3306/clever"
+        self.assertEqual(run().stdout.splitlines(),
+                         ["auto", "jdbc:mysql://127.0.0.1:3306/clever", "clever"])
+        env["CLEVER_DB_DIALECT"] = "mysql"
+        self.assertEqual(run().stdout.splitlines(),
+                         ["mysql", "jdbc:mysql://127.0.0.1:3306/clever", "clever"])
+
+    def test_ga_distribution_template_selects_postgresql_over_mysql(self):
+        example = (ROOT / "distribution/conf/clever.env.example").read_text()
+        self.assertIn("CLEVER_DB_DIALECT=postgresql\n", example)
+        self.assertIn("CLEVER_DB_URL='jdbc:postgresql://127.0.0.1:5432/clever'", example)
+        self.assertNotIn("\nCLEVER_DB_DIALECT=mysql\n", example)
+        self.assertIn("libs/", example)
 
     def test_copied_ga_template_explicitly_disables_optional_oauth_dcr_features(self):
         # The Java defaults deliberately remain unchanged; the operator must

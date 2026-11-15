@@ -156,7 +156,11 @@ class JvmRuntimeSmokeLaunchTest(unittest.TestCase):
         self.assertIn("CLEVER_SMOKE_LOCAL_TOOL: 'true'", source)
         self.assertIn("CLEVER_SMOKE_SESSION_LOGIN: 'true'", source)
         self.assertIn("aioquic==1.3.0", source)
-        self.assertIn('smoke-native.sh "$jar"', source)
+        self.assertIn('CLEVER_SMOKE_DISTRIBUTION=true ./scripts/smoke-native.sh "$install/bin/clever"', source)
+        self.assertIn('cp "$CLEVER_MYSQL_DRIVER_JAR" "$install/libs/mysql-connector-j-9.7.0.jar"', source)
+        self.assertIn("unset CLEVER_MYSQL_DRIVER_JAR", source)
+        self.assertLess(source.index("unset CLEVER_MYSQL_DRIVER_JAR"),
+                        source.index('CLEVER_SMOKE_DISTRIBUTION=true ./scripts/smoke-native.sh'))
         self.assertNotIn("./scripts/build-native.sh", source)
         self.assertLess(source.index("Run real PostgreSQL and MySQL acceptance tests"),
                         source.index("Package JVM JAR without repeating tests"))

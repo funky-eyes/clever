@@ -4,7 +4,29 @@ Clever core depends on store interfaces and opens persistence through `StorageBa
 The built-in backend is JDBC; additional backends can be supplied with Java `ServiceLoader` without
 changing MCP, authentication, management, or Virtual Server services.
 
-## MySQL (release acceptance target)
+## PostgreSQL (preferred JVM GA production backend)
+
+For the initial JVM GA deployment, use a real PostgreSQL server, not the
+zero-configuration development H2 file. The distributed `bin/clever` launcher also defaults to PostgreSQL
+(`localhost:5432/clever`) even before a private `conf/clever.env` is
+installed. The example selects the same PostgreSQL profile; copy it
+to a private `conf/clever.env` and provide a real database URL and
+operator-managed password or secrets provider.
+
+```sh
+export CLEVER_STORAGE_BACKEND=jdbc
+export CLEVER_DB_DIALECT=postgresql
+export CLEVER_DB_URL='jdbc:postgresql://127.0.0.1:5432/clever'
+export CLEVER_DB_USER=clever
+export CLEVER_DB_PASSWORD='set-via-secret-manager'
+```
+
+PostgreSQL JDBC is already inside the Clever shaded JVM JAR; `libs/`
+may stay empty, and the JVM launcher then keeps `java -jar`. Actual
+PostgreSQL readiness, TLS/database permissions, migrations, backup/restore
+and load/soak must still be verified against a frozen release candidate.
+
+## MySQL (optional compatible backend)
 
 ```bash
 export CLEVER_STORAGE_BACKEND=jdbc
@@ -47,8 +69,12 @@ PostgreSQL 16 is exercised by the current [Storage Matrix](../.github/workflows/
 
 ## Development H2
 
-The zero-configuration development URL uses H2 in MySQL compatibility mode so common MySQL portability
-problems are exposed earlier. H2 compatibility mode is not a substitute for the real MySQL smoke test.
+The zero-configuration **development** URL still uses H2 in MySQL
+compatibility mode for existing test coverage. This does **not** select
+MySQL as a recommended production database. The packaged GA environment
+template explicitly selects PostgreSQL. H2 is not supported for multi-node
+production deployments; both real PostgreSQL and optional MySQL have
+separate integration tests.
 
 ## Observability and audit note
 

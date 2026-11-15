@@ -34,6 +34,29 @@ class ExternalMysqlDriverTest(unittest.TestCase):
                 "java", "-cp", str(self.jar) + ":" + str(self.driver),
                 "icu.funkye.clever.CleverApplication"])
 
+    def test_extracted_distribution_auto_loads_operator_libs_without_override(self):
+        package_root = self.root / "clever installation"
+        (package_root / "lib").mkdir(parents=True)
+        (package_root / "libs").mkdir()
+        packaged = package_root / "lib/clever-core.jar"
+        packaged.write_bytes(self.jar.read_bytes())
+        with patch.dict(os.environ, {"CLEVER_MYSQL_DRIVER_JAR": ""}):
+            self.assertEqual(jvm_command(packaged),
+                             ["java", "-jar", str(packaged)])
+            mysql = package_root / "libs/mysql-connector-j-9.7.0.jar"
+            mysql.write_bytes(b"operator-provided")
+            self.assertEqual(jvm_command(packaged), [
+                "java", "-cp", str(packaged) + ":" + str(mysql),
+                "icu.funkye.clever.CleverApplication"])
+            mysql.unlink()
+            mysql.symlink_to(self.driver)
+            with self.assertRaisesRegex(ValueError, "libs must contain"):
+                jvm_command(packaged)
+            mysql.unlink()
+            (package_root / "libs").chmod(0o777)
+            with self.assertRaisesRegex(ValueError, "libs must be"):
+                jvm_command(packaged)
+
     def test_invalid_or_symlinked_driver_is_not_silently_accepted(self):
         alias = self.root / "linked.jar"
         alias.symlink_to(self.driver)
