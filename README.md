@@ -45,11 +45,13 @@ and never rebuilds a JAR or Native Image. Its archive checker rejects inconsiste
 SHA/tree/version, wrong runtime payloads, unexpected tar members and changed
 permissions. See [distribution/README.md](distribution/README.md).
 
-**Publishing is separate from packaging.** The current repository lacks an
-approved root LICENSE and third-party NOTICE materials. Before a public binary
-release, the project owner must supply the chosen legal files and run the
-`--release-grade` gate. JVM RC success does not waive the independent Native
-Image runtime GA gate.
+**License:** Clever is an independent project under the
+[Apache License, Version 2.0](LICENSE), with project attribution in
+[NOTICE](NOTICE). It is not an Apache Software Foundation project.
+The distribution build verifies these committed bytes in JVM/AOT archives.
+Third-party licenses and required notices still apply to bundled dependencies;
+see the [release integrity and attribution guide](docs/GA_RELEASE_LEGAL_GATE.md).
+JVM RC success does not waive the separate Native Image runtime GA gate.
 
 ## User guides and languages
 
