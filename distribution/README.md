@@ -138,7 +138,7 @@ rather than duplicates the raw-payload protocol run. After each full
 acceptance, the archives and released SHA-256 manifests are verified again.
 
 
-**Apache-2.0 licensing and redistribution:** The standalone JVM shaded JAR carries
+**Standalone JVM JAR legal files:** The shaded JAR carries
 project-owned `META-INF/clever/LICENSE` and `META-INF/clever/NOTICE`
 byte-identical to the root source files. Maven Shade also aggregates
 conventional upstream `META-INF/NOTICE.TXT` inputs where present, but
