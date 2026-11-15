@@ -14,6 +14,16 @@ import icu.funkye.clever.persistence.jdbc.JdbcLoginProtectionStore;
 import icu.funkye.clever.persistence.jdbc.JdbcSessionTokenStore;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
+import com.sun.net.httpserver.HttpServer;
+import java.math.BigInteger;
+import java.net.InetSocketAddress;
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
+import java.security.Signature;
+import java.security.interfaces.RSAPublicKey;
+import java.time.Instant;
+import java.util.Arrays;
+import java.util.Base64;
 import java.io.PrintWriter;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -100,6 +110,68 @@ class PasswordApiE2ETest {
         assertThatThrownBy(() -> withOidc.authenticate(bearerRequest(tampered)))
                 .isInstanceOf(AuthenticationException.class)
                 .hasMessageContaining("Invalid JWT signature");
+    }
+
+    @Test
+    void validSignedExternalRs256TokenStillAuthenticatesThroughConfiguredOidc() throws Exception {
+        Fixture f = fixture();
+        KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA");
+        generator.initialize(2048);
+        KeyPair pair = generator.generateKeyPair();
+        RSAPublicKey publicKey = (RSAPublicKey) pair.getPublic();
+        Base64.Encoder encoder = Base64.getUrlEncoder().withoutPadding();
+        byte[] modulus = publicKey.getModulus().toByteArray();
+        byte[] exponent = publicKey.getPublicExponent().toByteArray();
+        com.fasterxml.jackson.databind.node.ObjectNode jwksDocument = JSON.createObjectNode();
+        jwksDocument.putArray("keys").addObject()
+                .put("kty", "RSA").put("kid", "external-test-key").put("alg", "RS256")
+                .put("use", "sig")
+                .put("n", encoder.encodeToString(modulus[0] == 0
+                        ? Arrays.copyOfRange(modulus, 1, modulus.length) : modulus))
+                .put("e", encoder.encodeToString(exponent[0] == 0
+                        ? Arrays.copyOfRange(exponent, 1, exponent.length) : exponent))
+                ;
+        byte[] jwks = JSON.writeValueAsBytes(jwksDocument);
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/jwks", exchange -> {
+            try {
+                exchange.getResponseHeaders().add("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, jwks.length);
+                exchange.getResponseBody().write(jwks);
+            } finally {
+                exchange.close();
+            }
+        });
+        server.start();
+        try {
+            String base = "http://127.0.0.1:" + server.getAddress().getPort();
+            String issuer = base + "/issuer";
+            f.identities.findOrCreateOidcUser(issuer, "external-test-sub",
+                    "external-test-user", "external@example.invalid", false,
+                    "External Test", true);
+            OidcAuthenticator verifier = new OidcAuthenticator(issuer, "clever-api",
+                    URI.create(base + "/jwks"), Duration.ofSeconds(3), HttpClient.newHttpClient());
+            AuthService withOidc = new AuthService(CleverConfig.fromSystem(),
+                    new LocalJwtService(Optional.of(JWT_SECRET)), new EmptyApiTokenStore(),
+                    f.identities, new SessionTokenService(new JdbcSessionTokenStore(f.dataSource)),
+                    null, verifier);
+            String header = encoder.encodeToString(JSON.writeValueAsBytes(
+                    JSON.createObjectNode().put("alg", "RS256").put("kid", "external-test-key").put("typ", "JWT")));
+            long now = Instant.now().getEpochSecond();
+            String payload = encoder.encodeToString(JSON.writeValueAsBytes(JSON.createObjectNode()
+                    .put("iss", issuer).put("sub", "external-test-sub").put("aud", "clever-api")
+                    .put("iat", now - 10).put("exp", now + 300)));
+            String input = header + "." + payload;
+            Signature signer = Signature.getInstance("SHA256withRSA");
+            signer.initSign(pair.getPrivate());
+            signer.update(input.getBytes(StandardCharsets.US_ASCII));
+            String signed = input + "." + encoder.encodeToString(signer.sign());
+            assertThat(AuthService.isLocalJwtAlgorithm(signed)).isFalse();
+            assertThat(withOidc.authenticate(bearerRequest(signed)).credentialType())
+                    .isEqualTo(CredentialType.OIDC);
+        } finally {
+            server.stop(0);
+        }
     }
 
     @Test
