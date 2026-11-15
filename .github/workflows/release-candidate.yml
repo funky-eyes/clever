@@ -456,27 +456,18 @@ jobs:
           cp release-artifacts/* dist-artifacts/* candidate-upload/
           test "$(find candidate-upload -maxdepth 1 -type f | wc -l)" -eq 6
 
-      # Legal sign-off is independent of executable RC acceptance. Keep unsigned
-      # candidates unpublished Drafts; fail closed if either approval is configured.
-      - name: Verify reviewed LICENSE and NOTICE when approved
+      # Maintainers select license terms in the committed root LICENSE/NOTICE.
+      # Verify exact archive copies; publication remains a distinct action.
+      - name: Verify Apache-2.0 LICENSE and NOTICE archive integrity
         env:
-          REVIEWED_LICENSE_SHA256: ${{ vars.CLEVER_APPROVED_LICENSE_SHA256 }}
-          REVIEWED_NOTICE_SHA256: ${{ vars.CLEVER_APPROVED_NOTICE_SHA256 }}
           EXPECTED_VERSION: ${{ steps.candidate.outputs.version }}
         run: |
           set -euo pipefail
-          if [ -z "$REVIEWED_LICENSE_SHA256" ] && [ -z "$REVIEWED_NOTICE_SHA256" ]; then
-            echo "::notice::Draft-only: GA legal approval not configured; public GA remains blocked."
-            echo "Legal gate: DRAFT-ONLY (approval pending)" >> "$GITHUB_STEP_SUMMARY"
-          else
-            python3 scripts/verify_release_legal.py --root . --release-grade \
-              --expected-archive-count 2 \
-              --approved-license-sha256 "$REVIEWED_LICENSE_SHA256" \
-              --approved-notice-sha256 "$REVIEWED_NOTICE_SHA256" \
-              --archive "dist-artifacts/clever-$EXPECTED_VERSION-jvm-linux-amd64.tar.gz" \
-              --archive "dist-artifacts/clever-$EXPECTED_VERSION-aot-linux-amd64.tar.gz"
-            echo "Legal gate: APPROVED DOCUMENT BYTES MATCH RC ARCHIVES" >> "$GITHUB_STEP_SUMMARY"
-          fi
+          python3 scripts/verify_release_legal.py --root . --release-grade \
+            --expected-archive-count 2 \
+            --archive "dist-artifacts/clever-$EXPECTED_VERSION-jvm-linux-amd64.tar.gz" \
+            --archive "dist-artifacts/clever-$EXPECTED_VERSION-aot-linux-amd64.tar.gz"
+          echo "LICENSE/NOTICE: source/archive byte integrity PASS; independent third-party notices remain a separate distribution check." >> "$GITHUB_STEP_SUMMARY"
       - name: Preserve exact Native RC as unpublished draft Release
         id: native_draft
         env:

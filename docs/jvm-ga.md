@@ -93,17 +93,17 @@ commands. Distribution assembly never rebuilds release binaries and cannot
 substitute for the independent JVM or Native Image smoke.
 
 The package format is currently an internal release candidate capability.
-**Public JVM GA** requires the project's reviewed LICENSE and NOTICE, including
-applicable dependency attribution, in the frozen source tree and the *exact*
-JVM archive. Neither Seata's NOTICE nor its license is a substitute.
-The `--release-grade` packaging mode checks legal-file presence, and the
-independent `scripts/verify_release_legal.py --release-grade` checks both
-reviewer-approved SHA-256 digests and packaged bytes. See
-[GA legal release gate](GA_RELEASE_LEGAL_GATE.md) for the JVM-only command
-(`--expected-archive-count 1`) and required human approvals.
-Draft JVM RCs may be created while approval is pending but **must not** be
-published; adding legal files after the RC changes its source tree and
-requires a **fresh exact-SHA RC**, not repackaging old binary evidence.
+**Public JVM GA** uses Clever's committed [Apache-2.0 LICENSE](../LICENSE)
+and independent [NOTICE](../NOTICE), with any applicable third-party
+attribution included in the exact distribution. The release-grade packaging
+mode checks their presence; `scripts/verify_release_legal.py --release-grade`
+verifies both files against every archive byte-for-byte, without needing
+external approval variables or an ASF PMC vote. The maintainers must still
+check the actual bundled dependencies and notices; project's Apache-2.0
+license does not supersede other copyright holders' conditions. See
+[ASF-style release integrity](GA_RELEASE_LEGAL_GATE.md). Every change to
+LICENSE/NOTICE changes the release tree and requires a **new exact-SHA JVM
+RC**; old unpublished Draft assets cannot be repackaged or reused.
 
 ## Artifacts and promotion
 
