@@ -70,7 +70,8 @@ jobs:
         run: mvn -B -ntp test
       - name: Package JVM JAR and verify embedded project legal bytes
         run: |
-          mvn -B -ntp -DskipTests package
+          set -euo pipefail
+          mvn -B -ntp -DskipTests package 2>&1 | tee "$RUNNER_TEMP/clever-pr-package.log"
           python3 - <<'PY'
           from pathlib import Path
           import sys
@@ -90,8 +91,8 @@ jobs:
       - name: Validate original Maven legal evidence against resolved dependencies
         run: |
           set -euo pipefail
-          evidence_dir=$(mktemp -d)
-          trap 'rm -rf "$evidence_dir"' EXIT
+          evidence_dir="$RUNNER_TEMP/clever-original-legal"
+          mkdir "$evidence_dir"
           mvn -B -ntp -pl core -am \
             org.apache.maven.plugins:maven-dependency-plugin:3.8.1:tree \
             -Dscope=runtime -DoutputType=json \
@@ -101,3 +102,16 @@ jobs:
             --maven-tree "$evidence_dir/maven-runtime.json" \
             --require-runtime-tree --maven-repository "$HOME/.m2/repository" \
             --output "$evidence_dir/original-maven-legal-evidence.json"
+
+      # Same package/JAR/dependency tree as the steps above; no second build.
+      - name: Reconcile real Shade legal collisions with source JARs
+        run: |
+          set -euo pipefail
+          jar="core/target/clever-core-0.3.41.jar"
+          test -s "$jar"
+          python3 scripts/audit_maven_shade_overlaps.py \
+            --build-log "$RUNNER_TEMP/clever-pr-package.log" \
+            --jar "$jar" --candidate-sha "$(git rev-parse HEAD)" \
+            --inventory "$RUNNER_TEMP/clever-original-legal/original-maven-legal-evidence.json" \
+            --output "$RUNNER_TEMP/clever-original-legal/shade-origin-comparisons.json"
+          echo 'Shade legal-source comparison captured (review evidence, NOT GA approval).' >> "$GITHUB_STEP_SUMMARY"
