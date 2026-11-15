@@ -54,6 +54,26 @@ class PasswordApiE2ETest {
     }
 
     @Test
+    void tamperedLocalSessionJwtIsRejectedAtAuthenticationEntry() throws Exception {
+        Fixture f = fixture();
+        GatewayResponse login = f.login.login(f.loginRequest(OLD));
+        assertThat(login.status()).isEqualTo(200);
+        String token = JSON.readTree(login.body()).path("access_token").asText();
+        assertThat(f.auth.authenticate(bearerRequest(token)).credentialType())
+                .isEqualTo(CredentialType.SESSION);
+
+        // Preserve the HS256 header and claims but corrupt the signature.
+        // A failed local verification must not authenticate the request.
+        int signatureStart = token.lastIndexOf('.') + 1;
+        String signature = token.substring(signatureStart);
+        String replacement = signature.startsWith("A") ? "B" : "A";
+        String tampered = token.substring(0, signatureStart) + replacement + signature.substring(1);
+        assertThat(AuthService.isLocalJwtAlgorithm(tampered)).isTrue();
+        assertThatThrownBy(() -> f.auth.authenticate(bearerRequest(tampered)))
+                .isInstanceOf(AuthenticationException.class);
+    }
+
+    @Test
     void configuredPasswordPolicyRejectsWeakReplacementWithoutMutatingCredential() throws Exception {
         PasswordPolicy strict = new PasswordPolicy(new PasswordPolicySettings(12, 128, true, true, true, true));
         Fixture f = fixture(strict);
