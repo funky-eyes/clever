@@ -96,6 +96,100 @@ class MavenShadeOverlapAuditTest(unittest.TestCase):
                          hashlib.sha256(b"changed retained notice").hexdigest())
         self.assertNotIn("sources", present[0])
 
+    def write_original_inventory(self):
+        def record(group, name, version, legal, classifier=""):
+            return {"group": group, "name": name, "version": version,
+                    "type": "jar", "classifier": classifier,
+                    "jar": {"sha256": hashlib.sha256(name.encode()).hexdigest()},
+                    "original_legal_resources": [
+                        {"path": path, "bytes": len(data),
+                         "sha256": hashlib.sha256(data).hexdigest()}
+                        for path, data in legal.items()]}
+        sources = [
+            record("com.fasterxml.jackson.core", "jackson-annotations", "2.20",
+                   {"META-INF/NOTICE": b"retained notice"}),
+            record("com.fasterxml.jackson.core", "jackson-core", "2.20.0",
+                   {"META-INF/NOTICE": b"different Jackson notice"}),
+            record("io.grpc", "grpc-netty-shaded", "1.83.1",
+                   {"META-INF/license/LICENSE.boringssl.txt": b"boringssl notice",
+                    "META-INF/license/LICENSE.mvn-wrapper.txt": b"retained license"}),
+            record("io.netty", "netty-codec-native-quic", "4.2.19.Final",
+                   {"META-INF/license/LICENSE.boringssl.txt": b"different boringssl",
+                    "META-INF/license/LICENSE.mvn-wrapper.txt": b"another license"},
+                   "linux-x86_64"),
+        ]
+        report = {
+            "format_version": 1, "verdict": "INVENTORY_ONLY_NOT_LEGAL_APPROVAL",
+            "project": "icu.funkye.clever:clever-core:0.3.41",
+            "maven": {"original_license_sources": sources},
+        }
+        inventory = self.root / "third-party-inventory.json"
+        inventory.write_text(json.dumps(report), encoding="utf-8")
+        return inventory, report
+
+    def test_reconciles_each_colliding_original_even_if_a_path_survives(self):
+        inventory, _ = self.write_original_inventory()
+        report = audit(self.log, self.jar, SHA, inventory)
+        self.assertEqual(report, audit(self.log, self.jar, SHA, inventory))
+        self.assertEqual(report["original_maven_inventory_sha256"],
+                         hashlib.sha256(inventory.read_bytes()).hexdigest())
+        summary = report["summary"]
+        self.assertEqual({key: summary[key] for key in (
+            "original_exact", "original_changed", "original_missing",
+            "original_unmapped", "original_path_unrecorded")},
+            {"original_exact": 2, "original_changed": 2, "original_missing": 2,
+             "original_unmapped": 0, "original_path_unrecorded": 0})
+        observations = {item["path"]: item
+                        for group in report["groups"]
+                        for item in group["shaded_jar_observations"]}
+        notice = observations["META-INF/NOTICE"]["original_source_comparisons"]
+        self.assertEqual({item["state"] for item in notice},
+                         {"retained_exact_original", "different_from_surviving_bytes"})
+        boringssl = observations["META-INF/license/LICENSE.boringssl.txt"]
+        self.assertEqual({item["state"] for item in boringssl["original_source_comparisons"]},
+                         {"missing_from_shaded_jar"})
+        self.assertEqual(report["summary"]["unlisted_paths_due_to_maven_abbreviation"], 34)
+        self.assertIn("NOT_LEGAL_APPROVAL", report["verdict"])
+
+    def test_original_source_incomplete_or_ambiguous_is_explicitly_unknown(self):
+        inventory, payload = self.write_original_inventory()
+        payload["maven"]["original_license_sources"].pop()
+        inventory.write_text(json.dumps(payload), encoding="utf-8")
+        result = audit(self.log, self.jar, SHA, inventory)
+        self.assertEqual(result["summary"]["original_unmapped"], 2)
+        missing = result["groups"][1]["shaded_jar_observations"] if (
+            result["groups"][1]["listed_paths"][0] == "META-INF/license/LICENSE.boringssl.txt"
+        ) else result["groups"][0]["shaded_jar_observations"]
+        self.assertTrue(any(link["state"] == "unmapped_source_jar"
+                            for item in missing for link in item.get("original_source_comparisons", [])))
+        # Same artifact filename from two Maven coordinates has ambiguous provenance.
+        duplicate = dict(payload["maven"]["original_license_sources"][0])
+        duplicate["group"] = "org.other"
+        payload["maven"]["original_license_sources"].append(duplicate)
+        inventory.write_text(json.dumps(payload), encoding="utf-8")
+        result = audit(self.log, self.jar, SHA, inventory)
+        self.assertGreater(result["summary"]["original_unmapped"], 2)
+
+    def test_rejects_malformed_or_untrusted_original_inventory(self):
+        inventory, payload = self.write_original_inventory()
+        for mutate in (
+            lambda p: p.update(project="icu.funkye.clever:clever-core:0.3.40"),
+            lambda p: p["maven"]["original_license_sources"][0]["original_legal_resources"][0].update(
+                sha256="bad"),
+            lambda p: p["maven"]["original_license_sources"][0]["original_legal_resources"].append(
+                dict(p["maven"]["original_license_sources"][0]["original_legal_resources"][0])),
+        ):
+            original = json.loads(inventory.read_text())
+            mutate(original)
+            inventory.write_text(json.dumps(original), encoding="utf-8")
+            with self.assertRaises(ShadeEvidenceError):
+                audit(self.log, self.jar, SHA, inventory)
+            inventory.write_text(json.dumps(payload), encoding="utf-8")
+        inventory.unlink()
+        inventory.symlink_to(self.log)
+        with self.assertRaisesRegex(ShadeEvidenceError, "symlinked"):
+            audit(self.log, self.jar, SHA, inventory)
+
     def test_unreadable_duplicate_and_oversized_jar_survivors_are_rejected(self):
         self.jar.write_bytes(b"not a ZIP")
         with self.assertRaisesRegex(ShadeEvidenceError, "Cannot inspect shaded JAR"):
