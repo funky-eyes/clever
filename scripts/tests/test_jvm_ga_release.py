@@ -12,7 +12,9 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 from verify_release_artifacts import EvidenceError
-from verify_jvm_release_artifacts import verify_jvm_artifacts
+from verify_jvm_release_artifacts import (
+    verify_jvm_artifacts, PROJECT_LEGAL_ENTRIES, THIRD_PARTY_LEGAL_ENTRIES,
+)
 
 SHA = "a" * 40
 TREE = "b" * 40
@@ -38,7 +40,7 @@ class JvmArtifactEvidenceTest(unittest.TestCase):
                          '</head><body></body></html>')
             jar.writestr("static/assets/index-123.js", "console.log('test');")
             jar.writestr("static/assets/index-123.css", "body{}")
-            for name in ("LICENSE", "NOTICE"):
+            for name in (*PROJECT_LEGAL_ENTRIES, *THIRD_PARTY_LEGAL_ENTRIES):
                 jar.writestr("META-INF/clever/" + name, (ROOT / name).read_bytes())
         self.provenance = {
             "sha": SHA, "tree": TREE, "version": VERSION,
@@ -147,6 +149,35 @@ class JvmArtifactEvidenceTest(unittest.TestCase):
         with zipfile.ZipFile(jar_path, "w") as jar:
             for path, data in original.items():
                 jar.writestr(path, data)
+        self.write_checksums()
+        self.verify()
+
+    def test_jar_embeds_full_conjunctive_terms_and_original_postgresql_license(self):
+        self.verify()
+        original = self.root / JAR
+        with zipfile.ZipFile(original) as archive:
+            members = {name: archive.read(name) for name in archive.namelist()}
+        for name in (*PROJECT_LEGAL_ENTRIES[2:], *THIRD_PARTY_LEGAL_ENTRIES):
+            with self.subTest(name=name):
+                target = "META-INF/clever/" + name
+                altered = dict(members)
+                altered.pop(target)
+                with zipfile.ZipFile(original, "w") as archive:
+                    for path, bytes_ in altered.items():
+                        archive.writestr(path, bytes_)
+                self.write_checksums()
+                with self.assertRaisesRegex(EvidenceError, "missing or ambiguous"):
+                    self.verify()
+                altered[target] = b"Tampered third-party/project license"
+                with zipfile.ZipFile(original, "w") as archive:
+                    for path, bytes_ in altered.items():
+                        archive.writestr(path, bytes_)
+                self.write_checksums()
+                with self.assertRaisesRegex(EvidenceError, "differs from source"):
+                    self.verify()
+        with zipfile.ZipFile(original, "w") as archive:
+            for path, bytes_ in members.items():
+                archive.writestr(path, bytes_)
         self.write_checksums()
         self.verify()
 

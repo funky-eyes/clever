@@ -156,6 +156,18 @@ An overlap warning or a successful report is not a complete license inventory
 or license-compliance review. This report reuses the staged JAR and Maven package log,
 without a second build or any Native Image invocation.
 
+**Confirmed binary notice retention:** PostgreSQL JDBC Driver 42.7.13
+publishes a binary-redistribution condition requiring the upstream copyright
+notice, conditions and disclaimer. The original upstream
+[REL42.7.13 LICENSE](https://github.com/pgjdbc/pgjdbc/blob/REL42.7.13/LICENSE)
+is retained verbatim as
+`LICENSES/third-party/postgresql-42.7.13.txt`, embedded in the shaded JAR
+under `META-INF/clever/` and included in both JVM and AOT distribution
+archives. Tests bind its upstream Git blob and the exact source/JAR/archive
+bytes to the frozen dependency version. This independent third-party license
+is **not** relicensed under Clever's Apache-2.0 AND Anti-996 terms, and this
+single-file fix does not clear all other dependency obligations.
+
 **Still required:** maintainers must inspect actual Maven POM license
 files and binary/resource attributions, the real frontend Vite bundle and any
 vendored/native/JNI components, transitive notices, copyright ownership,

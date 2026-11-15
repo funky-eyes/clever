@@ -53,6 +53,16 @@ Project maintainers should establish ownership/licensing authority for any
 incorporated contribution. No ASF vote or invented external approval workflow
 is needed to make an authorized project's licensing decision.
 
+## Independent third-party notices
+
+The PostgreSQL JDBC Driver 42.7.13 retains its own PostgreSQL License. Its
+binary copyright/conditions/disclaimer are included as
+`LICENSES/third-party/postgresql-42.7.13.txt` in both the shaded JVM JAR
+and distribution archives. This file is not part of the Clever-owned license
+AND expression. Other transitive, native and frontend obligations remain
+separate, including MySQL Connector/J GPLv2/Universal FOSS Exception
+redistribution compatibility.
+
 ## Build and distribution invariants
 
 The repository carries `LICENSE`, `NOTICE`, and both full texts in

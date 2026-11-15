@@ -1,6 +1,7 @@
 """Distribution legal-byte integrity tests. Synthetic texts are NOT a legal license."""
 from io import BytesIO
 from pathlib import Path
+import hashlib
 import stat
 import sys
 import tarfile
@@ -209,6 +210,27 @@ class ProjectConjunctiveLicenseContractTest(unittest.TestCase):
         for name in ("Apache-2.0.txt", "Anti-996-1.0.txt"):
             self.assertIn("<resource>META-INF/clever/LICENSES/" + name + "</resource>",
                           core_pom)
+
+
+class PostgreSQLJDBCRelicensingGuardTest(unittest.TestCase):
+    def test_postgresql_42_7_13_license_is_exact_upstream_and_shipped_separately(self):
+        root = Path(__file__).resolve().parents[2]
+        name = "LICENSES/third-party/postgresql-42.7.13.txt"
+        source = (root / name).read_bytes()
+        # Git blob at https://github.com/pgjdbc/pgjdbc/blob/REL42.7.13/LICENSE
+        # SHA-1 here checks upstream Git object identity, not cryptographic security.
+        git_blob = b"blob " + str(len(source)).encode("ascii") + b"\x00" + source
+        self.assertEqual(hashlib.sha1(git_blob).hexdigest(),
+                         "5d3a0018c70cc0879c56f1f35370a923a7f00a74")
+        self.assertIn(b"PostgreSQL Global Development Group", source)
+        self.assertIn(b"Redistributions in binary form", source)
+        pom = (root / "pom.xml").read_text()
+        self.assertIn("<postgresql.version>42.7.13</postgresql.version>", pom)
+        core = (root / "core/pom.xml").read_text()
+        self.assertIn("<resource>META-INF/clever/" + name + "</resource>", core)
+        self.assertIn("<file>${project.basedir}/../" + name + "</file>", core)
+        self.assertIn(name, (root / "NOTICE").read_text())
+        self.assertIn(name, (root / "distribution/package.py").read_text())
 
 
 class LegalWorkflowContractTest(unittest.TestCase):

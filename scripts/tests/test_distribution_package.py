@@ -90,7 +90,8 @@ class DualDistributionTest(unittest.TestCase):
                     self.assertIn("distribution/README.md", names)
                     for license_name in ("LICENSE", "NOTICE",
                                          "LICENSES/Apache-2.0.txt",
-                                         "LICENSES/Anti-996-1.0.txt"):
+                                         "LICENSES/Anti-996-1.0.txt",
+                                         "LICENSES/third-party/postgresql-42.7.13.txt"):
                         self.assertIn(license_name, names)
                         member_name = (one.name.removesuffix(".tar.gz")
                                        + "/" + license_name)
