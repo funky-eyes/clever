@@ -65,7 +65,13 @@ Checker Qual 3.55.1 and SLF4J API 2.0.17 are similarly preserved verbatim at
 notices. This file is not part of the Clever-owned license
 AND expression. Other transitive, native and frontend obligations remain
 separate, including MySQL Connector/J GPLv2/Universal FOSS Exception
-redistribution compatibility.
+redistribution compatibility. For the JVM-first distribution, Connector/J
+9.7.0 is explicitly **excluded from the Maven shaded JAR** and can instead be
+provided by operators with `CLEVER_MYSQL_DRIVER_JAR` on a separate Java
+classpath. This avoids shipping Oracle's GPLv2 driver with Clever's cumulative
+project-owned license; it does not confer any rights to use or redistribute
+Connector/J. Integration CI uses the driver solely as an independently resolved
+test dependency. This scope does not make Native Image/AOT GA-ready.
 
 ## Build and distribution invariants
 
