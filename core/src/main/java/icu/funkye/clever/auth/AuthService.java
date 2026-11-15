@@ -32,12 +32,19 @@ public final class AuthService {
 
     public AuthService(CleverConfig config, LocalJwtService jwt, ApiTokenStore tokenStore, IdentityStore identities,
                        SessionTokenService sessions, WorkloadCredentialService workloadCredentials) {
+        this(config, jwt, tokenStore, identities, sessions, workloadCredentials, new OidcAuthenticator(config));
+    }
+
+    /** Package-private verifier injection for deterministic authentication-entry tests. */
+    AuthService(CleverConfig config, LocalJwtService jwt, ApiTokenStore tokenStore, IdentityStore identities,
+                SessionTokenService sessions, WorkloadCredentialService workloadCredentials,
+                OidcAuthenticator oidc) {
         this.bootstrapToken = config.managementBootstrapToken();
         this.jwt = jwt;
         this.tokenStore = tokenStore;
         this.identities = identities;
         this.sessions = java.util.Objects.requireNonNull(sessions, "sessions");
-        this.oidc = new OidcAuthenticator(config);
+        this.oidc = java.util.Objects.requireNonNull(oidc, "oidc");
         this.oidcJitProvisioning = config.oidcJitProvisioning();
         this.workloadCredentials = workloadCredentials;
     }
