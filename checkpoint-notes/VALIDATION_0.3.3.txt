@@ -1,5 +1,0 @@
-Clever 0.3.3-dev validation snapshot
-- git diff --check: PASS
-- ConfigurationImportService proxy javac compile with minimal dependency stubs: PASS
-- Complete Maven reactor: NOT RUN (mvn/dependency downloads unavailable in this runtime)
-- Real Netty/Jackson/JUnit compilation remains required before release readiness.

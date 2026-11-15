@@ -1,0 +1,35 @@
+# Clever documentation
+
+This is the **single navigation entry point** for active project documentation. The repository root intentionally contains only `README.md` and `AGENTS.md` as maintained Markdown entry points. Old daily development notes, recovered-worktree inventories and patch dumps are summarized in [the historical archive](archive/development-history.md), not treated as current specifications.
+
+## Read in this order
+
+| Need | Authoritative document |
+| --- | --- |
+| Current source baseline, implemented vs pending, verification boundaries | [CURRENT_STATE.md](CURRENT_STATE.md) |
+| Component and protocol architecture | [ARCHITECTURE.md](ARCHITECTURE.md) |
+| Production configuration and examples | [CONFIGURATION.md](CONFIGURATION.md) |
+| OAuth, OIDC, outbound network trust | [OAUTH_SECURITY.md](OAUTH_SECURITY.md) |
+| Database backends and durable Task state | [STORAGE.md](STORAGE.md) |
+| Delegated Workload identity and audit | [WORKLOAD_IDENTITY_PROPAGATION.md](WORKLOAD_IDENTITY_PROPAGATION.md) |
+| Metrics, tracing, audit retention | [OPERATIONS.md](OPERATIONS.md) |
+| Notification-outbox performance decision gate | [NOTIFICATION_OUTBOX_PERFORMANCE.md](NOTIFICATION_OUTBOX_PERFORMANCE.md) |
+| ContextForge comparison, not parity certification | [COMPATIBILITY.md](COMPATIBILITY.md) |
+| Native Image engineering invariants | [NATIVE_IMAGE.md](NATIVE_IMAGE.md) |
+
+## Release and validation
+
+- [JVM GA runbook](jvm-ga.md) — GraalVM 25 shaded JAR, independent exact-candidate evidence.
+- [Native Image GA runbook](release-candidate.md) — separate, strict Native binary and QUIC/HTTP/3 runtime gate.
+- [Historical development timeline](archive/development-history.md) — archived decisions and source-recovery context, **not a current QA report**.
+- [Agent/contributor rules](../AGENTS.md) — kept at the root because project agents consume it there.
+
+## Documentation maintenance standard
+
+1. **Code and workflows win.** `pom.xml`, `CleverConfig.java`, production code and `.github/workflows/` define what the checked-out commit actually implements. Correct the relevant document in the **same PR** when behavior, config, version or a release gate changes.
+2. **No speculative green status.** Label claims precisely as *implemented in source*, *covered by a test*, *passed on exact SHA*, *pending PR* or *GA promoted*. A passed static check does not prove a Native runtime; a feature on an unmerged PR is not in `main`.
+3. **One owner per fact.** Keep commands/config in CONFIGURATION, architecture in ARCHITECTURE, progress and evidence gaps in CURRENT_STATE, release gates in the corresponding runbooks. Link instead of copying paragraphs.
+4. **No dated progress-note sprawl.** Put historical summaries under `docs/archive/` and rely on Git history for old exact snapshots/patches. No new `DEV_PROGRESS_*`, `CHECKPOINT_*` or recovery Markdown at the root.
+5. **Keep docs reviewable.** Short sections, named source/test references, relative Markdown links, no credentials or environment-specific secrets. Prefer correcting the canonical page over adding a second conflicting page.
+
+**Freshness:** CURRENT_STATE is an explicitly dated assessment of its cited source commit; it is not a live CI dashboard. For actual status, inspect the relevant workflow run on the exact candidate SHA and update the assessment when the baseline changes.
