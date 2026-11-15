@@ -38,7 +38,7 @@ GUIDE_FILES = (
 DIRECTORIES = (
     "bin", "conf", "lib", "meta", "data", "logs", "run",
     "docs", "docs/guide", *(f"docs/guide/{language}" for language in LANGUAGES),
-    "distribution", "LICENSES",
+    "distribution", "LICENSES", "LICENSES/third-party",
 )
 
 
