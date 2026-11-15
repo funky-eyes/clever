@@ -146,6 +146,36 @@ class ReleaseLegalGateTest(unittest.TestCase):
         with self.assertRaisesRegex(VerificationError, "non-regular"):
             verify(self.root, [path], self.approved, True)
 
+    def test_and_license_requires_both_full_texts_in_every_release_archive(self):
+        expression = "SPDX-License-Identifier: Apache-2.0 AND LicenseRef-Anti-996-1.0"
+        declaration = (LICENSE.decode() + "\n" + expression + "\n").encode()
+        (self.root / "LICENSE").write_bytes(declaration)
+        folder = self.root / "LICENSES"
+        folder.mkdir()
+        extras = {
+            "LICENSES/Apache-2.0.txt": b"Apache License example\n" * 12,
+            "LICENSES/Anti-996-1.0.txt": b"Anti-996 example\n" * 12,
+        }
+        for name, content in extras.items():
+            (self.root / name).write_bytes(content)
+        archive = self.root / "conjunctive.zip"
+        with zipfile.ZipFile(archive, "w") as payload:
+            payload.writestr("clever/LICENSE", declaration)
+            payload.writestr("clever/NOTICE", NOTICE)
+            payload.writestr("clever/LICENSES/Apache-2.0.txt",
+                             extras["LICENSES/Apache-2.0.txt"])
+        with self.assertRaisesRegex(VerificationError, "Anti-996-1.0.txt"):
+            verify(self.root, [archive], {}, True)
+        with zipfile.ZipFile(archive, "a") as payload:
+            payload.writestr("clever/LICENSES/Anti-996-1.0.txt",
+                             extras["LICENSES/Anti-996-1.0.txt"])
+        result = verify(self.root, [archive], {}, True)
+        self.assertEqual(result["verdict"], "PACKAGE_CONSISTENCY_PASS")
+        self.assertIn("LICENSES/Anti-996-1.0.txt", result["legal_sha256"])
+        (self.root / "LICENSES/Anti-996-1.0.txt").unlink()
+        with self.assertRaisesRegex(VerificationError, "Anti-996-1.0.txt"):
+            verify(self.root, [archive], {}, True)
+
 
 class ProjectConjunctiveLicenseContractTest(unittest.TestCase):
     def test_project_license_binds_both_complete_terms(self):
