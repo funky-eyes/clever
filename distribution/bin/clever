@@ -10,6 +10,8 @@ LOG_DIR="$ROOT/logs"
 PID_FILE="$RUN_DIR/clever.pid"
 LOCK="$RUN_DIR/.clever.lock"
 JAR="$ROOT/lib/clever-core.jar"
+DRIVER_DIR="$ROOT/libs"
+JVM_CLASSPATH=""
 NATIVE="$ROOT/bin/clever-server"
 
 usage() {
@@ -92,8 +94,29 @@ load_environment() {
     fi
   fi
   if [ "$KIND" = jvm ]; then
-    # Never fetch or auto-discover Connector/J: its license is independent of
-    # Clever's Apache-2.0 AND Anti-996 source/license boundary.
+    # Like Seata 2.5+, load operator-supplied JDBC drivers from a separate
+    # directory. The distribution contains no driver bytes or downloads.
+    # Only immediate *.jar files are accepted; Java expands the quoted wildcard.
+    if [ -e "$DRIVER_DIR" ] || [ -L "$DRIVER_DIR" ]; then
+      if [ -L "$DRIVER_DIR" ] || [ ! -d "$DRIVER_DIR" ]; then
+        echo "libs must be a real non-symlink directory" >&2
+        exit 2
+      fi
+      if [ -n "$(find "$DRIVER_DIR" -maxdepth 0 -perm /022 -print)" ]; then
+        echo "libs must not be group/world writable" >&2
+        exit 2
+      fi
+      for driver in "$DRIVER_DIR"/*.jar; do
+        [ -e "$driver" ] || [ -L "$driver" ] || continue
+        if [ -L "$driver" ] || [ ! -f "$driver" ] || [ ! -r "$driver" ] || [ ! -s "$driver" ]; then
+          echo "libs must contain only readable, nonempty regular .jar files" >&2
+          exit 2
+        fi
+        JVM_CLASSPATH="$JAR:$DRIVER_DIR/*"
+      done
+    fi
+    # Backwards-compatible explicit driver path for existing CI/launch scripts.
+    # An operator does not need it when a driver is placed in libs/.
     if [ -n "${CLEVER_MYSQL_DRIVER_JAR:-}" ]; then
       case "$CLEVER_MYSQL_DRIVER_JAR" in
         /*) ;;
@@ -113,6 +136,7 @@ load_environment() {
         *.jar) ;;
         *) echo "CLEVER_MYSQL_DRIVER_JAR must end with .jar" >&2; exit 2 ;;
       esac
+      JVM_CLASSPATH="$JAR:$CLEVER_MYSQL_DRIVER_JAR"
     fi
     [ -n "$JAVA_CMD" ] && [ -x "$JAVA_CMD" ] && [ -s "$JAR" ] || {
       echo "JVM distribution requires a runnable Java 25 command and lib/clever-core.jar" >&2
@@ -156,8 +180,8 @@ run_foreground() {
   load_environment
   cd "$ROOT"
   if [ "$KIND" = jvm ]; then
-    if [ -n "${CLEVER_MYSQL_DRIVER_JAR:-}" ]; then
-      exec "$JAVA_CMD" -cp "$JAR:$CLEVER_MYSQL_DRIVER_JAR" icu.funkye.clever.CleverApplication "$@"
+    if [ -n "$JVM_CLASSPATH" ]; then
+      exec "$JAVA_CMD" -cp "$JVM_CLASSPATH" icu.funkye.clever.CleverApplication "$@"
     fi
     exec "$JAVA_CMD" -jar "$JAR" "$@"
   else
@@ -185,8 +209,8 @@ start_background() {
   rm -f "$PID_FILE"
   load_environment
   if [ "$KIND" = jvm ]; then
-    if [ -n "${CLEVER_MYSQL_DRIVER_JAR:-}" ]; then
-      ( cd "$ROOT"; nohup "$JAVA_CMD" -cp "$JAR:$CLEVER_MYSQL_DRIVER_JAR" icu.funkye.clever.CleverApplication >> "$LOG_DIR/clever.log" 2>&1 < /dev/null & echo "$!" > "$RUN_DIR/clever.pid.pending" )
+    if [ -n "$JVM_CLASSPATH" ]; then
+      ( cd "$ROOT"; nohup "$JAVA_CMD" -cp "$JVM_CLASSPATH" icu.funkye.clever.CleverApplication >> "$LOG_DIR/clever.log" 2>&1 < /dev/null & echo "$!" > "$RUN_DIR/clever.pid.pending" )
     else
       ( cd "$ROOT"; nohup "$JAVA_CMD" -jar "$JAR" >> "$LOG_DIR/clever.log" 2>&1 < /dev/null & echo "$!" > "$RUN_DIR/clever.pid.pending" )
     fi
