@@ -98,7 +98,8 @@ class PasswordApiE2ETest {
                 f.identities, new SessionTokenService(new JdbcSessionTokenStore(f.dataSource)),
                 null, configuredOidc);
         assertThatThrownBy(() -> withOidc.authenticate(bearerRequest(tampered)))
-                .isInstanceOf(AuthenticationException.class);
+                .isInstanceOf(AuthenticationException.class)
+                .hasMessageContaining("Invalid JWT signature");
     }
 
     @Test
