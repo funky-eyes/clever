@@ -30,17 +30,23 @@ class McpLoadError(ValueError):
     pass
 
 
-def validate_endpoint(raw: str) -> tuple[str, int]:
+def validate_endpoint(raw: str, approved_host: str | None = None) -> tuple[str, int]:
     try:
         url = urlsplit(raw)
         port = url.port
     except ValueError as exc:
         raise McpLoadError("invalid endpoint URL") from exc
-    if (url.scheme != "https" or url.hostname not in ("localhost", "127.0.0.1", "::1")
+    loopback = ("localhost", "127.0.0.1", "::1")
+    # Remote collection is *only* reachable through an explicitly approved
+    # hostname supplied by the separate, bounded staging harness.
+    host_allowed = url.hostname in loopback or (
+        approved_host is not None and approved_host not in loopback
+        and url.hostname == approved_host)
+    if (url.scheme != "https" or not host_allowed
             or port is None or not 1 <= port <= 65535
             or url.username is not None or url.password is not None
             or url.path != "/mcp" or url.query or url.fragment):
-        raise McpLoadError("only https://localhost:<port>/mcp (or IP loopback) is allowed")
+        raise McpLoadError("only HTTPS MCP loopback or exactly approved staging host is allowed")
     return url.hostname, port
 
 
@@ -127,8 +133,8 @@ def send_once(host: str, port: int, context: ssl.SSLContext, token: str,
 
 def measure(url: str, token: str, method: str, tool: str | None,
             requests: int, concurrency: int, timeout: float,
-            ca_file: str | None) -> dict:
-    host, port = validate_endpoint(url)
+            ca_file: str | None, approved_host: str | None = None) -> dict:
+    host, port = validate_endpoint(url, approved_host)
     request_payload(method, 1, tool)
     if (not isinstance(requests, int) or not 1 <= requests <= MAX_REQUESTS
             or not isinstance(concurrency, int)
@@ -153,7 +159,8 @@ def measure(url: str, token: str, method: str, tool: str | None,
         if reason is not None:
             errors += 1
     return {
-        "kind": "bounded_authenticated_loopback_mcp_v1",
+        "kind": ("bounded_authenticated_staging_mcp_v1" if approved_host
+                 else "bounded_authenticated_loopback_mcp_v1"),
         "endpoint": f"https://{host}:{port}/mcp",
         "method": method,
         "requests": requests,
@@ -172,7 +179,7 @@ def measure(url: str, token: str, method: str, tool: str | None,
         "platform": platform.platform(),
         "python_version": platform.python_version(),
         "limitations": [
-            "synthetic loopback TLS MCP requests; not a multi-host stress/soak",
+            "synthetic authenticated TLS MCP requests; not a multi-host stress/soak",
             "single client machine; no resource profile or certified GA SLA",
             "failure samples included in latency; check errors separately",
         ],

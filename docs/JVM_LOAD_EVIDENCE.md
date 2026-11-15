@@ -121,3 +121,56 @@ Contract regressions:
 ```bash
 python3 -m unittest discover -s scripts/tests -p 'test_jvm_mcp_load_evidence.py' -v
 ```
+
+## Operator-approved two-host authenticated MCP staging baseline
+
+For [GA acceptance #86](https://github.com/funky-eyes/clever/issues/86), a
+**bounded, manual-only** two-host collector is available at
+`scripts/measure_jvm_mcp_two_host.py`. It does not change the older
+localhost-only probe's default CLI behavior. All remote targets must be
+**explicitly approved** by the release/test owner, be dedicated staging
+nodes with synthetic non-mutating Tools, and have valid TLS identities.
+
+Preconditions: independently provision two JVM processes on independently
+controlled staging hosts sharing a real test PostgreSQL or MySQL deployment;
+place the load generator on a separately provisioned client; record exact
+artifact SHA/digest, host topology, SQL version, hardware, JVM heap/GC,
+connection pool settings, and approved SLO/error budgets separately.
+Using distinct DNS names is **not proof** of distinct physical machines.
+
+```bash
+export CLEVER_MCP_BENCH_TOKEN='<masked short-lived least-privilege test token>'
+python3 scripts/measure_jvm_mcp_two_host.py \
+  --url-a https://jvm-a.staging.internal:8443/mcp \
+  --url-b https://jvm-b.staging.internal:8443/mcp \
+  --approved-host-a jvm-a.staging.internal \
+  --approved-host-b jvm-b.staging.internal \
+  --ack-isolated-staging \
+  --ca-file /path/to/staging-ca.pem \
+  --method tools/list --requests 200 --concurrency 4 \
+  > two-host-mcp-list.json
+unset CLEVER_MCP_BENCH_TOKEN
+```
+
+The script runs at most two concurrent *host cohorts* and 1–16 workers
+per host, with 1–1,000 requests per host and a 0.2–10 second per-request
+deadline. It validates each endpoint's exact hostname and HTTPS
+certificate. Neither tokens nor response bodies are written to output.
+A separate, opt-in `tools/call --tool synthetic_tool` pass can test a
+known harmless Tool with empty arguments, but mutating production Tools,
+payment flows and real user data are prohibited.
+
+Records include per-host authenticated MCP result/error counts, wall-time,
+p50/p95/p99 and throughput, with the known limitations stamped in JSON.
+A successful run **only** shows two bounded staging samples.
+It does not demonstrate independent availability, pooled connections,
+multi-host RTO/RPO, SQL failover, resource health, sustained soak, or
+approved GA SLO compliance. Those still require a supervised #86
+scenario with the release owner, independently recorded client/service
+samples and explicit stop conditions. Do not run this in routine CI.
+
+Run the no-network contract tests:
+
+```bash
+python3 -m unittest discover -s scripts/tests -p 'test_jvm_mcp_two_host_evidence.py' -v
+```
