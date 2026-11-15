@@ -96,7 +96,8 @@ load_environment() {
   if [ "$KIND" = jvm ]; then
     # Like Seata 2.5+, load operator-supplied JDBC drivers from a separate
     # directory. The distribution contains no driver bytes or downloads.
-    # Only immediate *.jar files are accepted; Java expands the quoted wildcard.
+    # Append only individually validated *.jar entries (never an unchecked
+    # JVM classpath wildcard that can include unrelated or symlinked JARs).
     if [ -e "$DRIVER_DIR" ] || [ -L "$DRIVER_DIR" ]; then
       if [ -L "$DRIVER_DIR" ] || [ ! -d "$DRIVER_DIR" ]; then
         echo "libs must be a real non-symlink directory" >&2
@@ -112,7 +113,14 @@ load_environment() {
           echo "libs must contain only readable, nonempty regular .jar files" >&2
           exit 2
         fi
-        JVM_CLASSPATH="$JAR:$DRIVER_DIR/*"
+        case "$driver" in
+          *:*) echo "libs JAR path cannot contain classpath separator" >&2; exit 2 ;;
+        esac
+        if [ -n "$(find "$driver" -maxdepth 0 -perm /022 -print)" ]; then
+          echo "libs JAR must not be group/world writable" >&2
+          exit 2
+        fi
+        JVM_CLASSPATH="${JVM_CLASSPATH:-$JAR}:$driver"
       done
     fi
     # Backwards-compatible explicit driver path for existing CI/launch scripts.
