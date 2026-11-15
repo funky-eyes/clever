@@ -16,3 +16,8 @@ conventions do not imply ASF ownership, sponsorship or endorsement.
 Third-party dependencies are not relicensed by this declaration.
 Preserve their separate copyright notices, license terms and
 redistribution requirements in source and binary releases.
+
+The PostgreSQL JDBC driver 42.7.13 is distributed under the PostgreSQL
+License, with the required copyright, conditions and disclaimer retained
+in LICENSES/third-party/postgresql-42.7.13.txt (independent of the
+project-owned license). Other dependency requirements remain separate.
