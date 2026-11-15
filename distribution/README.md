@@ -27,6 +27,28 @@ One user-facing service and configuration contract supports two runtimes.
       meta/manifest.properties
       data/ logs/ run/
 
+**MySQL JDBC driver is not redistributed with the JVM binary.** The Clever
+`clever-core.jar` remains a standalone `java -jar` application for PostgreSQL
+and other bundled JDBC backends, but MySQL operators must independently
+obtain a compatible MySQL Connector/J 9.7.0 JAR under its own license and
+configure an absolute, readable non-symlink path:
+
+```sh
+# In private conf/clever.env, owned by the deployer (chmod 600):
+CLEVER_DB_DIALECT=mysql
+CLEVER_MYSQL_DRIVER_JAR='/opt/clever-drivers/mysql-connector-j-9.7.0.jar'
+# Then start through the verified launcher, which uses -cp for MySQL.
+bin/clever run
+```
+
+Clever does not fetch or ship the Connector/J binary. Its own package
+does not grant rights to redistribute the driver or override the upstream
+GPLv2/Universal FOSS Exception conditions. Installing the driver is an
+operator-controlled action; verify the upstream terms for your use case.
+The isolated real-MySQL CI supplies its own local Maven-resolved driver and
+still tests login, MCP, QUIC and failover. Native Image is a separate,
+not-GA distribution with independent binary-redistribution review pending.
+
 No Java runtime is bundled in JVM distributions. Supply a Java 25 runtime via
 JAVA_HOME or CLEVER_JAVA. The common launcher now checks the **selected**
 Java executable's `-version` output before starting a JVM service and refuses

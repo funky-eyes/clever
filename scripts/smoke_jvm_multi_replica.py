@@ -25,6 +25,7 @@ from urllib import error, request
 from smoke_session_auth import SessionHttpsClient, SESSION_TOKEN
 from measure_jvm_mcp_load import measure as measure_mcp
 from smoke_jvm_restart import strict_json
+from jvm_driver_command import jvm_command
 from verify_native_smoke_response import check_response
 
 VERSION = "2026-07-28"
@@ -142,7 +143,7 @@ def launch(jar: Path, port: int, directory: Path) -> tuple[subprocess.Popen, obj
     log = (directory / f"node-{port}.log").open("wb")
     try:
         proc = subprocess.Popen(
-            ["java", "-jar", str(jar.resolve())], env=env,
+            jvm_command(jar), env=env,
             stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
     except BaseException:
         log.close()

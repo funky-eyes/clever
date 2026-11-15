@@ -22,6 +22,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+from jvm_driver_command import jvm_command
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
 import re
@@ -555,7 +556,7 @@ def upgrade(new_jar: Path, log: Path, container: str,
         exe, new_cwd = validate_distribution_launcher(launcher, new_jar)
         new_command = [str(exe), "run"]
     else:
-        new_command = ["java", "-jar", str(new_jar.resolve())]
+        new_command = jvm_command(new_jar)
         new_cwd = Path(__file__).resolve().parents[1]
     with new_jar.open("rb") as stream:
         new_digest = hashlib.file_digest(stream, "sha256").hexdigest()
@@ -581,7 +582,7 @@ def upgrade(new_jar: Path, log: Path, container: str,
         mysql_query(container, f"DROP DATABASE IF EXISTS {UPGRADE_SCHEMA}; "
                     f"CREATE DATABASE {UPGRADE_SCHEMA} CHARACTER SET utf8mb4", password)
         commands = [
-            ("previous-candidate", ["java", "-jar", str(old_jar)], Path(td)),
+            ("previous-candidate", jvm_command(old_jar), Path(td)),
             ("current-candidate", new_command, new_cwd),
             ("current-candidate-restart", new_command, new_cwd),
         ]

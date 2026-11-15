@@ -62,6 +62,29 @@ class JvmRuntimeSmokeLaunchTest(unittest.TestCase):
         self.assertIn("did not become healthy", result.stderr)
         self.assertEqual(["-jar", str(jar)], self.marker.read_text().splitlines())
 
+    def test_jvm_mysql_smoke_uses_separate_classpath_driver(self):
+        jar = self.work / "clever-test.jar"
+        jar.write_bytes(b"dummy jar")
+        driver = self.work / "operator mysql.jar"
+        driver.write_bytes(b"dummy connector")
+        fake_java = self.work / "bin/java"
+        fake_java.write_text("#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$SMOKE_TEST_LAUNCH_ARGS\"\nexit 17\n")
+        fake_java.chmod(0o755)
+        result = self.script(jar, CLEVER_SMOKE_RUNTIME="jvm",
+                             CLEVER_MYSQL_DRIVER_JAR=str(driver))
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(self.marker.read_text().splitlines(),
+                         ["-cp", str(jar) + ":" + str(driver),
+                          "icu.funkye.clever.CleverApplication"])
+        self.marker.unlink()
+        bad = self.work / "linked.jar"
+        bad.symlink_to(driver)
+        failed = self.script(jar, CLEVER_SMOKE_RUNTIME="jvm",
+                             CLEVER_MYSQL_DRIVER_JAR=str(bad))
+        self.assertEqual(failed.returncode, 2, failed.stderr)
+        self.assertIn("CLEVER_MYSQL_DRIVER_JAR", failed.stderr)
+        self.assertFalse(self.marker.exists())
+
     def test_readiness_probe_is_proxy_free_and_time_bounded(self):
         jar = self.work / "clever-test.jar"
         jar.write_bytes(b"not a real jar; launcher contract only")

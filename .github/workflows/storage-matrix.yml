@@ -93,6 +93,27 @@ jobs:
           -Dskip.npm
           package
 
+      # Explicit CI-only local Maven driver; NEVER copy this GPLv2 binary into
+      # the shaded JAR, the JVM archive, or release assets. Operators provision
+      # their own Connector/J for MySQL deployment.
+      - name: Verify external MySQL driver boundary for JVM smoke
+        run: |
+          set -euo pipefail
+          driver="$HOME/.m2/repository/com/mysql/mysql-connector-j/9.7.0/mysql-connector-j-9.7.0.jar"
+          test -s "$driver"
+          jars=(core/target/clever-core-*.jar)
+          [[ ${#jars[@]} -eq 1 ]]
+          # Do not use grep -q in a pipefail pipeline: an early SIGPIPE
+          # could mask a positive match in a large shaded JAR.
+          entries="$RUNNER_TEMP/clever-mysql-boundary-entries.txt"
+          jar tf "${jars[0]}" > "$entries"
+          if grep -Eq '^com/mysql/cj/|^META-INF/maven/com.mysql/mysql-connector-j/' "$entries"; then
+            echo "MySQL Connector/J must not be redistributed in the Clever JVM JAR" >&2
+            exit 1
+          fi
+          echo "CLEVER_MYSQL_DRIVER_JAR=$driver" >> "$GITHUB_ENV"
+          echo "MySQL JDBC integration uses an external CI-only Connector/J JAR; no MySQL driver is shipped" >> "$GITHUB_STEP_SUMMARY"
+
       - name: Prepare fresh MySQL runtime database and ephemeral credentials
         env:
           CLEVER_TLS_CERT: ${{ runner.temp }}/clever-jvm-http3.crt
