@@ -43,9 +43,7 @@ bounded process-local cache and does not require Redis.
 
 ## PostgreSQL
 
-The current JDBC dialect remains best-effort compatible with PostgreSQL, but PostgreSQL is not a release
-acceptance gate for this development milestone. Do not infer PostgreSQL certification from the presence of
-the driver or dialect implementation.
+PostgreSQL 16 is exercised by the current [Storage Matrix](../.github/workflows/storage-matrix.yml) together with MySQL 8.4. This is **automated acceptance coverage**, not certification of every PostgreSQL deployment or workload; verify the exact candidate and upgrade path before declaring production readiness.
 
 ## Development H2
 
@@ -58,7 +56,7 @@ Runtime metrics are process-local and exported through the RBAC-protected `/metr
 
 Distributed traces are also process-local until exported and do not add a JDBC tracing table. The optional OTLP/HTTP JSON exporter uses a bounded in-memory queue; collector headers are configuration-only secrets and are never written to the audit store or metric labels. Trace/span IDs and low-cardinality protocol/route/status attributes are exported, while user/gateway/task identifiers, request bodies, response bodies, credentials and target URLs are excluded by the core span sanitizer. Export failure never changes database or business-request semantics.
 
-Compliance audit records are durable in `clever_audit_trail`. JDBC provides bounded prepared-statement search by actor/action/resource/result/time and uses indexes on timestamp, actor+timestamp, resource+timestamp and action+timestamp. Audit context is recursively secret-redacted before append. Retention/archival is not automated yet and remains a release-hardening item for high-volume deployments.
+Compliance audit records are durable in `clever_audit_trail`. JDBC provides bounded prepared-statement search by actor/action/resource/result/time and uses indexes on timestamp, actor+timestamp, resource+timestamp and action+timestamp. Audit context is recursively secret-redacted before append. Optional scheduled bounded audit retention and per-destination archive-receipt fencing are implemented; see [operations](OPERATIONS.md). Do not enable deletion without reviewing the target archive policy.
 
 
 ## Federated Task runtime ordering
