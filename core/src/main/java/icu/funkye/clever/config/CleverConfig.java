@@ -311,8 +311,26 @@ public record CleverConfig(
     }
 
     private static boolean boolValue(String key, boolean fallback) {
-        String v = System.getenv(key);
-        return v == null || v.isBlank() ? fallback : Boolean.parseBoolean(v.trim());
+        return parseBooleanSetting(key, System.getenv(key), fallback);
+    }
+
+    /**
+     * Fail closed on operator typos. Boolean.parseBoolean("treu") silently
+     * returns false, which can turn CLEVER_AUTH_REQUIRED=true into unauthenticated
+     * access. Blank/unset values retain the existing documented default.
+     */
+    static boolean parseBooleanSetting(String key, String raw, boolean fallback) {
+        if (raw == null || raw.isBlank()) {
+            return fallback;
+        }
+        String value = raw.trim();
+        if ("true".equalsIgnoreCase(value)) {
+            return true;
+        }
+        if ("false".equalsIgnoreCase(value)) {
+            return false;
+        }
+        throw new IllegalArgumentException(key + " must be true or false");
     }
 
     private static Optional<Path> optionalPath(String key) {
@@ -322,7 +340,7 @@ public record CleverConfig(
     private static boolean boolValueAny(boolean fallback, String... keys) {
         for (String key : keys) {
             String value = System.getenv(key);
-            if (value != null && !value.isBlank()) return Boolean.parseBoolean(value.trim());
+            if (value != null && !value.isBlank()) return parseBooleanSetting(key, value, fallback);
         }
         return fallback;
     }
