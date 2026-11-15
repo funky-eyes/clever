@@ -5,6 +5,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
+import hashlib
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -85,6 +87,63 @@ class ThirdPartyInventoryTest(unittest.TestCase):
         self.assertIn("transitive-only", [entry["name"] for entry in result["maven"]["resolved_runtime"]])
         self.assertNotIn("junit", [entry["name"] for entry in result["maven"]["declared_direct"]])
         self.assertIn("maven_runtime_tree", result["sources_sha256"])
+
+    def make_original_maven_files(self):
+        repository = self.root / "m2"
+        for dep in self.tree_data["children"]:
+            for entry in [dep, *dep.get("children", [])]:
+                group, name, version = entry["groupId"], entry["artifactId"], entry["version"]
+                folder = repository.joinpath(*group.split("."), name, version)
+                folder.mkdir(parents=True, exist_ok=True)
+                pom = ("<project xmlns=\"http://maven.apache.org/POM/4.0.0\">"
+                       f"<groupId>{group}</groupId><artifactId>{name}</artifactId>"
+                       f"<version>{version}</version>"
+                       "<licenses><license><name>Apache-2.0</name></license></licenses>"
+                       "</project>")
+                (folder / f"{name}-{version}.pom").write_text(pom, encoding="utf-8")
+                classifier = entry.get("classifier", "")
+                jar = folder / f"{name}-{version}{('-' + classifier) if classifier else ''}.jar"
+                with zipfile.ZipFile(jar, "w") as archive:
+                    archive.writestr("META-INF/LICENSE.txt", f"source {name}")
+                    archive.writestr("data/file.txt", b"payload")
+        return repository
+
+    def test_original_maven_legal_evidence_binds_exact_resolved_inputs(self):
+        repo = self.make_original_maven_files()
+        report = generate(self.root, maven_tree=self.tree, require_runtime_tree=True,
+                          maven_repository=repo)
+        self.assertEqual(report, generate(self.root, maven_tree=self.tree,
+                                          require_runtime_tree=True, maven_repository=repo))
+        sources = report["maven"]["original_license_sources"]
+        self.assertEqual(len(sources), 3)
+        self.assertEqual(report["maven"]["original_license_source_counts"]["resolved_jars"], 3)
+        self.assertEqual(report["maven"]["original_license_source_counts"]["original_jar_legal_resources"], 3)
+        quic = next(x for x in sources if x["name"] == "netty-codec-native-quic")
+        self.assertEqual(quic["classifier"], "linux-x86_64")
+        self.assertEqual(quic["pom_direct_licenses"][0]["name"], "Apache-2.0")
+        self.assertEqual(quic["original_legal_resources"][0]["sha256"],
+                         hashlib.sha256(b"source netty-codec-native-quic").hexdigest())
+        self.assertIn("not inherited", report["coverage"]["java_original_sources"])
+
+    def test_original_maven_missing_pom_jar_or_mutated_source_fails_closed(self):
+        repo = self.make_original_maven_files()
+        folder = repo / "io/netty/netty-common/4.2.19.Final"
+        pom = folder / "netty-common-4.2.19.Final.pom"
+        jar = folder / "netty-common-4.2.19.Final.jar"
+        pom_bytes = pom.read_bytes()
+        jar_bytes = jar.read_bytes()
+        for target, content in ((pom, pom_bytes), (jar, jar_bytes)):
+            target.unlink()
+            with self.assertRaises(InventoryError):
+                generate(self.root, maven_tree=self.tree, maven_repository=repo)
+            target.write_bytes(content)
+        with zipfile.ZipFile(jar, "w") as archive:
+            archive.writestr("META-INF/LICENSE.txt", b"A")
+            archive.writestr("META-INF/LICENSE.txt", b"B")
+        with self.assertRaisesRegex(InventoryError, "Ambiguous original Maven"):
+            generate(self.root, maven_tree=self.tree, maven_repository=repo)
+        with self.assertRaisesRegex(InventoryError, "requires a resolved runtime tree"):
+            generate(self.root, maven_repository=repo)
 
     def test_missing_tree_explicitly_incomplete_and_release_mode_rejects(self):
         partial = generate(self.root)
