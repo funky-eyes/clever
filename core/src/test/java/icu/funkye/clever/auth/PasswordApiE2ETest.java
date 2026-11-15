@@ -15,6 +15,8 @@ import icu.funkye.clever.persistence.jdbc.JdbcSessionTokenStore;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
 import java.io.PrintWriter;
+import java.net.URI;
+import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.DriverManager;
@@ -74,6 +76,32 @@ class PasswordApiE2ETest {
     }
 
     @Test
+    void tamperedLocalSessionJwtCannotFallbackWhenOidcVerifierIsConfigured() throws Exception {
+        Fixture f = fixture();
+        String token = JSON.readTree(f.login.login(f.loginRequest(OLD)).body())
+                .path("access_token").asText();
+        assertThat(f.auth.authenticate(bearerRequest(token)).credentialType())
+                .isEqualTo(CredentialType.SESSION);
+        int signatureStart = token.lastIndexOf('.') + 1;
+        String signature = token.substring(signatureStart);
+        String tampered = token.substring(0, signatureStart)
+                + (signature.startsWith("A") ? "B" : "A") + signature.substring(1);
+
+        // A configured external verifier is present. A local HS256 failure must
+        // retain its local rejection without ever reaching the external JWKS.
+        OidcAuthenticator configuredOidc = new OidcAuthenticator(
+                "http://127.0.0.1:1/issuer", "clever-test-client",
+                URI.create("http://127.0.0.1:1/jwks"), Duration.ofMillis(100),
+                HttpClient.newHttpClient());
+        AuthService withOidc = new AuthService(CleverConfig.fromSystem(),
+                new LocalJwtService(Optional.of(JWT_SECRET)), new EmptyApiTokenStore(),
+                f.identities, new SessionTokenService(new JdbcSessionTokenStore(f.dataSource)),
+                null, configuredOidc);
+        assertThatThrownBy(() -> withOidc.authenticate(bearerRequest(tampered)))
+                .isInstanceOf(AuthenticationException.class);
+    }
+
+    @Test
     void configuredPasswordPolicyRejectsWeakReplacementWithoutMutatingCredential() throws Exception {
         PasswordPolicy strict = new PasswordPolicy(new PasswordPolicySettings(12, 128, true, true, true, true));
         Fixture f = fixture(strict);
@@ -120,7 +148,7 @@ class PasswordApiE2ETest {
                 System::currentTimeMillis, System::nanoTime, ignored -> { });
         PasswordApi passwords = new PasswordApi(auth, identities, new JdbcLocalCredentialStore(ds), protection, settings,
                 policy, System::currentTimeMillis, System::nanoTime, ignored -> { });
-        return new Fixture(identities, user, auth, login, passwords);
+        return new Fixture(ds, identities, user, auth, login, passwords);
     }
 
     private static String hash(String raw) {
@@ -155,7 +183,7 @@ class PasswordApiE2ETest {
         @Override public boolean revoke(String jti, String subject, boolean allSubjects, long revokedAt) { return false; }
     }
 
-    private record Fixture(JdbcIdentityStore identities, UserRecord user, AuthService auth, AuthApi login, PasswordApi passwords) {
+    private record Fixture(DataSource dataSource, JdbcIdentityStore identities, UserRecord user, AuthService auth, AuthApi login, PasswordApi passwords) {
         private GatewayRequest loginRequest(String password) {
             return PasswordApiE2ETest.loginRequest(user.username(), password);
         }
