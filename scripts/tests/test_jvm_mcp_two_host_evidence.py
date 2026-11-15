@@ -38,6 +38,7 @@ class TwoHostEvidenceContracts(unittest.TestCase):
             ([A, A, args[2], args[2]], True, 10, 2),
             ([A, B, args[3], args[2]], True, 10, 2),
             ([A, B, "localhost", args[3]], True, 10, 2),
+            (["https://localhost:8443/mcp", B, args[2], args[3]], True, 10, 2),
             (args, True, 1001, 2),
             (args, True, 10, 17),
             (args, True, 3, 4),
