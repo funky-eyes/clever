@@ -68,3 +68,19 @@ jobs:
           sh -n scripts/smoke-native.sh
       - name: Run full JVM suite on GraalVM 25
         run: mvn -B -ntp test
+      - name: Package JVM JAR and verify embedded project legal bytes
+        run: |
+          mvn -B -ntp -DskipTests package
+          python3 - <<'PY'
+          from pathlib import Path
+          import sys
+          from zipfile import ZipFile
+          sys.path.insert(0, "scripts")
+          from verify_jvm_release_artifacts import verify_embedded_project_legal
+          jars = list(Path("core/target").glob("clever-core-*.jar"))
+          if len(jars) != 1:
+              raise SystemExit("Expected exactly one shaded Clever JVM JAR")
+          with ZipFile(jars[0]) as jar:
+              verify_embedded_project_legal(jar, Path("."))
+          print("Shaded JVM LICENSE/NOTICE match committed sources")
+          PY

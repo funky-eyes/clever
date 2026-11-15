@@ -138,6 +138,12 @@ rather than duplicates the raw-payload protocol run. After each full
 acceptance, the archives and released SHA-256 manifests are verified again.
 
 
+**Standalone JVM JAR legal files:** The shaded JAR carries
+project-owned `META-INF/clever/LICENSE` and `META-INF/clever/NOTICE`
+byte-identical to the root source files. Maven Shade also aggregates
+conventional upstream `META-INF/NOTICE.TXT` inputs where present, but
+that mechanism does **not** cover every third-party dependency notice.
+
 **Apache-2.0 licensing and redistribution:** Clever ships its own
 [Apache License 2.0](../LICENSE) and [NOTICE](../NOTICE), following ASF-style
 source/NOTICE layout without claiming ASF membership. Both are included
