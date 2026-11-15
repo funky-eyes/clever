@@ -230,7 +230,39 @@ class PostgreSQLJDBCRelicensingGuardTest(unittest.TestCase):
         self.assertIn("<resource>META-INF/clever/" + name + "</resource>", core)
         self.assertIn("<file>${project.basedir}/../" + name + "</file>", core)
         self.assertIn(name, (root / "NOTICE").read_text())
-        self.assertIn(name, (root / "distribution/package.py").read_text())
+        package_source = (root / "distribution/package.py").read_text()
+        self.assertIn("LICENSES/third-party/", package_source)
+        self.assertIn("postgresql-42.7.13.txt", package_source)
+
+
+class MITBinaryAttributionGuardTest(unittest.TestCase):
+    def test_mit_upstream_license_blobs_are_versioned_and_embedded(self):
+        root = Path(__file__).resolve().parents[2]
+        source_files = (
+            # https://github.com/typetools/checker-framework/blob/checker-framework-3.55.1/checker-qual/LICENSE.txt
+            ("checker-qual-3.55.1.txt", "9837c6b69fdabbf2aa312faf980aaa5610234618",
+             b"Checker Framework qualifiers"),
+            # https://github.com/qos-ch/slf4j/blob/v_2.0.17/LICENSE.txt
+            ("slf4j-api-2.0.17.txt", "1a3d053237bec66cfaee6cd674f0678a7f7d5aa2",
+             b"QOS.ch"),
+        )
+        core = (root / "core/pom.xml").read_text()
+        notice = (root / "NOTICE").read_text()
+        archive_source = (root / "distribution/package.py").read_text()
+        for filename, upstream_git_blob, copyright_marker in source_files:
+            with self.subTest(filename=filename):
+                name = "LICENSES/third-party/" + filename
+                content = (root / name).read_bytes()
+                blob = b"blob " + str(len(content)).encode("ascii") + b"\x00" + content
+                self.assertEqual(hashlib.sha1(blob).hexdigest(), upstream_git_blob)
+                self.assertIn(b"Permission is hereby granted", content)
+                self.assertIn(copyright_marker, content)
+                self.assertIn("<resource>META-INF/clever/" + name + "</resource>", core)
+                self.assertIn("<file>${project.basedir}/../" + name + "</file>", core)
+                self.assertIn(name, notice)
+                self.assertIn(filename, archive_source)
+        self.assertIn("<slf4j.version>2.0.17</slf4j.version>",
+                      (root / "pom.xml").read_text())
 
 
 class LegalWorkflowContractTest(unittest.TestCase):

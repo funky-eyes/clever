@@ -166,7 +166,13 @@ under `META-INF/clever/` and included in both JVM and AOT distribution
 archives. Tests bind its upstream Git blob and the exact source/JAR/archive
 bytes to the frozen dependency version. This independent third-party license
 is **not** relicensed under Clever's Apache-2.0 AND Anti-996 terms, and this
-single-file fix does not clear all other dependency obligations.
+limited curated-license retention does not clear all other dependency
+obligations. Checker Qual 3.55.1 and SLF4J API 2.0.17 also require retention
+of their independent MIT copyright and license conditions; exact upstream
+Git-tag texts are kept at `LICENSES/third-party/checker-qual-3.55.1.txt`
+and `LICENSES/third-party/slf4j-api-2.0.17.txt`, embedded into the JVM JAR
+and included in both distribution formats. This does not establish that all
+gRPC/Jackson/native/GUI components or GPL/MySQL grants are satisfied.
 
 **Still required:** maintainers must inspect actual Maven POM license
 files and binary/resource attributions, the real frontend Vite bundle and any
