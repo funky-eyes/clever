@@ -14,23 +14,25 @@ from verify_release_artifacts import EvidenceError, jar_main_class, read_manifes
 from verify_console_assets import AssetError, extract_assets
 
 EXPECTED_ANTD = "6.6.5"
-PROJECT_LEGAL_ENTRIES = ("LICENSE", "NOTICE")
+PROJECT_LEGAL_ENTRIES = ("LICENSE", "NOTICE", "LICENSES/Apache-2.0.txt", "LICENSES/Anti-996-1.0.txt")
+THIRD_PARTY_LEGAL_ENTRIES = ("LICENSES/third-party/postgresql-42.7.13.txt",)
 MAX_PROJECT_LEGAL_BYTES = 2 * 1024 * 1024
 
 
 def verify_embedded_project_legal(jar: zipfile.ZipFile, root: Path) -> None:
     """The independently downloadable shaded JAR must carry Clever legal bytes."""
     entries = jar.infolist()
-    for name in PROJECT_LEGAL_ENTRIES:
+    for name in (*PROJECT_LEGAL_ENTRIES, *THIRD_PARTY_LEGAL_ENTRIES):
+        qualifier = "third-party" if name in THIRD_PARTY_LEGAL_ENTRIES else "project"
         source = root / name
         if source.is_symlink() or not source.is_file() or source.stat().st_size > MAX_PROJECT_LEGAL_BYTES:
-            raise EvidenceError("Missing or unsafe project legal source: " + name)
+            raise EvidenceError("Missing or unsafe " + qualifier + " legal source: " + name)
         target = "META-INF/clever/" + name
         matches = [info for info in entries if info.filename == target and not info.is_dir()]
         if len(matches) != 1 or matches[0].file_size > MAX_PROJECT_LEGAL_BYTES:
-            raise EvidenceError("JVM shaded JAR missing or ambiguous project " + name)
+            raise EvidenceError("JVM shaded JAR missing or ambiguous " + qualifier + " " + name)
         if jar.read(matches[0]) != source.read_bytes():
-            raise EvidenceError("JVM shaded JAR project " + name + " differs from source")
+            raise EvidenceError("JVM shaded JAR " + qualifier + " " + name + " differs from source")
 
 
 def verify_jvm_artifacts(directory: Path, *, sha: str, tree: str, version: str,
