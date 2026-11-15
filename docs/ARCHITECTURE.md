@@ -36,7 +36,9 @@ OpenAPI imports create executable Local REST Tools with request/response limits,
 
 ## Persistence, ordering and telemetry
 
-Provider interfaces decouple the protocol core from JDBC stores. MySQL is a primary target; PostgreSQL is covered by the current CI matrix; H2 is a development convenience. No Redis runtime contract. Configuration import/export uses an encrypted portable secret envelope; imported owners and team scopes are *not* trusted as authority.
+Provider interfaces decouple the protocol core from JDBC stores. PostgreSQL is the primary JVM GA deployment target; MySQL remains an optional
+externally provisioned JDBC backend with its driver loaded from operator-only
+`libs/`, and H2 is a development convenience. No Redis runtime contract. Configuration import/export uses an encrypted portable secret envelope; imported owners and team scopes are *not* trusted as authority.
 
 Outbox → journal publication preserves the existing database fence/lock order and durable cursor/Task version boundaries. See [storage ordering](STORAGE.md) and [outbox decision gate](NOTIFICATION_OUTBOX_PERFORMANCE.md).
 
