@@ -54,7 +54,9 @@ malformed auth and DCR values against the *packaged* application entrypoint.
 1. Migrate the existing management console fully to Ant Design **6.6.5**.
 2. Commit the npm-generated `console/src/main/frontend/package-lock.json` and switch Maven's frontend install to `npm ci`. Verify a clean install with the exact Node/npm toolchain.
 3. Require both automatic jobs green on one exact SHA: `GraalVM 25 JVM and Native Static Checks` and `Storage Matrix`.
-4. Inspect **real runtime logs**, not just green workflow headings: MySQL 8.4/PostgreSQL, packaged GraalVM 25 `java -jar`, Netty QUIC/JNI, TLS + ALPN `h3`, HTTP/3 authenticated/anonymous behavior, JWT revocation, Local/Federated MCP and OpenAPI Tool calls.
+4. Inspect **real runtime logs**, not just green workflow headings: MySQL 8.4/PostgreSQL, packaged GraalVM 25 `bin/clever` (empty-`libs/`
+PostgreSQL via `java -jar`, user-supplied MySQL driver via validated classpath),
+Netty QUIC/JNI, TLS + ALPN `h3`, HTTP/3 authenticated/anonymous behavior, JWT revocation, Local/Federated MCP and OpenAPI Tool calls.
 5. Finish and document release-grade upgrade, restart/recovery, failure-mode and configuration compatibility checks.
 
 ## Freeze the version
