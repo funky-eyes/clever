@@ -45,4 +45,4 @@ java -jar core/target/clever-core-0.3.41.jar
 
 [배포 패키지 가이드](distribution/README.md)에 JVM 및 Native Image 아카이브 구조와 정확한 릴리스 후보의 검증 방법이 설명되어 있습니다. [한국어 운영 가이드](docs/guide/ko-KR/README.md)를 이용할 수 있으며, 운영 가이드는 영어, 중국어 간체/번체, 일본어로도 제공됩니다. 관리 콘솔 UI는 중국어 간체와 영어만 지원합니다.
 
-Clever는 [Apache License 2.0](LICENSE)로 배포되는 독립 프로젝트이며 자체 [NOTICE](NOTICE)를 제공합니다. 포함된 외부 의존성의 라이선스 및 저작자 표시 의무는 그대로 유지됩니다. [서드파티 릴리스 무결성](docs/GA_RELEASE_LEGAL_GATE.md)을 확인하세요.
+Clever 자체 저작물에는 [Apache License 2.0](LICENSES/Apache-2.0.txt) **AND** [Anti-996 License 1.0 (Draft)](LICENSES/Anti-996-1.0.txt)이 **동시에 적용**됩니다. 둘 중 하나를 선택하는 OR 방식이 아닙니다. [LICENSE](LICENSE), [NOTICE](NOTICE), [라이선스 정책](docs/LICENSE_POLICY.md) 및 [서드파티 배포 무결성](docs/GA_RELEASE_LEGAL_GATE.md)을 참고하세요. 외부 의존성에는 각각의 라이선스가 유지됩니다.

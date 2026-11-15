@@ -45,4 +45,4 @@ For contributor/agent constraints see [AGENTS.md](AGENTS.md). Release candidates
 
 The [distribution guide](distribution/README.md) describes the JVM and Native Image archive layouts and the checks applied to exact release candidates. The [operator guide](docs/guide/README.md) is available in five languages; the management console supports Chinese and English.
 
-Clever is an independent project distributed under the [Apache License 2.0](LICENSE), with its own [NOTICE](NOTICE). Bundled dependencies retain their own license and attribution requirements; see [third-party release integrity](docs/GA_RELEASE_LEGAL_GATE.md).
+Clever-owned material is licensed under **both** [Apache License 2.0](LICENSES/Apache-2.0.txt) **AND** the [Anti-996 License 1.0 (Draft)](LICENSES/Anti-996-1.0.txt); compliance with both is required, not a license choice. See [LICENSE](LICENSE), [NOTICE](NOTICE), [licensing policy](docs/LICENSE_POLICY.md) and [third-party release integrity](docs/GA_RELEASE_LEGAL_GATE.md). Third-party dependencies retain their own terms.

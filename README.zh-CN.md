@@ -45,4 +45,4 @@ java -jar core/target/clever-core-0.3.41.jar
 
 [发行包指南](distribution/README.md)说明 JVM 与 Native Image 的压缩包结构及精确候选产物的校验方式。[中文部署与使用指南](docs/guide/zh-CN/README.md)已提供，操作指南另有英文、繁体中文、日文和韩文版本；管理控制台 UI 目前只支持简体中文和英文。
 
-Clever 是独立项目，采用 [Apache License 2.0](LICENSE) 许可，并维护自身的 [NOTICE](NOTICE)。捆绑依赖仍需保留各自的许可证和署名要求；参见[第三方发布完整性要求](docs/GA_RELEASE_LEGAL_GATE.md)。
+Clever 自有代码同时适用 [Apache License 2.0](LICENSES/Apache-2.0.txt) **AND** [Anti-996 License 1.0（草案）](LICENSES/Anti-996-1.0.txt)，**必须同时遵守两份条款，并非二选一**。详见 [LICENSE](LICENSE)、[NOTICE](NOTICE)、[授权政策](docs/LICENSE_POLICY.md)和[第三方发布完整性要求](docs/GA_RELEASE_LEGAL_GATE.md)。第三方依赖仍按各自许可证授权。

@@ -4,6 +4,8 @@
 
 **프로젝트 개요:** [README](../README.ko-KR.md).
 
+**라이선스:** [Apache-2.0 AND Anti-996](LICENSE_POLICY.md) — Clever 자체 저작물에는 두 조건이 모두 적용됩니다. [LICENSE](../LICENSE) 참고.
+
 이 페이지는 현재 프로젝트 문서의 **단일 탐색 진입점**입니다. 저장소 루트에는 유지보수하는 Markdown 진입점으로 `README.md`, `README.<locale>.md` 번역 및 `AGENTS.md`를 둡니다. 과거 일별 개발 메모, 작업 트리 복구 목록 및 패치 덤프는 [개발 기록 보관소](archive/development-history.md)에 요약했으며 현재 기술 명세가 아닙니다.
 
 ## 권장 읽기 순서

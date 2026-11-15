@@ -1,15 +1,27 @@
-# ASF-style Apache-2.0 release license and NOTICE checks
+# Project license, NOTICE and exact-archive integrity checks
 
-Clever is an **independent** project, not an ASF project. The project
-maintainers chose Apache License 2.0 and committed the unmodified standard
-terms to [LICENSE](../LICENSE), with Clever attribution and project independence
-in [NOTICE](../NOTICE). **ASF PMC votes, ASF trademark approvals and an
-external legal-department sign-off are not Clever release requirements.**
+Clever is an independent project, not an ASF project. Project-owned
+material uses the conjunctive expression `Apache-2.0 AND
+LicenseRef-Anti-996-1.0`, declared in [LICENSE](../LICENSE) and
+[NOTICE](../NOTICE). **Both terms apply together.** See
+[licensing policy](LICENSE_POLICY.md) and the complete
+[Apache-2.0](../LICENSES/Apache-2.0.txt) /
+[Anti-996](../LICENSES/Anti-996-1.0.txt) texts.
+
+The repository is private and not a declared GA release.
+No ASF PMC vote, ASF trademark approval or external legal-department
+sign-off is a technical requirement. Distribution still requires
+license authority and preservation of third-party notices.
 
 ## Release archive byte-integrity gate
 
 The checked-out source is authoritative: the final canonical Git tree
-contains `LICENSE` and `NOTICE`. JVM and Native RC workflows invoke
+contains `LICENSE`, `NOTICE` and both complete license texts under
+`LICENSES/`. The JVM/AOT packager includes all four files, and the
+release-byte verifier checks both root files **and**, for an AND-declared
+source tree, the two complete texts. It rejects missing or changed
+terms but cannot resolve copyright ownership or third-party licensing.
+JVM and Native RC workflows invoke
 `scripts/verify_release_legal.py --release-grade` without any approval
 environment variables. The verifier requires each archived LICENSE/NOTICE
 to match the checked-out source byte-for-byte and emits SHA-256 digests for

@@ -4,6 +4,8 @@
 
 **项目概览：** [README](../README.zh-CN.md)。
 
+**授权方式：** [Apache-2.0 AND Anti-996](LICENSE_POLICY.md) — Clever 自有代码必须同时遵守两份许可；参见 [LICENSE](../LICENSE)。
+
 这里是当前项目文档的**统一导航入口**。仓库根目录只保留 `README.md`、其 `README.<locale>.md` 译本及 `AGENTS.md` 等持续维护的 Markdown 入口。旧的每日开发记录、工作树恢复清单和补丁转储已经摘要归档到[开发历史](archive/development-history.md)，不作为当前技术规范。
 
 ## 建议阅读顺序

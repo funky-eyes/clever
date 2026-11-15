@@ -45,4 +45,4 @@ java -jar core/target/clever-core-0.3.41.jar
 
 [配布ガイド](distribution/README.md)には JVM と Native Image のアーカイブ構成、および正確なリリース候補の検証方法が記載されています。[日本語運用ガイド](docs/guide/ja-JP/README.md)を利用できます。運用ガイドは英語、簡体字／繁体字中国語、韓国語にも対応しています。管理コンソールの UI は簡体字中国語と英語のみをサポートします。
 
-Clever は独立したプロジェクトとして [Apache License 2.0](LICENSE) の下で配布され、独自の [NOTICE](NOTICE) を提供します。同梱した依存ライブラリそれぞれのライセンスと表示義務は引き続き適用されます。[サードパーティのリリース整合性](docs/GA_RELEASE_LEGAL_GATE.md)を参照してください。
+Clever が権利を持つコードには [Apache License 2.0](LICENSES/Apache-2.0.txt) **AND** [Anti-996 License 1.0（草案）](LICENSES/Anti-996-1.0.txt) の**両方の条件が同時に適用**されます。どちらか一方を選べる OR 方式ではありません。[LICENSE](LICENSE)、[NOTICE](NOTICE)、[ライセンス方針](docs/LICENSE_POLICY.md)、[サードパーティのリリース整合性](docs/GA_RELEASE_LEGAL_GATE.md)をご確認ください。外部依存ライブラリは個別のライセンスに従います。

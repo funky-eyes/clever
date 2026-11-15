@@ -4,6 +4,8 @@
 
 **Project overview:** [README](../README.md).
 
+**Licensing:** [Apache-2.0 AND Anti-996 policy](LICENSE_POLICY.md) — both terms apply to Clever-owned work; see [LICENSE](../LICENSE).
+
 This is the **single navigation entry point** for active project documentation. The repository root keeps `README.md`, its `README.<locale>.md` translations and `AGENTS.md` as maintained Markdown entry points. Old daily development notes, recovered-worktree inventories and patch dumps are summarized in [the historical archive](archive/development-history.md), not treated as current specifications.
 
 ## Read in this order

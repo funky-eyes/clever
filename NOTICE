@@ -1,13 +1,18 @@
 Clever
 Copyright 2026 Clever contributors
 
-Clever is an independent open-source project distributed under the
-Apache License, Version 2.0. See the root LICENSE file.
+Project-owned Clever material:
+SPDX-License-Identifier: Apache-2.0 AND LicenseRef-Anti-996-1.0
 
-Clever is not an Apache Software Foundation project. References to
-Apache projects and Apache release conventions do not imply ASF
-ownership, sponsorship, or endorsement.
+Both the Apache License 2.0 and "Anti 996" License Version 1.0 (Draft)
+apply simultaneously; neither is an alternative to the other.
+See LICENSE and the complete texts in LICENSES/Apache-2.0.txt and
+LICENSES/Anti-996-1.0.txt.
 
-Third-party components retain their own copyrights and licenses.
-Their license texts and legally required attribution notices must be
-preserved when those components are included in redistribution.
+Clever is an independent software project, not an Apache Software
+Foundation project. References to Apache projects and ASF release
+conventions do not imply ASF ownership, sponsorship or endorsement.
+
+Third-party dependencies are not relicensed by this declaration.
+Preserve their separate copyright notices, license terms and
+redistribution requirements in source and binary releases.

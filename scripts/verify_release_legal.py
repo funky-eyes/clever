@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Fail-closed checks for Apache-2.0 LICENSE/NOTICE source-to-archive integrity.
+"""Fail-closed checks for project LICENSE/NOTICE source-to-archive integrity.
 
-The project maintainers select the upstream license by committing the exact
-LICENSE and NOTICE bytes. An independent external legal sign-off is not a
+The project maintainers select the conjunctive terms by committing the exact
+LICENSE and NOTICE bytes plus both complete texts referenced by LICENSE. An independent external legal sign-off is not a
 technical prerequisite. Third-party license/NOTICE compliance is separate.
 Optional expected digests can still pin reviewed bytes when supplied.
 """
@@ -20,6 +20,8 @@ import zipfile
 
 MAX_LEGAL_BYTES = 2 * 1024 * 1024
 DOC_NAMES = ("LICENSE", "NOTICE")
+AND_EXPRESSION = b"SPDX-License-Identifier: Apache-2.0 AND LicenseRef-Anti-996-1.0"
+AND_FILES = ("LICENSES/Apache-2.0.txt", "LICENSES/Anti-996-1.0.txt")
 SHA256_PATTERN = re.compile(r"^[0-9a-fA-F]{64}$")
 OBVIOUS_PLACEHOLDER = re.compile(
     r"(?im)^\s*(?:TODO\b|TBD\b|PLACEHOLDER\b|INSERT\s+(?:LEGAL|LICENSE|NOTICE|COPYRIGHT)\b|"
@@ -72,6 +74,15 @@ def checked_root_docs(root: Path) -> dict[str, bytes]:
             raise VerificationError(f"{name}: too large")
         output[name] = path.read_bytes()
         checked_document(output[name], name)
+    if AND_EXPRESSION in output["LICENSE"]:
+        for name in AND_FILES:
+            path = root / name
+            if path.is_symlink() or not path.is_file():
+                raise VerificationError(f"{name}: missing, symlink, or not a regular file")
+            if path.stat().st_size > MAX_LEGAL_BYTES:
+                raise VerificationError(f"{name}: too large")
+            output[name] = path.read_bytes()
+            checked_document(output[name], name)
     return output
 
 
@@ -91,6 +102,9 @@ def legal_entry(parts: tuple[str, ...]) -> str | None:
     # Distribution docs may be at archive root or in a single package directory.
     if parts[-1] in DOC_NAMES and len(parts) in (1, 2):
         return parts[-1]
+    if (len(parts) in (2, 3) and parts[-2] == "LICENSES"
+            and "/".join(parts[-2:]) in AND_FILES):
+        return "/".join(parts[-2:])
     return None
 
 
@@ -122,7 +136,7 @@ def docs_from_zip(path: Path) -> dict[str, bytes]:
                 continue
             if name in found:
                 raise VerificationError(f"{path.name}: duplicate {name}")
-            roots[name] = parts[0] if len(parts) == 2 else ""
+            roots[name] = parts[0] if (len(parts) == 3 or (len(parts) == 2 and name in DOC_NAMES)) else ""
             if info.file_size > MAX_LEGAL_BYTES:
                 raise VerificationError(f"{path.name}: {name} exceeds max size")
             with archive.open(info) as stream:
@@ -155,7 +169,7 @@ def docs_from_tar(path: Path) -> dict[str, bytes]:
                 continue
             if name in found:
                 raise VerificationError(f"{path.name}: duplicate {name}")
-            roots[name] = parts[0] if len(parts) == 2 else ""
+            roots[name] = parts[0] if (len(parts) == 3 or (len(parts) == 2 and name in DOC_NAMES)) else ""
             if info.size > MAX_LEGAL_BYTES:
                 raise VerificationError(f"{path.name}: {name} exceeds max size")
             stream = archive.extractfile(info)
@@ -198,17 +212,18 @@ def verify(root: Path, archives: list[Path], approved: dict[str, str], release_g
     results = []
     for archive in archives:
         packaged = docs_from_archive(archive)
-        if set(packaged) != set(DOC_NAMES):
-            raise VerificationError(f"{archive.name}: missing root-level legal docs: "
-                                    f"{sorted(set(DOC_NAMES) - set(packaged))}")
-        for name in DOC_NAMES:
+        expected = set(docs)
+        if set(packaged) != expected:
+            raise VerificationError(f"{archive.name}: missing root-level legal docs or conjunctive terms: "
+                                    f"{sorted(expected - set(packaged))}")
+        for name in docs:
             checked_document(packaged[name], name)
             if packaged[name] != docs[name]:
                 raise VerificationError(f"{archive.name}: {name} differs byte-for-byte from repository")
         results.append({"path": str(archive), "sha256": digest_file(archive), "legal_docs_match": True})
     return {"verdict": "PACKAGE_CONSISTENCY_PASS", "release_grade": release_grade,
             "legal_review": "source/archive integrity verified; third-party attribution audit is separate",
-            "legal_sha256": {name: digest(docs[name]) for name in DOC_NAMES},
+            "legal_sha256": {name: digest(docs[name]) for name in docs},
             "archives": results}
 
 

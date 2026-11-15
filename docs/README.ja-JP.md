@@ -4,6 +4,8 @@
 
 **プロジェクト概要：** [README](../README.ja-JP.md)。
 
+**ライセンス：** [Apache-2.0 AND Anti-996](LICENSE_POLICY.md) — Clever が権利を持つ著作物には両方の条件が適用されます。[LICENSE](../LICENSE) を参照。
+
 本ページは、現在のプロジェクトドキュメントへの**単一のナビゲーション入口**です。リポジトリのルートで継続管理する Markdown の入口は `README.md`、各 `README.<locale>.md` 訳、`AGENTS.md` です。過去の日次開発メモ、作業ツリーの復元一覧、パッチの記録は[開発履歴アーカイブ](archive/development-history.md)に要約し、現在の技術仕様とは扱いません。
 
 ## 推奨する閲覧順

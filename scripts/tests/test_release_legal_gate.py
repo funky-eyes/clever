@@ -146,25 +146,69 @@ class ReleaseLegalGateTest(unittest.TestCase):
         with self.assertRaisesRegex(VerificationError, "non-regular"):
             verify(self.root, [path], self.approved, True)
 
+    def test_and_license_requires_both_full_texts_in_every_release_archive(self):
+        expression = "SPDX-License-Identifier: Apache-2.0 AND LicenseRef-Anti-996-1.0"
+        declaration = (LICENSE.decode() + "\n" + expression + "\n").encode()
+        (self.root / "LICENSE").write_bytes(declaration)
+        folder = self.root / "LICENSES"
+        folder.mkdir()
+        extras = {
+            "LICENSES/Apache-2.0.txt": b"Apache License example\n" * 12,
+            "LICENSES/Anti-996-1.0.txt": b"Anti-996 example\n" * 12,
+        }
+        for name, content in extras.items():
+            (self.root / name).write_bytes(content)
+        archive = self.root / "conjunctive.zip"
+        with zipfile.ZipFile(archive, "w") as payload:
+            payload.writestr("clever/LICENSE", declaration)
+            payload.writestr("clever/NOTICE", NOTICE)
+            payload.writestr("clever/LICENSES/Apache-2.0.txt",
+                             extras["LICENSES/Apache-2.0.txt"])
+        with self.assertRaisesRegex(VerificationError, "Anti-996-1.0.txt"):
+            verify(self.root, [archive], {}, True)
+        with zipfile.ZipFile(archive, "a") as payload:
+            payload.writestr("clever/LICENSES/Anti-996-1.0.txt",
+                             extras["LICENSES/Anti-996-1.0.txt"])
+        result = verify(self.root, [archive], {}, True)
+        self.assertEqual(result["verdict"], "PACKAGE_CONSISTENCY_PASS")
+        self.assertIn("LICENSES/Anti-996-1.0.txt", result["legal_sha256"])
+        (self.root / "LICENSES/Anti-996-1.0.txt").unlink()
+        with self.assertRaisesRegex(VerificationError, "Anti-996-1.0.txt"):
+            verify(self.root, [archive], {}, True)
 
-class ProjectApacheLicenseContractTest(unittest.TestCase):
-    def test_project_uses_full_apache2_license_and_independent_notice(self):
+
+class ProjectConjunctiveLicenseContractTest(unittest.TestCase):
+    def test_project_license_binds_both_complete_terms(self):
         repo = Path(__file__).resolve().parents[2]
-        license_text = (repo / "LICENSE").read_text()
-        notice_text = (repo / "NOTICE").read_text()
-        pom_text = (repo / "pom.xml").read_text()
-        self.assertGreater(len(license_text), 11000)
-        self.assertIn("Apache License", license_text)
-        self.assertIn("Version 2.0, January 2004", license_text)
-        self.assertIn("TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION",
-                      license_text)
-        self.assertIn("APPENDIX: How to apply the Apache License to your work.",
-                      license_text)
-        self.assertIn("Clever", notice_text)
-        self.assertIn("Copyright 2026 Clever contributors", notice_text)
-        self.assertIn("not an Apache Software Foundation project", notice_text)
-        self.assertNotIn("Copyright 2026 The Apache Software Foundation", notice_text)
-        self.assertIn("<name>Apache License, Version 2.0</name>", pom_text)
+        declaration = (repo / "LICENSE").read_text()
+        apache = (repo / "LICENSES" / "Apache-2.0.txt").read_text()
+        anti = (repo / "LICENSES" / "Anti-996-1.0.txt").read_text()
+        notice = (repo / "NOTICE").read_text()
+        pom = (repo / "pom.xml").read_text()
+        core_pom = (repo / "core" / "pom.xml").read_text()
+        expression = "Apache-2.0 AND LicenseRef-Anti-996-1.0"
+
+        self.assertIn("SPDX-License-Identifier: " + expression, declaration)
+        self.assertIn("This is NOT a dual-license OR choice.", declaration)
+        self.assertIn("LICENSES/Apache-2.0.txt", declaration)
+        self.assertIn("LICENSES/Anti-996-1.0.txt", declaration)
+        self.assertGreater(len(apache), 11000)
+        self.assertIn("Apache License", apache)
+        self.assertIn("Version 2.0, January 2004", apache)
+        self.assertIn("TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION", apache)
+        self.assertIn('"Anti 996" License Version 1.0 (Draft)', anti)
+        self.assertIn("strictly comply with all", anti)
+        self.assertIn("shall not induce, suggest or force", anti)
+        self.assertIn("Core International Labor Standards", anti)
+        self.assertNotIn("<year>", anti)
+        self.assertNotIn("<copyright holders>", anti)
+        self.assertIn("Copyright 2026 Clever contributors", notice)
+        self.assertIn("SPDX-License-Identifier: " + expression, notice)
+        self.assertIn("not an Apache Software", notice)
+        self.assertIn("<name>" + expression + "</name>", pom)
+        for name in ("Apache-2.0.txt", "Anti-996-1.0.txt"):
+            self.assertIn("<resource>META-INF/clever/LICENSES/" + name + "</resource>",
+                          core_pom)
 
 
 class LegalWorkflowContractTest(unittest.TestCase):

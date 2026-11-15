@@ -1,0 +1,67 @@
+# Clever licensing policy
+
+**Current repository state:** private development repository, not a declared GA
+release. This file defines the project-owned work's intended cumulative license
+terms; it does **not** claim a publicly released GA package.
+
+## License expression
+
+`Apache-2.0 AND LicenseRef-Anti-996-1.0`
+
+For project-owned Clever material, users must satisfy **both** sets of license
+conditions; this is **not** `Apache-2.0 OR LicenseRef-Anti-996-1.0` or a menu
+of alternative licenses. The root [LICENSE](../LICENSE) is the declaration.
+Both full license texts are part of it:
+
+- [Apache License 2.0](../LICENSES/Apache-2.0.txt) — complete standard text.
+- [Anti 996 License Version 1.0 (Draft)](../LICENSES/Anti-996-1.0.txt) —
+  official [996.ICU](https://github.com/996icu/996.ICU/blob/master/LICENSE)
+  text with the Clever contributors copyright notice.
+
+The non-standard SPDX `LicenseRef-Anti-996-1.0` denotes the second text; it
+is **not** represented as an OSI-approved SPDX-listed license. The AND
+expression is also stated in [NOTICE](../NOTICE) and project Maven metadata.
+If any downstream license scanner cannot represent the AND expression,
+the root declaration and both complete texts are authoritative.
+
+## What Anti-996 means
+
+The Anti-996 draft adds conditions related to compliance with applicable
+employment and labor law and respect for employee/contractor rights. It does
+**not** automatically block a company name, detect employment practices, or
+guarantee that any specific 996 employer cannot use Clever. Application and
+enforceability depend on actual conduct and governing law.
+
+Because Anti-996 imposes user-conduct-related restrictions, a release under
+this combined expression should **not** be advertised as OSI open source or as
+an unqualified Apache-2.0-only project.
+
+## Scope and existing permissions
+
+- The AND declaration concerns only Clever material that its relevant
+  copyright holders are authorized to license under these terms.
+- Third-party dependencies, copied code and vendored assets keep their
+  independent licenses, copyrights and attribution obligations. The AND
+  declaration cannot override third-party rights or automatically relicense
+  work whose copyright owner did not grant those rights.
+- No public GA release is claimed. If an older version or other material was
+  **actually supplied** with an Apache-2.0 grant to a recipient, that prior
+  grant is not withdrawn by editing this repository. Being private and
+  not yet GA does not by itself prove whether such grants were made.
+
+Project maintainers should establish ownership/licensing authority for any
+incorporated contribution. No ASF vote or invented external approval workflow
+is needed to make an authorized project's licensing decision.
+
+## Build and distribution invariants
+
+The repository carries `LICENSE`, `NOTICE`, and both full texts in
+`LICENSES/`. The shaded JVM JAR embeds all four under `META-INF/clever/`.
+The JVM and AOT distribution archives carry the root files and both license
+texts. The deterministic package verifier and release legal-byte verifier
+reject missing, extra or altered required terms; they cannot certify
+labor-law compliance, copyright ownership or enforceability.
+
+Any change to these license documents changes the release candidate source
+tree and requires newly built **exact-SHA** JVM/Native artifacts. Do not
+reuse prior Draft assets as evidence for a new license.
