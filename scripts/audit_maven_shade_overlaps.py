@@ -226,7 +226,7 @@ def reconcile_original_license_sources(groups: list[dict], inventory: Path,
     """
     if (inventory.is_symlink() or not inventory.is_file()
             or inventory.stat().st_size > MAX_INVENTORY_BYTES):
-        raise ShadeEvidenceError("Missing or oversized original Maven license inventory")
+        raise ShadeEvidenceError("Missing, symlinked, or oversized original Maven license inventory")
     try:
         data = json.loads(inventory.read_text(encoding="utf-8"))
     except (UnicodeError, ValueError) as exc:
