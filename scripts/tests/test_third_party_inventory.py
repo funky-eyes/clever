@@ -230,6 +230,7 @@ class ReleaseInventoryWorkflowTest(unittest.TestCase):
                 self.assertIn("-Dscope=runtime -DoutputType=json", source)
                 self.assertIn("scripts/build_third_party_inventory.py", source)
                 self.assertIn("--require-runtime-tree", source)
+                self.assertIn("--maven-repository \"$HOME/.m2/repository\"", source)
                 self.assertNotIn("continue-on-error", source)
                 self.assertLess(source.index("name: Inventory third-party release dependencies"),
                                 source.index("name: Package JVM release artifact"))
