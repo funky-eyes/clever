@@ -320,6 +320,68 @@ jobs:
             --jar "$jar" \
             --launcher "$RUNNER_TEMP/clever-$EXPECTED_VERSION-jvm-linux-amd64/bin/clever" \
             --log "${{ runner.temp }}/clever-mysql-backup-restore.log"
+      # PostgreSQL-first GA: exercise the same frozen JVM candidate using
+      # authenticated MCP, then a logical restore into a *different* database.
+      # The Native RC shuts down PostgreSQL; only JVM-first RC runs this gate.
+      - name: Smoke packaged JVM artifact on real PostgreSQL
+        env:
+          EXPECTED_VERSION: ${{ steps.candidate.outputs.version }}
+          CLEVER_SMOKE_RUNTIME: jvm
+          CLEVER_SMOKE_DISTRIBUTION: 'true'
+          CLEVER_SMOKE_DURATION_SECONDS: '90'
+          CLEVER_PORT: '18080'
+          CLEVER_SMOKE_BASE_URL: https://127.0.0.1:18080
+          CLEVER_DB_DIALECT: postgresql
+          CLEVER_DB_URL: jdbc:postgresql://127.0.0.1:5432/clever_release_pg
+          CLEVER_DB_USER: clever
+          CLEVER_DB_PASSWORD: clever
+          CLEVER_AUTH_REQUIRED: 'true'
+          CLEVER_SMOKE_SESSION_LOGIN: 'true'
+          CLEVER_BOOTSTRAP_ADMIN_USERNAME: release_smoke_admin
+          CLEVER_UPSTREAM_ALLOWED_PRIVATE_HOSTS: 127.0.0.1
+          CLEVER_SMOKE_LOCAL_TOOL: 'true'
+          CLEVER_SMOKE_LOG: ${{ runner.temp }}/clever-release-postgres-runtime.log
+          CLEVER_TLS_CERT: ${{ runner.temp }}/clever-release-jvm-http3.crt
+          CLEVER_TLS_KEY: ${{ runner.temp }}/clever-release-jvm-http3.key
+          CLEVER_HTTP3_ENABLED: 'true'
+          CLEVER_HTTP3_PORT: '18443'
+          CLEVER_SMOKE_HTTP3_PORT: '18443'
+          CLEVER_SMOKE_HTTP3_HOST: 127.0.0.1
+          CLEVER_MYSQL_DRIVER_JAR: ''
+        run: |
+          set -euo pipefail
+          docker exec "${{ job.services.postgres.id }}" psql -U clever -d postgres \
+            --no-psqlrc -v ON_ERROR_STOP=1 -c 'CREATE DATABASE clever_release_pg OWNER clever'
+          jar="release-artifacts/clever-core-$EXPECTED_VERSION.jar"
+          launcher="$RUNNER_TEMP/clever-$EXPECTED_VERSION-jvm-linux-amd64/bin/clever"
+          test -s "$jar"
+          test -x "$launcher"
+          test -z "$(find "$RUNNER_TEMP/clever-$EXPECTED_VERSION-jvm-linux-amd64/libs" -type f -print -quit)"
+          ./scripts/smoke-native.sh "$launcher"
+
+      - name: Verify isolated PostgreSQL backup restoration on JVM archive
+        env:
+          EXPECTED_VERSION: ${{ steps.candidate.outputs.version }}
+          CLEVER_PORT: '18080'
+          CLEVER_SMOKE_BASE_URL: https://127.0.0.1:18080
+          CLEVER_DB_DIALECT: postgresql
+          CLEVER_DB_URL: jdbc:postgresql://127.0.0.1:5432/clever_release_pg
+          CLEVER_DB_USER: clever
+          CLEVER_DB_PASSWORD: clever
+          CLEVER_AUTH_REQUIRED: 'true'
+          CLEVER_BOOTSTRAP_ADMIN_USERNAME: release_smoke_admin
+          CLEVER_TLS_CERT: ${{ runner.temp }}/clever-release-jvm-http3.crt
+          CLEVER_TLS_KEY: ${{ runner.temp }}/clever-release-jvm-http3.key
+          CLEVER_MYSQL_DRIVER_JAR: ''
+        run: |
+          set -euo pipefail
+          python3 scripts/smoke_postgres_backup_restore.py \
+            --postgres-container "${{ job.services.postgres.id }}" \
+            --jar "release-artifacts/clever-core-$EXPECTED_VERSION.jar" \
+            --launcher "$RUNNER_TEMP/clever-$EXPECTED_VERSION-jvm-linux-amd64/bin/clever" \
+            --log "$RUNNER_TEMP/clever-release-postgres-restore.log"
+          echo "Exact JVM candidate PostgreSQL restore PASS: persisted Gateway/Tools and auth fence; not PITR/HA/soak" >> "$GITHUB_STEP_SUMMARY"
+
       # Release-only binary-to-binary upgrade: use an independently SHA-pinned
       # previous 0.3.41 Draft JVM, then this exact candidate, on an isolated DB.
       # The two builds share Gateway/Tool IDs and SQL migration-history records.
