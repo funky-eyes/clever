@@ -222,3 +222,38 @@ bounded concurrency, timeout and request count still apply.
 Neither raw samples nor a green CI status satisfy #86 without
 preapproved SLOs, physical topology proof, fault/soak evidence
 and independent release-owner review.
+
+## Offline sample-consistency audit (not GA acceptance)
+
+Once the approved two-host MCP report has been collected with
+`--include-samples`, run the stdlib-only verifier against that private JSON:
+
+```bash
+python3 scripts/verify_jvm_mcp_evidence.py \
+  --report two-host-mcp-raw-evidence.json
+```
+
+It enforces a 2 MiB evidence-file cap, rejects duplicate JSON keys and
+non-finite numbers, and requires two distinct non-loopback HTTPS MCP
+hostnames, a complete set of request IDs (maximum 1,000 per host),
+bounded worker counts, and the expected four-field redacted samples.
+It independently recalculates the nearest-rank p50/p95/p99/max,
+HTTP/transport status counts, MCP-validation failures and aggregate
+error rates. An HTTP 200 carrying a malformed MCP response still
+counts as a failure. Any mismatch fails closed with exit code 2.
+
+A verified report returns a small JSON result including
+`"consistent": true` and **`"ga_approved": false`**. The verifier
+does not authenticate the report's origin, establish that DNS names
+represent independent machines, independently repeat the live calls,
+or supply missing fault windows, SQL/GC metrics, soak evidence or
+release-owner approval. Original benchmark artifacts should be
+retained under the organization's approved evidence policy; never
+substitute this verifier's output for the original samples.
+
+Run the offline contract regressions:
+
+```bash
+python3 -m unittest discover -s scripts/tests \
+  -p 'test_jvm_mcp_evidence_verifier.py' -v
+```
