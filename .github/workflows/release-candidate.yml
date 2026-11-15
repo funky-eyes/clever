@@ -134,6 +134,23 @@ jobs:
           test -f "$jar"
           cp "$jar" "release-artifacts/clever-core-$EXPECTED_VERSION.jar"
 
+      # Explicit CI-only local Maven driver; NEVER copy this GPLv2 binary into
+      # the shaded JAR, the JVM archive, or release assets. Operators provision
+      # their own Connector/J for MySQL deployment.
+      - name: Verify external MySQL driver boundary for JVM smoke
+        run: |
+          set -euo pipefail
+          driver="$HOME/.m2/repository/com/mysql/mysql-connector-j/9.7.0/mysql-connector-j-9.7.0.jar"
+          test -s "$driver"
+          jars=(core/target/clever-core-*.jar)
+          [[ ${#jars[@]} -eq 1 ]]
+          if jar tf "${jars[0]}" | grep -Eq '^com/mysql/cj/|^META-INF/maven/com.mysql/mysql-connector-j/'; then
+            echo "MySQL Connector/J must not be redistributed in the Clever JVM JAR" >&2
+            exit 1
+          fi
+          echo "CLEVER_MYSQL_DRIVER_JAR=$driver" >> "$GITHUB_ENV"
+          echo "MySQL JDBC integration uses an external CI-only Connector/J JAR; no MySQL driver is shipped" >> "$GITHUB_STEP_SUMMARY"
+
       # Bind actual shaded JVM/JNI/frontend bytes to the metadata-only Maven/npm
       # audit. The extra file belongs solely to the separate audit-only Draft.
       - name: Fingerprint packaged JVM binary resources for legal review
