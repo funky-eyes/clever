@@ -5,6 +5,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
+import hashlib
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -85,6 +87,95 @@ class ThirdPartyInventoryTest(unittest.TestCase):
         self.assertIn("transitive-only", [entry["name"] for entry in result["maven"]["resolved_runtime"]])
         self.assertNotIn("junit", [entry["name"] for entry in result["maven"]["declared_direct"]])
         self.assertIn("maven_runtime_tree", result["sources_sha256"])
+
+    def make_original_maven_files(self):
+        repository = self.root / "m2"
+        for dep in self.tree_data["children"]:
+            for entry in [dep, *dep.get("children", [])]:
+                group, name, version = entry["groupId"], entry["artifactId"], entry["version"]
+                folder = repository.joinpath(*group.split("."), name, version)
+                folder.mkdir(parents=True, exist_ok=True)
+                pom = ("<project xmlns=\"http://maven.apache.org/POM/4.0.0\">"
+                       f"<groupId>{group}</groupId><artifactId>{name}</artifactId>"
+                       f"<version>{version}</version>"
+                       "<licenses><license><name>Apache-2.0</name></license></licenses>"
+                       "</project>")
+                (folder / f"{name}-{version}.pom").write_text(pom, encoding="utf-8")
+                classifier = entry.get("classifier", "")
+                jar = folder / f"{name}-{version}{('-' + classifier) if classifier else ''}.jar"
+                with zipfile.ZipFile(jar, "w") as archive:
+                    archive.writestr("META-INF/LICENSE.txt", f"source {name}")
+                    archive.writestr("META-INF/licenses/BSD-3-Clause", "third-party license")
+                    archive.writestr("data/file.txt", b"payload")
+        return repository
+
+    def test_original_maven_legal_evidence_binds_exact_resolved_inputs(self):
+        repo = self.make_original_maven_files()
+        report = generate(self.root, maven_tree=self.tree, require_runtime_tree=True,
+                          maven_repository=repo)
+        self.assertEqual(report, generate(self.root, maven_tree=self.tree,
+                                          require_runtime_tree=True, maven_repository=repo))
+        sources = report["maven"]["original_license_sources"]
+        self.assertEqual(len(sources), 3)
+        self.assertEqual(report["maven"]["original_license_source_counts"]["resolved_jars"], 3)
+        self.assertEqual(report["maven"]["original_license_source_counts"]["original_jar_legal_resources"], 6)
+        quic = next(x for x in sources if x["name"] == "netty-codec-native-quic")
+        self.assertEqual(quic["classifier"], "linux-x86_64")
+        self.assertEqual(quic["pom_direct_licenses"][0]["name"], "Apache-2.0")
+        self.assertEqual({x["path"] for x in quic["original_legal_resources"]},
+                         {"META-INF/LICENSE.txt", "META-INF/licenses/BSD-3-Clause"})
+        self.assertEqual(next(x["sha256"] for x in quic["original_legal_resources"]
+                              if x["path"] == "META-INF/LICENSE.txt"),
+                         hashlib.sha256(b"source netty-codec-native-quic").hexdigest())
+        self.assertIn("not inherited", report["coverage"]["java_original_sources"])
+
+    def test_original_maven_missing_pom_jar_or_mutated_source_fails_closed(self):
+        repo = self.make_original_maven_files()
+        folder = repo / "io/netty/netty-common/4.2.19.Final"
+        pom = folder / "netty-common-4.2.19.Final.pom"
+        jar = folder / "netty-common-4.2.19.Final.jar"
+        pom_bytes = pom.read_bytes()
+        jar_bytes = jar.read_bytes()
+        for target, content in ((pom, pom_bytes), (jar, jar_bytes)):
+            target.unlink()
+            with self.assertRaises(InventoryError):
+                generate(self.root, maven_tree=self.tree, maven_repository=repo)
+            target.write_bytes(content)
+        with zipfile.ZipFile(jar, "w") as archive:
+            archive.writestr("META-INF/LICENSE.txt", b"A")
+            archive.writestr("META-INF/LICENSE.txt", b"B")
+        with self.assertRaisesRegex(InventoryError, "Ambiguous original Maven"):
+            generate(self.root, maven_tree=self.tree, maven_repository=repo)
+        with zipfile.ZipFile(jar, "w") as archive:
+            info = zipfile.ZipInfo("META-INF/LICENSE")
+            info.create_system = 3
+            info.external_attr = (0o120777 << 16)
+            archive.writestr(info, b"link-target")
+        with self.assertRaisesRegex(InventoryError, "Non-regular original Maven"):
+            generate(self.root, maven_tree=self.tree, maven_repository=repo)
+        with self.assertRaisesRegex(InventoryError, "requires a resolved runtime tree"):
+            generate(self.root, maven_repository=repo)
+
+    def test_original_maven_pom_without_namespace_preserves_direct_licenses(self):
+        repo = self.make_original_maven_files()
+        pom = repo / "io/netty/netty-common/4.2.19.Final/netty-common-4.2.19.Final.pom"
+        pom.write_text('<project><licenses><license><name> MPL 2.0 </name>'
+                       '<url>https://example.org/mpl</url><distribution>repo</distribution>'
+                       '</license></licenses></project>', encoding="utf-8")
+        report = generate(self.root, maven_tree=self.tree, maven_repository=repo)
+        source = next(x for x in report["maven"]["original_license_sources"]
+                      if x["name"] == "netty-common")
+        self.assertEqual(source["pom_direct_licenses"], [{"name": "MPL 2.0",
+                          "url": "https://example.org/mpl", "distribution": "repo"}])
+        self.assertEqual(source["pom_sha256"], hashlib.sha256(pom.read_bytes()).hexdigest())
+        pom.write_text('<project xmlns="https://example.org/not-maven"><licenses/>'
+                       '</project>', encoding="utf-8")
+        with self.assertRaisesRegex(InventoryError, "Invalid Maven namespace"):
+            generate(self.root, maven_tree=self.tree, maven_repository=repo)
+        (self.root / "pom.xml").write_text('<project><version>0.3.41</version></project>',
+                                           encoding="utf-8")
+        with self.assertRaisesRegex(InventoryError, "Invalid Maven namespace"):
+            generate(self.root)
 
     def test_missing_tree_explicitly_incomplete_and_release_mode_rejects(self):
         partial = generate(self.root)
@@ -171,6 +262,7 @@ class ReleaseInventoryWorkflowTest(unittest.TestCase):
                 self.assertIn("-Dscope=runtime -DoutputType=json", source)
                 self.assertIn("scripts/build_third_party_inventory.py", source)
                 self.assertIn("--require-runtime-tree", source)
+                self.assertIn("--maven-repository \"$HOME/.m2/repository\"", source)
                 self.assertNotIn("continue-on-error", source)
                 self.assertLess(source.index("name: Inventory third-party release dependencies"),
                                 source.index("name: Package JVM release artifact"))
@@ -206,6 +298,21 @@ class ReleaseInventoryWorkflowTest(unittest.TestCase):
                 self.assertEqual(source.count("gh release create"), 1)
                 self.assertEqual(source.count("gh release download"), 1)
                 self.assertTrue(source.rstrip().endswith(call))
+
+    def test_pr_ci_exercises_original_license_metadata_on_real_maven_tree(self):
+        root = Path(__file__).resolve().parents[2]
+        workflow = root / ".github/workflows/graalvm-jvm.yml"
+        if not workflow.is_file():
+            self.skipTest("full GitHub Actions checkout required")
+        text = workflow.read_text(encoding="utf-8")
+        self.assertEqual(text.count(
+            "name: Validate original Maven legal evidence against resolved dependencies"), 1)
+        self.assertIn("-Dscope=runtime -DoutputType=json", text)
+        self.assertIn("--maven-repository \"$HOME/.m2/repository\"", text)
+        self.assertIn("--require-runtime-tree", text)
+        self.assertLess(text.index("name: Package JVM JAR"),
+                        text.index("name: Validate original Maven legal evidence"))
+        self.assertNotIn("actions/upload-artifact", text)
 
     def test_shipped_jvm_binary_evidence_is_release_only_and_checksum_bound(self):
         root = Path(__file__).resolve().parents[2]

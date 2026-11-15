@@ -84,3 +84,20 @@ jobs:
               verify_embedded_project_legal(jar, Path("."))
           print("Shaded JVM LICENSE/NOTICE match committed sources")
           PY
+
+      # Exercise the actual resolved Maven POM/JAR audit on ordinary PR CI,
+      # without creating an RC, publishing assets, or running Native Image.
+      - name: Validate original Maven legal evidence against resolved dependencies
+        run: |
+          set -euo pipefail
+          evidence_dir=$(mktemp -d)
+          trap 'rm -rf "$evidence_dir"' EXIT
+          mvn -B -ntp -pl core -am \
+            org.apache.maven.plugins:maven-dependency-plugin:3.8.1:tree \
+            -Dscope=runtime -DoutputType=json \
+            -DoutputFile="$evidence_dir/maven-runtime.json"
+          test -s "$evidence_dir/maven-runtime.json"
+          python3 scripts/build_third_party_inventory.py --root . \
+            --maven-tree "$evidence_dir/maven-runtime.json" \
+            --require-runtime-tree --maven-repository "$HOME/.m2/repository" \
+            --output "$evidence_dir/original-maven-legal-evidence.json"

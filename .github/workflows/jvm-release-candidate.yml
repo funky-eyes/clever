@@ -106,7 +106,8 @@ jobs:
             -Dscope=runtime -DoutputType=json -DoutputFile="$tree"
           test -s "$tree"
           python3 scripts/build_third_party_inventory.py --root . \
-            --maven-tree "$tree" --require-runtime-tree --output "$report"
+            --maven-tree "$tree" --require-runtime-tree \
+            --maven-repository "$HOME/.m2/repository" --output "$report"
           echo 'Dependency inventory: metadata only; LEGAL REVIEW STILL REQUIRED' >> "$GITHUB_STEP_SUMMARY"
           sha256sum "$report" >> "$GITHUB_STEP_SUMMARY"
           # Only dependency metadata; do not mix with the exact deployable Release assets.
