@@ -204,22 +204,20 @@ class DualDistributionTest(unittest.TestCase):
         launcher = base / "bin/clever"
         launcher.write_bytes((ROOT / "distribution/bin/clever").read_bytes())
         launcher.chmod(0o755)
-        (base / "meta/runtime").write_text("aot\\n")
+        (base / "meta/runtime").write_text("aot\n")
         config = base / "conf/clever.env"
         config.write_text(example)
         config.chmod(0o600)
         native = base / "bin/clever-server"
-        checks = "\\n".join(
-            'printf "%s=%s\\\\n" "' + name + '" "\\u0024{' + name + ':-unset}"'
-            for name in (*settings, "CLEVER_AUTH_REQUIRED"))
-        native.write_text("#!/bin/sh\\n" + checks + "\\n")
+        checks = "\n".join("printenv " + name for name in (*settings, "CLEVER_AUTH_REQUIRED"))
+        native.write_text("#!/bin/sh\n" + checks + "\n")
         native.chmod(0o755)
         # Explicit values from the private env file override inherited defaults.
         env = {**os.environ, **{name: "true" for name in settings}}
         result = subprocess.run([str(launcher), "run"], env=env,
                                 capture_output=True, text=True, timeout=8)
         self.assertEqual(result.returncode, 0, result.stderr)
-        observed = dict(line.split("=", 1) for line in result.stdout.splitlines())
+        observed = dict(zip((*settings, "CLEVER_AUTH_REQUIRED"), result.stdout.splitlines(), strict=True))
         for name in settings:
             self.assertEqual(observed.get(name), "false", name)
         self.assertEqual(observed.get("CLEVER_AUTH_REQUIRED"), "true")
