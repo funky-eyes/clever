@@ -85,6 +85,13 @@ load_environment() {
     . "$ROOT/conf/clever.env"
     set +a
   fi
+  # Production distribution defaults to PostgreSQL.  The unconfigured
+  # H2 fallback in CleverConfig is ONLY for direct developer java -jar runs.
+  # Explicit operator MySQL/H2/other JDBC settings take precedence.
+  CLEVER_DB_DIALECT=${CLEVER_DB_DIALECT:-postgresql}
+  CLEVER_DB_URL=${CLEVER_DB_URL:-jdbc:postgresql://127.0.0.1:5432/clever}
+  CLEVER_DB_USER=${CLEVER_DB_USER:-clever}
+  export CLEVER_DB_DIALECT CLEVER_DB_URL CLEVER_DB_USER
   JAVA_CMD=${CLEVER_JAVA:-}
   if [ -z "$JAVA_CMD" ]; then
     if [ -n "${JAVA_HOME:-}" ]; then
