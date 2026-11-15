@@ -29,27 +29,52 @@ One user-facing service and configuration contract supports two runtimes.
       meta/manifest.properties
       data/ logs/ run/
 
-**MySQL JDBC driver is not redistributed with the JVM binary.** The Clever
-`clever-core.jar` remains a standalone `java -jar` application for PostgreSQL
-and other bundled JDBC backends, but MySQL operators must independently
-obtain a compatible MySQL Connector/J 9.7.0 JAR under its own license and
-configure an absolute, readable non-symlink path:
+**PostgreSQL is the primary JVM GA production database**. Copy the
+packaged `conf/clever.env.example` into private `conf/clever.env`
+(`chmod 600`), set a real PostgreSQL URL, username and externally supplied
+secret. The source-only zero-config **H2** development database is not an HA
+or production default; it is used only when the operator has not configured
+a production backend. PostgreSQL JDBC is already included in the shaded JVM
+JAR and needs no external driver installation.
 
-```sh
-# In private conf/clever.env, owned by the deployer (chmod 600):
-CLEVER_DB_DIALECT=mysql
-CLEVER_MYSQL_DRIVER_JAR='/opt/clever-drivers/mysql-connector-j-9.7.0.jar'
-# Then start through the verified launcher, which uses -cp for MySQL.
-bin/clever run
+**MySQL is optional, and Connector/J is not redistributed.** As with
+Apache Seata's external JDBC driver convention, the JVM archive contains an
+empty `libs/` directory. After extracting the archive, independently obtain
+a compatible Connector/J 9.7.0 JAR under its own license and place it there:
+
+```text
+clever-0.3.41-jvm-linux-amd64/
+  bin/clever
+  lib/clever-core.jar
+  libs/mysql-connector-j-9.7.0.jar  # copied by the operator; NOT in the archive
 ```
 
-Clever does not fetch or ship the Connector/J binary. Its own package
-does not grant rights to redistribute the driver or override the upstream
-GPLv2/Universal FOSS Exception conditions. Installing the driver is an
-operator-controlled action; verify the upstream terms for your use case.
-The isolated real-MySQL CI supplies its own local Maven-resolved driver and
-still tests login, MCP, QUIC and failover. Native Image is a separate,
-not-GA distribution with independent binary-redistribution review pending.
+```sh
+# In private conf/clever.env (chmod 600), switch to MySQL:
+CLEVER_DB_DIALECT=mysql
+CLEVER_DB_URL='jdbc:mysql://db.example:3306/clever?sslMode=REQUIRED'
+# Place the driver in libs/, then run normally:
+./bin/clever run
+```
+
+The launcher validates the real `libs/` directory (no symlinks or
+group/world write access), and accepts only readable, nonempty, regular
+`*.jar` entries at the top level. When at least one is present, it
+starts Java with a `lib/clever-core.jar:libs/*` classpath so the JVM
+automatically loads the driver through its existing JDBC mechanisms.
+If `libs/` is empty, the default `java -jar` path is unchanged. No extra
+driver-specific configuration or dynamic classloader framework is needed.
+The older optional `CLEVER_MYSQL_DRIVER_JAR` environment override is kept
+for direct-JAR CI and existing deployments, but is unnecessary when using
+`libs/`; do not specify both.
+
+Clever never fetches or ships Connector/J. Its package does not convey
+Oracle's separate rights or override GPLv2/Universal FOSS Exception.
+An operator controls what they install into `libs/`; do not make
+this directory writable by untrusted users. Real MySQL CI still tests
+login/MCP/HTTP3/failover with a separately resolved test driver. Native
+Image/AOT is not part of the JVM GA claim and does not dynamically load
+`libs/` JARs.
 
 No Java runtime is bundled in JVM distributions. Supply a Java 25 runtime via
 JAVA_HOME or CLEVER_JAVA. The common launcher now checks the **selected**
