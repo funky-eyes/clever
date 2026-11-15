@@ -78,9 +78,17 @@ would otherwise look like a missing file. An absent optional env file remains
 supported. These restrictions apply to JVM and AOT foreground/background
 startup; no external config directory is silently trusted.
 The latter is never included in a release tarball. Both variants take the same
-CLEVER_* environment variables. The example file does not turn off auth or
-inject credentials. Explicit TLS certificate/key paths are needed for HTTPS
-and QUIC/HTTP/3. Prefer a production database for clustered deployments.
+CLEVER_* environment variables. The example file keeps authentication required and does not inject credentials.
+For a **core-only first JVM GA deployment**, copying the template into private
+`conf/clever.env` explicitly disables upstream OAuth discovery/resource metadata,
+DCR and auto-registration, OIDC JIT provisioning, Direct Proxy/MRTR/Tasks and
+MCP Apps. The **unmodified Java application defaults are not changed** by this
+file; the `.example` file is never auto-loaded. Release owners must check the
+**effective** process environment and explicitly approve/test any re-enabled
+integration before exposing the listener. This is a conservative deployment
+proposal, **not product/security GA approval**. Explicit TLS certificate/key
+paths are needed for HTTPS and QUIC/HTTP/3. Prefer a production database for
+clustered deployments.
 
 **Listener exposure:** By default `CLEVER_HOST` is `127.0.0.1`, so an
 unconfigured service listens only on the local machine. The packaged
