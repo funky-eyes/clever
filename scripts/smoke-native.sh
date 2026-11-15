@@ -64,7 +64,27 @@ case "${CLEVER_SMOKE_DISTRIBUTION:-false}" in
           echo "java is required for the packaged JVM runtime smoke" >&2
           exit 2
         fi
-        set -- java -jar "$EXE"
+        if [ -n "${CLEVER_MYSQL_DRIVER_JAR:-}" ]; then
+          case "$CLEVER_MYSQL_DRIVER_JAR" in
+            /*) ;;
+            *) echo "CLEVER_MYSQL_DRIVER_JAR must be absolute" >&2; exit 2 ;;
+          esac
+          case "$CLEVER_MYSQL_DRIVER_JAR" in
+            *:*) echo "CLEVER_MYSQL_DRIVER_JAR cannot contain classpath separator" >&2; exit 2 ;;
+            *.jar) ;;
+            *) echo "CLEVER_MYSQL_DRIVER_JAR must be a .jar" >&2; exit 2 ;;
+          esac
+          if [ -L "$CLEVER_MYSQL_DRIVER_JAR" ] ||
+             [ ! -f "$CLEVER_MYSQL_DRIVER_JAR" ] ||
+             [ ! -r "$CLEVER_MYSQL_DRIVER_JAR" ] ||
+             [ ! -s "$CLEVER_MYSQL_DRIVER_JAR" ]; then
+            echo "CLEVER_MYSQL_DRIVER_JAR must be a readable regular non-symlink JAR" >&2
+            exit 2
+          fi
+          set -- java -cp "$EXE:$CLEVER_MYSQL_DRIVER_JAR" icu.funkye.clever.CleverApplication
+        else
+          set -- java -jar "$EXE"
+        fi
         ;;
       *) echo "CLEVER_SMOKE_RUNTIME must be native or jvm" >&2; exit 2 ;;
     esac
