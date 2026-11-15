@@ -97,6 +97,15 @@
             <goals><goal>shade</goal></goals>
             <configuration>
               <createDependencyReducedPom>false</createDependencyReducedPom>
+              <!-- MySQL Connector/J is GPLv2 with a conditional FOSS exception.
+                   Keep MySQL JDBC API/testing, but NEVER redistribute its binary
+                   inside Clever's cumulatively licensed JVM shaded artifact.
+                   Operators supply their own Connector/J on the JVM classpath. -->
+              <artifactSet>
+                <excludes>
+                  <exclude>com.mysql:mysql-connector-j</exclude>
+                </excludes>
+              </artifactSet>
               <transformers>
                 <!-- Keep project-owned legal bytes in the standalone shaded JAR,
                      without clobbering identically named dependency resources. -->
