@@ -458,7 +458,7 @@ jobs:
 
       # Maintainers select license terms in the committed root LICENSE/NOTICE.
       # Verify exact archive copies; publication remains a distinct action.
-      - name: Verify Apache-2.0 LICENSE and NOTICE archive integrity
+      - name: Verify project LICENSE and NOTICE archive integrity
         env:
           EXPECTED_VERSION: ${{ steps.candidate.outputs.version }}
         run: |

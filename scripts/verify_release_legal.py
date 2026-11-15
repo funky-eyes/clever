@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fail-closed checks for Apache-2.0 LICENSE/NOTICE source-to-archive integrity.
+"""Fail-closed checks for project LICENSE/NOTICE source-to-archive integrity.
 
 The project maintainers select the upstream license by committing the exact
 LICENSE and NOTICE bytes. An independent external legal sign-off is not a

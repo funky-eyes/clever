@@ -93,17 +93,16 @@ commands. Distribution assembly never rebuilds release binaries and cannot
 substitute for the independent JVM or Native Image smoke.
 
 The package format is currently an internal release candidate capability.
-**Public JVM GA** uses Clever's committed [Apache-2.0 LICENSE](../LICENSE)
-and independent [NOTICE](../NOTICE), with any applicable third-party
-attribution included in the exact distribution. The release-grade packaging
-mode checks their presence; `scripts/verify_release_legal.py --release-grade`
-verifies both files against every archive byte-for-byte, without needing
-external approval variables or an ASF PMC vote. The maintainers must still
-check the actual bundled dependencies and notices; project's Apache-2.0
-license does not supersede other copyright holders' conditions. See
-[ASF-style release integrity](GA_RELEASE_LEGAL_GATE.md). Every change to
-LICENSE/NOTICE changes the release tree and requires a **new exact-SHA JVM
-RC**; old unpublished Draft assets cannot be repackaged or reused.
+**Public JVM GA** requires Clever's committed [project LICENSE](../LICENSE)
+and [NOTICE](../NOTICE), along with all applicable third-party attributions.
+The proposed [Anti 996 License migration](LICENSE_POLICY.md) must **not** be
+published until all contributing copyright owners' relicensing rights are
+verified. The release-grade packager checks the legal files are present;
+`scripts/verify_release_legal.py --release-grade` checks exact archive bytes,
+not ownership, enforceability, or third-party compliance. No ASF PMC vote or
+external sign-off variables are needed for these technical checks. See
+[release integrity](GA_RELEASE_LEGAL_GATE.md). Any change to LICENSE/NOTICE
+requires a **new exact-SHA JVM RC**; never repackage or promote old Draft assets.
 
 ## Artifacts and promotion
 

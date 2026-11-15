@@ -1,10 +1,15 @@
-# ASF-style Apache-2.0 release license and NOTICE checks
+# Project license, NOTICE and exact-archive integrity checks
 
-Clever is an **independent** project, not an ASF project. The project
-maintainers chose Apache License 2.0 and committed the unmodified standard
-terms to [LICENSE](../LICENSE), with Clever attribution and project independence
-in [NOTICE](../NOTICE). **ASF PMC votes, ASF trademark approvals and an
-external legal-department sign-off are not Clever release requirements.**
+Clever is an **independent** project, not an ASF project. A change from its
+historical Apache License 2.0 to the proposed [Anti 996 License Version 1.0
+(Draft)](../LICENSE) is described in [licensing policy](LICENSE_POLICY.md).
+Before merging or publishing a release under different terms, maintainers
+must verify that copyright owners have granted the necessary relicensing
+rights; existing Apache-2.0 grants cannot be revoked. The project preserves
+[historical Apache-2.0 text](../LICENSES/Apache-2.0.txt) and its own
+[NOTICE](../NOTICE). **ASF PMC votes, ASF trademark approvals and external
+legal-department sign-off are not project requirements**, but this does not
+replace copyright authorization or third-party license compliance.
 
 ## Release archive byte-integrity gate
 

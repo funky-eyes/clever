@@ -144,17 +144,18 @@ byte-identical to the root source files. Maven Shade also aggregates
 conventional upstream `META-INF/NOTICE.TXT` inputs where present, but
 that mechanism does **not** cover every third-party dependency notice.
 
-**Apache-2.0 licensing and redistribution:** Clever ships its own
-[Apache License 2.0](../LICENSE) and [NOTICE](../NOTICE), following ASF-style
-source/NOTICE layout without claiming ASF membership. Both are included
-byte-identically in JVM/AOT archives; `--release-grade` checks their presence
-and `scripts/verify_release_legal.py --release-grade` checks archive-to-source
-integrity without external sign-off variables. Dependencies retain their
-own licenses and required attributions: consult the exact Maven/npm/native
-inventory and Shade collision audit before publishing binaries. A root
-Apache-2.0 LICENSE does not relicense bundled dependencies or override their
-redistribution conditions. Build a new exact-SHA RC after these file changes;
-never repackage or promote historical Draft candidate bytes.
+**Project licensing and redistribution:** The proposed new project license is
+[Anti 996 License Version 1.0 (Draft)](../LICENSE), accompanied by [NOTICE](../NOTICE).
+This change requires verification of rights for all included contributions before
+any release. Earlier Apache-2.0 grants remain effective, with their license text
+preserved at [LICENSES/Apache-2.0.txt](../LICENSES/Apache-2.0.txt); see the
+[licensing policy](../docs/LICENSE_POLICY.md). Root `LICENSE` and `NOTICE` are
+included byte-identically in JVM/AOT archives; `--release-grade` checks their
+presence and `scripts/verify_release_legal.py --release-grade` checks archive-to-source
+integrity, **not** copyright clearance or license enforceability. Dependencies
+retain their own licenses and attributions: inspect the Maven/npm/native inventory
+and Shade collision audit before publication. Build a new exact-SHA candidate
+after any legal-file change; never repackage historical Draft candidate bytes.
 
 A successful JVM-only Release Candidate never authorizes AOT GA. AOT must
 also pass a fresh exact-SHA Native Image build and real Logback, QUIC/JNI,
