@@ -67,8 +67,12 @@ AND expression. Other transitive, native and frontend obligations remain
 separate, including MySQL Connector/J GPLv2/Universal FOSS Exception
 redistribution compatibility. For the JVM-first distribution, Connector/J
 9.7.0 is explicitly **excluded from the Maven shaded JAR** and can instead be
-provided by operators with `CLEVER_MYSQL_DRIVER_JAR` on a separate Java
-classpath. This avoids shipping Oracle's GPLv2 driver with Clever's cumulative
+installed by operators independently under the JVM distribution's
+`libs/` directory, which is **empty in immutable release artifacts**.
+The `bin/clever` launcher enumerates approved local JARs and builds
+the runtime classpath automatically. The older `CLEVER_MYSQL_DRIVER_JAR`
+option remains for legacy CI/deployments but is not required for normal
+`libs/` installation. This avoids shipping Oracle's GPLv2 driver with Clever's cumulative
 project-owned license; it does not confer any rights to use or redistribute
 Connector/J. Integration CI uses the driver solely as an independently resolved
 test dependency. This scope does not make Native Image/AOT GA-ready.

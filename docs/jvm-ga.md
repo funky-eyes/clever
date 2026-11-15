@@ -15,7 +15,7 @@ before making a public GA claim. The authoritative changing acceptance state is
 
 | Category | Proposed first JVM GA commitment / action |
 | --- | --- |
-| Core runtime | Java 25 shaded JVM distribution; authenticated Netty/MCP 2026-07-28 Tool discovery and calls, documented Local/Federated/OpenAPI examples, current RBAC/Workload checks, and JDBC on PostgreSQL/MySQL (MySQL requires an **independently supplied Connector/J 9.7.0** via `CLEVER_MYSQL_DRIVER_JAR`; the Clever JVM bundle must not include the GPLv2 driver). Evidence must be tied to the **final** release SHA, not this provisional statement. |
+| Core runtime | Java 25 shaded JVM distribution; authenticated Netty/MCP 2026-07-28 Tool discovery and calls, documented Local/Federated/OpenAPI examples, current RBAC/Workload checks, and JDBC on PostgreSQL/MySQL (**PostgreSQL** is the installed JVM default; MySQL requires an **independently supplied Connector/J 9.7.0** placed in operator-only `libs/`, with no extra driver path setting). The Clever JVM bundle must not include the GPLv2 MySQL driver. Evidence must be tied to the **final** release SHA, not this provisional statement. |
 | Operations | Exact-candidate startup, package/provenance, real SQL migration, JWT revocation, bounded two-JVM failure recovery and **documented** backup/upgrade limits. Multi-host load/soak and release-owner SLO acceptance remain blocked by [#86](https://github.com/funky-eyes/clever/issues/86). |
 | Console | Login and Gateway administration that is actually implemented/tested. Unimplemented backend-feature pages remain API-first; complete ContextForge UI parity is **not** promised. |
 | Explicit optional features | `CLEVER_DIRECT_PROXY_ENABLED`, `CLEVER_DIRECT_PROXY_TASKS_ENABLED`, `CLEVER_DIRECT_PROXY_MRTR_ENABLED` and `CLEVER_MCP_APPS_ENABLED` default **false** in code. MRTR does not activate merely because its SQL table exists. Rate limiting also defaults off; external MCP plugins require explicit JSON configuration. Do not silently expand the GA promise by enabling these. |
@@ -54,7 +54,7 @@ malformed auth and DCR values against the *packaged* application entrypoint.
 1. Migrate the existing management console fully to Ant Design **6.6.5**.
 2. Commit the npm-generated `console/src/main/frontend/package-lock.json` and switch Maven's frontend install to `npm ci`. Verify a clean install with the exact Node/npm toolchain.
 3. Require both automatic jobs green on one exact SHA: `GraalVM 25 JVM and Native Static Checks` and `Storage Matrix`.
-4. Inspect **real runtime logs**, not just green workflow headings: MySQL 8.4/PostgreSQL, packaged GraalVM 25 `java -jar`, Netty QUIC/JNI, TLS + ALPN `h3`, HTTP/3 authenticated/anonymous behavior, JWT revocation, Local/Federated MCP and OpenAPI Tool calls.
+4. Inspect **real runtime logs**, not just green workflow headings: MySQL 8.4/PostgreSQL, packaged GraalVM 25 `bin/clever` (empty-`libs/` PostgreSQL via `java -jar`, user-supplied MySQL driver via validated classpath), Netty QUIC/JNI, TLS + ALPN `h3`, HTTP/3 authenticated/anonymous behavior, JWT revocation, Local/Federated MCP and OpenAPI Tool calls.
 5. Finish and document release-grade upgrade, restart/recovery, failure-mode and configuration compatibility checks.
 
 ## Freeze the version
