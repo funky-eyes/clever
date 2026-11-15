@@ -133,22 +133,32 @@ public final class OidcAuthenticator {
     }
 
     private RSAPublicKey key(String kid) throws AuthenticationException {
+        // Keep valid cached keys on the lock-free request path.
         long now = System.currentTimeMillis();
         KeyCache current = keyCache;
         RSAPublicKey found = current.keys.get(kid);
         if (found != null && now < current.expiresAt) return found;
-        boolean unknownKid = found == null && !current.keys.isEmpty();
-        if (unknownKid && now - current.refreshedAt < UNKNOWN_KID_REFRESH_FLOOR_MILLIS) {
-            throw new AuthenticationException("Unknown OIDC signing key");
+
+        // Every cache-miss/expiry cohort must recheck the cache *inside* the
+        // refresh monitor. Otherwise queued callers repeatedly fetch the same
+        // JWKS after the first caller has already populated a valid cache.
+        synchronized (this) {
+            now = System.currentTimeMillis();
+            current = keyCache;
+            found = current.keys.get(kid);
+            if (found != null && now < current.expiresAt) return found;
+            boolean unknownKid = found == null && !current.keys.isEmpty();
+            if (unknownKid && now - current.refreshedAt < UNKNOWN_KID_REFRESH_FLOOR_MILLIS) {
+                throw new AuthenticationException("Unknown OIDC signing key");
+            }
+            KeyCache refreshed = refreshKeys();
+            found = refreshed.keys.get(kid);
+            if (found == null) throw new AuthenticationException("Unknown OIDC signing key");
+            return found;
         }
-        KeyCache refreshed = refreshKeys();
-        found = refreshed.keys.get(kid);
-        if (found == null) throw new AuthenticationException("Unknown OIDC signing key");
-        return found;
     }
 
     private synchronized KeyCache refreshKeys() throws AuthenticationException {
-        long now = System.currentTimeMillis();
         URI jwks = configuredJwksUri.orElseGet(() -> {
             URI value = discoveredJwksUri;
             if (value != null) return value;
@@ -171,7 +181,9 @@ public final class OidcAuthenticator {
                 parsed.put(kid, rsaKey(n, e));
             }
             if (parsed.isEmpty()) throw new AuthenticationException("OIDC JWKS contains no usable RS256 keys");
-            KeyCache refreshed = new KeyCache(Map.copyOf(parsed), now + cacheTtlMillis, now);
+            // Start the TTL after the HTTP fetch completes, not before a slow IdP response.
+            long refreshedAt = System.currentTimeMillis();
+            KeyCache refreshed = new KeyCache(Map.copyOf(parsed), refreshedAt + cacheTtlMillis, refreshedAt);
             keyCache = refreshed; return refreshed;
         } catch (DiscoveryRuntimeException e) {
             throw e.cause;
