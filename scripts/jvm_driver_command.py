@@ -21,12 +21,13 @@ def jvm_command(jar: Path) -> list[str]:
         if extras is not None and (extras.exists() or extras.is_symlink()):
             if extras.is_symlink() or not extras.is_dir() or extras.stat().st_mode & 0o022:
                 raise ValueError("libs must be a real non-writable directory")
-            jars = list(extras.glob("*.jar"))
+            jars = sorted(extras.glob("*.jar"))
             if any(p.is_symlink() or not p.is_file() or not p.stat().st_size
-                   or not os.access(p, os.R_OK) for p in jars):
-                raise ValueError("libs must contain only readable nonempty regular .jar files")
+                   or not os.access(p, os.R_OK) or p.stat().st_mode & 0o022
+                   or ":" in str(p) for p in jars):
+                raise ValueError("libs must contain only safe readable nonempty regular .jar files")
             if jars:
-                return ["java", "-cp", executable + ":" + str(extras) + "/*",
+                return ["java", "-cp", executable + ":" + ":".join(str(p) for p in jars),
                         "icu.funkye.clever.CleverApplication"]
         return ["java", "-jar", executable]
     path = Path(driver)
