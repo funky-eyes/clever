@@ -133,6 +133,13 @@ def expected_files(runtime: str, version: str, platform: str, sha: str, tree: st
         if legal.is_symlink() or not legal.is_file():
             raise DistributionError(f"missing or unsafe conjunctive license: {name}")
         files[f"LICENSES/{name}"] = legal.read_bytes()
+    # PostgreSQL's license requires the copyright/conditions/disclaimer with
+    # redistributed binaries. This is independent of Clever-owned terms.
+    pg_license = "LICENSES/third-party/postgresql-42.7.13.txt"
+    legal = ROOT / pg_license
+    if legal.is_symlink() or not legal.is_file():
+        raise DistributionError("missing or unsafe PostgreSQL JDBC redistribution license")
+    files[pg_license] = legal.read_bytes()
     identity = {
         "version": version, "runtime": runtime, "platform": platform,
         "sha": sha, "tree": tree, "payload_sha256": digest(payload),
