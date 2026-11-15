@@ -13,6 +13,7 @@ One user-facing service and configuration contract supports two runtimes.
     clever-<version>-jvm-linux-amd64/
       bin/clever                    common launcher
       lib/clever-core.jar           shaded Java 25 JVM JAR
+      libs/                         empty; operator-only external JDBC JARs
       conf/clever.env.example       operator template (no secrets)
       meta/runtime                  jvm
       meta/manifest.properties      exact source SHA/tree and payload digest
