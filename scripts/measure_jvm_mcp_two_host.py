@@ -13,7 +13,6 @@ from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import sys
-from urllib.parse import urlsplit
 
 from measure_jvm_mcp_load import McpLoadError, measure, validate_endpoint
 
@@ -32,6 +31,11 @@ def validate_plan(url_a: str, url_b: str, host_a: str, host_b: str,
         raise McpLoadError("two-host acceptance must use independent non-loopback hosts")
     actual_a, _ = validate_endpoint(url_a, approved_host=host_a)
     actual_b, _ = validate_endpoint(url_b, approved_host=host_b)
+    # The single-host API still permits loopback for backwards compatibility.
+    # The dual-host harness must require that the URL actually names each
+    # non-loopback approved host, not a local alias accidentally accepted by it.
+    if actual_a != host_a or actual_b != host_b:
+        raise McpLoadError("each endpoint must exactly match its approved remote host")
     if actual_a == actual_b or url_a == url_b:
         raise McpLoadError("two distinct approved staging hosts are required")
     if (not 1 <= requests <= MAX_REQUESTS_PER_HOST or
