@@ -145,7 +145,7 @@ def build(output: Path, payload_file: Path, *, runtime: str, platform: str,
         raise DistributionError("candidate payload must be a regular non-symlink file")
     if release_grade and not all((ROOT / name).is_file() and not (ROOT / name).is_symlink()
                                  for name in ("LICENSE", "NOTICE")):
-        raise DistributionError("public release blocked: approved LICENSE and NOTICE required")
+        raise DistributionError("release-grade distribution requires committed LICENSE and NOTICE")
     files = expected_files(runtime, version, platform, sha, tree, payload_file.read_bytes())
     if output.is_symlink():
         raise DistributionError("distribution output directory must not be a symlink")
@@ -196,7 +196,7 @@ def verify(archive_file: Path, payload_file: Path, *, runtime: str, platform: st
     expected_payload = payload_file.read_bytes()
     files = expected_files(runtime, version, platform, sha, tree, expected_payload)
     if release_grade and not {"LICENSE", "NOTICE"}.issubset(files):
-        raise DistributionError("public release blocked: approved LICENSE and NOTICE required")
+        raise DistributionError("release-grade distribution requires committed LICENSE and NOTICE")
     prefix = archive_file.name.removesuffix(".tar.gz")
     expected_names = {prefix, *(f"{prefix}/{d}" for d in DIRECTORIES)}
     expected_names.update(f"{prefix}/{p}" for p in files)
