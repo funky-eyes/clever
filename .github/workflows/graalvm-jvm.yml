@@ -86,6 +86,26 @@ jobs:
           print("Shaded JVM LICENSE/NOTICE match committed sources")
           PY
 
+      # A malformed auth switch previously became Boolean.parseBoolean(...) == false.
+      # Exercise the real shaded-JVM entrypoint: the server must abort before
+      # it can boot into an unexpectedly unauthenticated configuration.
+      - name: Verify invalid security boolean aborts packaged JVM startup
+        run: |
+          set -euo pipefail
+          jars=(core/target/clever-core-*.jar)
+          [[ ${#jars[@]} -eq 1 ]]
+          for setting in CLEVER_AUTH_REQUIRED CLEVER_DCR_ENABLED; do
+            log="$RUNNER_TEMP/clever-invalid-${setting}.log"
+            if timeout --kill-after=2s 8s env "$setting=treu" java -jar "${jars[0]}" > "$log" 2>&1; then
+              echo "::error::invalid $setting did not abort startup" >&2
+              exit 1
+            fi
+            if ! grep -Fq "$setting must be true or false" "$log"; then
+              echo "::error::invalid $setting startup lacked expected fail-closed diagnostic" >&2
+              exit 1
+            fi
+          done
+
       # Exercise the actual resolved Maven POM/JAR audit on ordinary PR CI,
       # without creating an RC, publishing assets, or running Native Image.
       - name: Validate original Maven legal evidence against resolved dependencies
