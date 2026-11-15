@@ -15,12 +15,18 @@ import json
 from pathlib import Path
 import re
 import sys
+import zipfile
 from urllib.parse import urlsplit
 import xml.etree.ElementTree as ET
 
 MAX_SOURCE_BYTES = 8 * 1024 * 1024
 MAVEN_NAME = re.compile(r"^[A-Za-z0-9_.-]+$")
 MAVEN_VERSION = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.+-]*$")
+ORIGINAL_LEGAL = re.compile(r"(?:^|/)(?:LICENSE|NOTICE|COPYING|COPYRIGHT|DEPENDENCIES|THIRD[-_]PARTY)(?:$|[._/-])", re.I)
+MAX_ORIGINAL_JAR_ENTRIES = 120_000
+MAX_ORIGINAL_JAR_BYTES = 256 * 1024 * 1024
+MAX_ORIGINAL_LEGAL_BYTES = 2 * 1024 * 1024
+MAX_TOTAL_ORIGINAL_LEGAL_BYTES = 64 * 1024 * 1024
 LOCK_INTEGRITY = re.compile(r"^sha(?:512|384|256)-[A-Za-z0-9+/]+={0,2}$")
 NS = {"m": "http://maven.apache.org/POM/4.0.0"}
 
@@ -240,19 +246,113 @@ def tree_inventory(path: Path, *, project_version: str, direct: list[dict]) -> l
     return sorted(result.values(), key=lambda item: (item["group"], item["name"], item["type"], item["classifier"]))
 
 
-def generate(root: Path, *, maven_tree: Path | None = None, require_runtime_tree: bool = False) -> dict:
+def original_maven_evidence(repository: Path, runtime: list[dict]) -> tuple[list[dict], dict]:
+    """Read actual resolved input POM claims and original JAR legal-resource hashes.
+
+    Maven POM <licenses> may be inherited and an input JAR may not be shaded.
+    This evidence cannot by itself establish redistribution compliance.
+    """
+    if repository.is_symlink() or not repository.is_dir():
+        raise InventoryError("Missing or symlinked Maven local repository")
+    reports = []
+    legal_bytes = 0
+    jar_count = 0
+    legal_count = 0
+    for dep in runtime:
+        group, name, version = dep["group"], dep["name"], dep["version"]
+        kind, classifier = dep["type"], dep["classifier"]
+        stem = name + "-" + version
+        folder = repository.joinpath(*group.split("."), name, version)
+        pom = folder / (stem + ".pom")
+        parsed = read_pom(pom)
+        licenses = []
+        for license_node in parsed.findall("m:licenses/m:license", NS):
+            license_info = {key: get_text(license_node, key) for key in ("name", "url", "distribution")}
+            if any(license_info.values()):
+                licenses.append(license_info)
+        report = {
+            "group": group, "name": name, "version": version,
+            "type": kind, "classifier": classifier,
+            "pom_sha256": hashlib.sha256(load_bytes(pom)).hexdigest(),
+            "pom_direct_licenses": licenses,
+            "jar": None, "original_legal_resources": [],
+        }
+        if kind == "jar":
+            jar_count += 1
+            jar = folder / (stem + ("-" + classifier if classifier else "") + ".jar")
+            if (jar.is_symlink() or not jar.is_file()
+                    or jar.stat().st_size > MAX_ORIGINAL_JAR_BYTES):
+                raise InventoryError("Missing or oversized original Maven JAR: " + stem)
+            jar_hash = hashlib.sha256()
+            with jar.open("rb") as reader:
+                for chunk in iter(lambda: reader.read(1024 * 1024), b""):
+                    jar_hash.update(chunk)
+            report["jar"] = {"bytes": jar.stat().st_size, "sha256": jar_hash.hexdigest()}
+            try:
+                with zipfile.ZipFile(jar) as archive:
+                    entries = archive.infolist()
+                    if not entries or len(entries) > MAX_ORIGINAL_JAR_ENTRIES:
+                        raise InventoryError("Invalid original Maven JAR entries: " + stem)
+                    legal_paths = set()
+                    for item in entries:
+                        if item.is_dir() or not ORIGINAL_LEGAL.search(item.filename):
+                            continue
+                        name_in_jar = item.filename
+                        if (name_in_jar in legal_paths or name_in_jar.startswith("/")
+                                or chr(92) in name_in_jar or chr(0) in name_in_jar
+                                or any(p in ("", ".", "..") for p in name_in_jar.split("/"))):
+                            raise InventoryError("Ambiguous original Maven license path: " + stem)
+                        legal_paths.add(name_in_jar)
+                        if item.file_size > MAX_ORIGINAL_LEGAL_BYTES:
+                            raise InventoryError("Oversized original Maven legal resource: " + stem)
+                        legal_bytes += item.file_size
+                        if legal_bytes > MAX_TOTAL_ORIGINAL_LEGAL_BYTES:
+                            raise InventoryError("Excessive original Maven legal resources")
+                        digest = hashlib.sha256()
+                        consumed = 0
+                        with archive.open(item) as stream:
+                            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                                consumed += len(chunk)
+                                if consumed > item.file_size:
+                                    raise InventoryError("Original Maven ZIP resource size mismatch")
+                                digest.update(chunk)
+                        if consumed != item.file_size:
+                            raise InventoryError("Truncated original Maven legal resource")
+                        report["original_legal_resources"].append({
+                            "path": name_in_jar, "bytes": consumed,
+                            "sha256": digest.hexdigest()})
+                        legal_count += 1
+            except (OSError, EOFError, zipfile.BadZipFile) as exc:
+                raise InventoryError("Unreadable original Maven JAR: " + stem) from exc
+            report["original_legal_resources"].sort(key=lambda item: item["path"])
+        reports.append(report)
+    return reports, {
+        "resolved_poms": len(reports),
+        "resolved_jars": jar_count,
+        "poms_with_direct_license_declarations": sum(bool(r["pom_direct_licenses"]) for r in reports),
+        "poms_without_direct_license_declarations": sum(not r["pom_direct_licenses"] for r in reports),
+        "original_jar_legal_resources": legal_count,
+    }
+
+
+def generate(root: Path, *, maven_tree: Path | None = None, require_runtime_tree: bool = False,
+             maven_repository: Path | None = None) -> dict:
     root = root.resolve()
     version, direct, _ = maven_declarations(root)
     npm, metadata = npm_inventory(root)
     if require_runtime_tree and maven_tree is None:
         raise InventoryError("Release evidence requires a resolved Maven runtime dependency tree")
     runtime = tree_inventory(maven_tree, project_version=version, direct=direct) if maven_tree else None
+    if maven_repository is not None and runtime is None:
+        raise InventoryError("Original Maven license evidence requires a resolved runtime tree")
+    original, original_counts = (original_maven_evidence(maven_repository, runtime)
+                                 if maven_repository is not None else (None, None))
     inputs = ["pom.xml", "core/pom.xml", "dependencies/pom.xml",
               "console/src/main/frontend/package.json", "console/src/main/frontend/package-lock.json"]
     checksums = {name: hashlib.sha256(load_bytes(root / name)).hexdigest() for name in inputs}
     if maven_tree:
         checksums["maven_runtime_tree"] = hashlib.sha256(load_bytes(maven_tree)).hexdigest()
-    return {"format_version": 1, "project": "icu.funkye.clever:clever-core:" + version,
+    report = {"format_version": 1, "project": "icu.funkye.clever:clever-core:" + version,
             "verdict": "INVENTORY_ONLY_NOT_LEGAL_APPROVAL",
             "coverage": {"frontend": "complete npm lock (includes build tools, not bundled-proof)",
                          "java": "resolved runtime Maven tree" if runtime is not None else "declared direct dependencies only",
@@ -262,6 +362,13 @@ def generate(root: Path, *, maven_tree: Path | None = None, require_runtime_tree
                        "maven_runtime_resolved": len(runtime) if runtime is not None else None},
             "npm": {"metadata": metadata, "packages": npm},
             "maven": {"declared_direct": direct, "resolved_runtime": runtime}}
+    if original is not None:
+        report["maven"]["original_license_sources"] = original
+        report["maven"]["original_license_source_counts"] = original_counts
+        report["coverage"]["java_original_sources"] = (
+            "Direct POM license claims and original JAR resource hashes, not inherited license resolution, "
+            "proof of shipped code, or redistribution approval")
+    return report
 
 
 def main() -> int:
@@ -269,11 +376,14 @@ def main() -> int:
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--maven-tree", type=Path)
     parser.add_argument("--require-runtime-tree", action="store_true")
+    parser.add_argument("--maven-repository", type=Path,
+                        help="Include original resolved Maven POM and JAR legal evidence")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     try:
         report = generate(args.root, maven_tree=args.maven_tree,
-                          require_runtime_tree=args.require_runtime_tree)
+                          require_runtime_tree=args.require_runtime_tree,
+                          maven_repository=args.maven_repository)
         out = args.output
         if out.is_symlink() or out.exists() or not out.parent.is_dir():
             raise InventoryError("Refusing to replace inventory report or use missing output directory")
