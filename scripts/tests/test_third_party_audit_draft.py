@@ -159,6 +159,7 @@ class ThirdPartyAuditPublisherE2ETest(unittest.TestCase):
                     "format_version": 1,
                     "verdict": "SHADE_RESOURCE_COLLISIONS_REVIEW_REQUIRED_NOT_LEGAL_APPROVAL",
                     "candidate_sha": SHA,
+                    "original_maven_inventory_sha256": hashlib.sha256(inventory_bytes).hexdigest(),
                     "shaded_jar": {
                         "filename": "clever-core-" + VERSION + ".jar",
                         "sha256": jar_digest,
