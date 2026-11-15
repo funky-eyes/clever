@@ -170,7 +170,7 @@ jobs:
           cp distribution/bin/clever "$install/bin/clever"
           cp "$jar" "$install/lib/clever-core.jar"
           cp "$CLEVER_MYSQL_DRIVER_JAR" "$install/libs/mysql-connector-j-9.7.0.jar"
-          printf 'jvm\\n' > "$install/meta/runtime"
+          printf 'jvm\n' > "$install/meta/runtime"
           # Prove the launcher uses libs automatically, not the old override.
           unset CLEVER_MYSQL_DRIVER_JAR
           CLEVER_SMOKE_DISTRIBUTION=true ./scripts/smoke-native.sh "$install/bin/clever"
