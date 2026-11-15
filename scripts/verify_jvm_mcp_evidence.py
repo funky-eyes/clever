@@ -94,8 +94,10 @@ def audit_host(host: object, count: int, method: str) -> str:
             require(type(status) is int and 100 <= status <= 599,
                     "invalid HTTP status")
             require(reason in (None, "invalid_mcp_response"), "invalid response error kind")
-            require((status == 200) == (reason is None),
-                    "HTTP success and MCP validation outcome inconsistent")
+            # A 200 response may still have invalid MCP JSON/Content-Type.
+            # A successful MCP result, however, must have HTTP 200.
+            require(reason is not None or status == 200,
+                    "non-200 HTTP response cannot be an MCP success")
             counts[str(status)] += 1
         if reason is not None:
             errors += 1
