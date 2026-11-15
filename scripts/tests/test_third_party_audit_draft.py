@@ -159,6 +159,7 @@ class ThirdPartyAuditPublisherE2ETest(unittest.TestCase):
                     "format_version": 1,
                     "verdict": "SHADE_RESOURCE_COLLISIONS_REVIEW_REQUIRED_NOT_LEGAL_APPROVAL",
                     "candidate_sha": SHA,
+                    "original_maven_inventory_sha256": hashlib.sha256(inventory_bytes).hexdigest(),
                     "shaded_jar": {
                         "filename": "clever-core-" + VERSION + ".jar",
                         "sha256": jar_digest,
@@ -268,6 +269,7 @@ class ThirdPartyAuditPublisherE2ETest(unittest.TestCase):
             ("clever-packaged-jvm-contents.json", "frozen_maven_npm_inventory",
              {"sha256": "f" * 64}),
             ("clever-shade-overlaps.json", "candidate_sha", "f" * 40),
+            ("clever-shade-overlaps.json", "original_maven_inventory_sha256", "f" * 64),
             ("clever-shade-overlaps.json", "shaded_jar",
              {"filename": "clever-core-" + VERSION + ".jar", "sha256": "b" * 64}),
         )

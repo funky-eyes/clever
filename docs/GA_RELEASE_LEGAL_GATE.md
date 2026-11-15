@@ -135,6 +135,16 @@ Shade execution. Warnings from unrelated Maven reactor modules before or
 after that window are excluded; missing or ambiguous core execution fails
 closed. Maven Shade can truncate long resource lists (`- N more...`), so its
 report records the number of unlisted entries and expressly flags incomplete groups.
+The Shade audit also consumes the exact resolved original-Maven evidence and
+compares each **visible LICENSE/NOTICE collision separately for every input
+JAR** against the surviving shaded resource SHA-256. Its per-source results
+distinguish identical retained bytes, different surviving bytes, missing
+survivors and unmapped/ambiguous inputs. The comparison is bound to the input
+inventory SHA-256; the audit-only Draft publisher rejects mismatched provenance.
+An exact match means equal bytes, **not** that all original notices are retained
+or that any redistribution obligation is satisfied. Truncated warning paths
+remain unknown, and collisions may involve multiple legally distinct texts.
+
 It now reconciles each **visible** collided resource path against the *actual*
 shaded JVM JAR: reviewers can distinguish retained versus missing paths,
 inspect surviving LICENSE/NOTICE SHA-256 digests, and prioritize groups with
