@@ -60,6 +60,29 @@ The diagram shows conceptual trust boundaries, **not** a guarantee that every op
 - No premature Native Image compilation, broad compatibility matrix or complete competitor UI parity before the JVM product is ready.
 - No attempt to make a docs-only commit pass as the frozen JVM RC without rebuilding exact-tree evidence.
 
+## Reference-based gateway evolution (2026-11-15)
+
+These are **engineering references, not parity claims or additional GA commitments**:
+
+- [IBM ContextForge](https://github.com/IBM/mcp-context-forge/releases/tag/v1.1.1), latest reviewed public release **v1.1.1 (2026-11-10)**: MCP federation/virtual-server governance, OAuth token exchange, tool validation and explicit identity/security boundaries. The [dated v1.0.11 audit](../CONTEXTFORGE_V1_0_11_PARITY.md) remains a historical snapshot, not an assertion of current parity.
+- [API7 AISIX OSS](https://github.com/api7/aisix), Rust AI gateway: a distinct proxy/data plane with a stable OpenAI-facing API, provider adapters, bounded streaming, rate limits, cache/guardrails/telemetry and declarative resources with atomic reload. AISIX's architecture is a useful comparison **without requiring Rust, etcd, Redis, or a second control plane in Clever**.
+
+| Design area | Adopt in Clever's current modules | Explicitly do not assume |
+| --- | --- | --- |
+| Trust boundaries (ContextForge + AISIX) | Local session/API/workload tokens remain different credential classes. Approved OIDC ID Token profiles use client audience; independently opted-in external API Access Token profiles must use resource audience and explicit issuer/JWKS/type evidence. JDBC is sole authorization authority. | An OIDC-valid RS256 JWT is automatically fit for every API. Unverified token headers/claims establish trust. Local bearer tokens can be forwarded upstream unchanged. |
+| Hot-path reliability (AISIX) | Keep Netty routing and immutable `GatewayRequest`. Avoid blocking operations on event loops; reuse validated immutable state and bounded clients. The scoped JWKS single-refresh regression belongs to [#100](https://github.com/funky-eyes/clever/pull/100). | Rewrite the JVM gateway in Rust, introduce Redis, replace JDBC, or promise AISIX latency figures without identical load/hardware. |
+| MCP catalog and tools (ContextForge) | Preserve one `RegistryMcpGatewayService` path, Virtual Server visibility and caller-bound tool permissions. Contract-test list/call routing and connector failures, including independent JVM replicas. | Clone every UI/SSO/plugin option as initial-GA scope or negotiate unsupported MCP revisions. |
+| LLM provider data plane (AISIX) | Keep any future provider translation, streaming, retry/circuit-breaking and cost metering behind existing outbound interfaces. Add adapters only against a documented external client contract and complete streaming tests. | Treat full OpenAI/Anthropic/Bedrock feature parity or semantic/ensemble routing as a mandatory JVM GA gate. |
+| Configuration and observability (AISIX) | Validate configuration before exposure; preserve last-known-good state on a future reload path, bounded cardinality and p50/p95/p99 evidence from real authenticated flows. Avoid changing current configuration semantics without versioned tests. | Assume that merely adding a reload API provides atomic multi-node rollout or that a single-host benchmark proves HA. |
+
+### Merge-first execution order
+
+1. **P0, already evidenced:** Integrate the focused local JWT/OIDC fallback safety fix [#99](https://github.com/funky-eyes/clever/pull/99), while explicitly retaining the ID Token vs. Access Token gap documented in [external bearer profiles](external-bearer-auth-profiles.md).
+2. **P0, in progress:** Review bounded, single-refresh JWKS caching [#100](https://github.com/funky-eyes/clever/pull/100) against its exact-head dual CI. Do not confuse a green Java static check with completed Native Image smoke.
+3. **P0, requires a policy decision:** Keep strict OIDC `azp` [#96](https://github.com/funky-eyes/clever/pull/96) in Draft until real supported IdP token types, resource audiences and compatibility are approved. Implement external API Access Token opt-in *after* that decision; default off until approved.
+4. **P0, release acceptance:** Clear authorized legal [#85](https://github.com/funky-eyes/clever/issues/85) and measured multi-host JVM HA/load/soak [#86](https://github.com/funky-eyes/clever/issues/86) on the exact candidate. They cannot be replaced by code review, a local probe, or competitor benchmarks.
+5. **Post-GA or measured need:** Expand cross-provider LLM proxy APIs, declarative hot reload, distributed rate-limit backend and richer guardrails only when an accepted product contract justifies the complexity.
+
 ## Decision rules for future architecture changes
 
 A change becomes architectural P0 only when it fixes a demonstrated authentication/data-leak risk, breaks a documented client contract, risks persistent state, or blocks exact candidate recovery. Otherwise prefer a targeted correction in the existing module, link the focused regression and baseline performance data, and keep compatibility. See [mainline plan](../development/MAINLINE.md).
