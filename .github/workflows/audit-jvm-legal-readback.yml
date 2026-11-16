@@ -1,0 +1,150 @@
+name: Read pinned JVM Draft legal bytes
+
+on:
+  push:
+    branches: [audit/jvm-legal-f17868f2]
+    paths: [.github/workflows/audit-jvm-legal-readback.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  read-legal-bytes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      # Read-only diagnostics for the already verified RC. No checkout, Maven
+      # build, Native Image build, upload, release mutation or production access.
+      - name: Download exact existing Draft evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          candidate=f17868f2af36b180baa89e55fe703d71af5bc67a
+          for kind in jvm audit-jvm; do
+            tag="candidate-$kind-0.3.41-$candidate"
+            actual=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq '.object.sha')
+            test "$actual" = "$candidate"
+          done
+          mkdir "$RUNNER_TEMP/clever-legal-readback"
+          gh release download "candidate-jvm-0.3.41-$candidate" \
+            --repo "$GITHUB_REPOSITORY" --dir "$RUNNER_TEMP/clever-legal-readback" \
+            --pattern clever-core-0.3.41.jar --pattern jvm-candidate.txt
+          gh release download "candidate-audit-jvm-0.3.41-$candidate" \
+            --repo "$GITHUB_REPOSITORY" --dir "$RUNNER_TEMP/clever-legal-readback" \
+            --pattern clever-third-party-inventory.json --pattern clever-packaged-jvm-contents.json
+
+      - name: Read final NOTICE and native legal evidence
+        run: |
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import re
+          import stat
+          from zipfile import ZipFile
+
+          root = Path(os.environ['RUNNER_TEMP']) / 'clever-legal-readback'
+          expected = {
+              'clever-core-0.3.41.jar': '662f27a860c5d55b3f5e20185472b9fe3fc7e8c82553a7320fa46fdd41d24e0f',
+              'jvm-candidate.txt': '0ff9f1cc58650404ee00a038c7b0319476dc166d12bf6ebc2b50bd61378b95b0',
+              'clever-third-party-inventory.json': '8b320dd5a3ebc5883bdd26d178855543c828cc22f0360f3a1db014c7e9498f05',
+              'clever-packaged-jvm-contents.json': 'e5deb426f6998645ed9a5228dd9f0a13769d1036b71dbfdd11ef5195326ea108',
+          }
+          for name, digest in expected.items():
+              with (root / name).open('rb') as stream:
+                  actual = hashlib.file_digest(stream, 'sha256').hexdigest()
+              if actual != digest:
+                  raise SystemExit('Pinned Draft SHA-256 mismatch: ' + name)
+              print('PINNED_FILE ' + json.dumps({'path': name, 'sha256': actual}))
+          identity = dict(line.split('=', 1) for line in
+                          (root / 'jvm-candidate.txt').read_text().splitlines())
+          if identity['sha'] != 'f17868f2af36b180baa89e55fe703d71af5bc67a':
+              raise SystemExit('Candidate provenance mismatch')
+          inventory = json.loads((root / 'clever-third-party-inventory.json').read_text())
+          packaged = json.loads((root / 'clever-packaged-jvm-contents.json').read_text())
+          if packaged['shaded_jar']['sha256'] != expected['clever-core-0.3.41.jar']:
+              raise SystemExit('Packaged audit JAR mismatch')
+          legal_pattern = re.compile(
+              r'(?:^|/)(?:licenses?|notice|copying|copyright|dependencies|third[-_]party)(?:$|[._/-])', re.I)
+          native_pattern = re.compile(r'[.](?:so(?:[.][0-9]+)*|dll|dylib|jnilib|node)$', re.I)
+          source_rows = inventory['maven']['original_license_sources']
+          source_legal_paths = {item['path'] for row in source_rows
+                                for item in row['original_legal_resources']}
+          legal_hashes = {}
+          native_resources = []
+          frontend_resources = []
+          total_legal_bytes = 0
+          with ZipFile(root / 'clever-core-0.3.41.jar') as jar:
+              entries = jar.infolist()
+              if len(entries) > 120000 or len({item.filename for item in entries}) != len(entries):
+                  raise SystemExit('Oversized or duplicate JAR entry catalog')
+              for item in sorted(entries, key=lambda value: value.filename):
+                  if item.is_dir():
+                      continue
+                  name = item.filename
+                  is_legal = bool(legal_pattern.search(name)) or name in source_legal_paths
+                  is_native = name.startswith('META-INF/native/') or bool(native_pattern.search(name))
+                  is_frontend = name.startswith('static/')
+                  if not (is_legal or is_native or is_frontend):
+                      continue
+                  if stat.S_IFMT(item.external_attr >> 16) not in (0, stat.S_IFREG):
+                      raise SystemExit('Non-regular review resource: ' + name)
+                  if item.file_size > (2 if is_legal else 128) * 1024 * 1024:
+                      raise SystemExit('Oversized review resource: ' + name)
+                  payload = jar.read(item)
+                  record = {'path': name, 'bytes': len(payload),
+                            'sha256': hashlib.sha256(payload).hexdigest()}
+                  if is_legal:
+                      total_legal_bytes += len(payload)
+                      if total_legal_bytes > 32 * 1024 * 1024:
+                          raise SystemExit('Excessive legal text bytes')
+                      legal_hashes.setdefault(record['sha256'], []).append(name)
+                      # JSON escapes control characters; the fixed prefix prevents
+                      # any upstream license text from becoming a workflow command.
+                      body = payload.decode('utf-8')
+                      parts = max(1, (len(body) + 4095) // 4096)
+                      for part in range(parts):
+                          print('LEGAL_TEXT ' + json.dumps({**record, 'part': part + 1,
+                                'parts': parts, 'text': body[part * 4096:(part + 1) * 4096]}))
+                  if is_native:
+                      native_resources.append(record)
+                      print('NATIVE_BINARY ' + json.dumps(record))
+                  if is_frontend:
+                      frontend_resources.append(record)
+                      print('STATIC_ASSET ' + json.dumps(record))
+              notice = jar.read('META-INF/NOTICE').decode('utf-8')
+          if native_resources != sorted(packaged['embedded_native_libraries'], key=lambda value: value['path']):
+              raise SystemExit('Native resources disagree with pinned packaged audit')
+          if frontend_resources != sorted(packaged['frontend_bundled_assets'], key=lambda value: value['path']):
+              raise SystemExit('Static assets disagree with pinned packaged audit')
+          comparisons = {}
+          for row in source_rows:
+              if not ((row['group'] == 'io.netty' and 'native' in row['name'])
+                      or (row['group'] == 'io.grpc' and row['name'] == 'grpc-netty-shaded')):
+                  continue
+              coordinate = ':'.join(row[key] for key in ('group', 'name', 'version', 'classifier'))
+              for resource in row['original_legal_resources']:
+                  key = (resource['path'], resource['sha256'])
+                  comparisons.setdefault(key, []).append(coordinate)
+          for (path, digest), sources in sorted(comparisons.items()):
+              print('NATIVE_LEGAL ' + json.dumps({
+                  'source_path': path, 'source_sha256': digest, 'sources': sorted(sources),
+                  'identical_shipped_paths': legal_hashes.get(digest, []),
+              }))
+          normalized_notice = ' '.join(notice.lower().split())
+          markers = {text: text in normalized_notice
+                     for text in ('jackson', 'tatu saloranta', 'tcnative', 'tomcat native')}
+          print('NOTICE_MARKERS ' + json.dumps(markers))
+          print('EVIDENCE_SCOPE ' + json.dumps({
+              'candidate_sha': identity['sha'], 'native_binary_resources': len(native_resources),
+              'static_assets': len(frontend_resources),
+              'native_legal_source_variants': len(comparisons),
+              'limit': 'Direct final-JAR texts and matches to pinned original-JAR inventory hashes. '
+                       'An unmatched original text may have been transformed; inspect final NOTICE. '
+                       'Markers are navigation aids, not a redistribution or GA approval.',
+          }))
+          if not all(markers.values()):
+              raise SystemExit('Expected NOTICE attribution marker missing; inspect emitted final text')
+          PY
