@@ -62,7 +62,13 @@ and distribution archives. The independent MIT attribution conditions for
 Checker Qual 3.55.1 and SLF4J API 2.0.17 are similarly preserved verbatim at
 `LICENSES/third-party/checker-qual-3.55.1.txt` and
 `LICENSES/third-party/slf4j-api-2.0.17.txt`, including the upstream copyright
-notices. This file is not part of the Clever-owned license
+notices. The independently versioned upstream attribution NOTICES for
+gRPC Java 1.83.1 and Netty 4.2.19.Final are also retained verbatim in
+`LICENSES/third-party/grpc-java-1.83.1-NOTICE.txt` and
+`LICENSES/third-party/netty-4.2.19.Final-NOTICE.txt`, including the
+upstream Netty native/third-party component inventory. The original
+Apache License 2.0 grant for these dependencies is distinct from Clever's
+cumulative project-owned terms. These files are not part of Clever's
 AND expression. Other transitive, native and frontend obligations remain
 separate, including MySQL Connector/J GPLv2/Universal FOSS Exception
 redistribution compatibility. For the JVM-first distribution, Connector/J
