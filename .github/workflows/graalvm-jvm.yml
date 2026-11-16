@@ -67,7 +67,41 @@ jobs:
           python3 -m unittest discover -s scripts/tests -p 'test_*.py'
           sh -n scripts/smoke-native.sh
       - name: Run full JVM suite on GraalVM 25
-        run: mvn -B -ntp test
+        run: mvn -B -ntp test -Pjvm-coverage
+      - name: Summarize measured JVM coverage
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import os
+          import xml.etree.ElementTree as ET
+
+          report = Path('core/target/site/jacoco/jacoco.xml')
+          if not report.is_file() or report.stat().st_size == 0:
+              raise SystemExit('Missing JVM coverage report')
+          root = ET.parse(report).getroot()
+          counters = {counter.get('type'): counter for counter in root.findall('counter')}
+          lines = ['### JVM test coverage', '',
+                   'Measured in the JVM test suite; the Storage Matrix and packaged runtime smoke are separate.', '']
+          for kind in ('INSTRUCTION', 'BRANCH', 'LINE', 'METHOD', 'CLASS'):
+              counter = counters.get(kind)
+              if counter is None:
+                  raise SystemExit(f'Missing {kind} coverage counter')
+              covered, missed = int(counter.get('covered')), int(counter.get('missed'))
+              total = covered + missed
+              if covered <= 0 or total <= 0:
+                  raise SystemExit(f'Empty {kind} coverage data')
+              lines.append(f'- {kind.title()}: {covered}/{total} ({covered / total:.1%})')
+          lines += ['', 'Coverage measures execution, not assertion quality or feature completeness.']
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as summary:
+              summary.write('\n'.join(lines) + '\n')
+          PY
+      - name: Preserve JVM coverage report
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6 (Node 24)
+        with:
+          name: jvm-coverage-${{ github.run_id }}-${{ github.run_attempt }}
+          path: core/target/site/jacoco/
+          if-no-files-found: error
+          retention-days: 14
       - name: Package JVM JAR and verify embedded legal bytes
         run: |
           set -euo pipefail
