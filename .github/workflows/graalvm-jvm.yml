@@ -78,12 +78,15 @@ jobs:
           from zipfile import ZipFile
           sys.path.insert(0, "scripts")
           from verify_jvm_release_artifacts import verify_embedded_project_legal
+          from verify_jvm_release_artifacts import verify_embedded_frontend_licenses
           jars = list(Path("core/target").glob("clever-core-*.jar"))
           if len(jars) != 1:
               raise SystemExit("Expected exactly one shaded Clever JVM JAR")
           with ZipFile(jars[0]) as jar:
               verify_embedded_project_legal(jar, Path("."))
+              count = verify_embedded_frontend_licenses(jar, Path("."))
           print("Shaded JVM LICENSE/NOTICE match committed sources")
+          print(f"Shaded JVM bundled frontend license texts verified: {count} dependencies")
           PY
 
       # A malformed auth switch previously became Boolean.parseBoolean(...) == false.
