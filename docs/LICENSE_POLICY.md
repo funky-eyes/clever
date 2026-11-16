@@ -66,8 +66,15 @@ notices. The independently versioned upstream attribution NOTICES for
 gRPC Java 1.83.1 and Netty 4.2.19.Final are also retained verbatim in
 `LICENSES/third-party/grpc-java-1.83.1-NOTICE.txt` and
 `LICENSES/third-party/netty-4.2.19.Final-NOTICE.txt`, including the
-upstream Netty native/third-party component inventory. The original
-Apache License 2.0 grant for these dependencies is distinct from Clever's
+upstream Netty native/third-party component inventory. Netty's QUIC
+native components are statically linked against Quiche and BoringSSL;
+the specific original binary-linked license and disclaimer files are
+independently preserved as
+`LICENSES/third-party/netty-4.2.19.Final-quiche-LICENSE.txt` and
+`LICENSES/third-party/netty-4.2.19.Final-boringssl-LICENSE.txt`.
+In particular Quiche's BSD-2-Clause license requires reproduction of
+copyright, conditions and disclaimer with binary redistribution.
+The original Apache License 2.0 grant for gRPC/Netty is distinct from Clever's
 cumulative project-owned terms. These files are not part of Clever's
 AND expression. Other transitive, native and frontend obligations remain
 separate, including MySQL Connector/J GPLv2/Universal FOSS Exception
