@@ -1,0 +1,234 @@
+name: Read pinned JVM Draft legal bytes
+
+on:
+  push:
+    branches: [audit/jvm-legal-ec48db7e]
+    paths: [.github/workflows/audit-jvm-legal-readback.yml]
+
+permissions:
+  # GitHub requires push access to discover Draft Releases. This temporary
+  # token therefore needs contents: write; every command below remains GET/download.
+  contents: write
+
+jobs:
+  read-legal-bytes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      # Retrieval-only diagnostics for the already verified RC. No checkout, Maven
+      # build, Native Image build, upload, release mutation or production access.
+      - name: Download exact existing Draft evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          candidate=ec48db7e60ae02beaec37dcd1dc01ab7bcf5a669
+          for kind in jvm audit-jvm; do
+            tag="candidate-$kind-0.3.41-$candidate"
+            actual=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq '.object.sha')
+            test "$actual" = "$candidate"
+          done
+          mkdir "$RUNNER_TEMP/clever-legal-readback"
+          gh release download "candidate-jvm-0.3.41-$candidate" \
+            --repo "$GITHUB_REPOSITORY" --dir "$RUNNER_TEMP/clever-legal-readback" \
+            --pattern clever-core-0.3.41.jar --pattern jvm-candidate.txt
+          gh release download "candidate-audit-jvm-0.3.41-$candidate" \
+            --repo "$GITHUB_REPOSITORY" --dir "$RUNNER_TEMP/clever-legal-readback" \
+            --pattern clever-third-party-inventory.json --pattern clever-packaged-jvm-contents.json
+
+      - name: Read final NOTICE and native legal evidence
+        run: |
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import re
+          import stat
+          from zipfile import ZipFile
+
+          root = Path(os.environ['RUNNER_TEMP']) / 'clever-legal-readback'
+          # Pinned from successful exact-candidate RC run 43820146100 and its
+          # JVM/audit Draft Release asset metadata; no artifact is rebuilt here.
+          expected = {
+              'clever-core-0.3.41.jar': '4b7d961930ec6f63eaa3b709c874f0832dbf50035824de621f08579b7bd69945',
+              'jvm-candidate.txt': 'a86030fd1397122d92cb363ad96c148cb3a2165fd79e543db0a6709a807c1455',
+              'clever-third-party-inventory.json': 'd2c7c8b2c6d069cd6135c97c40f52541a85a0cb8840b431e4ae785164ecc22fc',
+              'clever-packaged-jvm-contents.json': 'caf4b5292b104dba81465f91c6d37fd8629193782e776864b55303e1b7170dbc',
+          }
+          for name, digest in expected.items():
+              with (root / name).open('rb') as stream:
+                  actual = hashlib.file_digest(stream, 'sha256').hexdigest()
+              if actual != digest:
+                  raise SystemExit('Pinned Draft SHA-256 mismatch: ' + name)
+              print('PINNED_FILE ' + json.dumps({'path': name, 'sha256': actual}))
+          identity = dict(line.split('=', 1) for line in
+                          (root / 'jvm-candidate.txt').read_text().splitlines())
+          if (identity['sha'] != 'ec48db7e60ae02beaec37dcd1dc01ab7bcf5a669'
+                  or identity['tree'] != '069a8928331a0dbfd8fe0586cd1901f7f43614ea'):
+              raise SystemExit('Candidate provenance mismatch')
+          inventory = json.loads((root / 'clever-third-party-inventory.json').read_text())
+          packaged = json.loads((root / 'clever-packaged-jvm-contents.json').read_text())
+          if packaged['shaded_jar']['sha256'] != expected['clever-core-0.3.41.jar']:
+              raise SystemExit('Packaged audit JAR mismatch')
+          legal_pattern = re.compile(
+              r'(?:^|/)(?:licenses?|notice|copying|copyright|dependencies|third[-_]party)(?:$|[._/-])', re.I)
+          native_pattern = re.compile(r'[.](?:so(?:[.][0-9]+)*|dll|dylib|jnilib|node)$', re.I)
+          source_rows = inventory['maven']['original_license_sources']
+          source_legal_paths = {item['path'] for row in source_rows
+                                for item in row['original_legal_resources']}
+          # Exact additional paths observed in the original jackson-core 2.20.0 JAR.
+          jackson_nested_legal = {
+              'META-INF/FastDoubleParser-LICENSE': 'cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30',
+              'META-INF/FastDoubleParser-NOTICE': 'aa057961a9ac52f1a63a8ae5ae437aa8355a69a0876aa8b5d1ecd6e35944be3c',
+              'META-INF/thirdparty-LICENSE': '6e0e5b6e6389568c1669163fdf40cee2143be58960be0a4e2f1428805505170d',
+          }
+          source_legal_paths.update(jackson_nested_legal)
+          legal_hashes = {}
+          legal_records = []
+          native_resources = []
+          frontend_resources = []
+          total_legal_bytes = 0
+          with ZipFile(root / 'clever-core-0.3.41.jar') as jar:
+              entries = jar.infolist()
+              if len(entries) > 120000 or len({item.filename for item in entries}) != len(entries):
+                  raise SystemExit('Oversized or duplicate JAR entry catalog')
+              for item in sorted(entries, key=lambda value: value.filename):
+                  if item.is_dir():
+                      continue
+                  name = item.filename
+                  is_legal = bool(legal_pattern.search(name)) or name in source_legal_paths
+                  is_native = name.startswith('META-INF/native/') or bool(native_pattern.search(name))
+                  is_frontend = name.startswith('static/')
+                  if not (is_legal or is_native or is_frontend):
+                      continue
+                  if stat.S_IFMT(item.external_attr >> 16) not in (0, stat.S_IFREG):
+                      raise SystemExit('Non-regular review resource: ' + name)
+                  if item.file_size > (2 if is_legal else 128) * 1024 * 1024:
+                      raise SystemExit('Oversized review resource: ' + name)
+                  payload = jar.read(item)
+                  record = {'path': name, 'bytes': len(payload),
+                            'sha256': hashlib.sha256(payload).hexdigest()}
+                  if is_legal:
+                      legal_records.append(record)
+                      total_legal_bytes += len(payload)
+                      if total_legal_bytes > 32 * 1024 * 1024:
+                          raise SystemExit('Excessive legal text bytes')
+                      legal_hashes.setdefault(record['sha256'], []).append(name)
+                      # JSON escapes control characters; the fixed prefix prevents
+                      # any upstream license text from becoming a workflow command.
+                      body = payload.decode('utf-8')
+                      parts = max(1, (len(body) + 4095) // 4096)
+                      for part in range(parts):
+                          print('LEGAL_TEXT ' + json.dumps({**record, 'part': part + 1,
+                                'parts': parts, 'text': body[part * 4096:(part + 1) * 4096]}))
+                  if is_native:
+                      native_resources.append(record)
+                      print('NATIVE_BINARY ' + json.dumps(record))
+                  if is_frontend:
+                      frontend_resources.append(record)
+                      print('STATIC_ASSET ' + json.dumps(record))
+              notice = jar.read('META-INF/NOTICE').decode('utf-8')
+              frontend_licenses = json.loads(jar.read('static/assets/third-party-licenses.json'))
+          if native_resources != sorted(packaged['embedded_native_libraries'], key=lambda value: value['path']):
+              raise SystemExit('Native resources disagree with pinned packaged audit')
+          if frontend_resources != sorted(packaged['frontend_bundled_assets'], key=lambda value: value['path']):
+              raise SystemExit('Static assets disagree with pinned packaged audit')
+          comparisons = {}
+          for row in source_rows:
+              if not ((row['group'] == 'io.netty' and 'native' in row['name'])
+                      or (row['group'] == 'io.grpc' and row['name'] == 'grpc-netty-shaded')):
+                  continue
+              coordinate = ':'.join(row[key] for key in ('group', 'name', 'version', 'classifier'))
+              for resource in row['original_legal_resources']:
+                  key = (resource['path'], resource['sha256'])
+                  comparisons.setdefault(key, []).append(coordinate)
+          native_legal_records = []
+          for (path, digest), sources in sorted(comparisons.items()):
+              record = {
+                  'source_path': path, 'source_sha256': digest, 'sources': sorted(sources),
+                  'identical_shipped_paths': legal_hashes.get(digest, []),
+              }
+              native_legal_records.append(record)
+              print('NATIVE_LEGAL ' + json.dumps(record))
+          jackson_preserved = {path: path in legal_hashes.get(digest, [])
+                               for path, digest in jackson_nested_legal.items()}
+          print('JACKSON_NESTED_LEGAL ' + json.dumps(jackson_preserved))
+          # All paragraphs from grpc-netty-shaded 1.83.1 META-INF/NOTICE.txt,
+          # read directly from its Maven Central JAR. Source SHA-256:
+          # 45d84f3f695ff7b50308c68727227e57b5e5be6739f9fcfe8b8a21068803da65
+          # Shade may deduplicate/reorder paragraphs, so normalize only whitespace.
+          source_notice_paragraphs = [
+              "The Netty Project =================",
+              "Please visit the Netty web site for more information:",
+              "* http://netty.io/",
+              "Copyright 2016 The Netty Project",
+              "The Netty Project licenses this file to you under the Apache License, version 2.0 (the \"License\"); you may not use this file except in compliance with the License. You may obtain a copy of the License at:",
+              "http://www.apache.org/licenses/LICENSE-2.0",
+              "Unless required by applicable law or agreed to in writing, software distributed under the License is distributed on an \"AS IS\" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the specific language governing permissions and limitations under the License.",
+              "------------------------------------------------------------------------------- This product contains a forked and modified version of Tomcat Native",
+              "* LICENSE: * license/LICENSE.tomcat-native.txt (Apache License 2.0) * HOMEPAGE: * http://tomcat.apache.org/native-doc/ * https://svn.apache.org/repos/asf/tomcat/native/",
+              "This product contains the Maven wrapper scripts from 'Maven Wrapper', that provides an easy way to ensure a user has everything necessary to run the Maven build.",
+              "* LICENSE: * license/LICENSE.mvn-wrapper.txt (Apache License 2.0) * HOMEPAGE: * https://github.com/takari/maven-wrapper",
+              "This product contains code from boringssl.",
+              "* LICENSE * license/LICENSE.boringssl.txt (Apache License 2.0) * HOMEPAGE: * https://boringssl.googlesource.com/boringssl/",
+          ]
+          normalized_notice = ' '.join(notice.split())
+          missing_paragraphs = [part for part in source_notice_paragraphs if part not in normalized_notice]
+          print('NATIVE_NOTICE_PARAGRAPHS ' + json.dumps({
+              'total': len(source_notice_paragraphs),
+              'preserved': len(source_notice_paragraphs) - len(missing_paragraphs),
+              'missing': missing_paragraphs,
+          }))
+          markers = {text: text in normalized_notice.lower()
+                     for text in ('jackson', 'tatu saloranta', 'tomcat native')}
+          print('NOTICE_MARKERS ' + json.dumps(markers))
+          # Exact delta against successful old-RC readback run 43818122979:
+          # 55 -> 56 legal resources: 54 unchanged, updated project NOTICE, one new MIT.
+          mit_path = 'META-INF/clever/LICENSES/third-party/fastdoubleparser-2.0.1-LICENSE.txt'
+          project_notice = 'META-INF/clever/NOTICE'
+          legal_by_path = {row['path']: row for row in legal_records}
+          stable_legal = [row for row in legal_records if row['path'] not in (mit_path, project_notice)]
+          stable_digest = hashlib.sha256(json.dumps(stable_legal, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+          native_digest = hashlib.sha256(json.dumps(native_resources, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+          native_legal_digest = hashlib.sha256(json.dumps(native_legal_records, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+          expected_mit = {'path': mit_path, 'bytes': 1090,
+                          'sha256': '81d823fe15b2f9dc51ae0fd8b19a77cea1e0ca3abf7b0252a2de410521fff05e'}
+          expected_notice = {'path': project_notice, 'bytes': 2592,
+                             'sha256': '927d6f970140bf549eead2d8c32231901907f095ec886de18e220619c07c5cc3'}
+          print('LEGAL_RESOURCE_DELTA ' + json.dumps({
+              'previous': 55, 'current': len(legal_records), 'unchanged_expected': 54,
+              'unchanged_fingerprint': stable_digest,
+              'added_mit': legal_by_path.get(mit_path), 'updated_project_notice': legal_by_path.get(project_notice),
+          }))
+          print('NATIVE_INVARIANCE ' + json.dumps({
+              'binaries': len(native_resources), 'binary_fingerprint': native_digest,
+              'legal_variants': len(native_legal_records), 'legal_fingerprint': native_legal_digest,
+          }))
+          frontend_identities = {(row['name'], row['version']) for row in frontend_licenses}
+          print('FRONTEND_LICENSES ' + json.dumps({
+              'packages': len(frontend_licenses), 'distinct_packages': len(frontend_identities),
+              'report': legal_by_path['static/assets/third-party-licenses.json'],
+          }))
+          if (len(legal_records) != 56 or len(stable_legal) != 54
+                  or stable_digest != '3f4228eeff26ecb72a13ab597458aa88430250aaeaeb3d4975c06846df273653'
+                  or legal_by_path.get(mit_path) != expected_mit
+                  or legal_by_path.get(project_notice) != expected_notice):
+              raise SystemExit('Legal resource delta differs from reviewed MIT/NOTICE correction')
+          if (len(native_resources) != 16 or len(native_legal_records) != 38
+                  or native_digest != '4c20267b9536b3ad5caf59cdf1ea12f1548969a186aa3bfc4c245d0ba7143189'
+                  or native_legal_digest != '3d7c38c420963db34f6db1fe81786bd0db68e47d7894e41b7287201a249a8e36'):
+              raise SystemExit('Native evidence changed from directly reviewed prior candidate')
+          if len(frontend_licenses) != 45 or len(frontend_identities) != 45:
+              raise SystemExit('Expected 45 unchanged bundled frontend dependencies')
+          print('EVIDENCE_SCOPE ' + json.dumps({
+              'candidate_sha': identity['sha'], 'native_binary_resources': len(native_resources),
+              'static_assets': len(frontend_resources),
+              'native_legal_source_variants': len(comparisons),
+              'limit': 'Direct final-JAR texts and matches to pinned original-JAR inventory hashes. '
+                       'An unmatched original text may have been transformed; inspect final NOTICE. '
+                       'Markers are navigation aids, not a redistribution or GA approval.',
+          }))
+          if not all(markers.values()) or missing_paragraphs or not all(jackson_preserved.values()):
+              raise SystemExit('Expected original legal text missing or changed; inspect emitted final text')
+          PY
