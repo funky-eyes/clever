@@ -7,7 +7,7 @@ This document summarizes the checked-in architecture, **not a security certifica
 - Local signed JWT / interactive sessions and external OIDC authentication are distinct credential paths. Validate external signature, issuer, audience and configured JWKS trust; do not infer compatibility from parsing a JWT alone.
 - API tokens, Users, Teams, Virtual Servers and first-class Workloads are subject to explicit RBAC and audience scope. A delegated Workload can only narrow the effective User permissions, not gain administrator bypass.
 - Session revocation, logouts and anonymous 401 assertions require **real runtime** acceptance on the exact artifact.
-- An unmerged feature (for example OIDC `azp` hardening on PR #96, if still pending) must not be described as present in `main`.
+- OIDC `azp` relying-party binding is integrated in [PR #132](https://github.com/funky-eyes/clever/pull/132); historical PR #96 is closed unmerged. That does **not** implement a distinct OAuth resource-server Access Token verifier. For the initial JVM GA, external IdP-issued API Access Tokens are an optional, unimplemented integration, not a release prerequisite. See [profile boundary](architecture/external-bearer-auth-profiles.md).
 
 ## Gateway credential modes
 

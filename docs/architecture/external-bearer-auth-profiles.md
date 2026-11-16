@@ -1,7 +1,7 @@
-# External Bearer authentication profiles (JVM GA proposal)
+# External Bearer authentication profiles (optional post-GA integration)
 
-Status: **external Bearer token-purpose separation: design only / NOT APPROVED / NOT IMPLEMENTED**. This plan targets future changes against the current `main`; #54 is historical and merged. The narrower OIDC `azp` binding fix is already integrated in [#132](https://github.com/funky-eyes/clever/pull/132).
-Reference: [IBM ContextForge external M2M API auth and OAuth design](https://github.com/IBM/mcp-context-forge/blob/main/docs/docs/architecture/oauth-design.md). Reference architecture is informative, not proof of Clever parity.
+Status: **external OAuth API Access Token support: optional, default-disabled GA exclusion; standard profile NOT IMPLEMENTED**. This plan targets future changes against the current `main`; #54 is historical and merged. The narrower OIDC `azp` binding fix is already integrated in [#132](https://github.com/funky-eyes/clever/pull/132).
+References: [IBM ContextForge external M2M API auth](https://github.com/IBM/mcp-context-forge/blob/main/docs/docs/manage/sso.md#machine-to-machine-api-auth-with-external-idp-tokens) (global `SSO_API_TOKEN_AUTH_ENABLED=false` by default plus per-provider `trusted_for_api_auth`), [RFC 9068](https://www.rfc-editor.org/rfc/rfc9068) (optional JWT Access Token profile), [RFC 8725 §3.12](https://www.rfc-editor.org/rfc/rfc8725#section-3.12) (mutually exclusive JWT validation) and [OIDC Core](https://openid.net/specs/openid-connect-core-1_0.html). Reference architecture is informative, not proof of Clever parity or a GA requirement.
 
 ## Problem and current behavior
 
@@ -11,10 +11,10 @@ Reference: [IBM ContextForge external M2M API auth and OAuth design](https://git
 
 ContextForge separates browser SSO/session tokens, internally issued API JWTs, external IdP API access tokens, and outbound upstream OAuth/token exchange. External API access-token trust requires a global opt-in plus a provider-specific trust flag and dedicated API audience. It verifies signature, issuer, expiry and audience against provider JWKS, rejects ID Tokens on the API access-token path, and maps verified identity to local database authority. Inbound user JWTs are not forwarded upstream as an access token without an explicit exchange. Clever should preserve its own existing session, API token, workload and JDBC RBAC semantics.
 
-## Proposed migration (separate implementation PRs)
+## Minimal standards-based future implementation (separate focused PRs, not a first-GA gate)
 
 1. **Explicit profiles, default off for new external API access-token trust.** Introduce a separate configuration profile (names and format subject to review) with trusted issuer, API resource audience, JWKS endpoint/host policy, accepted signature algorithms, and service-principal policy. Never infer trust from an unsigned `iss` claim: unsigned claims may only select among explicitly configured trust candidates; full verification must precede identity resolution. Fail closed for duplicate issuer ambiguity, missing required configuration and unsupported token types.
-2. **Disjoint validation rules.** OIDC ID Token flow: validate ID Token issuer, client audience, and the selected `azp` relying-party policy. External API Access Token flow: validate access-token profile, issuer, *resource* audience, signature, lifetime, and provider-specific token-type evidence. Do not apply ID Token `azp` semantics to access tokens. A `typ: JWT` header alone does not prove token purpose. Avoid heuristic acceptance of ambiguous JWTs. Opaque tokens require a separately approved introspection design; do not treat them as JWTs.
+2. **Disjoint validation rules.** OIDC login ID Token flow (when implemented): validate ID Token issuer, client audience, nonce and the selected `azp` relying-party policy. External JWT API Access Token flow conforming to RFC 9068: require `typ=at+jwt`/`application/at+jwt`, issuer, *resource* audience, signature, expiry, and RFC 9068 required claims (`sub`, `iat`, `jti`, `client_id`); reject wrong token type before provisioning. Do not apply ID Token `azp` semantics to access tokens. A `typ: JWT` header alone does not prove token purpose. Avoid heuristic acceptance of ambiguous JWTs. Opaque tokens require a separately approved introspection design; do not treat them as JWTs.
 3. **No fallback after a known credential class fails.** Invalid/revoked local session/API/workload tokens must never become external principals. Introduce an explicit dispatch boundary before removing the current fallback. Do not use a failed local signature as evidence that a token is external. Unknown/ambiguous tokens fail closed; a presented Bearer token must not silently switch to another cookie/identity.
 4. **JDBC remains authoritative.** External verified identity maps to a locally enabled user/service identity; never trust external admin, roles, team or permissions claims directly. JIT provisioning must be explicitly approved for each profile, especially for client-credentials M2M principals. Local disable/revocation of access must take effect on each authorization decision. Do not cache resolved permissions across a membership change.
 5. **Outbound is a separate trust domain.** Gateway-to-upstream OAuth and RFC 8693 token exchange must not reuse inbound bearer verification, forward raw Clever bearer credentials, or use discovery credentials for user invocations.
@@ -26,7 +26,7 @@ ContextForge separates browser SSO/session tokens, internally issued API JWTs, e
 | --- | --- |
 | Valid Clever session/API token | Existing JDBC authority and revocation; never reinterpreted as external |
 | Expired/revoked/tampered local JWT while OIDC configured | Reject; never re-provision as external |
-| Valid ID Token with client audience and approved azp | Accept only through approved ID Token profile |
+| Valid ID Token with client audience and approved azp | Verify only in an actual, implemented OIDC client login response; **reject as an OAuth resource API bearer** |
 | ID Token offered as API Access Token | Reject |
 | Valid external access token with explicitly trusted issuer + API audience | Accept only when opt-in enabled and locally authorized |
 | Access token with client audience but wrong resource audience | Reject |
@@ -40,7 +40,7 @@ ContextForge separates browser SSO/session tokens, internally issued API JWTs, e
 
 ## Release gates
 
-- If external Bearer access-token support is included in initial JVM GA, use independent focused PRs against current `main` for token-purpose dispatch/configuration and signed authenticated end-to-end regressions; require exact-head JVM and real SQL CI. Otherwise explicitly exclude and disable that unverified profile.
-- Real IdP-issued ID and API Access Tokens for supported providers, recorded with **redacted** token claims, issuer, audience, typ, client ID and test outcome; no secrets or raw tokens in artifacts.
-- Product/security owners decide which external Bearer token purposes are actually in release scope. OIDC `azp` binding is integrated via #132; no prior-version acceptance must be preserved.
+- **Initial JVM GA:** external IdP API Access Token support is **not a required gate**. Keep the external IdP Bearer profile out of the declared GA feature matrix and absent from the tested release configuration; do not mislabel the current generic OIDC RS256 fallback as an RFC 9068 implementation. Validate the actual packaged environment values and no unintended exposure. Complete core RBAC/MCP/JDBC/packaging acceptance normally.
+- **Only if explicitly included later:** require focused implementation PRs, exact-HEAD JVM/real SQL tests, issuer/JWKS-verified signed token positive and negative cases (including JWT type substitution), local RBAC and revocation, plus a separately enabled live-IdP integration lane. Record only **redacted** claims and test outcomes, never raw tokens. A skipped optional live-IdP test is not PASS.
+- Strict standards-oriented source Review + actual test evidence replace invented external-auth compatibility/approval gates; the OIDC `azp` fix is already integrated in #132.
 - #85 LICENSE/NOTICE redistribution audit is completed and closed. #86 representative independent-host HA/load/soak remains untested and deferred to the release owner. Public GA remains NOT_READY without final scope approval.
