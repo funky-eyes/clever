@@ -48,6 +48,7 @@ the deployed OAuth, DCR, and OIDC feature scope.
 ## Configuration guardrails
 
 - Set `CLEVER_OIDC_ISSUER` with `CLEVER_OIDC_AUDIENCE`; optionally use a pinned `CLEVER_OIDC_JWKS_URI`.
+- The extracted **JVM** `bin/clever` launcher defaults outbound OAuth discovery, protected-resource metadata, DCR, auto-registration and OIDC JIT provisioning to `false` unless configured explicitly. Direct source JARs and Native/AOT preserve their existing Java defaults; private `conf/clever.env` or explicit environment variables can opt these paths in. Review real IdP compatibility and effective settings before enabling optional integrations. 
 - Pin trusted DCR issuers via `CLEVER_DCR_ALLOWED_ISSUERS` for production use. `CLEVER_DCR_ENABLED` and `CLEVER_DCR_AUTO_REGISTER_ON_MISSING_CREDENTIALS` need deliberate policy review.
 - Review `CLEVER_OAUTH_REQUEST_TIMEOUT_MS`, `CLEVER_OAUTH_MAX_RESPONSE_BYTES` and `CLEVER_OAUTH_MAX_RETRIES` as workload-specific bounds.
 - `CLEVER_ENCRYPTION_KEY` protects stored OAuth secrets, Tasks and sensitive journal payloads; use separate dedicated `CLEVER_EXPORT_SECRET` where possible.
