@@ -91,17 +91,36 @@ jobs:
               if covered <= 0 or total <= 0:
                   raise SystemExit(f'Empty {kind} coverage data')
               lines.append(f'- {kind.title()}: {covered}/{total} ({covered / total:.1%})')
+          lines += ['', '| Package | Lines covered | Branches covered |', '| --- | ---: | ---: |']
+          for package in sorted(root.findall('package'), key=lambda item: item.get('name', '')):
+              counts = {counter.get('type'): counter for counter in package.findall('counter')}
+              def ratio(kind):
+                  counter = counts.get(kind)
+                  if counter is None:
+                      return 'n/a'
+                  covered, missed = int(counter.get('covered')), int(counter.get('missed'))
+                  total = covered + missed
+                  return f'{covered}/{total} ({covered / total:.1%})' if total else 'n/a'
+              lines.append(f"| {package.get('name')} | {ratio('LINE')} | {ratio('BRANCH')} |")
           lines += ['', 'Coverage measures execution, not assertion quality or feature completeness.']
+          print('\n'.join(lines))
           with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as summary:
               summary.write('\n'.join(lines) + '\n')
           PY
       - name: Preserve JVM coverage report
+        id: coverage_upload
+        continue-on-error: true
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6 (Node 24)
         with:
           name: jvm-coverage-${{ github.run_id }}-${{ github.run_attempt }}
           path: core/target/site/jacoco/
           if-no-files-found: error
           retention-days: 14
+      - name: Note unavailable coverage artifact
+        if: steps.coverage_upload.outcome != 'success'
+        run: |
+          echo '::warning::Coverage artifact upload failed; package counters remain in the job summary and log.'
+          echo 'Coverage artifact upload failed; package counters remain in this summary and the job log.' >> "$GITHUB_STEP_SUMMARY"
       - name: Package JVM JAR and verify embedded legal bytes
         run: |
           set -euo pipefail
