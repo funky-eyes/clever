@@ -74,6 +74,19 @@ public final class NettyHttp1TestServer implements AutoCloseable {
         baseUri = URI.create("http://127.0.0.1:" + address.getPort());
     }
 
+    public HttpResponse<String> get(String path, String bearer) throws Exception {
+        return get(path, bearer, Map.of());
+    }
+
+    public HttpResponse<String> get(String path, String bearer,
+                                    Map<String, List<String>> additionalHeaders) throws Exception {
+        HttpRequest.Builder request = HttpRequest.newBuilder(baseUri.resolve(path))
+                .timeout(Duration.ofSeconds(15)).GET();
+        if (bearer != null) request.header("authorization", "Bearer " + bearer);
+        additionalHeaders.forEach((name, values) -> values.forEach(value -> request.header(name, value)));
+        return client.send(request.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+    }
+
     public HttpResponse<String> post(String path, String bearer, String json) throws Exception {
         return post(path, bearer, json, Map.of());
     }
