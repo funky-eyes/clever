@@ -269,7 +269,7 @@ public final class SearchApi {
     }
 
     private static boolean canSearchUsers(Principal p) {
-        return p.adminBypass() || p.permissions().contains("*") || p.permissions().contains("users.read");
+        return p.adminBypass() || p.hasGlobalPermission("users.read");
     }
 
     private static List<String> requestedTypes(String raw) {
