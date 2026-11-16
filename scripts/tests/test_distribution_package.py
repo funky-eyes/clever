@@ -385,6 +385,88 @@ class DualDistributionTest(unittest.TestCase):
             self.assertEqual(observed.get(name), "false", name)
         self.assertEqual(observed.get("CLEVER_AUTH_REQUIRED"), "true")
 
+    def test_packaged_jvm_core_only_scope_is_default_off_but_operator_opt_in_wins(self):
+        # Direct source-JAR defaults remain unchanged; only the extracted JVM
+        # launcher has a secure core-only default before optional sign-off.
+        base = self.root / "core-only jvm"
+        for folder in ("bin", "conf", "lib", "meta"):
+            (base / folder).mkdir(parents=True)
+        launcher = base / "bin/clever"
+        launcher.write_bytes((ROOT / "distribution/bin/clever").read_bytes())
+        launcher.chmod(0o755)
+        (base / "lib/clever-core.jar").write_bytes(self.jvm_file.read_bytes())
+        (base / "meta/runtime").write_text("jvm\n")
+        flags = (
+            "CLEVER_OAUTH_DISCOVERY_ENABLED",
+            "CLEVER_OAUTH_PROTECTED_RESOURCE_METADATA_ENABLED",
+            "CLEVER_DCR_ENABLED",
+            "CLEVER_DCR_AUTO_REGISTER_ON_MISSING_CREDENTIALS",
+            "CLEVER_OIDC_JIT_PROVISIONING",
+        )
+        fakejava = self.root / "fake java core only"
+        checks = "\n".join("printenv " + flag for flag in flags)
+        fakejava.write_text(
+            '#!/bin/sh\n'
+            'if [ "$1" = "-version" ]; then\n'
+            '  echo \'openjdk version "25.0.4" 2026-08-18\' >&2\n'
+            '  exit 0\n'
+            'fi\n' + checks + "\n")
+        fakejava.chmod(0o755)
+        env = {**os.environ, "CLEVER_JAVA": str(fakejava)}
+        for flag in flags:
+            env.pop(flag, None)
+
+        def run():
+            return subprocess.run([str(launcher), "run"], env=env, capture_output=True,
+                                  text=True, timeout=8)
+
+        defaults = run()
+        self.assertEqual(defaults.returncode, 0, defaults.stderr)
+        self.assertEqual(defaults.stdout.splitlines(), ["false"] * len(flags))
+        # Existing explicitly enabled integrations do not break.
+        for flag in flags:
+            env[flag] = "true"
+        opt_in = run()
+        self.assertEqual(opt_in.returncode, 0, opt_in.stderr)
+        self.assertEqual(opt_in.stdout.splitlines(), ["true"] * len(flags))
+
+        # A private release config has precedence over inherited process env.
+        private = base / "conf/clever.env"
+        private.write_text("CLEVER_DCR_ENABLED=false\n"
+                           "CLEVER_OAUTH_DISCOVERY_ENABLED=false\n")
+        private.chmod(0o600)
+        configured = run()
+        self.assertEqual(configured.returncode, 0, configured.stderr)
+        expected = ["true"] * len(flags)
+        expected[0] = "false"
+        expected[2] = "false"
+        self.assertEqual(configured.stdout.splitlines(), expected)
+        private.unlink()
+
+        # Invalid booleans are preserved so the strict CleverConfig parser
+        # rejects them; never reinterpret "treu" as a safe fallback value.
+        env["CLEVER_DCR_ENABLED"] = "treu"
+        raw = run()
+        self.assertEqual(raw.returncode, 0, raw.stderr)
+        self.assertEqual(raw.stdout.splitlines()[2], "treu")
+
+    def test_native_launcher_preserves_preexisting_optional_scope(self):
+        base = self.root / "native unchanged"
+        for folder in ("bin", "conf", "meta"):
+            (base / folder).mkdir(parents=True)
+        launcher = base / "bin/clever"
+        launcher.write_bytes((ROOT / "distribution/bin/clever").read_bytes())
+        launcher.chmod(0o755)
+        (base / "meta/runtime").write_text("aot\n")
+        native = base / "bin/clever-server"
+        native.write_text('#!/bin/sh\nprintf "%s\\n" "$CLEVER_DCR_ENABLED"\n')
+        native.chmod(0o755)
+        env = {**os.environ, "CLEVER_DCR_ENABLED": "true"}
+        result = subprocess.run([str(launcher), "run"], env=env,
+                                capture_output=True, text=True, timeout=8)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), "true")
+
     def test_launcher_requires_java25_from_selected_executable_but_not_for_aot(self):
         base = self.root / "jvm-version-guard"
         for directory in ("bin", "conf", "lib", "meta"):
