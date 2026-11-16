@@ -186,6 +186,31 @@
   </build>
 
   <profiles>
+    <!-- The CI-only profile instruments the existing JVM test run. It is not
+         active for distribution packaging or Native Image builds. -->
+    <profile>
+      <id>jvm-coverage</id>
+      <build>
+        <plugins>
+          <plugin>
+            <groupId>org.jacoco</groupId>
+            <artifactId>jacoco-maven-plugin</artifactId>
+            <version>0.8.14</version>
+            <executions>
+              <execution>
+                <id>coverage-agent</id>
+                <goals><goal>prepare-agent</goal></goals>
+              </execution>
+              <execution>
+                <id>coverage-report</id>
+                <phase>test</phase>
+                <goals><goal>report</goal></goals>
+              </execution>
+            </executions>
+          </plugin>
+        </plugins>
+      </build>
+    </profile>
     <profile>
       <id>linux-native-transports</id>
       <activation><os><name>Linux</name></os></activation>
