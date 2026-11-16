@@ -136,11 +136,15 @@ supported. These restrictions apply to JVM and AOT foreground/background
 startup; no external config directory is silently trusted.
 The latter is never included in a release tarball. Both variants take the same
 CLEVER_* environment variables. The example file keeps authentication required and does not inject credentials.
-For a **core-only first JVM GA deployment**, copying the template into private
-`conf/clever.env` explicitly disables upstream OAuth discovery/resource metadata,
-DCR and auto-registration, OIDC JIT provisioning, Direct Proxy/MRTR/Tasks and
-MCP Apps. The **unmodified Java application defaults are not changed** by this
-file; the `.example` file is never auto-loaded. Release owners must check the
+For the proposed **core-only first JVM GA deployment**, `bin/clever`
+defaults outbound OAuth discovery/resource metadata, DCR, automatic
+registration, and OIDC JIT provisioning to **false** unless explicitly set.
+This applies only to the extracted **JVM** launcher: direct source `java -jar`
+and Native/AOT retain the existing Java defaults. Explicit operator
+environment or owner-private `conf/clever.env` values (including `true`)
+take precedence. Direct Proxy/MRTR/Tasks and MCP Apps already default off
+in Java. The `.example` repeats those off-values for audit but is never
+automatically loaded. Release owners must check the
 **effective** process environment and explicitly approve/test any re-enabled
 integration before exposing the listener. This is a conservative deployment
 proposal, **not product/security GA approval**. Explicit TLS certificate/key

@@ -100,6 +100,22 @@ load_environment() {
   CLEVER_DB_URL=${CLEVER_DB_URL:-jdbc:postgresql://127.0.0.1:5432/clever}
   CLEVER_DB_USER=${CLEVER_DB_USER:-clever}
   export CLEVER_DB_DIALECT CLEVER_DB_URL CLEVER_DB_USER
+  # The packaged JVM GA defaults to the already documented core-only
+  # deployment profile. CleverConfig.fromSystem() retains its existing
+  # source/direct-JAR defaults for compatibility. Private clever.env and
+  # explicit operator env values were loaded above and always win.
+  # In particular, never let a missing optional OAuth/DCR flag implicitly
+  # enable outbound discovery/client registration on a fresh deployment.
+  if [ "$KIND" = jvm ]; then
+    CLEVER_OAUTH_DISCOVERY_ENABLED=${CLEVER_OAUTH_DISCOVERY_ENABLED:-false}
+    CLEVER_OAUTH_PROTECTED_RESOURCE_METADATA_ENABLED=${CLEVER_OAUTH_PROTECTED_RESOURCE_METADATA_ENABLED:-false}
+    CLEVER_DCR_ENABLED=${CLEVER_DCR_ENABLED:-false}
+    CLEVER_DCR_AUTO_REGISTER_ON_MISSING_CREDENTIALS=${CLEVER_DCR_AUTO_REGISTER_ON_MISSING_CREDENTIALS:-false}
+    CLEVER_OIDC_JIT_PROVISIONING=${CLEVER_OIDC_JIT_PROVISIONING:-false}
+    export CLEVER_OAUTH_DISCOVERY_ENABLED CLEVER_OAUTH_PROTECTED_RESOURCE_METADATA_ENABLED
+    export CLEVER_DCR_ENABLED CLEVER_DCR_AUTO_REGISTER_ON_MISSING_CREDENTIALS
+    export CLEVER_OIDC_JIT_PROVISIONING
+  fi
   JAVA_CMD=${CLEVER_JAVA:-}
   if [ -z "$JAVA_CMD" ]; then
     if [ -n "${JAVA_HOME:-}" ]; then
