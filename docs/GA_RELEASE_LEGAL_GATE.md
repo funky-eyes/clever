@@ -171,8 +171,31 @@ obligations. Checker Qual 3.55.1 and SLF4J API 2.0.17 also require retention
 of their independent MIT copyright and license conditions; exact upstream
 Git-tag texts are kept at `LICENSES/third-party/checker-qual-3.55.1.txt`
 and `LICENSES/third-party/slf4j-api-2.0.17.txt`, embedded into the JVM JAR
-and included in both distribution formats. This does not establish that all
-gRPC/Jackson/native/GUI components or GPL/MySQL grants are satisfied.
+and included in both distribution formats. The upstream root NOTICE texts for
+gRPC Java 1.83.1 (Git blob `f70c5620cf75a7c10de39134b889d4c4379b33d2`)
+and Netty 4.2.19.Final (Git blob
+`21367472ae93ec2e7e2fc2998589023498b0ef18`) are independently
+preserved at `LICENSES/third-party/grpc-java-1.83.1-NOTICE.txt` and
+`LICENSES/third-party/netty-4.2.19.Final-NOTICE.txt`, both in the shaded
+JVM JAR and distribution archives. Their original Git-tag blobs are
+checked by regression tests and the actual JAR/archive copies are verified
+byte-for-byte. The Netty QUIC-linked original
+[Quiche BSD-2-Clause terms](https://github.com/netty/netty/blob/netty-4.2.19.Final/license/LICENSE.quiche.txt),
+Git blob `c044775c1d9e6065434d079e852e1a4865dfdf0b`,
+and [BoringSSL notices](https://github.com/netty/netty/blob/netty-4.2.19.Final/license/LICENSE.boringssl.txt),
+Git blob `37a5b7439bf6d245179326da069fa561e20067ef`,
+are also preserved independently in
+`LICENSES/third-party/netty-4.2.19.Final-quiche-LICENSE.txt` and
+`LICENSES/third-party/netty-4.2.19.Final-boringssl-LICENSE.txt`
+and verified in the JAR/archive. Quiche expressly requires copyright,
+conditions and disclaimer retention in binary redistribution.
+This fixes concrete source-JAR collision/linked-native attribution
+retention risks; **it is not a finding that every optional Netty NOTICE
+component is shipped**. Continue checking the *actual* emitted JNI,
+native QUIC license resources (including whether Apple dnsinfo applies),
+Jackson, and frontend Vite/Ant Design assets against their original
+licenses before declaring this gate complete. It does not establish that
+all gRPC/Jackson/native/GUI components or GPL/MySQL grants are satisfied.
 
 **JVM MySQL redistribution boundary:** The Maven Shade configuration excludes
 `com.mysql:mysql-connector-j` from `clever-core.jar`. Runtime MySQL support
