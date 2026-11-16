@@ -139,7 +139,8 @@ def expected_files(runtime: str, version: str, platform: str, sha: str, tree: st
     # Preserve independent third-party binary redistribution terms. This does
     # not make them part of Clever's cumulative project-owned license.
     for name in ("postgresql-42.7.13.txt", "checker-qual-3.55.1.txt",
-                 "slf4j-api-2.0.17.txt", "grpc-java-1.83.1-NOTICE.txt",
+                 "slf4j-api-2.0.17.txt", "fastdoubleparser-2.0.1-LICENSE.txt",
+                 "grpc-java-1.83.1-NOTICE.txt",
                  "netty-4.2.19.Final-NOTICE.txt",
                  "netty-4.2.19.Final-quiche-LICENSE.txt",
                  "netty-4.2.19.Final-boringssl-LICENSE.txt"):

@@ -141,6 +141,12 @@
                   <resource>META-INF/clever/LICENSES/third-party/slf4j-api-2.0.17.txt</resource>
                   <file>${project.basedir}/../LICENSES/third-party/slf4j-api-2.0.17.txt</file>
                 </transformer>
+                <!-- Jackson's embedded FastDoubleParser-LICENSE contains Apache-2.0;
+                     preserve FastDoubleParser's original MIT text independently. -->
+                <transformer implementation="org.apache.maven.plugins.shade.resource.IncludeResourceTransformer">
+                  <resource>META-INF/clever/LICENSES/third-party/fastdoubleparser-2.0.1-LICENSE.txt</resource>
+                  <file>${project.basedir}/../LICENSES/third-party/fastdoubleparser-2.0.1-LICENSE.txt</file>
+                </transformer>
                 <!-- Preserve upstream gRPC/Netty attribution notices independently
                      of Maven Shade's colliding META-INF resource names. -->
                 <transformer implementation="org.apache.maven.plugins.shade.resource.IncludeResourceTransformer">
