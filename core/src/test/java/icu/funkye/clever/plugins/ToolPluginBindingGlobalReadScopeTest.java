@@ -53,6 +53,8 @@ class ToolPluginBindingGlobalReadScopeTest {
         JdbcIdentityStore identities = new JdbcIdentityStore(ds);
         identities.ensureBuiltInRoles();
         UserRecord admin = identities.createUser("plugin-read-admin", null, null, "hash", true, List.of());
+        // A platform_viewer has global tools.read but no admin bypass or team memberships.
+        UserRecord platformViewer = identities.createUser("plugin-read-viewer", null, null, "hash", false, List.of());
         TeamRecord own = identities.createTeam("plugin-own-team", null, null, List.of());
         TeamRecord other = identities.createTeam("plugin-other-team", null, null, List.of());
 
@@ -89,6 +91,8 @@ class ToolPluginBindingGlobalReadScopeTest {
 
         long now = Instant.now().getEpochSecond();
         String session = sessions.issue(jwt, admin.id(), null, admin.version(), now, now + 3600).token();
+        String viewerSession = sessions.issue(jwt, platformViewer.id(), null, platformViewer.version(),
+                now, now + 3600).token();
         ApiTokenRecord scoped = new ApiTokenRecord(UUID.randomUUID().toString(), admin.id(),
                 "team-scoped", Set.of("tools.read"), Set.of(own.id()), true, now, now + 3600, null);
         tokens.create(scoped);
@@ -132,7 +136,7 @@ class ToolPluginBindingGlobalReadScopeTest {
 
         // Global read is an explicit authority: existing interactive admin and unrestricted
         // appropriately permitted API tokens can still list all teams.
-        for (String token : List.of(session, globalToken)) {
+        for (String token : List.of(session, viewerSession, globalToken)) {
             GatewayResponse allowed = call(router, PATH, null, authHeaders(token));
             assertThat(allowed.status()).isEqualTo(200);
             assertThat(new String(allowed.body(), StandardCharsets.UTF_8))
@@ -152,6 +156,7 @@ class ToolPluginBindingGlobalReadScopeTest {
             assertThat(server.get(A2A_PATH, scopedToken).statusCode()).isEqualTo(403);
             assertThat(server.get(A2A_PATH, workloadToken).statusCode()).isEqualTo(403);
             assertThat(server.get(A2A_PATH, session).statusCode()).isEqualTo(200);
+            assertThat(server.get(A2A_PATH, viewerSession).statusCode()).isEqualTo(200);
             assertThat(server.get(A2A_PATH, globalToken).statusCode()).isEqualTo(200);
         }
     }
