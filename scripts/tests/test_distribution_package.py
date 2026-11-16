@@ -96,7 +96,11 @@ class DualDistributionTest(unittest.TestCase):
                                          "LICENSES/Anti-996-1.0.txt",
                                          "LICENSES/third-party/postgresql-42.7.13.txt",
                                          "LICENSES/third-party/checker-qual-3.55.1.txt",
-                                         "LICENSES/third-party/slf4j-api-2.0.17.txt"):
+                                         "LICENSES/third-party/slf4j-api-2.0.17.txt",
+                                         "LICENSES/third-party/grpc-java-1.83.1-NOTICE.txt",
+                                         "LICENSES/third-party/netty-4.2.19.Final-NOTICE.txt",
+                                         "LICENSES/third-party/netty-4.2.19.Final-quiche-LICENSE.txt",
+                                         "LICENSES/third-party/netty-4.2.19.Final-boringssl-LICENSE.txt"):
                         self.assertIn(license_name, names)
                         member_name = (one.name.removesuffix(".tar.gz")
                                        + "/" + license_name)

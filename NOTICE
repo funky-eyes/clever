@@ -27,4 +27,14 @@ the Checker Framework developers and terms preserved at
 LICENSES/third-party/checker-qual-3.55.1.txt.
 SLF4J API 2.0.17 is independently MIT-licensed, with QOS.ch copyright
 and terms preserved at LICENSES/third-party/slf4j-api-2.0.17.txt.
+gRPC Java 1.83.1 and Netty 4.2.19.Final retain independent Apache-2.0
+attribution notices (including Netty native/third-party component credits)
+at LICENSES/third-party/grpc-java-1.83.1-NOTICE.txt and
+LICENSES/third-party/netty-4.2.19.Final-NOTICE.txt.
+These are not Clever-owned license terms; the applicable Apache License 2.0
+text is retained independently in LICENSES/Apache-2.0.txt.
+The Netty native QUIC linkage additionally retains Quiche's separate BSD-2-Clause
+copyright/conditions/disclaimer and the upstream BoringSSL license notices at
+LICENSES/third-party/netty-4.2.19.Final-quiche-LICENSE.txt and
+LICENSES/third-party/netty-4.2.19.Final-boringssl-LICENSE.txt.
 Other dependency requirements remain separate.
