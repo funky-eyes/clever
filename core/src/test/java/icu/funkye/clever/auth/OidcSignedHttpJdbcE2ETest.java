@@ -83,8 +83,17 @@ class OidcSignedHttpJdbcE2ETest {
     }
 
     @Test
-    void invalidSignatureIssuerAudienceAndAzpNeverProvisionAnIdentity() throws Exception {
+    void invalidSignatureIssuerAudienceAndAzpRejectEvenPreprovisionedIdentities() throws Exception {
         try (Fixture f = Fixture.start()) {
+            // Pre-provision each subject (including the wrong issuer) so a verifier bug
+            // cannot be masked by the packaged JVM's JIT-disabled deployment profile.
+            for (String subject : List.of("never-created-audience", "never-created-expired",
+                    "never-created-azp", "never-created-forged")) {
+                f.identities.findOrCreateOidcUser(f.issuer, subject, subject, null, false, null, true);
+            }
+            f.identities.findOrCreateOidcUser(f.issuer + "/other", "never-created-issuer",
+                    "wrong-issuer-user", null, false, null, true);
+            int initialUsers = f.identities.listUsers().size();
             ObjectNode wrongIssuer = f.claims("never-created-issuer");
             wrongIssuer.put("iss", f.issuer + "/other");
             ObjectNode wrongAudience = f.claims("never-created-audience");
@@ -105,7 +114,7 @@ class OidcSignedHttpJdbcE2ETest {
                     f.sign(wrongIssuer), f.sign(wrongAudience), f.sign(expired),
                     f.sign(wrongAzp), f.signWith(otherSigningKey, forged))) {
                 assertThat(f.http.get("/teams", token).statusCode()).isEqualTo(401);
-                assertThat(f.identities.listUsers()).isEmpty();
+                assertThat(f.identities.listUsers()).hasSize(initialUsers);
             }
         }
     }
