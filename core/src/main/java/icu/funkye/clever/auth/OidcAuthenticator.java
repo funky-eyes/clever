@@ -111,6 +111,10 @@ public final class OidcAuthenticator {
             if (claims == null || !claims.isObject()) throw new AuthenticationException("Malformed OIDC JWT claims");
             if (!issuer.orElseThrow().equals(requiredText(claims, "iss"))) throw new AuthenticationException("Invalid OIDC issuer");
             if (!hasAudience(claims.get("aud"), audience.orElseThrow())) throw new AuthenticationException("Invalid OIDC audience");
+            // Deliberately strict relying-party binding: for a multi-audience ID Token,
+            // require azp; whenever azp is present it must identify this client.
+            // This is Clever policy (OIDC Core recommends, rather than universally mandates, azp checks).
+            requireAuthorizedParty(claims.get("aud"), claims.get("azp"), audience.orElseThrow());
             String subject = requiredText(claims, "sub");
             long exp = requiredIntegral(claims, "exp");
             long now = Instant.now().getEpochSecond();
@@ -278,6 +282,16 @@ public final class OidcAuthenticator {
             if (value.asText().equals(expected)) matched = true;
         }
         return matched;
+    }
+    private static void requireAuthorizedParty(JsonNode aud, JsonNode azp, String clientId)
+            throws AuthenticationException {
+        boolean multipleAudiences = aud != null && aud.isArray() && aud.size() > 1;
+        if (azp == null && !multipleAudiences) return;
+        if (azp == null || !azp.isTextual() || azp.asText().isBlank()
+                || !MessageDigest.isEqual(azp.asText().getBytes(StandardCharsets.UTF_8),
+                        clientId.getBytes(StandardCharsets.UTF_8))) {
+            throw new AuthenticationException("Invalid OIDC authorized party (azp)");
+        }
     }
     private static String requiredText(JsonNode node,String field) throws AuthenticationException {String v=optionalText(node,field);if(v==null||v.isBlank())throw new AuthenticationException("OIDC JWT missing "+field);return v;}
     private static String optionalText(JsonNode node,String field){JsonNode v=node.get(field);return v!=null&&v.isTextual()?v.asText():null;}
