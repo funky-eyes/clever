@@ -108,8 +108,10 @@ public final class ToolPluginBindingApi {
 
     private GatewayResponse listAll(GatewayRequest request) throws Exception {
         Principal principal = request.principal();
-        if (!principal.adminBypass() && !principal.hasPermission("tools.read")) {
-            return error(403, "Platform-level tools.read permission required");
+        // This endpoint lists every team's binding configuration. A coarse team-scoped
+        // tools.read grant must never expose other teams' plugin policies.
+        if (!principal.hasGlobalPermission("tools.read")) {
+            return error(403, "Global tools.read permission required");
         }
         return bindingsResponse(store.list(null, request.queryParam("binding_reference_id")));
     }
