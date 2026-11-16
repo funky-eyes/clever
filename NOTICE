@@ -31,6 +31,11 @@ the Checker Framework developers and terms preserved at
 LICENSES/third-party/checker-qual-3.55.1.txt.
 SLF4J API 2.0.17 is independently MIT-licensed, with QOS.ch copyright
 and terms preserved at LICENSES/third-party/slf4j-api-2.0.17.txt.
+Jackson Core 2.20.0 includes FastDoubleParser 2.0.1 (MIT License),
+Copyright (c) 2024 Werner Randelshofer, Switzerland. Its complete upstream
+MIT text is retained separately at
+LICENSES/third-party/fastdoubleparser-2.0.1-LICENSE.txt.
+Source: https://github.com/wrandelshofer/FastDoubleParser/blob/2e1235766719b2db4f24c5c28920012850333833/LICENSE
 gRPC Java 1.83.1 and Netty 4.2.19.Final retain independent Apache-2.0
 attribution notices (including Netty native/third-party component credits)
 at LICENSES/third-party/grpc-java-1.83.1-NOTICE.txt and
