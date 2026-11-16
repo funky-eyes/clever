@@ -74,6 +74,13 @@ jobs:
           source_rows = inventory['maven']['original_license_sources']
           source_legal_paths = {item['path'] for row in source_rows
                                 for item in row['original_legal_resources']}
+          # Exact additional paths observed in the original jackson-core 2.20.0 JAR.
+          jackson_nested_legal = {
+              'META-INF/FastDoubleParser-LICENSE': 'cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30',
+              'META-INF/FastDoubleParser-NOTICE': 'aa057961a9ac52f1a63a8ae5ae437aa8355a69a0876aa8b5d1ecd6e35944be3c',
+              'META-INF/thirdparty-LICENSE': '6e0e5b6e6389568c1669163fdf40cee2143be58960be0a4e2f1428805505170d',
+          }
+          source_legal_paths.update(jackson_nested_legal)
           legal_hashes = {}
           native_resources = []
           frontend_resources = []
@@ -135,9 +142,37 @@ jobs:
                   'source_path': path, 'source_sha256': digest, 'sources': sorted(sources),
                   'identical_shipped_paths': legal_hashes.get(digest, []),
               }))
-          normalized_notice = ' '.join(notice.lower().split())
-          markers = {text: text in normalized_notice
-                     for text in ('jackson', 'tatu saloranta', 'tcnative', 'tomcat native')}
+          jackson_preserved = {path: path in legal_hashes.get(digest, [])
+                               for path, digest in jackson_nested_legal.items()}
+          print('JACKSON_NESTED_LEGAL ' + json.dumps(jackson_preserved))
+          # All paragraphs from grpc-netty-shaded 1.83.1 META-INF/NOTICE.txt,
+          # read directly from its Maven Central JAR. Source SHA-256:
+          # 45d84f3f695ff7b50308c68727227e57b5e5be6739f9fcfe8b8a21068803da65
+          # Shade may deduplicate/reorder paragraphs, so normalize only whitespace.
+          source_notice_paragraphs = [
+              "The Netty Project =================",
+              "Please visit the Netty web site for more information:",
+              "* http://netty.io/",
+              "Copyright 2016 The Netty Project",
+              "The Netty Project licenses this file to you under the Apache License, version 2.0 (the \"License\"); you may not use this file except in compliance with the License. You may obtain a copy of the License at:",
+              "http://www.apache.org/licenses/LICENSE-2.0",
+              "Unless required by applicable law or agreed to in writing, software distributed under the License is distributed on an \"AS IS\" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the specific language governing permissions and limitations under the License.",
+              "------------------------------------------------------------------------------- This product contains a forked and modified version of Tomcat Native",
+              "* LICENSE: * license/LICENSE.tomcat-native.txt (Apache License 2.0) * HOMEPAGE: * http://tomcat.apache.org/native-doc/ * https://svn.apache.org/repos/asf/tomcat/native/",
+              "This product contains the Maven wrapper scripts from 'Maven Wrapper', that provides an easy way to ensure a user has everything necessary to run the Maven build.",
+              "* LICENSE: * license/LICENSE.mvn-wrapper.txt (Apache License 2.0) * HOMEPAGE: * https://github.com/takari/maven-wrapper",
+              "This product contains code from boringssl.",
+              "* LICENSE * license/LICENSE.boringssl.txt (Apache License 2.0) * HOMEPAGE: * https://boringssl.googlesource.com/boringssl/",
+          ]
+          normalized_notice = ' '.join(notice.split())
+          missing_paragraphs = [part for part in source_notice_paragraphs if part not in normalized_notice]
+          print('NATIVE_NOTICE_PARAGRAPHS ' + json.dumps({
+              'total': len(source_notice_paragraphs),
+              'preserved': len(source_notice_paragraphs) - len(missing_paragraphs),
+              'missing': missing_paragraphs,
+          }))
+          markers = {text: text in normalized_notice.lower()
+                     for text in ('jackson', 'tatu saloranta', 'tomcat native')}
           print('NOTICE_MARKERS ' + json.dumps(markers))
           print('EVIDENCE_SCOPE ' + json.dumps({
               'candidate_sha': identity['sha'], 'native_binary_resources': len(native_resources),
@@ -147,6 +182,6 @@ jobs:
                        'An unmatched original text may have been transformed; inspect final NOTICE. '
                        'Markers are navigation aids, not a redistribution or GA approval.',
           }))
-          if not all(markers.values()):
-              raise SystemExit('Expected NOTICE attribution marker missing; inspect emitted final text')
+          if not all(markers.values()) or missing_paragraphs or not all(jackson_preserved.values()):
+              raise SystemExit('Expected original legal text missing or changed; inspect emitted final text')
           PY
