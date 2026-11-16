@@ -9,16 +9,22 @@ import icu.funkye.clever.auth.AuthService;
 import icu.funkye.clever.auth.LocalJwtService;
 import icu.funkye.clever.auth.SessionTokenService;
 import icu.funkye.clever.auth.UserRecord;
+import icu.funkye.clever.auth.WorkloadCredentialService;
+import icu.funkye.clever.auth.WorkloadKind;
+import icu.funkye.clever.auth.WorkloadRecord;
 import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.persistence.JdbcSchemaMigrator;
 import icu.funkye.clever.persistence.StandardDatabaseDialect;
 import icu.funkye.clever.persistence.jdbc.JdbcApiTokenStore;
 import icu.funkye.clever.persistence.jdbc.JdbcIdentityStore;
 import icu.funkye.clever.persistence.jdbc.JdbcSessionTokenStore;
+import icu.funkye.clever.persistence.jdbc.JdbcWorkloadCredentialStore;
+import icu.funkye.clever.persistence.jdbc.JdbcWorkloadStore;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.routing.Router;
 import icu.funkye.clever.server.NettyHttp1TestServer;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -46,7 +52,11 @@ class SearchUserScopeTest {
         JdbcApiTokenStore tokens = new JdbcApiTokenStore(dataSource);
         LocalJwtService jwt = new LocalJwtService(Optional.of(SECRET));
         SessionTokenService sessions = new SessionTokenService(new JdbcSessionTokenStore(dataSource));
-        AuthService auth = new AuthService(CleverConfig.fromSystem(), jwt, tokens, identities, sessions);
+        JdbcWorkloadStore workloads = new JdbcWorkloadStore(dataSource);
+        WorkloadCredentialService workloadCredentials = new WorkloadCredentialService(
+                workloads, new JdbcWorkloadCredentialStore(dataSource));
+        AuthService auth = new AuthService(CleverConfig.fromSystem(), jwt, tokens, identities, sessions,
+                workloadCredentials);
         Router router = new Router();
         new SearchApi(auth, null, identities, null, null).register(router);
 
@@ -76,6 +86,24 @@ class SearchUserScopeTest {
         tokens.create(unrestricted);
         assertThat(search(router, jwt.issueApiToken(unrestricted), "entity_types=users").status()).isEqualTo(200);
 
+        for (Set<String> teams : List.of(Set.<String>of(), Set.of("team-a"))) {
+            for (Set<String> permissions : List.of(Set.of("users.read"), Set.of("*"))) {
+                String id = UUID.randomUUID().toString();
+                workloads.create(new WorkloadRecord(id, WorkloadKind.AGENT, "agent-" + id,
+                        permissions, teams, true, admin.id(), now, now, 0));
+                String workload = workloadCredentials.issue(id, "search", Duration.ofHours(1), now).token();
+                assertThat(search(router, workload, "entity_types=users").status()).isEqualTo(403);
+                GatewayRequest delegated = new GatewayRequest("GET", "/v1/search", "entity_types=users,teams",
+                        Map.of("authorization", List.of("Bearer " + session),
+                                "clever-workload-authorization", List.of("Bearer " + workload)), new byte[0], null);
+                GatewayResponse response = router.lookup("GET", "/v1/search").handler().handle(delegated);
+                assertThat(response.status()).isEqualTo(200);
+                assertThat(JSON.readTree(response.body()).path("results").has("users")).isFalse();
+                assertThat(new String(response.body(), java.nio.charset.StandardCharsets.UTF_8))
+                        .doesNotContain("private-user", "private@example.test");
+            }
+        }
+
         ApiTokenRecord scoped = new ApiTokenRecord(UUID.randomUUID().toString(), admin.id(),
                 "http-scoped", Set.of("users.read"), Set.of("team-a"), true, now, now + 3600, null);
         tokens.create(scoped);
@@ -88,6 +116,14 @@ class SearchUserScopeTest {
             var adminHttp = server.get("/v1/search?entity_types=users", session);
             assertThat(adminHttp.statusCode()).isEqualTo(200);
             assertThat(JSON.readTree(adminHttp.body()).path("count").asInt()).isEqualTo(2);
+            String id = UUID.randomUUID().toString();
+            workloads.create(new WorkloadRecord(id, WorkloadKind.AGENT, "http-agent",
+                    Set.of("users.read"), Set.of("team-a"), true, admin.id(), now, now, 0));
+            String workload = workloadCredentials.issue(id, "http", Duration.ofHours(1), now).token();
+            assertThat(server.get("/v1/search?entity_types=users", workload).statusCode()).isEqualTo(403);
+            assertThat(server.get("/v1/search?entity_types=users", session,
+                    Map.of("clever-workload-authorization", List.of("Bearer " + workload))).statusCode())
+                    .isEqualTo(403);
         }
     }
 
