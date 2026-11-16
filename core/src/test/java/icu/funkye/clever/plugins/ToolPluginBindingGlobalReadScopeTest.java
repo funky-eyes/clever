@@ -15,6 +15,7 @@ import icu.funkye.clever.auth.WorkloadRecord;
 import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.persistence.JdbcSchemaMigrator;
 import icu.funkye.clever.persistence.StandardDatabaseDialect;
+import icu.funkye.clever.persistence.jdbc.JdbcA2AAgentPluginBindingStore;
 import icu.funkye.clever.persistence.jdbc.JdbcApiTokenStore;
 import icu.funkye.clever.persistence.jdbc.JdbcIdentityStore;
 import icu.funkye.clever.persistence.jdbc.JdbcSessionTokenStore;
@@ -41,9 +42,10 @@ import org.junit.jupiter.api.Test;
 class ToolPluginBindingGlobalReadScopeTest {
     private static final String SECRET = "plugin-global-read-scope-test-signing-secret-1234567";
     private static final String PATH = "/v1/tools/plugin_bindings";
+    private static final String A2A_PATH = "/v1/a2a-agents/plugin-bindings";
 
     @Test
-    void onlyGlobalReadersCanListCrossTeamBindingConfiguration() throws Exception {
+    void onlyGlobalReadersCanListCrossTeamToolAndA2ABindingConfiguration() throws Exception {
         JdbcDataSource ds = new JdbcDataSource();
         ds.setURL("jdbc:h2:mem:plugin_read_scope_" + UUID.randomUUID().toString().replace("-", "")
                 + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1");
@@ -64,6 +66,13 @@ class ToolPluginBindingGlobalReadScopeTest {
                         PluginMode.ENFORCE, 10, json.createObjectNode()
                                 .put("marker", "FOREIGN_TEAM_POLICY_PRIVATE").toString(), null)),
                 List.of(), admin.id());
+        A2AAgentPluginBindingStore agentBindings = new JdbcA2AAgentPluginBindingStore(ds);
+        agentBindings.upsert(new A2AAgentPluginBindingStore.Seed(own.id(), "agent-own", "security-plugin",
+                PluginMode.ENFORCE, 10, json.createObjectNode().put("marker", "OWN_AGENT_POLICY").toString(),
+                "fail", "own-ref"), admin.id());
+        agentBindings.upsert(new A2AAgentPluginBindingStore.Seed(other.id(), "agent-other", "security-plugin",
+                PluginMode.ENFORCE, 10, json.createObjectNode().put("marker", "FOREIGN_AGENT_POLICY_PRIVATE").toString(),
+                "fail", "foreign-policy"), admin.id());
 
         JdbcApiTokenStore tokens = new JdbcApiTokenStore(ds);
         LocalJwtService jwt = new LocalJwtService(Optional.of(SECRET));
@@ -74,8 +83,9 @@ class ToolPluginBindingGlobalReadScopeTest {
         AuthService auth = new AuthService(CleverConfig.fromSystem(), jwt, tokens,
                 identities, sessions, credentials);
         Router router = new Router();
-        new ToolPluginBindingApi(auth, identities, new PluginRegistry(true, List.of()),
-                bindings, null).register(router);
+        PluginRegistry plugins = new PluginRegistry(true, List.of());
+        new ToolPluginBindingApi(auth, identities, plugins, bindings, null).register(router);
+        new A2AAgentPluginBindingApi(auth, identities, plugins, agentBindings, null).register(router);
 
         long now = Instant.now().getEpochSecond();
         String session = sessions.issue(jwt, admin.id(), null, admin.version(), now, now + 3600).token();
@@ -97,10 +107,14 @@ class ToolPluginBindingGlobalReadScopeTest {
         for (String token : List.of(scopedToken, workloadToken)) {
             assertDenied(router, PATH, null, authHeaders(token));
             assertDenied(router, PATH, "binding_reference_id=foreign-policy", authHeaders(token));
+            assertDenied(router, A2A_PATH, null, authHeaders(token));
+            assertDenied(router, A2A_PATH, "binding_reference_id=foreign-policy", authHeaders(token));
         }
-        assertDenied(router, PATH, null, Map.of(
+        Map<String, List<String>> delegated = Map.of(
                 "authorization", List.of("Bearer " + session),
-                "clever-workload-authorization", List.of("Bearer " + workloadToken)));
+                "clever-workload-authorization", List.of("Bearer " + workloadToken));
+        assertDenied(router, PATH, null, delegated);
+        assertDenied(router, A2A_PATH, null, delegated);
 
         // The per-team read API remains useful for a reader granted that exact team.
         GatewayResponse ownResponse = call(router, PATH + "/" + own.id(), null, authHeaders(scopedToken));
@@ -108,6 +122,11 @@ class ToolPluginBindingGlobalReadScopeTest {
         assertThat(new String(ownResponse.body(), StandardCharsets.UTF_8))
                 .contains("OWN_TEAM_POLICY").doesNotContain("FOREIGN_TEAM_POLICY_PRIVATE");
         assertDenied(router, PATH + "/" + other.id(), null, authHeaders(scopedToken));
+        GatewayResponse ownAgent = call(router, A2A_PATH + "/" + own.id(), null, authHeaders(scopedToken));
+        assertThat(ownAgent.status()).isEqualTo(200);
+        assertThat(new String(ownAgent.body(), StandardCharsets.UTF_8))
+                .contains("OWN_AGENT_POLICY").doesNotContain("FOREIGN_AGENT_POLICY_PRIVATE");
+        assertDenied(router, A2A_PATH + "/" + other.id(), null, authHeaders(scopedToken));
 
         // Global read is an explicit authority: existing interactive admin and unrestricted
         // appropriately permitted API tokens can still list all teams.
@@ -116,6 +135,10 @@ class ToolPluginBindingGlobalReadScopeTest {
             assertThat(allowed.status()).isEqualTo(200);
             assertThat(new String(allowed.body(), StandardCharsets.UTF_8))
                     .contains("OWN_TEAM_POLICY", "FOREIGN_TEAM_POLICY_PRIVATE");
+            GatewayResponse allAgent = call(router, A2A_PATH, null, authHeaders(token));
+            assertThat(allAgent.status()).isEqualTo(200);
+            assertThat(new String(allAgent.body(), StandardCharsets.UTF_8))
+                    .contains("OWN_AGENT_POLICY", "FOREIGN_AGENT_POLICY_PRIVATE");
         }
 
         // Exercise the real HTTP boundary, not just a direct handler invocation.
@@ -124,6 +147,10 @@ class ToolPluginBindingGlobalReadScopeTest {
             assertThat(server.get(PATH, workloadToken).statusCode()).isEqualTo(403);
             assertThat(server.get(PATH, session).statusCode()).isEqualTo(200);
             assertThat(server.get(PATH, globalToken).statusCode()).isEqualTo(200);
+            assertThat(server.get(A2A_PATH, scopedToken).statusCode()).isEqualTo(403);
+            assertThat(server.get(A2A_PATH, workloadToken).statusCode()).isEqualTo(403);
+            assertThat(server.get(A2A_PATH, session).statusCode()).isEqualTo(200);
+            assertThat(server.get(A2A_PATH, globalToken).statusCode()).isEqualTo(200);
         }
     }
 
@@ -132,7 +159,7 @@ class ToolPluginBindingGlobalReadScopeTest {
         GatewayResponse denied = call(router, path, query, headers);
         assertThat(denied.status()).isEqualTo(403);
         assertThat(new String(denied.body(), StandardCharsets.UTF_8))
-                .doesNotContain("FOREIGN_TEAM_POLICY_PRIVATE");
+                .doesNotContain("FOREIGN_TEAM_POLICY_PRIVATE", "FOREIGN_AGENT_POLICY_PRIVATE");
     }
 
     private static Map<String, List<String>> authHeaders(String token) {

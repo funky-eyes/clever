@@ -76,10 +76,10 @@ public final class A2AAgentPluginBindingApi {
 
     private GatewayResponse listAll(GatewayRequest request) throws Exception {
         Principal principal = request.principal();
-        if (!principal.adminBypass() && !principal.hasPermission("tools.read")) return error(403, "Platform-level tools.read permission required");
-        List<A2AAgentPluginBindingStore.Binding> values = store.list(null, request.queryParam("binding_reference_id"));
-        if (!principal.adminBypass()) for (var binding : values) requireTeamPermission(principal, "tools.read", binding.teamId());
-        return bindingsResponse(values);
+        // Global listing is an unscoped control-plane operation. Team-scoped credentials
+        // must use the resource-aware /{team_id} API instead.
+        if (!principal.hasGlobalPermission("tools.read")) return error(403, "Global tools.read permission required");
+        return bindingsResponse(store.list(null, request.queryParam("binding_reference_id")));
     }
 
     private GatewayResponse listTeam(GatewayRequest request) throws Exception {
