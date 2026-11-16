@@ -245,10 +245,15 @@ class MITBinaryAttributionGuardTest(unittest.TestCase):
             # https://github.com/qos-ch/slf4j/blob/v_2.0.17/LICENSE.txt
             ("slf4j-api-2.0.17.txt", "1a3d053237bec66cfaee6cd674f0678a7f7d5aa2",
              b"QOS.ch"),
+            # FastDoubleParser 2.0.1 is embedded in Jackson Core 2.20.0.
+            # https://github.com/wrandelshofer/FastDoubleParser/blob/2e1235766719b2db4f24c5c28920012850333833/LICENSE
+            ("fastdoubleparser-2.0.1-LICENSE.txt", "2138aa2a4dd6aa4fba881f54f88c3562ad0d674d",
+             b"Copyright (c) 2024 Werner Randelshofer, Switzerland."),
         )
         core = (root / "core/pom.xml").read_text()
         notice = (root / "NOTICE").read_text()
         archive_source = (root / "distribution/package.py").read_text()
+        verifier = (root / "scripts/verify_jvm_release_artifacts.py").read_text()
         for filename, upstream_git_blob, copyright_marker in source_files:
             with self.subTest(filename=filename):
                 name = "LICENSES/third-party/" + filename
@@ -261,7 +266,10 @@ class MITBinaryAttributionGuardTest(unittest.TestCase):
                 self.assertIn("<file>${project.basedir}/../" + name + "</file>", core)
                 self.assertIn(name, notice)
                 self.assertIn(filename, archive_source)
+                self.assertIn(name, verifier)
         self.assertIn("<slf4j.version>2.0.17</slf4j.version>",
+                      (root / "pom.xml").read_text())
+        self.assertIn("<jackson.version>2.20.0</jackson.version>",
                       (root / "pom.xml").read_text())
 
 
