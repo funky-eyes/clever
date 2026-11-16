@@ -50,4 +50,3 @@
 - Operations, binary verification, legal: [JVM runbook](../jvm-ga.md), [legal gate](../GA_RELEASE_LEGAL_GATE.md)
 - Documentation landing page: [docs README](../README.md)
 
-
