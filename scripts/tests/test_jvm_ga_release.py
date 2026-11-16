@@ -14,6 +14,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 from verify_release_artifacts import EvidenceError
 from verify_jvm_release_artifacts import (
     verify_jvm_artifacts, PROJECT_LEGAL_ENTRIES, THIRD_PARTY_LEGAL_ENTRIES,
+    FRONTEND_LICENSE_REPORT, FRONTEND_LICENSE_FALLBACKS,
 )
 
 SHA = "a" * 40
@@ -28,6 +29,17 @@ class JvmArtifactEvidenceTest(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
+        packages = json.loads((ROOT / "console/src/main/frontend/package-lock.json").read_text())["packages"]
+        self.frontend_licenses = [
+            {"name": name, "version": packages["node_modules/" + name]["version"],
+             "identifier": "MIT", "text": "Synthetic license text for verifier tests"}
+            for name in ("antd", "react", "react-dom")
+        ]
+        self.frontend_licenses.extend(
+            {"name": name, "version": version, "identifier": "MIT",
+             "text": (ROOT / "LICENSES/third-party" / filename).read_text().strip()}
+            for (name, version), filename in FRONTEND_LICENSE_FALLBACKS.items()
+        )
         with zipfile.ZipFile(self.root / JAR, "w") as jar:
             jar.writestr("META-INF/MANIFEST.MF",
                          "Manifest-Version: 1.0\r\nMain-Class: icu.funkye.clever.CleverApplication\r\n\r\n")
@@ -40,6 +52,7 @@ class JvmArtifactEvidenceTest(unittest.TestCase):
                          '</head><body></body></html>')
             jar.writestr("static/assets/index-123.js", "console.log('test');")
             jar.writestr("static/assets/index-123.css", "body{}")
+            jar.writestr(FRONTEND_LICENSE_REPORT, json.dumps(self.frontend_licenses))
             for name in (*PROJECT_LEGAL_ENTRIES, *THIRD_PARTY_LEGAL_ENTRIES):
                 jar.writestr("META-INF/clever/" + name, (ROOT / name).read_bytes())
         self.provenance = {
@@ -68,6 +81,82 @@ class JvmArtifactEvidenceTest(unittest.TestCase):
 
     def test_valid_frozen_jvm_candidate(self):
         self.verify()
+
+    def write_frontend_license_report(self, data, *, duplicate=False):
+        path = self.root / JAR
+        with zipfile.ZipFile(path) as jar:
+            members = [(item, jar.read(item)) for item in jar.infolist()
+                       if item.filename != FRONTEND_LICENSE_REPORT]
+        with zipfile.ZipFile(path, "w") as jar:
+            for item, content in members:
+                jar.writestr(item, content)
+            if data is not None:
+                jar.writestr(FRONTEND_LICENSE_REPORT, data)
+                if duplicate:
+                    jar.writestr(FRONTEND_LICENSE_REPORT, data)
+        self.write_checksums()
+
+    def test_missing_or_duplicate_frontend_license_report_is_rejected(self):
+        self.write_frontend_license_report(None)
+        with self.assertRaisesRegex(EvidenceError, "frontend license report"):
+            self.verify()
+        with self.assertWarns(UserWarning):
+            self.write_frontend_license_report(json.dumps(self.frontend_licenses), duplicate=True)
+        with self.assertRaisesRegex(EvidenceError, "ambiguous"):
+            self.verify()
+
+    def test_invalid_empty_or_incomplete_frontend_license_report_is_rejected(self):
+        for data in (b"{", b"\xff", b"{}", b"[]", b"[null]"):
+            with self.subTest(data=data):
+                self.write_frontend_license_report(data)
+                with self.assertRaises(EvidenceError):
+                    self.verify()
+        for field in ("name", "version", "identifier", "text"):
+            for value in (None, " \n ", 12):
+                with self.subTest(field=field, value=value):
+                    entries = [dict(item) for item in self.frontend_licenses]
+                    entries[0][field] = value
+                    self.write_frontend_license_report(json.dumps(entries))
+                    with self.assertRaisesRegex(EvidenceError, "missing license metadata or text"):
+                        self.verify()
+
+    def test_frontend_license_identity_and_coverage_must_match_lockfile(self):
+        for field, value in (("version", "0.0.0"), ("name", "unbundled-example"),
+                             ("identifier", "Apache-2.0")):
+            with self.subTest(field=field):
+                entries = [dict(item) for item in self.frontend_licenses]
+                entries[0][field] = value
+                self.write_frontend_license_report(json.dumps(entries))
+                with self.assertRaisesRegex(EvidenceError, "lockfile"):
+                    self.verify()
+        self.write_frontend_license_report(json.dumps(self.frontend_licenses + [self.frontend_licenses[0]]))
+        with self.assertRaisesRegex(EvidenceError, "Duplicate frontend"):
+            self.verify()
+        for name in ("antd", "react", "react-dom"):
+            with self.subTest(missing=name):
+                entries = [item for item in self.frontend_licenses if item["name"] != name]
+                self.write_frontend_license_report(json.dumps(entries))
+                with self.assertRaisesRegex(EvidenceError, "omits a required"):
+                    self.verify()
+
+    def test_npm_omitted_license_texts_match_pinned_upstream_sources(self):
+        digests = {
+            "ant-design-icons-svg-4.6.0-LICENSE.txt":
+                "5d367fb0a07340571542eb4ee8eb1add62d37b71bad6786a57c2e9a86bf76c70",
+            "is-mobile-5.0.0-LICENSE.txt":
+                "a1bd5deadb6a06dd74efa852c1b8b23f63b67f2214fbe9c8bd591da51da69268",
+        }
+        for (name, version), filename in FRONTEND_LICENSE_FALLBACKS.items():
+            with self.subTest(name=name):
+                source = ROOT / "LICENSES/third-party" / filename
+                self.assertEqual(digests[filename], hashlib.sha256(source.read_bytes()).hexdigest())
+                entries = [dict(item) for item in self.frontend_licenses]
+                for item in entries:
+                    if (item["name"], item["version"]) == (name, version):
+                        item["text"] = "MIT text with the upstream copyright omitted"
+                self.write_frontend_license_report(json.dumps(entries))
+                with self.assertRaisesRegex(EvidenceError, "differs from pinned upstream"):
+                    self.verify()
 
     def test_tampered_jar_is_rejected(self):
         (self.root / JAR).write_bytes(b"tampered")

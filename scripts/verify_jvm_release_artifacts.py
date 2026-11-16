@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 from pathlib import Path
 import re
 import struct
@@ -19,8 +20,17 @@ THIRD_PARTY_LEGAL_ENTRIES = (
     "LICENSES/third-party/postgresql-42.7.13.txt",
     "LICENSES/third-party/checker-qual-3.55.1.txt",
     "LICENSES/third-party/slf4j-api-2.0.17.txt",
+    "LICENSES/third-party/grpc-java-1.83.1-NOTICE.txt",
+    "LICENSES/third-party/netty-4.2.19.Final-NOTICE.txt",
+    "LICENSES/third-party/netty-4.2.19.Final-quiche-LICENSE.txt",
+    "LICENSES/third-party/netty-4.2.19.Final-boringssl-LICENSE.txt",
 )
 MAX_PROJECT_LEGAL_BYTES = 2 * 1024 * 1024
+FRONTEND_LICENSE_REPORT = "static/assets/third-party-licenses.json"
+FRONTEND_LICENSE_FALLBACKS = {
+    ("@ant-design/icons-svg", "4.6.0"): "ant-design-icons-svg-4.6.0-LICENSE.txt",
+    ("is-mobile", "5.0.0"): "is-mobile-5.0.0-LICENSE.txt",
+}
 
 
 def verify_embedded_project_legal(jar: zipfile.ZipFile, root: Path) -> None:
@@ -37,6 +47,50 @@ def verify_embedded_project_legal(jar: zipfile.ZipFile, root: Path) -> None:
             raise EvidenceError("JVM shaded JAR missing or ambiguous " + qualifier + " " + name)
         if jar.read(matches[0]) != source.read_bytes():
             raise EvidenceError("JVM shaded JAR " + qualifier + " " + name + " differs from source")
+
+
+def verify_embedded_frontend_licenses(jar: zipfile.ZipFile, root: Path) -> int:
+    """Check the actual bundled JS license texts, not every npm build tool."""
+    matches = [entry for entry in jar.infolist()
+               if entry.filename == FRONTEND_LICENSE_REPORT and not entry.is_dir()]
+    if len(matches) != 1 or matches[0].file_size > MAX_PROJECT_LEGAL_BYTES:
+        raise EvidenceError("JVM JAR missing, ambiguous or oversized frontend license report")
+    try:
+        entries = json.loads(jar.read(matches[0]).decode("utf-8"))
+        packages = json.loads((root / "console/src/main/frontend/package-lock.json")
+                              .read_text(encoding="utf-8"))["packages"]
+    except (UnicodeError, json.JSONDecodeError) as exc:
+        raise EvidenceError("Invalid frontend license JSON") from exc
+    if not isinstance(entries, list) or not entries:
+        raise EvidenceError("Empty or invalid frontend license report")
+    locked = {(metadata.get("name") or path.rsplit("node_modules/", 1)[1],
+               metadata["version"]): metadata
+              for path, metadata in packages.items() if "node_modules/" in path}
+    seen = set()
+    for entry in entries:
+        if not isinstance(entry, dict) or any(
+                not isinstance(entry.get(field), str) or not entry[field].strip()
+                for field in ("name", "version", "identifier", "text")):
+            raise EvidenceError("Frontend dependency is missing license metadata or text")
+        key = entry["name"], entry["version"]
+        if key in seen:
+            raise EvidenceError("Duplicate frontend dependency license")
+        seen.add(key)
+        if key not in locked or entry["identifier"] != locked[key].get("license"):
+            raise EvidenceError("Frontend license disagrees with npm lockfile: " + "@".join(key))
+        fallback = FRONTEND_LICENSE_FALLBACKS.get(key)
+        if fallback:
+            source = root / "LICENSES/third-party" / fallback
+            if (source.is_symlink() or not source.is_file()
+                    or source.stat().st_size > MAX_PROJECT_LEGAL_BYTES):
+                raise EvidenceError("Missing or unsafe frontend license source: " + fallback)
+            if entry["text"] != source.read_text(encoding="utf-8").strip():
+                raise EvidenceError("Frontend license differs from pinned upstream text: " + fallback)
+    required = {(name, packages["node_modules/" + name]["version"])
+                for name in ("antd", "react", "react-dom")}
+    if not required.issubset(seen):
+        raise EvidenceError("Frontend license report omits a required console dependency")
+    return len(entries)
 
 
 def verify_jvm_artifacts(directory: Path, *, sha: str, tree: str, version: str,
@@ -134,6 +188,7 @@ def verify_jvm_artifacts(directory: Path, *, sha: str, tree: str, version: str,
                 if len(matches) != 1:
                     raise EvidenceError(f"JVM JAR referenced frontend asset missing: {filename}")
             verify_embedded_project_legal(archive, Path(__file__).resolve().parents[1])
+            verify_embedded_frontend_licenses(archive, Path(__file__).resolve().parents[1])
     except (zipfile.BadZipFile, KeyError, EOFError) as exc:
         raise EvidenceError("JVM JAR is not a readable executable ZIP") from exc
 
