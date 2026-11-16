@@ -312,7 +312,12 @@ class ReleaseInventoryWorkflowTest(unittest.TestCase):
         self.assertIn("--require-runtime-tree", text)
         self.assertLess(text.index("name: Package JVM JAR"),
                         text.index("name: Validate original Maven legal evidence"))
-        self.assertNotIn("actions/upload-artifact", text)
+        # PR CI may retain the test-only JaCoCo report, but must not publish
+        # its original third-party legal inventory as a release artifact.
+        self.assertEqual(text.count("actions/upload-artifact@"), 1)
+        upload = text.split("actions/upload-artifact@", 1)[1].split("\n      - name:", 1)[0]
+        self.assertIn("path: core/target/site/jacoco/", upload)
+        self.assertNotIn("clever-original-legal", upload)
 
     def test_shipped_jvm_binary_evidence_is_release_only_and_checksum_bound(self):
         root = Path(__file__).resolve().parents[2]

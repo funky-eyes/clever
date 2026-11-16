@@ -91,12 +91,12 @@ class WorkflowActionIntegrityTest(unittest.TestCase):
                 next_step = checkout.split("\n      - name:", 1)[0]
                 self.assertIn("persist-credentials: false", next_step)
 
-    def test_release_only_node24_artifact_uploads(self):
-        for name in ("native-image.yml",):
+    def test_only_reviewed_workflows_upload_artifacts(self):
+        for name in ("native-image.yml", "graalvm-jvm.yml"):
             with self.subTest(workflow=name):
                 text = (WORKFLOWS / name).read_text()
                 self.assertEqual(1, text.count(f"uses: actions/upload-artifact@{UPLOAD}"))
-        for name in ("graalvm-jvm.yml", "storage-matrix.yml",
+        for name in ("storage-matrix.yml",
                      "validate-resource-policy-041.yml", "jvm-release-candidate.yml",
                      "release-candidate.yml"):
             self.assertNotIn("actions/upload-artifact", (WORKFLOWS / name).read_text())
