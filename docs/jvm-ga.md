@@ -33,7 +33,7 @@ setting retains its prior default; this fix does **not** silently change
 the supported GA feature set. The ordinary JVM CI additionally exercises
 malformed auth and DCR values against the *packaged* application entrypoint.
 
-**OIDC relying-party binding (pre-GA candidate):** A JWT with multiple `aud` entries
+**OIDC relying-party binding (integrated in #132):** A JWT with multiple `aud` entries
 must carry `azp` equal to Clever's configured OIDC audience; a present `azp`
 must always match. Malformed, absent-for-multiple-audiences, or mismatched `azp`
 values are rejected. This is a deliberate strict policy and does not claim
@@ -41,7 +41,7 @@ that OIDC Core makes `azp` universally mandatory. The repository has no
 published GA backward-compatibility requirement: do not add legacy fallback
 switches to accept ambiguous tokens. **Scope caveat:** the current external
 Bearer JWT authentication path does not establish ID Token versus resource
-Access Token purpose; this PR fixes relying-party binding, not that separate
+Access Token purpose; the merged check fixes relying-party binding, not that separate
 security boundary. Do not claim general external OAuth Access Token support
 until a dedicated purpose/audience verification design and tests exist.
 

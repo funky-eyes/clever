@@ -1,11 +1,11 @@
 # External Bearer authentication profiles (JVM GA proposal)
 
-Status: **design only / NOT APPROVED / NOT IMPLEMENTED**. Target integration: #54.
+Status: **external Bearer token-purpose separation: design only / NOT APPROVED / NOT IMPLEMENTED**. This plan targets future changes against the current `main`; #54 is historical and merged. The narrower OIDC `azp` binding fix is already integrated in [#132](https://github.com/funky-eyes/clever/pull/132).
 Reference: [IBM ContextForge external M2M API auth and OAuth design](https://github.com/IBM/mcp-context-forge/blob/main/docs/docs/architecture/oauth-design.md). Reference architecture is informative, not proof of Clever parity.
 
 ## Problem and current behavior
 
-`AuthService.authenticatePrimary` first attempts local `LocalJwtService.verify`; on *any* local JWT verification failure and when OIDC is configured, it tries `OidcAuthenticator.verify` on the same raw Bearer token. The OIDC verifier validates RS256, JWKS, `iss`, `aud`, expiry and other temporal claims, but does not distinguish OIDC ID Tokens from OAuth JWT Access Tokens. It then resolves a local JDBC user. This is not a standards-defined token-type discriminator. Strict `azp` checks proposed in #96 may reject previously accepted API access tokens. Keep #96 Draft pending profile sign-off.
+`AuthService.authenticatePrimary` first attempts local `LocalJwtService.verify`; on *any* local JWT verification failure and when OIDC is configured, it tries `OidcAuthenticator.verify` on the same raw Bearer token. The OIDC verifier validates RS256, JWKS, `iss`, `aud`, expiry and other temporal claims, but does not distinguish OIDC ID Tokens from OAuth JWT Access Tokens. It then resolves a local JDBC user. This is not a standards-defined token-type discriminator. Strict `azp` relying-party checks were merged via [#132](https://github.com/funky-eyes/clever/pull/132); the old [#96](https://github.com/funky-eyes/clever/pull/96) is closed, unmerged and superseded. There is **no published Clever GA release or historical compatibility promise**. Potential token-purpose confusion remains a separate security issue, not a reason to retain ambiguous JWT acceptance.
 
 ## ContextForge design to adapt (not blindly copy)
 
@@ -18,7 +18,7 @@ ContextForge separates browser SSO/session tokens, internally issued API JWTs, e
 3. **No fallback after a known credential class fails.** Invalid/revoked local session/API/workload tokens must never become external principals. Introduce an explicit dispatch boundary before removing the current fallback. Do not use a failed local signature as evidence that a token is external. Unknown/ambiguous tokens fail closed; a presented Bearer token must not silently switch to another cookie/identity.
 4. **JDBC remains authoritative.** External verified identity maps to a locally enabled user/service identity; never trust external admin, roles, team or permissions claims directly. JIT provisioning must be explicitly approved for each profile, especially for client-credentials M2M principals. Local disable/revocation of access must take effect on each authorization decision. Do not cache resolved permissions across a membership change.
 5. **Outbound is a separate trust domain.** Gateway-to-upstream OAuth and RFC 8693 token exchange must not reuse inbound bearer verification, forward raw Clever bearer credentials, or use discovery credentials for user invocations.
-6. **Safe rollout.** Keep existing OIDC configuration unchanged during migration. New access-token acceptance is opt-in and initially disabled. Before replacing legacy behavior, inventory real IdP-issued tokens, announce potential breaking cases, and require product/security approval. Do not flip default behavior or merge #96 until compatibility is evidenced.
+6. **Pre-GA, fail closed.** There is no released-version compatibility gate. Keep external API Access Token trust disabled unless a dedicated, explicitly tested profile is implemented; choose and verify the supported OIDC/token-purpose configuration before GA. Reject ambiguous tokens instead of introducing a legacy fallback. Only advertise profile types that have explicit product/security scope acceptance and signed-token tests.
 
 ## Required tests (signed tokens, local JWKS, and authenticated route)
 
@@ -40,7 +40,7 @@ ContextForge separates browser SSO/session tokens, internally issued API JWTs, e
 
 ## Release gates
 
-- Independent PR for dispatch/configuration and another for signed end-to-end regression tests, both based on #54 and exact-head dual CI.
+- If external Bearer access-token support is included in initial JVM GA, use independent focused PRs against current `main` for token-purpose dispatch/configuration and signed authenticated end-to-end regressions; require exact-head JVM and real SQL CI. Otherwise explicitly exclude and disable that unverified profile.
 - Real IdP-issued ID and API Access Tokens for supported providers, recorded with **redacted** token claims, issuer, audience, typ, client ID and test outcome; no secrets or raw tokens in artifacts.
-- Explicit product/security decision on legacy Bearer acceptance and #96 strict azp policy.
-- #85 LICENSE/NOTICE, #86 representative multi-host HA/load/soak remain P0. GA remains NOT_READY.
+- Product/security owners decide which external Bearer token purposes are actually in release scope. OIDC `azp` binding is integrated via #132; no prior-version acceptance must be preserved.
+- #85 LICENSE/NOTICE redistribution audit is completed and closed. #86 representative independent-host HA/load/soak remains untested and deferred to the release owner. Public GA remains NOT_READY without final scope approval.
