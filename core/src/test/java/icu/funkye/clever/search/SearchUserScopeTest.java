@@ -18,6 +18,7 @@ import icu.funkye.clever.persistence.jdbc.JdbcSessionTokenStore;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.routing.Router;
+import icu.funkye.clever.server.NettyHttp1TestServer;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -74,6 +75,20 @@ class SearchUserScopeTest {
                 "unrestricted-admin", Set.of("users.read"), null, true, now, now + 3600, null);
         tokens.create(unrestricted);
         assertThat(search(router, jwt.issueApiToken(unrestricted), "entity_types=users").status()).isEqualTo(200);
+
+        ApiTokenRecord scoped = new ApiTokenRecord(UUID.randomUUID().toString(), admin.id(),
+                "http-scoped", Set.of("users.read"), Set.of("team-a"), true, now, now + 3600, null);
+        tokens.create(scoped);
+        try (NettyHttp1TestServer server = new NettyHttp1TestServer(router)) {
+            String scopedToken = jwt.issueApiToken(scoped);
+            assertThat(server.get("/v1/search?entity_types=users", scopedToken).statusCode()).isEqualTo(403);
+            var mixed = server.get("/v1/search?entity_types=users,teams", scopedToken);
+            assertThat(mixed.statusCode()).isEqualTo(200);
+            assertThat(mixed.body()).doesNotContain("private-user", "private@example.test");
+            var adminHttp = server.get("/v1/search?entity_types=users", session);
+            assertThat(adminHttp.statusCode()).isEqualTo(200);
+            assertThat(JSON.readTree(adminHttp.body()).path("count").asInt()).isEqualTo(2);
+        }
     }
 
     private static GatewayResponse search(Router router, String token, String query) throws Exception {
