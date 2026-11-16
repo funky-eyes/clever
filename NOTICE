@@ -17,6 +17,10 @@ Third-party dependencies are not relicensed by this declaration.
 Preserve their separate copyright notices, license terms and
 redistribution requirements in source and binary releases.
 
+The bundled management console retains its JavaScript dependencies' license
+texts in static/assets/third-party-licenses.json inside the Clever JVM JAR.
+Those independent terms do not form part of Clever's project-owned license.
+
 The PostgreSQL JDBC driver 42.7.13 is distributed under the PostgreSQL
 License, with the required copyright, conditions and disclaimer retained
 in LICENSES/third-party/postgresql-42.7.13.txt (independent of the

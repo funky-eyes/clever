@@ -239,3 +239,47 @@ python3 -m unittest discover -s scripts/tests -p 'test_release_legal*.py' -v
 
 The tests run within existing stdlib CI discovery. No extra Native Image
 build, workflow or placeholder legal document is required.
+
+## Bundled console JavaScript license texts
+
+The Vite build emits `assets/third-party-licenses.json` from the dependencies
+in its emitted JavaScript chunks. The existing console resource copy places
+that report at `static/assets/third-party-licenses.json` in the shaded JVM
+JAR; the JVM tarball carries that same JAR. Its independent license texts are
+also available at `/console/assets/third-party-licenses.json`.
+
+Vite reads only the first matching license file from each package. The build
+hook also retains every distinct regular `LICENSE`, `LICENCE`, `COPYING`,
+`NOTICE`, or `COPYRIGHT` file (including suffixes such as `.md` and `.txt`)
+in each emitted dependency's package root. It resolves exact names and
+versions through the npm lockfile, checks installed package identity, sorts
+file names, and deduplicates identical texts. This preserves both author
+statements when a package ships different `LICENSE` and `LICENSE.md` texts.
+Similarly named source files such as `CopyrightCircle.js` are excluded.
+
+Two exact npm versions omit a standalone license file. A build hook supplies
+their original text only when Vite cannot read it, without replacing an
+already present license or allowing an unreviewed version fallback:
+
+- `@ant-design/icons-svg@4.6.0`: source
+  [LICENSE](https://github.com/ant-design/ant-design-icons/blob/7f2516ac91226d2b41f93b35cb5197c8d94f7189/LICENSE),
+  at the npm `gitHead`, retained verbatim in
+  `LICENSES/third-party/ant-design-icons-svg-4.6.0-LICENSE.txt`.
+- `is-mobile@5.0.0`: the complete
+  [README License section](https://github.com/juliangruber/is-mobile/blob/2708dd8f07d91f354a46b8dff3053abb6b840067/README.md#license),
+  at its npm `gitHead`, retained verbatim in
+  `LICENSES/third-party/is-mobile-5.0.0-LICENSE.txt`. This is an excerpt of
+  upstream README blob `74b3b263d598ae96df0bce9cbc477cdd99fb8acd`, not a
+  claim that upstream ships a separate LICENSE file.
+
+Tests pin both source texts by SHA-256. The build fails if any emitted
+dependency still lacks its license text. The existing JVM PR packaging step
+and exact JVM RC verifier both require one bounded report in the actual
+JAR, complete entries, npm lockfile version/license agreement, the required
+React/React DOM/Ant Design entries, and exact retained fallback text.
+PR packaging also compares the embedded report byte-for-byte with the Vite
+build output to detect resource-copy or shading loss.
+Vite selects dependencies from emitted JS module owners; this does not
+automatically audit legal files outside package roots, copied fonts/images,
+or JNI terms.
+Build-only dependencies are not presented as shipped browser libraries.

@@ -68,7 +68,7 @@ jobs:
           sh -n scripts/smoke-native.sh
       - name: Run full JVM suite on GraalVM 25
         run: mvn -B -ntp test
-      - name: Package JVM JAR and verify embedded project legal bytes
+      - name: Package JVM JAR and verify embedded legal bytes
         run: |
           set -euo pipefail
           mvn -B -ntp -DskipTests package 2>&1 | tee "$RUNNER_TEMP/clever-pr-package.log"
@@ -78,12 +78,18 @@ jobs:
           from zipfile import ZipFile
           sys.path.insert(0, "scripts")
           from verify_jvm_release_artifacts import verify_embedded_project_legal
+          from verify_jvm_release_artifacts import FRONTEND_LICENSE_REPORT, verify_embedded_frontend_licenses
           jars = list(Path("core/target").glob("clever-core-*.jar"))
           if len(jars) != 1:
               raise SystemExit("Expected exactly one shaded Clever JVM JAR")
           with ZipFile(jars[0]) as jar:
               verify_embedded_project_legal(jar, Path("."))
+              count = verify_embedded_frontend_licenses(jar, Path("."))
+              report = Path("console/target/frontend-dist/assets/third-party-licenses.json")
+              if jar.read(FRONTEND_LICENSE_REPORT) != report.read_bytes():
+                  raise SystemExit("Shaded JVM frontend license report differs from the Vite build")
           print("Shaded JVM LICENSE/NOTICE match committed sources")
+          print(f"Shaded JVM bundled frontend license texts verified: {count} dependencies")
           PY
 
       # A malformed auth switch previously became Boolean.parseBoolean(...) == false.
