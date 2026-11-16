@@ -303,6 +303,42 @@ class GrpcNettyUpstreamNoticeRetentionTest(unittest.TestCase):
                 self.assertIn(rel, notice)
 
 
+class NettyQuicNativeLicenseRetentionTest(unittest.TestCase):
+    """Binary-linked QUIC components keep independent terms and disclaimers."""
+
+    def test_upstream_quiche_and_boringssl_terms_are_version_bound(self):
+        root = Path(__file__).resolve().parents[2]
+        sources = (
+            ("netty-4.2.19.Final-quiche-LICENSE.txt",
+             "c044775c1d9e6065434d079e852e1a4865dfdf0b",
+             (b"Cloudflare, Inc.", b"Redistributions in binary form must reproduce")),
+            ("netty-4.2.19.Final-boringssl-LICENSE.txt",
+             "37a5b7439bf6d245179326da069fa561e20067ef",
+             (b"Apache License", b"copyright")),
+        )
+        core = (root / "core/pom.xml").read_text()
+        notice = (root / "NOTICE").read_text()
+        packager = (root / "distribution/package.py").read_text()
+        verifier = (root / "scripts/verify_jvm_release_artifacts.py").read_text()
+        self.assertIn("<netty.version>4.2.19.Final</netty.version>",
+                      (root / "pom.xml").read_text())
+        for name, expected_git_blob, required_texts in sources:
+            with self.subTest(name=name):
+                path = "LICENSES/third-party/" + name
+                source = root / path
+                self.assertFalse(source.is_symlink())
+                data = source.read_bytes()
+                git_blob = b"blob " + str(len(data)).encode("ascii") + b"\0" + data
+                self.assertEqual(hashlib.sha1(git_blob).hexdigest(), expected_git_blob)
+                for required in required_texts:
+                    self.assertIn(required, data)
+                self.assertIn("<resource>META-INF/clever/" + path + "</resource>", core)
+                self.assertIn("<file>$"+"{project.basedir}/../" + path + "</file>", core)
+                self.assertIn(name, packager)
+                self.assertIn(path, verifier)
+                self.assertIn(path, notice)
+
+
 class LegalWorkflowContractTest(unittest.TestCase):
     def test_both_rc_workflows_verify_source_license_bytes_before_draft(self):
         repo = Path(__file__).resolve().parents[2]
