@@ -49,6 +49,13 @@ class OidcSignedHttpJdbcE2ETest {
         try (Fixture f = Fixture.start()) {
             UserRecord existingAdmin = f.identities.createUser(
                     "owner", "owner@example.test", null, "unused-password", true, List.of());
+            // Model the GA packaged default: an external identity is explicitly pre-provisioned,
+            // so authentication is deterministic even with OIDC JIT disabled.
+            UserRecord external = f.identities.findOrCreateOidcUser(
+                    f.issuer, "external-subject", "owner", "owner@example.test", true, null, true);
+            assertThat(external.id()).isNotEqualTo(existingAdmin.id());
+            assertThat(external.admin()).isFalse();
+            assertThat(external.email()).isNull();
             ObjectNode tokenClaims = f.claims("external-subject");
             tokenClaims.put("preferred_username", "owner");
             tokenClaims.put("email", "owner@example.test");
@@ -62,13 +69,6 @@ class OidcSignedHttpJdbcE2ETest {
             assertThat(f.http.get("/teams", signedToken).statusCode()).isEqualTo(200);
             assertThat(f.http.get("/users", signedToken).statusCode()).isEqualTo(403);
             assertThat(f.identities.listUsers()).hasSize(2);
-
-            UserRecord external = f.identities.listUsers().stream()
-                    .filter(user -> !user.id().equals(existingAdmin.id()))
-                    .findFirst().orElseThrow();
-            assertThat(external.admin()).isFalse();
-            assertThat(external.id()).isNotEqualTo(existingAdmin.id());
-            assertThat(external.email()).isNull(); // Never bind a verified email to another existing account.
 
             // The same unexpired IdP JWT must lose access as soon as JDBC disables the user.
             try (Connection connection = f.database.getConnection();
