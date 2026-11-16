@@ -225,6 +225,15 @@ that report at `static/assets/third-party-licenses.json` in the shaded JVM
 JAR; the JVM tarball carries that same JAR. Its independent license texts are
 also available at `/console/assets/third-party-licenses.json`.
 
+Vite reads only the first matching license file from each package. The build
+hook also retains every distinct regular `LICENSE`, `LICENCE`, `COPYING`,
+`NOTICE`, or `COPYRIGHT` file (including suffixes such as `.md` and `.txt`)
+in each emitted dependency's package root. It resolves exact names and
+versions through the npm lockfile, checks installed package identity, sorts
+file names, and deduplicates identical texts. This preserves both author
+statements when a package ships different `LICENSE` and `LICENSE.md` texts.
+Similarly named source files such as `CopyrightCircle.js` are excluded.
+
 Two exact npm versions omit a standalone license file. A build hook supplies
 their original text only when Vite cannot read it, without replacing an
 already present license or allowing an unreviewed version fallback:
@@ -245,6 +254,9 @@ dependency still lacks its license text. The existing JVM PR packaging step
 and exact JVM RC verifier both require one bounded report in the actual
 JAR, complete entries, npm lockfile version/license agreement, the required
 React/React DOM/Ant Design entries, and exact retained fallback text.
-Vite selects license files from emitted JS module owners; this does not
-automatically audit extra NOTICE files, copied fonts/images, or JNI terms.
+PR packaging also compares the embedded report byte-for-byte with the Vite
+build output to detect resource-copy or shading loss.
+Vite selects dependencies from emitted JS module owners; this does not
+automatically audit legal files outside package roots, copied fonts/images,
+or JNI terms.
 Build-only dependencies are not presented as shipped browser libraries.
