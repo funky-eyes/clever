@@ -6,14 +6,16 @@ on:
     paths: [.github/workflows/audit-jvm-legal-readback.yml]
 
 permissions:
-  contents: read
+  # GitHub requires push access to discover Draft Releases. This temporary
+  # token therefore needs contents: write; every command below remains GET/download.
+  contents: write
 
 jobs:
   read-legal-bytes:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      # Read-only diagnostics for the already verified RC. No checkout, Maven
+      # Retrieval-only diagnostics for the already verified RC. No checkout, Maven
       # build, Native Image build, upload, release mutation or production access.
       - name: Download exact existing Draft evidence
         env:
