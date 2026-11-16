@@ -19,6 +19,8 @@ THIRD_PARTY_LEGAL_ENTRIES = (
     "LICENSES/third-party/postgresql-42.7.13.txt",
     "LICENSES/third-party/checker-qual-3.55.1.txt",
     "LICENSES/third-party/slf4j-api-2.0.17.txt",
+    "LICENSES/third-party/grpc-java-1.83.1-NOTICE.txt",
+    "LICENSES/third-party/netty-4.2.19.Final-NOTICE.txt",
 )
 MAX_PROJECT_LEGAL_BYTES = 2 * 1024 * 1024
 
