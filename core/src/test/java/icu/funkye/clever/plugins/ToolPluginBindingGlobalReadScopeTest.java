@@ -109,6 +109,8 @@ class ToolPluginBindingGlobalReadScopeTest {
             assertDenied(router, PATH, "binding_reference_id=foreign-policy", authHeaders(token));
             assertDenied(router, A2A_PATH, null, authHeaders(token));
             assertDenied(router, A2A_PATH, "binding_reference_id=foreign-policy", authHeaders(token));
+            // Even if the filter matches only authorized rows, the unscoped API still requires global authority.
+            assertDenied(router, A2A_PATH, "binding_reference_id=own-ref", authHeaders(token));
         }
         Map<String, List<String>> delegated = Map.of(
                 "authorization", List.of("Bearer " + session),
