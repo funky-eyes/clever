@@ -135,9 +135,10 @@ public final class ToolPluginBindingApi {
     private GatewayResponse deleteReference(GatewayRequest request) throws Exception {
         String reference = request.queryParam("binding_reference_id");
         if (reference == null || reference.isBlank()) throw new IllegalArgumentException("binding_reference_id is required");
-        List<ToolPluginBindingStore.Binding> matching = store.list(null, reference);
-        for (ToolPluginBindingStore.Binding binding : matching) {
-            requireTeamPermission(request.principal(), "tools.manage_plugins", binding.teamId());
+        // Bulk reference deletion is global, including rows added concurrently.
+        // A team-scoped preflight list cannot authorize a later unscoped DELETE.
+        if (!request.principal().hasGlobalPermission("tools.manage_plugins")) {
+            return error(403, "Global tools.manage_plugins permission required");
         }
         List<ToolPluginBindingStore.Binding> deleted = store.deleteByReference(reference);
         GatewayResponse response = bindingsResponse(deleted);

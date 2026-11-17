@@ -97,8 +97,11 @@ public final class A2AAgentPluginBindingApi {
 
     private GatewayResponse deleteReference(GatewayRequest request) throws Exception {
         String reference = required(request.queryParam("binding_reference_id"), "binding_reference_id", 255);
-        List<A2AAgentPluginBindingStore.Binding> values = store.list(null, reference);
-        for (var binding : values) requireTeamPermission(request.principal(), "tools.manage_plugins", binding.teamId());
+        // A reference can span multiple teams. Never check its current rows and then
+        // delete all rows in a separate transaction under a team-scoped credential.
+        if (!request.principal().hasGlobalPermission("tools.manage_plugins")) {
+            return error(403, "Global tools.manage_plugins permission required");
+        }
         List<A2AAgentPluginBindingStore.Binding> deleted = store.deleteByReference(reference);
         GatewayResponse response = bindingsResponse(deleted);
         ManagementAuditSupport.record(audit, request, AuditAction.DELETE, "a2a_agent_plugin_binding",
