@@ -84,6 +84,16 @@ class PluginReferenceDeleteGlobalAuthorityTest {
         assertThat(toolBindings.list(null, REFERENCE)).hasSize(1);
         assertThat(agentBindings.list(null, REFERENCE)).hasSize(1);
 
+        // Normal exact-binding deletes must continue to work for the owning team.
+        String ownToolId = toolBindings.list(own.id(), REFERENCE).getFirst().id();
+        String ownAgentId = agentBindings.list(own.id(), REFERENCE).getFirst().id();
+        assertThat(deleteSingle(router, TOOL_PATH + "/" + ownToolId, teamToken).status()).isEqualTo(200);
+        assertThat(deleteSingle(router, AGENT_PATH + "/" + ownAgentId, teamToken).status()).isEqualTo(200);
+        toolBindings.upsert(List.of(new ToolPluginBindingStore.Seed(own.id(), "tool-one",
+                "plugin-one", PluginMode.ENFORCE, 10, "{}", REFERENCE)), List.of(), admin.id());
+        agentBindings.upsert(new A2AAgentPluginBindingStore.Seed(own.id(), "agent-one",
+                "plugin-one", PluginMode.ENFORCE, 10, "{}", "fail", REFERENCE), admin.id());
+
         // A genuinely global manager may delete references spanning teams.
         toolBindings.upsert(List.of(new ToolPluginBindingStore.Seed(foreign.id(), "tool-two",
                 "plugin-one", PluginMode.ENFORCE, 10, "{}", REFERENCE)), List.of(), admin.id());
@@ -97,6 +107,14 @@ class PluginReferenceDeleteGlobalAuthorityTest {
         assertThat(delete(router, AGENT_PATH, globalToken).status()).isEqualTo(200);
         assertThat(toolBindings.list(null, REFERENCE)).isEmpty();
         assertThat(agentBindings.list(null, REFERENCE)).isEmpty();
+    }
+
+    private static GatewayResponse deleteSingle(Router router, String path, String token) throws Exception {
+        RouteMatch route = router.lookup("DELETE", path);
+        assertThat(route).isNotNull();
+        GatewayRequest request = new GatewayRequest("DELETE", path, null,
+                Map.of("authorization", List.of("Bearer " + token)), new byte[0], null);
+        return route.handler().handle(request.withPathParams(route.pathParams()));
     }
 
     private static GatewayResponse delete(Router router, String path, String token) throws Exception {
