@@ -8,6 +8,9 @@ import icu.funkye.clever.auth.LocalJwtService;
 import icu.funkye.clever.auth.SessionTokenService;
 import icu.funkye.clever.auth.TeamRecord;
 import icu.funkye.clever.auth.UserRecord;
+import icu.funkye.clever.auth.WorkloadCredentialService;
+import icu.funkye.clever.auth.WorkloadKind;
+import icu.funkye.clever.auth.WorkloadRecord;
 import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.persistence.JdbcSchemaMigrator;
 import icu.funkye.clever.persistence.StandardDatabaseDialect;
@@ -16,10 +19,13 @@ import icu.funkye.clever.persistence.jdbc.JdbcApiTokenStore;
 import icu.funkye.clever.persistence.jdbc.JdbcIdentityStore;
 import icu.funkye.clever.persistence.jdbc.JdbcSessionTokenStore;
 import icu.funkye.clever.persistence.jdbc.JdbcToolPluginBindingStore;
+import icu.funkye.clever.persistence.jdbc.JdbcWorkloadCredentialStore;
+import icu.funkye.clever.persistence.jdbc.JdbcWorkloadStore;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.routing.RouteMatch;
 import icu.funkye.clever.routing.Router;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -57,8 +63,12 @@ class PluginReferenceDeleteGlobalAuthorityTest {
         JdbcApiTokenStore tokens = new JdbcApiTokenStore(database);
         LocalJwtService jwt = new LocalJwtService(Optional.of(
                 "reference-delete-authority-test-signing-secret-123456789"));
+        SessionTokenService sessions = new SessionTokenService(new JdbcSessionTokenStore(database));
+        JdbcWorkloadStore workloads = new JdbcWorkloadStore(database);
+        WorkloadCredentialService credentials = new WorkloadCredentialService(
+                workloads, new JdbcWorkloadCredentialStore(database));
         AuthService auth = new AuthService(CleverConfig.fromSystem(), jwt, tokens, identities,
-                new SessionTokenService(new JdbcSessionTokenStore(database)));
+                sessions, credentials);
         Router router = new Router();
         PluginRegistry plugins = new PluginRegistry(true, List.of());
         new ToolPluginBindingApi(auth, identities, plugins, toolBindings, null).register(router);
@@ -75,12 +85,26 @@ class PluginReferenceDeleteGlobalAuthorityTest {
                 now, now + 3600, null);
         tokens.create(global);
         String globalToken = jwt.issueApiToken(global);
+        String adminSession = sessions.issue(jwt, admin.id(), null, admin.version(),
+                now, now + 3600).token();
+        String workloadId = UUID.randomUUID().toString();
+        workloads.create(new WorkloadRecord(workloadId, WorkloadKind.AGENT, "team-plugin-cleaner",
+                Set.of("tools.manage_plugins"), Set.of(own.id()), true, admin.id(), now, now, 0));
+        String workloadToken = credentials.issue(workloadId, "team-reference-delete",
+                Duration.ofHours(1), now).token();
+        Map<String, List<String>> delegated = Map.of(
+                "authorization", List.of("Bearer " + adminSession),
+                "clever-workload-authorization", List.of("Bearer " + workloadToken));
 
         // With a single team's rows, the old check-then-delete path returned 200.
         // That allowed a concurrent cross-team upsert to enter between the check
         // and the unscoped deletion transaction. Deny before touching either store.
-        assertThat(delete(router, TOOL_PATH, teamToken).status()).isEqualTo(403);
-        assertThat(delete(router, AGENT_PATH, teamToken).status()).isEqualTo(403);
+        for (String scoped : List.of(teamToken, workloadToken)) {
+            assertThat(delete(router, TOOL_PATH, scoped).status()).isEqualTo(403);
+            assertThat(delete(router, AGENT_PATH, scoped).status()).isEqualTo(403);
+        }
+        assertThat(delete(router, TOOL_PATH, delegated).status()).isEqualTo(403);
+        assertThat(delete(router, AGENT_PATH, delegated).status()).isEqualTo(403);
         assertThat(toolBindings.list(null, REFERENCE)).hasSize(1);
         assertThat(agentBindings.list(null, REFERENCE)).hasSize(1);
 
@@ -118,11 +142,15 @@ class PluginReferenceDeleteGlobalAuthorityTest {
     }
 
     private static GatewayResponse delete(Router router, String path, String token) throws Exception {
+        return delete(router, path, Map.of("authorization", List.of("Bearer " + token)));
+    }
+
+    private static GatewayResponse delete(Router router, String path,
+                                          Map<String, List<String>> headers) throws Exception {
         RouteMatch route = router.lookup("DELETE", path);
         assertThat(route).isNotNull();
         GatewayRequest request = new GatewayRequest("DELETE", path,
-                "binding_reference_id=" + REFERENCE,
-                Map.of("authorization", List.of("Bearer " + token)), new byte[0], null);
+                "binding_reference_id=" + REFERENCE, headers, new byte[0], null);
         return route.handler().handle(request.withPathParams(route.pathParams()));
     }
 }
