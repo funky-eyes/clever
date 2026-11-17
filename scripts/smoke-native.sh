@@ -98,10 +98,6 @@ if ! command -v curl >/dev/null 2>&1; then
   echo "curl is required for the native smoke gate" >&2
   exit 2
 fi
-if ! command -v timeout >/dev/null 2>&1; then
-  echo "timeout is required for the native smoke gate" >&2
-  exit 2
-fi
 if ! command -v python3 >/dev/null 2>&1; then
   echo "python3 is required for the Native Logback startup gate" >&2
   exit 2
@@ -232,7 +228,13 @@ if [ "${#SMOKE_DURATION}" -gt 3 ] || [ "$SMOKE_DURATION" -lt 15 ] || [ "$SMOKE_D
   exit 2
 fi
 set +e
-timeout --kill-after=10s "${SMOKE_DURATION}s" "$@" >"$LOG" 2>&1 &
+if command -v timeout >/dev/null 2>&1; then
+  timeout --kill-after=10s "${SMOKE_DURATION}s" "$@" >"$LOG" 2>&1 &
+elif command -v gtimeout >/dev/null 2>&1; then
+  gtimeout --kill-after=10s "${SMOKE_DURATION}s" "$@" >"$LOG" 2>&1 &
+else
+  python3 scripts/smoke_timeout.py "$SMOKE_DURATION" 10 "$@" >"$LOG" 2>&1 &
+fi
 RUNNER=$!
 set -e
 

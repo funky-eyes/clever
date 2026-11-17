@@ -123,7 +123,7 @@ class NativeAuthenticationContractTest(unittest.TestCase):
             CLEVER_HTTP3_ENABLED="false",
         )
         result = subprocess.run(
-            ["sh", str(ROOT / "scripts" / "smoke-native.sh"), "/bin/true"],
+            ["sh", str(ROOT / "scripts" / "smoke-native.sh"), sys.executable],
             cwd=ROOT, env=env, capture_output=True, text=True, timeout=4,
         )
         self.assertEqual(2, result.returncode, result.stderr)

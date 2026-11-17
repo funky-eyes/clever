@@ -18,7 +18,7 @@ class ExternalMysqlDriverTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
+        self.root = Path(self.tmp.name).resolve()
         self.jar = self.root / "clever-core.jar"
         self.jar.write_bytes(b"dummy Clever JAR")
         self.driver = self.root / "mysql-connector-j-9.7.0.jar"

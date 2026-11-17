@@ -51,7 +51,7 @@ class DualDistributionTest(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
+        self.root = Path(self.temp.name).resolve()
         self.jvm_file = self.root / "candidate.jar"
         self.aot_file = self.root / "candidate-native"
         fake_jar(self.jvm_file)
@@ -298,6 +298,14 @@ class DualDistributionTest(unittest.TestCase):
         self.assertEqual(failed.returncode, 2, failed.stderr)
         self.assertIn("group/world writable", failed.stderr)
         (base / "libs").chmod(0o755)
+        driver.write_bytes(b"independently-provided driver")
+        for mode in (0o620, 0o602):
+            with self.subTest(driver_mode=oct(mode)):
+                driver.chmod(mode)
+                failed = run()
+                self.assertEqual(failed.returncode, 2, failed.stderr)
+                self.assertIn("libs JAR must not be group/world writable", failed.stderr)
+        driver.unlink()
         (base / "libs").rmdir()
         (base / "libs").symlink_to(self.root)
         failed = run()
@@ -534,6 +542,44 @@ class DualDistributionTest(unittest.TestCase):
         self.assertEqual(native_run.returncode, 0, native_run.stderr)
         self.assertIn("native-runtime", native_run.stdout)
 
+    def test_launcher_java_options_do_not_corrupt_version_check_or_runtime(self):
+        base = self.root / "jvm-version-options"
+        for directory in ("bin", "conf", "lib", "meta"):
+            (base / directory).mkdir(parents=True)
+        launcher = base / "bin/clever"
+        launcher.write_bytes((ROOT / "distribution/bin/clever").read_bytes())
+        launcher.chmod(0o755)
+        (base / "lib/clever-core.jar").write_bytes(self.jvm_file.read_bytes())
+        (base / "meta/runtime").write_text("jvm\n")
+        java = self.root / "selected java with options"
+        java.write_text(
+            '#!/bin/sh\n'
+            'if [ "$1" = "-version" ]; then\n'
+            '  [ -z "${JAVA_TOOL_OPTIONS:-}" ] || printf "Picked up JAVA_TOOL_OPTIONS: %s\\n" "$JAVA_TOOL_OPTIONS" >&2\n'
+            '  [ -z "${JDK_JAVA_OPTIONS:-}" ] || printf "NOTE: Picked up JDK_JAVA_OPTIONS: %s\\n" "$JDK_JAVA_OPTIONS" >&2\n'
+            '  [ -z "${_JAVA_OPTIONS:-}" ] || printf "Picked up _JAVA_OPTIONS: %s\\n" "$_JAVA_OPTIONS" >&2\n'
+            '  printf "openjdk version \\\"%s\\\"\\n" "$FAKE_JAVA_VERSION" >&2\n'
+            '  exit 0\n'
+            'fi\n'
+            'printf "%s\\n" "$JAVA_TOOL_OPTIONS" "$JDK_JAVA_OPTIONS" "$_JAVA_OPTIONS"\n')
+        java.chmod(0o755)
+        env = dict(os.environ, CLEVER_JAVA=str(java), FAKE_JAVA_VERSION="25.0.3",
+                   JAVA_TOOL_OPTIONS="-Xmx768m", JDK_JAVA_OPTIONS="-Dexample=one",
+                   _JAVA_OPTIONS="-Dexample=two")
+        launched = subprocess.run([str(launcher), "run"], env=env,
+                                  capture_output=True, text=True, timeout=8)
+        self.assertEqual(launched.returncode, 0, launched.stderr)
+        self.assertEqual(launched.stdout.splitlines(),
+                         [env["JAVA_TOOL_OPTIONS"], env["JDK_JAVA_OPTIONS"], env["_JAVA_OPTIONS"]])
+
+        env["FAKE_JAVA_VERSION"] = "21.0.9"
+        env["JAVA_TOOL_OPTIONS"] = '-Xmx768m\nopenjdk version "25.0.3"'
+        rejected = subprocess.run([str(launcher), "run"], env=env,
+                                  capture_output=True, text=True, timeout=8)
+        self.assertEqual(rejected.returncode, 2, rejected.stderr)
+        self.assertIn("requires Java 25", rejected.stderr)
+        self.assertEqual(rejected.stdout, "")
+
     def test_launcher_rejects_config_symlink_and_stale_pid(self):
         base = self.root / "install"
         for d in ("bin", "lib", "conf", "meta", "run"):
@@ -589,6 +635,24 @@ class DualDistributionTest(unittest.TestCase):
         normal = subprocess.run([str(launcher), "run"], capture_output=True,
                                 text=True, timeout=8)
         self.assertEqual(normal.returncode, 0, normal.stderr)
+        for mode in (0o640, 0o620, 0o610, 0o604, 0o602, 0o601):
+            with self.subTest(config_mode=oct(mode)):
+                config.chmod(mode)
+                rejected = subprocess.run([str(launcher), "run"], capture_output=True,
+                                          text=True, timeout=8)
+                self.assertEqual(rejected.returncode, 2, rejected.stderr)
+                self.assertIn("must be private", rejected.stderr)
+        config.chmod(0o600)
+        fake_bin = self.root / "failed-permission-check"
+        fake_bin.mkdir()
+        fake_find = fake_bin / "find"
+        fake_find.write_text("#!/bin/sh\nexit 1\n")
+        fake_find.chmod(0o755)
+        rejected = subprocess.run([str(launcher), "run"], capture_output=True,
+                                  text=True, timeout=8,
+                                  env={**os.environ, "PATH": str(fake_bin) + os.pathsep + os.environ["PATH"]})
+        self.assertEqual(2, rejected.returncode, rejected.stderr)
+        self.assertIn("cannot inspect conf/clever.env permissions", rejected.stderr)
         config.unlink()
 
         # A symlinked conf directory can hide an otherwise normal env file.
@@ -605,6 +669,28 @@ class DualDistributionTest(unittest.TestCase):
                 self.assertEqual(rejected.returncode, 2, rejected.stderr)
                 self.assertIn("conf must be a real non-symlink directory", rejected.stderr)
 
+    @unittest.skipIf(Path("/proc/self/stat").is_file(), "non-/proc fallback only")
+    def test_background_start_without_proc_never_spawns_process(self):
+        base = self.root / "unsupported background"
+        for name in ("bin", "conf", "meta"):
+            (base / name).mkdir(parents=True)
+        launcher = base / "bin/clever"
+        launcher.write_bytes((ROOT / "distribution/bin/clever").read_bytes())
+        launcher.chmod(0o755)
+        (base / "meta/runtime").write_text("aot\n")
+        marker = base / "started"
+        server = base / "bin/clever-server"
+        server.write_text(f"#!/bin/sh\ntouch '{marker}'\n")
+        server.chmod(0o755)
+        result = subprocess.run([str(launcher), "start"], capture_output=True,
+                                text=True, timeout=8)
+        self.assertEqual(2, result.returncode, result.stderr)
+        self.assertIn("background lifecycle requires Linux /proc", result.stderr)
+        self.assertFalse(marker.exists())
+        self.assertFalse((base / "run/clever.pid").exists())
+
+    @unittest.skipUnless(sys.platform == "linux" and Path("/proc/self/stat").is_file(),
+                         "managed release lifecycle requires Linux /proc")
     def test_launcher_manages_background_lifecycle_without_global_process_grep(self):
         base = self.root / "managed"
         for name in ("bin", "conf", "meta", "run"):
@@ -706,6 +792,8 @@ while True:
             except ProcessLookupError:
                 pass
 
+    @unittest.skipUnless(sys.platform == "linux" and Path("/proc/self/stat").is_file(),
+                         "managed release lifecycle requires Linux /proc")
     def test_start_stop_and_restart_share_one_lifecycle_lock(self):
         base = self.root / "serialized lifecycle"
         for name in ("bin", "conf", "meta", "run"):
