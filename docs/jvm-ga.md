@@ -20,7 +20,7 @@ before making a public GA claim. The authoritative changing acceptance state is
 | Console | Login and Gateway administration that is actually implemented/tested. Unimplemented backend-feature pages remain API-first; complete ContextForge UI parity is **not** promised. |
 | Explicit optional features | `CLEVER_DIRECT_PROXY_ENABLED`, `CLEVER_DIRECT_PROXY_TASKS_ENABLED`, `CLEVER_DIRECT_PROXY_MRTR_ENABLED` and `CLEVER_MCP_APPS_ENABLED` default **false** in code. MRTR does not activate merely because its SQL table exists. Rate limiting also defaults off; external MCP plugins require explicit JSON configuration. Do not silently expand the GA promise by enabling these. |
 | OAuth/DCR feature decision | `CleverConfig.fromSystem()` **still** defaults OAuth discovery, protected-resource metadata, DCR, and DCR auto-registration to `true` for direct source/JAR compatibility. The **packaged JVM `bin/clever` launcher** instead defaults those four switches (and OIDC JIT) to `false` unless explicitly configured. Native/AOT remains unchanged. This is a proposed core-only deployment profile, **not product/security approval**: owners must accept the effective release configuration or explicitly opt into and validate optional flows, including compatibility impacts. |
-| OIDC/SSO/mTLS and other integrations | OIDC issuer/audience are absent unless configured. Packaged JVM OIDC JIT provisioning defaults off until enabled, whereas direct-JAR and Native/AOT retain the original true fallback. Real-IdP token profiles and the complete supported feature set still require explicit review; unverified integrations must not be advertised as GA. |
+| External IdP Bearer and OIDC integration | **External IdP-issued API Access Token acceptance is NOT a first JVM GA prerequisite.** ContextForge itself keeps this integration default-off (and requires per-provider opt-in); our packaged JVM must not advertise such support. `CLEVER_OIDC_ISSUER`/`CLEVER_OIDC_AUDIENCE` are absent by default; packaged-JVM OIDC JIT defaults off. The current optional generic RS256 Bearer fallback does **not** implement a standards-compliant, purpose-separated OAuth resource-server profile, so enabling it requires separate scope and security testing. Without such tests, leave this profile unconfigured in the GA deployment. |
 | Out of scope for initial JVM GA | AOT/Native Image binaries, blanket ContextForge parity, guaranteed cross-semver upgrade or downgrade/automatic rollback, and unmeasured production capacity/availability. |
 
 **Fail-closed configuration invariant:** Java 25 startup now rejects malformed
@@ -33,7 +33,7 @@ setting retains its prior default; this fix does **not** silently change
 the supported GA feature set. The ordinary JVM CI additionally exercises
 malformed auth and DCR values against the *packaged* application entrypoint.
 
-**OIDC relying-party binding (integrated in #132):** A JWT with multiple `aud` entries
+**OIDC relying-party binding (integrated in #132; distinct from OAuth API authentication):** A JWT with multiple `aud` entries
 must carry `azp` equal to Clever's configured OIDC audience; a present `azp`
 must always match. Malformed, absent-for-multiple-audiences, or mismatched `azp`
 values are rejected. This is a deliberate strict policy and does not claim
@@ -44,6 +44,22 @@ Bearer JWT authentication path does not establish ID Token versus resource
 Access Token purpose; the merged check fixes relying-party binding, not that separate
 security boundary. Do not claim general external OAuth Access Token support
 until a dedicated purpose/audience verification design and tests exist.
+
+**Standards and release boundary:** Outbound OAuth client/DCR features, Clever-issued
+local API tokens, optional external IdP API Access Tokens and OIDC browser
+ID Tokens are different credential roles. Neither OAuth nor OIDC Core requires
+a gateway to accept external IdP Access Tokens to publish its core JVM GA.
+If we later add JWT access-token support, use the **RFC 9068 profile** (which
+applies to JWT access tokens, not every possible opaque OAuth token): pin
+trusted issuer and JWKS, require `typ=at+jwt`/`application/at+jwt` and the
+**resource-server** audience, validate signature/algorithm and required time
+and identity claims, and enforce local JDBC authority. Per **RFC 8725 §3.12**,
+ID Tokens and Access Tokens require mutually exclusive validators: do not
+accept an OIDC ID Token with client-ID `aud` as a resource API bearer, and do
+not apply the ID Token `azp` rule to Access Tokens. OIDC browser sign-in, if
+implemented, must independently validate client audience, ID Token, state,
+nonce and callback-bound authorization code/PKCE. No compatibility shim or
+mandatory Keycloak E2E gate is justified for a profile excluded from first GA.
 
 ### Release-scope sign-off, before public promotion
 
