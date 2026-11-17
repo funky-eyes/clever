@@ -138,7 +138,7 @@ class ReleaseSessionSmokeTest(unittest.TestCase):
             env.pop(key, None)
         with tempfile.NamedTemporaryFile() as ca:
             env["CLEVER_TLS_CERT"] = ca.name
-            result = subprocess.run(["sh", "scripts/smoke-native.sh", "/bin/true"],
+            result = subprocess.run(["sh", "scripts/smoke-native.sh", sys.executable],
                                     cwd=ROOT, env=env, capture_output=True, text=True, timeout=4)
         self.assertEqual(2, result.returncode, result.stderr)
         self.assertIn("requires configured JWT and bootstrap admin", result.stderr)

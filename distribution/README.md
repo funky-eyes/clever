@@ -115,6 +115,9 @@ process that renames itself to a name containing spaces or parentheses does
 not become an orphaned false-negative for `status`/`stop`. `start`, `stop`
 and `restart` share one lifecycle lock under `run/.clever.lock`: concurrent lifecycle
 operations fail closed rather than terminating a process while it starts.
+If Linux `/proc` process identity is unavailable, `start` refuses before
+launching the server; use foreground `run` under a suitable supervisor. The
+published archives and their managed lifecycle remain Linux amd64 targets.
 A leftover lock after a crash must be investigated before manual removal.
 `status` checks the process identity but is not an HTTP health/readiness
 probe. Run the service under an external supervisor for automatic recovery.

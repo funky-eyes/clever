@@ -76,7 +76,11 @@ load_environment() {
       exit 2
     }
     # Environment file contains secrets; reject any group/world access.
-    if [ -n "$(find "$ROOT/conf/clever.env" -perm /077 -print)" ]; then
+    if ! unsafe=$(find "$ROOT/conf/clever.env" \( -perm -040 -o -perm -020 -o -perm -010 -o -perm -004 -o -perm -002 -o -perm -001 \) -print); then
+      echo "cannot inspect conf/clever.env permissions" >&2
+      exit 2
+    fi
+    if [ -n "$unsafe" ]; then
       echo "conf/clever.env must be private to its owner (chmod 600)" >&2
       exit 2
     fi
@@ -134,7 +138,11 @@ load_environment() {
         echo "libs must be a real non-symlink directory" >&2
         exit 2
       fi
-      if [ -n "$(find "$DRIVER_DIR" -maxdepth 0 -perm /022 -print)" ]; then
+      if ! unsafe=$(find "$DRIVER_DIR" -prune \( -perm -020 -o -perm -002 \) -print); then
+        echo "cannot inspect libs permissions" >&2
+        exit 2
+      fi
+      if [ -n "$unsafe" ]; then
         echo "libs must not be group/world writable" >&2
         exit 2
       fi
@@ -147,7 +155,11 @@ load_environment() {
         case "$driver" in
           *:*) echo "libs JAR path cannot contain classpath separator" >&2; exit 2 ;;
         esac
-        if [ -n "$(find "$driver" -maxdepth 0 -perm /022 -print)" ]; then
+        if ! unsafe=$(find "$driver" \( -perm -020 -o -perm -002 \) -print); then
+          echo "cannot inspect libs JAR permissions" >&2
+          exit 2
+        fi
+        if [ -n "$unsafe" ]; then
           echo "libs JAR must not be group/world writable" >&2
           exit 2
         fi
@@ -245,8 +257,14 @@ start_background() {
     echo "Clever is already running (pid $pid)"
     return 0
   fi
-  rm -f "$PID_FILE"
   load_environment
+  # This release launcher uses Linux /proc for both PID-reuse and exact command
+  # identity. Never start a process that cannot later be identified and stopped.
+  if [ ! -r "/proc/$$/stat" ] || [ ! -r "/proc/$$/cmdline" ]; then
+    echo "background lifecycle requires Linux /proc; use 'run' in the foreground" >&2
+    return 2
+  fi
+  rm -f "$PID_FILE"
   if [ "$KIND" = jvm ]; then
     if [ -n "$JVM_CLASSPATH" ]; then
       ( cd "$ROOT"; nohup "$JAVA_CMD" -cp "$JVM_CLASSPATH" icu.funkye.clever.CleverApplication >> "$LOG_DIR/clever.log" 2>&1 < /dev/null & echo "$!" > "$RUN_DIR/clever.pid.pending" )

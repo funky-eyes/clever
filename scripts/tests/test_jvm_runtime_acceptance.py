@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import socket
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -121,9 +122,9 @@ class JvmRuntimeSmokeLaunchTest(unittest.TestCase):
         jar = self.work / "sample.jar"
         jar.write_bytes(b"jar")
         for runtime, path, expected in (
-            ("jvm", "/bin/true", "requires a .jar artifact"),
+            ("jvm", sys.executable, "requires a .jar artifact"),
             ("native", str(jar), "missing or not executable"),
-            ("garbage", "/bin/true", "must be native or jvm"),
+            ("garbage", sys.executable, "must be native or jvm"),
         ):
             with self.subTest(runtime=runtime):
                 result = self.script(path, CLEVER_SMOKE_RUNTIME=runtime)

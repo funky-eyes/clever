@@ -68,7 +68,7 @@ class Http3SmokeFailClosedContractTest(unittest.TestCase):
         env.update(CLEVER_HTTP3_ENABLED="true", CLEVER_MANAGEMENT_BOOTSTRAP_TOKEN="test-only")
         env.pop("CLEVER_SMOKE_HTTP3_PORT", None)
         result = subprocess.run(
-            ["sh", str(root / "scripts/smoke-native.sh"), "/bin/true"],
+            ["sh", str(root / "scripts/smoke-native.sh"), sys.executable],
             cwd=root, env=env, capture_output=True, text=True, timeout=3,
         )
         self.assertEqual(2, result.returncode)
@@ -83,7 +83,7 @@ class Http3SmokeFailClosedContractTest(unittest.TestCase):
                    CLEVER_SMOKE_PYTHON="/not/a/python-interpreter",
                    CLEVER_MANAGEMENT_BOOTSTRAP_TOKEN="test-only")
         result = subprocess.run(
-            ["sh", str(root / "scripts/smoke-native.sh"), "/bin/true"],
+            ["sh", str(root / "scripts/smoke-native.sh"), sys.executable],
             cwd=root, env=env, capture_output=True, text=True, timeout=3,
         )
         self.assertEqual(2, result.returncode)
@@ -112,7 +112,7 @@ class Http3SmokeFailClosedContractTest(unittest.TestCase):
         )
         env.update(overrides)
         return subprocess.run(
-            ["sh", str(root / "scripts/smoke-native.sh"), "/bin/true"],
+            ["sh", str(root / "scripts/smoke-native.sh"), sys.executable],
             cwd=root, env=env, capture_output=True, text=True, timeout=3,
         )
 
@@ -411,7 +411,7 @@ class Http3NativeCertificateAndToolSmokeTest(unittest.TestCase):
                 CLEVER_MANAGEMENT_BOOTSTRAP_TOKEN="test-only",
             )
             check = subprocess.run(
-                ["sh", str(root / "scripts/smoke-native.sh"), "/bin/true"],
+                ["sh", str(root / "scripts/smoke-native.sh"), sys.executable],
                 cwd=root, env=env, capture_output=True, text=True, timeout=3,
             )
         self.assertEqual(2, check.returncode)
@@ -460,7 +460,7 @@ class NativeTcpTlsTrustContractTest(unittest.TestCase):
         )
         env.update(overrides)
         return subprocess.run(
-            ["sh", str(root / "scripts/smoke-native.sh"), "/bin/true"],
+            ["sh", str(root / "scripts/smoke-native.sh"), sys.executable],
             cwd=root, env=env, capture_output=True, text=True, timeout=3,
         )
 
@@ -484,7 +484,7 @@ class NativeTcpTlsTrustContractTest(unittest.TestCase):
                    CLEVER_SMOKE_INSECURE_TLS="true")
         env.pop("CLEVER_SMOKE_HTTP3_PORT", None)
         result = subprocess.run(
-            ["sh", str(root / "scripts/smoke-native.sh"), "/bin/true"],
+            ["sh", str(root / "scripts/smoke-native.sh"), sys.executable],
             cwd=root, env=env, capture_output=True, text=True, timeout=3,
         )
         self.assertEqual(2, result.returncode)
