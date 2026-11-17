@@ -196,7 +196,12 @@ load_environment() {
     # Classfile version 69 (Java 25) is mandatory for this distribution.
     # Probe the actual CLEVER_JAVA/JAVA_HOME/PATH executable, not a global
     # java on PATH that may have a different runtime major version.
-    version_text=$("$JAVA_CMD" -version 2>&1) || {
+    # JVM option environment variables can prepend diagnostic lines to
+    # -version. Isolate only the probe; retain all options for the real JVM.
+    version_text=$(
+      unset JAVA_TOOL_OPTIONS JDK_JAVA_OPTIONS _JAVA_OPTIONS
+      "$JAVA_CMD" -version 2>&1
+    ) || {
       echo "Clever JVM distribution requires a working Java 25 runtime" >&2
       exit 2
     }

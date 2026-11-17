@@ -542,6 +542,44 @@ class DualDistributionTest(unittest.TestCase):
         self.assertEqual(native_run.returncode, 0, native_run.stderr)
         self.assertIn("native-runtime", native_run.stdout)
 
+    def test_launcher_java_options_do_not_corrupt_version_check_or_runtime(self):
+        base = self.root / "jvm-version-options"
+        for directory in ("bin", "conf", "lib", "meta"):
+            (base / directory).mkdir(parents=True)
+        launcher = base / "bin/clever"
+        launcher.write_bytes((ROOT / "distribution/bin/clever").read_bytes())
+        launcher.chmod(0o755)
+        (base / "lib/clever-core.jar").write_bytes(self.jvm_file.read_bytes())
+        (base / "meta/runtime").write_text("jvm\n")
+        java = self.root / "selected java with options"
+        java.write_text(
+            '#!/bin/sh\n'
+            'if [ "$1" = "-version" ]; then\n'
+            '  [ -z "${JAVA_TOOL_OPTIONS:-}" ] || printf "Picked up JAVA_TOOL_OPTIONS: %s\\n" "$JAVA_TOOL_OPTIONS" >&2\n'
+            '  [ -z "${JDK_JAVA_OPTIONS:-}" ] || printf "NOTE: Picked up JDK_JAVA_OPTIONS: %s\\n" "$JDK_JAVA_OPTIONS" >&2\n'
+            '  [ -z "${_JAVA_OPTIONS:-}" ] || printf "Picked up _JAVA_OPTIONS: %s\\n" "$_JAVA_OPTIONS" >&2\n'
+            '  printf "openjdk version \\\"%s\\\"\\n" "$FAKE_JAVA_VERSION" >&2\n'
+            '  exit 0\n'
+            'fi\n'
+            'printf "%s\\n" "$JAVA_TOOL_OPTIONS" "$JDK_JAVA_OPTIONS" "$_JAVA_OPTIONS"\n')
+        java.chmod(0o755)
+        env = dict(os.environ, CLEVER_JAVA=str(java), FAKE_JAVA_VERSION="25.0.3",
+                   JAVA_TOOL_OPTIONS="-Xmx768m", JDK_JAVA_OPTIONS="-Dexample=one",
+                   _JAVA_OPTIONS="-Dexample=two")
+        launched = subprocess.run([str(launcher), "run"], env=env,
+                                  capture_output=True, text=True, timeout=8)
+        self.assertEqual(launched.returncode, 0, launched.stderr)
+        self.assertEqual(launched.stdout.splitlines(),
+                         [env["JAVA_TOOL_OPTIONS"], env["JDK_JAVA_OPTIONS"], env["_JAVA_OPTIONS"]])
+
+        env["FAKE_JAVA_VERSION"] = "21.0.9"
+        env["JAVA_TOOL_OPTIONS"] = '-Xmx768m\nopenjdk version "25.0.3"'
+        rejected = subprocess.run([str(launcher), "run"], env=env,
+                                  capture_output=True, text=True, timeout=8)
+        self.assertEqual(rejected.returncode, 2, rejected.stderr)
+        self.assertIn("requires Java 25", rejected.stderr)
+        self.assertEqual(rejected.stdout, "")
+
     def test_launcher_rejects_config_symlink_and_stale_pid(self):
         base = self.root / "install"
         for d in ("bin", "lib", "conf", "meta", "run"):
