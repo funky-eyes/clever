@@ -44,30 +44,128 @@ public final class JdbcSchemaMigrator {
         }
     }
 
+    // H2 embedded databases are owned by one JVM. Serialize H2 callers in this
+    // process; server-mode, multi-process H2 is not a supported HA backend.
+    private static final Object H2_MIGRATION_MONITOR = new Object();
+
     public void migrate() throws SQLException {
         try (Connection connection = dataSource.getConnection()) {
-            ensureSchemaHistory(connection);
-            ensureModuleSchemaHistory(connection);
-            // Fail before performing ANY module's new DDL on a database touched by a
-            // newer Clever binary. Without this preflight, old servers can silently
-            // start against a schema version whose constraints they do not understand.
-            ArrayList<MigrationPlan> plans = new ArrayList<>();
-            Set<String> loadedModuleIds = new HashSet<>();
-            for (JdbcMigrationModule module : migrationModules()) {
-                String moduleId = normalizeModuleId(module.id());
-                List<JdbcMigration> migrations = normalizedMigrations(module);
-                rejectUnsupportedMigrationHistory(connection, moduleId, migrations);
-                plans.add(new MigrationPlan(moduleId, migrations));
-                loadedModuleIds.add(moduleId);
-            }
-            // A missing ServiceLoader module is not a supported downgrade path.
-            // Its historical schema could still be present and unsafe for this binary.
-            rejectUnloadedMigrationModules(connection, loadedModuleIds);
-            for (MigrationPlan plan : plans) {
-                for (JdbcMigration migration : plan.migrations()) {
-                    if (migrationApplied(connection, plan.moduleId(), migration.version())) continue;
-                    runMigration(connection, plan.moduleId(), migration);
+            // Tests and supported deployments can use H2 compatibility modes
+            // with a SQL dialect other than the actual database engine.
+            String product = connection.getMetaData().getDatabaseProductName();
+            if ("H2".equalsIgnoreCase(product)) {
+                synchronized (H2_MIGRATION_MONITOR) {
+                    migrateOnConnection(connection);
                 }
+            } else {
+                try (MigrationLock ignored = MigrationLock.acquire(connection, dialect.id(), dataSource)) {
+                    migrateOnConnection(connection);
+                }
+            }
+        }
+    }
+
+    private void migrateOnConnection(Connection connection) throws SQLException {
+        ensureSchemaHistory(connection);
+        ensureModuleSchemaHistory(connection);
+        // Fail before performing ANY module's new DDL on a database touched by a
+        // newer Clever binary. Without this preflight, old servers can silently
+        // start against a schema version whose constraints they do not understand.
+        ArrayList<MigrationPlan> plans = new ArrayList<>();
+        Set<String> loadedModuleIds = new HashSet<>();
+        for (JdbcMigrationModule module : migrationModules()) {
+            String moduleId = normalizeModuleId(module.id());
+            List<JdbcMigration> migrations = normalizedMigrations(module);
+            rejectUnsupportedMigrationHistory(connection, moduleId, migrations);
+            plans.add(new MigrationPlan(moduleId, migrations));
+            loadedModuleIds.add(moduleId);
+        }
+        // A missing ServiceLoader module is not a supported downgrade path.
+        // Its historical schema could still be present and unsafe for this binary.
+        rejectUnloadedMigrationModules(connection, loadedModuleIds);
+        for (MigrationPlan plan : plans) {
+            for (JdbcMigration migration : plan.migrations()) {
+                if (migrationApplied(connection, plan.moduleId(), migration.version())) continue;
+                runMigration(connection, plan.moduleId(), migration);
+            }
+        }
+    }
+
+    /**
+     * Session locks survive migration commits and MySQL's implicit DDL commits.
+     * Use the same physical session for the lock and the migrations. Unknown
+     * extension dialects retain their existing behavior.
+     */
+    private static final class MigrationLock implements AutoCloseable {
+        private static final long POSTGRES_KEY = 0x434c455645524cL;
+        private static final String MYSQL_NAME = "clever.schema.migration.v1";
+        private final Connection connection;
+        private final String dialect;
+        private final DataSource source;
+
+        private MigrationLock(Connection connection, String dialect, DataSource source) {
+            this.connection = connection;
+            this.dialect = dialect;
+            this.source = source;
+        }
+
+        static MigrationLock acquire(Connection connection, String dialect, DataSource source) throws SQLException {
+            MigrationLock guard = new MigrationLock(connection, dialect, source);
+            if (!"postgresql".equals(dialect) && !"mysql".equals(dialect)) return guard;
+            String sql = "postgresql".equals(dialect)
+                    ? "SELECT pg_advisory_lock(?)" : "SELECT GET_LOCK(?, 60)";
+            try (PreparedStatement ps = connection.prepareStatement(sql)) {
+                ps.setQueryTimeout(65);
+                if ("postgresql".equals(dialect)) ps.setLong(1, POSTGRES_KEY);
+                else ps.setString(1, MYSQL_NAME);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (!rs.next() || ("mysql".equals(dialect) && rs.getInt(1) != 1)) {
+                        throw new SQLException("Could not acquire the Clever schema migration lock");
+                    }
+                }
+            } catch (SQLException | RuntimeException e) {
+                // A timeout or network error can leave acquisition uncertain.
+                // Request physical termination and evict built-in pooled sessions.
+                discard(connection, source, e);
+                throw e;
+            }
+            return guard;
+        }
+
+        @Override public void close() throws SQLException {
+            if (!"postgresql".equals(dialect) && !"mysql".equals(dialect)) return;
+            String sql = "postgresql".equals(dialect)
+                    ? "SELECT pg_advisory_unlock(?)" : "SELECT RELEASE_LOCK(?)";
+            try (PreparedStatement ps = connection.prepareStatement(sql)) {
+                ps.setQueryTimeout(10);
+                if ("postgresql".equals(dialect)) ps.setLong(1, POSTGRES_KEY);
+                else ps.setString(1, MYSQL_NAME);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (!rs.next() || !rs.getBoolean(1) || rs.wasNull()) {
+                        throw new SQLException("Could not release the Clever schema migration lock");
+                    }
+                }
+            } catch (SQLException | RuntimeException e) {
+                discard(connection, source, e);
+                throw e;
+            }
+        }
+
+        private static void discard(Connection connection, DataSource source, Throwable failure) {
+            // Hikari must evict while the proxy is still open: aborting first
+            // makes isClosed() true and can leave an unusable entry in the pool.
+            if (source instanceof com.zaxxer.hikari.HikariDataSource pool) {
+                try {
+                    pool.evictConnection(connection);
+                    return;
+                } catch (RuntimeException evictionFailure) {
+                    failure.addSuppressed(evictionFailure);
+                }
+            }
+            try {
+                connection.abort(Runnable::run);
+            } catch (SQLException | RuntimeException abortFailure) {
+                failure.addSuppressed(abortFailure);
             }
         }
     }

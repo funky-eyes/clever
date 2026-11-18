@@ -63,6 +63,21 @@ replica cannot republish a credential after an upstream 401. Expired rows are cl
 runtime. If an OAuth backend does not implement this optional capability, token exchange remains functional with the
 bounded process-local cache and does not require Redis.
 
+## Concurrent startup and schema migrations
+
+Clever instances using PostgreSQL or MySQL coordinate schema bootstrap with a
+session-level database lock. The lock covers migration history initialization,
+downgrade checks and every pending migration; startup fails if it cannot acquire
+the lock within the bounded wait. PostgreSQL uses one lock key per database,
+so Clever installations in different schemas of that database may wait for one
+another. MySQL uses one lock name per database server, so different Clever
+databases on that server may also wait for one another.
+H2 coordination is limited to callers within the same JVM and does not provide
+multi-node HA. These locks coordinate only Clever versions that implement this
+protocol. Before a mixed-version rollout, complete any schema migrations with
+one upgraded instance before starting other instances; do not assume an older
+binary will participate in the lock or can safely read a newer schema.
+
 ## PostgreSQL
 
 PostgreSQL 16 is exercised by the current [Storage Matrix](../.github/workflows/storage-matrix.yml) together with MySQL 8.4. This is **automated acceptance coverage**, not certification of every PostgreSQL deployment or workload; verify the exact candidate and upgrade path before declaring production readiness.

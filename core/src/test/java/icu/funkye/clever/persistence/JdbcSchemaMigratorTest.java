@@ -17,6 +17,40 @@ import org.junit.jupiter.api.Test;
 
 class JdbcSchemaMigratorTest {
     @Test
+    void concurrentH2CompatibilityModeMigrationsAreSerialized() throws Exception {
+        for (StandardDatabaseDialect dialect : StandardDatabaseDialect.values()) {
+            String mode = dialect == StandardDatabaseDialect.POSTGRESQL ? ";MODE=PostgreSQL"
+                    : dialect == StandardDatabaseDialect.MYSQL ? ";MODE=MySQL" : "";
+            DataSource ds = dataSource("jdbc:h2:mem:concurrent-" + dialect.name()
+                    + mode + ";DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE");
+            var executor = java.util.concurrent.Executors.newFixedThreadPool(3);
+            var ready = new java.util.concurrent.CountDownLatch(3);
+            var start = new java.util.concurrent.CountDownLatch(1);
+            try {
+                var futures = new java.util.ArrayList<java.util.concurrent.Future<?>>();
+                for (int i = 0; i < 3; i++) {
+                    futures.add(executor.submit(() -> {
+                        ready.countDown();
+                        if (!start.await(10, java.util.concurrent.TimeUnit.SECONDS)) {
+                            throw new IllegalStateException("migration start barrier timed out");
+                        }
+                        new JdbcSchemaMigrator(ds, dialect).migrate();
+                        return null;
+                    }));
+                }
+                assertThat(ready.await(10, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+                start.countDown();
+                for (var future : futures) future.get(60, java.util.concurrent.TimeUnit.SECONDS);
+                assertMigrationHistory(ds);
+            } finally {
+                start.countDown();
+                executor.shutdownNow();
+                assertThat(executor.awaitTermination(10, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+            }
+        }
+    }
+
+    @Test
     void schemaIsIdempotentInPostgresCompatibilityMode() throws Exception {
         DataSource ds = dataSource("jdbc:h2:mem:schema-pg;MODE=PostgreSQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE");
         JdbcSchemaMigrator migrator = new JdbcSchemaMigrator(ds, StandardDatabaseDialect.POSTGRESQL);
