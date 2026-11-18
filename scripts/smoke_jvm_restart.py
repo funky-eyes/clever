@@ -131,6 +131,21 @@ def check_port_absent(port: int) -> None:
         pass
 
 
+def wait_port_absent_after_crash(port: int, timeout: float = 5.0) -> None:
+    """Wait only after confirmed SIGKILL; never accept a still-owned listener."""
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            check_port_absent(port)
+            return
+        except RestartEvidenceError as exc:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise RestartEvidenceError(
+                    "JVM restart TCP port remained occupied after SIGKILL") from exc
+            time.sleep(min(0.05, remaining))
+
+
 def validate_distribution_launcher(launcher: Path, jar: Path) -> tuple[Path, Path]:
     """Fail closed unless the unpacked JVM distribution carries the SAME JAR."""
     if (launcher.name != "clever" or launcher.parent.name != "bin"
@@ -238,6 +253,7 @@ def restart(jar: Path, log: Path, launcher: Path | None = None, *, restored: boo
                     process.kill()
                     if process.wait(timeout=10) != -signal.SIGKILL:
                         raise RestartEvidenceError("JVM did not exit from expected SIGKILL")
+                    wait_port_absent_after_crash(int(port))
                 elif restored:
                     print("JVM restore accepted: identical candidate recovered from a "
                           "separate MySQL backup; persisted Gateway/Tools and anonymous 401 verified")
