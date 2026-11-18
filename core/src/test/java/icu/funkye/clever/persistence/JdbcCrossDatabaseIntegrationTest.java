@@ -41,6 +41,122 @@ import org.junit.jupiter.api.Test;
  */
 class JdbcCrossDatabaseIntegrationTest {
     @Test
+    void postgresConcurrentFreshSchemaMigrations() throws Exception {
+        concurrentFreshMigrations("POSTGRES", StandardDatabaseDialect.POSTGRESQL);
+    }
+
+    @Test
+    void mysqlConcurrentFreshSchemaMigrations() throws Exception {
+        concurrentFreshMigrations("MYSQL", StandardDatabaseDialect.MYSQL);
+    }
+
+    private static void concurrentFreshMigrations(String engine, StandardDatabaseDialect dialect)
+            throws Exception {
+        String url = System.getenv("CLEVER_TEST_" + engine + "_URL");
+        Assumptions.assumeTrue(url != null && !url.isBlank(), "real database is not configured");
+        String user = valueOrEmpty(System.getenv("CLEVER_TEST_" + engine + "_USER"));
+        String password = valueOrEmpty(System.getenv("CLEVER_TEST_" + engine + "_PASSWORD"));
+        // Each repetition begins on a fresh schema, with independent JDBC sessions
+        // and production ServiceLoader module discovery.
+        for (int repetition = 0; repetition < 3; repetition++) {
+            try (IsolatedSqlNamespace isolated = new IsolatedSqlNamespace(url, user, password, dialect)) {
+                DataSource dataSource = isolated.dataSource();
+                var executor = java.util.concurrent.Executors.newFixedThreadPool(3);
+                var ready = new java.util.concurrent.CountDownLatch(3);
+                var start = new java.util.concurrent.CountDownLatch(1);
+                try {
+                    var futures = new java.util.ArrayList<java.util.concurrent.Future<?>>();
+                    for (int i = 0; i < 3; i++) {
+                        futures.add(executor.submit(() -> {
+                            ready.countDown();
+                            if (!start.await(15, java.util.concurrent.TimeUnit.SECONDS)) {
+                                throw new IllegalStateException("migration start barrier timed out");
+                            }
+                            new JdbcSchemaMigrator(dataSource, dialect).migrate();
+                            return null;
+                        }));
+                    }
+                    assertThat(ready.await(15, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+                    start.countDown();
+                    for (var future : futures) future.get(180, java.util.concurrent.TimeUnit.SECONDS);
+                    assertThat(appliedMigrationCount(dataSource)).isGreaterThanOrEqualTo(4);
+                    // A fresh session must acquire the lock after all workers returned.
+                    new JdbcSchemaMigrator(dataSource, dialect).migrate();
+                } finally {
+                    start.countDown();
+                    executor.shutdownNow();
+                    assertThat(executor.awaitTermination(20, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+                }
+            }
+        }
+        // Simulate an extension mistakenly losing the session lock. The
+        // migrator must fail and evict the underlying pooled JDBC session.
+        try (IsolatedSqlNamespace isolated = new IsolatedSqlNamespace(url, user, password, dialect)) {
+            var config = new com.zaxxer.hikari.HikariConfig();
+            config.setDataSource(isolated.dataSource());
+            config.setMaximumPoolSize(1);
+            config.setMinimumIdle(0);
+            try (var pool = new com.zaxxer.hikari.HikariDataSource(config)) {
+                var oldSession = new java.util.concurrent.atomic.AtomicLong();
+                JdbcMigrationModule module = new JdbcMigrationModule() {
+                    @Override public String id() { return "lock-eviction-test"; }
+                    @Override public List<JdbcMigration> migrations(DatabaseDialect ignored) {
+                        return List.of(new JdbcMigration(1, "force lock loss", connection -> {
+                            try (Statement statement = connection.createStatement();
+                                 ResultSet rs = statement.executeQuery(dialect == StandardDatabaseDialect.POSTGRESQL
+                                         ? "SELECT pg_backend_pid()" : "SELECT CONNECTION_ID()")) {
+                                if (!rs.next()) throw new SQLException("missing session id");
+                                oldSession.set(rs.getLong(1));
+                            }
+                            try (Statement statement = connection.createStatement()) {
+                                statement.execute(dialect == StandardDatabaseDialect.POSTGRESQL
+                                        ? "SELECT pg_advisory_unlock(18942684123451980)"
+                                        : "SELECT RELEASE_LOCK('clever.schema.migration.v1')");
+                            }
+                        }));
+                    }
+                };
+                assertThatThrownBy(() -> new JdbcSchemaMigrator(pool, dialect, List.of(module)).migrate())
+                        .isInstanceOf(SQLException.class)
+                        .hasMessageContaining("release the Clever schema migration lock");
+                try (Connection connection = pool.getConnection();
+                     Statement statement = connection.createStatement();
+                     ResultSet rs = statement.executeQuery(dialect == StandardDatabaseDialect.POSTGRESQL
+                             ? "SELECT pg_backend_pid()" : "SELECT CONNECTION_ID()")) {
+                    assertThat(rs.next()).isTrue();
+                    assertThat(rs.getLong(1)).isNotEqualTo(oldSession.get());
+                }
+
+                var shouldFail = new java.util.concurrent.atomic.AtomicBoolean(true);
+                JdbcMigrationModule retry = new JdbcMigrationModule() {
+                    @Override public String id() { return "lock-failure-retry-test"; }
+                    @Override public List<JdbcMigration> migrations(DatabaseDialect ignored) {
+                        return List.of(new JdbcMigration(1, "injected migration failure", connection -> {
+                            if (shouldFail.get()) throw new SQLException("injected migration failure");
+                        }));
+                    }
+                };
+                var failing = new JdbcSchemaMigrator(pool, dialect, List.of(module, retry));
+                assertThatThrownBy(failing::migrate)
+                        .isInstanceOf(SQLException.class)
+                        .hasMessageContaining("injected migration failure");
+                // Probe from a different physical session: reacquiring on
+                // the same pooled session would hide a leaked reentrant lock.
+                try (Connection independent = isolated.dataSource().getConnection();
+                     Statement statement = independent.createStatement();
+                     ResultSet rs = statement.executeQuery(dialect == StandardDatabaseDialect.POSTGRESQL
+                             ? "SELECT pg_try_advisory_lock(18942684123451980)"
+                             : "SELECT IS_FREE_LOCK('clever.schema.migration.v1')")) {
+                    assertThat(rs.next()).isTrue();
+                    assertThat(rs.getBoolean(1)).isTrue();
+                }
+                shouldFail.set(false);
+                new JdbcSchemaMigrator(pool, dialect, List.of(module, retry)).migrate();
+            }
+        }
+    }
+
+    @Test
     void postgresSchemaAndGeneratedKeysWhenConfigured() throws Exception {
         runConfigured("POSTGRES", StandardDatabaseDialect.POSTGRESQL);
     }
