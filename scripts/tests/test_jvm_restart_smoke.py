@@ -13,10 +13,34 @@ sys.path.insert(0, str(ROOT / "scripts"))
 from smoke_jvm_restart import (EXPECTED_MYSQL_URL, EXPECTED_RESTORED_MYSQL_URL, RestartEvidenceError,
                                require_names, strict_json, validate_base_url,
                                validate_release_mysql_url, validate_distribution_launcher,
-                               restart)
+                               restart, wait_port_absent_after_crash)
 
 
 class JvmRestartEvidenceTest(unittest.TestCase):
+    def test_crash_port_wait_retries_transient_listener(self):
+        with (patch("smoke_jvm_restart.check_port_absent",
+                    side_effect=[RestartEvidenceError("occupied"), None]) as check,
+              patch("smoke_jvm_restart.time.monotonic", side_effect=[0.0, 0.1]),
+              patch("smoke_jvm_restart.time.sleep") as sleep):
+            wait_port_absent_after_crash(18080)
+        self.assertEqual(check.call_count, 2)
+        sleep.assert_called_once_with(0.05)
+
+    def test_crash_port_wait_fails_closed_for_persistent_listener(self):
+        with (patch("smoke_jvm_restart.check_port_absent",
+                    side_effect=RestartEvidenceError("occupied")) as check,
+              patch("smoke_jvm_restart.time.monotonic", side_effect=[0.0, 5.0]),
+              patch("smoke_jvm_restart.time.sleep") as sleep):
+            with self.assertRaisesRegex(RestartEvidenceError, "remained occupied"):
+                wait_port_absent_after_crash(18080)
+        check.assert_called_once_with(18080)
+        sleep.assert_not_called()
+
+    def test_crash_port_wait_does_not_mask_other_socket_failures(self):
+        with patch("smoke_jvm_restart.check_port_absent", side_effect=OSError("probe failed")):
+            with self.assertRaisesRegex(OSError, "probe failed"):
+                wait_port_absent_after_crash(18080)
+
     def test_persisted_fixture_lists_require_expected_names(self):
         require_names(json.dumps([{"name": "native_smoke_local"},
                                   {"name": "openapi_smoke"}]).encode(),
@@ -159,6 +183,7 @@ class JvmRestartEvidenceTest(unittest.TestCase):
 
             with (patch.dict("os.environ", env),
                   patch("smoke_jvm_restart.check_port_absent") as port_check,
+                  patch("smoke_jvm_restart.wait_port_absent_after_crash") as port_wait,
                   patch("smoke_jvm_restart.ssl.create_default_context", return_value=None),
                   patch("smoke_jvm_restart.request.build_opener", return_value=object()),
                   patch("smoke_jvm_restart.subprocess.Popen", side_effect=spawn)):
@@ -170,6 +195,10 @@ class JvmRestartEvidenceTest(unittest.TestCase):
                     with patch("smoke_jvm_restart.http_response", side_effect=probe):
                         restart(jar, root / "recovery.log", launcher=launcher, restored=restored)
                 self.assertEqual(port_check.call_count, 1 if restored else 2)
+                if restored:
+                    port_wait.assert_not_called()
+                else:
+                    port_wait.assert_called_once_with(18080)
 
             self.assertEqual(len(launched), 1 if restored else 2)
             for command, options, process in launched:
