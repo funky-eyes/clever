@@ -1,0 +1,31 @@
+{
+  "reflection" : [ {
+    "type" : "java.util.AbstractCollection"
+  }, {
+    "type" : "java.util.Collection"
+  }, {
+    "type" : "java.util.ImmutableCollections$AbstractImmutableCollection"
+  }, {
+    "type" : "java.util.ImmutableCollections$AbstractImmutableList"
+  }, {
+    "type" : "java.util.ImmutableCollections$AbstractImmutableSet"
+  }, {
+    "type" : "java.util.ImmutableCollections$ListN"
+  }, {
+    "type" : "java.util.ImmutableCollections$SetN"
+  }, {
+    "type" : "java.util.List"
+  }, {
+    "type" : "java.util.RandomAccess"
+  }, {
+    "type" : "java.util.Set"
+  }, {
+    "type" : "com.fasterxml.jackson.databind.ser.Serializers[]"
+  }, {
+    "type" : "com.fasterxml.jackson.databind.ext.Java7SupportImpl",
+    "methods" : [ {
+      "name" : "<init>",
+      "parameterTypes" : [ ]
+    } ]
+  } ]
+}

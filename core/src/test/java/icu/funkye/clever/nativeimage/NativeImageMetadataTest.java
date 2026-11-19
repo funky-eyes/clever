@@ -1,16 +1,17 @@
 package icu.funkye.clever.nativeimage;
 
-import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertTrue;
-
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import static org.junit.jupiter.api.Assertions.assertEquals;
+import org.junit.jupiter.api.Test;
+
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
-import org.junit.jupiter.api.Test;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class NativeImageMetadataTest {
 
@@ -48,31 +49,39 @@ class NativeImageMetadataTest {
 
     @Test
     void postgresqlOptionalDriverConfigurationLookupIsRegistered() throws IOException {
-        JsonNode metadata = new ObjectMapper().readTree(resourceAt(
-                "META-INF/native-image/org.postgresql/postgresql/reachability-metadata.json"));
+        JsonNode metadata = new ObjectMapper()
+                .readTree(resourceAt("META-INF/native-image/org.postgresql/postgresql/reachability-metadata.json"));
         assertEquals(1, metadata.path("resources").size());
-        assertEquals("org/postgresql/driverconfig.properties",
+        assertEquals(
+                "org/postgresql/driverconfig.properties",
                 metadata.path("resources").get(0).path("glob").asText());
     }
 
     @Test
     void nettyQuicServerCallbacksAreAvailableToTheHandlerMask() throws Exception {
-        JsonNode metadata = new ObjectMapper().readTree(resourceAt(
-                "META-INF/native-image/io.netty/netty-codec-classes-quic/reachability-metadata.json"));
+        JsonNode metadata = new ObjectMapper()
+                .readTree(resourceAt(
+                        "META-INF/native-image/io.netty/netty-codec-classes-quic/reachability-metadata.json"));
         JsonNode entry = metadata.path("reflection").get(0);
         assertEquals(1, metadata.path("reflection").size());
-        assertEquals("io.netty.handler.codec.quic.QuicheQuicServerCodec", entry.path("type").asText());
+        assertEquals(
+                "io.netty.handler.codec.quic.QuicheQuicServerCodec",
+                entry.path("type").asText());
         assertTrue(entry.path("allPublicMethods").asBoolean());
-        Class<?> serverCodec = Class.forName(entry.path("type").asText(), false, getClass().getClassLoader());
-        assertEquals("io.netty.handler.codec.quic.QuicheQuicCodec",
-                serverCodec.getMethod("channelRead", io.netty.channel.ChannelHandlerContext.class, Object.class)
-                        .getDeclaringClass().getName());
+        Class<?> serverCodec =
+                Class.forName(entry.path("type").asText(), false, getClass().getClassLoader());
+        assertEquals(
+                "io.netty.handler.codec.quic.QuicheQuicCodec",
+                serverCodec
+                        .getMethod("channelRead", io.netty.channel.ChannelHandlerContext.class, Object.class)
+                        .getDeclaringClass()
+                        .getName());
     }
 
     @Test
     void http3ConnectionAndStreamHandlersHaveScopedNativeMetadata() throws Exception {
-        JsonNode metadata = new ObjectMapper().readTree(resourceAt(
-                "META-INF/native-image/io.netty/netty-codec-http3/reachability-metadata.json"));
+        JsonNode metadata = new ObjectMapper()
+                .readTree(resourceAt("META-INF/native-image/io.netty/netty-codec-http3/reachability-metadata.json"));
         JsonNode handlers = metadata.path("reflection");
         assertEquals(10, handlers.size());
         for (JsonNode handler : handlers) {
@@ -85,8 +94,24 @@ class NativeImageMetadataTest {
         String application = resource("reachability-metadata.json");
         assertTrue(application.contains("icu.funkye.clever.server.Http3Server$1"));
         assertTrue(application.contains("icu.funkye.clever.server.Http3Server$1$1"));
-        Class.forName("icu.funkye.clever.server.Http3Server$1", false, getClass().getClassLoader());
-        Class.forName("icu.funkye.clever.server.Http3Server$1$1", false, getClass().getClassLoader());
+        Class.forName(
+                "icu.funkye.clever.server.Http3Server$1", false, getClass().getClassLoader());
+        Class.forName(
+                "icu.funkye.clever.server.Http3Server$1$1", false, getClass().getClassLoader());
+    }
+
+    @Test
+    void jacksonCollectionTypeQueriesHaveScopedNativeMetadata() throws IOException {
+        JsonNode metadata = new ObjectMapper()
+                .readTree(
+                        resourceAt(
+                                "META-INF/native-image/com.fasterxml.jackson.core/jackson-databind/reachability-metadata.json"));
+        String registrations = metadata.toString();
+        assertTrue(registrations.contains("java.util.AbstractCollection"));
+        assertTrue(registrations.contains("java.util.ImmutableCollections$AbstractImmutableSet"));
+        assertTrue(registrations.contains("java.util.ImmutableCollections$SetN"));
+        assertTrue(registrations.contains("java.util.ImmutableCollections$ListN"));
+        assertFalse(registrations.contains("allDeclaredFields"));
     }
 
     @Test
@@ -104,13 +129,13 @@ class NativeImageMetadataTest {
 
     @Test
     void logbackEncoderMissingValueOfLookupHasOnlyScopedTypeMetadata() throws IOException {
-        String metadata = resourceAt(
-                "META-INF/native-image/ch.qos.logback/logback-core/reachability-metadata.json");
+        String metadata = resourceAt("META-INF/native-image/ch.qos.logback/logback-core/reachability-metadata.json");
         JsonNode entries = new ObjectMapper().readTree(metadata).path("reflection");
         assertEquals(1, entries.size());
         JsonNode encoder = entries.get(0);
         assertEquals("ch.qos.logback.core.encoder.Encoder", encoder.path("type").asText());
-        assertEquals("ch.qos.logback.core.joran.util.StringToObjectConverter",
+        assertEquals(
+                "ch.qos.logback.core.joran.util.StringToObjectConverter",
                 encoder.path("condition").path("typeReached").asText());
         assertEquals(2, encoder.size(), "only type and condition; do not register nonexistent methods");
         assertFalse(encoder.has("allPublicMethods"));

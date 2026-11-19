@@ -424,6 +424,31 @@ class DualDistributionTest(unittest.TestCase):
             self.assertEqual(observed.get(name), "false", name)
         self.assertEqual(observed.get("CLEVER_AUTH_REQUIRED"), "true")
 
+    def test_packaged_native_core_only_defaults_and_operator_opt_in(self):
+        base = self.root / "core-only native"
+        for folder in ("bin", "conf", "meta"):
+            (base / folder).mkdir(parents=True)
+        launcher = base / "bin/clever"
+        launcher.write_bytes((ROOT / "distribution/bin/clever").read_bytes())
+        launcher.chmod(0o755)
+        (base / "meta/runtime").write_text("aot\n")
+        flags = (
+            "CLEVER_OAUTH_DISCOVERY_ENABLED", "CLEVER_OAUTH_PROTECTED_RESOURCE_METADATA_ENABLED",
+            "CLEVER_DCR_ENABLED", "CLEVER_DCR_AUTO_REGISTER_ON_MISSING_CREDENTIALS",
+            "CLEVER_OIDC_JIT_PROVISIONING",
+        )
+        native = base / "bin/clever-server"
+        native.write_text("#!/bin/sh\n" + "\n".join("printenv " + flag for flag in flags) + "\n")
+        native.chmod(0o755)
+        env = {k: v for k, v in os.environ.items() if k not in flags}
+        result = subprocess.run([str(launcher), "run"], env=env, capture_output=True, text=True, timeout=8)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), ["false"] * len(flags))
+        env.update({flag: "true" for flag in flags})
+        result = subprocess.run([str(launcher), "run"], env=env, capture_output=True, text=True, timeout=8)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), ["true"] * len(flags))
+
     def test_packaged_jvm_core_only_scope_is_default_off_but_operator_opt_in_wins(self):
         # Direct source-JAR defaults remain unchanged; only the extracted JVM
         # launcher has a secure core-only default before optional sign-off.

@@ -19,8 +19,13 @@ public final class RuntimeSettings {
         private static final Map<String, String> VALUES = load(System.getenv(), Path.of("."));
     }
 
-    public static String getenv(String key) { return Holder.VALUES.get(key); }
-    public static Map<String, String> getenv() { return Holder.VALUES; }
+    public static String getenv(String key) {
+        return Holder.VALUES.get(key);
+    }
+
+    public static Map<String, String> getenv() {
+        return Holder.VALUES;
+    }
 
     static Map<String, String> load(Map<String, String> environment, Path workingDirectory) {
         Map<String, String> values = new HashMap<>();
@@ -29,11 +34,13 @@ public final class RuntimeSettings {
         if (specified != null && !specified.isBlank()) {
             file = Path.of(specified);
             if (!file.isAbsolute()) file = workingDirectory.resolve(file);
-            if (!Files.isRegularFile(file)) throw new IllegalArgumentException("CLEVER_CONFIG_FILE must name a readable properties file");
+            if (!Files.isRegularFile(file))
+                throw new IllegalArgumentException("CLEVER_CONFIG_FILE must name a readable properties file");
         } else {
             Path packaged = workingDirectory.resolve("conf/clever.properties");
             Path standalone = workingDirectory.resolve("application.properties");
-            file = Files.exists(packaged, LinkOption.NOFOLLOW_LINKS) ? packaged
+            file = Files.exists(packaged, LinkOption.NOFOLLOW_LINKS)
+                    ? packaged
                     : Files.exists(standalone, LinkOption.NOFOLLOW_LINKS) ? standalone : null;
         }
         if (file != null) {
@@ -53,11 +60,12 @@ public final class RuntimeSettings {
         values.putAll(environment);
         // Legacy environment aliases must still outrank the canonical property.
         for (String[] alias : new String[][] {
-                {"ROOT_ALLOWED_SCHEMES", "CLEVER_ROOT_ALLOWED_SCHEMES"},
-                {"ROOT_ALLOW_FILE_SCHEME", "CLEVER_ROOT_ALLOW_FILE_SCHEME"},
-                {"ROOT_ALLOWED_FILE_PREFIXES", "CLEVER_ROOT_ALLOWED_FILE_PREFIXES"},
-                {"DEFAULT_ROOTS", "CLEVER_DEFAULT_ROOTS"},
-                {"MCPGATEWAY_TOOL_PREVIEW_ENABLED", "CLEVER_TOOL_PREVIEW_ENABLED"}}) {
+            {"ROOT_ALLOWED_SCHEMES", "CLEVER_ROOT_ALLOWED_SCHEMES"},
+            {"ROOT_ALLOW_FILE_SCHEME", "CLEVER_ROOT_ALLOW_FILE_SCHEME"},
+            {"ROOT_ALLOWED_FILE_PREFIXES", "CLEVER_ROOT_ALLOWED_FILE_PREFIXES"},
+            {"DEFAULT_ROOTS", "CLEVER_DEFAULT_ROOTS"},
+            {"MCPGATEWAY_TOOL_PREVIEW_ENABLED", "CLEVER_TOOL_PREVIEW_ENABLED"}
+        }) {
             if (nonblank(environment.get(alias[0])) && !nonblank(environment.get(alias[1]))) {
                 values.put(alias[1], environment.get(alias[0]));
             }
@@ -68,18 +76,23 @@ public final class RuntimeSettings {
             defaultIfBlank(values, "CLEVER_DB_DIALECT", explicitUrl ? "auto" : "postgresql");
             defaultIfBlank(values, "CLEVER_DB_URL", "jdbc:postgresql://127.0.0.1:5432/clever");
             defaultIfBlank(values, "CLEVER_DB_USER", "clever");
-            if ("jvm".equals(profile)) {
-                for (String key : new String[] {"CLEVER_OAUTH_DISCOVERY_ENABLED",
-                        "CLEVER_OAUTH_PROTECTED_RESOURCE_METADATA_ENABLED", "CLEVER_DCR_ENABLED",
-                        "CLEVER_DCR_AUTO_REGISTER_ON_MISSING_CREDENTIALS", "CLEVER_OIDC_JIT_PROVISIONING"}) {
-                    defaultIfBlank(values, key, "false");
-                }
+            for (String key : new String[] {
+                "CLEVER_OAUTH_DISCOVERY_ENABLED",
+                "CLEVER_OAUTH_PROTECTED_RESOURCE_METADATA_ENABLED",
+                "CLEVER_DCR_ENABLED",
+                "CLEVER_DCR_AUTO_REGISTER_ON_MISSING_CREDENTIALS",
+                "CLEVER_OIDC_JIT_PROVISIONING"
+            }) {
+                defaultIfBlank(values, key, "false");
             }
         }
         return Map.copyOf(values);
     }
 
-    private static boolean nonblank(String value) { return value != null && !value.isBlank(); }
+    private static boolean nonblank(String value) {
+        return value != null && !value.isBlank();
+    }
+
     private static void defaultIfBlank(Map<String, String> values, String key, String fallback) {
         if (!nonblank(values.get(key))) values.put(key, fallback);
     }
