@@ -6,7 +6,7 @@
 
   <groupId>icu.funkye.clever</groupId>
   <artifactId>clever-parent</artifactId>
-  <version>0.3.41</version>
+  <version>0.3.42</version>
   <packaging>pom</packaging>
   <name>Clever</name>
   <description>Java-native MCP gateway inspired by ContextForge v1.0.7, targeting MCP 2026-07-28.</description>

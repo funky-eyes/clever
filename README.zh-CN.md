@@ -4,7 +4,7 @@
 
 Clever 是基于 Java 25 / Netty 的 AI 与 MCP 网关，控制面由 JDBC 支持，数据面采用 MCP `2026-07-28` 协议。它面向类似 ContextForge 的网关场景设计，运行时不依赖 Redis。
 
-**发布状态：** `0.3.41` 源代码树仍是开发/发布候选基线，**尚未声明正式 GA**。JVM JAR 与 Native Image 必须分别针对精确候选构建产物完成独立验收；参见[当前状态](docs/CURRENT_STATE.md)和[发布与验证](docs/README.zh-CN.md#发布与验证)。
+**发布状态：** `0.3.42` 源代码树仍是开发/发布候选基线，**尚未声明正式 GA**。JVM JAR 与 Native Image 必须分别针对精确候选构建产物完成独立验收；参见[当前状态](docs/CURRENT_STATE.md)和[发布与验证](docs/README.zh-CN.md#发布与验证)。
 
 ## 快速开始
 
@@ -13,7 +13,7 @@ Clever 是基于 Java 25 / Netty 的 AI 与 MCP 网关，控制面由 JDBC 支�
 ```bash
 mvn clean test
 mvn clean package
-java -jar core/target/clever-core-0.3.41.jar
+java -jar core/target/clever-core-0.3.42.jar
 ```
 
 零配置的 H2 数据库**仅用于开发环境**。实际部署必须明确配置数据库、加密密钥、认证凭证和 TLS；请阅读[配置](docs/CONFIGURATION.md)和[存储](docs/STORAGE.md)。不要将开发实例直接暴露为生产服务。

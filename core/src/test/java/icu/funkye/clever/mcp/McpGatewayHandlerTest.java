@@ -47,7 +47,7 @@ class McpGatewayHandlerTest {
         assertThat(body.path("result").path("_meta")
                 .path("io.modelcontextprotocol/serverInfo").path("name").asText()).isEqualTo("clever");
         assertThat(body.path("result").path("_meta")
-                .path("io.modelcontextprotocol/serverInfo").path("version").asText()).isEqualTo("0.3.41");
+                .path("io.modelcontextprotocol/serverInfo").path("version").asText()).isEqualTo("0.3.42");
     }
 
     @Test
@@ -57,7 +57,7 @@ class McpGatewayHandlerTest {
         assertThat(response.status()).isEqualTo(200);
         JsonNode body = JSON.readTree(response.body());
         assertThat(body.path("result").path("_meta")
-                .path("io.modelcontextprotocol/serverInfo").path("version").asText()).isEqualTo("0.3.41");
+                .path("io.modelcontextprotocol/serverInfo").path("version").asText()).isEqualTo("0.3.42");
     }
 
     @Test

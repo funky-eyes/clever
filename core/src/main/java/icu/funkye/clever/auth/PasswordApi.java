@@ -121,6 +121,8 @@ public final class PasswordApi {
             return unauthorized("Invalid session");
         } catch (IllegalArgumentException e) {
             return error(400, e.getMessage());
+        } catch (AuthenticationStoreUnavailableException e) {
+            return error(503, "Authentication store temporarily unavailable");
         } catch (Exception e) {
             return error(500, "Credential service unavailable");
         } finally {
