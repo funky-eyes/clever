@@ -55,6 +55,29 @@ class NativeImageMetadataTest {
     }
 
     @Test
+    void postgresqlOptionalDriverConfigurationLookupIsRegistered() throws IOException {
+        JsonNode metadata = new ObjectMapper().readTree(resourceAt(
+                "META-INF/native-image/org.postgresql/postgresql/reachability-metadata.json"));
+        assertEquals(1, metadata.path("resources").size());
+        assertEquals("org/postgresql/driverconfig.properties",
+                metadata.path("resources").get(0).path("glob").asText());
+    }
+
+    @Test
+    void nettyQuicServerCallbacksAreAvailableToTheHandlerMask() throws Exception {
+        JsonNode metadata = new ObjectMapper().readTree(resourceAt(
+                "META-INF/native-image/io.netty/netty-codec-classes-quic/reachability-metadata.json"));
+        JsonNode entry = metadata.path("reflection").get(0);
+        assertEquals(1, metadata.path("reflection").size());
+        assertEquals("io.netty.handler.codec.quic.QuicheQuicServerCodec", entry.path("type").asText());
+        assertTrue(entry.path("allPublicMethods").asBoolean());
+        Class<?> serverCodec = Class.forName(entry.path("type").asText(), false, getClass().getClassLoader());
+        assertEquals("io.netty.handler.codec.quic.QuicheQuicCodec",
+                serverCodec.getMethod("channelRead", io.netty.channel.ChannelHandlerContext.class, Object.class)
+                        .getDeclaringClass().getName());
+    }
+
+    @Test
     void outboundUrlProtocolsAreEnabled() throws IOException {
         String properties = resource("native-image.properties");
         assertTrue(properties.contains("--enable-url-protocols=http,https"));
