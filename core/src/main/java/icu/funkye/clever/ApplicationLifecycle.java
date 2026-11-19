@@ -1,0 +1,59 @@
+package icu.funkye.clever;
+
+import java.util.Objects;
+
+/** Owns startup resources and closes all acquired resources in dependency order. */
+final class ApplicationLifecycle implements AutoCloseable {
+    enum Resource {
+        OUTBOX,
+        JOURNAL_RETENTION,
+        SUBSCRIPTIONS,
+        TASK_CLEANUP,
+        AUDIT_RETENTION,
+        APP_BRIDGE_CLEANUP,
+        DIRECT_PROXY_CLEANUP,
+        LOCAL_TOOLS,
+        PLUGINS,
+        SERVER,
+        TELEMETRY,
+        STORAGE
+    }
+
+    private final AutoCloseable[] resources = new AutoCloseable[Resource.values().length];
+    private boolean closed;
+
+    synchronized <T extends AutoCloseable> T own(Resource slot, T resource) throws Exception {
+        Objects.requireNonNull(slot, "slot");
+        Objects.requireNonNull(resource, "resource");
+        if (closed || resources[slot.ordinal()] != null) {
+            IllegalStateException rejection = new IllegalStateException(
+                    closed ? "application is closing" : "resource already registered: " + slot);
+            try {
+                resource.close();
+            } catch (Throwable failure) {
+                rejection.addSuppressed(failure);
+            }
+            throw rejection;
+        }
+        resources[slot.ordinal()] = resource;
+        return resource;
+    }
+
+    @Override
+    public synchronized void close() throws Exception {
+        if (closed) return;
+        closed = true;
+        Throwable failure = null;
+        for (AutoCloseable resource : resources) {
+            if (resource == null) continue;
+            try {
+                resource.close();
+            } catch (Throwable error) {
+                if (failure == null) failure = error;
+                else if (failure != error) failure.addSuppressed(error);
+            }
+        }
+        if (failure instanceof Exception exception) throw exception;
+        if (failure instanceof Error error) throw error;
+    }
+}
