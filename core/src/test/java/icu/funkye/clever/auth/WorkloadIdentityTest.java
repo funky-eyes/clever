@@ -1,11 +1,12 @@
 package icu.funkye.clever.auth;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import org.junit.jupiter.api.Test;
 
 import java.util.Map;
 import java.util.Set;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class WorkloadIdentityTest {
     @Test
@@ -19,8 +20,13 @@ class WorkloadIdentityTest {
 
     @Test
     void principalCanRepresentUserDelegatingToAgentWithoutChangingAuthorization() {
-        Principal user = new Principal("user-1", CredentialType.SESSION, Set.of("tools.read", "tools.call"),
-                Map.of("finance", Set.of("finance.read")), Set.of("finance"), false,
+        Principal user = new Principal(
+                "user-1",
+                CredentialType.SESSION,
+                Set.of("tools.read", "tools.call"),
+                Map.of("finance", Set.of("finance.read")),
+                Set.of("finance"),
+                false,
                 new UserIdentity("user-1", "alice", "alice@example.com", "Alice"));
         WorkloadIdentity agent = new WorkloadIdentity("agent-1", WorkloadKind.AGENT, "Finance Agent");
 
@@ -36,8 +42,8 @@ class WorkloadIdentityTest {
 
     @Test
     void attachingWorkloadDoesNotReclassifyOrdinaryApiToken() {
-        Principal apiToken = new Principal("user-1", CredentialType.API_TOKEN, Set.of("tools.read"),
-                Set.of("finance"), false);
+        Principal apiToken =
+                new Principal("user-1", CredentialType.API_TOKEN, Set.of("tools.read"), Set.of("finance"), false);
 
         assertThat(apiToken.workloadIdentity()).isNull();
         assertThat(apiToken.delegatedWorkload()).isFalse();

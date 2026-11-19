@@ -10,7 +10,9 @@ final class RequestTargetParser {
         // URI fragments are not part of an HTTP request target. QueryStringDecoder treats '#' as a path terminator,
         // which would otherwise let a non-conformant target such as /mcp#x route as /mcp. Reject it before decoding so
         // reverse proxies, security policy, and Clever cannot disagree about the resource being addressed.
-        if (requestTarget == null || requestTarget.isBlank() || requestTarget.indexOf('#') >= 0
+        if (requestTarget == null
+                || requestTarget.isBlank()
+                || requestTarget.indexOf('#') >= 0
                 || !validPercentEncoding(requestTarget)) {
             throw invalidTarget(null);
         }

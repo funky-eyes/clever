@@ -3,6 +3,9 @@ package icu.funkye.clever.auth;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
@@ -11,8 +14,6 @@ import java.util.Base64;
 import java.util.LinkedHashSet;
 import java.util.Optional;
 import java.util.Set;
-import javax.crypto.Mac;
-import javax.crypto.spec.SecretKeySpec;
 
 /**
  * Small, deliberately strict HS256 JWT codec.
@@ -138,8 +139,8 @@ public final class LocalJwtService {
                 throw new AuthenticationException("JWT is_admin must be boolean");
             }
             boolean admin = adminNode != null && adminNode.booleanValue();
-            return new TokenClaims(subject, jti, tokenUse, permissions, teams, teamsClaimPresent,
-                    admin, issuedAt, expiresAt);
+            return new TokenClaims(
+                    subject, jti, tokenUse, permissions, teams, teamsClaimPresent, admin, issuedAt, expiresAt);
         } catch (AuthenticationException e) {
             throw e;
         } catch (Exception e) {
@@ -176,12 +177,12 @@ public final class LocalJwtService {
 
     private static long requiredIntegral(JsonNode node, String field) throws AuthenticationException {
         JsonNode value = node.get(field);
-        if (value == null || !value.isIntegralNumber()) throw new AuthenticationException("JWT " + field + " must be an integer");
+        if (value == null || !value.isIntegralNumber())
+            throw new AuthenticationException("JWT " + field + " must be an integer");
         return value.longValue();
     }
 
-    private static Set<String> stringSet(JsonNode node, String field, boolean required)
-            throws AuthenticationException {
+    private static Set<String> stringSet(JsonNode node, String field, boolean required) throws AuthenticationException {
         if (node == null || node.isNull()) {
             if (required) throw new AuthenticationException("JWT " + field + " must be an array");
             return Set.of();

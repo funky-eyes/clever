@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.upstream.BoundedHttpClient;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
+
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -38,19 +39,21 @@ public final class OpenApiSchemaCompatibilityService {
     private final int maxSpecBytes;
 
     public OpenApiSchemaCompatibilityService(CleverConfig config) {
-        this(HttpClient.newBuilder()
+        this(
+                HttpClient.newBuilder()
                         .connectTimeout(config.upstreamConnectTimeout())
                         .followRedirects(HttpClient.Redirect.NEVER)
                         .version(HttpClient.Version.HTTP_2)
                         .build(),
                 new UpstreamTargetPolicy(config.upstreamAllowedPrivateHosts(), config.upstreamAllowPrivateNetworks()),
                 config.upstreamRequestTimeout().compareTo(Duration.ofSeconds(10)) > 0
-                        ? Duration.ofSeconds(10) : config.upstreamRequestTimeout(),
+                        ? Duration.ofSeconds(10)
+                        : config.upstreamRequestTimeout(),
                 DEFAULT_MAX_SPEC_BYTES);
     }
 
-    OpenApiSchemaCompatibilityService(HttpClient client, UpstreamTargetPolicy targetPolicy,
-                                      Duration timeout, int maxSpecBytes) {
+    OpenApiSchemaCompatibilityService(
+            HttpClient client, UpstreamTargetPolicy targetPolicy, Duration timeout, int maxSpecBytes) {
         this.client = java.util.Objects.requireNonNull(client, "client");
         this.targetPolicy = java.util.Objects.requireNonNull(targetPolicy, "targetPolicy");
         this.parser = new OpenApiToolImportService();
@@ -63,14 +66,19 @@ public final class OpenApiSchemaCompatibilityService {
     public Result fetchAndExtract(String toolUrl, String rawMethod, String explicitOpenApiUrl) throws Exception {
         URI tool = validateAbsoluteHttp(toolUrl, "Tool URL");
         targetPolicy.validate(tool.toString());
-        String method = rawMethod == null || rawMethod.isBlank() ? "GET" : rawMethod.trim().toUpperCase(Locale.ROOT);
-        if (!METHODS.contains(method)) throw new IllegalArgumentException("request_type is not a supported HTTP method");
+        String method = rawMethod == null || rawMethod.isBlank()
+                ? "GET"
+                : rawMethod.trim().toUpperCase(Locale.ROOT);
+        if (!METHODS.contains(method))
+            throw new IllegalArgumentException("request_type is not a supported HTTP method");
 
         FetchedDocument fetched = explicitOpenApiUrl == null || explicitOpenApiUrl.isBlank()
                 ? fetchDocument(defaultSpecUrl(tool))
                 : fetchDocument(explicitOpenApiUrl);
-        SchemaPair schemas = extract(fetched.document(),
-                tool.getRawPath() == null || tool.getRawPath().isEmpty() ? "/" : tool.getRawPath(), method);
+        SchemaPair schemas = extract(
+                fetched.document(),
+                tool.getRawPath() == null || tool.getRawPath().isEmpty() ? "/" : tool.getRawPath(),
+                method);
         return new Result(schemas.inputSchema(), schemas.outputSchema(), fetched.specUrl());
     }
 
@@ -89,9 +97,11 @@ public final class OpenApiSchemaCompatibilityService {
     }
 
     SchemaPair extract(JsonNode document, String path, String rawMethod) {
-        if (document == null || !document.isObject()) throw new IllegalArgumentException("OpenAPI specification must be an object");
+        if (document == null || !document.isObject())
+            throw new IllegalArgumentException("OpenAPI specification must be an object");
         JsonNode paths = document.path("paths");
-        if (!paths.isObject() || !paths.has(path)) throw new OperationNotFoundException("Path '" + path + "' not found in OpenAPI spec");
+        if (!paths.isObject() || !paths.has(path))
+            throw new OperationNotFoundException("Path '" + path + "' not found in OpenAPI spec");
         String method = rawMethod.toLowerCase(Locale.ROOT);
         JsonNode operation = paths.path(path).get(method);
         if (operation == null || !operation.isObject()) {
@@ -101,22 +111,26 @@ public final class OpenApiSchemaCompatibilityService {
         JsonNode input = null;
         JsonNode requestBody = operation.path("requestBody");
         JsonNode jsonRequest = requestBody.path("content").path("application/json");
-        if (jsonRequest.isObject() && jsonRequest.has("schema")) input = resolveTopLevelSchema(jsonRequest.get("schema"), components);
+        if (jsonRequest.isObject() && jsonRequest.has("schema"))
+            input = resolveTopLevelSchema(jsonRequest.get("schema"), components);
 
         JsonNode output = null;
         JsonNode responses = operation.path("responses");
         JsonNode success = responses.has("200") ? responses.get("200") : responses.get("201");
         if (success != null && success.isObject()) {
             JsonNode jsonResponse = success.path("content").path("application/json");
-            if (jsonResponse.isObject() && jsonResponse.has("schema")) output = resolveTopLevelSchema(jsonResponse.get("schema"), components);
+            if (jsonResponse.isObject() && jsonResponse.has("schema"))
+                output = resolveTopLevelSchema(jsonResponse.get("schema"), components);
         }
         return new SchemaPair(sanitizeSchema(input), sanitizeSchema(output));
     }
 
     private JsonNode fetchSpec(URI spec) throws Exception {
-        HttpRequest request = HttpRequest.newBuilder(spec).timeout(timeout)
+        HttpRequest request = HttpRequest.newBuilder(spec)
+                .timeout(timeout)
                 .header("Accept-Encoding", "gzip, deflate")
-                .GET().build();
+                .GET()
+                .build();
         // BodyHandlers.ofInputStream completes at response headers, leaving a
         // stalled document body outside HttpRequest.timeout. The shared bounded
         // subscriber enforces a full-body deadline and wire-byte limit.
@@ -132,14 +146,16 @@ public final class OpenApiSchemaCompatibilityService {
         if (response.statusCode() < 200 || response.statusCode() >= 300) {
             throw new SpecFetchException("OpenAPI spec server returned HTTP " + response.statusCode());
         }
-        long contentLength = parseContentLength(response.headers().firstValue("content-length").orElse(null));
+        long contentLength = parseContentLength(
+                response.headers().firstValue("content-length").orElse(null));
         if (contentLength > maxSpecBytes) {
-            throw new IllegalArgumentException("OpenAPI spec response too large (" + contentLength + " bytes, max " + maxSpecBytes + ")");
+            throw new IllegalArgumentException(
+                    "OpenAPI spec response too large (" + contentLength + " bytes, max " + maxSpecBytes + ")");
         }
         byte[] body;
         try (InputStream raw = new ByteArrayInputStream(response.body());
-             InputStream stream = decodeBody(raw,
-                     response.headers().firstValue("content-encoding").orElse(null))) {
+                InputStream stream = decodeBody(
+                        raw, response.headers().firstValue("content-encoding").orElse(null))) {
             // Bound decompressed output independently from the wire-byte limit
             // to reject highly compressible oversized OpenAPI documents.
             body = readBounded(stream, maxSpecBytes);
@@ -156,8 +172,10 @@ public final class OpenApiSchemaCompatibilityService {
         if (raw == null || raw.isBlank()) throw new IllegalArgumentException(field + " is required");
         try {
             URI uri = URI.create(raw);
-            if (uri.getHost() == null || !("http".equalsIgnoreCase(uri.getScheme()) || "https".equalsIgnoreCase(uri.getScheme()))
-                    || uri.getRawUserInfo() != null || uri.getRawFragment() != null) {
+            if (uri.getHost() == null
+                    || !("http".equalsIgnoreCase(uri.getScheme()) || "https".equalsIgnoreCase(uri.getScheme()))
+                    || uri.getRawUserInfo() != null
+                    || uri.getRawFragment() != null) {
                 throw new IllegalArgumentException();
             }
             return uri;
@@ -202,7 +220,9 @@ public final class OpenApiSchemaCompatibilityService {
             JsonNode ref = object.get("$ref");
             if (ref != null && ref.isTextual() && !ref.asText().startsWith("#/")) object.remove("$ref");
             JsonNode dynamicRef = object.get("$dynamicRef");
-            if (dynamicRef != null && dynamicRef.isTextual() && !dynamicRef.asText().startsWith("#/")) object.remove("$dynamicRef");
+            if (dynamicRef != null
+                    && dynamicRef.isTextual()
+                    && !dynamicRef.asText().startsWith("#/")) object.remove("$dynamicRef");
             var fields = object.fields();
             while (fields.hasNext()) sanitizeNode(fields.next().getValue());
         } else if (node.isArray()) {
@@ -229,7 +249,9 @@ public final class OpenApiSchemaCompatibilityService {
         return switch (encoding) {
             case "gzip", "x-gzip" -> new GZIPInputStream(raw);
             case "deflate" -> new InflaterInputStream(raw);
-            default -> throw new IllegalArgumentException("OpenAPI spec response uses unsupported Content-Encoding: " + encoding);
+            default ->
+                throw new IllegalArgumentException(
+                        "OpenAPI spec response uses unsupported Content-Encoding: " + encoding);
         };
     }
 
@@ -241,7 +263,8 @@ public final class OpenApiSchemaCompatibilityService {
             int read = input.read(buffer);
             if (read < 0) break;
             total += read;
-            if (total > limit) throw new IllegalArgumentException("OpenAPI spec response too large (>" + limit + " bytes)");
+            if (total > limit)
+                throw new IllegalArgumentException("OpenAPI spec response too large (>" + limit + " bytes)");
             out.write(buffer, 0, read);
         }
         return out.toByteArray();
@@ -251,15 +274,21 @@ public final class OpenApiSchemaCompatibilityService {
         return value.replace("~1", "/").replace("~0", "~");
     }
 
-    public record Result(JsonNode inputSchema, JsonNode outputSchema, String specUrl) { }
-    public record FetchedDocument(JsonNode document, String specUrl) { }
-    record SchemaPair(JsonNode inputSchema, JsonNode outputSchema) { }
+    public record Result(JsonNode inputSchema, JsonNode outputSchema, String specUrl) {}
+
+    public record FetchedDocument(JsonNode document, String specUrl) {}
+
+    record SchemaPair(JsonNode inputSchema, JsonNode outputSchema) {}
 
     public static final class OperationNotFoundException extends IllegalArgumentException {
-        public OperationNotFoundException(String message) { super(message); }
+        public OperationNotFoundException(String message) {
+            super(message);
+        }
     }
 
     public static final class SpecFetchException extends Exception {
-        public SpecFetchException(String message) { super(message); }
+        public SpecFetchException(String message) {
+            super(message);
+        }
     }
 }

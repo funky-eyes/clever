@@ -10,7 +10,7 @@ import java.util.Objects;
 public final class AuditRecordFingerprint {
     private static final String VERSION = "clever.audit.record.fingerprint.v1";
 
-    private AuditRecordFingerprint() { }
+    private AuditRecordFingerprint() {}
 
     public static String sha256(AuditRecord record) {
         Objects.requireNonNull(record, "record");

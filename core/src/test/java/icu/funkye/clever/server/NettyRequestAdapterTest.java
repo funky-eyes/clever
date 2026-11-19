@@ -1,7 +1,5 @@
 package icu.funkye.clever.server;
 
-import static org.assertj.core.api.Assertions.assertThat;
-
 import icu.funkye.clever.routing.GatewayRequest;
 import io.netty.buffer.Unpooled;
 import io.netty.handler.codec.http.DefaultFullHttpRequest;
@@ -9,15 +7,20 @@ import io.netty.handler.codec.http.FullHttpRequest;
 import io.netty.handler.codec.http.HttpMethod;
 import io.netty.handler.codec.http.HttpVersion;
 import io.netty.util.ReferenceCountUtil;
-import java.nio.charset.StandardCharsets;
 import org.junit.jupiter.api.Test;
+
+import java.nio.charset.StandardCharsets;
+
+import static org.assertj.core.api.Assertions.assertThat;
 
 class NettyRequestAdapterTest {
 
     @Test
     void stripsReservedHttp2ExtensionNamespaceButPreservesApplicationHeaders() {
         FullHttpRequest request = new DefaultFullHttpRequest(
-                HttpVersion.HTTP_1_1, HttpMethod.POST, "/mcp?x=1",
+                HttpVersion.HTTP_1_1,
+                HttpMethod.POST,
+                "/mcp?x=1",
                 Unpooled.wrappedBuffer("body".getBytes(StandardCharsets.UTF_8)));
         try {
             request.headers().add("Host", "example.test");

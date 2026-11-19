@@ -1,7 +1,5 @@
 package icu.funkye.clever.auth;
 
-import static org.assertj.core.api.Assertions.assertThat;
-
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import icu.funkye.clever.config.CleverConfig;
@@ -14,14 +12,17 @@ import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.routing.RouteMatch;
 import icu.funkye.clever.routing.Router;
+import org.h2.jdbcx.JdbcDataSource;
+import org.junit.jupiter.api.Test;
+
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
-import org.h2.jdbcx.JdbcDataSource;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
 
 class TeamMemberMutationContractTest {
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -35,16 +36,17 @@ class TeamMemberMutationContractTest {
         UserRecord bob = f.create("z-bob", false);
         TeamRecord team = f.identities().createTeam("operators", null, owner.id(), List.of());
         assertThat(f.identities().listTeamMembers(team.id()))
-                .extracting(TeamMemberRecord::userId).containsExactly(owner.id());
+                .extracting(TeamMemberRecord::userId)
+                .containsExactly(owner.id());
 
-        List<TeamMemberRecord> affected = f.identities().addTeamMembers(team.id(),
-                List.of(new MemberSeed("m-alice", "viewer")));
+        List<TeamMemberRecord> affected =
+                f.identities().addTeamMembers(team.id(), List.of(new MemberSeed("m-alice", "viewer")));
         assertThat(affected).extracting(TeamMemberRecord::userId).containsExactly(alice.id());
 
-        List<TeamMemberRecord> batch = f.identities().addTeamMembers(team.id(),
-                List.of(new MemberSeed("m-alice", "viewer"), new MemberSeed("z-bob", "developer")));
-        assertThat(batch).extracting(TeamMemberRecord::userId)
-                .containsExactlyInAnyOrder(alice.id(), bob.id());
+        List<TeamMemberRecord> batch = f.identities()
+                .addTeamMembers(
+                        team.id(), List.of(new MemberSeed("m-alice", "viewer"), new MemberSeed("z-bob", "developer")));
+        assertThat(batch).extracting(TeamMemberRecord::userId).containsExactlyInAnyOrder(alice.id(), bob.id());
         assertThat(f.identities().listTeamMembers(team.id()))
                 .extracting(TeamMemberRecord::userId)
                 .containsExactlyInAnyOrder(owner.id(), alice.id(), bob.id());
@@ -63,10 +65,13 @@ class TeamMemberMutationContractTest {
         String path = "/teams/" + team.id() + "/members";
         RouteMatch match = router.lookup("POST", path);
         assertThat(match).isNotNull();
-        GatewayRequest request = new GatewayRequest("POST", path, null,
-                Map.of("authorization", List.of("Bearer " + session),
-                        "content-type", List.of("application/json")),
-                "{\"identifier\":\"z-member\",\"role\":\"viewer\"}".getBytes(StandardCharsets.UTF_8), null);
+        GatewayRequest request = new GatewayRequest(
+                "POST",
+                path,
+                null,
+                Map.of("authorization", List.of("Bearer " + session), "content-type", List.of("application/json")),
+                "{\"identifier\":\"z-member\",\"role\":\"viewer\"}".getBytes(StandardCharsets.UTF_8),
+                null);
 
         GatewayResponse response = match.handler().handle(request.withPathParams(match.pathParams()));
         assertThat(response.status()).isEqualTo(201);
@@ -76,7 +81,8 @@ class TeamMemberMutationContractTest {
         assertThat(body.path("username").asText()).isEqualTo("z-member");
         assertThat(body.path("role").asText()).isEqualTo("viewer");
         assertThat(f.identities().listTeamMembers(team.id()))
-                .extracting(TeamMemberRecord::userId).containsExactlyInAnyOrder(owner.id(), added.id());
+                .extracting(TeamMemberRecord::userId)
+                .containsExactlyInAnyOrder(owner.id(), added.id());
     }
 
     @Test
@@ -87,27 +93,34 @@ class TeamMemberMutationContractTest {
         UserRecord collision = f.create(target.id(), false);
         TeamRecord team = f.identities().createTeam("security", null, owner.id(), List.of());
 
-        List<TeamMemberRecord> added = f.identities().addTeamMembers(team.id(),
-                List.of(new MemberSeed(target.id(), "viewer")));
+        List<TeamMemberRecord> added =
+                f.identities().addTeamMembers(team.id(), List.of(new MemberSeed(target.id(), "viewer")));
         assertThat(added).extracting(TeamMemberRecord::userId).containsExactly(target.id());
         assertThat(f.identities().listTeamMembers(team.id()))
                 .extracting(TeamMemberRecord::userId)
                 .containsExactlyInAnyOrder(owner.id(), target.id());
         assertThat(f.identities().listTeamMembers(team.id()))
-                .extracting(TeamMemberRecord::userId).doesNotContain(collision.id());
+                .extracting(TeamMemberRecord::userId)
+                .doesNotContain(collision.id());
 
         Router router = new Router();
         new IdentityAdminApi(f.auth(), f.identities()).register(router);
         String path = "/teams/" + team.id() + "/members/" + target.id();
         RouteMatch match = router.lookup("DELETE", path);
         assertThat(match).isNotNull();
-        GatewayRequest request = new GatewayRequest("DELETE", path, null,
-                Map.of("authorization", List.of("Bearer " + f.session(owner))), new byte[0], null);
+        GatewayRequest request = new GatewayRequest(
+                "DELETE",
+                path,
+                null,
+                Map.of("authorization", List.of("Bearer " + f.session(owner))),
+                new byte[0],
+                null);
         GatewayResponse response = match.handler().handle(request.withPathParams(match.pathParams()));
         assertThat(response.status()).isEqualTo(200);
         assertThat(response.headers()).containsEntry("cache-control", "no-store");
         assertThat(f.identities().listTeamMembers(team.id()))
-                .extracting(TeamMemberRecord::userId).containsExactly(owner.id());
+                .extracting(TeamMemberRecord::userId)
+                .containsExactly(owner.id());
     }
 
     @Test
@@ -122,8 +135,8 @@ class TeamMemberMutationContractTest {
         // A user may remain a member without retaining that team's role. Remove the default global
         // platform_viewer role as well, leaving only team-A's teams.read authorization.
         try (java.sql.Connection connection = f.dataSource().getConnection();
-             java.sql.PreparedStatement ps = connection.prepareStatement(
-                     "DELETE FROM clever_user_role WHERE user_id=? AND (scope_type=? OR scope_id=?)")) {
+                java.sql.PreparedStatement ps = connection.prepareStatement(
+                        "DELETE FROM clever_user_role WHERE user_id=? AND (scope_type=? OR scope_id=?)")) {
             ps.setString(1, scopedReader.id());
             ps.setString(2, RoleCatalog.Scope.GLOBAL.name());
             ps.setString(3, restricted.id());
@@ -144,8 +157,11 @@ class TeamMemberMutationContractTest {
         assertThat(returned.get(0).path("id").asText()).isEqualTo(allowed.id());
         assertThat(get(router, "/teams/" + allowed.id(), session).status()).isEqualTo(200);
         assertThat(get(router, "/teams/" + restricted.id(), session).status()).isEqualTo(403);
-        assertThat(get(router, "/teams/" + restricted.id() + "/members", session).status()).isEqualTo(403);
-        assertThat(get(router, "/teams/" + restricted.id() + "/external-members", session).status())
+        assertThat(get(router, "/teams/" + restricted.id() + "/members", session)
+                        .status())
+                .isEqualTo(403);
+        assertThat(get(router, "/teams/" + restricted.id() + "/external-members", session)
+                        .status())
                 .isEqualTo(403);
     }
 
@@ -156,8 +172,8 @@ class TeamMemberMutationContractTest {
     private static GatewayResponse get(Router router, String path, String query, String token) throws Exception {
         RouteMatch match = router.lookup("GET", path);
         assertThat(match).isNotNull();
-        GatewayRequest request = new GatewayRequest("GET", path, query,
-                Map.of("authorization", List.of("Bearer " + token)), new byte[0], null);
+        GatewayRequest request = new GatewayRequest(
+                "GET", path, query, Map.of("authorization", List.of("Bearer " + token)), new byte[0], null);
         return match.handler().handle(request.withPathParams(match.pathParams()));
     }
 
@@ -175,8 +191,8 @@ class TeamMemberMutationContractTest {
         // Membership alone is not authorization. Retain visibility only for
         // engineering and finance, even though the caller is a member of hidden.
         try (java.sql.Connection connection = f.dataSource().getConnection();
-             java.sql.PreparedStatement ps = connection.prepareStatement(
-                     "DELETE FROM clever_user_role WHERE user_id=? AND (scope_type=? OR scope_id=?)")) {
+                java.sql.PreparedStatement ps = connection.prepareStatement(
+                        "DELETE FROM clever_user_role WHERE user_id=? AND (scope_type=? OR scope_id=?)")) {
             ps.setString(1, reader.id());
             ps.setString(2, RoleCatalog.Scope.GLOBAL.name());
             ps.setString(3, hidden.id());
@@ -195,10 +211,18 @@ class TeamMemberMutationContractTest {
 
         GatewayResponse description = get(router, "/teams", "search_query=api%20PLATFORM", scoped);
         assertThat(description.status()).isEqualTo(200);
-        assertThat(JSON.readTree(description.body()).path("teams").get(0).path("id").asText())
+        assertThat(JSON.readTree(description.body())
+                        .path("teams")
+                        .get(0)
+                        .path("id")
+                        .asText())
                 .isEqualTo(engineering.id());
         GatewayResponse financeMatch = get(router, "/teams", "search_query=LEDGER", scoped);
-        assertThat(JSON.readTree(financeMatch.body()).path("teams").get(0).path("id").asText())
+        assertThat(JSON.readTree(financeMatch.body())
+                        .path("teams")
+                        .get(0)
+                        .path("id")
+                        .asText())
                 .isEqualTo(finance.id());
 
         // Search cannot enumerate hidden team names or descriptions, even
@@ -213,7 +237,11 @@ class TeamMemberMutationContractTest {
         assertThat(JSON.readTree(unfiltered.body()).path("total").asInt()).isEqualTo(2);
         // A platform administrator can legitimately search all three teams.
         GatewayResponse elevated = get(router, "/teams", "search_query=secret", f.session(operator));
-        assertThat(JSON.readTree(elevated.body()).path("teams").get(0).path("id").asText())
+        assertThat(JSON.readTree(elevated.body())
+                        .path("teams")
+                        .get(0)
+                        .path("id")
+                        .asText())
                 .isEqualTo(hidden.id());
         assertThat(JSON.readTree(elevated.body()).path("total").asInt()).isEqualTo(1);
 
@@ -236,7 +264,9 @@ class TeamMemberMutationContractTest {
                 "search_query=invalid%0Acontrol",
                 "search_query=%")) {
             GatewayResponse response = get(router, "/teams", query, token);
-            assertThat(response.status()).as(query.substring(0, Math.min(48, query.length()))).isEqualTo(400);
+            assertThat(response.status())
+                    .as(query.substring(0, Math.min(48, query.length())))
+                    .isEqualTo(400);
             assertThat(response.headers()).containsEntry("cache-control", "no-store");
         }
         GatewayResponse normal = get(router, "/teams", null, token);
@@ -256,15 +286,21 @@ class TeamMemberMutationContractTest {
         new IdentityAdminApi(f.auth(), f.identities()).register(router);
         String path = "/teams/" + team.id() + "/external-members";
 
-        assertThat(JSON.readTree(get(router, path, token).body()).path("external_members").size()).isZero();
+        assertThat(JSON.readTree(get(router, path, token).body())
+                        .path("external_members")
+                        .size())
+                .isZero();
 
         RouteMatch add = router.lookup("POST", path);
         assertThat(add).isNotNull();
-        GatewayRequest post = new GatewayRequest("POST", path, null,
-                Map.of("authorization", List.of("Bearer " + token),
-                        "content-type", List.of("application/json")),
+        GatewayRequest post = new GatewayRequest(
+                "POST",
+                path,
+                null,
+                Map.of("authorization", List.of("Bearer " + token), "content-type", List.of("application/json")),
                 "{\"issuer\":\"https://login.example.com/oidc\",\"subject\":\"person-123\",\"role\":\"viewer\"}"
-                        .getBytes(StandardCharsets.UTF_8), null);
+                        .getBytes(StandardCharsets.UTF_8),
+                null);
         GatewayResponse created = add.handler().handle(post.withPathParams(add.pathParams()));
         assertThat(created.status()).isEqualTo(201);
         assertThat(created.headers()).containsEntry("cache-control", "no-store");
@@ -279,11 +315,15 @@ class TeamMemberMutationContractTest {
         assertThat(list.path("external_members").get(0).path("id").asText())
                 .isEqualTo(record.path("id").asText());
 
-        GatewayRequest invalid = new GatewayRequest("POST", path, null,
+        GatewayRequest invalid = new GatewayRequest(
+                "POST",
+                path,
+                null,
                 Map.of("authorization", List.of("Bearer " + token)),
                 ("{\"issuer\":\"https://login.example.com/oidc\",\"subject\":\"person-123\","
-                        + "\"verified_email\":\"person@example.com\",\"role\":\"viewer\"}")
-                        .getBytes(StandardCharsets.UTF_8), null);
+                                + "\"verified_email\":\"person@example.com\",\"role\":\"viewer\"}")
+                        .getBytes(StandardCharsets.UTF_8),
+                null);
         GatewayResponse rejected = add.handler().handle(invalid.withPathParams(add.pathParams()));
         assertThat(rejected.status()).isEqualTo(400);
         assertThat(rejected.headers()).containsEntry("cache-control", "no-store");
@@ -291,10 +331,14 @@ class TeamMemberMutationContractTest {
         String deletePath = path + "/" + record.path("id").asText();
         RouteMatch delete = router.lookup("DELETE", deletePath);
         assertThat(delete).isNotNull();
-        GatewayRequest del = new GatewayRequest("DELETE", deletePath, null,
-                Map.of("authorization", List.of("Bearer " + token)), new byte[0], null);
-        assertThat(delete.handler().handle(del.withPathParams(delete.pathParams())).status()).isEqualTo(200);
-        assertThat(JSON.readTree(get(router, path, token).body()).path("total").asInt()).isZero();
+        GatewayRequest del = new GatewayRequest(
+                "DELETE", deletePath, null, Map.of("authorization", List.of("Bearer " + token)), new byte[0], null);
+        assertThat(delete.handler()
+                        .handle(del.withPathParams(delete.pathParams()))
+                        .status())
+                .isEqualTo(200);
+        assertThat(JSON.readTree(get(router, path, token).body()).path("total").asInt())
+                .isZero();
     }
 
     private static Fixture fixture() throws Exception {
@@ -306,20 +350,25 @@ class TeamMemberMutationContractTest {
         identities.ensureBuiltInRoles();
         LocalJwtService jwt = new LocalJwtService(Optional.of(JWT_SECRET));
         SessionTokenService sessions = new SessionTokenService(new JdbcSessionTokenStore(ds));
-        AuthService auth = new AuthService(CleverConfig.fromSystem(), jwt,
-                new JdbcApiTokenStore(ds), identities, sessions);
+        AuthService auth =
+                new AuthService(CleverConfig.fromSystem(), jwt, new JdbcApiTokenStore(ds), identities, sessions);
         return new Fixture(ds, identities, jwt, sessions, auth);
     }
 
-    private record Fixture(JdbcDataSource dataSource, JdbcIdentityStore identities, LocalJwtService jwt,
-                           SessionTokenService sessions, AuthService auth) {
+    private record Fixture(
+            JdbcDataSource dataSource,
+            JdbcIdentityStore identities,
+            LocalJwtService jwt,
+            SessionTokenService sessions,
+            AuthService auth) {
         UserRecord create(String name, boolean admin) throws Exception {
             return identities.createUser(name, null, null, "unused-hash", admin, List.of());
         }
 
         String session(UserRecord user) throws Exception {
             long now = Instant.now().getEpochSecond();
-            return sessions.issue(jwt, user.id(), null, user.version(), now, now + 3600).token();
+            return sessions.issue(jwt, user.id(), null, user.version(), now, now + 3600)
+                    .token();
         }
     }
 }

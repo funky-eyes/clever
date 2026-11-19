@@ -8,6 +8,7 @@ import icu.funkye.clever.mcp.McpServiceException;
 import icu.funkye.clever.oauth.GatewayOAuthStore;
 import icu.funkye.clever.oauth.RegisteredOAuthClient;
 import icu.funkye.clever.registry.GatewayRecord;
+
 import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -51,33 +52,85 @@ final class GatewayOAuthClientResolver {
     private final String clientNameTemplate;
     private final ConcurrentHashMap<String, CachedMetadata> metadataCache = new ConcurrentHashMap<>();
 
-    GatewayOAuthClientResolver(HttpClient client, Duration requestTimeout, int maxResponseBytes, int maxRetries,
-                               UpstreamTargetPolicy targetPolicy, GatewayOAuthStore store, CleverConfig config) {
-        this(client, requestTimeout, maxResponseBytes, maxRetries, targetPolicy, store,
-                config.oauthDiscoveryEnabled(), config.oauthClientMetadataBaseUrl(), config.dcrEnabled(),
-                config.dcrAutoRegisterOnMissingCredentials(), config.dcrDefaultScopes(), config.dcrAllowedIssuers(),
+    GatewayOAuthClientResolver(
+            HttpClient client,
+            Duration requestTimeout,
+            int maxResponseBytes,
+            int maxRetries,
+            UpstreamTargetPolicy targetPolicy,
+            GatewayOAuthStore store,
+            CleverConfig config) {
+        this(
+                client,
+                requestTimeout,
+                maxResponseBytes,
+                maxRetries,
+                targetPolicy,
+                store,
+                config.oauthDiscoveryEnabled(),
+                config.oauthClientMetadataBaseUrl(),
+                config.dcrEnabled(),
+                config.dcrAutoRegisterOnMissingCredentials(),
+                config.dcrDefaultScopes(),
+                config.dcrAllowedIssuers(),
                 config.dcrTokenEndpointAuthMethod(),
-                config.dcrRequestRefreshTokenWhenUnsupported(), config.dcrMetadataCacheTtl(), config.dcrClientNameTemplate());
+                config.dcrRequestRefreshTokenWhenUnsupported(),
+                config.dcrMetadataCacheTtl(),
+                config.dcrClientNameTemplate());
     }
 
-    GatewayOAuthClientResolver(HttpClient client, Duration requestTimeout, int maxResponseBytes, int maxRetries,
-                               UpstreamTargetPolicy targetPolicy, GatewayOAuthStore store,
-                               boolean discoveryEnabled, boolean dcrEnabled, boolean autoRegister,
-                               List<String> defaultScopes, Set<String> allowedIssuers,
-                               String defaultTokenEndpointAuthMethod, boolean requestRefreshTokenWhenUnsupported,
-                               Duration metadataCacheTtl, String clientNameTemplate) {
-        this(client, requestTimeout, maxResponseBytes, maxRetries, targetPolicy, store, discoveryEnabled, Optional.empty(),
-                dcrEnabled, autoRegister, defaultScopes, allowedIssuers, defaultTokenEndpointAuthMethod,
-                requestRefreshTokenWhenUnsupported, metadataCacheTtl, clientNameTemplate);
+    GatewayOAuthClientResolver(
+            HttpClient client,
+            Duration requestTimeout,
+            int maxResponseBytes,
+            int maxRetries,
+            UpstreamTargetPolicy targetPolicy,
+            GatewayOAuthStore store,
+            boolean discoveryEnabled,
+            boolean dcrEnabled,
+            boolean autoRegister,
+            List<String> defaultScopes,
+            Set<String> allowedIssuers,
+            String defaultTokenEndpointAuthMethod,
+            boolean requestRefreshTokenWhenUnsupported,
+            Duration metadataCacheTtl,
+            String clientNameTemplate) {
+        this(
+                client,
+                requestTimeout,
+                maxResponseBytes,
+                maxRetries,
+                targetPolicy,
+                store,
+                discoveryEnabled,
+                Optional.empty(),
+                dcrEnabled,
+                autoRegister,
+                defaultScopes,
+                allowedIssuers,
+                defaultTokenEndpointAuthMethod,
+                requestRefreshTokenWhenUnsupported,
+                metadataCacheTtl,
+                clientNameTemplate);
     }
 
-    GatewayOAuthClientResolver(HttpClient client, Duration requestTimeout, int maxResponseBytes, int maxRetries,
-                               UpstreamTargetPolicy targetPolicy, GatewayOAuthStore store,
-                               boolean discoveryEnabled, Optional<String> clientMetadataBaseUrl,
-                               boolean dcrEnabled, boolean autoRegister,
-                               List<String> defaultScopes, Set<String> allowedIssuers,
-                               String defaultTokenEndpointAuthMethod, boolean requestRefreshTokenWhenUnsupported,
-                               Duration metadataCacheTtl, String clientNameTemplate) {
+    GatewayOAuthClientResolver(
+            HttpClient client,
+            Duration requestTimeout,
+            int maxResponseBytes,
+            int maxRetries,
+            UpstreamTargetPolicy targetPolicy,
+            GatewayOAuthStore store,
+            boolean discoveryEnabled,
+            Optional<String> clientMetadataBaseUrl,
+            boolean dcrEnabled,
+            boolean autoRegister,
+            List<String> defaultScopes,
+            Set<String> allowedIssuers,
+            String defaultTokenEndpointAuthMethod,
+            boolean requestRefreshTokenWhenUnsupported,
+            Duration metadataCacheTtl,
+            String clientNameTemplate) {
         this.client = client;
         this.requestTimeout = requestTimeout;
         this.maxResponseBytes = maxResponseBytes;
@@ -98,7 +151,8 @@ final class GatewayOAuthClientResolver {
 
     /** Returns an in-memory effective config; discovered/DCR secrets are never written back to Gateway JSON. */
     JsonNode resolve(GatewayRecord gateway, JsonNode rawConfig, boolean allowRegistration) throws Exception {
-        if (rawConfig == null || !rawConfig.isObject()) throw new McpServiceException(-32001, "OAuth Gateway has no oauth_config");
+        if (rawConfig == null || !rawConfig.isObject())
+            throw new McpServiceException(-32001, "OAuth Gateway has no oauth_config");
         ObjectNode effective = ((ObjectNode) rawConfig).deepCopy();
         String issuerValue = optionalText(effective, "issuer");
         if (issuerValue == null) return effective;
@@ -123,7 +177,8 @@ final class GatewayOAuthClientResolver {
 
         if (!missingClient) return effective;
         if (store != null && store.available()) {
-            RegisteredOAuthClient existing = store.findRegisteredClient(gateway.id(), issuer).orElse(null);
+            RegisteredOAuthClient existing =
+                    store.findRegisteredClient(gateway.id(), issuer).orElse(null);
             if (usable(existing, effective, Instant.now().getEpochSecond())) {
                 applyRegisteredClient(effective, existing);
                 return effective;
@@ -137,12 +192,12 @@ final class GatewayOAuthClientResolver {
             }
         }
         if (!allowRegistration) {
-            throw new McpServiceException(-32001,
-                    "OAuth DCR client is not registered for this Gateway; restart authorization");
+            throw new McpServiceException(
+                    -32001, "OAuth DCR client is not registered for this Gateway; restart authorization");
         }
         if (!dcrEnabled || !autoRegister) {
-            throw new McpServiceException(-32001,
-                    "OAuth client_id is required because Dynamic Client Registration is disabled");
+            throw new McpServiceException(
+                    -32001, "OAuth client_id is required because Dynamic Client Registration is disabled");
         }
         requireStore();
         ensureIssuerAllowed(issuer);
@@ -157,10 +212,12 @@ final class GatewayOAuthClientResolver {
         return effective;
     }
 
-    private RegisteredOAuthClient registerSingleFlight(GatewayRecord gateway, String issuer, ObjectNode config,
-                                                         AuthorizationServerMetadata metadata) throws Exception {
+    private RegisteredOAuthClient registerSingleFlight(
+            GatewayRecord gateway, String issuer, ObjectNode config, AuthorizationServerMetadata metadata)
+            throws Exception {
         long now = Instant.now().getEpochSecond();
-        RegisteredOAuthClient existing = store.findRegisteredClient(gateway.id(), issuer).orElse(null);
+        RegisteredOAuthClient existing =
+                store.findRegisteredClient(gateway.id(), issuer).orElse(null);
         if (usable(existing, config, now)) return existing;
 
         String leaseId = randomUrlSafe(24);
@@ -169,7 +226,8 @@ final class GatewayOAuthClientResolver {
         if (!store.tryAcquireRegistrationLease(gateway.id(), issuer, leaseId, now, leaseUntil)) {
             RegisteredOAuthClient peer = awaitPeerRegistration(gateway.id(), issuer, config);
             if (peer != null) return peer;
-            throw new McpServiceException(-32001, "OAuth Dynamic Client Registration is in progress; retry authorization");
+            throw new McpServiceException(
+                    -32001, "OAuth Dynamic Client Registration is in progress; retry authorization");
         }
 
         try {
@@ -179,33 +237,39 @@ final class GatewayOAuthClientResolver {
             if (store.saveRegisteredClientIfRegistrationLease(registered, leaseId)) return registered;
             RegisteredOAuthClient successor = awaitPeerRegistration(gateway.id(), issuer, config);
             if (successor != null) return successor;
-            throw new McpServiceException(-32001,
+            throw new McpServiceException(
+                    -32001,
                     "OAuth Dynamic Client Registration lease changed before credentials could be stored; restart authorization");
         } finally {
-            try { store.releaseRegistrationLease(gateway.id(), issuer, leaseId); }
-            catch (Exception ignored) {
+            try {
+                store.releaseRegistrationLease(gateway.id(), issuer, leaseId);
+            } catch (Exception ignored) {
                 // Lease expiry is the crash/recovery path; do not hide a successful registration.
             }
         }
     }
 
-    private RegisteredOAuthClient awaitPeerRegistration(String gatewayId, String issuer, ObjectNode config) throws Exception {
+    private RegisteredOAuthClient awaitPeerRegistration(String gatewayId, String issuer, ObjectNode config)
+            throws Exception {
         for (int attempt = 0; attempt < 100; attempt++) {
             Thread.sleep(100L);
-            RegisteredOAuthClient client = store.findRegisteredClient(gatewayId, issuer).orElse(null);
+            RegisteredOAuthClient client =
+                    store.findRegisteredClient(gatewayId, issuer).orElse(null);
             if (usable(client, config, Instant.now().getEpochSecond())) return client;
         }
         return null;
     }
 
-    private RegisteredOAuthClient register(GatewayRecord gateway, String issuer, ObjectNode config,
-                                             AuthorizationServerMetadata metadata) throws Exception {
+    private RegisteredOAuthClient register(
+            GatewayRecord gateway, String issuer, ObjectNode config, AuthorizationServerMetadata metadata)
+            throws Exception {
         if (metadata.registrationEndpoint() == null) {
-            throw new McpServiceException(-32001, "OAuth Authorization Server does not advertise a registration_endpoint");
+            throw new McpServiceException(
+                    -32001, "OAuth Authorization Server does not advertise a registration_endpoint");
         }
         URI endpoint = targetPolicy.validate(metadata.registrationEndpoint());
-        String redirectUri = validateRedirectUri(requiredText(
-                config, "redirect_uri", "OAuth redirect_uri is required for Dynamic Client Registration"));
+        String redirectUri = validateRedirectUri(
+                requiredText(config, "redirect_uri", "OAuth redirect_uri is required for Dynamic Client Registration"));
         String authMethod = optionalText(config, "token_endpoint_auth_method");
         if (authMethod == null) authMethod = defaultTokenEndpointAuthMethod;
         authMethod = normalizeAuthMethod(authMethod);
@@ -236,7 +300,8 @@ final class GatewayOAuthClientResolver {
                 .header("content-type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(requestBody.toString(), StandardCharsets.UTF_8))
                 .build();
-        // RFC 7591 registration is not automatically retried: a lost success response can otherwise create duplicate clients.
+        // RFC 7591 registration is not automatically retried: a lost success response can otherwise create duplicate
+        // clients.
         HttpResponse<byte[]> response;
         try {
             response = BoundedHttpClient.send(client, request, requestTimeout, maxResponseBytes);
@@ -248,12 +313,13 @@ final class GatewayOAuthClientResolver {
         }
         String body = new String(response.body(), StandardCharsets.UTF_8);
         if (response.statusCode() != 200 && response.statusCode() != 201) {
-            throw new McpServiceException(-32001,
-                    "OAuth Dynamic Client Registration failed with HTTP " + response.statusCode());
+            throw new McpServiceException(
+                    -32001, "OAuth Dynamic Client Registration failed with HTTP " + response.statusCode());
         }
         JsonNode envelope = parseJsonObject(body, "OAuth registration endpoint returned invalid JSON");
         String clientId = requiredText(envelope, "client_id", "OAuth registration response has no client_id");
-        if (clientId.length() > MAX_CLIENT_ID_CHARS) throw new McpServiceException(-32001, "OAuth client_id is too long");
+        if (clientId.length() > MAX_CLIENT_ID_CHARS)
+            throw new McpServiceException(-32001, "OAuth client_id is too long");
         String clientSecret = optionalText(envelope, "client_secret");
         if (clientSecret != null && clientSecret.length() > MAX_SECRET_CHARS) {
             throw new McpServiceException(-32001, "OAuth client_secret exceeds the maximum supported length");
@@ -262,8 +328,8 @@ final class GatewayOAuthClientResolver {
         if (responseAuthMethod == null) responseAuthMethod = authMethod;
         responseAuthMethod = normalizeAuthMethod(responseAuthMethod);
         if (!"none".equals(responseAuthMethod) && (clientSecret == null || clientSecret.isBlank())) {
-            throw new McpServiceException(-32001,
-                    "OAuth registration response omitted client_secret for a confidential client");
+            throw new McpServiceException(
+                    -32001, "OAuth registration response omitted client_secret for a confidential client");
         }
         String registrationClientUri = optionalText(envelope, "registration_client_uri");
         if (registrationClientUri != null && registrationClientUri.length() > 2048) {
@@ -271,18 +337,23 @@ final class GatewayOAuthClientResolver {
         }
         String registrationAccessToken = optionalText(envelope, "registration_access_token");
         if (registrationAccessToken != null && registrationAccessToken.length() > MAX_SECRET_CHARS) {
-            throw new McpServiceException(-32001, "OAuth registration_access_token exceeds the maximum supported length");
+            throw new McpServiceException(
+                    -32001, "OAuth registration_access_token exceeds the maximum supported length");
         }
-        List<String> registeredRedirectUris = responseStringArray(envelope.get("redirect_uris"), List.of(redirectUri), "redirect_uris");
+        List<String> registeredRedirectUris =
+                responseStringArray(envelope.get("redirect_uris"), List.of(redirectUri), "redirect_uris");
         if (!registeredRedirectUris.contains(redirectUri)) {
-            throw new McpServiceException(-32001, "OAuth registration response does not include the requested redirect_uri");
+            throw new McpServiceException(
+                    -32001, "OAuth registration response does not include the requested redirect_uri");
         }
-        List<String> registeredGrantTypes = responseStringArray(envelope.get("grant_types"),
-                requestedGrantTypes, "grant_types");
+        List<String> registeredGrantTypes =
+                responseStringArray(envelope.get("grant_types"), requestedGrantTypes, "grant_types");
         if (!registeredGrantTypes.containsAll(requestedGrantTypes)) {
-            throw new McpServiceException(-32001, "OAuth registration response does not include all requested grant_types");
+            throw new McpServiceException(
+                    -32001, "OAuth registration response does not include all requested grant_types");
         }
-        List<String> registeredResponseTypes = responseStringArray(envelope.get("response_types"), List.of("code"), "response_types");
+        List<String> registeredResponseTypes =
+                responseStringArray(envelope.get("response_types"), List.of("code"), "response_types");
         if (!registeredResponseTypes.contains("code")) {
             throw new McpServiceException(-32001, "OAuth registration response does not allow code response_type");
         }
@@ -294,11 +365,24 @@ final class GatewayOAuthClientResolver {
         if (secretExpiresAt != null && secretExpiresAt == 0L) secretExpiresAt = null;
         long createdAt = Instant.now().getEpochSecond();
         if (!"none".equals(responseAuthMethod) && secretExpiresAt != null && secretExpiresAt <= createdAt) {
-            throw new McpServiceException(-32001, "OAuth registration response returned an already expired client_secret");
+            throw new McpServiceException(
+                    -32001, "OAuth registration response returned an already expired client_secret");
         }
-        return new RegisteredOAuthClient(gateway.id(), issuer, clientId, clientSecret,
-                registeredRedirectUris, registeredGrantTypes, registeredResponseTypes, registeredScopes,
-                responseAuthMethod, registrationClientUri, registrationAccessToken, secretExpiresAt, createdAt, createdAt);
+        return new RegisteredOAuthClient(
+                gateway.id(),
+                issuer,
+                clientId,
+                clientSecret,
+                registeredRedirectUris,
+                registeredGrantTypes,
+                registeredResponseTypes,
+                registeredScopes,
+                responseAuthMethod,
+                registrationClientUri,
+                registrationAccessToken,
+                secretExpiresAt,
+                createdAt,
+                createdAt);
     }
 
     private AuthorizationServerMetadata discover(String issuer) throws Exception {
@@ -311,7 +395,8 @@ final class GatewayOAuthClientResolver {
         for (URI discovery : discoveryUris(issuer)) {
             try {
                 AuthorizationServerMetadata metadata = fetchMetadata(issuer, discovery);
-                metadataCache.put(issuer, new CachedMetadata(metadata, Math.addExact(now, metadataCacheTtl.toSeconds())));
+                metadataCache.put(
+                        issuer, new CachedMetadata(metadata, Math.addExact(now, metadataCacheTtl.toSeconds())));
                 return metadata;
             } catch (Exception e) {
                 if (oauthFailure == null) oauthFailure = e;
@@ -334,8 +419,7 @@ final class GatewayOAuthClientResolver {
         }
         String body = new String(response.body(), StandardCharsets.UTF_8);
         if (response.statusCode() != 200) {
-            throw new McpServiceException(-32001,
-                    "OAuth metadata discovery failed with HTTP " + response.statusCode());
+            throw new McpServiceException(-32001, "OAuth metadata discovery failed with HTTP " + response.statusCode());
         }
         JsonNode node = parseJsonObject(body, "OAuth metadata discovery returned invalid JSON");
         String discoveredIssuerValue = requiredText(node, "issuer", "OAuth metadata has no issuer");
@@ -348,20 +432,29 @@ final class GatewayOAuthClientResolver {
         String tokenEndpoint = validatedOptionalEndpoint(node, "token_endpoint");
         String registrationEndpoint = validatedOptionalEndpoint(node, "registration_endpoint");
         if (authorizationEndpoint == null || tokenEndpoint == null) {
-            throw new McpServiceException(-32001, "OAuth metadata must advertise authorization_endpoint and token_endpoint");
+            throw new McpServiceException(
+                    -32001, "OAuth metadata must advertise authorization_endpoint and token_endpoint");
         }
         if (!node.has("code_challenge_methods_supported")
                 || !contains(node.get("code_challenge_methods_supported"), "S256")) {
-            throw new McpServiceException(-32001,
-                    "OAuth Authorization Server metadata must advertise PKCE S256 support");
+            throw new McpServiceException(
+                    -32001, "OAuth Authorization Server metadata must advertise PKCE S256 support");
         }
-        boolean grantTypesAdvertised = node.has("grant_types_supported") && !node.get("grant_types_supported").isNull();
+        boolean grantTypesAdvertised = node.has("grant_types_supported")
+                && !node.get("grant_types_supported").isNull();
         List<String> grantTypesSupported = stringList(node.get("grant_types_supported"));
         if (grantTypesAdvertised && !grantTypesSupported.contains("authorization_code")) {
-            throw new McpServiceException(-32001, "OAuth Authorization Server does not advertise authorization_code support");
+            throw new McpServiceException(
+                    -32001, "OAuth Authorization Server does not advertise authorization_code support");
         }
-        return new AuthorizationServerMetadata(discoveredIssuerValue, authorizationEndpoint, tokenEndpoint, registrationEndpoint,
-                stringList(node.get("token_endpoint_auth_methods_supported")), grantTypesSupported, grantTypesAdvertised,
+        return new AuthorizationServerMetadata(
+                discoveredIssuerValue,
+                authorizationEndpoint,
+                tokenEndpoint,
+                registrationEndpoint,
+                stringList(node.get("token_endpoint_auth_methods_supported")),
+                grantTypesSupported,
+                grantTypesAdvertised,
                 node.path("client_id_metadata_document_supported").asBoolean(false),
                 node.path("authorization_response_iss_parameter_supported").asBoolean(false));
     }
@@ -373,7 +466,8 @@ final class GatewayOAuthClientResolver {
                     .timeout(requestTimeout)
                     .version(HttpClient.Version.HTTP_2)
                     .header("accept", "application/json")
-                    .GET().build();
+                    .GET()
+                    .build();
             last = BoundedHttpClient.send(client, request, requestTimeout, maxResponseBytes);
             if (!retryable(last.statusCode()) || attempt == maxRetries) return last;
             Thread.sleep(Math.min(1_000L, 100L * (attempt + 1L)));
@@ -385,7 +479,8 @@ final class GatewayOAuthClientResolver {
         putIfMissing(config, "authorization_url", metadata.authorizationEndpoint());
         putIfMissing(config, "token_url", metadata.tokenEndpoint());
         config.put("_clever_expected_issuer", metadata.issuer());
-        config.put("_clever_authorization_response_iss_required", metadata.authorizationResponseIssParameterSupported());
+        config.put(
+                "_clever_authorization_response_iss_required", metadata.authorizationResponseIssParameterSupported());
         config.put("_clever_client_id_metadata_document_supported", metadata.clientIdMetadataDocumentSupported());
     }
 
@@ -394,13 +489,15 @@ final class GatewayOAuthClientResolver {
         if (client.clientSecret() == null) config.remove("client_secret");
         else config.put("client_secret", client.clientSecret());
         config.put("token_endpoint_auth_method", client.tokenEndpointAuthMethod());
-        if ((config.get("scopes") == null || config.get("scopes").isNull()) && !client.scopes().isEmpty()) {
+        if ((config.get("scopes") == null || config.get("scopes").isNull())
+                && !client.scopes().isEmpty()) {
             var array = config.putArray("scopes");
             client.scopes().forEach(array::add);
         }
     }
 
-    private static boolean usable(RegisteredOAuthClient client, ObjectNode config, long now) throws McpServiceException {
+    private static boolean usable(RegisteredOAuthClient client, ObjectNode config, long now)
+            throws McpServiceException {
         if (client == null || client.clientSecretExpired(now)) return false;
         String redirect = optionalText(config, "redirect_uri");
         if (redirect != null && !client.redirectUris().contains(redirect)) return false;
@@ -412,24 +509,28 @@ final class GatewayOAuthClientResolver {
         if (clientMetadataBaseUrl.isEmpty()) return null;
         String id = gateway.id();
         if (id == null || !id.matches("[A-Za-z0-9._~-]{1,128}")) {
-            throw new McpServiceException(-32001, "Gateway id cannot be represented safely in an OAuth client metadata URL");
+            throw new McpServiceException(
+                    -32001, "Gateway id cannot be represented safely in an OAuth client metadata URL");
         }
         return validateClientMetadataUrl(clientMetadataBaseUrl.get() + "/oauth/client-metadata/" + id);
     }
 
     ObjectNode selfHostedClientMetadataDocument(GatewayRecord gateway) throws Exception {
         JsonNode raw = gateway.oauthConfig();
-        if (raw == null || !raw.isObject() || !"authorization_code".equalsIgnoreCase(text(raw, "grant_type", "client_credentials"))) {
+        if (raw == null
+                || !raw.isObject()
+                || !"authorization_code".equalsIgnoreCase(text(raw, "grant_type", "client_credentials"))) {
             throw new McpServiceException(-32001, "Gateway does not use OAuth authorization_code");
         }
         String clientId = selfHostedClientMetadataUrl(gateway);
         if (clientId == null) throw new McpServiceException(-32001, "OAuth client metadata base URL is not configured");
         String configured = optionalText(raw, "client_metadata_url");
         if (configured != null && !clientId.equals(validateClientMetadataUrl(configured))) {
-            throw new McpServiceException(-32001, "Gateway client_metadata_url is external and is not hosted by Clever");
+            throw new McpServiceException(
+                    -32001, "Gateway client_metadata_url is external and is not hosted by Clever");
         }
-        String redirectUri = validateRedirectUri(requiredText(raw, "redirect_uri",
-                "OAuth redirect_uri is required for Client ID Metadata Documents"));
+        String redirectUri = validateRedirectUri(
+                requiredText(raw, "redirect_uri", "OAuth redirect_uri is required for Client ID Metadata Documents"));
         List<String> scopes = configuredScopes(raw);
         if (scopes.isEmpty()) scopes = defaultScopes;
         ObjectNode document = JSON.createObjectNode();
@@ -459,8 +560,13 @@ final class GatewayOAuthClientResolver {
         try {
             URI uri = URI.create(raw);
             String path = uri.getRawPath();
-            if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getHost() == null || uri.getUserInfo() != null
-                    || uri.getFragment() != null || path == null || path.isEmpty() || "/".equals(path)) {
+            if (!"https".equalsIgnoreCase(uri.getScheme())
+                    || uri.getHost() == null
+                    || uri.getUserInfo() != null
+                    || uri.getFragment() != null
+                    || path == null
+                    || path.isEmpty()
+                    || "/".equals(path)) {
                 throw new IllegalArgumentException();
             }
             for (String segment : path.split("/", -1)) {
@@ -468,7 +574,8 @@ final class GatewayOAuthClientResolver {
             }
             return uri.toString();
         } catch (IllegalArgumentException e) {
-            throw new McpServiceException(-32001,
+            throw new McpServiceException(
+                    -32001,
                     "OAuth client_metadata_url must be an HTTPS URL with a non-root path and no userinfo, fragment, or dot segments");
         }
     }
@@ -484,8 +591,11 @@ final class GatewayOAuthClientResolver {
         }
         URI uri = URI.create(redirectUri);
         String host = uri.getHost();
-        if (host != null && ("localhost".equalsIgnoreCase(host) || "127.0.0.1".equals(host)
-                || "::1".equals(host) || "[::1]".equals(host))) {
+        if (host != null
+                && ("localhost".equalsIgnoreCase(host)
+                        || "127.0.0.1".equals(host)
+                        || "::1".equals(host)
+                        || "[::1]".equals(host))) {
             return "native";
         }
         return "web";
@@ -509,16 +619,19 @@ final class GatewayOAuthClientResolver {
             throws McpServiceException {
         if (!metadata.tokenEndpointAuthMethodsSupported().isEmpty()
                 && !metadata.tokenEndpointAuthMethodsSupported().contains(requested)) {
-            throw new McpServiceException(-32001,
-                    "OAuth Authorization Server does not support DCR token_endpoint_auth_method " + requested);
+            throw new McpServiceException(
+                    -32001, "OAuth Authorization Server does not support DCR token_endpoint_auth_method " + requested);
         }
     }
 
     private String validatedOptionalEndpoint(JsonNode node, String field) throws McpServiceException {
         String value = optionalText(node, field);
         if (value == null) return null;
-        try { return targetPolicy.validate(value).toString(); }
-        catch (IllegalArgumentException e) { throw new McpServiceException(-32001, "OAuth metadata contains an unsafe " + field); }
+        try {
+            return targetPolicy.validate(value).toString();
+        } catch (IllegalArgumentException e) {
+            throw new McpServiceException(-32001, "OAuth metadata contains an unsafe " + field);
+        }
     }
 
     private static URI rfc8414DiscoveryUri(String issuer) throws McpServiceException {
@@ -526,8 +639,11 @@ final class GatewayOAuthClientResolver {
         String path = uri.getRawPath();
         if (path == null || path.isEmpty() || "/".equals(path)) path = "";
         String wellKnownPath = "/.well-known/oauth-authorization-server" + path;
-        try { return new URI(uri.getScheme(), null, uri.getHost(), uri.getPort(), wellKnownPath, null, null); }
-        catch (Exception e) { throw new McpServiceException(-32001, "Unable to construct OAuth metadata discovery URL"); }
+        try {
+            return new URI(uri.getScheme(), null, uri.getHost(), uri.getPort(), wellKnownPath, null, null);
+        } catch (Exception e) {
+            throw new McpServiceException(-32001, "Unable to construct OAuth metadata discovery URL");
+        }
     }
 
     private static List<URI> discoveryUris(String issuer) throws McpServiceException {
@@ -543,8 +659,11 @@ final class GatewayOAuthClientResolver {
         String path = uri.getRawPath();
         if (path == null || path.isEmpty() || "/".equals(path)) path = "";
         String wellKnownPath = "/.well-known/openid-configuration" + path;
-        try { return new URI(uri.getScheme(), null, uri.getHost(), uri.getPort(), wellKnownPath, null, null); }
-        catch (Exception e) { throw new McpServiceException(-32001, "Unable to construct OIDC metadata discovery URL"); }
+        try {
+            return new URI(uri.getScheme(), null, uri.getHost(), uri.getPort(), wellKnownPath, null, null);
+        } catch (Exception e) {
+            throw new McpServiceException(-32001, "Unable to construct OIDC metadata discovery URL");
+        }
     }
 
     private static URI oidcDiscoveryAppendUri(String issuer) throws McpServiceException {
@@ -552,21 +671,34 @@ final class GatewayOAuthClientResolver {
         String path = uri.getRawPath();
         if (path == null || path.isEmpty() || "/".equals(path)) path = "";
         if (path.endsWith("/")) path = path.substring(0, path.length() - 1);
-        try { return new URI(uri.getScheme(), null, uri.getHost(), uri.getPort(), path + "/.well-known/openid-configuration", null, null); }
-        catch (Exception e) { throw new McpServiceException(-32001, "Unable to construct OIDC metadata discovery URL"); }
+        try {
+            return new URI(
+                    uri.getScheme(),
+                    null,
+                    uri.getHost(),
+                    uri.getPort(),
+                    path + "/.well-known/openid-configuration",
+                    null,
+                    null);
+        } catch (Exception e) {
+            throw new McpServiceException(-32001, "Unable to construct OIDC metadata discovery URL");
+        }
     }
 
     private static String validateRedirectUri(String raw) throws McpServiceException {
         try {
             URI uri = URI.create(raw);
-            if (!uri.isAbsolute() || uri.getHost() == null || uri.getUserInfo() != null || uri.getFragment() != null
+            if (!uri.isAbsolute()
+                    || uri.getHost() == null
+                    || uri.getUserInfo() != null
+                    || uri.getFragment() != null
                     || !("https".equalsIgnoreCase(uri.getScheme()) || "http".equalsIgnoreCase(uri.getScheme()))) {
                 throw new IllegalArgumentException();
             }
             return uri.toString();
         } catch (IllegalArgumentException e) {
-            throw new McpServiceException(-32001,
-                    "OAuth redirect_uri must be an absolute HTTP(S) URI without userinfo or fragment");
+            throw new McpServiceException(
+                    -32001, "OAuth redirect_uri must be an absolute HTTP(S) URI without userinfo or fragment");
         }
     }
 
@@ -575,8 +707,13 @@ final class GatewayOAuthClientResolver {
             URI uri = URI.create(value);
             String scheme = uri.getScheme() == null ? null : uri.getScheme().toLowerCase(Locale.ROOT);
             String host = uri.getHost() == null ? null : uri.getHost().toLowerCase(Locale.ROOT);
-            if (!("https".equals(scheme) || "http".equals(scheme)) || host == null || uri.getUserInfo() != null
-                    || uri.getQuery() != null || uri.getFragment() != null || uri.getPort() == 0 || uri.getPort() > 65535) {
+            if (!("https".equals(scheme) || "http".equals(scheme))
+                    || host == null
+                    || uri.getUserInfo() != null
+                    || uri.getQuery() != null
+                    || uri.getFragment() != null
+                    || uri.getPort() == 0
+                    || uri.getPort() > 65535) {
                 throw new IllegalArgumentException();
             }
             int port = uri.getPort();
@@ -587,14 +724,16 @@ final class GatewayOAuthClientResolver {
             // Preserve already encoded issuer path octets; the component URI constructor would double-encode '%'.
             return URI.create(authority + path).toString();
         } catch (Exception e) {
-            throw new McpServiceException(-32001, "OAuth issuer must be an absolute HTTP(S) URI without query, userinfo, or fragment");
+            throw new McpServiceException(
+                    -32001, "OAuth issuer must be an absolute HTTP(S) URI without query, userinfo, or fragment");
         }
     }
 
     private static List<String> responseStringArray(JsonNode value, List<String> fallback, String field)
             throws McpServiceException {
         if (value == null || value.isNull()) return List.copyOf(fallback);
-        if (!value.isArray()) throw new McpServiceException(-32001, "OAuth registration " + field + " must be an array");
+        if (!value.isArray())
+            throw new McpServiceException(-32001, "OAuth registration " + field + " must be an array");
         ArrayList<String> result = new ArrayList<>();
         for (JsonNode item : value) {
             if (!item.isTextual() || item.asText().isBlank()) {
@@ -631,12 +770,15 @@ final class GatewayOAuthClientResolver {
     }
 
     private static String clientName(GatewayRecord gateway, String template) {
-        String name = template.replace("{gateway_name}", gateway.name() == null ? gateway.id() : gateway.name()).trim();
+        String name = template.replace("{gateway_name}", gateway.name() == null ? gateway.id() : gateway.name())
+                .trim();
         if (name.isBlank()) name = "Clever (" + gateway.id() + ")";
         return name.length() <= 255 ? name : name.substring(0, 255);
     }
 
-    private String clientName(GatewayRecord gateway) { return clientName(gateway, clientNameTemplate); }
+    private String clientName(GatewayRecord gateway) {
+        return clientName(gateway, clientNameTemplate);
+    }
 
     private static String normalizeAuthMethod(String value) {
         String method = value == null ? "" : value.trim().toLowerCase(Locale.ROOT);
@@ -647,7 +789,10 @@ final class GatewayOAuthClientResolver {
     }
 
     private static void putIfMissing(ObjectNode node, String field, String value) {
-        if ((node.get(field) == null || node.get(field).isNull() || node.path(field).asText("").isBlank()) && value != null) {
+        if ((node.get(field) == null
+                        || node.get(field).isNull()
+                        || node.path(field).asText("").isBlank())
+                && value != null) {
             node.put(field, value);
         }
     }
@@ -663,7 +808,8 @@ final class GatewayOAuthClientResolver {
         if (!value.isArray()) throw new McpServiceException(-32001, "OAuth metadata capability must be an array");
         ArrayList<String> result = new ArrayList<>();
         for (JsonNode item : value) {
-            if (!item.isTextual() || item.asText().isBlank()) throw new McpServiceException(-32001, "OAuth metadata capability contains invalid value");
+            if (!item.isTextual() || item.asText().isBlank())
+                throw new McpServiceException(-32001, "OAuth metadata capability contains invalid value");
             result.add(item.asText());
         }
         return List.copyOf(result);
@@ -674,8 +820,11 @@ final class GatewayOAuthClientResolver {
         long result;
         if (value.isIntegralNumber()) result = value.longValue();
         else if (value.isTextual() && value.asText().matches("[0-9]+")) {
-            try { result = Long.parseLong(value.asText()); }
-            catch (NumberFormatException e) { throw new McpServiceException(-32001, "OAuth " + field + " is invalid"); }
+            try {
+                result = Long.parseLong(value.asText());
+            } catch (NumberFormatException e) {
+                throw new McpServiceException(-32001, "OAuth " + field + " is invalid");
+            }
         } else throw new McpServiceException(-32001, "OAuth " + field + " must be a non-negative integer");
         if (result < 0) throw new McpServiceException(-32001, "OAuth " + field + " must be a non-negative integer");
         return result;
@@ -710,7 +859,9 @@ final class GatewayOAuthClientResolver {
         return value == null ? fallback : value;
     }
 
-    private static boolean retryable(int status) { return status == 429 || status >= 500; }
+    private static boolean retryable(int status) {
+        return status == 429 || status >= 500;
+    }
 
     private static String randomUrlSafe(int bytes) {
         byte[] value = new byte[bytes];
@@ -722,7 +873,9 @@ final class GatewayOAuthClientResolver {
         try {
             byte[] digest = MessageDigest.getInstance("SHA-256").digest(issuer.getBytes(StandardCharsets.UTF_8));
             return java.util.HexFormat.of().formatHex(digest);
-        } catch (Exception e) { throw new IllegalStateException(e); }
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     private record AuthorizationServerMetadata(
@@ -734,7 +887,7 @@ final class GatewayOAuthClientResolver {
             List<String> grantTypesSupported,
             boolean grantTypesAdvertised,
             boolean clientIdMetadataDocumentSupported,
-            boolean authorizationResponseIssParameterSupported) { }
+            boolean authorizationResponseIssParameterSupported) {}
 
-    private record CachedMetadata(AuthorizationServerMetadata metadata, long expiresAt) { }
+    private record CachedMetadata(AuthorizationServerMetadata metadata, long expiresAt) {}
 }

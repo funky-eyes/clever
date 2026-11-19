@@ -1,19 +1,20 @@
 package icu.funkye.clever.mcp;
 
-import static org.assertj.core.api.Assertions.assertThat;
-
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import icu.funkye.clever.auth.CredentialType;
 import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
+import org.junit.jupiter.api.Test;
+
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
 
 class ResourceTemplateDiscoveryTest {
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -52,18 +53,31 @@ class ResourceTemplateDiscoveryTest {
         String method = "resources/templates/list";
         String version = McpGatewayHandler.PROTOCOL_VERSION;
         String body = JSON.writeValueAsString(Map.of(
-                "jsonrpc", "2.0",
-                "id", 1,
-                "method", method,
-                "params", Map.of("_meta", Map.of(
-                        "io.modelcontextprotocol/protocolVersion", version,
-                        "io.modelcontextprotocol/clientCapabilities", Map.of()))));
-        return new GatewayRequest("POST", "/mcp", "", Map.of(
-                "content-type", List.of("application/json; charset=utf-8"),
-                "accept", List.of("application/json, text/event-stream"),
-                "mcp-protocol-version", List.of(version),
-                "mcp-method", List.of(method)),
-                body.getBytes(StandardCharsets.UTF_8), new InetSocketAddress("127.0.0.1", 1234))
+                "jsonrpc",
+                "2.0",
+                "id",
+                1,
+                "method",
+                method,
+                "params",
+                Map.of(
+                        "_meta",
+                        Map.of(
+                                "io.modelcontextprotocol/protocolVersion",
+                                version,
+                                "io.modelcontextprotocol/clientCapabilities",
+                                Map.of()))));
+        return new GatewayRequest(
+                        "POST",
+                        "/mcp",
+                        "",
+                        Map.of(
+                                "content-type", List.of("application/json; charset=utf-8"),
+                                "accept", List.of("application/json, text/event-stream"),
+                                "mcp-protocol-version", List.of(version),
+                                "mcp-method", List.of(method)),
+                        body.getBytes(StandardCharsets.UTF_8),
+                        new InetSocketAddress("127.0.0.1", 1234))
                 .withPrincipal(principal);
     }
 }

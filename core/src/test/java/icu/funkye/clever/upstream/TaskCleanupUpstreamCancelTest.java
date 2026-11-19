@@ -1,13 +1,10 @@
 package icu.funkye.clever.upstream;
 
-import static org.assertj.core.api.Assertions.assertThat;
-
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sun.net.httpserver.HttpServer;
 import icu.funkye.clever.auth.Principal;
-import icu.funkye.clever.oauth.GatewayOAuthStore;
 import icu.funkye.clever.registry.GatewayRecord;
 import icu.funkye.clever.registry.RegistryStore;
 import icu.funkye.clever.registry.Visibility;
@@ -15,6 +12,8 @@ import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.tasks.TaskBinding;
 import icu.funkye.clever.tasks.TaskProxyService;
 import icu.funkye.clever.tasks.TaskStore;
+import org.junit.jupiter.api.Test;
+
 import java.lang.reflect.Proxy;
 import java.net.InetSocketAddress;
 import java.net.http.HttpClient;
@@ -26,7 +25,8 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
 
 class TaskCleanupUpstreamCancelTest {
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -45,8 +45,10 @@ class TaskCleanupUpstreamCancelTest {
                 JsonNode request = JSON.readTree(exchange.getRequestBody());
                 method.set(request.path("method").asText());
                 taskId.set(request.path("params").path("taskId").asText());
-                clientCapabilities.set(request.path("params").path("_meta")
-                        .path("io.modelcontextprotocol/clientCapabilities").deepCopy());
+                clientCapabilities.set(request.path("params")
+                        .path("_meta")
+                        .path("io.modelcontextprotocol/clientCapabilities")
+                        .deepCopy());
 
                 ObjectNode response = JSON.createObjectNode();
                 response.put("jsonrpc", "2.0");
@@ -64,23 +66,53 @@ class TaskCleanupUpstreamCancelTest {
         try {
             HttpClient http = HttpClient.newHttpClient();
             UpstreamTargetPolicy policy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
-            GatewayOAuthTokenProvider oauth = new GatewayOAuthTokenProvider(
-                    http, Duration.ofSeconds(5), 64 * 1024, 0, policy);
-            McpUpstreamClient upstream = new McpUpstreamClient(
-                    http, Duration.ofSeconds(5), 64 * 1024, policy, oauth);
+            GatewayOAuthTokenProvider oauth =
+                    new GatewayOAuthTokenProvider(http, Duration.ofSeconds(5), 64 * 1024, 0, policy);
+            McpUpstreamClient upstream = new McpUpstreamClient(http, Duration.ofSeconds(5), 64 * 1024, policy, oauth);
 
             GatewayRecord gateway = new GatewayRecord(
-                    "g1", "gateway", "http://127.0.0.1:" + server.getAddress().getPort() + "/mcp",
-                    "streamable-http", "open", null, true, Visibility.PUBLIC, null, null,
-                    Map.of(), List.of(), 1L, 1L, 1L, 0, 0, 0);
+                    "g1",
+                    "gateway",
+                    "http://127.0.0.1:" + server.getAddress().getPort() + "/mcp",
+                    "streamable-http",
+                    "open",
+                    null,
+                    true,
+                    Visibility.PUBLIC,
+                    null,
+                    null,
+                    Map.of(),
+                    List.of(),
+                    1L,
+                    1L,
+                    1L,
+                    0,
+                    0,
+                    0);
             RegistryStore registry = registry(gateway);
 
             long now = System.currentTimeMillis();
             TaskBinding binding = new TaskBinding(
-                    "clever-1", "g1", "upstream-1", null,
-                    "tools/call", "helper", "tool-1", "tools.execute",
-                    Visibility.PUBLIC, null, null, null,
-                    now, null, now, null, null, "A:seed", null, null);
+                    "clever-1",
+                    "g1",
+                    "upstream-1",
+                    null,
+                    "tools/call",
+                    "helper",
+                    "tool-1",
+                    "tools.execute",
+                    Visibility.PUBLIC,
+                    null,
+                    null,
+                    null,
+                    now,
+                    null,
+                    now,
+                    null,
+                    null,
+                    "A:seed",
+                    null,
+                    null);
             RecordingTaskStore tasks = new RecordingTaskStore(binding);
             TaskProxyService service = new TaskProxyService(registry, tasks, upstream);
 
@@ -97,19 +129,17 @@ class TaskCleanupUpstreamCancelTest {
                     .putObject("extensions")
                     .putObject("io.modelcontextprotocol/tasks");
             GatewayRequest incoming = new GatewayRequest(
-                    "POST", "/mcp", null, Map.of(),
-                    requestBody.toString().getBytes(StandardCharsets.UTF_8), null);
+                    "POST", "/mcp", null, Map.of(), requestBody.toString().getBytes(StandardCharsets.UTF_8), null);
 
-            ObjectNode rejected = JSON.createObjectNode()
-                    .put("resultType", "task")
-                    .put("taskId", "clever-1");
+            ObjectNode rejected =
+                    JSON.createObjectNode().put("resultType", "task").put("taskId", "clever-1");
 
             assertThat(service.discardBoundTaskIfPresent(rejected, incoming)).isTrue();
             assertThat(method.get()).isEqualTo("tasks/cancel");
             assertThat(taskId.get()).isEqualTo("upstream-1");
             assertThat(mcpName.get()).isEqualTo("upstream-1");
-            assertThat(clientCapabilities.get().path("extensions")
-                    .has("io.modelcontextprotocol/tasks")).isTrue();
+            assertThat(clientCapabilities.get().path("extensions").has("io.modelcontextprotocol/tasks"))
+                    .isTrue();
             assertThat(tasks.deletedId).isEqualTo("clever-1");
         } finally {
             server.stop(0);
@@ -143,7 +173,9 @@ class TaskCleanupUpstreamCancelTest {
                     result.put("taskId", "upstream-1");
                     result.put("status", "cancelled");
                     result.put("createdAt", Instant.ofEpochMilli(createdAt).toString());
-                    result.put("lastUpdatedAt", Instant.ofEpochMilli(createdAt + 1L).toString());
+                    result.put(
+                            "lastUpdatedAt",
+                            Instant.ofEpochMilli(createdAt + 1L).toString());
                     result.putNull("ttlMs");
                 }
 
@@ -159,31 +191,64 @@ class TaskCleanupUpstreamCancelTest {
         try {
             HttpClient http = HttpClient.newHttpClient();
             UpstreamTargetPolicy policy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
-            GatewayOAuthTokenProvider oauth = new GatewayOAuthTokenProvider(
-                    http, Duration.ofSeconds(5), 64 * 1024, 0, policy);
-            McpUpstreamClient upstream = new McpUpstreamClient(
-                    http, Duration.ofSeconds(5), 64 * 1024, policy, oauth);
+            GatewayOAuthTokenProvider oauth =
+                    new GatewayOAuthTokenProvider(http, Duration.ofSeconds(5), 64 * 1024, 0, policy);
+            McpUpstreamClient upstream = new McpUpstreamClient(http, Duration.ofSeconds(5), 64 * 1024, policy, oauth);
 
             GatewayRecord gateway = new GatewayRecord(
-                    "g1", "gateway", "http://127.0.0.1:" + server.getAddress().getPort() + "/mcp",
-                    "streamable-http", "open", null, true, Visibility.PUBLIC, null, null,
-                    Map.of(), List.of(), 1L, 1L, 1L, 0, 0, 0);
+                    "g1",
+                    "gateway",
+                    "http://127.0.0.1:" + server.getAddress().getPort() + "/mcp",
+                    "streamable-http",
+                    "open",
+                    null,
+                    true,
+                    Visibility.PUBLIC,
+                    null,
+                    null,
+                    Map.of(),
+                    List.of(),
+                    1L,
+                    1L,
+                    1L,
+                    0,
+                    0,
+                    0);
             RegistryStore registry = registry(gateway);
             TaskBinding binding = new TaskBinding(
-                    "clever-1", TaskBinding.PROVIDER_MCP_GATEWAY, "g1", "upstream-1",
-                    null, null, "tools/call", "helper", null, null, "tools.execute",
-                    Visibility.PUBLIC, null, null, null,
-                    createdAt, null, createdAt, null, null, "A:seed", null, null);
+                    "clever-1",
+                    TaskBinding.PROVIDER_MCP_GATEWAY,
+                    "g1",
+                    "upstream-1",
+                    null,
+                    null,
+                    "tools/call",
+                    "helper",
+                    null,
+                    null,
+                    "tools.execute",
+                    Visibility.PUBLIC,
+                    null,
+                    null,
+                    null,
+                    createdAt,
+                    null,
+                    createdAt,
+                    null,
+                    null,
+                    "A:seed",
+                    null,
+                    null);
             RecordingTaskStore tasks = new RecordingTaskStore(binding);
             TaskProxyService service = new TaskProxyService(registry, tasks, upstream);
 
             ObjectNode taskParams = JSON.createObjectNode().put("taskId", "clever-1");
-            taskParams.putObject("_meta")
+            taskParams
+                    .putObject("_meta")
                     .putObject("io.modelcontextprotocol/clientCapabilities")
                     .putObject("extensions")
                     .putObject("io.modelcontextprotocol/tasks");
-            GatewayRequest incoming = new GatewayRequest(
-                    "POST", "/mcp", null, Map.of(), new byte[0], null)
+            GatewayRequest incoming = new GatewayRequest("POST", "/mcp", null, Map.of(), new byte[0], null)
                     .withPrincipal(Principal.bootstrap());
 
             JsonNode cancelAck = service.cancel(taskParams, incoming);
@@ -205,9 +270,7 @@ class TaskCleanupUpstreamCancelTest {
 
     private static RegistryStore registry(GatewayRecord gateway) {
         return (RegistryStore) Proxy.newProxyInstance(
-                RegistryStore.class.getClassLoader(),
-                new Class<?>[] {RegistryStore.class},
-                (proxy, method, args) -> {
+                RegistryStore.class.getClassLoader(), new Class<?>[] {RegistryStore.class}, (proxy, method, args) -> {
                     if ("getGateway".equals(method.getName())) return Optional.of(gateway);
                     throw new UnsupportedOperationException(method.getName());
                 });
@@ -221,15 +284,37 @@ class TaskCleanupUpstreamCancelTest {
             this.binding = binding;
         }
 
-        @Override public TaskBinding create(TaskBinding value) { return value; }
-        @Override public Optional<TaskBinding> get(String id) {
+        @Override
+        public TaskBinding create(TaskBinding value) {
+            return value;
+        }
+
+        @Override
+        public Optional<TaskBinding> get(String id) {
             return binding.id().equals(id) ? Optional.of(binding) : Optional.empty();
         }
-        @Override public boolean delete(String id) { deletedId = id; return true; }
-        @Override public boolean acquirePollLease(String id, String owner, long leaseUntil, long now) { return false; }
-        @Override public void updateRuntimeHints(String id, Long expiresAt, Long pollIntervalMs, long now) {}
-        @Override public void completePoll(String id, String owner, Long nextPollAt, long now) {}
-        @Override public void failPoll(String id, String owner, Long nextPollAt, long now) {}
-        @Override public void updateStatusFingerprint(String id, String fingerprint, long now) {}
+
+        @Override
+        public boolean delete(String id) {
+            deletedId = id;
+            return true;
+        }
+
+        @Override
+        public boolean acquirePollLease(String id, String owner, long leaseUntil, long now) {
+            return false;
+        }
+
+        @Override
+        public void updateRuntimeHints(String id, Long expiresAt, Long pollIntervalMs, long now) {}
+
+        @Override
+        public void completePoll(String id, String owner, Long nextPollAt, long now) {}
+
+        @Override
+        public void failPoll(String id, String owner, Long nextPollAt, long now) {}
+
+        @Override
+        public void updateStatusFingerprint(String id, String fingerprint, long now) {}
     }
 }

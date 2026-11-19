@@ -1,22 +1,24 @@
 package icu.funkye.clever.localcatalog;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
-
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.Test;
+
 import java.time.Duration;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class JqFilterSandboxTest {
     private static final ObjectMapper JSON = new ObjectMapper();
 
     @Test
     void executesFullJqAndRegexInAnIsolatedWorker() throws Exception {
-        try (JqFilterSandbox sandbox = new JqFilterSandbox(new JqFilterSettings(Duration.ofSeconds(3), 2, 1024 * 1024), 1024 * 1024)) {
+        try (JqFilterSandbox sandbox =
+                new JqFilterSandbox(new JqFilterSettings(Duration.ofSeconds(3), 2, 1024 * 1024), 1024 * 1024)) {
             var input = JSON.readTree("{\"data\":{\"items\":[{\"id\":1},{\"id\":2}]},\"name\":\"Alice\"}");
             assertThat(sandbox.apply(input, ".data.items[].id")).isEqualTo(JSON.readTree("[1,2]"));
             assertThat(sandbox.apply(input, ".name | test(\"^a\"; \"i\")")).isEqualTo(JSON.readTree("[true]"));
@@ -27,7 +29,8 @@ class JqFilterSandboxTest {
 
     @Test
     void enforcesOutputLimitWithoutReturningPartialData() throws Exception {
-        try (JqFilterSandbox sandbox = new JqFilterSandbox(new JqFilterSettings(Duration.ofSeconds(3), 1, 1024), 1024 * 1024)) {
+        try (JqFilterSandbox sandbox =
+                new JqFilterSandbox(new JqFilterSettings(Duration.ofSeconds(3), 1, 1024), 1024 * 1024)) {
             var input = JSON.createObjectNode().put("payload", "x".repeat(8192));
             assertThatThrownBy(() -> sandbox.apply(input, ".payload"))
                     .isInstanceOf(JqFilterSandbox.OutputLimitException.class)
@@ -38,10 +41,11 @@ class JqFilterSandboxTest {
 
     @Test
     void killsTimedOutWorkerAndRecoversWithReplacement() throws Exception {
-        try (JqFilterSandbox sandbox = new JqFilterSandbox(new JqFilterSettings(Duration.ofMillis(300), 1, 1024 * 1024), 1024 * 1024)) {
+        try (JqFilterSandbox sandbox =
+                new JqFilterSandbox(new JqFilterSettings(Duration.ofMillis(300), 1, 1024 * 1024), 1024 * 1024)) {
             assertThat(sandbox.apply(JSON.readTree("{\"warm\":1}"), ".warm")).isEqualTo(JSON.readTree("[1]"));
-            assertThatThrownBy(() -> sandbox.apply(JSON.readTree("{}"),
-                    "reduce range(0; 1000000000) as $i (0; . + $i)"))
+            assertThatThrownBy(
+                            () -> sandbox.apply(JSON.readTree("{}"), "reduce range(0; 1000000000) as $i (0; . + $i)"))
                     .isInstanceOf(JqFilterSandbox.TimeoutException.class);
             assertThat(sandbox.apply(JSON.readTree("{\"ok\":9}"), ".ok")).isEqualTo(JSON.readTree("[9]"));
         }
@@ -49,13 +53,16 @@ class JqFilterSandboxTest {
 
     @Test
     void refusesToQueueWhenAllWorkersAreLeased() throws Exception {
-        try (JqFilterSandbox sandbox = new JqFilterSandbox(new JqFilterSettings(Duration.ofSeconds(3), 1, 1024 * 1024), 1024 * 1024)) {
+        try (JqFilterSandbox sandbox =
+                new JqFilterSandbox(new JqFilterSettings(Duration.ofSeconds(3), 1, 1024 * 1024), 1024 * 1024)) {
             sandbox.apply(JSON.readTree("{\"warm\":1}"), ".warm");
             CompletableFuture<Throwable> first = CompletableFuture.supplyAsync(() -> {
                 try {
                     sandbox.apply(JSON.readTree("{}"), "reduce range(0; 1000000000) as $i (0; . + $i)");
                     return null;
-                } catch (Throwable failure) { return failure; }
+                } catch (Throwable failure) {
+                    return failure;
+                }
             });
             awaitLeased(sandbox);
             assertThatThrownBy(() -> sandbox.apply(JSON.readTree("{}"), "."))
@@ -67,8 +74,8 @@ class JqFilterSandboxTest {
     @Test
     void closeTerminatesAnActivelyLeasedWorkerProcess() throws Exception {
         Set<Long> baselineChildren = childPids();
-        JqFilterSandbox sandbox = new JqFilterSandbox(
-                new JqFilterSettings(Duration.ofSeconds(30), 1, 1024 * 1024), 1024 * 1024);
+        JqFilterSandbox sandbox =
+                new JqFilterSandbox(new JqFilterSettings(Duration.ofSeconds(30), 1, 1024 * 1024), 1024 * 1024);
         try {
             sandbox.apply(JSON.readTree("{\"warm\":1}"), ".warm");
             ProcessHandle worker = newChildProcess(baselineChildren);
@@ -76,7 +83,9 @@ class JqFilterSandboxTest {
                 try {
                     sandbox.apply(JSON.readTree("{}"), "reduce range(0; 1000000000000) as $i (0; . + $i)");
                     return null;
-                } catch (Throwable failure) { return failure; }
+                } catch (Throwable failure) {
+                    return failure;
+                }
             });
             awaitLeased(sandbox);
             sandbox.close();
@@ -101,7 +110,8 @@ class JqFilterSandboxTest {
     private static ProcessHandle newChildProcess(Set<Long> baseline) throws InterruptedException {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
         while (System.nanoTime() < deadline) {
-            var worker = ProcessHandle.current().children()
+            var worker = ProcessHandle.current()
+                    .children()
                     .filter(ProcessHandle::isAlive)
                     .filter(process -> !baseline.contains(process.pid()))
                     .findFirst();

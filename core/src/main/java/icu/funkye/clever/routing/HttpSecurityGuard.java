@@ -1,6 +1,7 @@
 package icu.funkye.clever.routing;
 
 import icu.funkye.clever.config.CleverConfig;
+
 import java.net.URI;
 import java.util.List;
 import java.util.Locale;
@@ -48,14 +49,17 @@ public final class HttpSecurityGuard {
         // AppBridge session identity is cryptographically opaque but transported in a single MCP-Session-Id field.
         // Reject ambiguity only on the custom AppBridge endpoints; current core MCP transport intentionally ignores
         // legacy session headers and must not gain new semantics here.
-        if (appBridgeSessionEndpoint(request.path()) && request.headerValues("mcp-session-id").size() > 1) {
+        if (appBridgeSessionEndpoint(request.path())
+                && request.headerValues("mcp-session-id").size() > 1) {
             return GatewayResponse.text(400, "Mcp-Session-Id must appear at most once");
         }
 
         String host = request.header("host");
         // Host is routing/security metadata even when no allowlist is configured. Never allow malformed authorities to
-        // reach plugins/handlers just because CLEVER_ALLOWED_HOSTS is empty; an upstream proxy may have parsed them under
-        // different rules. A non-null scheme means this is a real network request rather than a transport-free unit call,
+        // reach plugins/handlers just because CLEVER_ALLOWED_HOSTS is empty; an upstream proxy may have parsed them
+        // under
+        // different rules. A non-null scheme means this is a real network request rather than a transport-free unit
+        // call,
         // so require the Host/:authority view there as well.
         if (requestScheme != null && host == null) {
             return GatewayResponse.text(400, "Host header required");
@@ -70,23 +74,30 @@ public final class HttpSecurityGuard {
         String origin = request.header("origin");
         if (origin != null && !origin.isBlank()) {
             // Optional whitespace around an HTTP field value is transport syntax, not part of the serialized Origin.
-            // Normalize it before all policy checks so Netty/proxy whitespace handling cannot change an opaque origin into
+            // Normalize it before all policy checks so Netty/proxy whitespace handling cannot change an opaque origin
+            // into
             // a wildcard-authorized value.
             origin = origin.trim();
-            // An opaque browser origin (sandboxed iframe, data/file URL, etc.) has no trustworthy origin tuple to compare.
+            // An opaque browser origin (sandboxed iframe, data/file URL, etc.) has no trustworthy origin tuple to
+            // compare.
             // It must remain rejected even when the administrator uses '*' for ordinary network origins.
             if ("null".equals(origin)) return GatewayResponse.text(403, "origin not allowed");
-            // The policy model authorizes one origin tuple. RFC 6454 permits an Origin field to carry an origin-list, but
-            // treating that semantic list as one wildcard-authorized string would reintroduce multi-value ambiguity after
-            // the duplicate-header check. Reject lists and malformed pseudo-origins before consulting '*' or exact values.
+            // The policy model authorizes one origin tuple. RFC 6454 permits an Origin field to carry an origin-list,
+            // but
+            // treating that semantic list as one wildcard-authorized string would reintroduce multi-value ambiguity
+            // after
+            // the duplicate-header check. Reject lists and malformed pseudo-origins before consulting '*' or exact
+            // values.
             if (!validSerializedOrigin(origin)) return GatewayResponse.text(400, "invalid Origin");
-            if (!(allowedOrigins.contains("*") || allowedOrigins.contains(origin)
+            if (!(allowedOrigins.contains("*")
+                    || allowedOrigins.contains(origin)
                     || sameOrigin(origin, host, requestScheme))) {
                 return GatewayResponse.text(403, "origin not allowed");
             }
         }
 
-        // AppBridge create/RPC bodies are JSON by definition. Content-Type is representation metadata, not a list field:
+        // AppBridge create/RPC bodies are JSON by definition. Content-Type is representation metadata, not a list
+        // field:
         // choosing one value from duplicate fields (or accepting malformed parameters that another HTTP stack parses
         // differently) can make a proxy/WAF and Clever disagree about the same bytes. Validate raw and post-plugin
         // requests through this same strict media-type parser.
@@ -122,7 +133,8 @@ public final class HttpSecurityGuard {
         for (String allowed : allowedHosts) {
             if ("*".equals(allowed)) return true;
             HostPort candidate = parseHost(allowed);
-            if (candidate != null && host.host().equalsIgnoreCase(candidate.host())
+            if (candidate != null
+                    && host.host().equalsIgnoreCase(candidate.host())
                     && (candidate.port() < 0 || candidate.port() == host.port())) return true;
         }
         return false;
@@ -131,8 +143,13 @@ public final class HttpSecurityGuard {
     private static boolean validSerializedOrigin(String origin) {
         try {
             URI uri = URI.create(origin);
-            if (uri.getScheme() == null || uri.getScheme().isBlank() || uri.getHost() == null || uri.getHost().isBlank()
-                    || uri.getUserInfo() != null || uri.getQuery() != null || uri.getFragment() != null) {
+            if (uri.getScheme() == null
+                    || uri.getScheme().isBlank()
+                    || uri.getHost() == null
+                    || uri.getHost().isBlank()
+                    || uri.getUserInfo() != null
+                    || uri.getQuery() != null
+                    || uri.getFragment() != null) {
                 return false;
             }
             String path = uri.getRawPath();
@@ -152,8 +169,10 @@ public final class HttpSecurityGuard {
         try {
             URI uri = URI.create(origin);
             String originScheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
-            if (!effectiveScheme.equals(originScheme) || uri.getHost() == null
-                    || uri.getUserInfo() != null || uri.getFragment() != null) return false;
+            if (!effectiveScheme.equals(originScheme)
+                    || uri.getHost() == null
+                    || uri.getUserInfo() != null
+                    || uri.getFragment() != null) return false;
             HostPort requestHost = parseHost(hostHeader);
             if (requestHost == null || !uri.getHost().equalsIgnoreCase(requestHost.host())) return false;
             int defaultPort = "https".equals(effectiveScheme) ? 443 : 80;
@@ -171,9 +190,16 @@ public final class HttpSecurityGuard {
             String value = hostHeader.trim();
             URI uri = URI.create("http://" + value);
             String authority = uri.getRawAuthority();
-            if (uri.getHost() == null || uri.getUserInfo() != null || uri.getPath() == null || !uri.getPath().isEmpty()
-                    || uri.getQuery() != null || uri.getFragment() != null || uri.getPort() > 65_535
-                    || authority == null || authority.isBlank() || authority.endsWith(":")) {
+            if (uri.getHost() == null
+                    || uri.getUserInfo() != null
+                    || uri.getPath() == null
+                    || !uri.getPath().isEmpty()
+                    || uri.getQuery() != null
+                    || uri.getFragment() != null
+                    || uri.getPort() > 65_535
+                    || authority == null
+                    || authority.isBlank()
+                    || authority.endsWith(":")) {
                 return null;
             }
             return new HostPort(uri.getHost().toLowerCase(Locale.ROOT), uri.getPort());

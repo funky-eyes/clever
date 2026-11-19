@@ -2,13 +2,14 @@ package icu.funkye.clever.persistence.jdbc;
 
 import icu.funkye.clever.auth.SessionTokenRecord;
 import icu.funkye.clever.auth.SessionTokenStore;
+
+import javax.sql.DataSource;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
-import javax.sql.DataSource;
 
 /** JDBC authoritative session JTI catalog. No raw bearer token is ever persisted. */
 public final class JdbcSessionTokenStore implements SessionTokenStore {
@@ -27,8 +28,8 @@ public final class JdbcSessionTokenStore implements SessionTokenStore {
             connection.setAutoCommit(false);
             try {
                 long currentVersion;
-                try (PreparedStatement lock = connection.prepareStatement(
-                        "SELECT version FROM clever_user WHERE id=? FOR UPDATE")) {
+                try (PreparedStatement lock =
+                        connection.prepareStatement("SELECT version FROM clever_user WHERE id=? FOR UPDATE")) {
                     lock.setString(1, record.userId());
                     try (ResultSet rs = lock.executeQuery()) {
                         if (!rs.next()) {
@@ -42,7 +43,8 @@ public final class JdbcSessionTokenStore implements SessionTokenStore {
                     connection.rollback();
                     return false;
                 }
-                try (PreparedStatement statement = connection.prepareStatement("""
+                try (PreparedStatement statement = connection.prepareStatement(
+                        """
                         INSERT INTO clever_session_token(jti,user_id,issued_at,expires_at,revoked_at,created_at)
                         VALUES (?,?,?,?,?,?)
                         """)) {
@@ -59,7 +61,10 @@ public final class JdbcSessionTokenStore implements SessionTokenStore {
                 connection.commit();
                 return true;
             } catch (Exception e) {
-                try { connection.rollback(); } catch (Exception ignored) { }
+                try {
+                    connection.rollback();
+                } catch (Exception ignored) {
+                }
                 throw e;
             }
         }
@@ -69,7 +74,8 @@ public final class JdbcSessionTokenStore implements SessionTokenStore {
     public Optional<SessionTokenRecord> find(String jti) throws Exception {
         if (jti == null || jti.isBlank()) return Optional.empty();
         try (Connection connection = dataSource.getConnection();
-             PreparedStatement statement = connection.prepareStatement("""
+                PreparedStatement statement = connection.prepareStatement(
+                        """
                      SELECT jti,user_id,issued_at,expires_at,revoked_at
                      FROM clever_session_token WHERE jti=?
                      """)) {
@@ -86,7 +92,8 @@ public final class JdbcSessionTokenStore implements SessionTokenStore {
         if (jti == null || jti.isBlank() || userId == null || userId.isBlank()) return false;
         if (revokedAt <= 0) throw new IllegalArgumentException("revokedAt must be positive");
         try (Connection connection = dataSource.getConnection();
-             PreparedStatement statement = connection.prepareStatement("""
+                PreparedStatement statement = connection.prepareStatement(
+                        """
                      UPDATE clever_session_token SET revoked_at=?
                      WHERE jti=? AND user_id=? AND revoked_at=0
                      """)) {
@@ -102,7 +109,8 @@ public final class JdbcSessionTokenStore implements SessionTokenStore {
         if (userId == null || userId.isBlank()) throw new IllegalArgumentException("userId is required");
         if (revokedAt <= 0) throw new IllegalArgumentException("revokedAt must be positive");
         try (Connection connection = dataSource.getConnection();
-             PreparedStatement statement = connection.prepareStatement("""
+                PreparedStatement statement = connection.prepareStatement(
+                        """
                      UPDATE clever_session_token SET revoked_at=? WHERE user_id=? AND revoked_at=0
                      """)) {
             statement.setLong(1, revokedAt);
@@ -117,7 +125,8 @@ public final class JdbcSessionTokenStore implements SessionTokenStore {
         if (nowEpochSeconds < 0) throw new IllegalArgumentException("nowEpochSeconds must be non-negative");
         if (limit < 1 || limit > 1_000) throw new IllegalArgumentException("limit must be between 1 and 1000");
         try (Connection connection = dataSource.getConnection();
-             PreparedStatement statement = connection.prepareStatement("""
+                PreparedStatement statement = connection.prepareStatement(
+                        """
                      SELECT jti,user_id,issued_at,expires_at,revoked_at
                      FROM clever_session_token
                      WHERE user_id=? AND revoked_at=0 AND expires_at>?
@@ -143,7 +152,8 @@ public final class JdbcSessionTokenStore implements SessionTokenStore {
             connection.setAutoCommit(false);
             try {
                 ArrayList<String> ids = new ArrayList<>();
-                try (PreparedStatement select = connection.prepareStatement("""
+                try (PreparedStatement select = connection.prepareStatement(
+                        """
                         SELECT jti FROM clever_session_token
                         WHERE expires_at<=? ORDER BY expires_at,jti LIMIT ?
                         """)) {
@@ -154,8 +164,8 @@ public final class JdbcSessionTokenStore implements SessionTokenStore {
                     }
                 }
                 int deleted = 0;
-                try (PreparedStatement delete = connection.prepareStatement(
-                        "DELETE FROM clever_session_token WHERE jti=? AND expires_at<=?")) {
+                try (PreparedStatement delete =
+                        connection.prepareStatement("DELETE FROM clever_session_token WHERE jti=? AND expires_at<=?")) {
                     for (String jti : ids) {
                         delete.setString(1, jti);
                         delete.setLong(2, nowEpochSeconds);
@@ -166,14 +176,21 @@ public final class JdbcSessionTokenStore implements SessionTokenStore {
                 connection.commit();
                 return deleted;
             } catch (Exception e) {
-                try { connection.rollback(); } catch (Exception ignored) { }
+                try {
+                    connection.rollback();
+                } catch (Exception ignored) {
+                }
                 throw e;
             }
         }
     }
 
     private static SessionTokenRecord read(ResultSet rs) throws Exception {
-        return new SessionTokenRecord(rs.getString("jti"), rs.getString("user_id"),
-                rs.getLong("issued_at"), rs.getLong("expires_at"), rs.getLong("revoked_at"));
+        return new SessionTokenRecord(
+                rs.getString("jti"),
+                rs.getString("user_id"),
+                rs.getLong("issued_at"),
+                rs.getLong("expires_at"),
+                rs.getLong("revoked_at"));
     }
 }

@@ -1,5 +1,9 @@
 # Clever 部署與使用指南
 
+## 設定檔
+
+將 `conf/clever.properties.example` 複製為 `conf/clever.properties`，設定 `clever.jwt.secret`、`clever.bootstrap.admin.username` 和 `clever.bootstrap.admin.password` 等值。直接執行 JAR 時可在工作目錄使用 `application.properties`；`CLEVER_CONFIG_FILE` 可指定其他檔案。`CLEVER_JWT_SECRET` 等環境變數優先於檔案設定，其次使用內建預設值。含有密鑰的檔案應設定適當權限。原有 `conf/clever.env` 仍受支援。
+
 [English](../en-US/README.md) | [简体中文](../zh-CN/README.md) | [繁體中文](../zh-TW/README.md) | [日本語](../ja-JP/README.md) | [한국어](../ko-KR/README.md)
 
 Clever 是採用 Java/GraalVM 資料平面及 JDBC 持久化控制平面的 MCP 閘道。本文介紹 JVM 與 AOT（Native Image）兩種完整部署套件；兩者共用目錄結構與管理腳本。
@@ -8,8 +12,10 @@ Clever 是採用 Java/GraalVM 資料平面及 JDBC 持久化控制平面的 MCP 
 
 | Runtime | Package | Notes |
 | --- | --- | --- |
-| JVM | `clever-0.3.41-jvm-linux-amd64.tar.gz` | 需要相容的 Java 25 執行環境（建置驗證採用 GraalVM JDK 25），套件不包含 JDK。 |
-| AOT | `clever-0.3.41-aot-linux-amd64.tar.gz` | 以 Linux amd64 原生執行檔運作，不需要 Java，但仍須具備相容的系統函式庫，並通過獨立的 Native Image 發行驗證。 |
+| JVM | `clever-0.3.42-jvm-linux-amd64.tar.gz` | 需要相容的 Java 25 執行環境（建置驗證採用 GraalVM JDK 25），套件不包含 JDK。 |
+| AOT | `clever-0.3.42-aot-linux-amd64.tar.gz` | 以 Linux amd64 原生執行檔運作，不需要 Java，但仍須具備相容的系統函式庫，並通過獨立的 Native Image 發行驗證。 |
+
+JVM 套件包含 PostgreSQL 與供開發使用的 H2；使用 MySQL 時，需自行取得 Connector/J 並放入 `libs/`。Native 僅支援 PostgreSQL：未將 Connector/J 隨原生程式散布，因其獨立的再散布授權尚未確認；H2 也不在此 PostgreSQL-only 發行範圍內。這是發行選擇，並非 GraalVM 不支援。兩種安裝套件的 PostgreSQL、安全預設值及設定檔與環境變數優先順序一致；直接執行 Native 時需明確設定 PostgreSQL。
 
 > 目前仍屬候選發行格式。JVM RC 通過不代表 Native GA，也不表示可以立即公開發行；正式發布之前必須補齊經專案核准的 LICENSE 與 NOTICE。
 
@@ -18,7 +24,7 @@ Clever 是採用 Java/GraalVM 資料平面及 JDBC 持久化控制平面的 MCP 
 下載適合目標平台且已通過驗證的壓縮檔。若使用 Native 套件，請將指令中的 `jvm` 改成 `aot`。
 
 ```bash
-VERSION=0.3.41
+VERSION=0.3.42
 tar -xzf "clever-$VERSION-jvm-linux-amd64.tar.gz"
 cd "clever-$VERSION-jvm-linux-amd64"
 ./bin/clever run

@@ -1,10 +1,10 @@
 package icu.funkye.clever.mcp;
 
-import static org.assertj.core.api.Assertions.assertThat;
-
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
 
 class RegistryMcpCatalogCollisionTest {
     private static final ObjectMapper JSON = new ObjectMapper();

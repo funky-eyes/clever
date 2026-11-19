@@ -1,13 +1,13 @@
 package icu.funkye.clever.tasks;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
-
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.mcp.McpResultSemantics;
 import icu.funkye.clever.mcp.McpServiceException;
 import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class TaskProtocolValidationTest {
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -113,16 +113,15 @@ class TaskProtocolValidationTest {
     @Test
     void taskLastUpdatedAtCannotPrecedeCreation() {
         assertThatThrownBy(() -> TaskProxyService.requireTaskTimestampOrder(
-                java.time.Instant.parse("2026-08-26T00:00:01Z"),
-                java.time.Instant.parse("2026-08-26T00:00:00.999999999Z")))
+                        java.time.Instant.parse("2026-08-26T00:00:01Z"),
+                        java.time.Instant.parse("2026-08-26T00:00:00.999999999Z")))
                 .isInstanceOf(McpServiceException.class)
                 .hasMessageContaining("precedes createdAt");
     }
 
     @Test
     void taskTimestampMustFitEpochMillisecondRange() {
-        assertThatThrownBy(() -> TaskProxyService.parseTaskTimestamp(
-                "+1000000000-12-31T23:59:59.999999999Z"))
+        assertThatThrownBy(() -> TaskProxyService.parseTaskTimestamp("+1000000000-12-31T23:59:59.999999999Z"))
                 .isInstanceOf(McpServiceException.class)
                 .hasMessageContaining("epoch milliseconds");
     }
@@ -148,7 +147,8 @@ class TaskProtocolValidationTest {
     @Test
     void inputRequiredTaskValidatesEmbeddedRequestShape() {
         ObjectNode unsupportedMethod = detailedTask("input_required");
-        unsupportedMethod.putObject("inputRequests")
+        unsupportedMethod
+                .putObject("inputRequests")
                 .putObject("request-1")
                 .put("method", "tools/call")
                 .putObject("params");
@@ -181,7 +181,8 @@ class TaskProtocolValidationTest {
 
         assertThatThrownBy(() -> McpResultSemantics.filterTaskInputResponses(requests, responses))
                 .isInstanceOf(McpServiceException.class)
-                .satisfies(error -> assertThat(((McpServiceException) error).code()).isEqualTo(-32602))
+                .satisfies(error ->
+                        assertThat(((McpServiceException) error).code()).isEqualTo(-32602))
                 .hasMessageContaining("elicitation/create");
 
         ((ObjectNode) responses.get("ask")).removeAll().put("action", "accept");

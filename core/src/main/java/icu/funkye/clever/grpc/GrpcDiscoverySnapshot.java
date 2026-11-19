@@ -15,7 +15,9 @@ public record GrpcDiscoverySnapshot(
         methods = List.copyOf(methods == null ? List.of() : methods);
     }
 
-    public int methodCount() { return methods.size(); }
+    public int methodCount() {
+        return methods.size();
+    }
 
     public static GrpcDiscoverySnapshot unreachable(String serviceId, long configVersion, long reflectedAt) {
         return new GrpcDiscoverySnapshot(serviceId, configVersion, false, 0, List.of(), null, reflectedAt);

@@ -10,17 +10,21 @@ import java.util.Locale;
 
 /** Durable pre-login Team assignments for trusted external OIDC identities. */
 public final class IdentityPendingMemberJdbcModule implements JdbcMigrationModule {
-    @Override public String id() { return "identity-pending-member"; }
+    @Override
+    public String id() {
+        return "identity-pending-member";
+    }
 
     @Override
     public List<JdbcMigration> migrations(DatabaseDialect dialect) {
-        return List.of(new JdbcMigration(1, "pre-login external identity Team assignments",
-                IdentityPendingMemberJdbcModule::createTable));
+        return List.of(new JdbcMigration(
+                1, "pre-login external identity Team assignments", IdentityPendingMemberJdbcModule::createTable));
     }
 
     private static void createTable(Connection connection) throws SQLException {
         try (Statement statement = connection.createStatement()) {
-            statement.execute("""
+            statement.execute(
+                    """
                     CREATE TABLE IF NOT EXISTS clever_pending_external_team_member (
                       id VARCHAR(36) PRIMARY KEY,
                       team_id VARCHAR(36) NOT NULL,
@@ -36,10 +40,9 @@ public final class IdentityPendingMemberJdbcModule implements JdbcMigrationModul
                     )
                     """);
         }
-        ensureIndex(connection, "idx_clever_pending_external_match",
-                "clever_pending_external_team_member", "match_hash");
-        ensureIndex(connection, "idx_clever_pending_external_team",
-                "clever_pending_external_team_member", "team_id");
+        ensureIndex(
+                connection, "idx_clever_pending_external_match", "clever_pending_external_team_member", "match_hash");
+        ensureIndex(connection, "idx_clever_pending_external_team", "clever_pending_external_team_member", "team_id");
     }
 
     private static void ensureIndex(Connection connection, String index, String table, String... columns)

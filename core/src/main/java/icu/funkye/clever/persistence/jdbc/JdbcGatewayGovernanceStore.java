@@ -1,11 +1,13 @@
 package icu.funkye.clever.persistence.jdbc;
 
 import icu.funkye.clever.governance.GatewayGovernanceStore;
+
+import javax.sql.DataSource;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
-import java.sql.Savepoint;
 import java.sql.SQLException;
+import java.sql.Savepoint;
 import java.util.ArrayList;
 import java.util.ConcurrentModificationException;
 import java.util.LinkedHashSet;
@@ -13,7 +15,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
-import javax.sql.DataSource;
 
 /** Portable JDBC governance store. Circuit transitions are serialized per Gateway row. */
 public final class JdbcGatewayGovernanceStore implements GatewayGovernanceStore {
@@ -47,14 +48,27 @@ public final class JdbcGatewayGovernanceStore implements GatewayGovernanceStore 
                     if (expectedVersion != null && expectedVersion != 0L) {
                         throw conflict("circuit-breaker policy does not exist at version " + expectedVersion);
                     }
-                    saved = new CircuitBreakerPolicy(policy.gatewayId(), policy.enabled(), policy.failureThreshold(),
-                            policy.successThreshold(), policy.openSeconds(), policy.halfOpenMaxProbes(), 1L, now);
+                    saved = new CircuitBreakerPolicy(
+                            policy.gatewayId(),
+                            policy.enabled(),
+                            policy.failureThreshold(),
+                            policy.successThreshold(),
+                            policy.openSeconds(),
+                            policy.halfOpenMaxProbes(),
+                            1L,
+                            now);
                     insertCircuitPolicy(connection, saved);
                 } else {
                     requireVersion("circuit-breaker", existing.version(), expectedVersion);
-                    saved = new CircuitBreakerPolicy(policy.gatewayId(), policy.enabled(), policy.failureThreshold(),
-                            policy.successThreshold(), policy.openSeconds(), policy.halfOpenMaxProbes(),
-                            existing.version() + 1L, now);
+                    saved = new CircuitBreakerPolicy(
+                            policy.gatewayId(),
+                            policy.enabled(),
+                            policy.failureThreshold(),
+                            policy.successThreshold(),
+                            policy.openSeconds(),
+                            policy.halfOpenMaxProbes(),
+                            existing.version() + 1L,
+                            now);
                     if (updateCircuitPolicy(connection, saved, existing.version()) != 1) {
                         throw conflict("circuit-breaker policy was modified concurrently");
                     }
@@ -87,10 +101,11 @@ public final class JdbcGatewayGovernanceStore implements GatewayGovernanceStore 
                         "DELETE FROM clever_gateway_circuit_breaker WHERE gateway_id=? AND version=?")) {
                     statement.setString(1, gatewayId);
                     statement.setLong(2, existing.version());
-                    if (statement.executeUpdate() != 1) throw conflict("circuit-breaker policy was modified concurrently");
+                    if (statement.executeUpdate() != 1)
+                        throw conflict("circuit-breaker policy was modified concurrently");
                 }
-                try (PreparedStatement statement = connection.prepareStatement(
-                        "DELETE FROM clever_gateway_circuit_state WHERE gateway_id=?")) {
+                try (PreparedStatement statement =
+                        connection.prepareStatement("DELETE FROM clever_gateway_circuit_state WHERE gateway_id=?")) {
                     statement.setString(1, gatewayId);
                     statement.executeUpdate();
                 }
@@ -127,12 +142,17 @@ public final class JdbcGatewayGovernanceStore implements GatewayGovernanceStore 
                     if (expectedVersion != null && expectedVersion != 0L) {
                         throw conflict("header policy does not exist at version " + expectedVersion);
                     }
-                    saved = new HeaderPolicy(policy.gatewayId(), policy.passthroughHeaders(), policy.removeHeaders(), 1L, now);
+                    saved = new HeaderPolicy(
+                            policy.gatewayId(), policy.passthroughHeaders(), policy.removeHeaders(), 1L, now);
                     insertHeaderPolicy(connection, saved);
                 } else {
                     requireVersion("header", existing.version(), expectedVersion);
-                    saved = new HeaderPolicy(policy.gatewayId(), policy.passthroughHeaders(), policy.removeHeaders(),
-                            existing.version() + 1L, now);
+                    saved = new HeaderPolicy(
+                            policy.gatewayId(),
+                            policy.passthroughHeaders(),
+                            policy.removeHeaders(),
+                            existing.version() + 1L,
+                            now);
                     if (updateHeaderPolicy(connection, saved, existing.version()) != 1) {
                         throw conflict("header policy was modified concurrently");
                     }
@@ -206,8 +226,14 @@ public final class JdbcGatewayGovernanceStore implements GatewayGovernanceStore 
                 } else if (state.halfOpenProbes >= policy.halfOpenMaxProbes()) {
                     permit = new CircuitPermit(false, CircuitState.HALF_OPEN, 0L);
                 } else {
-                    State next = new State(gatewayId, CircuitState.HALF_OPEN, state.failures,
-                            state.halfOpenSuccesses, state.halfOpenProbes + 1, 0L, now);
+                    State next = new State(
+                            gatewayId,
+                            CircuitState.HALF_OPEN,
+                            state.failures,
+                            state.halfOpenSuccesses,
+                            state.halfOpenProbes + 1,
+                            0L,
+                            now);
                     writeState(connection, next);
                     permit = new CircuitPermit(true, CircuitState.HALF_OPEN, 0L);
                 }
@@ -285,8 +311,7 @@ public final class JdbcGatewayGovernanceStore implements GatewayGovernanceStore 
                 if (successes >= policy.successThreshold()) {
                     return new State(state.gatewayId, CircuitState.CLOSED, 0, 0, 0, 0L, now);
                 }
-                return new State(state.gatewayId, CircuitState.HALF_OPEN, 0, successes,
-                        state.halfOpenProbes, 0L, now);
+                return new State(state.gatewayId, CircuitState.HALF_OPEN, 0, successes, state.halfOpenProbes, 0L, now);
             }
             if (state.state == CircuitState.CLOSED) {
                 return new State(state.gatewayId, CircuitState.CLOSED, 0, 0, 0, 0L, now);
@@ -299,8 +324,14 @@ public final class JdbcGatewayGovernanceStore implements GatewayGovernanceStore 
             return new State(state.gatewayId, CircuitState.OPEN, 0, 0, 0, openUntil, now);
         }
         if (state.state == CircuitState.OPEN) {
-            return new State(state.gatewayId, CircuitState.OPEN, state.failures, 0, 0,
-                    Math.max(state.openUntil, openUntil), now);
+            return new State(
+                    state.gatewayId,
+                    CircuitState.OPEN,
+                    state.failures,
+                    0,
+                    0,
+                    Math.max(state.openUntil, openUntil),
+                    now);
         }
         int failures = state.failures + 1;
         if (failures >= policy.failureThreshold()) {
@@ -310,14 +341,24 @@ public final class JdbcGatewayGovernanceStore implements GatewayGovernanceStore 
     }
 
     private static CircuitBreakerPolicy normalize(CircuitBreakerPolicy policy) {
-        return new CircuitBreakerPolicy(policy.gatewayId(), policy.enabled(), policy.failureThreshold(),
-                policy.successThreshold(), policy.openSeconds(), policy.halfOpenMaxProbes(),
-                policy.version(), policy.updatedAt());
+        return new CircuitBreakerPolicy(
+                policy.gatewayId(),
+                policy.enabled(),
+                policy.failureThreshold(),
+                policy.successThreshold(),
+                policy.openSeconds(),
+                policy.halfOpenMaxProbes(),
+                policy.version(),
+                policy.updatedAt());
     }
 
     private static HeaderPolicy normalize(HeaderPolicy policy) {
-        return new HeaderPolicy(policy.gatewayId(), normalizeHeaders(policy.passthroughHeaders()),
-                normalizeHeaders(policy.removeHeaders()), policy.version(), policy.updatedAt());
+        return new HeaderPolicy(
+                policy.gatewayId(),
+                normalizeHeaders(policy.passthroughHeaders()),
+                normalizeHeaders(policy.removeHeaders()),
+                policy.version(),
+                policy.updatedAt());
     }
 
     private static Set<String> normalizeHeaders(Set<String> values) {
@@ -339,26 +380,36 @@ public final class JdbcGatewayGovernanceStore implements GatewayGovernanceStore 
         return readCircuitPolicy(connection, gatewayId, false);
     }
 
-    private static CircuitBreakerPolicy readCircuitPolicyForUpdate(Connection connection, String gatewayId) throws SQLException {
+    private static CircuitBreakerPolicy readCircuitPolicyForUpdate(Connection connection, String gatewayId)
+            throws SQLException {
         return readCircuitPolicy(connection, gatewayId, true);
     }
 
     private static CircuitBreakerPolicy readCircuitPolicy(Connection connection, String gatewayId, boolean lock)
             throws SQLException {
-        String sql = "SELECT enabled,failure_threshold,success_threshold,open_seconds,half_open_max_probes,version,updated_at "
-                + "FROM clever_gateway_circuit_breaker WHERE gateway_id=?" + (lock ? " FOR UPDATE" : "");
+        String sql =
+                "SELECT enabled,failure_threshold,success_threshold,open_seconds,half_open_max_probes,version,updated_at "
+                        + "FROM clever_gateway_circuit_breaker WHERE gateway_id=?" + (lock ? " FOR UPDATE" : "");
         try (PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setString(1, gatewayId);
             try (ResultSet rows = statement.executeQuery()) {
                 if (!rows.next()) return null;
-                return new CircuitBreakerPolicy(gatewayId, rows.getBoolean(1), rows.getInt(2), rows.getInt(3),
-                        rows.getInt(4), rows.getInt(5), rows.getLong(6), rows.getLong(7));
+                return new CircuitBreakerPolicy(
+                        gatewayId,
+                        rows.getBoolean(1),
+                        rows.getInt(2),
+                        rows.getInt(3),
+                        rows.getInt(4),
+                        rows.getInt(5),
+                        rows.getLong(6),
+                        rows.getLong(7));
             }
         }
     }
 
     private static void insertCircuitPolicy(Connection connection, CircuitBreakerPolicy policy) throws SQLException {
-        try (PreparedStatement statement = connection.prepareStatement("""
+        try (PreparedStatement statement = connection.prepareStatement(
+                """
                 INSERT INTO clever_gateway_circuit_breaker
                   (gateway_id,enabled,failure_threshold,success_threshold,open_seconds,half_open_max_probes,version,updated_at)
                 VALUES (?,?,?,?,?,?,?,?)
@@ -370,7 +421,8 @@ public final class JdbcGatewayGovernanceStore implements GatewayGovernanceStore 
 
     private static int updateCircuitPolicy(Connection connection, CircuitBreakerPolicy policy, long expectedVersion)
             throws SQLException {
-        try (PreparedStatement statement = connection.prepareStatement("""
+        try (PreparedStatement statement = connection.prepareStatement(
+                """
                 UPDATE clever_gateway_circuit_breaker SET
                   enabled=?,failure_threshold=?,success_threshold=?,open_seconds=?,half_open_max_probes=?,version=?,updated_at=?
                 WHERE gateway_id=? AND version=?
@@ -408,21 +460,27 @@ public final class JdbcGatewayGovernanceStore implements GatewayGovernanceStore 
         return readHeaderPolicy(connection, gatewayId, true);
     }
 
-    private static HeaderPolicy readHeaderPolicy(Connection connection, String gatewayId, boolean lock) throws SQLException {
+    private static HeaderPolicy readHeaderPolicy(Connection connection, String gatewayId, boolean lock)
+            throws SQLException {
         String sql = "SELECT passthrough_headers,remove_headers,version,updated_at FROM clever_gateway_header_policy "
                 + "WHERE gateway_id=?" + (lock ? " FOR UPDATE" : "");
         try (PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setString(1, gatewayId);
             try (ResultSet rows = statement.executeQuery()) {
                 if (!rows.next()) return null;
-                return new HeaderPolicy(gatewayId, decodeHeaders(rows.getString(1)), decodeHeaders(rows.getString(2)),
-                        rows.getLong(3), rows.getLong(4));
+                return new HeaderPolicy(
+                        gatewayId,
+                        decodeHeaders(rows.getString(1)),
+                        decodeHeaders(rows.getString(2)),
+                        rows.getLong(3),
+                        rows.getLong(4));
             }
         }
     }
 
     private static void insertHeaderPolicy(Connection connection, HeaderPolicy policy) throws SQLException {
-        try (PreparedStatement statement = connection.prepareStatement("""
+        try (PreparedStatement statement = connection.prepareStatement(
+                """
                 INSERT INTO clever_gateway_header_policy
                   (gateway_id,passthrough_headers,remove_headers,version,updated_at)
                 VALUES (?,?,?,?,?)
@@ -438,7 +496,8 @@ public final class JdbcGatewayGovernanceStore implements GatewayGovernanceStore 
 
     private static int updateHeaderPolicy(Connection connection, HeaderPolicy policy, long expectedVersion)
             throws SQLException {
-        try (PreparedStatement statement = connection.prepareStatement("""
+        try (PreparedStatement statement = connection.prepareStatement(
+                """
                 UPDATE clever_gateway_header_policy SET passthrough_headers=?,remove_headers=?,version=?,updated_at=?
                  WHERE gateway_id=? AND version=?
                 """)) {
@@ -475,14 +534,21 @@ public final class JdbcGatewayGovernanceStore implements GatewayGovernanceStore 
             statement.setString(1, gatewayId);
             try (ResultSet rows = statement.executeQuery()) {
                 if (!rows.next()) return null;
-                return new State(gatewayId, CircuitState.valueOf(rows.getString(1)), rows.getInt(2), rows.getInt(3),
-                        rows.getInt(4), rows.getLong(5), rows.getLong(6));
+                return new State(
+                        gatewayId,
+                        CircuitState.valueOf(rows.getString(1)),
+                        rows.getInt(2),
+                        rows.getInt(3),
+                        rows.getInt(4),
+                        rows.getLong(5),
+                        rows.getLong(6));
             }
         }
     }
 
     private static void insertState(Connection connection, State state) throws SQLException {
-        try (PreparedStatement statement = connection.prepareStatement("""
+        try (PreparedStatement statement = connection.prepareStatement(
+                """
                 INSERT INTO clever_gateway_circuit_state
                   (gateway_id,state,consecutive_failures,half_open_successes,half_open_probes,open_until,updated_at)
                 VALUES (?,?,?,?,?,?,?)
@@ -493,7 +559,8 @@ public final class JdbcGatewayGovernanceStore implements GatewayGovernanceStore 
     }
 
     private static void writeState(Connection connection, State state) throws SQLException {
-        try (PreparedStatement statement = connection.prepareStatement("""
+        try (PreparedStatement statement = connection.prepareStatement(
+                """
                 UPDATE clever_gateway_circuit_state SET state=?,consecutive_failures=?,half_open_successes=?,
                   half_open_probes=?,open_until=?,updated_at=? WHERE gateway_id=?
                 """)) {
@@ -519,8 +586,14 @@ public final class JdbcGatewayGovernanceStore implements GatewayGovernanceStore 
     }
 
     private static CircuitSnapshot snapshot(State state) {
-        return new CircuitSnapshot(state.gatewayId, state.state, state.failures, state.halfOpenSuccesses,
-                state.halfOpenProbes, state.openUntil, state.updatedAt);
+        return new CircuitSnapshot(
+                state.gatewayId,
+                state.state,
+                state.failures,
+                state.halfOpenSuccesses,
+                state.halfOpenProbes,
+                state.openUntil,
+                state.updatedAt);
     }
 
     private static String encodeHeaders(Set<String> headers) {
@@ -542,13 +615,20 @@ public final class JdbcGatewayGovernanceStore implements GatewayGovernanceStore 
 
     private static void requireVersion(String type, long actual, Long expected) {
         if (expected == null) throw conflict(type + " policy version is required for update/delete");
-        if (expected != actual) throw conflict(type + " policy version conflict: expected " + expected + ", current " + actual);
+        if (expected != actual)
+            throw conflict(type + " policy version conflict: expected " + expected + ", current " + actual);
     }
 
     private static ConcurrentModificationException conflict(String message) {
         return new ConcurrentModificationException(message);
     }
 
-    private record State(String gatewayId, CircuitState state, int failures, int halfOpenSuccesses,
-                         int halfOpenProbes, long openUntil, long updatedAt) { }
+    private record State(
+            String gatewayId,
+            CircuitState state,
+            int failures,
+            int halfOpenSuccesses,
+            int halfOpenProbes,
+            long openUntil,
+            long updatedAt) {}
 }

@@ -1,10 +1,11 @@
 package icu.funkye.clever.security;
 
-import static org.assertj.core.api.Assertions.assertThat;
+import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Field;
 import java.util.Set;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
 
 class IanaTldRegistryTest {
     @Test

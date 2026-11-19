@@ -8,6 +8,7 @@ import icu.funkye.clever.plugins.PluginHook;
 import icu.funkye.clever.plugins.PluginMode;
 import icu.funkye.clever.plugins.ToolPostInvokeContext;
 import icu.funkye.clever.plugins.ToolPreInvokeContext;
+
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
@@ -20,14 +21,45 @@ public final class SchemaGuardPlugin implements CleverPlugin {
     private static final int MAX_TOOL_NAME = 512;
     private final BoundedJsonSchemaValidator validator = new BoundedJsonSchemaValidator();
 
-    @Override public String name() { return "SchemaGuardPlugin"; }
-    @Override public String description() { return "Validates Tool arguments and results against bounded JSON Schema policies"; }
-    @Override public String author() { return "Clever"; }
-    @Override public String version() { return "1.0.0"; }
-    @Override public Set<PluginHook> hooks() { return Set.of(PluginHook.TOOL_PRE_INVOKE, PluginHook.TOOL_POST_INVOKE); }
-    @Override public Set<String> tags() { return Set.of("schema", "validation", "security"); }
-    @Override public PluginMode mode() { return PluginMode.DISABLED; }
-    @Override public int priority() { return 110; }
+    @Override
+    public String name() {
+        return "SchemaGuardPlugin";
+    }
+
+    @Override
+    public String description() {
+        return "Validates Tool arguments and results against bounded JSON Schema policies";
+    }
+
+    @Override
+    public String author() {
+        return "Clever";
+    }
+
+    @Override
+    public String version() {
+        return "1.0.0";
+    }
+
+    @Override
+    public Set<PluginHook> hooks() {
+        return Set.of(PluginHook.TOOL_PRE_INVOKE, PluginHook.TOOL_POST_INVOKE);
+    }
+
+    @Override
+    public Set<String> tags() {
+        return Set.of("schema", "validation", "security");
+    }
+
+    @Override
+    public PluginMode mode() {
+        return PluginMode.DISABLED;
+    }
+
+    @Override
+    public int priority() {
+        return 110;
+    }
 
     @Override
     public List<String> validateToolBindingConfig(JsonNode config) {
@@ -97,7 +129,8 @@ public final class SchemaGuardPlugin implements CleverPlugin {
         private static JsonNode schemaMap(JsonNode value, String field) {
             if (value == null || value.isNull()) return null;
             if (!value.isObject()) throw new IllegalArgumentException(field + " must be an object");
-            if (value.size() > MAX_SCHEMAS) throw new IllegalArgumentException(field + " exceeds " + MAX_SCHEMAS + " schemas");
+            if (value.size() > MAX_SCHEMAS)
+                throw new IllegalArgumentException(field + " exceeds " + MAX_SCHEMAS + " schemas");
             value.fields().forEachRemaining(entry -> {
                 if (entry.getKey().isBlank() || entry.getKey().length() > MAX_TOOL_NAME) {
                     throw new IllegalArgumentException(field + " contains an invalid tool name");

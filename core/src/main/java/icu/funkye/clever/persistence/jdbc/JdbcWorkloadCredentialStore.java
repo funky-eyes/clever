@@ -3,6 +3,8 @@ package icu.funkye.clever.persistence.jdbc;
 import icu.funkye.clever.auth.WorkloadCredentialRecord;
 import icu.funkye.clever.auth.WorkloadCredentialStore;
 import icu.funkye.clever.persistence.StableKeyHash;
+
+import javax.sql.DataSource;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -10,7 +12,6 @@ import java.sql.Types;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
-import javax.sql.DataSource;
 
 /** JDBC workload credentials; plaintext bearer secrets are never persisted. */
 public final class JdbcWorkloadCredentialStore implements WorkloadCredentialStore {
@@ -22,8 +23,10 @@ public final class JdbcWorkloadCredentialStore implements WorkloadCredentialStor
 
     @Override
     public WorkloadCredentialRecord create(WorkloadCredentialRecord record) throws Exception {
-        String sql = "INSERT INTO clever_workload_credential (id,workload_id,name,workload_name_hash,secret_hash,issued_at,expires_at,revoked_at) VALUES (?,?,?,?,?,?,?,?)";
-        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
+        String sql =
+                "INSERT INTO clever_workload_credential (id,workload_id,name,workload_name_hash,secret_hash,issued_at,expires_at,revoked_at) VALUES (?,?,?,?,?,?,?,?)";
+        try (Connection c = dataSource.getConnection();
+                PreparedStatement ps = c.prepareStatement(sql)) {
             ps.setString(1, record.id());
             ps.setString(2, record.workloadId());
             ps.setString(3, record.name());
@@ -31,7 +34,8 @@ public final class JdbcWorkloadCredentialStore implements WorkloadCredentialStor
             ps.setString(5, record.secretHash());
             ps.setLong(6, record.issuedAt());
             ps.setLong(7, record.expiresAt());
-            if (record.revokedAt() == null) ps.setNull(8, Types.BIGINT); else ps.setLong(8, record.revokedAt());
+            if (record.revokedAt() == null) ps.setNull(8, Types.BIGINT);
+            else ps.setLong(8, record.revokedAt());
             ps.executeUpdate();
         }
         return record;
@@ -40,7 +44,7 @@ public final class JdbcWorkloadCredentialStore implements WorkloadCredentialStor
     @Override
     public Optional<WorkloadCredentialRecord> find(String id) throws Exception {
         try (Connection c = dataSource.getConnection();
-             PreparedStatement ps = c.prepareStatement("SELECT * FROM clever_workload_credential WHERE id=?")) {
+                PreparedStatement ps = c.prepareStatement("SELECT * FROM clever_workload_credential WHERE id=?")) {
             ps.setString(1, id);
             try (ResultSet rs = ps.executeQuery()) {
                 return rs.next() ? Optional.of(read(rs)) : Optional.empty();
@@ -50,8 +54,9 @@ public final class JdbcWorkloadCredentialStore implements WorkloadCredentialStor
 
     @Override
     public List<WorkloadCredentialRecord> list(String workloadId) throws Exception {
-        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(
-                "SELECT * FROM clever_workload_credential WHERE workload_id=? ORDER BY issued_at DESC,id")) {
+        try (Connection c = dataSource.getConnection();
+                PreparedStatement ps = c.prepareStatement(
+                        "SELECT * FROM clever_workload_credential WHERE workload_id=? ORDER BY issued_at DESC,id")) {
             ps.setString(1, workloadId);
             try (ResultSet rs = ps.executeQuery()) {
                 List<WorkloadCredentialRecord> result = new ArrayList<>();
@@ -63,8 +68,9 @@ public final class JdbcWorkloadCredentialStore implements WorkloadCredentialStor
 
     @Override
     public boolean revoke(String id, String workloadId, long revokedAt) throws Exception {
-        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(
-                "UPDATE clever_workload_credential SET revoked_at=? WHERE id=? AND workload_id=? AND revoked_at IS NULL")) {
+        try (Connection c = dataSource.getConnection();
+                PreparedStatement ps = c.prepareStatement(
+                        "UPDATE clever_workload_credential SET revoked_at=? WHERE id=? AND workload_id=? AND revoked_at IS NULL")) {
             ps.setLong(1, revokedAt);
             ps.setString(2, id);
             ps.setString(3, workloadId);

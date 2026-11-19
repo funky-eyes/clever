@@ -2,13 +2,17 @@ package icu.funkye.clever.persistence;
 
 import icu.funkye.clever.a2a.A2AAgentStore;
 import icu.funkye.clever.persistence.jdbc.JdbcA2AAgentStore;
+
 import java.sql.Connection;
 import java.sql.Statement;
 import java.util.List;
 
 /** JDBC extension module for A2A agent registration. */
 public final class A2AJdbcModule implements JdbcStoreModule, JdbcMigrationModule {
-    @Override public String id() { return "a2a"; }
+    @Override
+    public String id() {
+        return "a2a";
+    }
 
     @Override
     public void register(StoreRegistry.Builder stores, JdbcStoreContext context) {
@@ -22,7 +26,8 @@ public final class A2AJdbcModule implements JdbcStoreModule, JdbcMigrationModule
 
     private static void createTables(Connection connection) throws java.sql.SQLException {
         try (Statement statement = connection.createStatement()) {
-            statement.execute("""
+            statement.execute(
+                    """
                     CREATE TABLE IF NOT EXISTS clever_a2a_agent (
                       id VARCHAR(36) PRIMARY KEY,
                       name VARCHAR(512) NOT NULL,

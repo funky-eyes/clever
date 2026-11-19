@@ -14,14 +14,22 @@ import io.netty.channel.socket.SocketChannel;
 import io.netty.handler.codec.http.HttpObjectAggregator;
 import io.netty.handler.codec.http.HttpServerCodec;
 import io.netty.handler.ssl.SslContext;
+
 import java.net.InetSocketAddress;
 
 final class HttpTcpServer {
     private HttpTcpServer() {}
 
-    static Channel bind(CleverConfig config, TransportSelection transport, EventLoopGroup bossGroup,
-                        EventLoopGroup workerGroup, BusinessExecutor businessExecutor,
-                        HttpSecurityGuard securityGuard, Router router, PlatformRuntimeMetrics metrics) throws Exception {
+    static Channel bind(
+            CleverConfig config,
+            TransportSelection transport,
+            EventLoopGroup bossGroup,
+            EventLoopGroup workerGroup,
+            BusinessExecutor businessExecutor,
+            HttpSecurityGuard securityGuard,
+            Router router,
+            PlatformRuntimeMetrics metrics)
+            throws Exception {
         SslContext sslContext = TlsContexts.tcp(config);
         ServerBootstrap bootstrap = new ServerBootstrap()
                 .group(bossGroup, workerGroup)
@@ -35,19 +43,28 @@ final class HttpTcpServer {
                         ch.pipeline().addLast("channel-metrics", new NettyChannelMetricsHandler(metrics, "tcp"));
                         if (sslContext != null) {
                             ch.pipeline().addLast("ssl", sslContext.newHandler(ch.alloc()));
-                            ch.pipeline().addLast("alpn", new HttpProtocolNegotiationHandler(
-                                    config, businessExecutor, securityGuard, router, metrics));
+                            ch.pipeline()
+                                    .addLast(
+                                            "alpn",
+                                            new HttpProtocolNegotiationHandler(
+                                                    config, businessExecutor, securityGuard, router, metrics));
                         } else if (config.h2cEnabled()) {
                             CleartextHttp2Initializer.configure(
                                     ch.pipeline(), config, businessExecutor, securityGuard, router, metrics);
                         } else {
                             ch.pipeline().addLast("http1-codec", new HttpServerCodec());
-                            ch.pipeline().addLast("http1-aggregate", new HttpObjectAggregator(config.maxRequestBytes()));
-                            ch.pipeline().addLast("dispatch", new HttpRequestDispatcher(
-                                    businessExecutor, securityGuard, router, "http"));
+                            ch.pipeline()
+                                    .addLast("http1-aggregate", new HttpObjectAggregator(config.maxRequestBytes()));
+                            ch.pipeline()
+                                    .addLast(
+                                            "dispatch",
+                                            new HttpRequestDispatcher(businessExecutor, securityGuard, router, "http"));
                         }
                     }
                 });
-        return bootstrap.bind(new InetSocketAddress(config.host(), config.tcpPort())).sync().channel();
+        return bootstrap
+                .bind(new InetSocketAddress(config.host(), config.tcpPort()))
+                .sync()
+                .channel();
     }
 }

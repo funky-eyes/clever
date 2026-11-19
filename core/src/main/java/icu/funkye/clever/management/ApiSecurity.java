@@ -7,6 +7,7 @@ import icu.funkye.clever.auth.AuthenticationException;
 import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.routing.GatewayHandler;
 import icu.funkye.clever.routing.GatewayResponse;
+
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
 
@@ -19,8 +20,11 @@ public final class ApiSecurity {
     public static GatewayHandler authenticated(AuthService auth, GatewayHandler delegate) {
         return request -> {
             Principal principal;
-            try { principal = auth.authenticate(request); }
-            catch (AuthenticationException e) { return unauthorized(e.getMessage()); }
+            try {
+                principal = auth.authenticate(request);
+            } catch (AuthenticationException e) {
+                return unauthorized(e.getMessage());
+            }
             if (!principal.authenticated()) return unauthorized("Authentication required");
             try {
                 return delegate.handle(request.withPrincipal(principal));
@@ -60,8 +64,15 @@ public final class ApiSecurity {
     }
 
     public static GatewayResponse unauthorized(String message) {
-        ObjectNode body = JSON.createObjectNode(); body.put("detail", message == null ? "Authentication required" : message);
-        return new GatewayResponse(401, Map.of("content-type", "application/json; charset=utf-8",
-                "www-authenticate", "Bearer realm=\"clever\""), body.toString().getBytes(StandardCharsets.UTF_8));
+        ObjectNode body = JSON.createObjectNode();
+        body.put("detail", message == null ? "Authentication required" : message);
+        return new GatewayResponse(
+                401,
+                Map.of(
+                        "content-type",
+                        "application/json; charset=utf-8",
+                        "www-authenticate",
+                        "Bearer realm=\"clever\""),
+                body.toString().getBytes(StandardCharsets.UTF_8));
     }
 }

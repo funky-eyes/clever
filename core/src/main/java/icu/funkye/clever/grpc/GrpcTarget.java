@@ -8,7 +8,8 @@ public record GrpcTarget(String host, int port) {
 
     public GrpcTarget {
         if (host == null || host.isBlank()) throw new IllegalArgumentException("gRPC target host is required");
-        if (port < 1 || port > 65535) throw new IllegalArgumentException("gRPC target port must be between 1 and 65535");
+        if (port < 1 || port > 65535)
+            throw new IllegalArgumentException("gRPC target port must be between 1 and 65535");
         host = canonicalHost(host);
     }
 
@@ -17,14 +18,17 @@ public record GrpcTarget(String host, int port) {
         String value = raw.trim();
         if (value.length() > MAX_TARGET_LENGTH) throw new IllegalArgumentException("target is too long");
         if (value.contains("://") || containsForbidden(value)) {
-            throw new IllegalArgumentException("gRPC target must be host:port without scheme, path, credentials, query, or fragment");
+            throw new IllegalArgumentException(
+                    "gRPC target must be host:port without scheme, path, credentials, query, or fragment");
         }
 
         String host;
         String portText;
         if (value.startsWith("[")) {
             int close = value.indexOf(']');
-            if (close <= 1 || close + 2 > value.length() || close + 1 >= value.length()
+            if (close <= 1
+                    || close + 2 > value.length()
+                    || close + 1 >= value.length()
                     || value.charAt(close + 1) != ':') {
                 throw new IllegalArgumentException("IPv6 gRPC targets must use [host]:port");
             }
@@ -44,8 +48,11 @@ public record GrpcTarget(String host, int port) {
             throw new IllegalArgumentException("gRPC target port must be numeric");
         }
         final int port;
-        try { port = Integer.parseInt(portText); }
-        catch (NumberFormatException e) { throw new IllegalArgumentException("gRPC target port is invalid", e); }
+        try {
+            port = Integer.parseInt(portText);
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException("gRPC target port is invalid", e);
+        }
         return new GrpcTarget(host, port);
     }
 

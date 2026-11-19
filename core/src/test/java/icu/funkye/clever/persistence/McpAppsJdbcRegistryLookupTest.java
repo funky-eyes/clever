@@ -1,12 +1,12 @@
 package icu.funkye.clever.persistence;
 
-import static org.assertj.core.api.Assertions.assertThat;
-
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import icu.funkye.clever.persistence.jdbc.JdbcRegistryStore;
 import icu.funkye.clever.registry.ResourceRecord;
 import icu.funkye.clever.security.SecretCipher;
+import org.junit.jupiter.api.Test;
+
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.Statement;
@@ -14,7 +14,8 @@ import java.util.Base64;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
 
 class McpAppsJdbcRegistryLookupTest {
     private static final String URI = "ui://weather/dashboard";
@@ -39,21 +40,25 @@ class McpAppsJdbcRegistryLookupTest {
 
             assertThat(store.findResourcesByUri(URI)).isEmpty();
             List<ResourceRecord> includingInactive = store.findResourcesByUri(URI, true);
-            assertThat(includingInactive).extracting(ResourceRecord::id)
+            assertThat(includingInactive)
+                    .extracting(ResourceRecord::id)
                     .containsExactly("resource-disabled-gateway", "resource-inactive");
             assertThat(includingInactive).allMatch(resource -> resource.uri().equals(URI));
         }
     }
 
     private static void createSchema(HikariDataSource dataSource) throws Exception {
-        try (Connection connection = dataSource.getConnection(); Statement statement = connection.createStatement()) {
-            statement.execute("""
+        try (Connection connection = dataSource.getConnection();
+                Statement statement = connection.createStatement()) {
+            statement.execute(
+                    """
                     CREATE TABLE clever_gateway (
                       id VARCHAR(64) PRIMARY KEY,
                       enabled BOOLEAN NOT NULL
                     )
                     """);
-            statement.execute("""
+            statement.execute(
+                    """
                     CREATE TABLE clever_resource (
                       id VARCHAR(64) PRIMARY KEY,
                       gateway_id VARCHAR(64) NOT NULL,
@@ -79,18 +84,20 @@ class McpAppsJdbcRegistryLookupTest {
 
     private static void insertGateway(HikariDataSource dataSource, String id, boolean enabled) throws Exception {
         try (Connection connection = dataSource.getConnection();
-             PreparedStatement statement = connection.prepareStatement(
-                     "INSERT INTO clever_gateway(id,enabled) VALUES (?,?)")) {
+                PreparedStatement statement =
+                        connection.prepareStatement("INSERT INTO clever_gateway(id,enabled) VALUES (?,?)")) {
             statement.setString(1, id);
             statement.setBoolean(2, enabled);
             assertThat(statement.executeUpdate()).isEqualTo(1);
         }
     }
 
-    private static void insertResource(HikariDataSource dataSource, String id, String gatewayId,
-                                       String uri, String uriHash, boolean enabled) throws Exception {
+    private static void insertResource(
+            HikariDataSource dataSource, String id, String gatewayId, String uri, String uriHash, boolean enabled)
+            throws Exception {
         try (Connection connection = dataSource.getConnection();
-             PreparedStatement statement = connection.prepareStatement("""
+                PreparedStatement statement = connection.prepareStatement(
+                        """
                      INSERT INTO clever_resource
                      (id,gateway_id,uri,uri_hash,name,description,mime_type,meta,enabled,visibility,
                       team_id,owner_id,created_at,updated_at,version)

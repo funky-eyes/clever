@@ -1,32 +1,40 @@
 package icu.funkye.clever.plugins.builtin;
 
-import static org.assertj.core.api.Assertions.assertThat;
-
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.plugins.ResourcePostFetchContext;
 import icu.funkye.clever.plugins.ResourcePreFetchContext;
-import java.util.Set;
 import org.junit.jupiter.api.Test;
+
+import java.util.Set;
+
+import static org.assertj.core.api.Assertions.assertThat;
 
 class FileTypeAllowlistPluginTest {
     @Test
     void preFetchDefersMissingExtensionButRejectsExplicitDisallowedExtension() {
         FileTypeAllowlistPlugin plugin = plugin(Set.of(), Set.of(".txt"));
 
-        assertThat(plugin.onResourcePreFetch(pre("https://docs.example/download")).allowed()).isTrue();
-        assertThat(plugin.onResourcePreFetch(pre("https://docs.example/file.exe")).allowed()).isFalse();
+        assertThat(plugin.onResourcePreFetch(pre("https://docs.example/download"))
+                        .allowed())
+                .isTrue();
+        assertThat(plugin.onResourcePreFetch(pre("https://docs.example/file.exe"))
+                        .allowed())
+                .isFalse();
     }
 
     @Test
     void defaultModePreservesOptionalExtensionEvidence() {
         FileTypeAllowlistPlugin plugin = plugin(Set.of(), Set.of(".txt"));
 
-        assertThat(plugin.onResourcePostFetch(post(content("https://docs.example/download", null))).allowed())
+        assertThat(plugin.onResourcePostFetch(post(content("https://docs.example/download", null)))
+                        .allowed())
                 .isTrue();
-        assertThat(plugin.onResourcePostFetch(post(content("https://docs.example/file.txt", null))).allowed())
+        assertThat(plugin.onResourcePostFetch(post(content("https://docs.example/file.txt", null)))
+                        .allowed())
                 .isTrue();
-        assertThat(plugin.onResourcePostFetch(post(content("https://docs.example/file.exe", null))).allowed())
+        assertThat(plugin.onResourcePostFetch(post(content("https://docs.example/file.exe", null)))
+                        .allowed())
                 .isFalse();
     }
 
@@ -34,9 +42,11 @@ class FileTypeAllowlistPluginTest {
     void strictModeRequiresConfiguredExtensionEvidence() {
         FileTypeAllowlistPlugin plugin = strictPlugin(Set.of(), Set.of(".txt"));
 
-        assertThat(plugin.onResourcePostFetch(post(content("https://docs.example/download", null))).allowed())
+        assertThat(plugin.onResourcePostFetch(post(content("https://docs.example/download", null)))
+                        .allowed())
                 .isFalse();
-        assertThat(plugin.onResourcePostFetch(post(content("https://docs.example/file.txt", null))).allowed())
+        assertThat(plugin.onResourcePostFetch(post(content("https://docs.example/file.txt", null)))
+                        .allowed())
                 .isTrue();
     }
 
@@ -47,20 +57,27 @@ class FileTypeAllowlistPluginTest {
         String encoded = "https://docs.example/file%2Etxt";
 
         assertThat(compatible.onResourcePreFetch(pre(encoded)).allowed()).isTrue();
-        assertThat(compatible.onResourcePostFetch(post(content(encoded, null))).allowed()).isTrue();
-        assertThat(strict.onResourcePostFetch(post(content(encoded, null))).allowed()).isFalse();
+        assertThat(compatible.onResourcePostFetch(post(content(encoded, null))).allowed())
+                .isTrue();
+        assertThat(strict.onResourcePostFetch(post(content(encoded, null))).allowed())
+                .isFalse();
     }
 
     @Test
     void compoundExtensionsMatchTheConfiguredSuffix() {
         FileTypeAllowlistPlugin plugin = plugin(Set.of(), Set.of(".tar.gz"));
 
-        assertThat(plugin.onResourcePreFetch(pre("https://docs.example/archive.tar.gz")).allowed()).isTrue();
-        assertThat(plugin.onResourcePostFetch(post(content("https://docs.example/archive.tar.gz", null))).allowed())
+        assertThat(plugin.onResourcePreFetch(pre("https://docs.example/archive.tar.gz"))
+                        .allowed())
                 .isTrue();
-        assertThat(plugin.onResourcePostFetch(post(content("https://docs.example/archive.gz", null))).allowed())
+        assertThat(plugin.onResourcePostFetch(post(content("https://docs.example/archive.tar.gz", null)))
+                        .allowed())
+                .isTrue();
+        assertThat(plugin.onResourcePostFetch(post(content("https://docs.example/archive.gz", null)))
+                        .allowed())
                 .isFalse();
-        assertThat(plugin.onResourcePostFetch(post(content("https://docs.example/archive.tar.gz.exe", null))).allowed())
+        assertThat(plugin.onResourcePostFetch(post(content("https://docs.example/archive.tar.gz.exe", null)))
+                        .allowed())
                 .isFalse();
     }
 
@@ -82,9 +99,11 @@ class FileTypeAllowlistPluginTest {
     void strictModeRequiresConfiguredMimeEvidence() {
         FileTypeAllowlistPlugin plugin = strictPlugin(Set.of("text/plain"), Set.of());
 
-        assertThat(plugin.onResourcePostFetch(post(content("https://docs.example/download", null))).allowed())
+        assertThat(plugin.onResourcePostFetch(post(content("https://docs.example/download", null)))
+                        .allowed())
                 .isFalse();
-        assertThat(plugin.onResourcePostFetch(post(content("https://docs.example/download", "text/plain"))).allowed())
+        assertThat(plugin.onResourcePostFetch(post(content("https://docs.example/download", "text/plain")))
+                        .allowed())
                 .isTrue();
     }
 
@@ -111,13 +130,17 @@ class FileTypeAllowlistPluginTest {
     void strictModeRequiresEveryConfiguredDimension() {
         FileTypeAllowlistPlugin plugin = strictPlugin(Set.of("text/plain"), Set.of(".txt"));
 
-        assertThat(plugin.onResourcePostFetch(post(content("https://docs.example/file.txt", null))).allowed())
+        assertThat(plugin.onResourcePostFetch(post(content("https://docs.example/file.txt", null)))
+                        .allowed())
                 .isFalse();
-        assertThat(plugin.onResourcePostFetch(post(content("https://docs.example/download", "text/plain"))).allowed())
+        assertThat(plugin.onResourcePostFetch(post(content("https://docs.example/download", "text/plain")))
+                        .allowed())
                 .isFalse();
-        assertThat(plugin.onResourcePostFetch(post(content("https://docs.example/file.txt", "application/json"))).allowed())
+        assertThat(plugin.onResourcePostFetch(post(content("https://docs.example/file.txt", "application/json")))
+                        .allowed())
                 .isFalse();
-        assertThat(plugin.onResourcePostFetch(post(content("https://docs.example/file.txt", "text/plain"))).allowed())
+        assertThat(plugin.onResourcePostFetch(post(content("https://docs.example/file.txt", "text/plain")))
+                        .allowed())
                 .isTrue();
     }
 
@@ -130,13 +153,13 @@ class FileTypeAllowlistPluginTest {
     }
 
     private static ResourcePreFetchContext pre(String uri) {
-        return new ResourcePreFetchContext(uri, JsonNodeFactory.instance.objectNode(),
-                null, "anonymous", Set.of(), Set.of(), "", "model");
+        return new ResourcePreFetchContext(
+                uri, JsonNodeFactory.instance.objectNode(), null, "anonymous", Set.of(), Set.of(), "", "model");
     }
 
     private static ResourcePostFetchContext post(ObjectNode content) {
-        return new ResourcePostFetchContext(content.path("uri").asText(), content,
-                null, "anonymous", Set.of(), Set.of(), "", "model");
+        return new ResourcePostFetchContext(
+                content.path("uri").asText(), content, null, "anonymous", Set.of(), Set.of(), "", "model");
     }
 
     private static ObjectNode content(String uri, String mimeType) {

@@ -18,7 +18,7 @@ import java.util.concurrent.TimeoutException;
 
 /** Shared bounded full-body transport for JDK HttpClient streaming-response call sites. */
 public final class BoundedHttpClient {
-    private BoundedHttpClient() { }
+    private BoundedHttpClient() {}
 
     public static HttpResponse<byte[]> send(HttpClient client, HttpRequest request, Duration deadline, int maxBytes)
             throws IOException, InterruptedException {
@@ -28,8 +28,8 @@ public final class BoundedHttpClient {
         if (deadline.isZero() || deadline.isNegative()) throw new IllegalArgumentException("deadline must be positive");
         if (maxBytes <= 0) throw new IllegalArgumentException("maxBytes must be positive");
 
-        CompletableFuture<HttpResponse<byte[]>> future = client.sendAsync(
-                request, ignored -> new LimitingSubscriber(maxBytes));
+        CompletableFuture<HttpResponse<byte[]>> future =
+                client.sendAsync(request, ignored -> new LimitingSubscriber(maxBytes));
         try {
             return future.get(deadline.toNanos(), TimeUnit.NANOSECONDS);
         } catch (TimeoutException timeout) {

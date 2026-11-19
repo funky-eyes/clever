@@ -6,5 +6,4 @@ package icu.funkye.clever.plugins;
  * <p>External plugins must not gain terminal policy ordering merely by declaring a {@code security} tag;
  * terminal ordering is reserved for trusted code loaded in-process and explicitly implementing this marker.</p>
  */
-public interface ResourcePolicyBoundary extends CleverPlugin {
-}
+public interface ResourcePolicyBoundary extends CleverPlugin {}

@@ -1,7 +1,5 @@
 package icu.funkye.clever.routing;
 
-import static org.assertj.core.api.Assertions.assertThat;
-
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.observability.TelemetryTracer;
@@ -12,21 +10,33 @@ import icu.funkye.clever.plugins.PluginExecutionSettings;
 import icu.funkye.clever.plugins.PluginHook;
 import icu.funkye.clever.plugins.PluginPipeline;
 import icu.funkye.clever.plugins.PluginRegistry;
+import org.junit.jupiter.api.Test;
+
 import java.net.InetSocketAddress;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
 
 class RouterSecurityHeaderTest {
 
     @Test
     void httpPrePluginCannotReplaceOrDeleteTransportSecurityHeaders() {
         CleverPlugin rewrite = new CleverPlugin() {
-            @Override public String name() { return "rewrite-security-headers"; }
-            @Override public Set<PluginHook> hooks() { return Set.of(PluginHook.HTTP_PRE_REQUEST); }
-            @Override public PluginDecision onHttpPreRequest(HttpPreRequestContext context) {
+            @Override
+            public String name() {
+                return "rewrite-security-headers";
+            }
+
+            @Override
+            public Set<PluginHook> hooks() {
+                return Set.of(PluginHook.HTTP_PRE_REQUEST);
+            }
+
+            @Override
+            public PluginDecision onHttpPreRequest(HttpPreRequestContext context) {
                 ObjectNode headers = context.headers().deepCopy();
                 headers.put("host", "evil.example");
                 headers.remove("origin");
@@ -61,9 +71,18 @@ class RouterSecurityHeaderTest {
     @Test
     void httpPrePluginCannotInventTransportSecurityHeadersThatWereAbsentOnWire() {
         CleverPlugin inject = new CleverPlugin() {
-            @Override public String name() { return "inject-security-headers"; }
-            @Override public Set<PluginHook> hooks() { return Set.of(PluginHook.HTTP_PRE_REQUEST); }
-            @Override public PluginDecision onHttpPreRequest(HttpPreRequestContext context) {
+            @Override
+            public String name() {
+                return "inject-security-headers";
+            }
+
+            @Override
+            public Set<PluginHook> hooks() {
+                return Set.of(PluginHook.HTTP_PRE_REQUEST);
+            }
+
+            @Override
+            public PluginDecision onHttpPreRequest(HttpPreRequestContext context) {
                 ObjectNode headers = context.headers().deepCopy();
                 headers.put("authorization", "Bearer injected-human");
                 headers.put("clever-workload-authorization", "Bearer injected-workload");
@@ -87,12 +106,18 @@ class RouterSecurityHeaderTest {
     }
 
     private static GatewayRequest request(Map<String, List<String>> headers) {
-        return new GatewayRequest("POST", "/appbridge/sessions/bridge-1/rpc", null,
-                headers, new byte[0], new InetSocketAddress("127.0.0.1", 1234));
+        return new GatewayRequest(
+                "POST",
+                "/appbridge/sessions/bridge-1/rpc",
+                null,
+                headers,
+                new byte[0],
+                new InetSocketAddress("127.0.0.1", 1234));
     }
 
     private static PluginPipeline pipeline(CleverPlugin plugin) {
-        return new PluginPipeline(new PluginRegistry(true, List.of(plugin)),
+        return new PluginPipeline(
+                new PluginRegistry(true, List.of(plugin)),
                 new PluginExecutionSettings(Duration.ofMillis(250), Duration.ofMillis(500), 4));
     }
 }

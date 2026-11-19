@@ -1,5 +1,9 @@
 # Clever 배포 및 사용 가이드
 
+## 설정 파일
+
+`conf/clever.properties.example`을 `conf/clever.properties`로 복사하고 `clever.jwt.secret`, `clever.bootstrap.admin.username`, `clever.bootstrap.admin.password` 등을 설정합니다. JAR를 직접 실행할 때는 작업 디렉터리의 `application.properties`를 사용할 수 있습니다. `CLEVER_CONFIG_FILE`로 다른 파일을 지정할 수 있습니다. `CLEVER_JWT_SECRET` 등의 환경 변수가 파일 설정보다 우선하며, 마지막으로 기본값이 적용됩니다. 비밀 정보가 포함된 파일의 권한을 보호하세요. 기존 `conf/clever.env`도 지원합니다.
+
 [English](../en-US/README.md) | [简体中文](../zh-CN/README.md) | [繁體中文](../zh-TW/README.md) | [日本語](../ja-JP/README.md) | [한국어](../ko-KR/README.md)
 
 Clever는 Java/GraalVM 데이터 플레인과 JDBC 기반 제어 플레인을 사용하는 MCP 게이트웨이입니다. JVM 및 AOT(Native Image) 배포 패키지는 동일한 디렉터리 구조와 운영 스크립트를 공유합니다.
@@ -8,8 +12,10 @@ Clever는 Java/GraalVM 데이터 플레인과 JDBC 기반 제어 플레인을 �
 
 | Runtime | Package | Notes |
 | --- | --- | --- |
-| JVM | `clever-0.3.41-jvm-linux-amd64.tar.gz` | 호환되는 Java 25 런타임이 필요합니다(빌드 검증에는 GraalVM JDK 25 사용). JDK는 패키지에 포함되지 않습니다. |
-| AOT | `clever-0.3.41-aot-linux-amd64.tar.gz` | Java 없이 실행되는 Linux amd64 네이티브 바이너리입니다. 호환되는 시스템 라이브러리와 별도의 Native Image 릴리스 검증이 필요합니다. |
+| JVM | `clever-0.3.42-jvm-linux-amd64.tar.gz` | 호환되는 Java 25 런타임이 필요합니다(빌드 검증에는 GraalVM JDK 25 사용). JDK는 패키지에 포함되지 않습니다. |
+| AOT | `clever-0.3.42-aot-linux-amd64.tar.gz` | Java 없이 실행되는 Linux amd64 네이티브 바이너리입니다. 호환되는 시스템 라이브러리와 별도의 Native Image 릴리스 검증이 필요합니다. |
+
+JVM 패키지에는 PostgreSQL과 개발용 H2가 포함되며, MySQL을 사용하려면 별도로 구한 Connector/J를 `libs/`에 넣어야 합니다. Native는 PostgreSQL만 지원합니다. Connector/J를 네이티브 실행 파일에 재배포할 권한이 확인되지 않았고 H2도 PostgreSQL 전용 배포 범위에 포함되지 않기 때문입니다. 이는 배포 범위의 선택이며 GraalVM의 제약이 아닙니다. 두 설치 패키지는 PostgreSQL 및 보안 기본값과 설정 파일·환경 변수 우선순위가 같으며, Native 실행 파일을 직접 실행할 때는 PostgreSQL을 명시적으로 설정해야 합니다.
 
 > 현재는 후보 배포 형식입니다. JVM RC 통과는 Native GA 또는 공개 배포 승인을 의미하지 않습니다. 공식 공개 전에 프로젝트에서 승인한 LICENSE와 NOTICE가 필요합니다.
 
@@ -18,7 +24,7 @@ Clever는 Java/GraalVM 데이터 플레인과 JDBC 기반 제어 플레인을 �
 운영체제 및 런타임에 맞는 검증된 아카이브를 내려받습니다. Native 버전을 사용하려면 다음 명령의 `jvm`을 `aot`로 변경하세요.
 
 ```bash
-VERSION=0.3.41
+VERSION=0.3.42
 tar -xzf "clever-$VERSION-jvm-linux-amd64.tar.gz"
 cd "clever-$VERSION-jvm-linux-amd64"
 ./bin/clever run

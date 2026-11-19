@@ -1,11 +1,11 @@
 package icu.funkye.clever.routing;
 
-import static org.assertj.core.api.Assertions.assertThat;
-
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
+import org.junit.jupiter.api.Test;
+
 import java.util.Map;
 
-import org.junit.jupiter.api.Test;
+import static org.assertj.core.api.Assertions.assertThat;
 
 class RouterTest {
     @Test
@@ -25,7 +25,6 @@ class RouterTest {
         assertThat(match.pathParams()).containsEntry("root_uri", "file:///safe/a");
     }
 
-
     @Test
     void metricsUseRegisteredRouteTemplateInsteadOfConcretePath() throws Exception {
         PlatformRuntimeMetrics metrics = new PlatformRuntimeMetrics();
@@ -33,8 +32,9 @@ class RouterTest {
         router.get("/gateways/{id}", request -> GatewayResponse.empty(200));
         RouteMatch match = router.lookup("GET", "/gateways/secret-gateway-id");
 
-        match.handler().handle(new GatewayRequest("GET", "/gateways/secret-gateway-id", "", Map.of(),
-                new byte[0], null, match.pathParams()));
+        match.handler()
+                .handle(new GatewayRequest(
+                        "GET", "/gateways/secret-gateway-id", "", Map.of(), new byte[0], null, match.pathParams()));
 
         String exposition = metrics.prometheus();
         assertThat(exposition).contains("route=\"/gateways/{id}\"");

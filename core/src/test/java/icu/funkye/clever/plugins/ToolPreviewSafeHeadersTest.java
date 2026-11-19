@@ -1,11 +1,12 @@
 package icu.funkye.clever.plugins;
 
-import static org.assertj.core.api.Assertions.assertThat;
-
 import icu.funkye.clever.routing.GatewayRequest;
+import org.junit.jupiter.api.Test;
+
 import java.util.List;
 import java.util.Map;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
 
 class ToolPreviewSafeHeadersTest {
     @Test
@@ -20,11 +21,11 @@ class ToolPreviewSafeHeadersTest {
                 "X-Trace-Secret", List.of("hidden"),
                 "traceparent", List.of("00-0123456789abcdef0123456789abcdef-0123456789abcdef-01")));
         Map<String, String> safe = ToolPreviewSafeHeaders.fromRequest(request);
-        assertThat(safe).hasSize(3)
+        assertThat(safe)
+                .hasSize(3)
                 .containsEntry("x-custom-tenant", "tenant-a")
                 .containsEntry("x-request-id", "request-123")
-                .containsEntry("traceparent",
-                        "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01");
+                .containsEntry("traceparent", "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01");
         assertThat(safe).doesNotContainKeys("authorization", "cookie", "x-api-key", "x-trace-secret");
     }
 
@@ -47,8 +48,7 @@ class ToolPreviewSafeHeadersTest {
                 "x-custom-tenant", "x".repeat(200),
                 "traceparent", "invalid",
                 "x-context-forge-gateway-id", "private"));
-        assertThat(safe).containsOnlyKeys("x-request-id")
-                .containsEntry("x-request-id", "safe-123");
+        assertThat(safe).containsOnlyKeys("x-request-id").containsEntry("x-request-id", "safe-123");
         assertThat(ToolPreviewSafeHeaders.sanitize(null)).isEmpty();
     }
 

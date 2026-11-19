@@ -312,6 +312,32 @@ class DualDistributionTest(unittest.TestCase):
         self.assertEqual(failed.returncode, 2, failed.stderr)
         self.assertIn("libs must be a real", failed.stderr)
 
+    def test_properties_config_keeps_environment_and_defers_profile_defaults(self):
+        base = self.root / "properties install"
+        for folder in ("bin", "conf", "lib", "libs", "meta"):
+            (base / folder).mkdir(parents=True)
+        launcher = base / "bin/clever"
+        launcher.write_bytes((ROOT / "distribution/bin/clever").read_bytes())
+        launcher.chmod(0o755)
+        (base / "lib/clever-core.jar").write_bytes(self.jvm_file.read_bytes())
+        (base / "meta/runtime").write_text("jvm\n")
+        (base / "conf/clever.properties").write_text("clever.db.url=jdbc:mysql://db/test\n")
+        fakejava = self.root / "fake-java-properties"
+        fakejava.write_text('#!/bin/sh\n'
+                            'if [ "$1" = "-version" ]; then echo \'openjdk version "25.0.4"\' >&2; exit 0; fi\n'
+                            'printf "%s\\n" "$CLEVER_DISTRIBUTION_PROFILE" "${CLEVER_DB_URL-unset}"\n')
+        fakejava.chmod(0o755)
+        env = {**os.environ, "CLEVER_JAVA": str(fakejava)}
+        for key in ("CLEVER_DB_URL", "CLEVER_CONFIG_FILE", "CLEVER_MYSQL_DRIVER_JAR"):
+            env.pop(key, None)
+        result = subprocess.run([str(launcher), "run"], env=env, capture_output=True, text=True, timeout=8)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), ["jvm", "unset"])
+        env["CLEVER_DB_URL"] = "jdbc:override"
+        result = subprocess.run([str(launcher), "run"], env=env, capture_output=True, text=True, timeout=8)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), ["jvm", "jdbc:override"])
+
     def test_installed_launcher_defaults_to_postgresql_not_dev_h2(self):
         base = self.root / "postgres default install"
         for folder in ("bin", "conf", "lib", "libs", "meta"):
@@ -397,6 +423,31 @@ class DualDistributionTest(unittest.TestCase):
         for name in settings:
             self.assertEqual(observed.get(name), "false", name)
         self.assertEqual(observed.get("CLEVER_AUTH_REQUIRED"), "true")
+
+    def test_packaged_native_core_only_defaults_and_operator_opt_in(self):
+        base = self.root / "core-only native"
+        for folder in ("bin", "conf", "meta"):
+            (base / folder).mkdir(parents=True)
+        launcher = base / "bin/clever"
+        launcher.write_bytes((ROOT / "distribution/bin/clever").read_bytes())
+        launcher.chmod(0o755)
+        (base / "meta/runtime").write_text("aot\n")
+        flags = (
+            "CLEVER_OAUTH_DISCOVERY_ENABLED", "CLEVER_OAUTH_PROTECTED_RESOURCE_METADATA_ENABLED",
+            "CLEVER_DCR_ENABLED", "CLEVER_DCR_AUTO_REGISTER_ON_MISSING_CREDENTIALS",
+            "CLEVER_OIDC_JIT_PROVISIONING",
+        )
+        native = base / "bin/clever-server"
+        native.write_text("#!/bin/sh\n" + "\n".join("printenv " + flag for flag in flags) + "\n")
+        native.chmod(0o755)
+        env = {k: v for k, v in os.environ.items() if k not in flags}
+        result = subprocess.run([str(launcher), "run"], env=env, capture_output=True, text=True, timeout=8)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), ["false"] * len(flags))
+        env.update({flag: "true" for flag in flags})
+        result = subprocess.run([str(launcher), "run"], env=env, capture_output=True, text=True, timeout=8)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), ["true"] * len(flags))
 
     def test_packaged_jvm_core_only_scope_is_default_off_but_operator_opt_in_wins(self):
         # Direct source-JAR defaults remain unchanged; only the extracted JVM

@@ -2,6 +2,7 @@ package icu.funkye.clever.server;
 
 import icu.funkye.clever.routing.GatewayRequest;
 import io.netty.handler.codec.http.FullHttpRequest;
+
 import java.net.SocketAddress;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -19,7 +20,8 @@ final class NettyRequestAdapter {
             String name = entry.getKey().toLowerCase(Locale.ROOT);
             // Http2StreamFrameToHttpObjectCodec serializes pseudo-header/stream metadata into x-http2-* extension
             // headers. They are adapter internals, not application headers. Reserve the namespace on every TCP request
-            // so an HTTP/1 client cannot spoof transport metadata that an HTTP plugin or handler might accidentally trust.
+            // so an HTTP/1 client cannot spoof transport metadata that an HTTP plugin or handler might accidentally
+            // trust.
             if (!TransportHeaderPolicy.exposeToApplication(name)) return;
             headers.computeIfAbsent(name, ignored -> new ArrayList<>()).add(entry.getValue());
         });

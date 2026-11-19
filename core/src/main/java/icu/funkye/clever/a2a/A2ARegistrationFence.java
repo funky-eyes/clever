@@ -2,6 +2,7 @@ package icu.funkye.clever.a2a;
 
 import icu.funkye.clever.auth.PermissionPolicy;
 import icu.funkye.clever.auth.Principal;
+
 import java.util.Objects;
 
 /**
@@ -36,7 +37,7 @@ public final class A2ARegistrationFence {
                 && current.visibility() == resolved.visibility()
                 && Objects.equals(current.teamId(), resolved.teamId())
                 && Objects.equals(current.ownerId(), resolved.ownerId())
-                && PermissionPolicy.can(caller, "a2a.invoke",
-                        current.visibility(), current.teamId(), current.ownerId());
+                && PermissionPolicy.can(
+                        caller, "a2a.invoke", current.visibility(), current.teamId(), current.ownerId());
     }
 }

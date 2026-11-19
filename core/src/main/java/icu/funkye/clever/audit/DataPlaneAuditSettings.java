@@ -4,7 +4,9 @@ package icu.funkye.clever.audit;
 public record DataPlaneAuditSettings(boolean enabled) {
     public static DataPlaneAuditSettings fromSystem() {
         return new DataPlaneAuditSettings(parseBooleanSetting(
-                "CLEVER_DATA_PLANE_AUDIT_ENABLED", System.getenv("CLEVER_DATA_PLANE_AUDIT_ENABLED"), false));
+                "CLEVER_DATA_PLANE_AUDIT_ENABLED",
+                icu.funkye.clever.config.RuntimeSettings.getenv("CLEVER_DATA_PLANE_AUDIT_ENABLED"),
+                false));
     }
 
     static boolean parseBooleanSetting(String name, String raw, boolean fallback) {

@@ -1,7 +1,5 @@
 package icu.funkye.clever.mcpapps;
 
-import static org.assertj.core.api.Assertions.assertThat;
-
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -14,6 +12,8 @@ import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.servers.ServerRecord;
 import icu.funkye.clever.servers.ServerStore;
+import org.junit.jupiter.api.Test;
+
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -22,7 +22,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
 
 class AppBridgePermissionClosureTest {
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -36,11 +37,13 @@ class AppBridgePermissionClosureTest {
 
         fixture.scoped.resourceVisible = false;
 
-        GatewayResponse ping = fixture.api.rpcAuthorized(rpc(appId, principal,
-                "{\"jsonrpc\":\"2.0\",\"id\":\"p\",\"method\":\"ping\",\"params\":{}}"));
+        GatewayResponse ping = fixture.api.rpcAuthorized(
+                rpc(appId, principal, "{\"jsonrpc\":\"2.0\",\"id\":\"p\",\"method\":\"ping\",\"params\":{}}"));
         assertThat(ping.status()).isEqualTo(404);
 
-        GatewayResponse tool = fixture.api.rpcAuthorized(rpc(appId, principal,
+        GatewayResponse tool = fixture.api.rpcAuthorized(rpc(
+                appId,
+                principal,
                 "{\"jsonrpc\":\"2.0\",\"id\":\"t\",\"method\":\"tools/call\","
                         + "\"params\":{\"name\":\"helper\",\"arguments\":{}}}"));
         assertThat(tool.status()).isEqualTo(404);
@@ -55,11 +58,13 @@ class AppBridgePermissionClosureTest {
 
         fixture.scoped.resourcePolicyDenied = true;
 
-        GatewayResponse ping = fixture.api.rpcAuthorized(rpc(appId, principal,
-                "{\"jsonrpc\":\"2.0\",\"id\":\"p\",\"method\":\"ping\",\"params\":{}}"));
+        GatewayResponse ping = fixture.api.rpcAuthorized(
+                rpc(appId, principal, "{\"jsonrpc\":\"2.0\",\"id\":\"p\",\"method\":\"ping\",\"params\":{}}"));
         assertThat(ping.status()).isEqualTo(404);
 
-        GatewayResponse tool = fixture.api.rpcAuthorized(rpc(appId, principal,
+        GatewayResponse tool = fixture.api.rpcAuthorized(rpc(
+                appId,
+                principal,
                 "{\"jsonrpc\":\"2.0\",\"id\":\"t\",\"method\":\"tools/call\","
                         + "\"params\":{\"name\":\"helper\",\"arguments\":{}}}"));
         assertThat(tool.status()).isEqualTo(404);
@@ -74,10 +79,14 @@ class AppBridgePermissionClosureTest {
         String appId = fixture.createInitialized(allowed);
         Principal revoked = principal(Set.of("tools.execute", "tools.read", "servers.use"));
 
-        GatewayResponse known = fixture.api.rpcAuthorized(rpc(appId, revoked,
+        GatewayResponse known = fixture.api.rpcAuthorized(rpc(
+                appId,
+                revoked,
                 "{\"jsonrpc\":\"2.0\",\"id\":\"t\",\"method\":\"tools/call\","
                         + "\"params\":{\"name\":\"helper\",\"arguments\":{}}}"));
-        GatewayResponse unknown = fixture.api.rpcAuthorized(rpc("not-a-real-session", revoked,
+        GatewayResponse unknown = fixture.api.rpcAuthorized(rpc(
+                "not-a-real-session",
+                revoked,
                 "{\"jsonrpc\":\"2.0\",\"id\":\"t\",\"method\":\"tools/call\","
                         + "\"params\":{\"name\":\"helper\",\"arguments\":{}}}"));
 
@@ -95,10 +104,14 @@ class AppBridgePermissionClosureTest {
         String appId = fixture.createInitialized(allowed);
         Principal revoked = principal(Set.of("resources.read", "tools.execute", "servers.use"));
 
-        GatewayResponse known = fixture.api.rpcAuthorized(rpc(appId, revoked,
+        GatewayResponse known = fixture.api.rpcAuthorized(rpc(
+                appId,
+                revoked,
                 "{\"jsonrpc\":\"2.0\",\"id\":\"t\",\"method\":\"tools/call\","
                         + "\"params\":{\"name\":\"helper\",\"arguments\":{}}}"));
-        GatewayResponse unknown = fixture.api.rpcAuthorized(rpc("not-a-real-session", revoked,
+        GatewayResponse unknown = fixture.api.rpcAuthorized(rpc(
+                "not-a-real-session",
+                revoked,
                 "{\"jsonrpc\":\"2.0\",\"id\":\"t\",\"method\":\"tools/call\","
                         + "\"params\":{\"name\":\"helper\",\"arguments\":{}}}"));
 
@@ -117,20 +130,23 @@ class AppBridgePermissionClosureTest {
 
         fixture.scoped.mimeType = "text/plain";
 
-        GatewayResponse ping = fixture.api.rpcAuthorized(rpc(appId, principal,
-                "{\"jsonrpc\":\"2.0\",\"id\":\"p\",\"method\":\"ping\",\"params\":{}}"));
+        GatewayResponse ping = fixture.api.rpcAuthorized(
+                rpc(appId, principal, "{\"jsonrpc\":\"2.0\",\"id\":\"p\",\"method\":\"ping\",\"params\":{}}"));
         assertThat(ping.status()).isEqualTo(404);
     }
 
     private static Fixture fixture() {
         McpAppsPolicy policy = new McpAppsPolicy(true);
         InMemorySessionStore sessions = new InMemorySessionStore();
-        AppBridgeSessionService sessionService = new AppBridgeSessionService(
-                policy, sessions, Duration.ofMinutes(15));
+        AppBridgeSessionService sessionService = new AppBridgeSessionService(policy, sessions, Duration.ofMinutes(15));
         RecordingScopedService scoped = new RecordingScopedService();
         AppBridgeApi api = new AppBridgeApi(
-                TestAuthFactory.unauthenticatedOnly(), serverStore(), policy, sessionService,
-                ignored -> scoped, () -> NOW);
+                TestAuthFactory.unauthenticatedOnly(),
+                serverStore(),
+                policy,
+                sessionService,
+                ignored -> scoped,
+                () -> NOW);
         return new Fixture(api, scoped);
     }
 
@@ -139,17 +155,48 @@ class AppBridgePermissionClosureTest {
     }
 
     private static ServerStore serverStore() {
-        ServerRecord server = new ServerRecord("server-1", "app-server", null, null, List.of(), true,
-                Visibility.PUBLIC, null, "bootstrap", Set.of("tool-1"), Set.of("resource-1"), Set.of(), Set.of(),
-                1, 1, 1);
+        ServerRecord server = new ServerRecord(
+                "server-1",
+                "app-server",
+                null,
+                null,
+                List.of(),
+                true,
+                Visibility.PUBLIC,
+                null,
+                "bootstrap",
+                Set.of("tool-1"),
+                Set.of("resource-1"),
+                Set.of(),
+                Set.of(),
+                1,
+                1,
+                1);
         return new ServerStore() {
-            @Override public List<ServerRecord> list() { return List.of(server); }
-            @Override public Optional<ServerRecord> get(String id) {
+            @Override
+            public List<ServerRecord> list() {
+                return List.of(server);
+            }
+
+            @Override
+            public Optional<ServerRecord> get(String id) {
                 return server.id().equals(id) ? Optional.of(server) : Optional.empty();
             }
-            @Override public ServerRecord create(ServerRecord value) { throw new UnsupportedOperationException(); }
-            @Override public ServerRecord update(ServerRecord value) { throw new UnsupportedOperationException(); }
-            @Override public boolean delete(String id) { return false; }
+
+            @Override
+            public ServerRecord create(ServerRecord value) {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
+            public ServerRecord update(ServerRecord value) {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
+            public boolean delete(String id) {
+                return false;
+            }
         };
     }
 
@@ -159,15 +206,19 @@ class AppBridgePermissionClosureTest {
     }
 
     private static GatewayRequest rpc(String appId, Principal principal, String body) {
-        return request("/appbridge/sessions/" + appId + "/rpc", "host-1", body,
-                Map.of("id", appId), principal);
+        return request("/appbridge/sessions/" + appId + "/rpc", "host-1", body, Map.of("id", appId), principal);
     }
 
-    private static GatewayRequest request(String path, String hostSessionId, String body,
-                                          Map<String, String> pathParams, Principal principal) {
-        return new GatewayRequest("POST", path, null,
-                Map.of("Mcp-Session-Id", List.of(hostSessionId)),
-                body.getBytes(StandardCharsets.UTF_8), new InetSocketAddress("127.0.0.1", 1234), pathParams)
+    private static GatewayRequest request(
+            String path, String hostSessionId, String body, Map<String, String> pathParams, Principal principal) {
+        return new GatewayRequest(
+                        "POST",
+                        path,
+                        null,
+                        Map.of("Mcp-Session-Id", List.of(hostSessionId)),
+                        body.getBytes(StandardCharsets.UTF_8),
+                        new InetSocketAddress("127.0.0.1", 1234),
+                        pathParams)
                 .withPrincipal(principal);
     }
 
@@ -176,15 +227,17 @@ class AppBridgePermissionClosureTest {
             GatewayResponse created = api.createAuthorized(createRequest(principal));
             assertThat(created.status()).isEqualTo(201);
             String id = JSON.readTree(created.body()).path("appSessionId").asText();
-            GatewayResponse initialize = api.rpcAuthorized(rpc(id, principal,
+            GatewayResponse initialize = api.rpcAuthorized(rpc(
+                    id,
+                    principal,
                     "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ui/initialize\",\"params\":{"
                             + "\"protocolVersion\":\"2026-01-26\","
                             + "\"appInfo\":{\"name\":\"test-view\",\"version\":\"1.0.0\"},"
                             + "\"appCapabilities\":{}}}"));
             assertThat(initialize.status()).isEqualTo(200);
             assertThat(JSON.readTree(initialize.body()).has("result")).isTrue();
-            GatewayResponse initialized = api.rpcAuthorized(rpc(id, principal,
-                    "{\"jsonrpc\":\"2.0\",\"method\":\"ui/notifications/initialized\",\"params\":{}}"));
+            GatewayResponse initialized = api.rpcAuthorized(rpc(
+                    id, principal, "{\"jsonrpc\":\"2.0\",\"method\":\"ui/notifications/initialized\",\"params\":{}}"));
             assertThat(initialized.status()).isEqualTo(202);
             return id;
         }
@@ -263,18 +316,24 @@ class AppBridgePermissionClosureTest {
         public synchronized Optional<AppBridgeSession> findActive(
                 String id, String principalSubject, String mcpSessionId, long now) {
             AppBridgeSession session = values.get(id);
-            if (session == null || session.expiresAt() <= now
+            if (session == null
+                    || session.expiresAt() <= now
                     || !session.principalSubject().equals(principalSubject)
                     || !session.mcpSessionId().equals(mcpSessionId)) return Optional.empty();
             return Optional.of(session);
         }
 
         @Override
-        public synchronized boolean transitionLifecycle(String id, String principalSubject, String mcpSessionId,
-                                                        AppBridgeLifecycleState expected,
-                                                        AppBridgeLifecycleState target, long now) {
+        public synchronized boolean transitionLifecycle(
+                String id,
+                String principalSubject,
+                String mcpSessionId,
+                AppBridgeLifecycleState expected,
+                AppBridgeLifecycleState target,
+                long now) {
             AppBridgeSession session = values.get(id);
-            if (session == null || session.expiresAt() <= now
+            if (session == null
+                    || session.expiresAt() <= now
                     || !session.principalSubject().equals(principalSubject)
                     || !session.mcpSessionId().equals(mcpSessionId)
                     || session.lifecycleState() != expected) return false;
@@ -282,7 +341,14 @@ class AppBridgePermissionClosureTest {
             return true;
         }
 
-        @Override public boolean deleteOwned(String id, String principalSubject) { return false; }
-        @Override public int deleteExpired(long now, int limit) { return 0; }
+        @Override
+        public boolean deleteOwned(String id, String principalSubject) {
+            return false;
+        }
+
+        @Override
+        public int deleteExpired(long now, int limit) {
+            return 0;
+        }
     }
 }

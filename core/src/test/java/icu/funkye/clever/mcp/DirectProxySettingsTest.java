@@ -1,9 +1,9 @@
 package icu.funkye.clever.mcp;
 
+import org.junit.jupiter.api.Test;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-
-import org.junit.jupiter.api.Test;
 
 class DirectProxySettingsTest {
     @Test

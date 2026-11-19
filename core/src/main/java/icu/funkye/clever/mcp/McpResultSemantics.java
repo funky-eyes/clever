@@ -2,6 +2,7 @@ package icu.funkye.clever.mcp;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+
 import java.net.URI;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
@@ -12,13 +13,12 @@ import java.util.Set;
 /** Shared 2026-07-28 polymorphic-result and multi-round-trip request semantics. */
 public final class McpResultSemantics {
     public static final int MISSING_REQUIRED_CLIENT_CAPABILITY = -32021;
-    private static final Set<String> INPUT_REQUIRED_METHODS = Set.of(
-            "tools/call", "prompts/get", "resources/read");
-    private static final Set<String> EMBEDDED_INPUT_METHODS = Set.of(
-            "elicitation/create", "sampling/createMessage", "roots/list");
+    private static final Set<String> INPUT_REQUIRED_METHODS = Set.of("tools/call", "prompts/get", "resources/read");
+    private static final Set<String> EMBEDDED_INPUT_METHODS =
+            Set.of("elicitation/create", "sampling/createMessage", "roots/list");
     private static final Set<String> SAMPLING_CONTEXT_VALUES = Set.of("none", "thisServer", "allServers");
-    private static final Set<String> TASK_STATUSES = Set.of(
-            "working", "input_required", "completed", "failed", "cancelled");
+    private static final Set<String> TASK_STATUSES =
+            Set.of("working", "input_required", "completed", "failed", "cancelled");
     private static final String TASKS_EXTENSION_ID = "io.modelcontextprotocol/tasks";
     private static final long MAX_SAFE_INTEGER = 9_007_199_254_740_991L;
 
@@ -34,34 +34,36 @@ public final class McpResultSemantics {
         }
         JsonNode serverInfo = meta.get("io.modelcontextprotocol/serverInfo");
         if (serverInfo != null) {
-            validateImplementation(serverInfo,
-                    "MCP result _meta.io.modelcontextprotocol/serverInfo");
+            validateImplementation(serverInfo, "MCP result _meta.io.modelcontextprotocol/serverInfo");
         }
     }
 
     /** Enforce MCP 2026-07-28 cache hint shape for cacheable methods. */
     public static void validateCacheableResult(String method, JsonNode result) throws McpServiceException {
         if (!isCacheableMethod(method)
-                || result == null || !"complete".equals(result.path("resultType").asText())) return;
+                || result == null
+                || !"complete".equals(result.path("resultType").asText())) return;
         if (!result.isObject()) {
             throw new McpServiceException(-32603, "Upstream cacheable MCP result must be an object");
         }
         JsonNode ttlMs = result.get("ttlMs");
-        if (ttlMs == null || !ttlMs.isIntegralNumber() || ttlMs.bigIntegerValue().signum() < 0) {
-            throw new McpServiceException(-32603,
-                    "Upstream cacheable MCP result ttlMs must be a non-negative integer");
+        if (ttlMs == null
+                || !ttlMs.isIntegralNumber()
+                || ttlMs.bigIntegerValue().signum() < 0) {
+            throw new McpServiceException(-32603, "Upstream cacheable MCP result ttlMs must be a non-negative integer");
         }
         JsonNode cacheScope = result.get("cacheScope");
-        if (cacheScope == null || !cacheScope.isTextual()
+        if (cacheScope == null
+                || !cacheScope.isTextual()
                 || !("private".equals(cacheScope.asText()) || "public".equals(cacheScope.asText()))) {
-            throw new McpServiceException(-32603,
-                    "Upstream cacheable MCP result cacheScope must be private or public");
+            throw new McpServiceException(-32603, "Upstream cacheable MCP result cacheScope must be private or public");
         }
     }
 
     /** Validate required top-level fields for successful core 2026-07-28 results. */
     public static void validateCompleteResultShape(String method, JsonNode result) throws McpServiceException {
-        if (result == null || !result.isObject()
+        if (result == null
+                || !result.isObject()
                 || !"complete".equals(result.path("resultType").asText())) return;
         switch (method) {
             case "tools/list" -> {
@@ -151,8 +153,7 @@ public final class McpResultSemantics {
         }
         String expectedResultType = createResult ? "task" : "complete";
         if (!expectedResultType.equals(task.path("resultType").asText())) {
-            throw new McpServiceException(-32603,
-                    "Task result must use resultType=" + expectedResultType);
+            throw new McpServiceException(-32603, "Task result must use resultType=" + expectedResultType);
         }
 
         JsonNode taskId = task.get("taskId");
@@ -172,21 +173,19 @@ public final class McpResultSemantics {
         }
         if (!ttlMs.isNull()
                 && (!ttlMs.isIntegralNumber()
-                || !ttlMs.canConvertToLong()
-                || ttlMs.asLong() < 0
-                || ttlMs.asLong() > MAX_SAFE_INTEGER)) {
-            throw new McpServiceException(-32603,
-                    "Task ttlMs must be a non-negative safe integer or null");
+                        || !ttlMs.canConvertToLong()
+                        || ttlMs.asLong() < 0
+                        || ttlMs.asLong() > MAX_SAFE_INTEGER)) {
+            throw new McpServiceException(-32603, "Task ttlMs must be a non-negative safe integer or null");
         }
 
         JsonNode pollIntervalMs = task.get("pollIntervalMs");
         if (pollIntervalMs != null
                 && (!pollIntervalMs.isIntegralNumber()
-                || !pollIntervalMs.canConvertToLong()
-                || pollIntervalMs.asLong() < 0
-                || pollIntervalMs.asLong() > MAX_SAFE_INTEGER)) {
-            throw new McpServiceException(-32603,
-                    "Task pollIntervalMs must be a non-negative safe integer");
+                        || !pollIntervalMs.canConvertToLong()
+                        || pollIntervalMs.asLong() < 0
+                        || pollIntervalMs.asLong() > MAX_SAFE_INTEGER)) {
+            throw new McpServiceException(-32603, "Task pollIntervalMs must be a non-negative safe integer");
         }
         JsonNode statusMessage = task.get("statusMessage");
         if (statusMessage != null && !statusMessage.isTextual()) {
@@ -202,28 +201,25 @@ public final class McpResultSemantics {
             case "completed" -> {
                 JsonNode completedResult = task.get("result");
                 if (completedResult == null || !completedResult.isObject()) {
-                    throw new McpServiceException(-32603,
-                            "completed task must include object result");
+                    throw new McpServiceException(-32603, "completed task must include object result");
                 }
                 JsonNode content = completedResult.get("content");
                 if (content == null || !content.isArray()) {
-                    throw new McpServiceException(-32603,
-                            "completed task result must contain tool content array");
+                    throw new McpServiceException(-32603, "completed task result must contain tool content array");
                 }
                 validateContentBlocks(content, "completed task result");
                 JsonNode isError = completedResult.get("isError");
                 if (isError != null && !isError.isBoolean()) {
-                    throw new McpServiceException(-32603,
-                            "completed task result isError must be boolean");
+                    throw new McpServiceException(-32603, "completed task result isError must be boolean");
                 }
             }
             case "failed" -> {
                 JsonNode error = task.get("error");
-                if (error == null || !error.isObject()
+                if (error == null
+                        || !error.isObject()
                         || !error.path("code").isIntegralNumber()
                         || !error.path("message").isTextual()) {
-                    throw new McpServiceException(-32603,
-                            "failed task must include a valid JSON-RPC error");
+                    throw new McpServiceException(-32603, "failed task must include a valid JSON-RPC error");
                 }
             }
             default -> {
@@ -253,11 +249,10 @@ public final class McpResultSemantics {
         validateCapabilityMap(capabilities, "experimental", false);
         validateCapabilityMap(capabilities, "extensions", true);
         JsonNode extensions = capabilities.get("extensions");
-        JsonNode tasks = extensions != null && extensions.isObject()
-                ? extensions.get(TASKS_EXTENSION_ID) : null;
+        JsonNode tasks = extensions != null && extensions.isObject() ? extensions.get(TASKS_EXTENSION_ID) : null;
         if (tasks != null && (!tasks.isObject() || !tasks.isEmpty())) {
-            throw invalidCompleteResult("server/discover",
-                    "capabilities.extensions." + TASKS_EXTENSION_ID + " must be an empty object");
+            throw invalidCompleteResult(
+                    "server/discover", "capabilities.extensions." + TASKS_EXTENSION_ID + " must be an empty object");
         }
     }
 
@@ -269,8 +264,7 @@ public final class McpResultSemantics {
         }
     }
 
-    private static void validateListChangedCapability(JsonNode capabilities, String field)
-            throws McpServiceException {
+    private static void validateListChangedCapability(JsonNode capabilities, String field) throws McpServiceException {
         JsonNode value = capabilities.get(field);
         if (value == null) return;
         if (!value.isObject()) {
@@ -290,12 +284,11 @@ public final class McpResultSemantics {
         while (entries.hasNext()) {
             Map.Entry<String, JsonNode> entry = entries.next();
             if (requirePrefix && !McpMetadataSemantics.validExtensionIdentifier(entry.getKey())) {
-                throw invalidCompleteResult("server/discover",
-                        "capabilities.extensions contains an invalid extension identifier");
+                throw invalidCompleteResult(
+                        "server/discover", "capabilities.extensions contains an invalid extension identifier");
             }
             if (entry.getValue() == null || !entry.getValue().isObject()) {
-                throw invalidCompleteResult("server/discover",
-                        "capabilities." + field + " values must be objects");
+                throw invalidCompleteResult("server/discover", "capabilities." + field + " values must be objects");
             }
         }
     }
@@ -322,11 +315,12 @@ public final class McpResultSemantics {
         }
         requireTextual(tool, "name", "MCP tool");
         JsonNode inputSchema = tool.get("inputSchema");
-        if (inputSchema == null || !inputSchema.isObject()
+        if (inputSchema == null
+                || !inputSchema.isObject()
                 || !inputSchema.path("type").isTextual()
                 || !"object".equals(inputSchema.path("type").asText())) {
-            throw invalidCompleteResult("tools/list",
-                    "tool inputSchema must be a JSON Schema object with root type=object");
+            throw invalidCompleteResult(
+                    "tools/list", "tool inputSchema must be a JSON Schema object with root type=object");
         }
         requireOptionalTextual(inputSchema, "$schema", "MCP tool inputSchema");
         JsonNode outputSchema = tool.get("outputSchema");
@@ -416,8 +410,7 @@ public final class McpResultSemantics {
             requireOptionalTextual(template, "title", "MCP resource template");
             requireOptionalTextual(template, "description", "MCP resource template");
             requireOptionalTextual(template, "mimeType", "MCP resource template");
-            validateAnnotations(template.get("annotations"),
-                    "MCP resource template annotations");
+            validateAnnotations(template.get("annotations"), "MCP resource template annotations");
             validateIcons(template, "MCP resource template");
             validateOptionalMeta(template);
         }
@@ -465,7 +458,8 @@ public final class McpResultSemantics {
                 throw new McpServiceException(-32603, "MCP prompt message must be an object");
             }
             JsonNode role = message.get("role");
-            if (role == null || !role.isTextual()
+            if (role == null
+                    || !role.isTextual()
                     || !("user".equals(role.asText()) || "assistant".equals(role.asText()))) {
                 throw new McpServiceException(-32603, "MCP prompt message role must be user or assistant");
             }
@@ -508,8 +502,7 @@ public final class McpResultSemantics {
                 validateIcons(content, context + " resource_link block");
                 JsonNode size = content.get("size");
                 if (size != null && !size.isIntegralNumber()) {
-                    throw new McpServiceException(-32603,
-                            context + " resource_link block size must be an integer");
+                    throw new McpServiceException(-32603, context + " resource_link block size must be an integer");
                 }
             }
             case "resource" -> {
@@ -519,13 +512,11 @@ public final class McpResultSemantics {
                 }
                 validateResourceContent(resource);
             }
-            default -> throw new McpServiceException(-32603,
-                    context + " block has unsupported type " + type.asText());
+            default -> throw new McpServiceException(-32603, context + " block has unsupported type " + type.asText());
         }
     }
 
-    public static void validateImplementation(JsonNode value, String context)
-            throws McpServiceException {
+    public static void validateImplementation(JsonNode value, String context) throws McpServiceException {
         if (value == null || !value.isObject()) {
             throw new McpServiceException(-32603, context + " must be an object");
         }
@@ -546,18 +537,15 @@ public final class McpResultSemantics {
             throw invalidCompleteResult("tools/list", "tool annotations must be an object");
         }
         requireOptionalTextual(annotations, "title", "MCP tool annotations");
-        for (String field : java.util.List.of(
-                "readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint")) {
+        for (String field : java.util.List.of("readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint")) {
             JsonNode value = annotations.get(field);
             if (value != null && !value.isBoolean()) {
-                throw invalidCompleteResult("tools/list",
-                        "tool annotations." + field + " must be boolean");
+                throw invalidCompleteResult("tools/list", "tool annotations." + field + " must be boolean");
             }
         }
     }
 
-    private static void validateAnnotations(JsonNode annotations, String context)
-            throws McpServiceException {
+    private static void validateAnnotations(JsonNode annotations, String context) throws McpServiceException {
         if (annotations == null) return;
         if (!annotations.isObject()) {
             throw new McpServiceException(-32603, context + " must be an object");
@@ -568,10 +556,8 @@ public final class McpResultSemantics {
                 throw new McpServiceException(-32603, context + ".audience must be an array");
             }
             for (JsonNode role : audience) {
-                if (!role.isTextual()
-                        || !("user".equals(role.asText()) || "assistant".equals(role.asText()))) {
-                    throw new McpServiceException(-32603,
-                            context + ".audience entries must be user or assistant");
+                if (!role.isTextual() || !("user".equals(role.asText()) || "assistant".equals(role.asText()))) {
+                    throw new McpServiceException(-32603, context + ".audience entries must be user or assistant");
                 }
             }
         }
@@ -580,8 +566,7 @@ public final class McpResultSemantics {
             if (!priority.isNumber()
                     || priority.decimalValue().compareTo(java.math.BigDecimal.ZERO) < 0
                     || priority.decimalValue().compareTo(java.math.BigDecimal.ONE) > 0) {
-                throw new McpServiceException(-32603,
-                        context + ".priority must be a number between 0 and 1");
+                throw new McpServiceException(-32603, context + ".priority must be a number between 0 and 1");
             }
         }
         requireOptionalTextual(annotations, "lastModified", context);
@@ -606,17 +591,14 @@ public final class McpResultSemantics {
                 }
                 for (JsonNode size : sizes) {
                     if (!size.isTextual()) {
-                        throw new McpServiceException(-32603,
-                                context + " icon sizes entries must be strings");
+                        throw new McpServiceException(-32603, context + " icon sizes entries must be strings");
                     }
                 }
             }
             JsonNode theme = icon.get("theme");
             if (theme != null
-                    && (!theme.isTextual()
-                    || !("light".equals(theme.asText()) || "dark".equals(theme.asText())))) {
-                throw new McpServiceException(-32603,
-                        context + " icon theme must be light or dark");
+                    && (!theme.isTextual() || !("light".equals(theme.asText()) || "dark".equals(theme.asText())))) {
+                throw new McpServiceException(-32603, context + " icon theme must be light or dark");
             }
         }
     }
@@ -658,8 +640,7 @@ public final class McpResultSemantics {
         }
     }
 
-    private static void validateEmptyTaskAcknowledgement(String method, JsonNode result)
-            throws McpServiceException {
+    private static void validateEmptyTaskAcknowledgement(String method, JsonNode result) throws McpServiceException {
         Iterator<String> fields = result.fieldNames();
         while (fields.hasNext()) {
             String field = fields.next();
@@ -696,8 +677,7 @@ public final class McpResultSemantics {
     }
 
     private static McpServiceException invalidCompleteResult(String method, String detail) {
-        return new McpServiceException(-32603,
-                "MCP result for " + method + " is invalid: " + detail);
+        return new McpServiceException(-32603, "MCP result for " + method + " is invalid: " + detail);
     }
 
     private static boolean isCacheableMethod(String method) {
@@ -710,7 +690,8 @@ public final class McpResultSemantics {
     }
 
     public static boolean isInputRequired(JsonNode result) {
-        return result != null && result.isObject()
+        return result != null
+                && result.isObject()
                 && "input_required".equals(result.path("resultType").asText());
     }
 
@@ -748,8 +729,7 @@ public final class McpResultSemantics {
         validateInputRequests(inputRequests, true);
     }
 
-    private static void validateInputRequests(JsonNode inputRequests, boolean taskContext)
-            throws McpServiceException {
+    private static void validateInputRequests(JsonNode inputRequests, boolean taskContext) throws McpServiceException {
         if (inputRequests == null || !inputRequests.isObject()) {
             throw inputRequestError(taskContext, "inputRequests must be an object");
         }
@@ -760,7 +740,8 @@ public final class McpResultSemantics {
                 throw inputRequestError(taskContext, "inputRequests entries must be request objects");
             }
             JsonNode embeddedMethod = request.get("method");
-            if (embeddedMethod == null || !embeddedMethod.isTextual()
+            if (embeddedMethod == null
+                    || !embeddedMethod.isTextual()
                     || !EMBEDDED_INPUT_METHODS.contains(embeddedMethod.asText())) {
                 throw inputRequestError(taskContext, "inputRequests contains an unsupported request method");
             }
@@ -772,8 +753,8 @@ public final class McpResultSemantics {
         }
     }
 
-    private static void validateEmbeddedInputRequest(
-            String method, JsonNode params, boolean taskContext) throws McpServiceException {
+    private static void validateEmbeddedInputRequest(String method, JsonNode params, boolean taskContext)
+            throws McpServiceException {
         switch (method) {
             case "roots/list" -> {
                 // The request has no required params. Preserve extension params, but any declared _meta
@@ -807,13 +788,15 @@ public final class McpResultSemantics {
 
         JsonNode includeContext = params.get("includeContext");
         if (includeContext != null
-                && (!includeContext.isTextual()
-                || !SAMPLING_CONTEXT_VALUES.contains(includeContext.asText()))) {
+                && (!includeContext.isTextual() || !SAMPLING_CONTEXT_VALUES.contains(includeContext.asText()))) {
             throw inputRequestError(taskContext, "sampling/createMessage includeContext is invalid");
         }
-        requireTypeIfPresent(params, "metadata", JsonNode::isObject, "an object", taskContext, "sampling/createMessage");
-        requireTypeIfPresent(params, "systemPrompt", JsonNode::isTextual, "a string", taskContext, "sampling/createMessage");
-        requireTypeIfPresent(params, "temperature", JsonNode::isNumber, "a number", taskContext, "sampling/createMessage");
+        requireTypeIfPresent(
+                params, "metadata", JsonNode::isObject, "an object", taskContext, "sampling/createMessage");
+        requireTypeIfPresent(
+                params, "systemPrompt", JsonNode::isTextual, "a string", taskContext, "sampling/createMessage");
+        requireTypeIfPresent(
+                params, "temperature", JsonNode::isNumber, "a number", taskContext, "sampling/createMessage");
 
         JsonNode modelPreferences = params.get("modelPreferences");
         if (modelPreferences != null) {
@@ -838,9 +821,9 @@ public final class McpResultSemantics {
             JsonNode mode = toolChoice.get("mode");
             if (mode != null
                     && (!mode.isTextual()
-                    || !(("auto".equals(mode.asText()))
-                    || "required".equals(mode.asText())
-                    || "none".equals(mode.asText())))) {
+                            || !(("auto".equals(mode.asText()))
+                                    || "required".equals(mode.asText())
+                                    || "none".equals(mode.asText())))) {
                 throw inputRequestError(taskContext, "sampling/createMessage toolChoice.mode is invalid");
             }
         }
@@ -858,14 +841,12 @@ public final class McpResultSemantics {
         }
     }
 
-    private static void validateSamplingMessage(JsonNode message, boolean taskContext)
-            throws McpServiceException {
+    private static void validateSamplingMessage(JsonNode message, boolean taskContext) throws McpServiceException {
         if (message == null || !message.isObject()) {
             throw inputRequestError(taskContext, "sampling/createMessage messages entries must be objects");
         }
         JsonNode role = message.get("role");
-        if (role == null || !role.isTextual()
-                || !("user".equals(role.asText()) || "assistant".equals(role.asText()))) {
+        if (role == null || !role.isTextual() || !("user".equals(role.asText()) || "assistant".equals(role.asText()))) {
             throw inputRequestError(taskContext, "sampling/createMessage message role must be user or assistant");
         }
         JsonNode meta = message.get("_meta");
@@ -883,8 +864,7 @@ public final class McpResultSemantics {
         }
     }
 
-    private static void validateSamplingContentBlock(JsonNode block, boolean taskContext)
-            throws McpServiceException {
+    private static void validateSamplingContentBlock(JsonNode block, boolean taskContext) throws McpServiceException {
         if (block == null || !block.isObject() || !block.path("type").isTextual()) {
             throw inputRequestError(taskContext, "sampling/createMessage content block type is required");
         }
@@ -901,20 +881,19 @@ public final class McpResultSemantics {
                 if (!block.path("id").isTextual()
                         || !block.path("name").isTextual()
                         || !block.path("input").isObject()) {
-                    throw inputRequestError(taskContext,
-                            "sampling/createMessage tool_use requires string id/name and object input");
+                    throw inputRequestError(
+                            taskContext, "sampling/createMessage tool_use requires string id/name and object input");
                 }
                 validateSamplingMeta(block.get("_meta"), taskContext, "tool_use");
             }
             case "tool_result" -> {
                 if (!block.path("toolUseId").isTextual()) {
-                    throw inputRequestError(taskContext,
-                            "sampling/createMessage tool_result requires string toolUseId");
+                    throw inputRequestError(
+                            taskContext, "sampling/createMessage tool_result requires string toolUseId");
                 }
                 JsonNode content = block.get("content");
                 if (content == null || !content.isArray()) {
-                    throw inputRequestError(taskContext,
-                            "sampling/createMessage tool_result content must be an array");
+                    throw inputRequestError(taskContext, "sampling/createMessage tool_result content must be an array");
                 }
                 try {
                     validateContentBlocks(content, "sampling/createMessage tool_result");
@@ -923,87 +902,77 @@ public final class McpResultSemantics {
                 }
                 JsonNode isError = block.get("isError");
                 if (isError != null && !isError.isBoolean()) {
-                    throw inputRequestError(taskContext,
-                            "sampling/createMessage tool_result isError must be boolean");
+                    throw inputRequestError(taskContext, "sampling/createMessage tool_result isError must be boolean");
                 }
                 validateSamplingMeta(block.get("_meta"), taskContext, "tool_result");
                 // structuredContent is intentionally unconstrained: the schema permits any JSON value.
             }
-            default -> throw inputRequestError(taskContext,
-                    "sampling/createMessage content block type is unsupported");
+            default -> throw inputRequestError(taskContext, "sampling/createMessage content block type is unsupported");
         }
     }
 
     private static void validateSamplingMeta(JsonNode meta, boolean taskContext, String context)
             throws McpServiceException {
         if (meta != null && !McpMetadataSemantics.validMetaObject(meta)) {
-            throw inputRequestError(taskContext,
-                    "sampling/createMessage " + context + " _meta is invalid");
+            throw inputRequestError(taskContext, "sampling/createMessage " + context + " _meta is invalid");
         }
     }
 
-    private static void validateModelPreferences(JsonNode preferences, boolean taskContext)
-            throws McpServiceException {
+    private static void validateModelPreferences(JsonNode preferences, boolean taskContext) throws McpServiceException {
         if (!preferences.isObject()) {
-            throw inputRequestError(taskContext,
-                    "sampling/createMessage modelPreferences must be an object");
+            throw inputRequestError(taskContext, "sampling/createMessage modelPreferences must be an object");
         }
         JsonNode hints = preferences.get("hints");
         if (hints != null) {
             if (!hints.isArray()) {
-                throw inputRequestError(taskContext,
-                        "sampling/createMessage modelPreferences.hints must be an array");
+                throw inputRequestError(taskContext, "sampling/createMessage modelPreferences.hints must be an array");
             }
             for (JsonNode hint : hints) {
                 if (hint == null || !hint.isObject()) {
-                    throw inputRequestError(taskContext,
-                            "sampling/createMessage modelPreferences.hints entries must be objects");
+                    throw inputRequestError(
+                            taskContext, "sampling/createMessage modelPreferences.hints entries must be objects");
                 }
                 JsonNode name = hint.get("name");
                 if (name != null && !name.isTextual()) {
-                    throw inputRequestError(taskContext,
-                            "sampling/createMessage modelPreferences hint name must be a string");
+                    throw inputRequestError(
+                            taskContext, "sampling/createMessage modelPreferences hint name must be a string");
                 }
             }
         }
-        for (String field : java.util.List.of(
-                "costPriority", "speedPriority", "intelligencePriority")) {
+        for (String field : java.util.List.of("costPriority", "speedPriority", "intelligencePriority")) {
             JsonNode value = preferences.get(field);
             if (value != null
                     && (!value.isNumber()
-                    || value.decimalValue().compareTo(java.math.BigDecimal.ZERO) < 0
-                    || value.decimalValue().compareTo(java.math.BigDecimal.ONE) > 0)) {
-                throw inputRequestError(taskContext,
-                        "sampling/createMessage modelPreferences." + field
-                                + " must be a number between 0 and 1");
+                            || value.decimalValue().compareTo(java.math.BigDecimal.ZERO) < 0
+                            || value.decimalValue().compareTo(java.math.BigDecimal.ONE) > 0)) {
+                throw inputRequestError(
+                        taskContext,
+                        "sampling/createMessage modelPreferences." + field + " must be a number between 0 and 1");
             }
         }
     }
 
-    private static void validateSamplingTool(JsonNode tool, boolean taskContext)
-            throws McpServiceException {
+    private static void validateSamplingTool(JsonNode tool, boolean taskContext) throws McpServiceException {
         if (tool == null || !tool.isObject() || !tool.path("name").isTextual()) {
-            throw inputRequestError(taskContext,
-                    "sampling/createMessage tools entries must be tool objects with string name");
+            throw inputRequestError(
+                    taskContext, "sampling/createMessage tools entries must be tool objects with string name");
         }
         JsonNode inputSchema = tool.get("inputSchema");
-        if (inputSchema == null || !inputSchema.isObject()
+        if (inputSchema == null
+                || !inputSchema.isObject()
                 || !"object".equals(inputSchema.path("type").asText())) {
-            throw inputRequestError(taskContext,
-                    "sampling/createMessage tool inputSchema must have root type=object");
+            throw inputRequestError(taskContext, "sampling/createMessage tool inputSchema must have root type=object");
         }
-        requireEmbeddedOptionalString(inputSchema, "$schema", taskContext,
-                "sampling/createMessage tool inputSchema");
+        requireEmbeddedOptionalString(inputSchema, "$schema", taskContext, "sampling/createMessage tool inputSchema");
         requireEmbeddedOptionalString(tool, "title", taskContext, "sampling/createMessage tool");
         requireEmbeddedOptionalString(tool, "description", taskContext, "sampling/createMessage tool");
         JsonNode outputSchema = tool.get("outputSchema");
         if (outputSchema != null) {
             if (!outputSchema.isObject()) {
-                throw inputRequestError(taskContext,
-                        "sampling/createMessage tool outputSchema must be an object");
+                throw inputRequestError(taskContext, "sampling/createMessage tool outputSchema must be an object");
             }
-            requireEmbeddedOptionalString(outputSchema, "$schema", taskContext,
-                    "sampling/createMessage tool outputSchema");
+            requireEmbeddedOptionalString(
+                    outputSchema, "$schema", taskContext, "sampling/createMessage tool outputSchema");
         }
         try {
             validateToolAnnotations(tool.get("annotations"));
@@ -1013,8 +982,8 @@ public final class McpResultSemantics {
             throw inputRequestError(taskContext, e.getMessage());
         }
         if (!McpHeaderCodec.validToolDefinition(tool)) {
-            throw inputRequestError(taskContext,
-                    "sampling/createMessage tool inputSchema contains invalid x-mcp-header metadata");
+            throw inputRequestError(
+                    taskContext, "sampling/createMessage tool inputSchema contains invalid x-mcp-header metadata");
         }
     }
 
@@ -1037,12 +1006,10 @@ public final class McpResultSemantics {
             try {
                 URI parsed = new URI(url.asText());
                 if (!parsed.isAbsolute()) {
-                    throw inputRequestError(taskContext,
-                            "elicitation/create url mode requires an absolute URI");
+                    throw inputRequestError(taskContext, "elicitation/create url mode requires an absolute URI");
                 }
             } catch (java.net.URISyntaxException e) {
-                throw inputRequestError(taskContext,
-                        "elicitation/create url mode requires a valid URI");
+                throw inputRequestError(taskContext, "elicitation/create url mode requires a valid URI");
             }
             return;
         }
@@ -1051,16 +1018,15 @@ public final class McpResultSemantics {
         }
 
         JsonNode requestedSchema = params.get("requestedSchema");
-        if (requestedSchema == null || !requestedSchema.isObject()
+        if (requestedSchema == null
+                || !requestedSchema.isObject()
                 || !"object".equals(requestedSchema.path("type").asText())
                 || !requestedSchema.path("properties").isObject()) {
-            throw inputRequestError(
-                    taskContext, "elicitation/create form mode requires an object requestedSchema");
+            throw inputRequestError(taskContext, "elicitation/create form mode requires an object requestedSchema");
         }
         JsonNode schemaUri = requestedSchema.get("$schema");
         if (schemaUri != null && !schemaUri.isTextual()) {
-            throw inputRequestError(taskContext,
-                    "elicitation/create requestedSchema.$schema must be a string");
+            throw inputRequestError(taskContext, "elicitation/create requestedSchema.$schema must be a string");
         }
 
         Iterator<Map.Entry<String, JsonNode>> properties =
@@ -1084,8 +1050,8 @@ public final class McpResultSemantics {
         }
     }
 
-    private static void validatePrimitiveElicitationSchema(
-            JsonNode schema, boolean taskContext, String propertyName) throws McpServiceException {
+    private static void validatePrimitiveElicitationSchema(JsonNode schema, boolean taskContext, String propertyName)
+            throws McpServiceException {
         String prefix = "elicitation/create property " + propertyName;
         if (schema == null || !schema.isObject() || !schema.path("type").isTextual()) {
             throw inputRequestError(taskContext, prefix + " must be a primitive schema object");
@@ -1107,19 +1073,21 @@ public final class McpResultSemantics {
                 }
             }
             case "array" -> validateElicitationArraySchema(schema, taskContext, prefix);
-            default -> throw inputRequestError(taskContext,
-                    prefix + " type must be string, number, integer, boolean, or array enum");
+            default ->
+                throw inputRequestError(
+                        taskContext, prefix + " type must be string, number, integer, boolean, or array enum");
         }
     }
 
-    private static void validateElicitationStringSchema(
-            JsonNode schema, boolean taskContext, String prefix) throws McpServiceException {
+    private static void validateElicitationStringSchema(JsonNode schema, boolean taskContext, String prefix)
+            throws McpServiceException {
         requireEmbeddedOptionalInteger(schema, "minLength", taskContext, prefix);
         requireEmbeddedOptionalInteger(schema, "maxLength", taskContext, prefix);
         JsonNode format = schema.get("format");
         if (format != null
                 && (!format.isTextual()
-                || !(java.util.Set.of("email", "uri", "date", "date-time").contains(format.asText())))) {
+                        || !(java.util.Set.of("email", "uri", "date", "date-time")
+                                .contains(format.asText())))) {
             throw inputRequestError(taskContext, prefix + " format is invalid");
         }
         JsonNode defaultValue = schema.get("default");
@@ -1131,8 +1099,8 @@ public final class McpResultSemantics {
         // are present: a type=string object can validly match StringSchema while carrying those extra fields.
     }
 
-    private static void validateElicitationArraySchema(
-            JsonNode schema, boolean taskContext, String prefix) throws McpServiceException {
+    private static void validateElicitationArraySchema(JsonNode schema, boolean taskContext, String prefix)
+            throws McpServiceException {
         requireEmbeddedOptionalInteger(schema, "minItems", taskContext, prefix);
         requireEmbeddedOptionalInteger(schema, "maxItems", taskContext, prefix);
         JsonNode defaultValue = schema.get("default");
@@ -1144,12 +1112,10 @@ public final class McpResultSemantics {
         }
         JsonNode values = items.get("enum");
         JsonNode titled = items.get("anyOf");
-        boolean untitledBranch = "string".equals(items.path("type").asText())
-                && isStringArray(values);
+        boolean untitledBranch = "string".equals(items.path("type").asText()) && isStringArray(values);
         boolean titledBranch = isTitledEnumEntries(titled);
         if (!untitledBranch && !titledBranch) {
-            throw inputRequestError(taskContext,
-                    prefix + " items must match enum/type=string or titled anyOf");
+            throw inputRequestError(taskContext, prefix + " items must match enum/type=string or titled anyOf");
         }
         // PrimitiveSchemaDefinition is an anyOf and schema objects remain open to extension fields.
         // Once one branch is valid, malformed fields belonging only to another branch are extension data,
@@ -1167,7 +1133,8 @@ public final class McpResultSemantics {
     private static boolean isTitledEnumEntries(JsonNode values) {
         if (values == null || !values.isArray()) return false;
         for (JsonNode option : values) {
-            if (option == null || !option.isObject()
+            if (option == null
+                    || !option.isObject()
                     || !option.path("const").isTextual()
                     || !option.path("title").isTextual()) {
                 return false;
@@ -1176,8 +1143,8 @@ public final class McpResultSemantics {
         return true;
     }
 
-    private static void validateStringArrayField(
-            JsonNode values, boolean taskContext, String prefix) throws McpServiceException {
+    private static void validateStringArrayField(JsonNode values, boolean taskContext, String prefix)
+            throws McpServiceException {
         if (values == null) return;
         if (!values.isArray()) {
             throw inputRequestError(taskContext, prefix + " must be an array");
@@ -1189,8 +1156,8 @@ public final class McpResultSemantics {
         }
     }
 
-    private static void requireEmbeddedOptionalString(
-            JsonNode object, String field, boolean taskContext, String prefix) throws McpServiceException {
+    private static void requireEmbeddedOptionalString(JsonNode object, String field, boolean taskContext, String prefix)
+            throws McpServiceException {
         JsonNode value = object.get(field);
         if (value != null && !value.isTextual()) {
             throw inputRequestError(taskContext, prefix + " " + field + " must be a string");
@@ -1205,8 +1172,8 @@ public final class McpResultSemantics {
         }
     }
 
-    private static void requireEmbeddedOptionalNumber(
-            JsonNode object, String field, boolean taskContext, String prefix) throws McpServiceException {
+    private static void requireEmbeddedOptionalNumber(JsonNode object, String field, boolean taskContext, String prefix)
+            throws McpServiceException {
         JsonNode value = object.get(field);
         if (value != null && !value.isNumber()) {
             throw inputRequestError(taskContext, prefix + " " + field + " must be a number");
@@ -1219,7 +1186,8 @@ public final class McpResultSemantics {
             java.util.function.Predicate<JsonNode> predicate,
             String expected,
             boolean taskContext,
-            String method) throws McpServiceException {
+            String method)
+            throws McpServiceException {
         JsonNode value = parent.get(field);
         if (value != null && !predicate.test(value)) {
             throw inputRequestError(taskContext, method + " " + field + " must be " + expected);
@@ -1239,28 +1207,28 @@ public final class McpResultSemantics {
      */
     public static void requireResultCapabilities(String method, JsonNode requestParams, JsonNode result)
             throws McpServiceException {
-        JsonNode capabilities = requestParams == null ? null
+        JsonNode capabilities = requestParams == null
+                ? null
                 : requestParams.path("_meta").path("io.modelcontextprotocol/clientCapabilities");
 
         if ("tools/call".equals(method)
-                && result != null && result.isObject()
+                && result != null
+                && result.isObject()
                 && "task".equals(result.path("resultType").asText())
                 && !tasksCapabilityDeclared(capabilities)) {
             ObjectNode data = com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode();
-            data.putObject("requiredCapabilities")
-                    .putObject("extensions")
-                    .putObject(TASKS_EXTENSION_ID);
+            data.putObject("requiredCapabilities").putObject("extensions").putObject(TASKS_EXTENSION_ID);
             throw new McpServiceException(
-                    MISSING_REQUIRED_CLIENT_CAPABILITY,
-                    "Client did not declare capabilities required by result",
-                    data);
+                    MISSING_REQUIRED_CLIENT_CAPABILITY, "Client did not declare capabilities required by result", data);
         }
 
         JsonNode inputRequests = null;
         if (isInputRequired(result)) {
             validateInputRequiredResult(method, result);
             inputRequests = result.get("inputRequests");
-        } else if ("tasks/get".equals(method) && result != null && result.isObject()
+        } else if ("tasks/get".equals(method)
+                && result != null
+                && result.isObject()
                 && "input_required".equals(result.path("status").asText())) {
             inputRequests = result.get("inputRequests");
             validateTaskInputRequests(inputRequests);
@@ -1314,16 +1282,21 @@ public final class McpResultSemantics {
 
     private static void requireElicitationCapability(JsonNode capabilities, JsonNode params, ObjectNode required) {
         JsonNode elicitation = capabilities == null ? null : capabilities.get("elicitation");
-        String mode = params != null && params.path("mode").isTextual() ? params.path("mode").asText() : "form";
+        String mode = params != null && params.path("mode").isTextual()
+                ? params.path("mode").asText()
+                : "form";
         if ("url".equals(mode)) {
-            if (elicitation == null || !elicitation.isObject() || !elicitation.path("url").isObject()) {
+            if (elicitation == null
+                    || !elicitation.isObject()
+                    || !elicitation.path("url").isObject()) {
                 required.withObject("elicitation").putObject("url");
             }
             return;
         }
 
         boolean bareFormDeclaration = elicitation != null && elicitation.isObject() && elicitation.isEmpty();
-        if (elicitation == null || !elicitation.isObject()
+        if (elicitation == null
+                || !elicitation.isObject()
                 || (!bareFormDeclaration && !elicitation.path("form").isObject())) {
             required.withObject("elicitation").putObject("form");
         }
@@ -1397,15 +1370,18 @@ public final class McpResultSemantics {
             JsonNode request = inputRequests.get(entry.getKey());
             if (request == null || !request.isObject()) continue;
 
-            String method = request.path("method").isTextual() ? request.path("method").asText() : "";
+            String method =
+                    request.path("method").isTextual() ? request.path("method").asText() : "";
             JsonNode response = entry.getValue();
-            boolean matches = switch (method) {
-                case "elicitation/create" -> matchesElicitResult(response);
-                case "roots/list" -> matchesRootsResult(response);
-                case "sampling/createMessage" -> matchesCreateMessageResult(response);
-                default -> throw new McpServiceException(
-                        -32603, "Upstream task has unsupported inputRequest method " + method);
-            };
+            boolean matches =
+                    switch (method) {
+                        case "elicitation/create" -> matchesElicitResult(response);
+                        case "roots/list" -> matchesRootsResult(response);
+                        case "sampling/createMessage" -> matchesCreateMessageResult(response);
+                        default ->
+                            throw new McpServiceException(
+                                    -32603, "Upstream task has unsupported inputRequest method " + method);
+                    };
             if (!matches) {
                 throw invalidTaskUpdate(
                         "inputResponses." + entry.getKey() + " does not match outstanding " + method + " request");
@@ -1415,8 +1391,7 @@ public final class McpResultSemantics {
         return filtered;
     }
 
-    private static void validateInputResponses(JsonNode inputResponses, boolean taskUpdate)
-            throws McpServiceException {
+    private static void validateInputResponses(JsonNode inputResponses, boolean taskUpdate) throws McpServiceException {
         if (!inputResponses.isObject()) {
             throw taskUpdate
                     ? invalidTaskUpdate("inputResponses must be an object")
@@ -1439,14 +1414,13 @@ public final class McpResultSemantics {
     }
 
     private static boolean matchesInputResponse(JsonNode response) {
-        return matchesElicitResult(response)
-                || matchesRootsResult(response)
-                || matchesCreateMessageResult(response);
+        return matchesElicitResult(response) || matchesRootsResult(response) || matchesCreateMessageResult(response);
     }
 
     private static boolean matchesElicitResult(JsonNode response) {
         JsonNode action = response.get("action");
-        if (action == null || !action.isTextual()
+        if (action == null
+                || !action.isTextual()
                 || !Set.of("accept", "decline", "cancel").contains(action.asText())) {
             return false;
         }
@@ -1485,8 +1459,10 @@ public final class McpResultSemantics {
         JsonNode model = response.get("model");
         JsonNode role = response.get("role");
         JsonNode content = response.get("content");
-        if (model == null || !model.isTextual()
-                || role == null || !role.isTextual()
+        if (model == null
+                || !model.isTextual()
+                || role == null
+                || !role.isTextual()
                 || !("user".equals(role.asText()) || "assistant".equals(role.asText()))
                 || content == null) {
             return false;
@@ -1508,8 +1484,7 @@ public final class McpResultSemantics {
     }
 
     private static boolean validFileUri(String value) {
-        return validAbsoluteUri(value)
-                && value.regionMatches(true, 0, "file://", 0, "file://".length());
+        return validAbsoluteUri(value) && value.regionMatches(true, 0, "file://", 0, "file://".length());
     }
 
     private static boolean validAbsoluteUri(String value) {

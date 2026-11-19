@@ -18,8 +18,12 @@ final class HttpProtocolNegotiationHandler extends ApplicationProtocolNegotiatio
     private final Router router;
     private final PlatformRuntimeMetrics metrics;
 
-    HttpProtocolNegotiationHandler(CleverConfig config, BusinessExecutor businessExecutor,
-                                   HttpSecurityGuard securityGuard, Router router, PlatformRuntimeMetrics metrics) {
+    HttpProtocolNegotiationHandler(
+            CleverConfig config,
+            BusinessExecutor businessExecutor,
+            HttpSecurityGuard securityGuard,
+            Router router,
+            PlatformRuntimeMetrics metrics) {
         super(ApplicationProtocolNames.HTTP_1_1);
         this.config = config;
         this.businessExecutor = businessExecutor;
@@ -31,15 +35,17 @@ final class HttpProtocolNegotiationHandler extends ApplicationProtocolNegotiatio
     @Override
     protected void configurePipeline(ChannelHandlerContext ctx, String protocol) {
         if (ApplicationProtocolNames.HTTP_2.equals(protocol)) {
-            ctx.pipeline().addLast("h2", Http2Pipeline.newServerHandler(
-                    config, businessExecutor, securityGuard, router, metrics));
+            ctx.pipeline()
+                    .addLast(
+                            "h2",
+                            Http2Pipeline.newServerHandler(config, businessExecutor, securityGuard, router, metrics));
             return;
         }
         if (ApplicationProtocolNames.HTTP_1_1.equals(protocol)) {
             ctx.pipeline().addLast("http1-codec", new HttpServerCodec());
             ctx.pipeline().addLast("http1-aggregate", new HttpObjectAggregator(config.maxRequestBytes()));
-            ctx.pipeline().addLast("dispatch", new HttpRequestDispatcher(
-                    businessExecutor, securityGuard, router, "https"));
+            ctx.pipeline()
+                    .addLast("dispatch", new HttpRequestDispatcher(businessExecutor, securityGuard, router, "https"));
             return;
         }
         throw new IllegalStateException("Unsupported ALPN protocol: " + protocol);

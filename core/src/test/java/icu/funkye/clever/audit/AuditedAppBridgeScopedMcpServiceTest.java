@@ -1,8 +1,5 @@
 package icu.funkye.clever.audit;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
-
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -17,6 +14,8 @@ import icu.funkye.clever.mcp.McpServiceException;
 import icu.funkye.clever.mcpapps.AppBridgeScopedMcpService;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.routing.GatewayRequest;
+import org.junit.jupiter.api.Test;
+
 import java.lang.reflect.Proxy;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
@@ -25,7 +24,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class AuditedAppBridgeScopedMcpServiceTest {
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -35,8 +36,7 @@ class AuditedAppBridgeScopedMcpServiceTest {
         List<Object> records = new ArrayList<>();
         DataPlaneAuditService audit = audit(records);
         RecordingDelegate delegate = new RecordingDelegate();
-        AuditedAppBridgeScopedMcpService service =
-                new AuditedAppBridgeScopedMcpService(delegate, audit, "server-1");
+        AuditedAppBridgeScopedMcpService service = new AuditedAppBridgeScopedMcpService(delegate, audit, "server-1");
         GatewayRequest request = request(delegatedPrincipal());
 
         service.listResources(request);
@@ -60,8 +60,8 @@ class AuditedAppBridgeScopedMcpServiceTest {
         assertThat(recordContains(records.get(0), "success")).isTrue();
 
         delegate.failTool = true;
-        assertThatThrownBy(() -> service.callAppTool(
-                "dangerous", JSON.createObjectNode().putObject("arguments"), request))
+        assertThatThrownBy(() ->
+                        service.callAppTool("dangerous", JSON.createObjectNode().putObject("arguments"), request))
                 .isInstanceOf(McpServiceException.class)
                 .hasMessageContaining("tool failed");
 
@@ -77,7 +77,8 @@ class AuditedAppBridgeScopedMcpServiceTest {
 
     private static DataPlaneAuditService audit(List<Object> records) {
         AuditTrailStore store = (AuditTrailStore) Proxy.newProxyInstance(
-                AuditTrailStore.class.getClassLoader(), new Class<?>[] {AuditTrailStore.class},
+                AuditTrailStore.class.getClassLoader(),
+                new Class<?>[] {AuditTrailStore.class},
                 (proxy, method, args) -> {
                     if ("append".equals(method.getName()) && args != null && args.length > 0) {
                         records.add(args[0]);
@@ -86,7 +87,8 @@ class AuditedAppBridgeScopedMcpServiceTest {
                     return defaultValue(method.getReturnType());
                 });
         IdentityStore identities = (IdentityStore) Proxy.newProxyInstance(
-                IdentityStore.class.getClassLoader(), new Class<?>[] {IdentityStore.class},
+                IdentityStore.class.getClassLoader(),
+                new Class<?>[] {IdentityStore.class},
                 (proxy, method, args) -> defaultValue(method.getReturnType()));
         AuditTrailService trail = new AuditTrailService(store, identities, new PlatformRuntimeMetrics());
         return new DataPlaneAuditService(trail, new DataPlaneAuditSettings(true));
@@ -126,18 +128,30 @@ class AuditedAppBridgeScopedMcpServiceTest {
 
     private static GatewayRequest request(Principal principal) {
         String body = "{\"jsonrpc\":\"2.0\",\"id\":1}";
-        return new GatewayRequest("POST", "/appbridge/sessions/bridge-1/rpc", null,
-                Map.of("Mcp-Session-Id", List.of("host-1")), body.getBytes(StandardCharsets.UTF_8),
-                new InetSocketAddress("127.0.0.1", 1234), Map.of("id", "bridge-1"))
+        return new GatewayRequest(
+                        "POST",
+                        "/appbridge/sessions/bridge-1/rpc",
+                        null,
+                        Map.of("Mcp-Session-Id", List.of("host-1")),
+                        body.getBytes(StandardCharsets.UTF_8),
+                        new InetSocketAddress("127.0.0.1", 1234),
+                        Map.of("id", "bridge-1"))
                 .withPrincipal(principal);
     }
 
     private static Principal delegatedPrincipal() {
         UserIdentity user = new UserIdentity("user-1", "user", "user@example.test", "Test User");
-        WorkloadIdentity workload = new WorkloadIdentity(
-                "workload-a", WorkloadKind.AGENT, "agent-a", Set.of("server-1"));
-        return new Principal("user-1", CredentialType.SESSION,
-                Set.of("resources.read", "tools.execute", "servers.use"), Map.of(), Set.of(), false, user, workload);
+        WorkloadIdentity workload =
+                new WorkloadIdentity("workload-a", WorkloadKind.AGENT, "agent-a", Set.of("server-1"));
+        return new Principal(
+                "user-1",
+                CredentialType.SESSION,
+                Set.of("resources.read", "tools.execute", "servers.use"),
+                Map.of(),
+                Set.of(),
+                false,
+                user,
+                workload);
     }
 
     private static final class RecordingDelegate implements AppBridgeScopedMcpService {
@@ -145,11 +159,30 @@ class AuditedAppBridgeScopedMcpServiceTest {
         int resourcePolicyChecks;
         boolean failTool;
 
-        @Override public ArrayNode listAppTools(GatewayRequest request) { return JSON.createArrayNode(); }
-        @Override public ArrayNode listResources(GatewayRequest request) { return JSON.createArrayNode(); }
-        @Override public ArrayNode listPrompts(GatewayRequest request) { return JSON.createArrayNode(); }
-        @Override public ArrayNode listAppResourceTemplates(GatewayRequest request) { return JSON.createArrayNode(); }
-        @Override public void validateAppResourceAccess(String uri, GatewayRequest request) { resourcePolicyChecks++; }
+        @Override
+        public ArrayNode listAppTools(GatewayRequest request) {
+            return JSON.createArrayNode();
+        }
+
+        @Override
+        public ArrayNode listResources(GatewayRequest request) {
+            return JSON.createArrayNode();
+        }
+
+        @Override
+        public ArrayNode listPrompts(GatewayRequest request) {
+            return JSON.createArrayNode();
+        }
+
+        @Override
+        public ArrayNode listAppResourceTemplates(GatewayRequest request) {
+            return JSON.createArrayNode();
+        }
+
+        @Override
+        public void validateAppResourceAccess(String uri, GatewayRequest request) {
+            resourcePolicyChecks++;
+        }
 
         @Override
         public JsonNode readResource(String uri, JsonNode params, GatewayRequest request) {

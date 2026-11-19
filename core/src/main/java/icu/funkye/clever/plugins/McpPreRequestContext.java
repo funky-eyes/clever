@@ -2,6 +2,7 @@ package icu.funkye.clever.plugins;
 
 import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.auth.WorkloadIdentity;
+
 import java.util.Locale;
 import java.util.Set;
 
@@ -38,14 +39,16 @@ public record McpPreRequestContext(
         workloadName = normalize(workloadName);
     }
 
-    static McpPreRequestContext of(String method, boolean notification, Principal principal,
-                                   String serverId, String audience) {
+    static McpPreRequestContext of(
+            String method, boolean notification, Principal principal, String serverId, String audience) {
         WorkloadIdentity workload = principal == null ? null : principal.workloadIdentity();
         return new McpPreRequestContext(
                 method,
                 notification,
                 principal == null ? null : principal.subject(),
-                principal == null ? "anonymous" : principal.credentialType().name().toLowerCase(Locale.ROOT),
+                principal == null
+                        ? "anonymous"
+                        : principal.credentialType().name().toLowerCase(Locale.ROOT),
                 principal == null ? Set.of() : principal.allPermissions(),
                 principal == null ? Set.of() : principal.teams(),
                 serverId,

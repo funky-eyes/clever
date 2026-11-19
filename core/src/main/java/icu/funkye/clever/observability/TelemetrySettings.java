@@ -1,9 +1,9 @@
 package icu.funkye.clever.observability;
 
 import java.net.URI;
-import java.time.Duration;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
@@ -46,10 +46,14 @@ public record TelemetrySettings(
         if (batchSize <= 0 || batchSize > queueCapacity || batchSize > 4096) {
             throw new IllegalArgumentException("OTel batch size must be between 1 and queue capacity");
         }
-        if (flushInterval.isZero() || flushInterval.isNegative() || flushInterval.compareTo(Duration.ofMinutes(1)) > 0) {
+        if (flushInterval.isZero()
+                || flushInterval.isNegative()
+                || flushInterval.compareTo(Duration.ofMinutes(1)) > 0) {
             throw new IllegalArgumentException("OTel flush interval must be between 1ms and 1m");
         }
-        if (exportTimeout.isZero() || exportTimeout.isNegative() || exportTimeout.compareTo(Duration.ofMinutes(1)) > 0) {
+        if (exportTimeout.isZero()
+                || exportTimeout.isNegative()
+                || exportTimeout.compareTo(Duration.ofMinutes(1)) > 0) {
             throw new IllegalArgumentException("OTel export timeout must be between 1ms and 1m");
         }
         if (maxRequestBytes <= 0 || maxRequestBytes > 64 * 1024 * 1024) {
@@ -61,18 +65,29 @@ public record TelemetrySettings(
     }
 
     public static TelemetrySettings fromSystem() {
-        return from(System.getenv());
+        return from(icu.funkye.clever.config.RuntimeSettings.getenv());
     }
 
     static TelemetrySettings from(Map<String, String> env) {
         Objects.requireNonNull(env, "env");
         boolean enabled = bool(env, "CLEVER_OTEL_ENABLED", false);
         if (!enabled) {
-            return new TelemetrySettings(false, DEFAULT_ENDPOINT, "clever", 0.0, 8192, 256,
-                    Duration.ofSeconds(1), Duration.ofSeconds(5), 16 * 1024 * 1024, 65_536, false, Map.of());
+            return new TelemetrySettings(
+                    false,
+                    DEFAULT_ENDPOINT,
+                    "clever",
+                    0.0,
+                    8192,
+                    256,
+                    Duration.ofSeconds(1),
+                    Duration.ofSeconds(5),
+                    16 * 1024 * 1024,
+                    65_536,
+                    false,
+                    Map.of());
         }
-        String protocol = first(env, "CLEVER_OTEL_PROTOCOL", "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL",
-                "OTEL_EXPORTER_OTLP_PROTOCOL");
+        String protocol =
+                first(env, "CLEVER_OTEL_PROTOCOL", "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL", "OTEL_EXPORTER_OTLP_PROTOCOL");
         if (protocol != null && !"http/json".equalsIgnoreCase(protocol)) {
             throw new IllegalArgumentException("Clever's dependency-free OTLP exporter supports only http/json");
         }
@@ -83,22 +98,40 @@ public record TelemetrySettings(
         int queueCapacity = integer(env, "CLEVER_OTEL_QUEUE_CAPACITY", 8192);
         int batchSize = integer(env, "CLEVER_OTEL_BATCH_SIZE", 256);
         Duration flush = Duration.ofMillis(integer(env, "CLEVER_OTEL_FLUSH_INTERVAL_MS", 1000));
-        int timeoutMs = optionalInteger(env, "CLEVER_OTEL_EXPORT_TIMEOUT_MS",
-                optionalInteger(env, "OTEL_EXPORTER_OTLP_TRACES_TIMEOUT",
+        int timeoutMs = optionalInteger(
+                env,
+                "CLEVER_OTEL_EXPORT_TIMEOUT_MS",
+                optionalInteger(
+                        env,
+                        "OTEL_EXPORTER_OTLP_TRACES_TIMEOUT",
                         optionalInteger(env, "OTEL_EXPORTER_OTLP_TIMEOUT", 5000)));
         Duration timeout = Duration.ofMillis(timeoutMs);
         int maxRequest = integer(env, "CLEVER_OTEL_MAX_REQUEST_BYTES", 16 * 1024 * 1024);
         int maxResponse = integer(env, "CLEVER_OTEL_MAX_RESPONSE_BYTES", 65_536);
-        String compression = first(env, "CLEVER_OTEL_COMPRESSION", "OTEL_EXPORTER_OTLP_TRACES_COMPRESSION",
+        String compression = first(
+                env,
+                "CLEVER_OTEL_COMPRESSION",
+                "OTEL_EXPORTER_OTLP_TRACES_COMPRESSION",
                 "OTEL_EXPORTER_OTLP_COMPRESSION");
         boolean gzip = compression != null && "gzip".equalsIgnoreCase(compression);
         if (compression != null && !("gzip".equalsIgnoreCase(compression) || "none".equalsIgnoreCase(compression))) {
             throw new IllegalArgumentException("OTLP compression must be gzip or none");
         }
-        Map<String, String> headers = parseHeaders(first(env, "CLEVER_OTEL_HEADERS",
-                "OTEL_EXPORTER_OTLP_TRACES_HEADERS", "OTEL_EXPORTER_OTLP_HEADERS"));
-        return new TelemetrySettings(enabled, endpoint, service, sampleRatio, queueCapacity, batchSize,
-                flush, timeout, maxRequest, maxResponse, gzip, headers);
+        Map<String, String> headers = parseHeaders(
+                first(env, "CLEVER_OTEL_HEADERS", "OTEL_EXPORTER_OTLP_TRACES_HEADERS", "OTEL_EXPORTER_OTLP_HEADERS"));
+        return new TelemetrySettings(
+                enabled,
+                endpoint,
+                service,
+                sampleRatio,
+                queueCapacity,
+                batchSize,
+                flush,
+                timeout,
+                maxRequest,
+                maxResponse,
+                gzip,
+                headers);
     }
 
     private static URI resolveEndpoint(Map<String, String> env) {
@@ -124,7 +157,8 @@ public record TelemetrySettings(
 
     private static void validateEndpoint(URI endpoint) {
         String scheme = endpoint.getScheme();
-        if (!endpoint.isAbsolute() || scheme == null
+        if (!endpoint.isAbsolute()
+                || scheme == null
                 || !(scheme.equalsIgnoreCase("http") || scheme.equalsIgnoreCase("https"))) {
             throw new IllegalArgumentException("OTel traces endpoint must be an absolute http/https URI");
         }
@@ -149,8 +183,11 @@ public record TelemetrySettings(
     private static int integer(Map<String, String> env, String name, int fallback) {
         String value = nonBlank(env.get(name));
         if (value == null) return fallback;
-        try { return Integer.parseInt(value); }
-        catch (NumberFormatException e) { throw new IllegalArgumentException(name + " must be an integer", e); }
+        try {
+            return Integer.parseInt(value);
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException(name + " must be an integer", e);
+        }
     }
 
     private static int optionalInteger(Map<String, String> env, String name, int fallback) {
@@ -160,8 +197,11 @@ public record TelemetrySettings(
     private static double decimal(Map<String, String> env, String name, double fallback) {
         String value = nonBlank(env.get(name));
         if (value == null) return fallback;
-        try { return Double.parseDouble(value); }
-        catch (NumberFormatException e) { throw new IllegalArgumentException(name + " must be a number", e); }
+        try {
+            return Double.parseDouble(value);
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException(name + " must be a number", e);
+        }
     }
 
     private static String first(Map<String, String> env, String... names) {
@@ -195,7 +235,8 @@ public record TelemetrySettings(
             try {
                 // URLDecoder implements percent-decoding; pre-escape '+' because W3C Baggage does not use
                 // application/x-www-form-urlencoded's plus-as-space convention.
-                value = URLDecoder.decode(part.substring(equals + 1).trim().replace("+", "%2B"), StandardCharsets.UTF_8);
+                value = URLDecoder.decode(
+                        part.substring(equals + 1).trim().replace("+", "%2B"), StandardCharsets.UTF_8);
             } catch (IllegalArgumentException e) {
                 throw new IllegalArgumentException("Invalid percent-encoding in OTLP exporter header", e);
             }

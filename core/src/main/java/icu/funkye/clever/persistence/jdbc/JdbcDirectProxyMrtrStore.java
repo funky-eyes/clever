@@ -6,6 +6,8 @@ import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.mcp.DirectProxyMrtrBinding;
 import icu.funkye.clever.mcp.DirectProxyMrtrStore;
 import icu.funkye.clever.security.SecretCipher;
+
+import javax.sql.DataSource;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -13,7 +15,6 @@ import java.sql.ResultSet;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
-import javax.sql.DataSource;
 
 /**
  * Durable encrypted, one-use Direct Proxy MRTR continuation storage.
@@ -47,12 +48,12 @@ public final class JdbcDirectProxyMrtrStore implements DirectProxyMrtrStore {
         }
         JsonNode requests = binding.inputRequests();
         String requestsJson = requests == null ? null : JSON.writeValueAsString(requests);
-        if (requestsJson != null
-                && requestsJson.getBytes(StandardCharsets.UTF_8).length > MAX_INPUT_REQUESTS_BYTES) {
+        if (requestsJson != null && requestsJson.getBytes(StandardCharsets.UTF_8).length > MAX_INPUT_REQUESTS_BYTES) {
             throw new IllegalArgumentException("MRTR input requests exceed size budget");
         }
 
-        String sql = """
+        String sql =
+                """
                 INSERT INTO clever_direct_mrtr_binding
                 (id,gateway_id,gateway_version,tool_name,arguments_fingerprint,
                  creator_subject,credential_type,creator_workload_id,upstream_state_enc,
@@ -60,7 +61,7 @@ public final class JdbcDirectProxyMrtrStore implements DirectProxyMrtrStore {
                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
                 """;
         try (Connection c = dataSource.getConnection();
-             PreparedStatement ps = c.prepareStatement(sql)) {
+                PreparedStatement ps = c.prepareStatement(sql)) {
             ps.setString(1, binding.id());
             ps.setString(2, binding.gatewayId());
             ps.setLong(3, binding.gatewayVersion());
@@ -84,15 +85,28 @@ public final class JdbcDirectProxyMrtrStore implements DirectProxyMrtrStore {
      */
     @Override
     public Optional<DirectProxyMrtrBinding> consumeOnce(
-            String id, Principal principal, String gatewayId,
-            long gatewayVersion, String toolName, String argumentsFingerprint, long now) throws Exception {
-        if (id == null || id.isBlank() || principal == null || !principal.authenticated()
-                || principal.subject() == null || gatewayId == null || toolName == null
-                || argumentsFingerprint == null || argumentsFingerprint.isBlank()) {
+            String id,
+            Principal principal,
+            String gatewayId,
+            long gatewayVersion,
+            String toolName,
+            String argumentsFingerprint,
+            long now)
+            throws Exception {
+        if (id == null
+                || id.isBlank()
+                || principal == null
+                || !principal.authenticated()
+                || principal.subject() == null
+                || gatewayId == null
+                || toolName == null
+                || argumentsFingerprint == null
+                || argumentsFingerprint.isBlank()) {
             return Optional.empty();
         }
         String workload = principal.workloadIdentity() == null
-                ? null : principal.workloadIdentity().id();
+                ? null
+                : principal.workloadIdentity().id();
         String workloadSql = workload == null ? "creator_workload_id IS NULL" : "creator_workload_id=?";
         String claimSql = "UPDATE clever_direct_mrtr_binding SET consumed_at=?"
                 + " WHERE id=? AND creator_subject=? AND credential_type=? AND "
@@ -123,7 +137,8 @@ public final class JdbcDirectProxyMrtrStore implements DirectProxyMrtrStore {
                     return Optional.empty();
                 }
                 DirectProxyMrtrBinding value;
-                try (PreparedStatement read = c.prepareStatement("""
+                try (PreparedStatement read = c.prepareStatement(
+                        """
                         SELECT id,gateway_id,gateway_version,tool_name,arguments_fingerprint,
                                creator_subject,credential_type,creator_workload_id,upstream_state_enc,
                                input_requests_enc,created_at,expires_at
@@ -173,9 +188,8 @@ public final class JdbcDirectProxyMrtrStore implements DirectProxyMrtrStore {
             c.setAutoCommit(false);
             try {
                 List<String> ids = new ArrayList<>();
-                try (PreparedStatement select = c.prepareStatement(
-                        "SELECT id FROM clever_direct_mrtr_binding "
-                                + "WHERE expires_at<=? ORDER BY expires_at,id LIMIT ?")) {
+                try (PreparedStatement select = c.prepareStatement("SELECT id FROM clever_direct_mrtr_binding "
+                        + "WHERE expires_at<=? ORDER BY expires_at,id LIMIT ?")) {
                     select.setLong(1, now);
                     select.setInt(2, limit);
                     try (ResultSet rs = select.executeQuery()) {
@@ -188,9 +202,9 @@ public final class JdbcDirectProxyMrtrStore implements DirectProxyMrtrStore {
                 }
                 String placeholders = String.join(",", java.util.Collections.nCopies(ids.size(), "?"));
                 int removed;
-                try (PreparedStatement delete = c.prepareStatement(
-                        "DELETE FROM clever_direct_mrtr_binding WHERE id IN ("
-                                + placeholders + ") AND expires_at<=?")) {
+                try (PreparedStatement delete =
+                        c.prepareStatement("DELETE FROM clever_direct_mrtr_binding WHERE id IN (" + placeholders
+                                + ") AND expires_at<=?")) {
                     int i = 1;
                     for (String id : ids) delete.setString(i++, id);
                     delete.setLong(i, now);

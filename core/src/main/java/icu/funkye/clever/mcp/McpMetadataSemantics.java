@@ -1,6 +1,7 @@
 package icu.funkye.clever.mcp;
 
 import com.fasterxml.jackson.databind.JsonNode;
+
 import java.util.Iterator;
 import java.util.Set;
 
@@ -35,8 +36,7 @@ public final class McpMetadataSemantics {
         int slash = key.indexOf('/');
         if (slash <= 0 || slash != key.lastIndexOf('/')) return false;
         String[] labels = key.substring(0, slash).split("\\.", -1);
-        return labels.length > 1
-                && ("modelcontextprotocol".equals(labels[1]) || "mcp".equals(labels[1]));
+        return labels.length > 1 && ("modelcontextprotocol".equals(labels[1]) || "mcp".equals(labels[1]));
     }
 
     private static boolean validKey(String key, boolean requirePrefix) {
@@ -55,7 +55,9 @@ public final class McpMetadataSemantics {
     }
 
     private static boolean validLabel(String label) {
-        if (label == null || label.isEmpty() || !asciiLetter(label.charAt(0))
+        if (label == null
+                || label.isEmpty()
+                || !asciiLetter(label.charAt(0))
                 || !asciiAlphaNumeric(label.charAt(label.length() - 1))) {
             return false;
         }

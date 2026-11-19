@@ -10,6 +10,7 @@ import icu.funkye.clever.management.ApiSecurity;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.routing.Router;
+
 import java.nio.charset.StandardCharsets;
 import java.util.Objects;
 
@@ -38,15 +39,17 @@ public final class SecretMaintenanceApi {
     }
 
     public void register(Router router) {
-        router.get("/security/secrets/rotation",
-                ApiSecurity.globalPermission(auth, READ_PERMISSION, this::status));
-        router.post("/security/secrets/rotation/reencrypt",
+        router.get("/security/secrets/rotation", ApiSecurity.globalPermission(auth, READ_PERMISSION, this::status));
+        router.post(
+                "/security/secrets/rotation/reencrypt",
                 ApiSecurity.globalPermission(auth, ROTATE_PERMISSION, this::reencrypt));
-        router.post("/security/secrets/rotation/verify",
-                ApiSecurity.globalPermission(auth, READ_PERMISSION, this::verify));
-        router.post("/security/secrets/rotation/fence/keyring",
+        router.post(
+                "/security/secrets/rotation/verify", ApiSecurity.globalPermission(auth, READ_PERMISSION, this::verify));
+        router.post(
+                "/security/secrets/rotation/fence/keyring",
                 ApiSecurity.globalPermission(auth, ROTATE_PERMISSION, this::widenFence));
-        router.post("/security/secrets/rotation/fence/current",
+        router.post(
+                "/security/secrets/rotation/fence/current",
                 ApiSecurity.globalPermission(auth, ROTATE_PERMISSION, this::narrowFence));
     }
 
@@ -57,7 +60,9 @@ public final class SecretMaintenanceApi {
             body.put("current_key_id", maintenance.currentKeyId());
             ArrayNode readable = body.putArray("readable_key_ids");
             for (String id : maintenance.readableKeyIds()) readable.add(id);
-            body.put("historical_key_count", Math.max(0, maintenance.readableKeyIds().size() - 1));
+            body.put(
+                    "historical_key_count",
+                    Math.max(0, maintenance.readableKeyIds().size() - 1));
             body.put("stale_secret_count", stale);
             body.put("migration_complete", stale == 0 && maintenance.migrationComplete());
             body.put("retirement_ready", false);
@@ -97,7 +102,8 @@ public final class SecretMaintenanceApi {
             audit(request, AuditAction.UPDATE, "reencrypt", false, response.status(), e, context);
             return response;
         } catch (Exception e) {
-            GatewayResponse response = ApiSecurity.error(409,
+            GatewayResponse response = ApiSecurity.error(
+                    409,
                     "Secret re-encryption could not complete; inspect rotation status and integrity before retrying");
             audit(request, AuditAction.UPDATE, "reencrypt", false, response.status(), e, context);
             return response;
@@ -158,38 +164,55 @@ public final class SecretMaintenanceApi {
             audit(request, AuditAction.UPDATE, "fence-" + mode, true, response.status(), null, context);
             return response;
         } catch (IllegalArgumentException e) {
-            // A current-only fence requested before stale=0 is an operational precondition conflict, not malformed input.
+            // A current-only fence requested before stale=0 is an operational precondition conflict, not malformed
+            // input.
             int status = currentOnly ? 409 : 400;
-            GatewayResponse response = ApiSecurity.error(status,
-                    currentOnly ? "Secret migration must complete before installing the current-only write fence" : e.getMessage());
+            GatewayResponse response = ApiSecurity.error(
+                    status,
+                    currentOnly
+                            ? "Secret migration must complete before installing the current-only write fence"
+                            : e.getMessage());
             audit(request, AuditAction.UPDATE, "fence-" + mode, false, response.status(), e, context);
             return response;
         } catch (Exception e) {
-            GatewayResponse response = ApiSecurity.error(409,
-                    "Secret write-fence transition failed; inspect rotation status and integrity before retrying");
+            GatewayResponse response = ApiSecurity.error(
+                    409, "Secret write-fence transition failed; inspect rotation status and integrity before retrying");
             audit(request, AuditAction.UPDATE, "fence-" + mode, false, response.status(), e, context);
             return response;
         }
     }
 
-    private void audit(GatewayRequest request, AuditAction action, String operation, boolean success,
-                       int httpStatus, Exception failure, ObjectNode suppliedContext) {
+    private void audit(
+            GatewayRequest request,
+            AuditAction action,
+            String operation,
+            boolean success,
+            int httpStatus,
+            Exception failure,
+            ObjectNode suppliedContext) {
         if (audit == null) return;
         ObjectNode context = suppliedContext == null ? AuditTrailService.context() : suppliedContext;
         context.put("operation", operation);
         context.put("permission", action == AuditAction.READ ? READ_PERMISSION : ROTATE_PERMISSION);
         context.put("http_status", httpStatus);
         if (failure != null) context.put("error_type", failure.getClass().getSimpleName());
-        audit.log(request, action, "secret_rotation", null, operation, success,
-                success ? null : "Secret rotation operation failed", context);
+        audit.log(
+                request,
+                action,
+                "secret_rotation",
+                null,
+                operation,
+                success,
+                success ? null : "Secret rotation operation failed",
+                context);
     }
 
     private static int boundedRows(String raw) {
         if (raw == null || raw.isBlank()) return DEFAULT_MAX_ROWS_PER_COLUMN;
         try {
             int value = Integer.parseInt(raw.trim());
-            if (value < 1 || value > MAX_ROWS_PER_COLUMN) throw new IllegalArgumentException(
-                    "max_rows_per_column must be between 1 and " + MAX_ROWS_PER_COLUMN);
+            if (value < 1 || value > MAX_ROWS_PER_COLUMN)
+                throw new IllegalArgumentException("max_rows_per_column must be between 1 and " + MAX_ROWS_PER_COLUMN);
             return value;
         } catch (NumberFormatException e) {
             throw new IllegalArgumentException("max_rows_per_column must be an integer");
@@ -199,6 +222,7 @@ public final class SecretMaintenanceApi {
     private static void requireEmptyBody(GatewayRequest request) {
         if (request.body() == null || request.body().length == 0) return;
         String body = new String(request.body(), StandardCharsets.UTF_8);
-        if (!body.isBlank()) throw new IllegalArgumentException("Secret maintenance endpoints do not accept request bodies");
+        if (!body.isBlank())
+            throw new IllegalArgumentException("Secret maintenance endpoints do not accept request bodies");
     }
 }

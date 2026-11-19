@@ -1,12 +1,13 @@
 package icu.funkye.clever.server;
 
-import static org.assertj.core.api.Assertions.assertThat;
-
 import io.netty.handler.codec.http3.DefaultHttp3HeadersFrame;
+import org.junit.jupiter.api.Test;
+
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
 
 class Http3RequestDispatcherHeaderTest {
 
@@ -49,19 +50,22 @@ class Http3RequestDispatcherHeaderTest {
 
         Http3RequestDispatcher.mergeRequestHeaders(normalized, frame.headers());
 
-        assertThat(normalized).doesNotContainKeys(
-                "x-http2-scheme", "x-http2-stream-id", "x-http2-future-metadata");
+        assertThat(normalized).doesNotContainKeys("x-http2-scheme", "x-http2-stream-id", "x-http2-future-metadata");
         assertThat(normalized.get("x-test")).containsExactly("visible");
     }
 
     @Test
     void trailingHeadersCannotInjectAuthenticationOrRepresentationMetadata() {
         DefaultHttp3HeadersFrame initial = new DefaultHttp3HeadersFrame();
-        initial.headers().method("POST").scheme("https").path("/appbridge/sessions").authority("good.example");
+        initial.headers()
+                .method("POST")
+                .scheme("https")
+                .path("/appbridge/sessions")
+                .authority("good.example");
         Map<String, List<String>> normalized = new LinkedHashMap<>();
 
-        boolean initialAccepted = Http3RequestDispatcher.mergeInitialRequestHeaders(
-                normalized, initial.headers(), false);
+        boolean initialAccepted =
+                Http3RequestDispatcher.mergeInitialRequestHeaders(normalized, initial.headers(), false);
 
         DefaultHttp3HeadersFrame trailers = new DefaultHttp3HeadersFrame();
         trailers.headers().add("authorization", "Bearer trailer-token");
@@ -70,13 +74,12 @@ class Http3RequestDispatcherHeaderTest {
         trailers.headers().add("host", "evil.example");
         trailers.headers().add("x-http2-scheme", "http");
 
-        boolean trailersAccepted = Http3RequestDispatcher.mergeInitialRequestHeaders(
-                normalized, trailers.headers(), initialAccepted);
+        boolean trailersAccepted =
+                Http3RequestDispatcher.mergeInitialRequestHeaders(normalized, trailers.headers(), initialAccepted);
 
         assertThat(initialAccepted).isTrue();
         assertThat(trailersAccepted).isFalse();
         assertThat(normalized.get("host")).containsExactly("good.example");
-        assertThat(normalized).doesNotContainKeys(
-                "authorization", "content-type", "mcp-session-id", "x-http2-scheme");
+        assertThat(normalized).doesNotContainKeys("authorization", "content-type", "mcp-session-id", "x-http2-scheme");
     }
 }

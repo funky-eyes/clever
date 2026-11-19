@@ -1,11 +1,12 @@
 package icu.funkye.clever.auth;
 
-import static org.assertj.core.api.Assertions.assertThat;
-
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.Test;
+
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
 
 /** Prevent failed Clever HS256 JWTs from crossing into external OIDC verification. */
 class AuthServiceLocalJwtDispatchTest {
@@ -30,7 +31,7 @@ class AuthServiceLocalJwtDispatchTest {
         assertThat(AuthService.isLocalJwtAlgorithm("%%%..")).isFalse();
         assertThat(AuthService.isLocalJwtAlgorithm("A".repeat(65_537))).isFalse();
         assertThat(AuthService.isLocalJwtAlgorithm(
-                B64.encodeToString("x".repeat(2050).getBytes(StandardCharsets.UTF_8)) + ".e30.sig"))
+                        B64.encodeToString("x".repeat(2050).getBytes(StandardCharsets.UTF_8)) + ".e30.sig"))
                 .isFalse();
     }
 

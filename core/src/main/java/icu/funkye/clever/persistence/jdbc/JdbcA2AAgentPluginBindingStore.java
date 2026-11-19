@@ -3,6 +3,8 @@ package icu.funkye.clever.persistence.jdbc;
 import icu.funkye.clever.persistence.StableKeyHash;
 import icu.funkye.clever.plugins.A2AAgentPluginBindingStore;
 import icu.funkye.clever.plugins.PluginMode;
+
+import javax.sql.DataSource;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -13,7 +15,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.regex.Pattern;
-import javax.sql.DataSource;
 
 /** Portable JDBC A2A binding store with exact-over-wildcard resolution. */
 public final class JdbcA2AAgentPluginBindingStore implements A2AAgentPluginBindingStore {
@@ -36,11 +37,23 @@ public final class JdbcA2AAgentPluginBindingStore implements A2AAgentPluginBindi
                 long now = System.currentTimeMillis();
                 Binding saved;
                 if (current == null) {
-                    saved = new Binding(bindingId(seed.teamId(), seed.agentName(), seed.pluginId()),
-                            seed.teamId(), seed.agentName(), seed.pluginId(), seed.mode(), seed.priority(),
-                            seed.configJson(), seed.onError(), seed.bindingReferenceId(),
-                            now, actor, now, actor, 1L);
-                    try (PreparedStatement statement = connection.prepareStatement("""
+                    saved = new Binding(
+                            bindingId(seed.teamId(), seed.agentName(), seed.pluginId()),
+                            seed.teamId(),
+                            seed.agentName(),
+                            seed.pluginId(),
+                            seed.mode(),
+                            seed.priority(),
+                            seed.configJson(),
+                            seed.onError(),
+                            seed.bindingReferenceId(),
+                            now,
+                            actor,
+                            now,
+                            actor,
+                            1L);
+                    try (PreparedStatement statement = connection.prepareStatement(
+                            """
                             INSERT INTO clever_a2a_agent_plugin_binding
                               (id,team_id,agent_name,plugin_id,mode,priority,config_json,on_error,binding_reference_id,
                                created_at,created_by,updated_at,updated_by,version)
@@ -50,10 +63,23 @@ public final class JdbcA2AAgentPluginBindingStore implements A2AAgentPluginBindi
                         statement.executeUpdate();
                     }
                 } else {
-                    saved = new Binding(current.id(), seed.teamId(), seed.agentName(), seed.pluginId(), seed.mode(),
-                            seed.priority(), seed.configJson(), seed.onError(), seed.bindingReferenceId(),
-                            current.createdAt(), current.createdBy(), now, actor, current.version() + 1L);
-                    try (PreparedStatement statement = connection.prepareStatement("""
+                    saved = new Binding(
+                            current.id(),
+                            seed.teamId(),
+                            seed.agentName(),
+                            seed.pluginId(),
+                            seed.mode(),
+                            seed.priority(),
+                            seed.configJson(),
+                            seed.onError(),
+                            seed.bindingReferenceId(),
+                            current.createdAt(),
+                            current.createdBy(),
+                            now,
+                            actor,
+                            current.version() + 1L);
+                    try (PreparedStatement statement = connection.prepareStatement(
+                            """
                             UPDATE clever_a2a_agent_plugin_binding SET mode=?,priority=?,config_json=?,on_error=?,
                               binding_reference_id=?,updated_at=?,updated_by=?,version=? WHERE id=? AND version=?
                             """)) {
@@ -67,7 +93,8 @@ public final class JdbcA2AAgentPluginBindingStore implements A2AAgentPluginBindi
                         statement.setLong(8, saved.version());
                         statement.setString(9, saved.id());
                         statement.setLong(10, current.version());
-                        if (statement.executeUpdate() != 1) throw new SQLException("A2A plugin binding was modified concurrently");
+                        if (statement.executeUpdate() != 1)
+                            throw new SQLException("A2A plugin binding was modified concurrently");
                     }
                 }
                 connection.commit();
@@ -85,14 +112,24 @@ public final class JdbcA2AAgentPluginBindingStore implements A2AAgentPluginBindi
     public List<Binding> list(String rawTeamId, String rawReference) throws Exception {
         String teamId = optional(rawTeamId, "team id", 128);
         String reference = normalizeReference(rawReference);
-        StringBuilder sql = new StringBuilder("SELECT id,team_id,agent_name,plugin_id,mode,priority,config_json,on_error,binding_reference_id,created_at,created_by,updated_at,updated_by,version FROM clever_a2a_agent_plugin_binding WHERE 1=1");
+        StringBuilder sql = new StringBuilder(
+                "SELECT id,team_id,agent_name,plugin_id,mode,priority,config_json,on_error,binding_reference_id,created_at,created_by,updated_at,updated_by,version FROM clever_a2a_agent_plugin_binding WHERE 1=1");
         List<String> args = new ArrayList<>();
-        if (teamId != null) { sql.append(" AND team_id=?"); args.add(teamId); }
-        if (reference != null) { sql.append(" AND binding_reference_id=?"); args.add(reference); }
+        if (teamId != null) {
+            sql.append(" AND team_id=?");
+            args.add(teamId);
+        }
+        if (reference != null) {
+            sql.append(" AND binding_reference_id=?");
+            args.add(reference);
+        }
         sql.append(" ORDER BY team_id,priority,agent_name,plugin_id,id");
-        try (Connection connection = dataSource.getConnection(); PreparedStatement statement = connection.prepareStatement(sql.toString())) {
+        try (Connection connection = dataSource.getConnection();
+                PreparedStatement statement = connection.prepareStatement(sql.toString())) {
             for (int i = 0; i < args.size(); i++) statement.setString(i + 1, args.get(i));
-            try (ResultSet rows = statement.executeQuery()) { return readAll(rows); }
+            try (ResultSet rows = statement.executeQuery()) {
+                return readAll(rows);
+            }
         }
     }
 
@@ -100,12 +137,14 @@ public final class JdbcA2AAgentPluginBindingStore implements A2AAgentPluginBindi
     public List<Binding> resolve(String rawTeamId, String rawAgentName) throws Exception {
         String teamId = required(rawTeamId, "team id", 128);
         String agentName = required(rawAgentName, "agent name", 512);
-        String sql = "SELECT id,team_id,agent_name,plugin_id,mode,priority,config_json,on_error,binding_reference_id,created_at,created_by,updated_at,updated_by,version "
-                + "FROM clever_a2a_agent_plugin_binding WHERE team_id=? AND (agent_name='*' OR agent_name=?) "
-                + "ORDER BY priority, CASE WHEN agent_name=? THEN 0 ELSE 1 END, plugin_id,id";
+        String sql =
+                "SELECT id,team_id,agent_name,plugin_id,mode,priority,config_json,on_error,binding_reference_id,created_at,created_by,updated_at,updated_by,version "
+                        + "FROM clever_a2a_agent_plugin_binding WHERE team_id=? AND (agent_name='*' OR agent_name=?) "
+                        + "ORDER BY priority, CASE WHEN agent_name=? THEN 0 ELSE 1 END, plugin_id,id";
         LinkedHashMap<String, Binding> wildcard = new LinkedHashMap<>();
         LinkedHashMap<String, Binding> exact = new LinkedHashMap<>();
-        try (Connection connection = dataSource.getConnection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+        try (Connection connection = dataSource.getConnection();
+                PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setString(1, teamId);
             statement.setString(2, agentName);
             statement.setString(3, agentName);
@@ -140,8 +179,12 @@ public final class JdbcA2AAgentPluginBindingStore implements A2AAgentPluginBindi
             connection.setAutoCommit(false);
             try {
                 Binding current = readById(connection, id, true);
-                if (current == null) { connection.commit(); return Optional.empty(); }
-                try (PreparedStatement statement = connection.prepareStatement("DELETE FROM clever_a2a_agent_plugin_binding WHERE id=?")) {
+                if (current == null) {
+                    connection.commit();
+                    return Optional.empty();
+                }
+                try (PreparedStatement statement =
+                        connection.prepareStatement("DELETE FROM clever_a2a_agent_plugin_binding WHERE id=?")) {
                     statement.setString(1, id);
                     statement.executeUpdate();
                 }
@@ -168,7 +211,9 @@ public final class JdbcA2AAgentPluginBindingStore implements A2AAgentPluginBindi
                 try (PreparedStatement statement = connection.prepareStatement(
                         "SELECT id,team_id,agent_name,plugin_id,mode,priority,config_json,on_error,binding_reference_id,created_at,created_by,updated_at,updated_by,version FROM clever_a2a_agent_plugin_binding WHERE binding_reference_id=? FOR UPDATE")) {
                     statement.setString(1, reference);
-                    try (ResultSet rows = statement.executeQuery()) { current = readAll(rows); }
+                    try (ResultSet rows = statement.executeQuery()) {
+                        current = readAll(rows);
+                    }
                 }
                 try (PreparedStatement statement = connection.prepareStatement(
                         "DELETE FROM clever_a2a_agent_plugin_binding WHERE binding_reference_id=?")) {
@@ -195,11 +240,26 @@ public final class JdbcA2AAgentPluginBindingStore implements A2AAgentPluginBindi
             connection.setAutoCommit(false);
             try {
                 Binding current = readById(connection, id, true);
-                if (current == null) { connection.commit(); return Optional.empty(); }
+                if (current == null) {
+                    connection.commit();
+                    return Optional.empty();
+                }
                 long now = System.currentTimeMillis();
-                Binding disabled = new Binding(current.id(), current.teamId(), current.agentName(), current.pluginId(),
-                        PluginMode.DISABLED, current.priority(), current.configJson(), current.onError(), current.bindingReferenceId(),
-                        current.createdAt(), current.createdBy(), now, actor, current.version() + 1L);
+                Binding disabled = new Binding(
+                        current.id(),
+                        current.teamId(),
+                        current.agentName(),
+                        current.pluginId(),
+                        PluginMode.DISABLED,
+                        current.priority(),
+                        current.configJson(),
+                        current.onError(),
+                        current.bindingReferenceId(),
+                        current.createdAt(),
+                        current.createdBy(),
+                        now,
+                        actor,
+                        current.version() + 1L);
                 try (PreparedStatement statement = connection.prepareStatement(
                         "UPDATE clever_a2a_agent_plugin_binding SET mode=?,updated_at=?,updated_by=?,version=? WHERE id=? AND version=?")) {
                     statement.setString(1, PluginMode.DISABLED.wireName());
@@ -208,7 +268,8 @@ public final class JdbcA2AAgentPluginBindingStore implements A2AAgentPluginBindi
                     statement.setLong(4, disabled.version());
                     statement.setString(5, id);
                     statement.setLong(6, current.version());
-                    if (statement.executeUpdate() != 1) throw new SQLException("A2A plugin binding was modified concurrently");
+                    if (statement.executeUpdate() != 1)
+                        throw new SQLException("A2A plugin binding was modified concurrently");
                 }
                 connection.commit();
                 return Optional.of(disabled);
@@ -225,22 +286,31 @@ public final class JdbcA2AAgentPluginBindingStore implements A2AAgentPluginBindi
         return StableKeyHash.composite(StableKeyHash.composite(teamId, agentName), pluginId);
     }
 
-    private static Binding readByIdentity(Connection connection, String teamId, String agentName, String pluginId, boolean lock)
-            throws SQLException {
-        String sql = "SELECT id,team_id,agent_name,plugin_id,mode,priority,config_json,on_error,binding_reference_id,created_at,created_by,updated_at,updated_by,version "
-                + "FROM clever_a2a_agent_plugin_binding WHERE team_id=? AND agent_name=? AND plugin_id=?" + (lock ? " FOR UPDATE" : "");
+    private static Binding readByIdentity(
+            Connection connection, String teamId, String agentName, String pluginId, boolean lock) throws SQLException {
+        String sql =
+                "SELECT id,team_id,agent_name,plugin_id,mode,priority,config_json,on_error,binding_reference_id,created_at,created_by,updated_at,updated_by,version "
+                        + "FROM clever_a2a_agent_plugin_binding WHERE team_id=? AND agent_name=? AND plugin_id=?"
+                        + (lock ? " FOR UPDATE" : "");
         try (PreparedStatement statement = connection.prepareStatement(sql)) {
-            statement.setString(1, teamId); statement.setString(2, agentName); statement.setString(3, pluginId);
-            try (ResultSet rows = statement.executeQuery()) { return rows.next() ? read(rows) : null; }
+            statement.setString(1, teamId);
+            statement.setString(2, agentName);
+            statement.setString(3, pluginId);
+            try (ResultSet rows = statement.executeQuery()) {
+                return rows.next() ? read(rows) : null;
+            }
         }
     }
 
     private static Binding readById(Connection connection, String id, boolean lock) throws SQLException {
-        String sql = "SELECT id,team_id,agent_name,plugin_id,mode,priority,config_json,on_error,binding_reference_id,created_at,created_by,updated_at,updated_by,version "
-                + "FROM clever_a2a_agent_plugin_binding WHERE id=?" + (lock ? " FOR UPDATE" : "");
+        String sql =
+                "SELECT id,team_id,agent_name,plugin_id,mode,priority,config_json,on_error,binding_reference_id,created_at,created_by,updated_at,updated_by,version "
+                        + "FROM clever_a2a_agent_plugin_binding WHERE id=?" + (lock ? " FOR UPDATE" : "");
         try (PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setString(1, id);
-            try (ResultSet rows = statement.executeQuery()) { return rows.next() ? read(rows) : null; }
+            try (ResultSet rows = statement.executeQuery()) {
+                return rows.next() ? read(rows) : null;
+            }
         }
     }
 
@@ -251,19 +321,38 @@ public final class JdbcA2AAgentPluginBindingStore implements A2AAgentPluginBindi
     }
 
     private static Binding read(ResultSet row) throws SQLException {
-        return new Binding(row.getString("id"), row.getString("team_id"), row.getString("agent_name"),
-                row.getString("plugin_id"), PluginMode.parse(row.getString("mode")), row.getInt("priority"),
-                row.getString("config_json"), row.getString("on_error"), row.getString("binding_reference_id"),
-                row.getLong("created_at"), row.getString("created_by"), row.getLong("updated_at"),
-                row.getString("updated_by"), row.getLong("version"));
+        return new Binding(
+                row.getString("id"),
+                row.getString("team_id"),
+                row.getString("agent_name"),
+                row.getString("plugin_id"),
+                PluginMode.parse(row.getString("mode")),
+                row.getInt("priority"),
+                row.getString("config_json"),
+                row.getString("on_error"),
+                row.getString("binding_reference_id"),
+                row.getLong("created_at"),
+                row.getString("created_by"),
+                row.getLong("updated_at"),
+                row.getString("updated_by"),
+                row.getLong("version"));
     }
 
     private static void bind(PreparedStatement statement, Binding value) throws SQLException {
-        statement.setString(1, value.id()); statement.setString(2, value.teamId()); statement.setString(3, value.agentName());
-        statement.setString(4, value.pluginId()); statement.setString(5, value.mode().wireName()); statement.setInt(6, value.priority());
-        statement.setString(7, value.configJson()); statement.setString(8, value.onError()); nullable(statement, 9, value.bindingReferenceId());
-        statement.setLong(10, value.createdAt()); statement.setString(11, value.createdBy()); statement.setLong(12, value.updatedAt());
-        statement.setString(13, value.updatedBy()); statement.setLong(14, value.version());
+        statement.setString(1, value.id());
+        statement.setString(2, value.teamId());
+        statement.setString(3, value.agentName());
+        statement.setString(4, value.pluginId());
+        statement.setString(5, value.mode().wireName());
+        statement.setInt(6, value.priority());
+        statement.setString(7, value.configJson());
+        statement.setString(8, value.onError());
+        nullable(statement, 9, value.bindingReferenceId());
+        statement.setLong(10, value.createdAt());
+        statement.setString(11, value.createdBy());
+        statement.setLong(12, value.updatedAt());
+        statement.setString(13, value.updatedBy());
+        statement.setLong(14, value.version());
     }
 
     private static Seed normalize(Seed seed) {
@@ -272,15 +361,25 @@ public final class JdbcA2AAgentPluginBindingStore implements A2AAgentPluginBindi
         String agent = required(seed.agentName(), "agent name", 512);
         String plugin = required(seed.pluginId(), "plugin id", 255);
         PluginMode mode = seed.mode() == null ? PluginMode.ENFORCE : seed.mode();
-        if (seed.priority() < 1 || seed.priority() > 1000) throw new IllegalArgumentException("priority must be between 1 and 1000");
+        if (seed.priority() < 1 || seed.priority() > 1000)
+            throw new IllegalArgumentException("priority must be between 1 and 1000");
         String config = seed.configJson() == null || seed.configJson().isBlank() ? "{}" : seed.configJson();
         if (config.length() > 65_000) throw new IllegalArgumentException("plugin config exceeds 65000 characters");
         String onError = normalizeOnError(seed.onError());
-        return new Seed(team, agent, plugin, mode, seed.priority(), config, onError, normalizeReference(seed.bindingReferenceId()));
+        return new Seed(
+                team,
+                agent,
+                plugin,
+                mode,
+                seed.priority(),
+                config,
+                onError,
+                normalizeReference(seed.bindingReferenceId()));
     }
 
     private static String normalizeOnError(String value) {
-        String normalized = value == null || value.isBlank() ? "fail" : value.trim().toLowerCase(Locale.ROOT);
+        String normalized =
+                value == null || value.isBlank() ? "fail" : value.trim().toLowerCase(Locale.ROOT);
         if (!normalized.equals("fail") && !normalized.equals("ignore") && !normalized.equals("disable")) {
             throw new IllegalArgumentException("on_error must be fail, ignore, or disable");
         }
@@ -290,12 +389,14 @@ public final class JdbcA2AAgentPluginBindingStore implements A2AAgentPluginBindi
     private static String normalizeReference(String value) {
         String normalized = optional(value, "binding_reference_id", 255);
         if (normalized == null) return null;
-        if (!REFERENCE.matcher(normalized).matches()) throw new IllegalArgumentException("invalid binding_reference_id");
+        if (!REFERENCE.matcher(normalized).matches())
+            throw new IllegalArgumentException("invalid binding_reference_id");
         return normalized;
     }
 
     private static void nullable(PreparedStatement statement, int index, String value) throws SQLException {
-        if (value == null) statement.setNull(index, java.sql.Types.VARCHAR); else statement.setString(index, value);
+        if (value == null) statement.setNull(index, java.sql.Types.VARCHAR);
+        else statement.setString(index, value);
     }
 
     private static String required(String value, String field, int max) {

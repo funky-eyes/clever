@@ -1,8 +1,5 @@
 package icu.funkye.clever.persistence.jdbc;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
-
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import icu.funkye.clever.a2a.A2AAgentRecord;
@@ -20,6 +17,11 @@ import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.security.SecretCipher;
 import icu.funkye.clever.servers.ServerAssociationSnapshot;
 import icu.funkye.clever.servers.ServerRecord;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import javax.sql.DataSource;
 import java.io.PrintWriter;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
@@ -38,10 +40,9 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.logging.Logger;
-import javax.sql.DataSource;
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class JdbcServerAssociationFenceTest {
     private HikariDataSource dataSource;
@@ -126,27 +127,76 @@ class JdbcServerAssociationFenceTest {
         SecretCipher cipher = SecretCipher.fromBase64(Optional.empty());
         JdbcRegistryStore registry = new JdbcRegistryStore(dataSource, cipher);
         GatewayRecord gateway = new GatewayRecord(
-                "gateway-lock-order", "gateway-lock-order", "https://example.com/mcp", "STREAMABLEHTTP",
-                "open", null, true, Visibility.PUBLIC, null, null, java.util.Map.of(), List.of(),
-                1L, 1L, 0L, 0, 0, 0);
+                "gateway-lock-order",
+                "gateway-lock-order",
+                "https://example.com/mcp",
+                "STREAMABLEHTTP",
+                "open",
+                null,
+                true,
+                Visibility.PUBLIC,
+                null,
+                null,
+                java.util.Map.of(),
+                List.of(),
+                1L,
+                1L,
+                0L,
+                0,
+                0,
+                0);
         registry.createGateway(gateway);
 
         ToolRecord tool = new ToolRecord(
-                "lock-order-tool", gateway.id(), "lock-order-tool", null,
-                new com.fasterxml.jackson.databind.ObjectMapper().createObjectNode().put("type", "object"),
-                null, null, null, true, Visibility.PUBLIC, null, null, 1L, 1L, 0L);
-        icu.funkye.clever.registry.ResourceRecord resource =
-                new icu.funkye.clever.registry.ResourceRecord(
-                        "lock-order-resource", gateway.id(), "demo://lock-order", "lock-order-resource",
-                        null, "text/plain", null, null, true,
-                        Visibility.PUBLIC, null, null, 1L, 1L, 0L);
-        icu.funkye.clever.registry.PromptRecord prompt =
-                new icu.funkye.clever.registry.PromptRecord(
-                        "lock-order-prompt", gateway.id(), "lock-order-prompt", null,
-                        new com.fasterxml.jackson.databind.ObjectMapper().createArrayNode(), null, null,
-                        true, Visibility.PUBLIC, null, null, 1L, 1L, 0L);
-        registry.replaceSnapshot(
-                gateway.id(), List.of(tool), List.of(resource), List.of(prompt));
+                "lock-order-tool",
+                gateway.id(),
+                "lock-order-tool",
+                null,
+                new com.fasterxml.jackson.databind.ObjectMapper()
+                        .createObjectNode()
+                        .put("type", "object"),
+                null,
+                null,
+                null,
+                true,
+                Visibility.PUBLIC,
+                null,
+                null,
+                1L,
+                1L,
+                0L);
+        icu.funkye.clever.registry.ResourceRecord resource = new icu.funkye.clever.registry.ResourceRecord(
+                "lock-order-resource",
+                gateway.id(),
+                "demo://lock-order",
+                "lock-order-resource",
+                null,
+                "text/plain",
+                null,
+                null,
+                true,
+                Visibility.PUBLIC,
+                null,
+                null,
+                1L,
+                1L,
+                0L);
+        icu.funkye.clever.registry.PromptRecord prompt = new icu.funkye.clever.registry.PromptRecord(
+                "lock-order-prompt",
+                gateway.id(),
+                "lock-order-prompt",
+                null,
+                new com.fasterxml.jackson.databind.ObjectMapper().createArrayNode(),
+                null,
+                null,
+                true,
+                Visibility.PUBLIC,
+                null,
+                null,
+                1L,
+                1L,
+                0L);
+        registry.replaceSnapshot(gateway.id(), List.of(tool), List.of(resource), List.of(prompt));
 
         java.util.concurrent.CopyOnWriteArrayList<String> lockedTables =
                 new java.util.concurrent.CopyOnWriteArrayList<>();
@@ -185,11 +235,7 @@ class JdbcServerAssociationFenceTest {
                         tool.ownerId()));
 
         serverStore.create(
-                server(
-                        UUID.randomUUID().toString(),
-                        Set.of(tool.id()),
-                        Set.of(resource.id()),
-                        Set.of(prompt.id())),
+                server(UUID.randomUUID().toString(), Set.of(tool.id()), Set.of(resource.id()), Set.of(prompt.id())),
                 reverseSnapshots);
 
         assertThat(lockedTables).containsExactly("tool", "resource", "prompt");
@@ -200,14 +246,43 @@ class JdbcServerAssociationFenceTest {
         SecretCipher cipher = SecretCipher.fromBase64(Optional.empty());
         JdbcRegistryStore registry = new JdbcRegistryStore(dataSource, cipher);
         GatewayRecord gateway = new GatewayRecord(
-                "gateway-scope-race", "gateway-scope-race", "https://example.com/mcp", "STREAMABLEHTTP",
-                "open", null, true, Visibility.PUBLIC, null, null, java.util.Map.of(), List.of(),
-                1L, 1L, 0L, 0, 0, 0);
+                "gateway-scope-race",
+                "gateway-scope-race",
+                "https://example.com/mcp",
+                "STREAMABLEHTTP",
+                "open",
+                null,
+                true,
+                Visibility.PUBLIC,
+                null,
+                null,
+                java.util.Map.of(),
+                List.of(),
+                1L,
+                1L,
+                0L,
+                0,
+                0,
+                0);
         registry.createGateway(gateway);
         ToolRecord tool = new ToolRecord(
-                "gateway-scope-race-tool", gateway.id(), "gateway-scope-race-tool", null,
-                new com.fasterxml.jackson.databind.ObjectMapper().createObjectNode().put("type", "object"),
-                null, null, null, true, Visibility.PUBLIC, null, null, 1L, 1L, 0L);
+                "gateway-scope-race-tool",
+                gateway.id(),
+                "gateway-scope-race-tool",
+                null,
+                new com.fasterxml.jackson.databind.ObjectMapper()
+                        .createObjectNode()
+                        .put("type", "object"),
+                null,
+                null,
+                null,
+                true,
+                Visibility.PUBLIC,
+                null,
+                null,
+                1L,
+                1L,
+                0L);
         registry.replaceSnapshot(gateway.id(), List.of(tool), List.of(), List.of());
 
         CountDownLatch associationWriteReached = new CountDownLatch(1);
@@ -234,19 +309,31 @@ class JdbcServerAssociationFenceTest {
         ExecutorService executor = Executors.newFixedThreadPool(2);
         String serverId = UUID.randomUUID().toString();
         try {
-            Future<ServerRecord> create = executor.submit(() ->
-                    serverStore.create(server(serverId, Set.of(tool.id()), Set.of(), Set.of())));
+            Future<ServerRecord> create =
+                    executor.submit(() -> serverStore.create(server(serverId, Set.of(tool.id()), Set.of(), Set.of())));
 
             assertThat(associationWriteReached.await(5, TimeUnit.SECONDS)).isTrue();
 
             GatewayRecord persisted = registry.getGateway(gateway.id()).orElseThrow();
             GatewayRecord narrowed = new GatewayRecord(
-                    persisted.id(), persisted.name(), persisted.url(),
-                    persisted.transport(), persisted.authType(), persisted.oauthConfig(), persisted.enabled(),
-                    Visibility.PRIVATE, null, "owner-b",
-                    persisted.addHeaders(), persisted.removeHeaders(),
-                    persisted.createdAt(), 2L, persisted.version(),
-                    persisted.toolCount(), persisted.promptCount(), persisted.resourceCount());
+                    persisted.id(),
+                    persisted.name(),
+                    persisted.url(),
+                    persisted.transport(),
+                    persisted.authType(),
+                    persisted.oauthConfig(),
+                    persisted.enabled(),
+                    Visibility.PRIVATE,
+                    null,
+                    "owner-b",
+                    persisted.addHeaders(),
+                    persisted.removeHeaders(),
+                    persisted.createdAt(),
+                    2L,
+                    persisted.version(),
+                    persisted.toolCount(),
+                    persisted.promptCount(),
+                    persisted.resourceCount());
 
             Future<GatewayRecord> update = executor.submit(() -> updatingStore.updateGateway(narrowed));
 
@@ -261,15 +348,13 @@ class JdbcServerAssociationFenceTest {
             assertThatThrownBy(() -> update.get(5, TimeUnit.SECONDS))
                     .isInstanceOf(ExecutionException.class)
                     .hasCauseInstanceOf(OptimisticLockException.class)
-                    .hasRootCauseMessage(
-                            "Gateway scope mutation would invalidate Virtual Server association: gateway="
-                                    + gateway.id() + ", entity_type=tool, entity_id=" + tool.id()
-                                    + ", server=" + serverId);
+                    .hasRootCauseMessage("Gateway scope mutation would invalidate Virtual Server association: gateway="
+                            + gateway.id() + ", entity_type=tool, entity_id=" + tool.id()
+                            + ", server=" + serverId);
 
             assertThat(registry.getGateway(gateway.id()).orElseThrow().visibility())
                     .isEqualTo(Visibility.PUBLIC);
-            assertThat(registry.getTool(tool.id()).orElseThrow().visibility())
-                    .isEqualTo(Visibility.PUBLIC);
+            assertThat(registry.getTool(tool.id()).orElseThrow().visibility()).isEqualTo(Visibility.PUBLIC);
             assertThat(serverStore.get(serverId).orElseThrow().toolIds()).containsExactly(tool.id());
         } finally {
             allowAssociationWrite.countDown();
@@ -282,14 +367,43 @@ class JdbcServerAssociationFenceTest {
         SecretCipher cipher = SecretCipher.fromBase64(Optional.empty());
         JdbcRegistryStore registry = new JdbcRegistryStore(dataSource, cipher);
         GatewayRecord gateway = new GatewayRecord(
-                "gateway-enabled-race", "gateway-enabled-race", "https://example.com/mcp", "STREAMABLEHTTP",
-                "open", null, true, Visibility.PUBLIC, null, null, java.util.Map.of(), List.of(),
-                1L, 1L, 0L, 0, 0, 0);
+                "gateway-enabled-race",
+                "gateway-enabled-race",
+                "https://example.com/mcp",
+                "STREAMABLEHTTP",
+                "open",
+                null,
+                true,
+                Visibility.PUBLIC,
+                null,
+                null,
+                java.util.Map.of(),
+                List.of(),
+                1L,
+                1L,
+                0L,
+                0,
+                0,
+                0);
         registry.createGateway(gateway);
         ToolRecord candidate = new ToolRecord(
-                "gateway-enabled-race-tool", gateway.id(), "gateway-enabled-race-tool", null,
-                new com.fasterxml.jackson.databind.ObjectMapper().createObjectNode().put("type", "object"),
-                null, null, null, true, Visibility.PUBLIC, null, null, 1L, 1L, 0L);
+                "gateway-enabled-race-tool",
+                gateway.id(),
+                "gateway-enabled-race-tool",
+                null,
+                new com.fasterxml.jackson.databind.ObjectMapper()
+                        .createObjectNode()
+                        .put("type", "object"),
+                null,
+                null,
+                null,
+                true,
+                Visibility.PUBLIC,
+                null,
+                null,
+                1L,
+                1L,
+                0L);
         registry.replaceSnapshot(gateway.id(), List.of(candidate), List.of(), List.of());
         ToolRecord authorized = registry.getTool(candidate.id()).orElseThrow();
 
@@ -316,8 +430,7 @@ class JdbcServerAssociationFenceTest {
             }
         });
         DataSource updateDataSource = intercept(dataSource, (sql, method) -> {
-            if (method.equals("executeQuery")
-                    && sql.contains("FROM clever_gateway WHERE id=? FOR UPDATE")) {
+            if (method.equals("executeQuery") && sql.contains("FROM clever_gateway WHERE id=? FOR UPDATE")) {
                 gatewayLockAttempted.countDown();
             }
         });
@@ -327,21 +440,31 @@ class JdbcServerAssociationFenceTest {
         ExecutorService executor = Executors.newFixedThreadPool(2);
         String serverId = UUID.randomUUID().toString();
         try {
-            Future<ServerRecord> create = executor.submit(() ->
-                    serverStore.create(
-                            server(serverId, Set.of(authorized.id()), Set.of(), Set.of()),
-                            List.of(snapshot)));
+            Future<ServerRecord> create = executor.submit(() -> serverStore.create(
+                    server(serverId, Set.of(authorized.id()), Set.of(), Set.of()), List.of(snapshot)));
 
             assertThat(associationWriteReached.await(5, TimeUnit.SECONDS)).isTrue();
 
             GatewayRecord persisted = registry.getGateway(gateway.id()).orElseThrow();
             GatewayRecord disabled = new GatewayRecord(
-                    persisted.id(), persisted.name(), persisted.url(),
-                    persisted.transport(), persisted.authType(), persisted.oauthConfig(), false,
-                    persisted.visibility(), persisted.teamId(), persisted.ownerId(),
-                    persisted.addHeaders(), persisted.removeHeaders(),
-                    persisted.createdAt(), 2L, persisted.version(),
-                    persisted.toolCount(), persisted.promptCount(), persisted.resourceCount());
+                    persisted.id(),
+                    persisted.name(),
+                    persisted.url(),
+                    persisted.transport(),
+                    persisted.authType(),
+                    persisted.oauthConfig(),
+                    false,
+                    persisted.visibility(),
+                    persisted.teamId(),
+                    persisted.ownerId(),
+                    persisted.addHeaders(),
+                    persisted.removeHeaders(),
+                    persisted.createdAt(),
+                    2L,
+                    persisted.version(),
+                    persisted.toolCount(),
+                    persisted.promptCount(),
+                    persisted.resourceCount());
 
             Future<GatewayRecord> update = executor.submit(() -> updatingStore.updateGateway(disabled));
 
@@ -355,7 +478,8 @@ class JdbcServerAssociationFenceTest {
             assertThat(create.get(5, TimeUnit.SECONDS).toolIds()).containsExactly(authorized.id());
             assertThat(update.get(5, TimeUnit.SECONDS).enabled()).isFalse();
             assertThat(serverStore.get(serverId).orElseThrow().toolIds()).containsExactly(authorized.id());
-            assertThat(registry.getGateway(gateway.id()).orElseThrow().enabled()).isFalse();
+            assertThat(registry.getGateway(gateway.id()).orElseThrow().enabled())
+                    .isFalse();
         } finally {
             allowAssociationWrite.countDown();
             executor.shutdownNow();
@@ -367,14 +491,43 @@ class JdbcServerAssociationFenceTest {
         SecretCipher cipher = SecretCipher.fromBase64(Optional.empty());
         JdbcRegistryStore registry = new JdbcRegistryStore(dataSource, cipher);
         GatewayRecord gateway = new GatewayRecord(
-                "gateway-disabled-first", "gateway-disabled-first", "https://example.com/mcp", "STREAMABLEHTTP",
-                "open", null, true, Visibility.PUBLIC, null, null, java.util.Map.of(), List.of(),
-                1L, 1L, 0L, 0, 0, 0);
+                "gateway-disabled-first",
+                "gateway-disabled-first",
+                "https://example.com/mcp",
+                "STREAMABLEHTTP",
+                "open",
+                null,
+                true,
+                Visibility.PUBLIC,
+                null,
+                null,
+                java.util.Map.of(),
+                List.of(),
+                1L,
+                1L,
+                0L,
+                0,
+                0,
+                0);
         registry.createGateway(gateway);
         ToolRecord candidate = new ToolRecord(
-                "gateway-disabled-first-tool", gateway.id(), "gateway-disabled-first-tool", null,
-                new com.fasterxml.jackson.databind.ObjectMapper().createObjectNode().put("type", "object"),
-                null, null, null, true, Visibility.PUBLIC, null, null, 1L, 1L, 0L);
+                "gateway-disabled-first-tool",
+                gateway.id(),
+                "gateway-disabled-first-tool",
+                null,
+                new com.fasterxml.jackson.databind.ObjectMapper()
+                        .createObjectNode()
+                        .put("type", "object"),
+                null,
+                null,
+                null,
+                true,
+                Visibility.PUBLIC,
+                null,
+                null,
+                1L,
+                1L,
+                0L);
         registry.replaceSnapshot(gateway.id(), List.of(candidate), List.of(), List.of());
         ToolRecord authorized = registry.getTool(candidate.id()).orElseThrow();
 
@@ -390,20 +543,30 @@ class JdbcServerAssociationFenceTest {
 
         GatewayRecord persisted = registry.getGateway(gateway.id()).orElseThrow();
         GatewayRecord disabled = new GatewayRecord(
-                persisted.id(), persisted.name(), persisted.url(),
-                persisted.transport(), persisted.authType(), persisted.oauthConfig(), false,
-                persisted.visibility(), persisted.teamId(), persisted.ownerId(),
-                persisted.addHeaders(), persisted.removeHeaders(),
-                persisted.createdAt(), 2L, persisted.version(),
-                persisted.toolCount(), persisted.promptCount(), persisted.resourceCount());
+                persisted.id(),
+                persisted.name(),
+                persisted.url(),
+                persisted.transport(),
+                persisted.authType(),
+                persisted.oauthConfig(),
+                false,
+                persisted.visibility(),
+                persisted.teamId(),
+                persisted.ownerId(),
+                persisted.addHeaders(),
+                persisted.removeHeaders(),
+                persisted.createdAt(),
+                2L,
+                persisted.version(),
+                persisted.toolCount(),
+                persisted.promptCount(),
+                persisted.resourceCount());
         registry.updateGateway(disabled);
 
         JdbcServerStore serverStore = new JdbcServerStore(dataSource);
         String serverId = UUID.randomUUID().toString();
-        assertThatThrownBy(() ->
-                serverStore.create(
-                        server(serverId, Set.of(authorized.id()), Set.of(), Set.of()),
-                        List.of(staleSnapshot)))
+        assertThatThrownBy(() -> serverStore.create(
+                        server(serverId, Set.of(authorized.id()), Set.of(), Set.of()), List.of(staleSnapshot)))
                 .isInstanceOf(OptimisticLockException.class)
                 .hasMessageContaining(
                         "Associated federated gateway became unavailable before Server persistence: " + gateway.id());
@@ -418,14 +581,43 @@ class JdbcServerAssociationFenceTest {
         SecretCipher cipher = SecretCipher.fromBase64(Optional.empty());
         JdbcRegistryStore registry = new JdbcRegistryStore(dataSource, cipher);
         GatewayRecord gateway = new GatewayRecord(
-                "gateway-scope-first", "gateway-scope-first", "https://example.com/mcp", "STREAMABLEHTTP",
-                "open", null, true, Visibility.PUBLIC, null, null, java.util.Map.of(), List.of(),
-                1L, 1L, 0L, 0, 0, 0);
+                "gateway-scope-first",
+                "gateway-scope-first",
+                "https://example.com/mcp",
+                "STREAMABLEHTTP",
+                "open",
+                null,
+                true,
+                Visibility.PUBLIC,
+                null,
+                null,
+                java.util.Map.of(),
+                List.of(),
+                1L,
+                1L,
+                0L,
+                0,
+                0,
+                0);
         registry.createGateway(gateway);
         ToolRecord candidate = new ToolRecord(
-                "gateway-scope-first-tool", gateway.id(), "gateway-scope-first-tool", null,
-                new com.fasterxml.jackson.databind.ObjectMapper().createObjectNode().put("type", "object"),
-                null, null, null, true, Visibility.PUBLIC, null, null, 1L, 1L, 0L);
+                "gateway-scope-first-tool",
+                gateway.id(),
+                "gateway-scope-first-tool",
+                null,
+                new com.fasterxml.jackson.databind.ObjectMapper()
+                        .createObjectNode()
+                        .put("type", "object"),
+                null,
+                null,
+                null,
+                true,
+                Visibility.PUBLIC,
+                null,
+                null,
+                1L,
+                1L,
+                0L);
         registry.replaceSnapshot(gateway.id(), List.of(candidate), List.of(), List.of());
         ToolRecord authorized = registry.getTool(candidate.id()).orElseThrow();
 
@@ -440,12 +632,24 @@ class JdbcServerAssociationFenceTest {
 
         GatewayRecord persisted = registry.getGateway(gateway.id()).orElseThrow();
         GatewayRecord narrowed = new GatewayRecord(
-                persisted.id(), persisted.name(), persisted.url(),
-                persisted.transport(), persisted.authType(), persisted.oauthConfig(), persisted.enabled(),
-                Visibility.PRIVATE, null, "owner-b",
-                persisted.addHeaders(), persisted.removeHeaders(),
-                persisted.createdAt(), 2L, persisted.version(),
-                persisted.toolCount(), persisted.promptCount(), persisted.resourceCount());
+                persisted.id(),
+                persisted.name(),
+                persisted.url(),
+                persisted.transport(),
+                persisted.authType(),
+                persisted.oauthConfig(),
+                persisted.enabled(),
+                Visibility.PRIVATE,
+                null,
+                "owner-b",
+                persisted.addHeaders(),
+                persisted.removeHeaders(),
+                persisted.createdAt(),
+                2L,
+                persisted.version(),
+                persisted.toolCount(),
+                persisted.promptCount(),
+                persisted.resourceCount());
         registry.updateGateway(narrowed);
 
         ToolRecord narrowedTool = registry.getTool(authorized.id()).orElseThrow();
@@ -454,10 +658,8 @@ class JdbcServerAssociationFenceTest {
 
         JdbcServerStore serverStore = new JdbcServerStore(dataSource);
         String serverId = UUID.randomUUID().toString();
-        assertThatThrownBy(() ->
-                serverStore.create(
-                        server(serverId, Set.of(authorized.id()), Set.of(), Set.of()),
-                        List.of(staleSnapshot)))
+        assertThatThrownBy(() -> serverStore.create(
+                        server(serverId, Set.of(authorized.id()), Set.of(), Set.of()), List.of(staleSnapshot)))
                 .isInstanceOf(OptimisticLockException.class)
                 .hasMessageContaining("authorization snapshot changed before Server persistence");
 
@@ -469,14 +671,43 @@ class JdbcServerAssociationFenceTest {
         SecretCipher cipher = SecretCipher.fromBase64(Optional.empty());
         JdbcRegistryStore registry = new JdbcRegistryStore(dataSource, cipher);
         GatewayRecord gateway = new GatewayRecord(
-                "gateway-delete-race", "gateway-delete-race", "https://example.com/mcp", "STREAMABLEHTTP",
-                "open", null, true, Visibility.PUBLIC, null, null, java.util.Map.of(), List.of(),
-                1L, 1L, 0L, 0, 0, 0);
+                "gateway-delete-race",
+                "gateway-delete-race",
+                "https://example.com/mcp",
+                "STREAMABLEHTTP",
+                "open",
+                null,
+                true,
+                Visibility.PUBLIC,
+                null,
+                null,
+                java.util.Map.of(),
+                List.of(),
+                1L,
+                1L,
+                0L,
+                0,
+                0,
+                0);
         registry.createGateway(gateway);
         ToolRecord tool = new ToolRecord(
-                "gateway-delete-race-tool", gateway.id(), "gateway-delete-race-tool", null,
-                new com.fasterxml.jackson.databind.ObjectMapper().createObjectNode().put("type", "object"),
-                null, null, null, true, Visibility.PUBLIC, null, null, 1L, 1L, 0L);
+                "gateway-delete-race-tool",
+                gateway.id(),
+                "gateway-delete-race-tool",
+                null,
+                new com.fasterxml.jackson.databind.ObjectMapper()
+                        .createObjectNode()
+                        .put("type", "object"),
+                null,
+                null,
+                null,
+                true,
+                Visibility.PUBLIC,
+                null,
+                null,
+                1L,
+                1L,
+                0L);
         registry.replaceSnapshot(gateway.id(), List.of(tool), List.of(), List.of());
 
         CountDownLatch associationWriteReached = new CountDownLatch(1);
@@ -503,13 +734,13 @@ class JdbcServerAssociationFenceTest {
         ExecutorService executor = Executors.newFixedThreadPool(2);
         String serverId = UUID.randomUUID().toString();
         try {
-            Future<ServerRecord> create = executor.submit(() ->
-                    serverStore.create(server(serverId, Set.of(tool.id()), Set.of(), Set.of())));
+            Future<ServerRecord> create =
+                    executor.submit(() -> serverStore.create(server(serverId, Set.of(tool.id()), Set.of(), Set.of())));
 
             assertThat(associationWriteReached.await(5, TimeUnit.SECONDS)).isTrue();
 
-            Future<Boolean> delete = executor.submit(() ->
-                    deletingStore.deleteGatewayIfVersion(gateway.id(), gateway.version()));
+            Future<Boolean> delete =
+                    executor.submit(() -> deletingStore.deleteGatewayIfVersion(gateway.id(), gateway.version()));
 
             assertThat(deleteChildLockAttempted.await(5, TimeUnit.SECONDS)).isTrue();
             assertThat(delete.isDone())
@@ -522,9 +753,8 @@ class JdbcServerAssociationFenceTest {
             assertThatThrownBy(() -> delete.get(5, TimeUnit.SECONDS))
                     .isInstanceOf(ExecutionException.class)
                     .hasCauseInstanceOf(OptimisticLockException.class)
-                    .hasRootCauseMessage(
-                            "Gateway cannot be deleted while Virtual Server references tool: gateway="
-                                    + gateway.id() + ", entity_id=" + tool.id() + ", server=" + serverId);
+                    .hasRootCauseMessage("Gateway cannot be deleted while Virtual Server references tool: gateway="
+                            + gateway.id() + ", entity_id=" + tool.id() + ", server=" + serverId);
 
             assertThat(registry.getGateway(gateway.id())).isPresent();
             assertThat(registry.getTool(tool.id())).isPresent();
@@ -540,24 +770,53 @@ class JdbcServerAssociationFenceTest {
         SecretCipher cipher = SecretCipher.fromBase64(Optional.empty());
         JdbcRegistryStore registry = new JdbcRegistryStore(dataSource, cipher);
         GatewayRecord gateway = new GatewayRecord(
-                "gateway-delete-first", "gateway-delete-first", "https://example.com/mcp", "STREAMABLEHTTP",
-                "open", null, true, Visibility.PUBLIC, null, null, java.util.Map.of(), List.of(),
-                1L, 1L, 0L, 0, 0, 0);
+                "gateway-delete-first",
+                "gateway-delete-first",
+                "https://example.com/mcp",
+                "STREAMABLEHTTP",
+                "open",
+                null,
+                true,
+                Visibility.PUBLIC,
+                null,
+                null,
+                java.util.Map.of(),
+                List.of(),
+                1L,
+                1L,
+                0L,
+                0,
+                0,
+                0);
         registry.createGateway(gateway);
         ToolRecord tool = new ToolRecord(
-                "gateway-delete-first-tool", gateway.id(), "gateway-delete-first-tool", null,
-                new com.fasterxml.jackson.databind.ObjectMapper().createObjectNode().put("type", "object"),
-                null, null, null, true, Visibility.PUBLIC, null, null, 1L, 1L, 0L);
+                "gateway-delete-first-tool",
+                gateway.id(),
+                "gateway-delete-first-tool",
+                null,
+                new com.fasterxml.jackson.databind.ObjectMapper()
+                        .createObjectNode()
+                        .put("type", "object"),
+                null,
+                null,
+                null,
+                true,
+                Visibility.PUBLIC,
+                null,
+                null,
+                1L,
+                1L,
+                0L);
         registry.replaceSnapshot(gateway.id(), List.of(tool), List.of(), List.of());
 
-        assertThat(registry.deleteGatewayIfVersion(gateway.id(), gateway.version())).isTrue();
+        assertThat(registry.deleteGatewayIfVersion(gateway.id(), gateway.version()))
+                .isTrue();
         assertThat(registry.getGateway(gateway.id())).isEmpty();
         assertThat(registry.getTool(tool.id())).isEmpty();
 
         JdbcServerStore serverStore = new JdbcServerStore(dataSource);
         String serverId = UUID.randomUUID().toString();
-        assertThatThrownBy(() ->
-                serverStore.create(server(serverId, Set.of(tool.id()), Set.of(), Set.of())))
+        assertThatThrownBy(() -> serverStore.create(server(serverId, Set.of(tool.id()), Set.of(), Set.of())))
                 .isInstanceOf(OptimisticLockException.class)
                 .hasMessageContaining("Associated tool disappeared before Server persistence");
         assertThat(serverStore.get(serverId)).isEmpty();
@@ -568,14 +827,43 @@ class JdbcServerAssociationFenceTest {
         SecretCipher cipher = SecretCipher.fromBase64(Optional.empty());
         JdbcRegistryStore registry = new JdbcRegistryStore(dataSource, cipher);
         GatewayRecord gateway = new GatewayRecord(
-                "gateway-race", "gateway-race", "https://example.com/mcp", "STREAMABLEHTTP",
-                "open", null, true, Visibility.PUBLIC, null, null, java.util.Map.of(), List.of(),
-                1L, 1L, 0L, 0, 0, 0);
+                "gateway-race",
+                "gateway-race",
+                "https://example.com/mcp",
+                "STREAMABLEHTTP",
+                "open",
+                null,
+                true,
+                Visibility.PUBLIC,
+                null,
+                null,
+                java.util.Map.of(),
+                List.of(),
+                1L,
+                1L,
+                0L,
+                0,
+                0,
+                0);
         registry.createGateway(gateway);
         ToolRecord tool = new ToolRecord(
-                "federated-race-tool", gateway.id(), "race-tool", null,
-                new com.fasterxml.jackson.databind.ObjectMapper().createObjectNode().put("type", "object"),
-                null, null, null, true, Visibility.PUBLIC, null, null, 1L, 1L, 0L);
+                "federated-race-tool",
+                gateway.id(),
+                "race-tool",
+                null,
+                new com.fasterxml.jackson.databind.ObjectMapper()
+                        .createObjectNode()
+                        .put("type", "object"),
+                null,
+                null,
+                null,
+                true,
+                Visibility.PUBLIC,
+                null,
+                null,
+                1L,
+                1L,
+                0L);
         registry.replaceSnapshot(gateway.id(), List.of(tool), List.of(), List.of());
 
         CountDownLatch associationWriteReached = new CountDownLatch(1);
@@ -602,8 +890,8 @@ class JdbcServerAssociationFenceTest {
         ExecutorService executor = Executors.newFixedThreadPool(2);
         String serverId = UUID.randomUUID().toString();
         try {
-            Future<ServerRecord> create = executor.submit(() ->
-                    serverStore.create(server(serverId, Set.of(tool.id()), Set.of(), Set.of())));
+            Future<ServerRecord> create =
+                    executor.submit(() -> serverStore.create(server(serverId, Set.of(tool.id()), Set.of(), Set.of())));
 
             assertThat(associationWriteReached.await(5, TimeUnit.SECONDS)).isTrue();
 
@@ -640,33 +928,62 @@ class JdbcServerAssociationFenceTest {
 
     @Test
     void staleAuthorizedVersionCannotDeleteNewerA2AOrGrpcState() throws Exception {
-        JdbcA2AAgentStore a2aStore =
-                new JdbcA2AAgentStore(dataSource, SecretCipher.fromBase64(Optional.empty()));
+        JdbcA2AAgentStore a2aStore = new JdbcA2AAgentStore(dataSource, SecretCipher.fromBase64(Optional.empty()));
         JdbcGrpcServiceStore grpcStore =
                 new JdbcGrpcServiceStore(dataSource, SecretCipher.fromBase64(Optional.empty()));
 
-        A2AAgentRecord a2a = a2aStore.create(a2aAgent(
-                UUID.randomUUID().toString(), "delete-version-a2a",
-                Visibility.PUBLIC, null, null, 0L));
-        A2AAgentRecord a2aV2 = a2aStore.update(new A2AAgentRecord(
-                a2a.id(), a2a.name() + "-v2", a2a.endpointUrl(), a2a.agentType(), a2a.protocolVersion(),
-                a2a.description(), a2a.passthroughHeaders(), a2a.authType(), a2a.authConfig(),
-                a2a.tags(), a2a.timeoutMs(), a2a.enabled(), a2a.visibility(), a2a.teamId(), a2a.ownerId(),
-                a2a.createdAt(), 2L, a2a.version()), a2a.version());
+        A2AAgentRecord a2a = a2aStore.create(
+                a2aAgent(UUID.randomUUID().toString(), "delete-version-a2a", Visibility.PUBLIC, null, null, 0L));
+        A2AAgentRecord a2aV2 = a2aStore.update(
+                new A2AAgentRecord(
+                        a2a.id(),
+                        a2a.name() + "-v2",
+                        a2a.endpointUrl(),
+                        a2a.agentType(),
+                        a2a.protocolVersion(),
+                        a2a.description(),
+                        a2a.passthroughHeaders(),
+                        a2a.authType(),
+                        a2a.authConfig(),
+                        a2a.tags(),
+                        a2a.timeoutMs(),
+                        a2a.enabled(),
+                        a2a.visibility(),
+                        a2a.teamId(),
+                        a2a.ownerId(),
+                        a2a.createdAt(),
+                        2L,
+                        a2a.version()),
+                a2a.version());
 
         assertThatThrownBy(() -> a2aStore.deleteIfVersion(a2a.id(), a2a.version()))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("A2A agent version conflict before delete");
         assertThat(a2aStore.get(a2a.id()).orElseThrow().version()).isEqualTo(a2aV2.version());
 
-        GrpcServiceRecord grpc = grpcStore.create(grpcService(
-                UUID.randomUUID().toString(), "delete-version-grpc",
-                Visibility.PUBLIC, null, null, 0L));
-        GrpcServiceRecord grpcV2 = grpcStore.update(new GrpcServiceRecord(
-                grpc.id(), grpc.name() + "-v2", grpc.target(), grpc.description(), grpc.reflectionEnabled(),
-                grpc.tlsEnabled(), grpc.tlsCertPath(), grpc.tlsKeyPath(), grpc.grpcMetadata(),
-                grpc.tags(), grpc.timeoutMs(), grpc.maxMessageBytes(), grpc.enabled(),
-                grpc.visibility(), grpc.teamId(), grpc.ownerId(), grpc.createdAt(), 2L, grpc.version()),
+        GrpcServiceRecord grpc = grpcStore.create(
+                grpcService(UUID.randomUUID().toString(), "delete-version-grpc", Visibility.PUBLIC, null, null, 0L));
+        GrpcServiceRecord grpcV2 = grpcStore.update(
+                new GrpcServiceRecord(
+                        grpc.id(),
+                        grpc.name() + "-v2",
+                        grpc.target(),
+                        grpc.description(),
+                        grpc.reflectionEnabled(),
+                        grpc.tlsEnabled(),
+                        grpc.tlsCertPath(),
+                        grpc.tlsKeyPath(),
+                        grpc.grpcMetadata(),
+                        grpc.tags(),
+                        grpc.timeoutMs(),
+                        grpc.maxMessageBytes(),
+                        grpc.enabled(),
+                        grpc.visibility(),
+                        grpc.teamId(),
+                        grpc.ownerId(),
+                        grpc.createdAt(),
+                        2L,
+                        grpc.version()),
                 grpc.version());
 
         assertThatThrownBy(() -> grpcStore.deleteIfVersion(grpc.id(), grpc.version()))
@@ -677,32 +994,29 @@ class JdbcServerAssociationFenceTest {
 
     @Test
     void deleteWinningBeforeServerAssociationLeavesNoDanglingA2AOrGrpcReference() throws Exception {
-        JdbcA2AAgentStore a2aStore =
-                new JdbcA2AAgentStore(dataSource, SecretCipher.fromBase64(Optional.empty()));
+        JdbcA2AAgentStore a2aStore = new JdbcA2AAgentStore(dataSource, SecretCipher.fromBase64(Optional.empty()));
         JdbcGrpcServiceStore grpcStore =
                 new JdbcGrpcServiceStore(dataSource, SecretCipher.fromBase64(Optional.empty()));
         JdbcServerStore serverStore = new JdbcServerStore(dataSource);
 
-        A2AAgentRecord a2a = a2aStore.create(a2aAgent(
-                UUID.randomUUID().toString(), "delete-first-a2a",
-                Visibility.PUBLIC, null, null, 0L));
+        A2AAgentRecord a2a = a2aStore.create(
+                a2aAgent(UUID.randomUUID().toString(), "delete-first-a2a", Visibility.PUBLIC, null, null, 0L));
         assertThat(a2aStore.deleteIfVersion(a2a.id(), a2a.version())).isTrue();
 
         String a2aServerId = UUID.randomUUID().toString();
-        assertThatThrownBy(() -> serverStore.create(server(
-                a2aServerId, Set.of(), Set.of(), Set.of(), Set.of(a2a.id()), Set.of())))
+        assertThatThrownBy(() -> serverStore.create(
+                        server(a2aServerId, Set.of(), Set.of(), Set.of(), Set.of(a2a.id()), Set.of())))
                 .isInstanceOf(OptimisticLockException.class)
                 .hasMessageContaining("Associated A2A agent disappeared before Server persistence");
         assertThat(serverStore.get(a2aServerId)).isEmpty();
 
-        GrpcServiceRecord grpc = grpcStore.create(grpcService(
-                UUID.randomUUID().toString(), "delete-first-grpc",
-                Visibility.PUBLIC, null, null, 0L));
+        GrpcServiceRecord grpc = grpcStore.create(
+                grpcService(UUID.randomUUID().toString(), "delete-first-grpc", Visibility.PUBLIC, null, null, 0L));
         assertThat(grpcStore.deleteIfVersion(grpc.id(), grpc.version())).isTrue();
 
         String grpcServerId = UUID.randomUUID().toString();
-        assertThatThrownBy(() -> serverStore.create(server(
-                grpcServerId, Set.of(), Set.of(), Set.of(), Set.of(), Set.of(grpc.id()))))
+        assertThatThrownBy(() -> serverStore.create(
+                        server(grpcServerId, Set.of(), Set.of(), Set.of(), Set.of(), Set.of(grpc.id()))))
                 .isInstanceOf(OptimisticLockException.class)
                 .hasMessageContaining("Associated gRPC service disappeared before Server persistence");
         assertThat(serverStore.get(grpcServerId)).isEmpty();
@@ -714,8 +1028,7 @@ class JdbcServerAssociationFenceTest {
         String serverId = UUID.randomUUID().toString();
         String missingToolId = UUID.randomUUID().toString();
 
-        assertThatThrownBy(() ->
-                serverStore.create(server(serverId, Set.of(missingToolId), Set.of(), Set.of())))
+        assertThatThrownBy(() -> serverStore.create(server(serverId, Set.of(missingToolId), Set.of(), Set.of())))
                 .isInstanceOf(OptimisticLockException.class)
                 .hasMessageContaining("Associated tool disappeared before Server persistence");
 
@@ -724,7 +1037,8 @@ class JdbcServerAssociationFenceTest {
 
     @Test
     void staleAuthorizationSnapshotCannotPersistAssociationAfterLocalToolScopeMutation() throws Exception {
-        LocalToolRecord authorized = localStore.createTool(tool(UUID.randomUUID().toString(), "scope-race"));
+        LocalToolRecord authorized =
+                localStore.createTool(tool(UUID.randomUUID().toString(), "scope-race"));
         ServerAssociationSnapshot snapshot = new ServerAssociationSnapshot(
                 ServerAssociationSnapshot.EntityType.TOOL,
                 authorized.id(),
@@ -735,32 +1049,56 @@ class JdbcServerAssociationFenceTest {
                 authorized.ownerId());
 
         LocalToolRecord privateMutation = new LocalToolRecord(
-                authorized.id(), authorized.name(), authorized.displayName(), authorized.url(),
-                authorized.requestType(), authorized.description(), authorized.headers(),
-                authorized.inputSchema(), authorized.outputSchema(), authorized.annotations(),
-                authorized.extensionMetadata(), authorized.jsonPathFilter(), authorized.tags(),
-                authorized.authType(), authorized.authConfig(), authorized.rateLimit(), authorized.timeoutMs(),
-                authorized.baseUrl(), authorized.pathTemplate(), authorized.queryMapping(),
-                authorized.headerMapping(), authorized.cookieMapping(), authorized.bodyMode(),
-                authorized.bodyArgument(), authorized.bodyContentType(), authorized.exposePassthrough(),
-                authorized.allowlist(), authorized.pluginChainPre(), authorized.pluginChainPost(),
-                authorized.enabled(), Visibility.PRIVATE, null, "owner-b",
-                authorized.createdAt(), 2L, authorized.version());
+                authorized.id(),
+                authorized.name(),
+                authorized.displayName(),
+                authorized.url(),
+                authorized.requestType(),
+                authorized.description(),
+                authorized.headers(),
+                authorized.inputSchema(),
+                authorized.outputSchema(),
+                authorized.annotations(),
+                authorized.extensionMetadata(),
+                authorized.jsonPathFilter(),
+                authorized.tags(),
+                authorized.authType(),
+                authorized.authConfig(),
+                authorized.rateLimit(),
+                authorized.timeoutMs(),
+                authorized.baseUrl(),
+                authorized.pathTemplate(),
+                authorized.queryMapping(),
+                authorized.headerMapping(),
+                authorized.cookieMapping(),
+                authorized.bodyMode(),
+                authorized.bodyArgument(),
+                authorized.bodyContentType(),
+                authorized.exposePassthrough(),
+                authorized.allowlist(),
+                authorized.pluginChainPre(),
+                authorized.pluginChainPost(),
+                authorized.enabled(),
+                Visibility.PRIVATE,
+                null,
+                "owner-b",
+                authorized.createdAt(),
+                2L,
+                authorized.version());
         LocalToolRecord mutated = localStore.updateTool(privateMutation, authorized.version());
 
         JdbcServerStore serverStore = new JdbcServerStore(dataSource);
         String serverId = UUID.randomUUID().toString();
 
-        assertThatThrownBy(() ->
-                serverStore.create(
-                        server(serverId, Set.of(authorized.id()), Set.of(), Set.of()),
-                        List.of(snapshot)))
+        assertThatThrownBy(() -> serverStore.create(
+                        server(serverId, Set.of(authorized.id()), Set.of(), Set.of()), List.of(snapshot)))
                 .isInstanceOf(OptimisticLockException.class)
                 .hasMessageContaining("authorization snapshot changed before Server persistence");
 
         assertThat(serverStore.get(serverId)).isEmpty();
         assertThat(localStore.getTool(authorized.id()).orElseThrow().version()).isEqualTo(mutated.version());
-        assertThat(localStore.getTool(authorized.id()).orElseThrow().visibility()).isEqualTo(Visibility.PRIVATE);
+        assertThat(localStore.getTool(authorized.id()).orElseThrow().visibility())
+                .isEqualTo(Visibility.PRIVATE);
     }
 
     @Test
@@ -771,12 +1109,11 @@ class JdbcServerAssociationFenceTest {
         insertTeam(teamId, "team-existing");
         insertTeamMember(teamId, userId);
 
-        LocalToolRecord tool = localStore.createTool(teamTool(
-                UUID.randomUUID().toString(), "team-tool", teamId));
-        LocalResourceRecord resource = localStore.createResource(teamResource(
-                UUID.randomUUID().toString(), "team-resource", teamId));
-        LocalPromptRecord prompt = localStore.createPrompt(teamPrompt(
-                UUID.randomUUID().toString(), "team-prompt", teamId));
+        LocalToolRecord tool = localStore.createTool(teamTool(UUID.randomUUID().toString(), "team-tool", teamId));
+        LocalResourceRecord resource =
+                localStore.createResource(teamResource(UUID.randomUUID().toString(), "team-resource", teamId));
+        LocalPromptRecord prompt =
+                localStore.createPrompt(teamPrompt(UUID.randomUUID().toString(), "team-prompt", teamId));
 
         List<ServerAssociationSnapshot> snapshots = List.of(
                 localSnapshot(ServerAssociationSnapshot.EntityType.TOOL, tool.id(), tool.version(), teamId),
@@ -785,8 +1122,9 @@ class JdbcServerAssociationFenceTest {
 
         String serverId = UUID.randomUUID().toString();
         JdbcServerStore serverStore = new JdbcServerStore(dataSource);
-        serverStore.create(privateServer(
-                serverId, userId, Set.of(tool.id()), Set.of(resource.id()), Set.of(prompt.id())), snapshots);
+        serverStore.create(
+                privateServer(serverId, userId, Set.of(tool.id()), Set.of(resource.id()), Set.of(prompt.id())),
+                snapshots);
 
         JdbcIdentityStore identities = new JdbcIdentityStore(dataSource);
         assertThatThrownBy(() -> identities.removeTeamMember(teamId, userId))
@@ -819,9 +1157,7 @@ class JdbcServerAssociationFenceTest {
 
         String serverId = UUID.randomUUID().toString();
         JdbcServerStore serverStore = new JdbcServerStore(dataSource);
-        serverStore.create(
-                privateServer(serverId, userId, Set.of(toolId), Set.of(), Set.of()),
-                List.of(snapshot));
+        serverStore.create(privateServer(serverId, userId, Set.of(toolId), Set.of(), Set.of()), List.of(snapshot));
 
         JdbcIdentityStore identities = new JdbcIdentityStore(dataSource);
         assertThatThrownBy(() -> identities.removeTeamMember(teamId, userId))
@@ -841,10 +1177,10 @@ class JdbcServerAssociationFenceTest {
         insertTeam(teamId, "team-removed");
         insertTeamMember(teamId, userId);
 
-        LocalToolRecord tool = localStore.createTool(teamTool(
-                UUID.randomUUID().toString(), "removed-membership-tool", teamId));
-        ServerAssociationSnapshot snapshot = localSnapshot(
-                ServerAssociationSnapshot.EntityType.TOOL, tool.id(), tool.version(), teamId);
+        LocalToolRecord tool =
+                localStore.createTool(teamTool(UUID.randomUUID().toString(), "removed-membership-tool", teamId));
+        ServerAssociationSnapshot snapshot =
+                localSnapshot(ServerAssociationSnapshot.EntityType.TOOL, tool.id(), tool.version(), teamId);
 
         JdbcIdentityStore identities = new JdbcIdentityStore(dataSource);
         assertThat(identities.removeTeamMember(teamId, userId)).isTrue();
@@ -852,10 +1188,8 @@ class JdbcServerAssociationFenceTest {
 
         JdbcServerStore serverStore = new JdbcServerStore(dataSource);
         String serverId = UUID.randomUUID().toString();
-        assertThatThrownBy(() ->
-                serverStore.create(
-                        privateServer(serverId, userId, Set.of(tool.id()), Set.of(), Set.of()),
-                        List.of(snapshot)))
+        assertThatThrownBy(() -> serverStore.create(
+                        privateServer(serverId, userId, Set.of(tool.id()), Set.of(), Set.of()), List.of(snapshot)))
                 .isInstanceOf(OptimisticLockException.class)
                 .hasMessageContaining("Private Server owner is no longer a member of associated child team");
 
@@ -870,10 +1204,10 @@ class JdbcServerAssociationFenceTest {
         insertTeam(teamId, "team-race");
         insertTeamMember(teamId, userId);
 
-        LocalToolRecord tool = localStore.createTool(teamTool(
-                UUID.randomUUID().toString(), "membership-race-tool", teamId));
-        List<ServerAssociationSnapshot> snapshots = List.of(
-                localSnapshot(ServerAssociationSnapshot.EntityType.TOOL, tool.id(), tool.version(), teamId));
+        LocalToolRecord tool =
+                localStore.createTool(teamTool(UUID.randomUUID().toString(), "membership-race-tool", teamId));
+        List<ServerAssociationSnapshot> snapshots =
+                List.of(localSnapshot(ServerAssociationSnapshot.EntityType.TOOL, tool.id(), tool.version(), teamId));
 
         CountDownLatch associationWriteReached = new CountDownLatch(1);
         CountDownLatch allowAssociationWrite = new CountDownLatch(1);
@@ -899,17 +1233,15 @@ class JdbcServerAssociationFenceTest {
         ExecutorService executor = Executors.newFixedThreadPool(2);
         String serverId = UUID.randomUUID().toString();
         try {
-            Future<ServerRecord> create = executor.submit(() ->
-                    serverStore.create(
-                            privateServer(serverId, userId, Set.of(tool.id()), Set.of(), Set.of()),
-                            snapshots));
+            Future<ServerRecord> create = executor.submit(() -> serverStore.create(
+                    privateServer(serverId, userId, Set.of(tool.id()), Set.of(), Set.of()), snapshots));
 
             assertThat(associationWriteReached.await(5, TimeUnit.SECONDS)).isTrue();
 
-            Future<Boolean> remove =
-                    executor.submit(() -> identities.removeTeamMember(teamId, userId));
+            Future<Boolean> remove = executor.submit(() -> identities.removeTeamMember(teamId, userId));
 
-            assertThat(membershipRemovalLockAttempted.await(5, TimeUnit.SECONDS)).isTrue();
+            assertThat(membershipRemovalLockAttempted.await(5, TimeUnit.SECONDS))
+                    .isTrue();
             assertThat(remove.isDone())
                     .as("membership removal must wait for the Server transaction holding the membership row lock")
                     .isFalse();
@@ -922,9 +1254,8 @@ class JdbcServerAssociationFenceTest {
             assertThatThrownBy(() -> remove.get(5, TimeUnit.SECONDS))
                     .isInstanceOf(ExecutionException.class)
                     .hasCauseInstanceOf(IdentityConflictException.class)
-                    .hasRootCauseMessage(
-                            "Team membership is required by private Virtual Server association: server="
-                                    + serverId + ", entity_type=tool, entity_id=" + tool.id());
+                    .hasRootCauseMessage("Team membership is required by private Virtual Server association: server="
+                            + serverId + ", entity_type=tool, entity_id=" + tool.id());
             assertThat(membershipExists(teamId, userId)).isTrue();
         } finally {
             allowAssociationWrite.countDown();
@@ -934,15 +1265,14 @@ class JdbcServerAssociationFenceTest {
 
     @Test
     void staleA2AAndGrpcAuthorizationSnapshotsCannotPersistServerAssociations() throws Exception {
-        JdbcA2AAgentStore a2aStore =
-                new JdbcA2AAgentStore(dataSource, SecretCipher.fromBase64(Optional.empty()));
+        JdbcA2AAgentStore a2aStore = new JdbcA2AAgentStore(dataSource, SecretCipher.fromBase64(Optional.empty()));
         JdbcGrpcServiceStore grpcStore =
                 new JdbcGrpcServiceStore(dataSource, SecretCipher.fromBase64(Optional.empty()));
 
-        A2AAgentRecord a2a = a2aStore.create(a2aAgent(
-                UUID.randomUUID().toString(), "stale-a2a", Visibility.PUBLIC, null, null, 0L));
-        GrpcServiceRecord grpc = grpcStore.create(grpcService(
-                UUID.randomUUID().toString(), "stale-grpc", Visibility.PUBLIC, null, null, 0L));
+        A2AAgentRecord a2a =
+                a2aStore.create(a2aAgent(UUID.randomUUID().toString(), "stale-a2a", Visibility.PUBLIC, null, null, 0L));
+        GrpcServiceRecord grpc = grpcStore.create(
+                grpcService(UUID.randomUUID().toString(), "stale-grpc", Visibility.PUBLIC, null, null, 0L));
 
         ServerAssociationSnapshot a2aSnapshot = new ServerAssociationSnapshot(
                 ServerAssociationSnapshot.EntityType.A2A,
@@ -962,15 +1292,44 @@ class JdbcServerAssociationFenceTest {
                 grpc.ownerId());
 
         A2AAgentRecord a2aPrivate = new A2AAgentRecord(
-                a2a.id(), a2a.name(), a2a.endpointUrl(), a2a.agentType(), a2a.protocolVersion(),
-                a2a.description(), a2a.passthroughHeaders(), a2a.authType(), a2a.authConfig(),
-                a2a.tags(), a2a.timeoutMs(), a2a.enabled(), Visibility.PRIVATE, null, "owner-b",
-                a2a.createdAt(), 3L, a2a.version());
+                a2a.id(),
+                a2a.name(),
+                a2a.endpointUrl(),
+                a2a.agentType(),
+                a2a.protocolVersion(),
+                a2a.description(),
+                a2a.passthroughHeaders(),
+                a2a.authType(),
+                a2a.authConfig(),
+                a2a.tags(),
+                a2a.timeoutMs(),
+                a2a.enabled(),
+                Visibility.PRIVATE,
+                null,
+                "owner-b",
+                a2a.createdAt(),
+                3L,
+                a2a.version());
         GrpcServiceRecord grpcPrivate = new GrpcServiceRecord(
-                grpc.id(), grpc.name(), grpc.target(), grpc.description(), grpc.reflectionEnabled(),
-                grpc.tlsEnabled(), grpc.tlsCertPath(), grpc.tlsKeyPath(), grpc.grpcMetadata(),
-                grpc.tags(), grpc.timeoutMs(), grpc.maxMessageBytes(), grpc.enabled(),
-                Visibility.PRIVATE, null, "owner-b", grpc.createdAt(), 3L, grpc.version());
+                grpc.id(),
+                grpc.name(),
+                grpc.target(),
+                grpc.description(),
+                grpc.reflectionEnabled(),
+                grpc.tlsEnabled(),
+                grpc.tlsCertPath(),
+                grpc.tlsKeyPath(),
+                grpc.grpcMetadata(),
+                grpc.tags(),
+                grpc.timeoutMs(),
+                grpc.maxMessageBytes(),
+                grpc.enabled(),
+                Visibility.PRIVATE,
+                null,
+                "owner-b",
+                grpc.createdAt(),
+                3L,
+                grpc.version());
 
         assertThat(a2aStore.update(a2aPrivate, a2a.version()).version()).isGreaterThan(a2a.version());
         assertThat(grpcStore.update(grpcPrivate, grpc.version()).version()).isGreaterThan(grpc.version());
@@ -978,22 +1337,17 @@ class JdbcServerAssociationFenceTest {
         JdbcServerStore serverStore = new JdbcServerStore(dataSource);
 
         String a2aServerId = UUID.randomUUID().toString();
-        assertThatThrownBy(() ->
-                serverStore.create(
-                        privateServer(
-                                a2aServerId, "owner-a",
-                                Set.of(), Set.of(), Set.of(), Set.of(a2a.id()), Set.of()),
+        assertThatThrownBy(() -> serverStore.create(
+                        privateServer(a2aServerId, "owner-a", Set.of(), Set.of(), Set.of(), Set.of(a2a.id()), Set.of()),
                         List.of(a2aSnapshot)))
                 .isInstanceOf(OptimisticLockException.class)
                 .hasMessageContaining("A2A agent authorization snapshot changed before Server persistence");
         assertThat(serverStore.get(a2aServerId)).isEmpty();
 
         String grpcServerId = UUID.randomUUID().toString();
-        assertThatThrownBy(() ->
-                serverStore.create(
+        assertThatThrownBy(() -> serverStore.create(
                         privateServer(
-                                grpcServerId, "owner-a",
-                                Set.of(), Set.of(), Set.of(), Set.of(), Set.of(grpc.id())),
+                                grpcServerId, "owner-a", Set.of(), Set.of(), Set.of(), Set.of(), Set.of(grpc.id())),
                         List.of(grpcSnapshot)))
                 .isInstanceOf(OptimisticLockException.class)
                 .hasMessageContaining("gRPC service authorization snapshot changed before Server persistence");
@@ -1007,23 +1361,19 @@ class JdbcServerAssociationFenceTest {
         insertUser(userId, "a2a-grpc-owner");
         insertTeam(teamId, "team-a2a-grpc");
 
-        JdbcA2AAgentStore a2aStore =
-                new JdbcA2AAgentStore(dataSource, SecretCipher.fromBase64(Optional.empty()));
+        JdbcA2AAgentStore a2aStore = new JdbcA2AAgentStore(dataSource, SecretCipher.fromBase64(Optional.empty()));
         JdbcGrpcServiceStore grpcStore =
                 new JdbcGrpcServiceStore(dataSource, SecretCipher.fromBase64(Optional.empty()));
 
-        A2AAgentRecord a2a = a2aStore.create(a2aAgent(
-                UUID.randomUUID().toString(), "team-a2a", Visibility.TEAM, teamId, null, 0L));
-        GrpcServiceRecord grpc = grpcStore.create(grpcService(
-                UUID.randomUUID().toString(), "team-grpc", Visibility.TEAM, teamId, null, 0L));
+        A2AAgentRecord a2a =
+                a2aStore.create(a2aAgent(UUID.randomUUID().toString(), "team-a2a", Visibility.TEAM, teamId, null, 0L));
+        GrpcServiceRecord grpc = grpcStore.create(
+                grpcService(UUID.randomUUID().toString(), "team-grpc", Visibility.TEAM, teamId, null, 0L));
 
         JdbcServerStore serverStore = new JdbcServerStore(dataSource);
         String a2aServerId = UUID.randomUUID().toString();
-        assertThatThrownBy(() ->
-                serverStore.create(
-                        privateServer(
-                                a2aServerId, userId,
-                                Set.of(), Set.of(), Set.of(), Set.of(a2a.id()), Set.of()),
+        assertThatThrownBy(() -> serverStore.create(
+                        privateServer(a2aServerId, userId, Set.of(), Set.of(), Set.of(), Set.of(a2a.id()), Set.of()),
                         List.of(new ServerAssociationSnapshot(
                                 ServerAssociationSnapshot.EntityType.A2A,
                                 a2a.id(),
@@ -1037,11 +1387,8 @@ class JdbcServerAssociationFenceTest {
         assertThat(serverStore.get(a2aServerId)).isEmpty();
 
         String grpcServerId = UUID.randomUUID().toString();
-        assertThatThrownBy(() ->
-                serverStore.create(
-                        privateServer(
-                                grpcServerId, userId,
-                                Set.of(), Set.of(), Set.of(), Set.of(), Set.of(grpc.id())),
+        assertThatThrownBy(() -> serverStore.create(
+                        privateServer(grpcServerId, userId, Set.of(), Set.of(), Set.of(), Set.of(), Set.of(grpc.id())),
                         List.of(new ServerAssociationSnapshot(
                                 ServerAssociationSnapshot.EntityType.GRPC,
                                 grpc.id(),
@@ -1057,8 +1404,7 @@ class JdbcServerAssociationFenceTest {
 
     @Test
     void teamMembershipRemovalRejectsA2AAndGrpcPrivateServerDependencies() throws Exception {
-        JdbcA2AAgentStore a2aStore =
-                new JdbcA2AAgentStore(dataSource, SecretCipher.fromBase64(Optional.empty()));
+        JdbcA2AAgentStore a2aStore = new JdbcA2AAgentStore(dataSource, SecretCipher.fromBase64(Optional.empty()));
         JdbcGrpcServiceStore grpcStore =
                 new JdbcGrpcServiceStore(dataSource, SecretCipher.fromBase64(Optional.empty()));
         JdbcServerStore serverStore = new JdbcServerStore(dataSource);
@@ -1069,13 +1415,11 @@ class JdbcServerAssociationFenceTest {
         insertUser(a2aUser, "a2a-member-owner");
         insertTeam(a2aTeam, "team-a2a-dependency");
         insertTeamMember(a2aTeam, a2aUser);
-        A2AAgentRecord a2a = a2aStore.create(a2aAgent(
-                UUID.randomUUID().toString(), "member-a2a", Visibility.TEAM, a2aTeam, null, 0L));
+        A2AAgentRecord a2a = a2aStore.create(
+                a2aAgent(UUID.randomUUID().toString(), "member-a2a", Visibility.TEAM, a2aTeam, null, 0L));
         String a2aServerId = UUID.randomUUID().toString();
         serverStore.create(
-                privateServer(
-                        a2aServerId, a2aUser,
-                        Set.of(), Set.of(), Set.of(), Set.of(a2a.id()), Set.of()),
+                privateServer(a2aServerId, a2aUser, Set.of(), Set.of(), Set.of(), Set.of(a2a.id()), Set.of()),
                 List.of(new ServerAssociationSnapshot(
                         ServerAssociationSnapshot.EntityType.A2A,
                         a2a.id(),
@@ -1097,13 +1441,11 @@ class JdbcServerAssociationFenceTest {
         insertUser(grpcUser, "grpc-member-owner");
         insertTeam(grpcTeam, "team-grpc-dependency");
         insertTeamMember(grpcTeam, grpcUser);
-        GrpcServiceRecord grpc = grpcStore.create(grpcService(
-                UUID.randomUUID().toString(), "member-grpc", Visibility.TEAM, grpcTeam, null, 0L));
+        GrpcServiceRecord grpc = grpcStore.create(
+                grpcService(UUID.randomUUID().toString(), "member-grpc", Visibility.TEAM, grpcTeam, null, 0L));
         String grpcServerId = UUID.randomUUID().toString();
         serverStore.create(
-                privateServer(
-                        grpcServerId, grpcUser,
-                        Set.of(), Set.of(), Set.of(), Set.of(), Set.of(grpc.id())),
+                privateServer(grpcServerId, grpcUser, Set.of(), Set.of(), Set.of(), Set.of(), Set.of(grpc.id())),
                 List.of(new ServerAssociationSnapshot(
                         ServerAssociationSnapshot.EntityType.GRPC,
                         grpc.id(),
@@ -1128,8 +1470,7 @@ class JdbcServerAssociationFenceTest {
         LocalPromptRecord prompt =
                 localStore.createPrompt(prompt(UUID.randomUUID().toString(), "prompt"));
         JdbcServerStore serverStore = new JdbcServerStore(dataSource);
-        serverStore.create(server(
-                UUID.randomUUID().toString(), Set.of(), Set.of(resource.id()), Set.of(prompt.id())));
+        serverStore.create(server(UUID.randomUUID().toString(), Set.of(), Set.of(resource.id()), Set.of(prompt.id())));
 
         assertThatThrownBy(() -> localStore.deleteResourceIfVersion(resource.id(), resource.version()))
                 .isInstanceOf(IllegalStateException.class)
@@ -1143,11 +1484,9 @@ class JdbcServerAssociationFenceTest {
     }
 
     private void assertConcurrentA2ADeleteBlockedByServerAssociation() throws Exception {
-        JdbcA2AAgentStore a2aStore =
-                new JdbcA2AAgentStore(dataSource, SecretCipher.fromBase64(Optional.empty()));
-        A2AAgentRecord a2a = a2aStore.create(a2aAgent(
-                UUID.randomUUID().toString(), "delete-race-a2a",
-                Visibility.PUBLIC, null, null, 0L));
+        JdbcA2AAgentStore a2aStore = new JdbcA2AAgentStore(dataSource, SecretCipher.fromBase64(Optional.empty()));
+        A2AAgentRecord a2a = a2aStore.create(
+                a2aAgent(UUID.randomUUID().toString(), "delete-race-a2a", Visibility.PUBLIC, null, null, 0L));
 
         CountDownLatch associationWriteReached = new CountDownLatch(1);
         CountDownLatch allowAssociationWrite = new CountDownLatch(1);
@@ -1162,8 +1501,7 @@ class JdbcServerAssociationFenceTest {
             }
         });
         DataSource deleteDataSource = intercept(dataSource, (sql, method) -> {
-            if (method.equals("executeQuery")
-                    && sql.contains("FROM clever_a2a_agent WHERE id=? FOR UPDATE")) {
+            if (method.equals("executeQuery") && sql.contains("FROM clever_a2a_agent WHERE id=? FOR UPDATE")) {
                 deleteLockAttempted.countDown();
             }
         });
@@ -1174,13 +1512,12 @@ class JdbcServerAssociationFenceTest {
         ExecutorService executor = Executors.newFixedThreadPool(2);
         String serverId = UUID.randomUUID().toString();
         try {
-            Future<ServerRecord> create = executor.submit(() -> serverStore.create(server(
-                    serverId, Set.of(), Set.of(), Set.of(), Set.of(a2a.id()), Set.of())));
+            Future<ServerRecord> create = executor.submit(() ->
+                    serverStore.create(server(serverId, Set.of(), Set.of(), Set.of(), Set.of(a2a.id()), Set.of())));
 
             assertThat(associationWriteReached.await(5, TimeUnit.SECONDS)).isTrue();
 
-            Future<Boolean> delete =
-                    executor.submit(() -> deletingStore.deleteIfVersion(a2a.id(), a2a.version()));
+            Future<Boolean> delete = executor.submit(() -> deletingStore.deleteIfVersion(a2a.id(), a2a.version()));
 
             assertThat(deleteLockAttempted.await(5, TimeUnit.SECONDS)).isTrue();
             assertThat(delete.isDone())
@@ -1204,9 +1541,8 @@ class JdbcServerAssociationFenceTest {
     private void assertConcurrentGrpcDeleteBlockedByServerAssociation() throws Exception {
         JdbcGrpcServiceStore grpcStore =
                 new JdbcGrpcServiceStore(dataSource, SecretCipher.fromBase64(Optional.empty()));
-        GrpcServiceRecord grpc = grpcStore.create(grpcService(
-                UUID.randomUUID().toString(), "delete-race-grpc",
-                Visibility.PUBLIC, null, null, 0L));
+        GrpcServiceRecord grpc = grpcStore.create(
+                grpcService(UUID.randomUUID().toString(), "delete-race-grpc", Visibility.PUBLIC, null, null, 0L));
 
         CountDownLatch associationWriteReached = new CountDownLatch(1);
         CountDownLatch allowAssociationWrite = new CountDownLatch(1);
@@ -1221,8 +1557,7 @@ class JdbcServerAssociationFenceTest {
             }
         });
         DataSource deleteDataSource = intercept(dataSource, (sql, method) -> {
-            if (method.equals("executeQuery")
-                    && sql.contains("FROM clever_grpc_service WHERE id=? FOR UPDATE")) {
+            if (method.equals("executeQuery") && sql.contains("FROM clever_grpc_service WHERE id=? FOR UPDATE")) {
                 deleteLockAttempted.countDown();
             }
         });
@@ -1233,13 +1568,12 @@ class JdbcServerAssociationFenceTest {
         ExecutorService executor = Executors.newFixedThreadPool(2);
         String serverId = UUID.randomUUID().toString();
         try {
-            Future<ServerRecord> create = executor.submit(() -> serverStore.create(server(
-                    serverId, Set.of(), Set.of(), Set.of(), Set.of(), Set.of(grpc.id()))));
+            Future<ServerRecord> create = executor.submit(() ->
+                    serverStore.create(server(serverId, Set.of(), Set.of(), Set.of(), Set.of(), Set.of(grpc.id()))));
 
             assertThat(associationWriteReached.await(5, TimeUnit.SECONDS)).isTrue();
 
-            Future<Boolean> delete =
-                    executor.submit(() -> deletingStore.deleteIfVersion(grpc.id(), grpc.version()));
+            Future<Boolean> delete = executor.submit(() -> deletingStore.deleteIfVersion(grpc.id(), grpc.version()));
 
             assertThat(deleteLockAttempted.await(5, TimeUnit.SECONDS)).isTrue();
             assertThat(delete.isDone())
@@ -1262,7 +1596,8 @@ class JdbcServerAssociationFenceTest {
 
     private void insertUser(String id, String username) throws Exception {
         try (Connection c = dataSource.getConnection();
-             PreparedStatement ps = c.prepareStatement("""
+                PreparedStatement ps = c.prepareStatement(
+                        """
                      INSERT INTO clever_user
                      (id,username,email,display_name,password_hash,enabled,is_admin,created_at,updated_at,version)
                      VALUES (?,?,?,?,?,?,?,?,?,?)
@@ -1283,7 +1618,8 @@ class JdbcServerAssociationFenceTest {
 
     private void insertTeam(String id, String name) throws Exception {
         try (Connection c = dataSource.getConnection();
-             PreparedStatement ps = c.prepareStatement("""
+                PreparedStatement ps = c.prepareStatement(
+                        """
                      INSERT INTO clever_team(id,name,description,created_at,updated_at,version)
                      VALUES (?,?,?,?,?,?)
                      """)) {
@@ -1300,7 +1636,8 @@ class JdbcServerAssociationFenceTest {
     private void insertFederatedTeamTool(String toolId, String name, String teamId) throws Exception {
         String gatewayId = UUID.randomUUID().toString();
         try (Connection c = dataSource.getConnection()) {
-            try (PreparedStatement gateway = c.prepareStatement("""
+            try (PreparedStatement gateway = c.prepareStatement(
+                    """
                     INSERT INTO clever_gateway
                     (id,name,url,transport,auth_type,oauth_config_enc,enabled,visibility,team_id,owner_id,
                      add_headers_enc,remove_headers_json,created_at,updated_at,version)
@@ -1323,7 +1660,8 @@ class JdbcServerAssociationFenceTest {
                 gateway.setLong(15, 0L);
                 gateway.executeUpdate();
             }
-            try (PreparedStatement tool = c.prepareStatement("""
+            try (PreparedStatement tool = c.prepareStatement(
+                    """
                     INSERT INTO clever_tool
                     (id,gateway_id,name,name_hash,description,input_schema,output_schema,annotations,meta,
                      descriptor_json,enabled,visibility,team_id,owner_id,created_at,updated_at,version)
@@ -1353,8 +1691,8 @@ class JdbcServerAssociationFenceTest {
 
     private void insertTeamMember(String teamId, String userId) throws Exception {
         try (Connection c = dataSource.getConnection();
-             PreparedStatement ps = c.prepareStatement(
-                     "INSERT INTO clever_team_member(team_id,user_id,created_at) VALUES (?,?,?)")) {
+                PreparedStatement ps = c.prepareStatement(
+                        "INSERT INTO clever_team_member(team_id,user_id,created_at) VALUES (?,?,?)")) {
             ps.setString(1, teamId);
             ps.setString(2, userId);
             ps.setLong(3, 1L);
@@ -1364,8 +1702,8 @@ class JdbcServerAssociationFenceTest {
 
     private boolean membershipExists(String teamId, String userId) throws Exception {
         try (Connection c = dataSource.getConnection();
-             PreparedStatement ps = c.prepareStatement(
-                     "SELECT 1 FROM clever_team_member WHERE team_id=? AND user_id=?")) {
+                PreparedStatement ps =
+                        c.prepareStatement("SELECT 1 FROM clever_team_member WHERE team_id=? AND user_id=?")) {
             ps.setString(1, teamId);
             ps.setString(2, userId);
             try (java.sql.ResultSet rs = ps.executeQuery()) {
@@ -1377,27 +1715,57 @@ class JdbcServerAssociationFenceTest {
     private static ServerAssociationSnapshot localSnapshot(
             ServerAssociationSnapshot.EntityType type, String id, long version, String teamId) {
         return new ServerAssociationSnapshot(
-                type, id, ServerAssociationSnapshot.Provider.LOCAL, version,
-                Visibility.TEAM, teamId, null);
+                type, id, ServerAssociationSnapshot.Provider.LOCAL, version, Visibility.TEAM, teamId, null);
     }
 
     private static LocalToolRecord teamTool(String id, String name, String teamId) {
         return new LocalToolRecord(
-                id, name, null, "https://example.com/" + name, "GET", null,
-                null, null, null, null, null, null, "open", null, null, null,
-                true, Visibility.TEAM, teamId, null, 1L, 1L, 0L);
+                id,
+                name,
+                null,
+                "https://example.com/" + name,
+                "GET",
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                "open",
+                null,
+                null,
+                null,
+                true,
+                Visibility.TEAM,
+                teamId,
+                null,
+                1L,
+                1L,
+                0L);
     }
 
     private static LocalResourceRecord teamResource(String id, String name, String teamId) {
         return new LocalResourceRecord(
-                id, "https://example.com/" + name, name, null, "text/plain", name,
-                null, true, Visibility.TEAM, teamId, null, 1L, 1L, 0L);
+                id,
+                "https://example.com/" + name,
+                name,
+                null,
+                "text/plain",
+                name,
+                null,
+                true,
+                Visibility.TEAM,
+                teamId,
+                null,
+                1L,
+                1L,
+                0L);
     }
 
     private static LocalPromptRecord teamPrompt(String id, String name, String teamId) {
         return new LocalPromptRecord(
-                id, name, null, null, "Prompt " + name, null, null,
-                true, Visibility.TEAM, teamId, null, 1L, 1L, 0L);
+                id, name, null, null, "Prompt " + name, null, null, true, Visibility.TEAM, teamId, null, 1L, 1L, 0L);
     }
 
     private static ServerRecord privateServer(
@@ -1414,58 +1782,123 @@ class JdbcServerAssociationFenceTest {
             Set<String> a2aAgents,
             Set<String> grpcServices) {
         return new ServerRecord(
-                id, "server-" + id.substring(0, 8), null, null, List.of(), true,
-                Visibility.PRIVATE, null, ownerId, tools, resources, prompts, a2aAgents, grpcServices,
-                1L, 1L, 0L);
+                id,
+                "server-" + id.substring(0, 8),
+                null,
+                null,
+                List.of(),
+                true,
+                Visibility.PRIVATE,
+                null,
+                ownerId,
+                tools,
+                resources,
+                prompts,
+                a2aAgents,
+                grpcServices,
+                1L,
+                1L,
+                0L);
     }
 
     private static A2AAgentRecord a2aAgent(
-            String id,
-            String name,
-            Visibility visibility,
-            String teamId,
-            String ownerId,
-            long version) {
+            String id, String name, Visibility visibility, String teamId, String ownerId, long version) {
         return new A2AAgentRecord(
-                id, name, "https://example.com/a2a/" + name, "jsonrpc", "1.0", null,
-                List.of(), "open", null, List.of(), null, true,
-                visibility, teamId, ownerId, 1L, 1L, version);
+                id,
+                name,
+                "https://example.com/a2a/" + name,
+                "jsonrpc",
+                "1.0",
+                null,
+                List.of(),
+                "open",
+                null,
+                List.of(),
+                null,
+                true,
+                visibility,
+                teamId,
+                ownerId,
+                1L,
+                1L,
+                version);
     }
 
     private static GrpcServiceRecord grpcService(
-            String id,
-            String name,
-            Visibility visibility,
-            String teamId,
-            String ownerId,
-            long version) {
+            String id, String name, Visibility visibility, String teamId, String ownerId, long version) {
         return new GrpcServiceRecord(
-                id, name, "dns:///" + name + ".example.com:443", null,
-                true, false, null, null, null, List.of(), 1000L, 1024L, true,
-                visibility, teamId, ownerId, 1L, 1L, version);
+                id,
+                name,
+                "dns:///" + name + ".example.com:443",
+                null,
+                true,
+                false,
+                null,
+                null,
+                null,
+                List.of(),
+                1000L,
+                1024L,
+                true,
+                visibility,
+                teamId,
+                ownerId,
+                1L,
+                1L,
+                version);
     }
 
     private static LocalToolRecord tool(String id, String name) {
         return new LocalToolRecord(
-                id, name, null, "https://example.com/" + name, "GET", null,
-                null, null, null, null, null, null, "open", null, null, null,
-                true, Visibility.PUBLIC, null, null, 1L, 1L, 0L);
+                id,
+                name,
+                null,
+                "https://example.com/" + name,
+                "GET",
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                "open",
+                null,
+                null,
+                null,
+                true,
+                Visibility.PUBLIC,
+                null,
+                null,
+                1L,
+                1L,
+                0L);
     }
 
     private static LocalResourceRecord resource(String id, String name) {
         return new LocalResourceRecord(
-                id, "https://example.com/" + name, name, null, "text/plain", name,
-                null, true, Visibility.PUBLIC, null, null, 1L, 1L, 0L);
+                id,
+                "https://example.com/" + name,
+                name,
+                null,
+                "text/plain",
+                name,
+                null,
+                true,
+                Visibility.PUBLIC,
+                null,
+                null,
+                1L,
+                1L,
+                0L);
     }
 
     private static LocalPromptRecord prompt(String id, String name) {
         return new LocalPromptRecord(
-                id, name, null, null, "Prompt " + name, null, null,
-                true, Visibility.PUBLIC, null, null, 1L, 1L, 0L);
+                id, name, null, null, "Prompt " + name, null, null, true, Visibility.PUBLIC, null, null, 1L, 1L, 0L);
     }
 
-    private static ServerRecord server(
-            String id, Set<String> tools, Set<String> resources, Set<String> prompts) {
+    private static ServerRecord server(String id, Set<String> tools, Set<String> resources, Set<String> prompts) {
         return server(id, tools, resources, prompts, Set.of(), Set.of());
     }
 
@@ -1477,9 +1910,23 @@ class JdbcServerAssociationFenceTest {
             Set<String> a2aAgents,
             Set<String> grpcServices) {
         return new ServerRecord(
-                id, "server-" + id.substring(0, 8), null, null, List.of(), true,
-                Visibility.PUBLIC, null, null, tools, resources, prompts, a2aAgents, grpcServices,
-                1L, 1L, 0L);
+                id,
+                "server-" + id.substring(0, 8),
+                null,
+                null,
+                List.of(),
+                true,
+                Visibility.PUBLIC,
+                null,
+                null,
+                tools,
+                resources,
+                prompts,
+                a2aAgents,
+                grpcServices,
+                1L,
+                1L,
+                0L);
     }
 
     private static DataSource intercept(DataSource delegate, SqlInterceptor interceptor) {
@@ -1488,9 +1935,7 @@ class JdbcServerAssociationFenceTest {
 
     private static Connection wrapConnection(Connection delegate, SqlInterceptor interceptor) {
         return (Connection) Proxy.newProxyInstance(
-                Connection.class.getClassLoader(),
-                new Class<?>[] {Connection.class},
-                (proxy, method, args) -> {
+                Connection.class.getClassLoader(), new Class<?>[] {Connection.class}, (proxy, method, args) -> {
                     Object value = invoke(method, delegate, args);
                     if ("prepareStatement".equals(method.getName())
                             && args != null
@@ -1503,8 +1948,7 @@ class JdbcServerAssociationFenceTest {
                 });
     }
 
-    private static PreparedStatement wrapStatement(
-            PreparedStatement delegate, String sql, SqlInterceptor interceptor) {
+    private static PreparedStatement wrapStatement(PreparedStatement delegate, String sql, SqlInterceptor interceptor) {
         return (PreparedStatement) Proxy.newProxyInstance(
                 PreparedStatement.class.getClassLoader(),
                 new Class<?>[] {PreparedStatement.class},
@@ -1548,12 +1992,39 @@ class JdbcServerAssociationFenceTest {
             return wrapConnection(delegate.getConnection(username, password), interceptor);
         }
 
-        @Override public PrintWriter getLogWriter() throws SQLException { return delegate.getLogWriter(); }
-        @Override public void setLogWriter(PrintWriter out) throws SQLException { delegate.setLogWriter(out); }
-        @Override public void setLoginTimeout(int seconds) throws SQLException { delegate.setLoginTimeout(seconds); }
-        @Override public int getLoginTimeout() throws SQLException { return delegate.getLoginTimeout(); }
-        @Override public Logger getParentLogger() { return Logger.getLogger("global"); }
-        @Override public <T> T unwrap(Class<T> iface) throws SQLException { return delegate.unwrap(iface); }
-        @Override public boolean isWrapperFor(Class<?> iface) throws SQLException { return delegate.isWrapperFor(iface); }
+        @Override
+        public PrintWriter getLogWriter() throws SQLException {
+            return delegate.getLogWriter();
+        }
+
+        @Override
+        public void setLogWriter(PrintWriter out) throws SQLException {
+            delegate.setLogWriter(out);
+        }
+
+        @Override
+        public void setLoginTimeout(int seconds) throws SQLException {
+            delegate.setLoginTimeout(seconds);
+        }
+
+        @Override
+        public int getLoginTimeout() throws SQLException {
+            return delegate.getLoginTimeout();
+        }
+
+        @Override
+        public Logger getParentLogger() {
+            return Logger.getLogger("global");
+        }
+
+        @Override
+        public <T> T unwrap(Class<T> iface) throws SQLException {
+            return delegate.unwrap(iface);
+        }
+
+        @Override
+        public boolean isWrapperFor(Class<?> iface) throws SQLException {
+            return delegate.isWrapperFor(iface);
+        }
     }
 }

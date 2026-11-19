@@ -34,7 +34,7 @@ A class, code path or unit test is **not** proof of end-to-end interoperability 
 | Routine JVM + Native static preflight | [graalvm-jvm.yml](../.github/workflows/graalvm-jvm.yml) | Compiles/tests JVM code and checks Native metadata; **no Native executable** |
 | Cross-database + packaged JVM smoke | [storage-matrix.yml](../.github/workflows/storage-matrix.yml) | MySQL 8.4/PostgreSQL testing plus real JVM runtime smoke; does not imply every production DB configuration is certified |
 | Exact JVM RC | [jvm-release-candidate.yml](../.github/workflows/jvm-release-candidate.yml) | Same SHA, real database, HTTP/3/session/restart, artifact checksums/provenance; see [JVM runbook](jvm-ga.md) |
-| Exact Native RC | [release-candidate.yml](../.github/workflows/release-candidate.yml) | Strict Native Image binary + real MySQL/TLS/QUIC/HTTP3 smoke; see [Native runbook](release-candidate.md) |
+| Exact Native RC | [release-candidate.yml](../.github/workflows/release-candidate.yml) | Strict Native Image binary + real PostgreSQL/TLS/QUIC/HTTP3 smoke; see [Native runbook](release-candidate.md) |
 
 **Known evidence boundary:** previous Native smoke attempts encountered QUIC JNI / Logback reachability failures. Source/metadata fixes do not clear a GA blocker without a **new successful exact-candidate binary run**. The final JAR and Native binary must not be repackaged after acceptance.
 

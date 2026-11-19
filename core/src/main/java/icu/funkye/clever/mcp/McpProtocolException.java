@@ -24,8 +24,19 @@ final class McpProtocolException extends Exception {
         this.data = data;
     }
 
-    int httpStatus() { return httpStatus; }
-    int rpcCode() { return rpcCode; }
-    JsonNode id() { return id; }
-    JsonNode data() { return data; }
+    int httpStatus() {
+        return httpStatus;
+    }
+
+    int rpcCode() {
+        return rpcCode;
+    }
+
+    JsonNode id() {
+        return id;
+    }
+
+    JsonNode data() {
+        return data;
+    }
 }

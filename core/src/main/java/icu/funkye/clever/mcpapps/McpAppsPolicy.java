@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.security.ResourceUriCanonicalizer;
+
 import java.net.URI;
 import java.util.LinkedHashSet;
 import java.util.Locale;
@@ -20,14 +21,14 @@ public final class McpAppsPolicy {
 
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final Set<String> VISIBILITIES = Set.of("model", "app");
-    private static final Set<String> RESOURCE_PERMISSION_KEYS = Set.of(
-            "camera", "microphone", "geolocation", "clipboardWrite");
-    private static final Set<String> CSP_KEYS = Set.of(
-            "baseUriDomains", "connectDomains", "frameDomains", "resourceDomains");
+    private static final Set<String> RESOURCE_PERMISSION_KEYS =
+            Set.of("camera", "microphone", "geolocation", "clipboardWrite");
+    private static final Set<String> CSP_KEYS =
+            Set.of("baseUriDomains", "connectDomains", "frameDomains", "resourceDomains");
     private static final Set<String> HTTP_CSP_SCHEMES = Set.of("http", "https");
     private static final Set<String> CONNECT_CSP_SCHEMES = Set.of("http", "https", "ws", "wss");
-    private static final Set<String> FORBIDDEN_CSP = Set.of(
-            "*", "javascript:", "file:", "data:", "'unsafe-inline'", "'unsafe-eval'");
+    private static final Set<String> FORBIDDEN_CSP =
+            Set.of("*", "javascript:", "file:", "data:", "'unsafe-inline'", "'unsafe-eval'");
 
     private final boolean enabled;
 
@@ -53,7 +54,8 @@ public final class McpAppsPolicy {
         requireEnabled();
         toolVisibility(ui);
         if (ui.has("csp") || ui.has("permissions")) {
-            throw new IllegalArgumentException("MCP Apps csp and permissions belong on UI resource metadata, not tool metadata");
+            throw new IllegalArgumentException(
+                    "MCP Apps csp and permissions belong on UI resource metadata, not tool metadata");
         }
         JsonNode resourceUri = ui.get("resourceUri");
         if (resourceUri != null && (!resourceUri.isTextual() || !validUiUri(resourceUri.asText()))) {
@@ -84,7 +86,10 @@ public final class McpAppsPolicy {
         if (permissions != null) validatePermissions(permissions);
 
         JsonNode domain = ui.get("domain");
-        if (domain != null && (!domain.isTextual() || domain.asText().isBlank() || domain.asText().length() > 2048)) {
+        if (domain != null
+                && (!domain.isTextual()
+                        || domain.asText().isBlank()
+                        || domain.asText().length() > 2048)) {
             throw new IllegalArgumentException("MCP Apps domain must be a non-empty string");
         }
         JsonNode prefersBorder = ui.get("prefersBorder");
@@ -227,8 +232,11 @@ public final class McpAppsPolicy {
                 ? value.substring(0, authorityStart) + "wildcard." + value.substring(authorityStart + 2)
                 : value;
         final URI uri;
-        try { uri = URI.create(parsedValue); }
-        catch (IllegalArgumentException e) { throw new IllegalArgumentException("invalid MCP Apps CSP source", e); }
+        try {
+            uri = URI.create(parsedValue);
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("invalid MCP Apps CSP source", e);
+        }
 
         String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
         Set<String> allowedSchemes = "connectDomains".equals(key) ? CONNECT_CSP_SCHEMES : HTTP_CSP_SCHEMES;
@@ -284,7 +292,7 @@ public final class McpAppsPolicy {
             URI uri = URI.create(value);
             return "ui".equalsIgnoreCase(uri.getScheme())
                     && ((uri.getHost() != null && !uri.getHost().isBlank())
-                    || (uri.getPath() != null && !uri.getPath().isBlank()));
+                            || (uri.getPath() != null && !uri.getPath().isBlank()));
         } catch (IllegalArgumentException e) {
             return false;
         }

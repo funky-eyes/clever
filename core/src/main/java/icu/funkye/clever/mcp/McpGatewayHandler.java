@@ -1,11 +1,10 @@
 package icu.funkye.clever.mcp;
 
-import icu.funkye.clever.CleverVersion;
-
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import icu.funkye.clever.CleverVersion;
 import icu.funkye.clever.auth.AuthService;
 import icu.funkye.clever.auth.AuthenticationException;
 import icu.funkye.clever.auth.Principal;
@@ -46,19 +45,33 @@ public final class McpGatewayHandler implements GatewayHandler {
         this(service, authService, authRequired, null, null);
     }
 
-    public McpGatewayHandler(McpGatewayService service, AuthService authService, boolean authRequired,
-                             SubscriptionService subscriptions, String serverId) {
+    public McpGatewayHandler(
+            McpGatewayService service,
+            AuthService authService,
+            boolean authRequired,
+            SubscriptionService subscriptions,
+            String serverId) {
         this(service, authService, authRequired, subscriptions, serverId, PlatformRuntimeMetrics.disabled());
     }
 
-    public McpGatewayHandler(McpGatewayService service, AuthService authService, boolean authRequired,
-                             SubscriptionService subscriptions, String serverId, PlatformRuntimeMetrics metrics) {
+    public McpGatewayHandler(
+            McpGatewayService service,
+            AuthService authService,
+            boolean authRequired,
+            SubscriptionService subscriptions,
+            String serverId,
+            PlatformRuntimeMetrics metrics) {
         this(service, authService, authRequired, subscriptions, serverId, metrics, PluginPipeline.disabled());
     }
 
-    public McpGatewayHandler(McpGatewayService service, AuthService authService, boolean authRequired,
-                             SubscriptionService subscriptions, String serverId, PlatformRuntimeMetrics metrics,
-                             PluginPipeline plugins) {
+    public McpGatewayHandler(
+            McpGatewayService service,
+            AuthService authService,
+            boolean authRequired,
+            SubscriptionService subscriptions,
+            String serverId,
+            PlatformRuntimeMetrics metrics,
+            PluginPipeline plugins) {
         this.service = service;
         this.authService = authService;
         this.authRequired = authRequired;
@@ -84,9 +97,13 @@ public final class McpGatewayHandler implements GatewayHandler {
             request = request.withPrincipal(principal);
         }
         Principal principal = request.principal();
-        if (principal.workloadIdentity() != null && serverId == null
+        if (principal.workloadIdentity() != null
+                && serverId == null
                 && !principal.workloadIdentity().unrestrictedServers()) {
-            return observed("other", "client_error", started,
+            return observed(
+                    "other",
+                    "client_error",
+                    started,
                     forbidden("Workload is restricted to authorized Virtual Server endpoints"));
         }
         McpEnvelope envelope;
@@ -107,11 +124,23 @@ public final class McpGatewayHandler implements GatewayHandler {
                 return observed(method, outcome, started, GatewayResponse.empty(202));
             }
             if (e.kind() == PluginExecutionException.Kind.DENIED) {
-                return observed(method, outcome, started, GatewayResponse.json(200,
-                        rpcError(envelope.id(), PLUGIN_POLICY_DENIED, e.getMessage()).toString()));
+                return observed(
+                        method,
+                        outcome,
+                        started,
+                        GatewayResponse.json(
+                                200,
+                                rpcError(envelope.id(), PLUGIN_POLICY_DENIED, e.getMessage())
+                                        .toString()));
             }
-            return observed(method, outcome, started, GatewayResponse.json(200,
-                    rpcError(envelope.id(), -32603, "MCP policy evaluation failed").toString()));
+            return observed(
+                    method,
+                    outcome,
+                    started,
+                    GatewayResponse.json(
+                            200,
+                            rpcError(envelope.id(), -32603, "MCP policy evaluation failed")
+                                    .toString()));
         }
         if (envelope.notification()) {
             return observed(method, "success", started, GatewayResponse.empty(202));
@@ -123,18 +152,35 @@ public final class McpGatewayHandler implements GatewayHandler {
             // The SubscriptionService additionally enforces the exact selector,
             // Tool/Gateway ownership and a Task-only filter before any journal read.
             if (!request.headerValues("x-context-forge-gateway-id").isEmpty()
-                    && (serverId != null || !service.capabilities(request)
-                        .path("extensions").path(TaskCapability.EXTENSION_ID).isObject())) {
-                return observed(method, "client_error", started, GatewayResponse.json(404,
-                        rpcError(envelope.id(), -32601,
-                                "Direct-proxy Task subscriptions are not enabled").toString()));
+                    && (serverId != null
+                            || !service.capabilities(request)
+                                    .path("extensions")
+                                    .path(TaskCapability.EXTENSION_ID)
+                                    .isObject())) {
+                return observed(
+                        method,
+                        "client_error",
+                        started,
+                        GatewayResponse.json(
+                                404,
+                                rpcError(envelope.id(), -32601, "Direct-proxy Task subscriptions are not enabled")
+                                        .toString()));
             }
             if (subscriptions == null) {
-                return observed(method, "client_error", started, GatewayResponse.json(404,
-                        rpcError(envelope.id(), -32601, "Method not found: subscriptions/listen").toString()));
+                return observed(
+                        method,
+                        "client_error",
+                        started,
+                        GatewayResponse.json(
+                                404,
+                                rpcError(envelope.id(), -32601, "Method not found: subscriptions/listen")
+                                        .toString()));
             }
             try {
-                return observed(method, "success", started,
+                return observed(
+                        method,
+                        "success",
+                        started,
                         subscriptions.listen(envelope.id(), envelope.params(), request, serverId));
             } catch (McpServiceException e) {
                 ObjectNode error = rpcError(envelope.id(), e.code(), e.getMessage());
@@ -142,56 +188,124 @@ public final class McpGatewayHandler implements GatewayHandler {
                 int httpStatus = isMissingRequiredCapability(e) ? 400 : 200;
                 return observed(method, mcpOutcome(e), started, GatewayResponse.json(httpStatus, error.toString()));
             } catch (Exception e) {
-                return observed(method, "internal_error", started, GatewayResponse.json(200,
-                        rpcError(envelope.id(), -32603, "Unable to establish subscription").toString()));
+                return observed(
+                        method,
+                        "internal_error",
+                        started,
+                        GatewayResponse.json(
+                                200,
+                                rpcError(envelope.id(), -32603, "Unable to establish subscription")
+                                        .toString()));
             }
         }
 
         if (!methodAdvertised(method, service.capabilities(request))) {
-            return observed(method, "client_error", started, GatewayResponse.json(404,
-                    rpcError(envelope.id(), -32601, "Method not found: " + method).toString()));
+            return observed(
+                    method,
+                    "client_error",
+                    started,
+                    GatewayResponse.json(
+                            404,
+                            rpcError(envelope.id(), -32601, "Method not found: " + method)
+                                    .toString()));
         }
 
         try {
-            ObjectNode response = switch (method) {
-                case "server/discover" -> discover(envelope.id(), request);
-                case "tools/list" -> list(envelope.id(), method, "tools", service.listTools(request));
-                case "resources/list" -> list(envelope.id(), method, "resources", service.listResources(request));
-                case "resources/templates/list" -> list(
-                        envelope.id(), method, "resourceTemplates", service.listResourceTemplates(request));
-                case "prompts/list" -> list(envelope.id(), method, "prompts", service.listPrompts(request));
-                case "tools/call" -> result(envelope.id(), protocolResult(method, envelope.params(), service.callTool(
-                        envelope.params().path("name").asText(), envelope.params(), request)));
-                case "resources/read" -> cacheableResult(envelope.id(), protocolResult(method, envelope.params(),
-                        service.readResource(envelope.params().path("uri").asText(), envelope.params(), request)));
-                case "prompts/get" -> result(envelope.id(), protocolResult(method, envelope.params(), service.getPrompt(
-                        envelope.params().path("name").asText(), envelope.params(), request)));
-                case "tasks/get" -> result(envelope.id(), protocolResult(
-                        method, envelope.params(), service.getTask(envelope.params(), request)));
-                case "tasks/update" -> result(envelope.id(), protocolResult(
-                        method, envelope.params(), service.updateTask(envelope.params(), request)));
-                case "tasks/cancel" -> result(envelope.id(), protocolResult(
-                        method, envelope.params(), service.cancelTask(envelope.params(), request)));
-                default -> null;
-            };
+            ObjectNode response =
+                    switch (method) {
+                        case "server/discover" -> discover(envelope.id(), request);
+                        case "tools/list" -> list(envelope.id(), method, "tools", service.listTools(request));
+                        case "resources/list" ->
+                            list(envelope.id(), method, "resources", service.listResources(request));
+                        case "resources/templates/list" ->
+                            list(envelope.id(), method, "resourceTemplates", service.listResourceTemplates(request));
+                        case "prompts/list" -> list(envelope.id(), method, "prompts", service.listPrompts(request));
+                        case "tools/call" ->
+                            result(
+                                    envelope.id(),
+                                    protocolResult(
+                                            method,
+                                            envelope.params(),
+                                            service.callTool(
+                                                    envelope.params()
+                                                            .path("name")
+                                                            .asText(),
+                                                    envelope.params(),
+                                                    request)));
+                        case "resources/read" ->
+                            cacheableResult(
+                                    envelope.id(),
+                                    protocolResult(
+                                            method,
+                                            envelope.params(),
+                                            service.readResource(
+                                                    envelope.params()
+                                                            .path("uri")
+                                                            .asText(),
+                                                    envelope.params(),
+                                                    request)));
+                        case "prompts/get" ->
+                            result(
+                                    envelope.id(),
+                                    protocolResult(
+                                            method,
+                                            envelope.params(),
+                                            service.getPrompt(
+                                                    envelope.params()
+                                                            .path("name")
+                                                            .asText(),
+                                                    envelope.params(),
+                                                    request)));
+                        case "tasks/get" ->
+                            result(
+                                    envelope.id(),
+                                    protocolResult(
+                                            method, envelope.params(), service.getTask(envelope.params(), request)));
+                        case "tasks/update" ->
+                            result(
+                                    envelope.id(),
+                                    protocolResult(
+                                            method, envelope.params(), service.updateTask(envelope.params(), request)));
+                        case "tasks/cancel" ->
+                            result(
+                                    envelope.id(),
+                                    protocolResult(
+                                            method, envelope.params(), service.cancelTask(envelope.params(), request)));
+                        default -> null;
+                    };
             if (response == null) {
-                return observed(method, "client_error", started, GatewayResponse.json(404,
-                        rpcError(envelope.id(), -32601, "Method not found: " + method).toString()));
+                return observed(
+                        method,
+                        "client_error",
+                        started,
+                        GatewayResponse.json(
+                                404,
+                                rpcError(envelope.id(), -32601, "Method not found: " + method)
+                                        .toString()));
             }
             return observed(method, "success", started, GatewayResponse.json(200, response.toString()));
         } catch (McpServiceException e) {
             ObjectNode error = rpcError(envelope.id(), e.code(), e.getMessage());
             if (e.data() != null) ((ObjectNode) error.get("error")).set("data", e.data());
-            int httpStatus = (e.code() == McpRequestValidator.HEADER_MISMATCH
-                    || isMissingRequiredCapability(e))
-                    ? 400 : 200;
+            int httpStatus =
+                    (e.code() == McpRequestValidator.HEADER_MISMATCH || isMissingRequiredCapability(e)) ? 400 : 200;
             return observed(method, mcpOutcome(e), started, GatewayResponse.json(httpStatus, error.toString()));
         } catch (UnsupportedOperationException e) {
-            return observed(method, "client_error", started,
-                    GatewayResponse.json(404, rpcError(envelope.id(), -32601, e.getMessage()).toString()));
+            return observed(
+                    method,
+                    "client_error",
+                    started,
+                    GatewayResponse.json(
+                            404, rpcError(envelope.id(), -32601, e.getMessage()).toString()));
         } catch (Exception e) {
-            return observed(method, "internal_error", started,
-                    GatewayResponse.json(200, rpcError(envelope.id(), -32603, "Gateway execution failed").toString()));
+            return observed(
+                    method,
+                    "internal_error",
+                    started,
+                    GatewayResponse.json(
+                            200,
+                            rpcError(envelope.id(), -32603, "Gateway execution failed")
+                                    .toString()));
         }
     }
 
@@ -208,7 +322,8 @@ public final class McpGatewayHandler implements GatewayHandler {
             return capabilities != null && capabilities.path("prompts").isObject();
         }
         if (method.startsWith("tasks/")) {
-            JsonNode tasks = capabilities == null ? null
+            JsonNode tasks = capabilities == null
+                    ? null
                     : capabilities.path("extensions").path(TaskCapability.EXTENSION_ID);
             return tasks != null && tasks.isObject() && tasks.isEmpty();
         }
@@ -221,7 +336,9 @@ public final class McpGatewayHandler implements GatewayHandler {
     }
 
     private static String mcpOutcome(McpServiceException error) {
-        if (error.code() == -32600 || error.code() == -32601 || error.code() == -32602
+        if (error.code() == -32600
+                || error.code() == -32601
+                || error.code() == -32602
                 || error.code() == McpRequestValidator.HEADER_MISMATCH
                 || isMissingRequiredCapability(error)) {
             return "client_error";
@@ -260,8 +377,7 @@ public final class McpGatewayHandler implements GatewayHandler {
         return response;
     }
 
-    private static JsonNode protocolResult(String method, JsonNode params, JsonNode value)
-            throws McpServiceException {
+    private static JsonNode protocolResult(String method, JsonNode params, JsonNode value) throws McpServiceException {
         JsonNode normalized = value;
         if (value instanceof ObjectNode object && !object.has("resultType")) {
             ObjectNode copy = object.deepCopy();
@@ -280,11 +396,14 @@ public final class McpGatewayHandler implements GatewayHandler {
         if (result instanceof ObjectNode object
                 && "complete".equals(object.path("resultType").asText())) {
             JsonNode ttlMs = object.get("ttlMs");
-            if (ttlMs == null || !ttlMs.isIntegralNumber() || ttlMs.bigIntegerValue().signum() < 0) {
+            if (ttlMs == null
+                    || !ttlMs.isIntegralNumber()
+                    || ttlMs.bigIntegerValue().signum() < 0) {
                 object.put("ttlMs", CACHE_TTL_MS);
             }
             JsonNode cacheScope = object.get("cacheScope");
-            if (cacheScope == null || !cacheScope.isTextual()
+            if (cacheScope == null
+                    || !cacheScope.isTextual()
                     || !("private".equals(cacheScope.asText()) || "public".equals(cacheScope.asText()))) {
                 object.put("cacheScope", "private");
             }
@@ -295,7 +414,8 @@ public final class McpGatewayHandler implements GatewayHandler {
     private static ObjectNode result(JsonNode id, JsonNode value) {
         ObjectNode response = JSON.createObjectNode();
         response.put("jsonrpc", "2.0");
-        if (id == null) response.putNull("id"); else response.set("id", id);
+        if (id == null) response.putNull("id");
+        else response.set("id", id);
         response.set("result", value == null ? JSON.nullNode() : value);
         if (response.get("result") instanceof ObjectNode object && !object.has("resultType")) {
             object.put("resultType", "complete");
@@ -307,7 +427,8 @@ public final class McpGatewayHandler implements GatewayHandler {
     private static ObjectNode rpcResult(JsonNode id) {
         ObjectNode response = JSON.createObjectNode();
         response.put("jsonrpc", "2.0");
-        if (id == null) response.putNull("id"); else response.set("id", id);
+        if (id == null) response.putNull("id");
+        else response.set("id", id);
         ObjectNode result = response.putObject("result");
         result.put("resultType", "complete");
         stampServerInfo(result);
@@ -324,9 +445,11 @@ public final class McpGatewayHandler implements GatewayHandler {
 
     private static GatewayResponse unauthorized(String message) {
         ObjectNode body = JSON.createObjectNode().put("detail", message == null ? "Unauthorized" : message);
-        return new GatewayResponse(401, java.util.Map.of(
-                "content-type", "application/json; charset=utf-8",
-                "www-authenticate", "Bearer realm=\"clever-mcp\""),
+        return new GatewayResponse(
+                401,
+                java.util.Map.of(
+                        "content-type", "application/json; charset=utf-8",
+                        "www-authenticate", "Bearer realm=\"clever-mcp\""),
                 body.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
     }
 
@@ -338,7 +461,8 @@ public final class McpGatewayHandler implements GatewayHandler {
     private static ObjectNode rpcError(JsonNode id, int code, String message) {
         ObjectNode response = JSON.createObjectNode();
         response.put("jsonrpc", "2.0");
-        if (id == null) response.putNull("id"); else response.set("id", id);
+        if (id == null) response.putNull("id");
+        else response.set("id", id);
         ObjectNode error = response.putObject("error");
         error.put("code", code);
         error.put("message", message == null ? "MCP error" : message);

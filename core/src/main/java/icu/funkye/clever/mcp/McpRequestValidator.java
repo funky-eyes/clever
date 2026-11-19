@@ -7,8 +7,9 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.HttpMediaTypes;
-import icu.funkye.clever.tasks.TaskCapability;
 import icu.funkye.clever.subscriptions.SubscriptionFilter;
+import icu.funkye.clever.tasks.TaskCapability;
+
 import java.net.URI;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -21,17 +22,23 @@ import java.util.Set;
 final class McpRequestValidator {
     static final int HEADER_MISMATCH = -32020;
     static final int UNSUPPORTED_PROTOCOL_VERSION = -32022;
-    private static final Set<String> LOG_LEVELS = Set.of(
-            "debug", "info", "notice", "warning", "error", "critical", "alert", "emergency");
-    private static final Set<String> NAMED_METHODS = Set.of(
-            "tools/call", "resources/read", "prompts/get", "tasks/get", "tasks/update", "tasks/cancel");
+    private static final Set<String> LOG_LEVELS =
+            Set.of("debug", "info", "notice", "warning", "error", "critical", "alert", "emergency");
+    private static final Set<String> NAMED_METHODS =
+            Set.of("tools/call", "resources/read", "prompts/get", "tasks/get", "tasks/update", "tasks/cancel");
     private static final Set<String> REQUEST_METHODS = Set.of(
             "server/discover",
-            "tools/list", "tools/call",
-            "resources/list", "resources/templates/list", "resources/read",
-            "prompts/list", "prompts/get",
+            "tools/list",
+            "tools/call",
+            "resources/list",
+            "resources/templates/list",
+            "resources/read",
+            "prompts/list",
+            "prompts/get",
             "subscriptions/listen",
-            "tasks/get", "tasks/update", "tasks/cancel");
+            "tasks/get",
+            "tasks/update",
+            "tasks/cancel");
     private static final Map<String, String> NAME_FIELDS = Map.of(
             "tools/call", "name",
             "resources/read", "uri",
@@ -53,7 +60,8 @@ final class McpRequestValidator {
             throw new McpProtocolException(405, -32600, "MCP endpoint only accepts POST in protocol 2026-07-28");
         }
         List<String> contentTypes = request.headerValues("content-type");
-        // Content-Type is singleton representation metadata. Never choose one value from conflicting duplicate fields or
+        // Content-Type is singleton representation metadata. Never choose one value from conflicting duplicate fields
+        // or
         // accept malformed parameters that another intermediary may parse differently from Clever.
         if (contentTypes.size() != 1 || !HttpMediaTypes.isApplicationJson(contentTypes.getFirst())) {
             throw new McpProtocolException(415, -32600, "MCP requests must use application/json");
@@ -61,8 +69,7 @@ final class McpRequestValidator {
         // Accept is a list field and repeated field lines are semantically equivalent to one comma-joined value.
         // Inspect every field line instead of only GatewayRequest.header(), which intentionally returns one value.
         if (!acceptsRequiredMediaTypes(request.headerValues("accept"))) {
-            throw new McpProtocolException(406, -32600,
-                    "Accept must include application/json and text/event-stream");
+            throw new McpProtocolException(406, -32600, "Accept must include application/json and text/event-stream");
         }
         // Mcp-Session-Id and Last-Event-ID are legacy transport metadata. 2026-07-28 servers
         // ignore them rather than reviving session/resume semantics.
@@ -93,8 +100,7 @@ final class McpRequestValidator {
         }
         boolean notification = id == null;
         if (notification && REQUEST_METHODS.contains(method)) {
-            throw new McpProtocolException(400, -32600,
-                    method + " is a request and requires a JSON-RPC id");
+            throw new McpProtocolException(400, -32600, method + " is a request and requires a JSON-RPC id");
         }
 
         JsonNode params = rpc.get("params");
@@ -118,8 +124,8 @@ final class McpRequestValidator {
         }
 
         if ("initialize".equals(method) || "notifications/initialized".equals(method)) {
-            throw new McpProtocolException(404, -32601,
-                    method + " was removed in MCP 2026-07-28; use server/discover", id);
+            throw new McpProtocolException(
+                    404, -32601, method + " was removed in MCP 2026-07-28; use server/discover", id);
         }
 
         return new McpEnvelope(rpc, id, method, params, notification);
@@ -132,75 +138,70 @@ final class McpRequestValidator {
     private static void validateCancelledNotification(JsonNode params) throws McpProtocolException {
         JsonNode requestId = params.get("requestId");
         if (!validRequestId(requestId)) {
-            throw new McpProtocolException(400, -32602,
-                    "notifications/cancelled requestId must be a string or integer");
+            throw new McpProtocolException(
+                    400, -32602, "notifications/cancelled requestId must be a string or integer");
         }
         JsonNode reason = params.get("reason");
         if (reason != null && !reason.isTextual()) {
-            throw new McpProtocolException(400, -32602,
-                    "notifications/cancelled reason must be a string");
+            throw new McpProtocolException(400, -32602, "notifications/cancelled reason must be a string");
         }
         JsonNode meta = params.get("_meta");
         if (meta == null) return;
         if (!meta.isObject() || !McpMetadataSemantics.validMetaObject(meta)) {
-            throw new McpProtocolException(400, -32602,
-                    "notifications/cancelled _meta is invalid");
+            throw new McpProtocolException(400, -32602, "notifications/cancelled _meta is invalid");
         }
         JsonNode subscriptionId = meta.get("io.modelcontextprotocol/subscriptionId");
         if (subscriptionId != null && !validRequestId(subscriptionId)) {
-            throw new McpProtocolException(400, -32602,
-                    "notifications/cancelled subscriptionId must be a string or integer");
+            throw new McpProtocolException(
+                    400, -32602, "notifications/cancelled subscriptionId must be a string or integer");
         }
     }
 
-    private void validateRequestMetadataHeaders(GatewayRequest request, JsonNode params,
-                                                String method, JsonNode id) throws McpProtocolException {
+    private void validateRequestMetadataHeaders(GatewayRequest request, JsonNode params, String method, JsonNode id)
+            throws McpProtocolException {
         requireSingleHeader(request, "mcp-protocol-version", "MCP-Protocol-Version", id);
         requireSingleHeader(request, "mcp-method", "Mcp-Method", id);
 
         String headerVersion = request.header("mcp-protocol-version");
         if (headerVersion == null || headerVersion.isBlank()) {
-            throw new McpProtocolException(400, HEADER_MISMATCH,
-                    "Missing required MCP-Protocol-Version header", id);
+            throw new McpProtocolException(400, HEADER_MISMATCH, "Missing required MCP-Protocol-Version header", id);
         }
 
         JsonNode metaVersion = params.path("_meta").path("io.modelcontextprotocol/protocolVersion");
         if (!metaVersion.isTextual()) {
-            throw new McpProtocolException(400, HEADER_MISMATCH,
-                    "Missing required _meta.io.modelcontextprotocol/protocolVersion", id);
+            throw new McpProtocolException(
+                    400, HEADER_MISMATCH, "Missing required _meta.io.modelcontextprotocol/protocolVersion", id);
         }
         if (!headerVersion.equals(metaVersion.asText())) {
-            throw new McpProtocolException(400, HEADER_MISMATCH,
-                    "MCP-Protocol-Version header must match request _meta protocolVersion", id);
+            throw new McpProtocolException(
+                    400, HEADER_MISMATCH, "MCP-Protocol-Version header must match request _meta protocolVersion", id);
         }
         if (!protocolVersion.equals(headerVersion)) {
             ObjectNode data = json.createObjectNode();
             data.putArray("supported").add(protocolVersion);
             data.put("requested", headerVersion);
-            throw new McpProtocolException(400, UNSUPPORTED_PROTOCOL_VERSION,
-                    "Unsupported MCP protocol version", id, data);
+            throw new McpProtocolException(
+                    400, UNSUPPORTED_PROTOCOL_VERSION, "Unsupported MCP protocol version", id, data);
         }
 
         String headerMethod = request.header("mcp-method");
         if (headerMethod == null || !method.equals(headerMethod)) {
-            throw new McpProtocolException(400, HEADER_MISMATCH,
-                    "Mcp-Method header must match JSON-RPC method", id);
+            throw new McpProtocolException(400, HEADER_MISMATCH, "Mcp-Method header must match JSON-RPC method", id);
         }
         if (NAMED_METHODS.contains(method)) {
             requireSingleHeader(request, "mcp-name", "Mcp-Name", id);
             String field = NAME_FIELDS.get(method);
-            String bodyName = params.path(field).isTextual() ? params.path(field).asText() : null;
+            String bodyName =
+                    params.path(field).isTextual() ? params.path(field).asText() : null;
             String rawHeaderName = request.header("mcp-name");
             String headerName;
             try {
                 headerName = McpHeaderCodec.decodeHeaderValue(rawHeaderName);
             } catch (IllegalArgumentException e) {
-                throw new McpProtocolException(400, HEADER_MISMATCH,
-                        "Malformed Mcp-Name header", id);
+                throw new McpProtocolException(400, HEADER_MISMATCH, "Malformed Mcp-Name header", id);
             }
             if (bodyName == null || headerName == null || !bodyName.equals(headerName)) {
-                throw new McpProtocolException(400, HEADER_MISMATCH,
-                        "Mcp-Name header must match params." + field, id);
+                throw new McpProtocolException(400, HEADER_MISMATCH, "Mcp-Name header must match params." + field, id);
             }
         }
     }
@@ -208,13 +209,11 @@ final class McpRequestValidator {
     private static void requireSingleHeader(GatewayRequest request, String name, String displayName, JsonNode id)
             throws McpProtocolException {
         if (request.headerValues(name).size() > 1) {
-            throw new McpProtocolException(400, HEADER_MISMATCH,
-                    displayName + " must appear exactly once", id);
+            throw new McpProtocolException(400, HEADER_MISMATCH, displayName + " must appear exactly once", id);
         }
     }
 
-    private static void validateMethodParams(String method, JsonNode params, JsonNode id)
-            throws McpProtocolException {
+    private static void validateMethodParams(String method, JsonNode params, JsonNode id) throws McpProtocolException {
         switch (method) {
             case "tools/call" -> validateOptionalObject(params, "arguments", "tools/call arguments", id);
             case "prompts/get" -> validatePromptArguments(params.get("arguments"), id);
@@ -222,8 +221,7 @@ final class McpRequestValidator {
             case "tools/list", "resources/list", "resources/templates/list", "prompts/list" -> {
                 JsonNode cursor = params.get("cursor");
                 if (cursor != null && !cursor.isTextual()) {
-                    throw new McpProtocolException(400, -32602,
-                            method + " cursor must be a string", id);
+                    throw new McpProtocolException(400, -32602, method + " cursor must be a string", id);
                 }
             }
             case "subscriptions/listen" -> validateSubscriptionFilter(params.get("notifications"), id);
@@ -233,16 +231,15 @@ final class McpRequestValidator {
         }
     }
 
-    private static void validateOptionalObject(
-            JsonNode parent, String field, String displayName, JsonNode id) throws McpProtocolException {
+    private static void validateOptionalObject(JsonNode parent, String field, String displayName, JsonNode id)
+            throws McpProtocolException {
         JsonNode value = parent.get(field);
         if (value != null && !value.isObject()) {
             throw new McpProtocolException(400, -32602, displayName + " must be an object", id);
         }
     }
 
-    private static void validateUriParam(JsonNode value, String displayName, JsonNode id)
-            throws McpProtocolException {
+    private static void validateUriParam(JsonNode value, String displayName, JsonNode id) throws McpProtocolException {
         if (value == null || !value.isTextual() || value.asText().isBlank()) {
             throw new McpProtocolException(400, -32602, displayName + " must be a URI string", id);
         }
@@ -259,50 +256,52 @@ final class McpRequestValidator {
     private static void validatePromptArguments(JsonNode arguments, JsonNode id) throws McpProtocolException {
         if (arguments == null) return;
         if (!arguments.isObject()) {
-            throw new McpProtocolException(400, -32602,
-                    "prompts/get arguments must be an object", id);
+            throw new McpProtocolException(400, -32602, "prompts/get arguments must be an object", id);
         }
         java.util.Iterator<Map.Entry<String, JsonNode>> fields = arguments.fields();
         while (fields.hasNext()) {
             if (!fields.next().getValue().isTextual()) {
-                throw new McpProtocolException(400, -32602,
-                        "prompts/get arguments values must be strings", id);
+                throw new McpProtocolException(400, -32602, "prompts/get arguments values must be strings", id);
             }
         }
     }
 
-    private static void validateSubscriptionFilter(JsonNode notifications, JsonNode id)
-            throws McpProtocolException {
+    private static void validateSubscriptionFilter(JsonNode notifications, JsonNode id) throws McpProtocolException {
         if (notifications == null || !notifications.isObject()) {
-            throw new McpProtocolException(400, -32602,
-                    "subscriptions/listen notifications must be an object", id);
+            throw new McpProtocolException(400, -32602, "subscriptions/listen notifications must be an object", id);
         }
         for (String field : List.of("toolsListChanged", "promptsListChanged", "resourcesListChanged")) {
             JsonNode value = notifications.get(field);
             if (value != null && !value.isBoolean()) {
-                throw new McpProtocolException(400, -32602,
-                        "subscriptions/listen notifications." + field + " must be boolean", id);
+                throw new McpProtocolException(
+                        400, -32602, "subscriptions/listen notifications." + field + " must be boolean", id);
             }
         }
-        validateStringArrayIfPresent(notifications.get("resourceSubscriptions"),
-                "subscriptions/listen notifications.resourceSubscriptions", id);
+        validateStringArrayIfPresent(
+                notifications.get("resourceSubscriptions"),
+                "subscriptions/listen notifications.resourceSubscriptions",
+                id);
         // taskIds is defined by the Tasks extension rather than the core filter. Preserve the extension
         // while applying the same structural fail-closed rule before policy/plugin execution.
         JsonNode taskIds = notifications.get("taskIds");
-        validateStringArrayIfPresent(taskIds,
-                "subscriptions/listen notifications.taskIds", id);
-        if (taskIds != null && taskIds.isArray()
-                && taskIds.size() > SubscriptionFilter.MAX_TASK_IDS) {
-            throw new McpProtocolException(400, -32602,
-                    "subscriptions/listen notifications.taskIds exceeds "
-                            + SubscriptionFilter.MAX_TASK_IDS + " entries", id);
+        validateStringArrayIfPresent(taskIds, "subscriptions/listen notifications.taskIds", id);
+        if (taskIds != null && taskIds.isArray() && taskIds.size() > SubscriptionFilter.MAX_TASK_IDS) {
+            throw new McpProtocolException(
+                    400,
+                    -32602,
+                    "subscriptions/listen notifications.taskIds exceeds " + SubscriptionFilter.MAX_TASK_IDS
+                            + " entries",
+                    id);
         }
         if (taskIds != null && taskIds.isArray()) {
             for (JsonNode entry : taskIds) {
                 if (entry.isTextual() && entry.asText().length() > SubscriptionFilter.MAX_TASK_ID_CHARS) {
-                    throw new McpProtocolException(400, -32602,
+                    throw new McpProtocolException(
+                            400,
+                            -32602,
                             "subscriptions/listen notifications.taskIds entry exceeds "
-                                    + SubscriptionFilter.MAX_TASK_ID_CHARS + " characters", id);
+                                    + SubscriptionFilter.MAX_TASK_ID_CHARS + " characters",
+                            id);
                 }
             }
         }
@@ -316,17 +315,15 @@ final class McpRequestValidator {
         }
         for (JsonNode item : value) {
             if (!item.isTextual()) {
-                throw new McpProtocolException(400, -32602,
-                        displayName + " must contain strings", id);
+                throw new McpProtocolException(400, -32602, displayName + " must contain strings", id);
             }
         }
     }
 
-    private static void validateRequiredClientCapabilities(
-            String method, JsonNode params, JsonNode id) throws McpProtocolException {
-        boolean requiresTasks = "tasks/get".equals(method)
-                || "tasks/update".equals(method)
-                || "tasks/cancel".equals(method);
+    private static void validateRequiredClientCapabilities(String method, JsonNode params, JsonNode id)
+            throws McpProtocolException {
+        boolean requiresTasks =
+                "tasks/get".equals(method) || "tasks/update".equals(method) || "tasks/cancel".equals(method);
         if ("subscriptions/listen".equals(method)) {
             JsonNode taskIds = params.path("notifications").get("taskIds");
             requiresTasks = taskIds != null && taskIds.isArray() && !taskIds.isEmpty();
@@ -335,8 +332,7 @@ final class McpRequestValidator {
         try {
             TaskCapability.require(params);
         } catch (McpServiceException e) {
-            throw new McpProtocolException(
-                    400, e.code(), e.getMessage(), id, e.data());
+            throw new McpProtocolException(400, e.code(), e.getMessage(), id, e.data());
         }
     }
 
@@ -357,39 +353,41 @@ final class McpRequestValidator {
         validateMetaKeys(meta, id);
         JsonNode capabilities = meta.get("io.modelcontextprotocol/clientCapabilities");
         if (capabilities == null || !capabilities.isObject()) {
-            throw new McpProtocolException(400, -32602,
-                    "_meta.io.modelcontextprotocol/clientCapabilities must be an object", id);
+            throw new McpProtocolException(
+                    400, -32602, "_meta.io.modelcontextprotocol/clientCapabilities must be an object", id);
         }
         validateCapabilityObject(capabilities, "roots", id);
         JsonNode sampling = validateCapabilityObject(capabilities, "sampling", id);
         if (sampling != null) {
-            validateCapabilityObject(sampling, "context", id,
-                    "_meta.io.modelcontextprotocol/clientCapabilities.sampling");
-            validateCapabilityObject(sampling, "tools", id,
-                    "_meta.io.modelcontextprotocol/clientCapabilities.sampling");
+            validateCapabilityObject(
+                    sampling, "context", id, "_meta.io.modelcontextprotocol/clientCapabilities.sampling");
+            validateCapabilityObject(
+                    sampling, "tools", id, "_meta.io.modelcontextprotocol/clientCapabilities.sampling");
         }
         JsonNode elicitation = validateCapabilityObject(capabilities, "elicitation", id);
         if (elicitation != null) {
-            validateCapabilityObject(elicitation, "form", id,
-                    "_meta.io.modelcontextprotocol/clientCapabilities.elicitation");
-            validateCapabilityObject(elicitation, "url", id,
-                    "_meta.io.modelcontextprotocol/clientCapabilities.elicitation");
+            validateCapabilityObject(
+                    elicitation, "form", id, "_meta.io.modelcontextprotocol/clientCapabilities.elicitation");
+            validateCapabilityObject(
+                    elicitation, "url", id, "_meta.io.modelcontextprotocol/clientCapabilities.elicitation");
         }
         validateCapabilityMap(capabilities, "experimental", id, false);
         validateCapabilityMap(capabilities, "extensions", id, true);
         JsonNode extensions = capabilities.get("extensions");
-        JsonNode tasksExtension = extensions != null && extensions.isObject()
-                ? extensions.get(TaskCapability.EXTENSION_ID) : null;
+        JsonNode tasksExtension =
+                extensions != null && extensions.isObject() ? extensions.get(TaskCapability.EXTENSION_ID) : null;
         if (tasksExtension != null && (!tasksExtension.isObject() || !tasksExtension.isEmpty())) {
-            throw new McpProtocolException(400, -32602,
-                    "_meta.io.modelcontextprotocol/clientCapabilities.extensions."
-                            + TaskCapability.EXTENSION_ID + " must be an empty object", id);
+            throw new McpProtocolException(
+                    400,
+                    -32602,
+                    "_meta.io.modelcontextprotocol/clientCapabilities.extensions." + TaskCapability.EXTENSION_ID
+                            + " must be an empty object",
+                    id);
         }
         JsonNode clientInfo = meta.get("io.modelcontextprotocol/clientInfo");
         if (clientInfo != null) {
             try {
-                McpResultSemantics.validateImplementation(
-                        clientInfo, "_meta.io.modelcontextprotocol/clientInfo");
+                McpResultSemantics.validateImplementation(clientInfo, "_meta.io.modelcontextprotocol/clientInfo");
             } catch (McpServiceException e) {
                 throw new McpProtocolException(400, -32602, e.getMessage(), id);
             }
@@ -397,55 +395,57 @@ final class McpRequestValidator {
 
         JsonNode progressToken = meta.get("progressToken");
         if (progressToken != null && !validRequestId(progressToken)) {
-            throw new McpProtocolException(400, -32602,
-                    "_meta.progressToken must be a string or integer", id);
+            throw new McpProtocolException(400, -32602, "_meta.progressToken must be a string or integer", id);
         }
 
         JsonNode logLevel = meta.get("io.modelcontextprotocol/logLevel");
-        if (logLevel != null
-                && (!logLevel.isTextual() || !LOG_LEVELS.contains(logLevel.asText()))) {
-            throw new McpProtocolException(400, -32602,
-                    "_meta.io.modelcontextprotocol/logLevel is invalid", id);
+        if (logLevel != null && (!logLevel.isTextual() || !LOG_LEVELS.contains(logLevel.asText()))) {
+            throw new McpProtocolException(400, -32602, "_meta.io.modelcontextprotocol/logLevel is invalid", id);
         }
     }
 
     private static JsonNode validateCapabilityObject(JsonNode parent, String field, JsonNode id)
             throws McpProtocolException {
-        return validateCapabilityObject(
-                parent, field, id, "_meta.io.modelcontextprotocol/clientCapabilities");
+        return validateCapabilityObject(parent, field, id, "_meta.io.modelcontextprotocol/clientCapabilities");
     }
 
-    private static JsonNode validateCapabilityObject(
-            JsonNode parent, String field, JsonNode id, String parentPath) throws McpProtocolException {
+    private static JsonNode validateCapabilityObject(JsonNode parent, String field, JsonNode id, String parentPath)
+            throws McpProtocolException {
         JsonNode value = parent.get(field);
         if (value == null) return null;
         if (!value.isObject()) {
-            throw new McpProtocolException(
-                    400, -32602, parentPath + "." + field + " must be an object", id);
+            throw new McpProtocolException(400, -32602, parentPath + "." + field + " must be an object", id);
         }
         return value;
     }
 
     private static void validateCapabilityMap(
-            JsonNode capabilities, String field, JsonNode id, boolean requirePrefixedKeys)
-            throws McpProtocolException {
+            JsonNode capabilities, String field, JsonNode id, boolean requirePrefixedKeys) throws McpProtocolException {
         JsonNode map = capabilities.get(field);
         if (map == null) return;
         if (!map.isObject()) {
-            throw new McpProtocolException(400, -32602,
-                    "_meta.io.modelcontextprotocol/clientCapabilities." + field + " must be an object", id);
+            throw new McpProtocolException(
+                    400,
+                    -32602,
+                    "_meta.io.modelcontextprotocol/clientCapabilities." + field + " must be an object",
+                    id);
         }
         java.util.Iterator<Map.Entry<String, JsonNode>> fields = map.fields();
         while (fields.hasNext()) {
             Map.Entry<String, JsonNode> entry = fields.next();
             if (requirePrefixedKeys && !McpMetadataSemantics.validExtensionIdentifier(entry.getKey())) {
-                throw new McpProtocolException(400, -32602,
-                        "_meta.io.modelcontextprotocol/clientCapabilities.extensions keys must use a valid prefix", id);
+                throw new McpProtocolException(
+                        400,
+                        -32602,
+                        "_meta.io.modelcontextprotocol/clientCapabilities.extensions keys must use a valid prefix",
+                        id);
             }
             if (entry.getValue() == null || !entry.getValue().isObject()) {
-                throw new McpProtocolException(400, -32602,
-                        "_meta.io.modelcontextprotocol/clientCapabilities." + field
-                                + " values must be objects", id);
+                throw new McpProtocolException(
+                        400,
+                        -32602,
+                        "_meta.io.modelcontextprotocol/clientCapabilities." + field + " values must be objects",
+                        id);
             }
         }
     }
@@ -470,7 +470,8 @@ final class McpRequestValidator {
                 if (quality < 0) return false;
                 if (quality == 0) continue;
                 int semicolon = token.indexOf(';');
-                String mediaType = (semicolon < 0 ? token : token.substring(0, semicolon)).trim()
+                String mediaType = (semicolon < 0 ? token : token.substring(0, semicolon))
+                        .trim()
                         .toLowerCase(Locale.ROOT);
                 if ("application/json".equals(mediaType)) json = true;
                 if ("text/event-stream".equals(mediaType)) sse = true;
@@ -482,7 +483,9 @@ final class McpRequestValidator {
     /** Returns -1 for malformed syntax, 0 for q=0, and 1 for a positive/default quality. */
     private static int acceptQuality(String token) {
         List<String> sections = splitOutsideQuotes(token, ';');
-        if (sections == null || sections.isEmpty() || !validMediaRange(sections.getFirst().trim())) return -1;
+        if (sections == null
+                || sections.isEmpty()
+                || !validMediaRange(sections.getFirst().trim())) return -1;
         Set<String> parameterNames = new HashSet<>();
         String quality = null;
         for (int i = 1; i < sections.size(); i++) {

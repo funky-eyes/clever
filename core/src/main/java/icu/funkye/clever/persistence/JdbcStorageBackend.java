@@ -5,6 +5,7 @@ import com.zaxxer.hikari.HikariDataSource;
 import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.security.SecretCipher;
+
 import java.sql.Connection;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -22,7 +23,8 @@ public final class JdbcStorageBackend implements StorageBackend {
         this(config, secretCipher, PlatformRuntimeMetrics.disabled());
     }
 
-    public JdbcStorageBackend(CleverConfig config, SecretCipher secretCipher, PlatformRuntimeMetrics metrics) throws Exception {
+    public JdbcStorageBackend(CleverConfig config, SecretCipher secretCipher, PlatformRuntimeMetrics metrics)
+            throws Exception {
         PlatformRuntimeMetrics runtimeMetrics = metrics == null ? PlatformRuntimeMetrics.disabled() : metrics;
         HikariConfig hikari = new HikariConfig();
         hikari.setPoolName("clever-jdbc");
@@ -44,11 +46,13 @@ public final class JdbcStorageBackend implements StorageBackend {
                 var pool = dataSource.getHikariPoolMXBean();
                 if (pool == null) return null;
                 return new PlatformRuntimeMetrics.JdbcPoolSnapshot(
-                        pool.getActiveConnections(), pool.getIdleConnections(), pool.getTotalConnections(),
+                        pool.getActiveConnections(),
+                        pool.getIdleConnections(),
+                        pool.getTotalConnections(),
                         pool.getThreadsAwaitingConnection());
             });
-            JdbcStoreContext context = new JdbcStoreContext(
-                    new JdbcMetricsDataSource(dataSource, runtimeMetrics), dialect, secretCipher);
+            JdbcStoreContext context =
+                    new JdbcStoreContext(new JdbcMetricsDataSource(dataSource, runtimeMetrics), dialect, secretCipher);
             StoreRegistry.Builder builder = StoreRegistry.builder();
             for (JdbcStoreModule module : storeModules()) module.register(builder, context);
             this.stores = builder.build();
@@ -75,12 +79,28 @@ public final class JdbcStorageBackend implements StorageBackend {
         JdbcStoreModule previous = modules.putIfAbsent(id, module);
         if (previous != null && previous.getClass() != module.getClass()) {
             throw new IllegalStateException("Duplicate JDBC store module id '" + id + "': "
-                    + previous.getClass().getName() + " and " + module.getClass().getName());
+                    + previous.getClass().getName() + " and "
+                    + module.getClass().getName());
         }
     }
 
-    @Override public String backendType() { return "jdbc"; }
-    @Override public String dialect() { return dialect.id(); }
-    @Override public StoreRegistry stores() { return stores; }
-    @Override public void close() { dataSource.close(); }
+    @Override
+    public String backendType() {
+        return "jdbc";
+    }
+
+    @Override
+    public String dialect() {
+        return dialect.id();
+    }
+
+    @Override
+    public StoreRegistry stores() {
+        return stores;
+    }
+
+    @Override
+    public void close() {
+        dataSource.close();
+    }
 }

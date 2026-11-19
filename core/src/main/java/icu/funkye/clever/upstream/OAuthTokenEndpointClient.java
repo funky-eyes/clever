@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.mcp.McpServiceException;
+
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -41,32 +42,43 @@ public final class OAuthTokenEndpointClient {
     private final UpstreamTargetPolicy targetPolicy;
 
     public OAuthTokenEndpointClient(CleverConfig config) {
-        this(HttpClient.newBuilder()
+        this(
+                HttpClient.newBuilder()
                         .connectTimeout(config.upstreamConnectTimeout())
                         .followRedirects(HttpClient.Redirect.NEVER)
                         .version(HttpClient.Version.HTTP_2)
                         .build(),
-                config.oauthRequestTimeout(), config.oauthMaxResponseBytes(), config.oauthMaxRetries(),
+                config.oauthRequestTimeout(),
+                config.oauthMaxResponseBytes(),
+                config.oauthMaxRetries(),
                 new UpstreamTargetPolicy(config.upstreamAllowedPrivateHosts(), config.upstreamAllowPrivateNetworks()));
     }
 
-    public OAuthTokenEndpointClient(HttpClient client, Duration requestTimeout, int maxResponseBytes,
-                                    int maxRetries, UpstreamTargetPolicy targetPolicy) {
+    public OAuthTokenEndpointClient(
+            HttpClient client,
+            Duration requestTimeout,
+            int maxResponseBytes,
+            int maxRetries,
+            UpstreamTargetPolicy targetPolicy) {
         this.client = java.util.Objects.requireNonNull(client, "client");
         this.requestTimeout = java.util.Objects.requireNonNull(requestTimeout, "requestTimeout");
-        if (requestTimeout.isZero() || requestTimeout.isNegative()) throw new IllegalArgumentException("requestTimeout must be positive");
+        if (requestTimeout.isZero() || requestTimeout.isNegative())
+            throw new IllegalArgumentException("requestTimeout must be positive");
         if (maxResponseBytes <= 0) throw new IllegalArgumentException("maxResponseBytes must be positive");
-        if (maxRetries < 0 || maxRetries > 20) throw new IllegalArgumentException("maxRetries must be between 0 and 20");
+        if (maxRetries < 0 || maxRetries > 20)
+            throw new IllegalArgumentException("maxRetries must be between 0 and 20");
         this.maxResponseBytes = maxResponseBytes;
         this.maxRetries = maxRetries;
         this.targetPolicy = java.util.Objects.requireNonNull(targetPolicy, "targetPolicy");
     }
 
     public Response request(JsonNode config, List<FormField> baseFields) throws Exception {
-        if (config == null || !config.isObject()) throw new McpServiceException(-32001, "OAuth configuration must be an object");
+        if (config == null || !config.isObject())
+            throw new McpServiceException(-32001, "OAuth configuration must be an object");
         URI tokenUri = targetPolicy.validate(requiredText(config, "token_url", "OAuth token_url is required"));
         String clientId = requiredText(config, "client_id", "OAuth client_id is required");
-        String authMethod = text(config, "token_endpoint_auth_method", "client_secret_basic").toLowerCase(Locale.ROOT);
+        String authMethod = text(config, "token_endpoint_auth_method", "client_secret_basic")
+                .toLowerCase(Locale.ROOT);
         List<FormField> fields = new ArrayList<>(baseFields == null ? List.of() : baseFields);
 
         HttpRequest.Builder template = HttpRequest.newBuilder(tokenUri)
@@ -76,11 +88,14 @@ public final class OAuthTokenEndpointClient {
                 .header("accept-encoding", "gzip, deflate")
                 .header("content-type", "application/x-www-form-urlencoded");
         switch (authMethod) {
-            case "client_secret_basic" -> template.header("authorization", basic(clientId,
-                    requiredText(config, "client_secret", "OAuth client_secret is required")));
+            case "client_secret_basic" ->
+                template.header(
+                        "authorization",
+                        basic(clientId, requiredText(config, "client_secret", "OAuth client_secret is required")));
             case "client_secret_post" -> {
                 fields.add(new FormField("client_id", clientId));
-                fields.add(new FormField("client_secret", requiredText(config, "client_secret", "OAuth client_secret is required")));
+                fields.add(new FormField(
+                        "client_secret", requiredText(config, "client_secret", "OAuth client_secret is required")));
             }
             case "none" -> fields.add(new FormField("client_id", clientId));
             default -> throw new McpServiceException(-32001, "Unsupported OAuth token_endpoint_auth_method");
@@ -94,8 +109,9 @@ public final class OAuthTokenEndpointClient {
         int allowedRetries = replaySafe(baseFields) ? maxRetries : 0;
         Response last = null;
         for (int attempt = 0; attempt <= allowedRetries; attempt++) {
-            HttpRequest request = template.POST(HttpRequest.BodyPublishers.ofString(
-                    encodeForm(fields), StandardCharsets.UTF_8)).build();
+            HttpRequest request = template.POST(
+                            HttpRequest.BodyPublishers.ofString(encodeForm(fields), StandardCharsets.UTF_8))
+                    .build();
             HttpResponse<byte[]> response;
             String responseBody;
             try {
@@ -103,14 +119,18 @@ public final class OAuthTokenEndpointClient {
                 // provide a portable full-body deadline. Keep a second explicit deadline around the bounded async
                 // body subscriber and cancel the exchange when the body stalls.
                 response = BoundedHttpClient.send(client, request, requestTimeout, maxResponseBytes);
-                try (InputStream raw = new ByteArrayInputStream(response.body()); InputStream stream = decode(raw,
-                        response.headers().firstValue("content-encoding").orElse(null))) {
+                try (InputStream raw = new ByteArrayInputStream(response.body());
+                        InputStream stream = decode(
+                                raw,
+                                response.headers()
+                                        .firstValue("content-encoding")
+                                        .orElse(null))) {
                     responseBody = readBounded(stream, maxResponseBytes);
                 }
             } catch (IOException transientFailure) {
                 if (BoundedHttpClient.isResponseLimitFailure(transientFailure)) {
-                    throw new McpServiceException(-32001,
-                            "OAuth token endpoint response exceeded CLEVER_OAUTH_MAX_RESPONSE_BYTES");
+                    throw new McpServiceException(
+                            -32001, "OAuth token endpoint response exceeded CLEVER_OAUTH_MAX_RESPONSE_BYTES");
                 }
                 if (attempt == allowedRetries) throw transientFailure;
                 sleepBeforeRetry(attempt);
@@ -134,13 +154,15 @@ public final class OAuthTokenEndpointClient {
     }
 
     public static String encodeForm(List<FormField> fields) {
-        return fields.stream().map(f -> percentEncode(f.name()) + "=" + percentEncode(f.value()))
+        return fields.stream()
+                .map(f -> percentEncode(f.name()) + "=" + percentEncode(f.value()))
                 .collect(java.util.stream.Collectors.joining("&"));
     }
 
     private static JsonNode parseTokenResponse(HttpResponse<?> response, String body) throws McpServiceException {
         try {
-            String contentType = response.headers().firstValue("content-type").orElse("").toLowerCase(Locale.ROOT);
+            String contentType =
+                    response.headers().firstValue("content-type").orElse("").toLowerCase(Locale.ROOT);
             if (contentType.contains("application/x-www-form-urlencoded")) {
                 ObjectNode parsed = JSON.createObjectNode();
                 if (body != null && !body.isBlank()) {
@@ -175,11 +197,14 @@ public final class OAuthTokenEndpointClient {
     private static InputStream decode(InputStream raw, String contentEncoding) throws Exception {
         String encoding = contentEncoding == null ? "" : contentEncoding.trim().toLowerCase(Locale.ROOT);
         if (encoding.isEmpty() || "identity".equals(encoding)) return raw;
-        if (encoding.indexOf(',') >= 0) throw new McpServiceException(-32001, "OAuth token endpoint returned unsupported stacked Content-Encoding");
+        if (encoding.indexOf(',') >= 0)
+            throw new McpServiceException(-32001, "OAuth token endpoint returned unsupported stacked Content-Encoding");
         return switch (encoding) {
             case "gzip", "x-gzip" -> new GZIPInputStream(raw);
             case "deflate" -> new InflaterInputStream(raw);
-            default -> throw new McpServiceException(-32001, "OAuth token endpoint returned unsupported Content-Encoding: " + encoding);
+            default ->
+                throw new McpServiceException(
+                        -32001, "OAuth token endpoint returned unsupported Content-Encoding: " + encoding);
         };
     }
 
@@ -189,8 +214,9 @@ public final class OAuthTokenEndpointClient {
         int total = 0;
         for (int read; (read = stream.read(buffer)) >= 0; ) {
             total += read;
-            if (total > maxBytes) throw new McpServiceException(-32001,
-                    "OAuth token endpoint response exceeded CLEVER_OAUTH_MAX_RESPONSE_BYTES");
+            if (total > maxBytes)
+                throw new McpServiceException(
+                        -32001, "OAuth token endpoint response exceeded CLEVER_OAUTH_MAX_RESPONSE_BYTES");
             out.write(buffer, 0, read);
         }
         return out.toString(StandardCharsets.UTF_8);
@@ -207,7 +233,9 @@ public final class OAuthTokenEndpointClient {
         return "client_credentials".equals(grantType);
     }
 
-    private static boolean retryable(int status) { return status == 429 || (status >= 500 && status <= 599); }
+    private static boolean retryable(int status) {
+        return status == 429 || (status >= 500 && status <= 599);
+    }
 
     private static void sleepBeforeRetry(int attempt) throws InterruptedException {
         Thread.sleep(Math.min(1_000L, 100L * (attempt + 1L)));
@@ -215,7 +243,8 @@ public final class OAuthTokenEndpointClient {
 
     private static String requiredText(JsonNode node, String field, String message) throws McpServiceException {
         JsonNode value = node.get(field);
-        if (value == null || !value.isTextual() || value.asText().isBlank()) throw new McpServiceException(-32001, message);
+        if (value == null || !value.isTextual() || value.asText().isBlank())
+            throw new McpServiceException(-32001, message);
         return value.asText().trim();
     }
 
@@ -231,8 +260,13 @@ public final class OAuthTokenEndpointClient {
         StringBuilder encoded = new StringBuilder();
         for (byte b : value.getBytes(StandardCharsets.UTF_8)) {
             int c = b & 0xff;
-            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
-                    || c == '-' || c == '.' || c == '_' || c == '~') encoded.append((char) c);
+            if ((c >= 'a' && c <= 'z')
+                    || (c >= 'A' && c <= 'Z')
+                    || (c >= '0' && c <= '9')
+                    || c == '-'
+                    || c == '.'
+                    || c == '_'
+                    || c == '~') encoded.append((char) c);
             else {
                 encoded.append('%');
                 encoded.append(Character.toUpperCase(Character.forDigit((c >>> 4) & 0xf, 16)));
@@ -244,11 +278,14 @@ public final class OAuthTokenEndpointClient {
 
     public record FormField(String name, String value) {
         public FormField {
-            if (name == null || name.isBlank() || value == null) throw new IllegalArgumentException("OAuth form field is invalid");
+            if (name == null || name.isBlank() || value == null)
+                throw new IllegalArgumentException("OAuth form field is invalid");
         }
     }
 
     public record Response(int status, JsonNode body) {
-        public boolean success() { return status >= 200 && status < 300; }
+        public boolean success() {
+            return status >= 200 && status < 300;
+        }
     }
 }

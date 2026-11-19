@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.routing.Router;
+
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.Arrays;
@@ -18,7 +19,9 @@ public final class PasswordResetApi {
             "content-type", "application/json; charset=utf-8", "cache-control", "no-store", "pragma", "no-cache");
     private final PasswordResetService service;
 
-    public PasswordResetApi(PasswordResetService service) { this.service = Objects.requireNonNull(service, "service"); }
+    public PasswordResetApi(PasswordResetService service) {
+        this.service = Objects.requireNonNull(service, "service");
+    }
 
     public void register(Router router) {
         router.post("/auth/email/forgot-password", this::forgot);
@@ -29,17 +32,32 @@ public final class PasswordResetApi {
     GatewayResponse forgot(GatewayRequest request) {
         try {
             JsonNode body = JSON.readTree(request.body());
-            if (body == null || !body.isObject() || !body.path("email").isTextual()) return error(400, "email is required");
-            PasswordResetService.RequestResult result = service.request(body.path("email").asText());
+            if (body == null || !body.isObject() || !body.path("email").isTextual())
+                return error(400, "email is required");
+            PasswordResetService.RequestResult result =
+                    service.request(body.path("email").asText());
             if (result.rateLimited()) {
-                return new GatewayResponse(429, Map.of(
-                        "content-type", "application/json; charset=utf-8", "cache-control", "no-store", "pragma", "no-cache",
-                        "retry-after", Long.toString(result.retryAfterSeconds())),
+                return new GatewayResponse(
+                        429,
+                        Map.of(
+                                "content-type",
+                                "application/json; charset=utf-8",
+                                "cache-control",
+                                "no-store",
+                                "pragma",
+                                "no-cache",
+                                "retry-after",
+                                Long.toString(result.retryAfterSeconds())),
                         json(false, "Too many password reset requests; try again later"));
             }
-            return new GatewayResponse(200, NO_STORE, JSON.createObjectNode().put("success", true)
-                    .put("message", "If this email is registered, you will receive a reset link.")
-                    .toString().getBytes(StandardCharsets.UTF_8));
+            return new GatewayResponse(
+                    200,
+                    NO_STORE,
+                    JSON.createObjectNode()
+                            .put("success", true)
+                            .put("message", "If this email is registered, you will receive a reset link.")
+                            .toString()
+                            .getBytes(StandardCharsets.UTF_8));
         } catch (PasswordResetService.DisabledException e) {
             return error(403, "Password reset is disabled");
         } catch (IllegalArgumentException e) {
@@ -53,10 +71,19 @@ public final class PasswordResetApi {
         try {
             PasswordResetStore.Inspection inspection = service.inspect(request.pathParam("token"));
             return switch (inspection.state()) {
-                case VALID -> new GatewayResponse(200, NO_STORE, JSON.createObjectNode().put("valid", true)
-                        .put("message", "Reset token is valid")
-                        .put("expires_at", Instant.ofEpochMilli(inspection.expiresAtEpochMillis()).toString())
-                        .toString().getBytes(StandardCharsets.UTF_8));
+                case VALID ->
+                    new GatewayResponse(
+                            200,
+                            NO_STORE,
+                            JSON.createObjectNode()
+                                    .put("valid", true)
+                                    .put("message", "Reset token is valid")
+                                    .put(
+                                            "expires_at",
+                                            Instant.ofEpochMilli(inspection.expiresAtEpochMillis())
+                                                    .toString())
+                                    .toString()
+                                    .getBytes(StandardCharsets.UTF_8));
                 case EXPIRED -> error(410, "Password reset token has expired");
                 case USED, STALE, INVALID -> error(400, "Password reset token is invalid or has already been used");
             };
@@ -72,17 +99,26 @@ public final class PasswordResetApi {
         char[] confirmation = null;
         try {
             JsonNode body = JSON.readTree(request.body());
-            if (body == null || !body.isObject() || !body.path("new_password").isTextual()) return error(400, "new_password is required");
+            if (body == null || !body.isObject() || !body.path("new_password").isTextual())
+                return error(400, "new_password is required");
             replacement = body.path("new_password").asText().toCharArray();
             if (body.has("confirm_password")) {
                 if (!body.path("confirm_password").isTextual()) return error(400, "confirm_password must be a string");
                 confirmation = body.path("confirm_password").asText().toCharArray();
-                if (!Arrays.equals(replacement, confirmation)) return error(400, "new_password and confirm_password must match");
+                if (!Arrays.equals(replacement, confirmation))
+                    return error(400, "new_password and confirm_password must match");
             }
             PasswordResetStore.Completion result = service.complete(request.pathParam("token"), replacement);
             return switch (result) {
-                case COMPLETED -> new GatewayResponse(200, NO_STORE, JSON.createObjectNode().put("success", true)
-                        .put("message", "Password reset successfully").toString().getBytes(StandardCharsets.UTF_8));
+                case COMPLETED ->
+                    new GatewayResponse(
+                            200,
+                            NO_STORE,
+                            JSON.createObjectNode()
+                                    .put("success", true)
+                                    .put("message", "Password reset successfully")
+                                    .toString()
+                                    .getBytes(StandardCharsets.UTF_8));
                 case EXPIRED -> error(410, "Password reset token has expired");
                 case USED, STALE, INVALID -> error(400, "Password reset token is invalid or has already been used");
             };
@@ -99,9 +135,17 @@ public final class PasswordResetApi {
     }
 
     private static GatewayResponse error(int status, String detail) {
-        return new GatewayResponse(status, NO_STORE, JSON.createObjectNode().put("detail", detail).toString().getBytes(StandardCharsets.UTF_8));
+        return new GatewayResponse(
+                status,
+                NO_STORE,
+                JSON.createObjectNode().put("detail", detail).toString().getBytes(StandardCharsets.UTF_8));
     }
+
     private static byte[] json(boolean success, String detail) {
-        return JSON.createObjectNode().put("success", success).put("detail", detail).toString().getBytes(StandardCharsets.UTF_8);
+        return JSON.createObjectNode()
+                .put("success", success)
+                .put("detail", detail)
+                .toString()
+                .getBytes(StandardCharsets.UTF_8);
     }
 }

@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.auth.PermissionPolicy;
 import icu.funkye.clever.auth.Principal;
+
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayList;
@@ -63,10 +64,12 @@ public final class GrpcMcpToolProvider {
      * @param allowedServiceIds null for unscoped lookup; otherwise only the
      *                          explicitly associated service IDs are eligible
      */
-    public List<Binding> findForPreview(String toolName, Principal principal,
-                                        Set<String> allowedServiceIds) throws Exception {
-        if (toolName == null || !toolName.startsWith("grpc_")
-                || principal == null || !principal.hasPermission("grpc.read")
+    public List<Binding> findForPreview(String toolName, Principal principal, Set<String> allowedServiceIds)
+            throws Exception {
+        if (toolName == null
+                || !toolName.startsWith("grpc_")
+                || principal == null
+                || !principal.hasPermission("grpc.read")
                 || (allowedServiceIds != null && allowedServiceIds.isEmpty())) {
             return List.of();
         }
@@ -125,14 +128,20 @@ public final class GrpcMcpToolProvider {
     public ObjectNode toolJson(Binding binding) {
         ObjectNode node = JSON.createObjectNode();
         node.put("name", binding.toolName());
-        String description = "Invoke gRPC " + binding.method().fullName() + " via " + binding.service().name();
-        if (binding.service().description() != null && !binding.service().description().isBlank()) {
+        String description = "Invoke gRPC " + binding.method().fullName() + " via "
+                + binding.service().name();
+        if (binding.service().description() != null
+                && !binding.service().description().isBlank()) {
             description += ": " + binding.service().description();
         }
         node.put("description", description);
-        node.set("inputSchema", binding.method().inputSchema() == null
-                ? JSON.createObjectNode().put("type", "object") : binding.method().inputSchema().deepCopy());
-        if (binding.method().outputSchema() != null) node.set("outputSchema", binding.method().outputSchema().deepCopy());
+        node.set(
+                "inputSchema",
+                binding.method().inputSchema() == null
+                        ? JSON.createObjectNode().put("type", "object")
+                        : binding.method().inputSchema().deepCopy());
+        if (binding.method().outputSchema() != null)
+            node.set("outputSchema", binding.method().outputSchema().deepCopy());
         ObjectNode meta = node.putObject("_meta");
         meta.put("clever/provider", "grpc");
         meta.put("clever/grpcServiceId", binding.service().id());
@@ -156,8 +165,9 @@ public final class GrpcMcpToolProvider {
     }
 
     private static boolean eligible(GrpcServiceRecord service, Principal principal, String permission) {
-        return service.enabled() && PermissionPolicy.can(principal, permission,
-                service.visibility(), service.teamId(), service.ownerId());
+        return service.enabled()
+                && PermissionPolicy.can(
+                        principal, permission, service.visibility(), service.teamId(), service.ownerId());
     }
 
     public static String toolName(GrpcServiceRecord service, GrpcMethodDefinition method) {
@@ -173,8 +183,7 @@ public final class GrpcMcpToolProvider {
         if (value != null) {
             for (int i = 0; i < value.length() && result.length() < MAX_SLUG_CHARS; i++) {
                 char c = value.charAt(i);
-                boolean asciiAlphaNumeric = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
-                        || (c >= '0' && c <= '9');
+                boolean asciiAlphaNumeric = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
                 if (asciiAlphaNumeric) {
                     result.append(c);
                     underscore = false;
@@ -197,8 +206,8 @@ public final class GrpcMcpToolProvider {
         }
     }
 
-    public record Binding(GrpcServiceRecord service, GrpcDiscoverySnapshot snapshot,
-                          GrpcMethodDefinition method, String toolName) {
+    public record Binding(
+            GrpcServiceRecord service, GrpcDiscoverySnapshot snapshot, GrpcMethodDefinition method, String toolName) {
         public Binding {
             Objects.requireNonNull(service, "service");
             Objects.requireNonNull(snapshot, "snapshot");

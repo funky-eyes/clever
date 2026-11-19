@@ -1,12 +1,12 @@
 package icu.funkye.clever.persistence;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatCode;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
-
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class StorageBackendFactoryNativeRuntimeTest {
     private static final String IMAGE_CODE = "org.graalvm.nativeimage.imagecode";
@@ -52,8 +52,7 @@ class StorageBackendFactoryNativeRuntimeTest {
         System.setProperty(IMAGE_CODE, "runtime");
         System.setProperty(MYSQL_CLEANUP, "true");
 
-        assertThatCode(StorageBackendFactory::configureNativeMysqlRuntime)
-                .doesNotThrowAnyException();
+        assertThatCode(StorageBackendFactory::configureNativeMysqlRuntime).doesNotThrowAnyException();
         assertThat(System.getProperty(MYSQL_CLEANUP)).isEqualTo("true");
     }
 

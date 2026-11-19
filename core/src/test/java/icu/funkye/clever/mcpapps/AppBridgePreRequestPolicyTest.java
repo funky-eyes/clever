@@ -1,8 +1,5 @@
 package icu.funkye.clever.mcpapps;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
-
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -31,6 +28,8 @@ import icu.funkye.clever.servers.ServerRecord;
 import icu.funkye.clever.servers.ServerStore;
 import icu.funkye.clever.tasks.TaskBinding;
 import icu.funkye.clever.tasks.TaskStore;
+import org.junit.jupiter.api.Test;
+
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -40,7 +39,9 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class AppBridgePreRequestPolicyTest {
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -50,9 +51,18 @@ class AppBridgePreRequestPolicyTest {
     void registryAdapterRunsMcpPreRequestWithAppAudienceAndServerScope() throws Exception {
         AtomicReference<McpPreRequestContext> seen = new AtomicReference<>();
         CleverPlugin blocker = new CleverPlugin() {
-            @Override public String name() { return "app-pre-request-blocker"; }
-            @Override public Set<PluginHook> hooks() { return Set.of(PluginHook.MCP_PRE_REQUEST); }
-            @Override public PluginDecision onMcpPreRequest(McpPreRequestContext context) {
+            @Override
+            public String name() {
+                return "app-pre-request-blocker";
+            }
+
+            @Override
+            public Set<PluginHook> hooks() {
+                return Set.of(PluginHook.MCP_PRE_REQUEST);
+            }
+
+            @Override
+            public PluginDecision onMcpPreRequest(McpPreRequestContext context) {
                 seen.set(context);
                 return PluginDecision.deny("blocked by AppBridge MCP policy");
             }
@@ -61,8 +71,19 @@ class AppBridgePreRequestPolicyTest {
         try (PluginPipeline pipeline = new PluginPipeline(
                 new PluginRegistry(true, List.of(blocker)), new PluginExecutionSettings(Duration.ofMillis(200), 4))) {
             RegistryMcpGatewayService service = new RegistryMcpGatewayService(
-                    new EmptyRegistry(), null, disabledTasks(), null, server(), null, null, null, null,
-                    PlatformRuntimeMetrics.disabled(), null, new McpAppsPolicy(true), pipeline);
+                    new EmptyRegistry(),
+                    null,
+                    disabledTasks(),
+                    null,
+                    server(),
+                    null,
+                    null,
+                    null,
+                    null,
+                    PlatformRuntimeMetrics.disabled(),
+                    null,
+                    new McpAppsPolicy(true),
+                    pipeline);
             GatewayRequest request = bareRequest(principal(Set.of("resources.read", "servers.use")));
 
             assertThatThrownBy(() -> service.beforeAppRequest("tools/list", false, request))
@@ -85,8 +106,8 @@ class AppBridgePreRequestPolicyTest {
         String appId = createInitialized(api, principal);
         int resourceCallsBeforeDeniedRequest = scoped.resourceListCalls;
 
-        GatewayResponse response = api.rpcAuthorized(rpc(appId, principal,
-                "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{}}"));
+        GatewayResponse response = api.rpcAuthorized(
+                rpc(appId, principal, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{}}"));
 
         JsonNode error = JSON.readTree(response.body()).path("error");
         assertThat(error.path("code").asInt()).isEqualTo(-32003);
@@ -104,8 +125,8 @@ class AppBridgePreRequestPolicyTest {
         String appId = createInitialized(api, principal);
         int resourceCallsBeforeDeniedNotification = scoped.resourceListCalls;
 
-        GatewayResponse response = api.rpcAuthorized(rpc(appId, principal,
-                "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\",\"params\":{}}"));
+        GatewayResponse response = api.rpcAuthorized(
+                rpc(appId, principal, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\",\"params\":{}}"));
 
         assertThat(response.status()).isEqualTo(202);
         assertThat(response.body()).isEmpty();
@@ -115,26 +136,32 @@ class AppBridgePreRequestPolicyTest {
 
     private static AppBridgeApi api(AppBridgeScopedMcpService scoped) {
         McpAppsPolicy policy = new McpAppsPolicy(true);
-        AppBridgeSessionService sessions = new AppBridgeSessionService(
-                policy, new InMemorySessionStore(), Duration.ofMinutes(15));
-        return new AppBridgeApi(TestAuthFactory.unauthenticatedOnly(), serverStore(), policy, sessions,
-                ignored -> scoped, () -> NOW);
+        AppBridgeSessionService sessions =
+                new AppBridgeSessionService(policy, new InMemorySessionStore(), Duration.ofMinutes(15));
+        return new AppBridgeApi(
+                TestAuthFactory.unauthenticatedOnly(), serverStore(), policy, sessions, ignored -> scoped, () -> NOW);
     }
 
     private static String createInitialized(AppBridgeApi api, Principal principal) throws Exception {
-        GatewayResponse created = api.createAuthorized(request("/appbridge/sessions", "host-1",
-                "{\"resourceUri\":\"ui://widgets/main\",\"serverId\":\"server-1\"}", Map.of(), principal));
+        GatewayResponse created = api.createAuthorized(request(
+                "/appbridge/sessions",
+                "host-1",
+                "{\"resourceUri\":\"ui://widgets/main\",\"serverId\":\"server-1\"}",
+                Map.of(),
+                principal));
         assertThat(created.status()).isEqualTo(201);
         String id = JSON.readTree(created.body()).path("appSessionId").asText();
-        GatewayResponse initialize = api.rpcAuthorized(rpc(id, principal,
+        GatewayResponse initialize = api.rpcAuthorized(rpc(
+                id,
+                principal,
                 "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ui/initialize\",\"params\":{"
                         + "\"protocolVersion\":\"2026-01-26\","
                         + "\"appInfo\":{\"name\":\"test-view\",\"version\":\"1.0.0\"},"
                         + "\"appCapabilities\":{}}}"));
         assertThat(initialize.status()).isEqualTo(200);
         assertThat(JSON.readTree(initialize.body()).has("result")).isTrue();
-        GatewayResponse initialized = api.rpcAuthorized(rpc(id, principal,
-                "{\"jsonrpc\":\"2.0\",\"method\":\"ui/notifications/initialized\",\"params\":{}}"));
+        GatewayResponse initialized = api.rpcAuthorized(
+                rpc(id, principal, "{\"jsonrpc\":\"2.0\",\"method\":\"ui/notifications/initialized\",\"params\":{}}"));
         assertThat(initialized.status()).isEqualTo(202);
         return id;
     }
@@ -144,52 +171,121 @@ class AppBridgePreRequestPolicyTest {
     }
 
     private static GatewayRequest bareRequest(Principal principal) {
-        return new GatewayRequest("POST", "/servers/server-1/mcp", null, Map.of(), new byte[0],
-                new InetSocketAddress("127.0.0.1", 1234)).withPrincipal(principal);
+        return new GatewayRequest(
+                        "POST",
+                        "/servers/server-1/mcp",
+                        null,
+                        Map.of(),
+                        new byte[0],
+                        new InetSocketAddress("127.0.0.1", 1234))
+                .withPrincipal(principal);
     }
 
     private static GatewayRequest rpc(String appId, Principal principal, String body) {
-        return request("/appbridge/sessions/" + appId + "/rpc", "host-1", body,
-                Map.of("id", appId), principal);
+        return request("/appbridge/sessions/" + appId + "/rpc", "host-1", body, Map.of("id", appId), principal);
     }
 
-    private static GatewayRequest request(String path, String hostSessionId, String body,
-                                          Map<String, String> pathParams, Principal principal) {
-        return new GatewayRequest("POST", path, null,
-                Map.of("Mcp-Session-Id", List.of(hostSessionId)), body.getBytes(StandardCharsets.UTF_8),
-                new InetSocketAddress("127.0.0.1", 1234), pathParams).withPrincipal(principal);
+    private static GatewayRequest request(
+            String path, String hostSessionId, String body, Map<String, String> pathParams, Principal principal) {
+        return new GatewayRequest(
+                        "POST",
+                        path,
+                        null,
+                        Map.of("Mcp-Session-Id", List.of(hostSessionId)),
+                        body.getBytes(StandardCharsets.UTF_8),
+                        new InetSocketAddress("127.0.0.1", 1234),
+                        pathParams)
+                .withPrincipal(principal);
     }
 
     private static ServerRecord server() {
-        return new ServerRecord("server-1", "app-server", null, null, List.of(), true,
-                Visibility.PUBLIC, null, "bootstrap", Set.of(), Set.of("resource-1"), Set.of(), Set.of(),
-                1, 1, 1);
+        return new ServerRecord(
+                "server-1",
+                "app-server",
+                null,
+                null,
+                List.of(),
+                true,
+                Visibility.PUBLIC,
+                null,
+                "bootstrap",
+                Set.of(),
+                Set.of("resource-1"),
+                Set.of(),
+                Set.of(),
+                1,
+                1,
+                1);
     }
 
     private static ServerStore serverStore() {
         ServerRecord server = server();
         return new ServerStore() {
-            @Override public List<ServerRecord> list() { return List.of(server); }
-            @Override public Optional<ServerRecord> get(String id) {
+            @Override
+            public List<ServerRecord> list() {
+                return List.of(server);
+            }
+
+            @Override
+            public Optional<ServerRecord> get(String id) {
                 return server.id().equals(id) ? Optional.of(server) : Optional.empty();
             }
-            @Override public ServerRecord create(ServerRecord value) { throw new UnsupportedOperationException(); }
-            @Override public ServerRecord update(ServerRecord value) { throw new UnsupportedOperationException(); }
-            @Override public boolean delete(String id) { return false; }
+
+            @Override
+            public ServerRecord create(ServerRecord value) {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
+            public ServerRecord update(ServerRecord value) {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
+            public boolean delete(String id) {
+                return false;
+            }
         };
     }
 
     private static TaskStore disabledTasks() {
         return new TaskStore() {
-            @Override public boolean available() { return false; }
-            @Override public TaskBinding create(TaskBinding value) { throw new UnsupportedOperationException(); }
-            @Override public Optional<TaskBinding> get(String id) { return Optional.empty(); }
-            @Override public boolean delete(String id) { return false; }
-            @Override public boolean acquirePollLease(String id, String owner, long leaseUntil, long now) { return false; }
-            @Override public void updateRuntimeHints(String id, Long expiresAt, Long pollIntervalMs, long now) {}
-            @Override public void completePoll(String id, String owner, Long nextPollAt, long now) {}
-            @Override public void failPoll(String id, String owner, Long nextPollAt, long now) {}
-            @Override public void updateStatusFingerprint(String id, String fingerprint, long now) {}
+            @Override
+            public boolean available() {
+                return false;
+            }
+
+            @Override
+            public TaskBinding create(TaskBinding value) {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
+            public Optional<TaskBinding> get(String id) {
+                return Optional.empty();
+            }
+
+            @Override
+            public boolean delete(String id) {
+                return false;
+            }
+
+            @Override
+            public boolean acquirePollLease(String id, String owner, long leaseUntil, long now) {
+                return false;
+            }
+
+            @Override
+            public void updateRuntimeHints(String id, Long expiresAt, Long pollIntervalMs, long now) {}
+
+            @Override
+            public void completePoll(String id, String owner, Long nextPollAt, long now) {}
+
+            @Override
+            public void failPoll(String id, String owner, Long nextPollAt, long now) {}
+
+            @Override
+            public void updateStatusFingerprint(String id, String fingerprint, long now) {}
         };
     }
 
@@ -200,8 +296,10 @@ class AppBridgePreRequestPolicyTest {
 
         @Override
         public void beforeAppRequest(String method, boolean notification, GatewayRequest request) throws Exception {
-            if ("resources/list".equals(method) || "resources/read".equals(method)
-                    || "ui/initialize".equals(method) || "ui/notifications/initialized".equals(method)) return;
+            if ("resources/list".equals(method)
+                    || "resources/read".equals(method)
+                    || "ui/initialize".equals(method)
+                    || "ui/notifications/initialized".equals(method)) return;
             deniedPreRequestCalls++;
             throw new McpServiceException(-32003, "blocked by app pre-request");
         }
@@ -250,25 +348,94 @@ class AppBridgePreRequestPolicyTest {
     }
 
     private static final class EmptyRegistry implements RegistryStore {
-        @Override public List<GatewayRecord> listGateways() { return List.of(); }
-        @Override public Optional<GatewayRecord> getGateway(String id) { return Optional.empty(); }
-        @Override public GatewayRecord createGateway(GatewayRecord value) { throw new UnsupportedOperationException(); }
-        @Override public GatewayRecord updateGateway(GatewayRecord value) { throw new UnsupportedOperationException(); }
-        @Override public boolean deleteGateway(String id) { return false; }
-        @Override public void replaceSnapshot(String gatewayId, List<ToolRecord> tools,
-                                              List<ResourceRecord> resources, List<PromptRecord> prompts) {}
-        @Override public List<ToolRecord> listTools() { return List.of(); }
-        @Override public List<ToolRecord> listTools(boolean includeInactive) { return List.of(); }
-        @Override public Optional<ToolRecord> getTool(String id) { return Optional.empty(); }
-        @Override public List<ResourceRecord> listResources() { return List.of(); }
-        @Override public List<ResourceRecord> listResources(boolean includeInactive) { return List.of(); }
-        @Override public Optional<ResourceRecord> getResource(String id) { return Optional.empty(); }
-        @Override public List<PromptRecord> listPrompts() { return List.of(); }
-        @Override public List<PromptRecord> listPrompts(boolean includeInactive) { return List.of(); }
-        @Override public Optional<PromptRecord> getPrompt(String id) { return Optional.empty(); }
-        @Override public List<ToolRecord> findToolsByName(String name) { return List.of(); }
-        @Override public List<ResourceRecord> findResourcesByUri(String uri) { return List.of(); }
-        @Override public List<PromptRecord> findPromptsByName(String name) { return List.of(); }
+        @Override
+        public List<GatewayRecord> listGateways() {
+            return List.of();
+        }
+
+        @Override
+        public Optional<GatewayRecord> getGateway(String id) {
+            return Optional.empty();
+        }
+
+        @Override
+        public GatewayRecord createGateway(GatewayRecord value) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public GatewayRecord updateGateway(GatewayRecord value) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public boolean deleteGateway(String id) {
+            return false;
+        }
+
+        @Override
+        public void replaceSnapshot(
+                String gatewayId, List<ToolRecord> tools, List<ResourceRecord> resources, List<PromptRecord> prompts) {}
+
+        @Override
+        public List<ToolRecord> listTools() {
+            return List.of();
+        }
+
+        @Override
+        public List<ToolRecord> listTools(boolean includeInactive) {
+            return List.of();
+        }
+
+        @Override
+        public Optional<ToolRecord> getTool(String id) {
+            return Optional.empty();
+        }
+
+        @Override
+        public List<ResourceRecord> listResources() {
+            return List.of();
+        }
+
+        @Override
+        public List<ResourceRecord> listResources(boolean includeInactive) {
+            return List.of();
+        }
+
+        @Override
+        public Optional<ResourceRecord> getResource(String id) {
+            return Optional.empty();
+        }
+
+        @Override
+        public List<PromptRecord> listPrompts() {
+            return List.of();
+        }
+
+        @Override
+        public List<PromptRecord> listPrompts(boolean includeInactive) {
+            return List.of();
+        }
+
+        @Override
+        public Optional<PromptRecord> getPrompt(String id) {
+            return Optional.empty();
+        }
+
+        @Override
+        public List<ToolRecord> findToolsByName(String name) {
+            return List.of();
+        }
+
+        @Override
+        public List<ResourceRecord> findResourcesByUri(String uri) {
+            return List.of();
+        }
+
+        @Override
+        public List<PromptRecord> findPromptsByName(String name) {
+            return List.of();
+        }
     }
 
     private static final class InMemorySessionStore implements AppBridgeSessionStore {
@@ -284,18 +451,24 @@ class AppBridgePreRequestPolicyTest {
         public synchronized Optional<AppBridgeSession> findActive(
                 String id, String principalSubject, String mcpSessionId, long now) {
             AppBridgeSession session = values.get(id);
-            if (session == null || session.expiresAt() <= now
+            if (session == null
+                    || session.expiresAt() <= now
                     || !session.principalSubject().equals(principalSubject)
                     || !session.mcpSessionId().equals(mcpSessionId)) return Optional.empty();
             return Optional.of(session);
         }
 
         @Override
-        public synchronized boolean transitionLifecycle(String id, String principalSubject, String mcpSessionId,
-                                                        AppBridgeLifecycleState expected,
-                                                        AppBridgeLifecycleState target, long now) {
+        public synchronized boolean transitionLifecycle(
+                String id,
+                String principalSubject,
+                String mcpSessionId,
+                AppBridgeLifecycleState expected,
+                AppBridgeLifecycleState target,
+                long now) {
             AppBridgeSession session = values.get(id);
-            if (session == null || session.expiresAt() <= now
+            if (session == null
+                    || session.expiresAt() <= now
                     || !session.principalSubject().equals(principalSubject)
                     || !session.mcpSessionId().equals(mcpSessionId)
                     || session.lifecycleState() != expected) return false;
@@ -303,7 +476,14 @@ class AppBridgePreRequestPolicyTest {
             return true;
         }
 
-        @Override public boolean deleteOwned(String id, String principalSubject) { return false; }
-        @Override public int deleteExpired(long now, int limit) { return 0; }
+        @Override
+        public boolean deleteOwned(String id, String principalSubject) {
+            return false;
+        }
+
+        @Override
+        public int deleteExpired(long now, int limit) {
+            return 0;
+        }
     }
 }

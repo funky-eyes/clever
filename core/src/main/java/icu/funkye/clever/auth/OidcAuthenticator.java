@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.upstream.BoundedHttpClient;
+
 import java.io.IOException;
 import java.math.BigInteger;
 import java.net.URI;
@@ -60,8 +61,11 @@ public final class OidcAuthenticator {
             URI value = issuerUri.orElseThrow();
             if (value.getRawQuery() != null) throw new IllegalArgumentException("OIDC issuer must not contain a query");
         }
-        this.http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5))
-                .followRedirects(HttpClient.Redirect.NEVER).version(HttpClient.Version.HTTP_2).build();
+        this.http = HttpClient.newBuilder()
+                .connectTimeout(Duration.ofSeconds(5))
+                .followRedirects(HttpClient.Redirect.NEVER)
+                .version(HttpClient.Version.HTTP_2)
+                .build();
         this.metadataDeadline = DEFAULT_METADATA_DEADLINE;
     }
 
@@ -70,7 +74,9 @@ public final class OidcAuthenticator {
         this.issuer = Optional.of(Objects.requireNonNull(issuer, "issuer"));
         this.audience = Optional.of(Objects.requireNonNull(audience, "audience"));
         this.allowHttp = "http".equalsIgnoreCase(URI.create(issuer).getScheme())
-                || "http".equalsIgnoreCase(Objects.requireNonNull(jwksUri, "jwksUri").getScheme());
+                || "http"
+                        .equalsIgnoreCase(
+                                Objects.requireNonNull(jwksUri, "jwksUri").getScheme());
         this.cacheTtlMillis = 1_000;
         this.allowedDiscoveredJwksHosts = Set.of();
         this.issuerUri = Optional.of(validatedEndpoint(issuer));
@@ -82,7 +88,9 @@ public final class OidcAuthenticator {
         this.http = Objects.requireNonNull(http, "http");
     }
 
-    public boolean configured() { return issuer.isPresent() && audience.isPresent(); }
+    public boolean configured() {
+        return issuer.isPresent() && audience.isPresent();
+    }
 
     public OidcIdentity verify(String token) throws AuthenticationException {
         if (!configured()) throw new AuthenticationException("OIDC authentication is not configured");
@@ -94,7 +102,8 @@ public final class OidcAuthenticator {
         try {
             JsonNode header = JSON.readTree(B64.decode(parts[0]));
             if (header == null || !header.isObject()) throw new AuthenticationException("Malformed OIDC JWT header");
-            if (!"RS256".equals(requiredText(header, "alg"))) throw new AuthenticationException("OIDC JWT algorithm must be RS256");
+            if (!"RS256".equals(requiredText(header, "alg")))
+                throw new AuthenticationException("OIDC JWT algorithm must be RS256");
             String kid = requiredText(header, "kid");
             JsonNode typ = header.get("typ");
             if (typ != null && (!typ.isTextual() || !"JWT".equalsIgnoreCase(typ.asText()))) {
@@ -109,8 +118,10 @@ public final class OidcAuthenticator {
 
             JsonNode claims = JSON.readTree(B64.decode(parts[1]));
             if (claims == null || !claims.isObject()) throw new AuthenticationException("Malformed OIDC JWT claims");
-            if (!issuer.orElseThrow().equals(requiredText(claims, "iss"))) throw new AuthenticationException("Invalid OIDC issuer");
-            if (!hasAudience(claims.get("aud"), audience.orElseThrow())) throw new AuthenticationException("Invalid OIDC audience");
+            if (!issuer.orElseThrow().equals(requiredText(claims, "iss")))
+                throw new AuthenticationException("Invalid OIDC issuer");
+            if (!hasAudience(claims.get("aud"), audience.orElseThrow()))
+                throw new AuthenticationException("Invalid OIDC audience");
             // Deliberately strict relying-party binding: for a multi-audience ID Token,
             // require azp; whenever azp is present it must identify this client.
             // This is Clever policy (OIDC Core recommends, rather than universally mandates, azp checks).
@@ -127,8 +138,13 @@ public final class OidcAuthenticator {
             if (iat != null && (!iat.isIntegralNumber() || iat.longValue() > now + CLOCK_SKEW_SECONDS)) {
                 throw new AuthenticationException("OIDC JWT issue time is invalid");
             }
-            return new OidcIdentity(issuer.orElseThrow(), subject, optionalText(claims, "preferred_username"),
-                    optionalText(claims, "email"), booleanClaim(claims, "email_verified"), optionalText(claims, "name"));
+            return new OidcIdentity(
+                    issuer.orElseThrow(),
+                    subject,
+                    optionalText(claims, "preferred_username"),
+                    optionalText(claims, "email"),
+                    booleanClaim(claims, "email_verified"),
+                    optionalText(claims, "name"));
         } catch (AuthenticationException e) {
             throw e;
         } catch (Exception e) {
@@ -167,8 +183,12 @@ public final class OidcAuthenticator {
             URI value = discoveredJwksUri;
             if (value != null) return value;
             try {
-                value = discoverJwksUri(); discoveredJwksUri = value; return value;
-            } catch (AuthenticationException e) { throw new DiscoveryRuntimeException(e); }
+                value = discoverJwksUri();
+                discoveredJwksUri = value;
+                return value;
+            } catch (AuthenticationException e) {
+                throw new DiscoveryRuntimeException(e);
+            }
         });
         try {
             JsonNode root = fetchJson(jwks);
@@ -180,7 +200,8 @@ public final class OidcAuthenticator {
                 if (key.has("use") && !"sig".equals(key.path("use").asText())) continue;
                 if (key.has("alg") && !"RS256".equals(key.path("alg").asText())) continue;
                 String kid = optionalText(key, "kid");
-                String n = optionalText(key, "n"); String e = optionalText(key, "e");
+                String n = optionalText(key, "n");
+                String e = optionalText(key, "e");
                 if (kid == null || n == null || e == null) continue;
                 // A kid must identify exactly one verification key within this JWKS.
                 // Last-wins would make verification depend on provider key ordering.
@@ -193,7 +214,8 @@ public final class OidcAuthenticator {
             // Start the TTL after the HTTP fetch completes, not before a slow IdP response.
             long refreshedAt = System.currentTimeMillis();
             KeyCache refreshed = new KeyCache(Map.copyOf(parsed), refreshedAt + cacheTtlMillis, refreshedAt);
-            keyCache = refreshed; return refreshed;
+            keyCache = refreshed;
+            return refreshed;
         } catch (DiscoveryRuntimeException e) {
             throw e.cause;
         } catch (AuthenticationException e) {
@@ -205,9 +227,10 @@ public final class OidcAuthenticator {
 
     private URI discoverJwksUri() throws AuthenticationException {
         String base = issuer.orElseThrow();
-        URI discovery = validatedEndpoint(base.endsWith("/")
-                ? base + ".well-known/openid-configuration"
-                : base + "/.well-known/openid-configuration");
+        URI discovery = validatedEndpoint(
+                base.endsWith("/")
+                        ? base + ".well-known/openid-configuration"
+                        : base + "/.well-known/openid-configuration");
         JsonNode metadata = fetchJson(discovery);
         if (!issuer.orElseThrow().equals(optionalText(metadata, "issuer"))) {
             throw new AuthenticationException("OIDC discovery issuer mismatch");
@@ -215,8 +238,7 @@ public final class OidcAuthenticator {
         String value = optionalText(metadata, "jwks_uri");
         if (value == null) throw new AuthenticationException("OIDC discovery has no jwks_uri");
         URI jwks = validatedEndpoint(value);
-        if (!OidcEndpointPolicy.trustedDiscoveredJwksHost(issuerUri.orElseThrow(), jwks,
-                allowedDiscoveredJwksHosts)) {
+        if (!OidcEndpointPolicy.trustedDiscoveredJwksHost(issuerUri.orElseThrow(), jwks, allowedDiscoveredJwksHosts)) {
             throw new AuthenticationException("OIDC discovery jwks_uri host is not trusted");
         }
         return jwks;
@@ -224,8 +246,11 @@ public final class OidcAuthenticator {
 
     private JsonNode fetchJson(URI uri) throws AuthenticationException {
         try {
-            HttpRequest request = HttpRequest.newBuilder(uri).GET().timeout(metadataDeadline)
-                    .header("Accept", "application/json").build();
+            HttpRequest request = HttpRequest.newBuilder(uri)
+                    .GET()
+                    .timeout(metadataDeadline)
+                    .header("Accept", "application/json")
+                    .build();
             HttpResponse<byte[]> response = BoundedHttpClient.send(http, request, metadataDeadline, MAX_METADATA_BYTES);
             if (response.statusCode() < 200 || response.statusCode() >= 300) {
                 throw new AuthenticationException("OIDC metadata endpoint returned HTTP " + response.statusCode());
@@ -250,10 +275,15 @@ public final class OidcAuthenticator {
 
     private URI validatedEndpoint(String value) {
         URI uri;
-        try { uri = URI.create(value); } catch (IllegalArgumentException e) { throw new IllegalArgumentException("Invalid OIDC endpoint URI", e); }
+        try {
+            uri = URI.create(value);
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("Invalid OIDC endpoint URI", e);
+        }
         String scheme = uri.getScheme();
         if (scheme == null || uri.getHost() == null || uri.getUserInfo() != null || uri.getFragment() != null) {
-            throw new IllegalArgumentException("OIDC endpoint must be an absolute network URI without userinfo/fragment");
+            throw new IllegalArgumentException(
+                    "OIDC endpoint must be an absolute network URI without userinfo/fragment");
         }
         if (!"https".equalsIgnoreCase(scheme) && !(allowHttp && "http".equalsIgnoreCase(scheme))) {
             throw new IllegalArgumentException("OIDC endpoints must use HTTPS unless CLEVER_OIDC_ALLOW_HTTP=true");
@@ -262,15 +292,18 @@ public final class OidcAuthenticator {
     }
 
     private static RSAPublicKey rsaKey(String n, String e) throws Exception {
-        BigInteger modulus = new BigInteger(1, B64.decode(n)); BigInteger exponent = new BigInteger(1, B64.decode(e));
-        if (modulus.bitLength() < 2048 || exponent.signum() <= 0) throw new AuthenticationException("OIDC RSA key is too weak or invalid");
+        BigInteger modulus = new BigInteger(1, B64.decode(n));
+        BigInteger exponent = new BigInteger(1, B64.decode(e));
+        if (modulus.bitLength() < 2048 || exponent.signum() <= 0)
+            throw new AuthenticationException("OIDC RSA key is too weak or invalid");
         return (RSAPublicKey) KeyFactory.getInstance("RSA").generatePublic(new RSAPublicKeySpec(modulus, exponent));
     }
 
     static boolean hasAudience(JsonNode aud, String expected) throws AuthenticationException {
         if (aud == null) throw new AuthenticationException("OIDC JWT missing aud");
-        if (aud.isTextual()) return MessageDigest.isEqual(
-                aud.asText().getBytes(StandardCharsets.UTF_8), expected.getBytes(StandardCharsets.UTF_8));
+        if (aud.isTextual())
+            return MessageDigest.isEqual(
+                    aud.asText().getBytes(StandardCharsets.UTF_8), expected.getBytes(StandardCharsets.UTF_8));
         if (!aud.isArray()) throw new AuthenticationException("OIDC aud must be a string or array");
         // RFC 7519 requires every member of an aud array to be a string. Inspect the *entire*
         // array even after finding this client, or a valid prefix could hide a malformed suffix.
@@ -283,22 +316,58 @@ public final class OidcAuthenticator {
         }
         return matched;
     }
+
     private static void requireAuthorizedParty(JsonNode aud, JsonNode azp, String clientId)
             throws AuthenticationException {
         boolean multipleAudiences = aud != null && aud.isArray() && aud.size() > 1;
         if (azp == null && !multipleAudiences) return;
-        if (azp == null || !azp.isTextual() || azp.asText().isBlank()
-                || !MessageDigest.isEqual(azp.asText().getBytes(StandardCharsets.UTF_8),
-                        clientId.getBytes(StandardCharsets.UTF_8))) {
+        if (azp == null
+                || !azp.isTextual()
+                || azp.asText().isBlank()
+                || !MessageDigest.isEqual(
+                        azp.asText().getBytes(StandardCharsets.UTF_8), clientId.getBytes(StandardCharsets.UTF_8))) {
             throw new AuthenticationException("Invalid OIDC authorized party (azp)");
         }
     }
-    private static String requiredText(JsonNode node,String field) throws AuthenticationException {String v=optionalText(node,field);if(v==null||v.isBlank())throw new AuthenticationException("OIDC JWT missing "+field);return v;}
-    private static String optionalText(JsonNode node,String field){JsonNode v=node.get(field);return v!=null&&v.isTextual()?v.asText():null;}
-    private static long requiredIntegral(JsonNode node,String field) throws AuthenticationException {JsonNode v=node.get(field);if(v==null||!v.isIntegralNumber())throw new AuthenticationException("OIDC JWT "+field+" must be an integer");return v.longValue();}
-    private static boolean booleanClaim(JsonNode node,String field){JsonNode v=node.get(field);return v!=null&&v.isBoolean()&&v.booleanValue();}
+
+    private static String requiredText(JsonNode node, String field) throws AuthenticationException {
+        String v = optionalText(node, field);
+        if (v == null || v.isBlank()) throw new AuthenticationException("OIDC JWT missing " + field);
+        return v;
+    }
+
+    private static String optionalText(JsonNode node, String field) {
+        JsonNode v = node.get(field);
+        return v != null && v.isTextual() ? v.asText() : null;
+    }
+
+    private static long requiredIntegral(JsonNode node, String field) throws AuthenticationException {
+        JsonNode v = node.get(field);
+        if (v == null || !v.isIntegralNumber())
+            throw new AuthenticationException("OIDC JWT " + field + " must be an integer");
+        return v.longValue();
+    }
+
+    private static boolean booleanClaim(JsonNode node, String field) {
+        JsonNode v = node.get(field);
+        return v != null && v.isBoolean() && v.booleanValue();
+    }
 
     private record KeyCache(Map<String, RSAPublicKey> keys, long expiresAt, long refreshedAt) {}
-    private static final class DiscoveryRuntimeException extends RuntimeException { final AuthenticationException cause; DiscoveryRuntimeException(AuthenticationException cause){this.cause=cause;} }
-    public record OidcIdentity(String issuer, String subject, String preferredUsername, String email, boolean emailVerified, String name) {}
+
+    private static final class DiscoveryRuntimeException extends RuntimeException {
+        final AuthenticationException cause;
+
+        DiscoveryRuntimeException(AuthenticationException cause) {
+            this.cause = cause;
+        }
+    }
+
+    public record OidcIdentity(
+            String issuer,
+            String subject,
+            String preferredUsername,
+            String email,
+            boolean emailVerified,
+            String name) {}
 }

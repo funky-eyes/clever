@@ -1,13 +1,13 @@
 package icu.funkye.clever.mcp;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatCode;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
-
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class RegistryMcpPromptArgumentsTest {
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -23,7 +23,7 @@ class RegistryMcpPromptArgumentsTest {
         arguments.put("extension", "value");
 
         assertThatCode(() -> RegistryMcpGatewayService.validatePromptInvocationArguments(
-                arguments, definitions, -32602, "invalid prompt"))
+                        arguments, definitions, -32602, "invalid prompt"))
                 .doesNotThrowAnyException();
     }
 
@@ -33,9 +33,10 @@ class RegistryMcpPromptArgumentsTest {
         definitions.addObject().put("name", "query").put("required", true);
 
         assertThatThrownBy(() -> RegistryMcpGatewayService.validatePromptInvocationArguments(
-                JSON.createObjectNode(), definitions, -32602, "invalid prompt"))
+                        JSON.createObjectNode(), definitions, -32602, "invalid prompt"))
                 .isInstanceOf(McpServiceException.class)
-                .satisfies(error -> assertThat(((McpServiceException) error).code()).isEqualTo(-32602))
+                .satisfies(error ->
+                        assertThat(((McpServiceException) error).code()).isEqualTo(-32602))
                 .hasMessageContaining("missing required argument query");
     }
 
@@ -47,9 +48,10 @@ class RegistryMcpPromptArgumentsTest {
         transformed.putObject("query").put("nested", true);
 
         assertThatThrownBy(() -> RegistryMcpGatewayService.validatePromptInvocationArguments(
-                transformed, definitions, -32603, "plugin invalid"))
+                        transformed, definitions, -32603, "plugin invalid"))
                 .isInstanceOf(McpServiceException.class)
-                .satisfies(error -> assertThat(((McpServiceException) error).code()).isEqualTo(-32603))
+                .satisfies(error ->
+                        assertThat(((McpServiceException) error).code()).isEqualTo(-32603))
                 .hasMessageContaining("argument query must be a string");
     }
 
@@ -59,7 +61,7 @@ class RegistryMcpPromptArgumentsTest {
         definitions.addObject().put("name", "query").put("required", false);
 
         assertThatCode(() -> RegistryMcpGatewayService.validatePromptInvocationArguments(
-                JSON.createObjectNode(), definitions, -32602, "invalid prompt"))
+                        JSON.createObjectNode(), definitions, -32602, "invalid prompt"))
                 .doesNotThrowAnyException();
     }
 }

@@ -15,8 +15,13 @@ public enum NotificationEventType {
         this.defaultPermission = defaultPermission;
     }
 
-    public String method() { return method; }
-    public String defaultPermission() { return defaultPermission; }
+    public String method() {
+        return method;
+    }
+
+    public String defaultPermission() {
+        return defaultPermission;
+    }
 
     public static NotificationEventType parse(String value) {
         return NotificationEventType.valueOf(value);

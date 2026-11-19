@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.registry.GatewayRecord;
+
 import java.io.IOException;
 import java.net.URI;
 import java.net.URLEncoder;
@@ -23,8 +24,12 @@ public final class VaultPerUserCredentialProvider implements PerUserCredentialPr
     private final HttpClient client;
 
     public VaultPerUserCredentialProvider(VaultCredentialSettings settings) {
-        this(settings, HttpClient.newBuilder().connectTimeout(settings.connectTimeout())
-                .followRedirects(HttpClient.Redirect.NEVER).build());
+        this(
+                settings,
+                HttpClient.newBuilder()
+                        .connectTimeout(settings.connectTimeout())
+                        .followRedirects(HttpClient.Redirect.NEVER)
+                        .build());
     }
 
     VaultPerUserCredentialProvider(VaultCredentialSettings settings, HttpClient client) {
@@ -37,13 +42,20 @@ public final class VaultPerUserCredentialProvider implements PerUserCredentialPr
         return settings.enabled() ? new VaultPerUserCredentialProvider(settings) : PerUserCredentialProvider.disabled();
     }
 
-    @Override public Map<String, String> resolve(GatewayRecord gateway, Principal principal) throws Exception {
-        if (!settings.enabled() || gateway == null || principal == null || !principal.authenticated()
-                || principal.subject() == null || principal.subject().isBlank()) return Map.of();
+    @Override
+    public Map<String, String> resolve(GatewayRecord gateway, Principal principal) throws Exception {
+        if (!settings.enabled()
+                || gateway == null
+                || principal == null
+                || !principal.authenticated()
+                || principal.subject() == null
+                || principal.subject().isBlank()) return Map.of();
         String team = teamFor(gateway, principal);
         URI uri = vaultUri(gateway.url(), team, principal.subject());
-        HttpRequest.Builder request = HttpRequest.newBuilder(uri).timeout(settings.requestTimeout())
-                .header("X-Vault-Token", settings.token()).GET();
+        HttpRequest.Builder request = HttpRequest.newBuilder(uri)
+                .timeout(settings.requestTimeout())
+                .header("X-Vault-Token", settings.token())
+                .GET();
         if (!settings.namespace().isBlank()) request.header("X-Vault-Namespace", settings.namespace());
         // JDK HttpClient's request timeout does not portably bound manual BodyHandlers.ofInputStream() reads after
         // headers arrive. Use the shared bounded transport so slow Vault bodies cannot pin a request past the
@@ -64,29 +76,35 @@ public final class VaultPerUserCredentialProvider implements PerUserCredentialPr
             throw new IllegalStateException("Vault credential lookup failed with HTTP " + response.statusCode());
         JsonNode headers = JSON.readTree(body).path("data").path("data").path("headers");
         if (!headers.isObject() || headers.isEmpty()) return Map.of();
-        LinkedHashMap<String,String> out = new LinkedHashMap<>();
+        LinkedHashMap<String, String> out = new LinkedHashMap<>();
         headers.fields().forEachRemaining(e -> {
-            if (e.getKey() != null && !e.getKey().isBlank() && e.getValue().isTextual() && !e.getValue().asText().isBlank())
+            if (e.getKey() != null
+                    && !e.getKey().isBlank()
+                    && e.getValue().isTextual()
+                    && !e.getValue().asText().isBlank())
                 out.put(e.getKey(), e.getValue().asText());
         });
         return Map.copyOf(out);
     }
 
     URI vaultUri(String gatewayUrl, String team, String subject) throws Exception {
-        String hash = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
-                .digest(gatewayUrl.getBytes(StandardCharsets.UTF_8))).substring(0, 16);
+        String hash = HexFormat.of()
+                .formatHex(MessageDigest.getInstance("SHA-256").digest(gatewayUrl.getBytes(StandardCharsets.UTF_8)))
+                .substring(0, 16);
         String teamSegment = encode(team == null ? "shared" : team);
         String userSegment = encode(subject);
         String base = settings.address().toString();
         while (base.endsWith("/")) base = base.substring(0, base.length() - 1);
-        return URI.create(base + "/v1/" + settings.mount() + "/data/" + settings.prefix() + "/"
-                + teamSegment + "/" + hash + "/" + userSegment);
+        return URI.create(base + "/v1/" + settings.mount() + "/data/" + settings.prefix() + "/" + teamSegment + "/"
+                + hash + "/" + userSegment);
     }
 
     static String teamFor(GatewayRecord gateway, Principal principal) {
-        if (gateway.teamId() != null && principal.teams() != null && principal.teams().contains(gateway.teamId()))
-            return gateway.teamId();
-        if (principal.teams() != null && principal.teams().size() == 1) return principal.teams().iterator().next();
+        if (gateway.teamId() != null
+                && principal.teams() != null
+                && principal.teams().contains(gateway.teamId())) return gateway.teamId();
+        if (principal.teams() != null && principal.teams().size() == 1)
+            return principal.teams().iterator().next();
         return null;
     }
 

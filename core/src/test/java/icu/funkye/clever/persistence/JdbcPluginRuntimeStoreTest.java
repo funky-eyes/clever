@@ -1,9 +1,10 @@
 package icu.funkye.clever.persistence;
 
-import static org.assertj.core.api.Assertions.assertThat;
-
 import icu.funkye.clever.persistence.jdbc.JdbcPluginRuntimeStore;
 import icu.funkye.clever.plugins.PluginMode;
+import org.junit.jupiter.api.Test;
+
+import javax.sql.DataSource;
 import java.io.PrintWriter;
 import java.sql.Connection;
 import java.sql.DriverManager;
@@ -11,8 +12,8 @@ import java.sql.SQLException;
 import java.sql.SQLFeatureNotSupportedException;
 import java.util.List;
 import java.util.logging.Logger;
-import javax.sql.DataSource;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
 
 class JdbcPluginRuntimeStoreTest {
     @Test
@@ -40,17 +41,18 @@ class JdbcPluginRuntimeStoreTest {
         DataSource ds = dataSource("plugin_runtime_migration");
         migrate(ds);
         migrate(ds);
-        try (Connection connection = ds.getConnection(); var statement = connection.createStatement();
-             var rows = statement.executeQuery(
-                     "SELECT COUNT(*) FROM clever_schema_migration WHERE module_id='plugin-runtime' AND version=1")) {
+        try (Connection connection = ds.getConnection();
+                var statement = connection.createStatement();
+                var rows = statement.executeQuery(
+                        "SELECT COUNT(*) FROM clever_schema_migration WHERE module_id='plugin-runtime' AND version=1")) {
             assertThat(rows.next()).isTrue();
             assertThat(rows.getInt(1)).isEqualTo(1);
         }
     }
 
     private static void migrate(DataSource dataSource) throws Exception {
-        new JdbcSchemaMigrator(dataSource, StandardDatabaseDialect.MYSQL,
-                List.of(new PluginRuntimeJdbcModule())).migrate();
+        new JdbcSchemaMigrator(dataSource, StandardDatabaseDialect.MYSQL, List.of(new PluginRuntimeJdbcModule()))
+                .migrate();
     }
 
     private static DataSource dataSource(String name) {
@@ -59,16 +61,49 @@ class JdbcPluginRuntimeStoreTest {
     }
 
     private record DriverManagerDataSource(String url) implements DataSource {
-        @Override public Connection getConnection() throws SQLException { return DriverManager.getConnection(url, "sa", ""); }
-        @Override public Connection getConnection(String username, String password) throws SQLException {
+        @Override
+        public Connection getConnection() throws SQLException {
+            return DriverManager.getConnection(url, "sa", "");
+        }
+
+        @Override
+        public Connection getConnection(String username, String password) throws SQLException {
             return DriverManager.getConnection(url, username, password);
         }
-        @Override public PrintWriter getLogWriter() { return DriverManager.getLogWriter(); }
-        @Override public void setLogWriter(PrintWriter out) { DriverManager.setLogWriter(out); }
-        @Override public void setLoginTimeout(int seconds) { DriverManager.setLoginTimeout(seconds); }
-        @Override public int getLoginTimeout() { return DriverManager.getLoginTimeout(); }
-        @Override public Logger getParentLogger() throws SQLFeatureNotSupportedException { throw new SQLFeatureNotSupportedException(); }
-        @Override public <T> T unwrap(Class<T> iface) throws SQLException { throw new SQLException("not a wrapper"); }
-        @Override public boolean isWrapperFor(Class<?> iface) { return false; }
+
+        @Override
+        public PrintWriter getLogWriter() {
+            return DriverManager.getLogWriter();
+        }
+
+        @Override
+        public void setLogWriter(PrintWriter out) {
+            DriverManager.setLogWriter(out);
+        }
+
+        @Override
+        public void setLoginTimeout(int seconds) {
+            DriverManager.setLoginTimeout(seconds);
+        }
+
+        @Override
+        public int getLoginTimeout() {
+            return DriverManager.getLoginTimeout();
+        }
+
+        @Override
+        public Logger getParentLogger() throws SQLFeatureNotSupportedException {
+            throw new SQLFeatureNotSupportedException();
+        }
+
+        @Override
+        public <T> T unwrap(Class<T> iface) throws SQLException {
+            throw new SQLException("not a wrapper");
+        }
+
+        @Override
+        public boolean isWrapperFor(Class<?> iface) {
+            return false;
+        }
     }
 }
