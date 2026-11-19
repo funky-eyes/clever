@@ -1,18 +1,19 @@
 package icu.funkye.clever.servers;
 
-import static org.assertj.core.api.Assertions.assertThat;
-
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import icu.funkye.clever.persistence.JdbcSchemaMigrator;
 import icu.funkye.clever.persistence.StandardDatabaseDialect;
 import icu.funkye.clever.persistence.jdbc.JdbcServerStore;
 import icu.funkye.clever.registry.Visibility;
-import java.util.List;
-import java.util.Set;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+
+import java.util.List;
+import java.util.Set;
+
+import static org.assertj.core.api.Assertions.assertThat;
 
 class JdbcServerStoreDeleteVersionTest {
     private HikariDataSource dataSource;
@@ -39,8 +40,8 @@ class JdbcServerStoreDeleteVersionTest {
     void staleAuthorizedDeleteCannotRemoveNewerServerMutation() throws Exception {
         ServerRecord created = store.create(server("server-1", "initial", 1L, 1L, 0L));
 
-        ServerRecord updated = store.update(server(
-                created.id(), "new-private-state", created.createdAt(), 2L, created.version()));
+        ServerRecord updated =
+                store.update(server(created.id(), "new-private-state", created.createdAt(), 2L, created.version()));
 
         assertThat(updated.version()).isGreaterThan(created.version());
         assertThat(store.deleteIfVersion(created.id(), created.version())).isFalse();
@@ -54,8 +55,7 @@ class JdbcServerStoreDeleteVersionTest {
         assertThat(store.get(updated.id())).isEmpty();
     }
 
-    private static ServerRecord server(
-            String id, String name, long createdAt, long updatedAt, long version) {
+    private static ServerRecord server(String id, String name, long createdAt, long updatedAt, long version) {
         return new ServerRecord(
                 id,
                 name,

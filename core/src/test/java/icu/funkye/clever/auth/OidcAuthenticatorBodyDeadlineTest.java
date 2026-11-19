@@ -1,9 +1,8 @@
 package icu.funkye.clever.auth;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
-
 import com.sun.net.httpserver.HttpServer;
+import org.junit.jupiter.api.Test;
+
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -11,7 +10,9 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Base64;
 import java.util.concurrent.TimeUnit;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class OidcAuthenticatorBodyDeadlineTest {
     @Test
@@ -77,17 +78,17 @@ class OidcAuthenticatorBodyDeadlineTest {
 
     private static OidcAuthenticator authenticator(HttpServer server, Duration deadline) {
         String base = "http://127.0.0.1:" + server.getAddress().getPort();
-        HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(1))
-                .followRedirects(HttpClient.Redirect.NEVER).build();
-        return new OidcAuthenticator(base + "/issuer", "clever-test",
-                URI.create(base + "/jwks"), deadline, http);
+        HttpClient http = HttpClient.newBuilder()
+                .connectTimeout(Duration.ofSeconds(1))
+                .followRedirects(HttpClient.Redirect.NEVER)
+                .build();
+        return new OidcAuthenticator(base + "/issuer", "clever-test", URI.create(base + "/jwks"), deadline, http);
     }
 
     private static String unsignedProbeToken() {
         Base64.Encoder encoder = Base64.getUrlEncoder().withoutPadding();
         String header = encoder.encodeToString(
-                "{\"alg\":\"RS256\",\"kid\":\"slow\",\"typ\":\"JWT\"}"
-                        .getBytes(StandardCharsets.UTF_8));
+                "{\"alg\":\"RS256\",\"kid\":\"slow\",\"typ\":\"JWT\"}".getBytes(StandardCharsets.UTF_8));
         String payload = encoder.encodeToString("{}".getBytes(StandardCharsets.UTF_8));
         return header + "." + payload + ".AA";
     }

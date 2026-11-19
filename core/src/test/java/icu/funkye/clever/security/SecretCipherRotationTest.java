@@ -1,16 +1,18 @@
 package icu.funkye.clever.security;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import org.junit.jupiter.api.Test;
 
 import java.util.Base64;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 final class SecretCipherRotationTest {
     private static final String OLD = Base64.getEncoder().encodeToString(bytes(1));
     private static final String NEW = Base64.getEncoder().encodeToString(bytes(33));
 
-    @Test void newWritesUseVersionedKeyIdAndOldV2CanBeReadAndReencrypted() {
+    @Test
+    void newWritesUseVersionedKeyIdAndOldV2CanBeReadAndReencrypted() {
         SecretCipher oldCipher = SecretCipher.forTest(OLD);
         String oldEnvelope = oldCipher.encrypt("secret-value");
         assertThat(oldEnvelope).startsWith("v2:");
@@ -24,7 +26,8 @@ final class SecretCipherRotationTest {
         assertThat(rotated.decrypt(rewritten)).isEqualTo("secret-value");
     }
 
-    @Test void actualLegacyV1EnvelopeDecryptsWithHistoricalKeyAndMigratesToCurrentV2() throws Exception {
+    @Test
+    void actualLegacyV1EnvelopeDecryptsWithHistoricalKeyAndMigratesToCurrentV2() throws Exception {
         String legacy = legacyV1(OLD, "legacy-secret");
         assertThat(legacy).startsWith("v1:");
 
@@ -42,7 +45,8 @@ final class SecretCipherRotationTest {
                 .hasMessageContaining("Unable to decrypt legacy secret with configured keyring");
     }
 
-    @Test void missingHistoricalKeyFailsClosedWithoutPlaintextFallback() {
+    @Test
+    void missingHistoricalKeyFailsClosedWithoutPlaintextFallback() {
         String oldEnvelope = SecretCipher.forTest(OLD).encrypt("do-not-leak");
         SecretCipher rotatedWithoutOldKey = SecretCipher.forTest(NEW);
         assertThatThrownBy(() -> rotatedWithoutOldKey.decrypt(oldEnvelope))
@@ -50,7 +54,8 @@ final class SecretCipherRotationTest {
                 .hasMessageContaining("No configured key can decrypt secret envelope key-id");
     }
 
-    @Test void currentEnvelopeIsStableAndUnsupportedPlaintextIsRejected() {
+    @Test
+    void currentEnvelopeIsStableAndUnsupportedPlaintextIsRejected() {
         SecretCipher cipher = SecretCipher.forTest(NEW, OLD);
         String current = cipher.encrypt("secret-value");
         assertThat(cipher.reencryptIfNeeded(current)).isSameAs(current);
@@ -61,9 +66,11 @@ final class SecretCipherRotationTest {
 
     private static String legacyV1(String base64Key, String plaintext) throws Exception {
         byte[] key = Base64.getDecoder().decode(base64Key);
-        byte[] nonce = new byte[] {0,1,2,3,4,5,6,7,8,9,10,11};
+        byte[] nonce = new byte[] {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11};
         javax.crypto.Cipher cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding");
-        cipher.init(javax.crypto.Cipher.ENCRYPT_MODE, new javax.crypto.spec.SecretKeySpec(key, "AES"),
+        cipher.init(
+                javax.crypto.Cipher.ENCRYPT_MODE,
+                new javax.crypto.spec.SecretKeySpec(key, "AES"),
                 new javax.crypto.spec.GCMParameterSpec(128, nonce));
         byte[] encrypted = cipher.doFinal(plaintext.getBytes(java.nio.charset.StandardCharsets.UTF_8));
         byte[] envelope = new byte[nonce.length + encrypted.length];

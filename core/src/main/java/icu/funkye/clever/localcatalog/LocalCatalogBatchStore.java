@@ -22,12 +22,13 @@ public interface LocalCatalogBatchStore {
      * Applies the writes and durably enqueues their Tool list invalidations in the same transaction.
      * Providers without notification integration may retain the regular atomic-write behavior.
      */
-    default List<LocalToolRecord> writeToolsAtomicallyAndEnqueueNotifications(List<ToolWrite> writes)
-            throws Exception {
+    default List<LocalToolRecord> writeToolsAtomicallyAndEnqueueNotifications(List<ToolWrite> writes) throws Exception {
         return writeToolsAtomically(writes);
     }
 
-    default boolean supportsTransactionalBatchNotifications() { return false; }
+    default boolean supportsTransactionalBatchNotifications() {
+        return false;
+    }
 
     record ToolWrite(LocalToolRecord value, boolean create, long expectedVersion) {
         public ToolWrite {

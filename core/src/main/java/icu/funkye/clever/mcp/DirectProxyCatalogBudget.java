@@ -2,6 +2,7 @@ package icu.funkye.clever.mcp;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
@@ -78,7 +79,8 @@ final class DirectProxyCatalogBudget {
             throw new McpServiceException(-32603, "Invalid direct-proxy Tool cursor");
         }
         String text = value.asText();
-        if (text.isBlank() || text.length() > MAX_CURSOR_BYTES
+        if (text.isBlank()
+                || text.length() > MAX_CURSOR_BYTES
                 || text.getBytes(StandardCharsets.UTF_8).length > MAX_CURSOR_BYTES) {
             throw new McpServiceException(-32603, "Invalid direct-proxy Tool cursor");
         }
@@ -86,8 +88,7 @@ final class DirectProxyCatalogBudget {
     }
 
     private static McpServiceException limit(String kind) {
-        return new McpServiceException(-32001,
-                "Direct-proxy Tool catalog exceeds per-request " + kind + " limit");
+        return new McpServiceException(-32001, "Direct-proxy Tool catalog exceeds per-request " + kind + " limit");
     }
 
     private record Frame(JsonNode node, int depth) {}
@@ -97,11 +98,17 @@ final class DirectProxyCatalogBudget {
         private int count;
         private boolean exceeded;
 
-        Counter(int capacity) { this.capacity = capacity; }
+        Counter(int capacity) {
+            this.capacity = capacity;
+        }
 
-        @Override public void write(int value) throws IOException { add(1); }
+        @Override
+        public void write(int value) throws IOException {
+            add(1);
+        }
 
-        @Override public void write(byte[] value, int start, int length) throws IOException {
+        @Override
+        public void write(byte[] value, int start, int length) throws IOException {
             java.util.Objects.checkFromIndexSize(start, length, value.length);
             add(length);
         }
@@ -114,7 +121,12 @@ final class DirectProxyCatalogBudget {
             count += length;
         }
 
-        int count() { return count; }
-        boolean exceeded() { return exceeded; }
+        int count() {
+            return count;
+        }
+
+        boolean exceeded() {
+            return exceeded;
+        }
     }
 }

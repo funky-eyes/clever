@@ -28,7 +28,8 @@ public final class McpAppsMetadataNormalizer {
                     result.setAll(((ObjectNode) durable).deepCopy());
                 } else {
                     // This field is written by Clever as an object. Preserve corruption as malformed UI metadata so
-                    // audience checks fail closed instead of silently degrading to the permissive "metadata omitted" case.
+                    // audience checks fail closed instead of silently degrading to the permissive "metadata omitted"
+                    // case.
                     result.set(McpAppsPolicy.EXTENSION_ID, durable.deepCopy());
                 }
             }
@@ -63,7 +64,8 @@ public final class McpAppsMetadataNormalizer {
         } else {
             JsonNode existingUi = result.get(McpAppsPolicy.EXTENSION_ID);
             if (existingUi != null) {
-                // Protocol-neutral metadata has higher precedence than the deprecated flat fallback. If it is malformed,
+                // Protocol-neutral metadata has higher precedence than the deprecated flat fallback. If it is
+                // malformed,
                 // preserve it for policy rejection rather than healing it with legacy metadata.
                 if (!existingUi.isObject()) return result;
                 ui = ((ObjectNode) existingUi).deepCopy();

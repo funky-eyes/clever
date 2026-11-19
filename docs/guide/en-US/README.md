@@ -1,5 +1,9 @@
 # Clever deployment and usage guide
 
+## Configuration files
+
+Copy `conf/clever.properties.example` to `conf/clever.properties` and set values such as `clever.jwt.secret`, `clever.bootstrap.admin.username`, and `clever.bootstrap.admin.password`. For a direct JAR run, use `application.properties` in the working directory. `CLEVER_CONFIG_FILE` selects a different file. Environment variables such as `CLEVER_JWT_SECRET` override the corresponding properties; built-in defaults apply last. Protect files containing secrets. The existing `conf/clever.env` remains supported.
+
 [English](../en-US/README.md) | [简体中文](../zh-CN/README.md) | [繁體中文](../zh-TW/README.md) | [日本語](../ja-JP/README.md) | [한국어](../ko-KR/README.md)
 
 Clever is a Java/GraalVM MCP gateway with a JDBC-backed control plane. This guide covers the installable JVM and AOT (Native Image) distributions. Both use the same directory layout and launcher.
@@ -8,8 +12,10 @@ Clever is a Java/GraalVM MCP gateway with a JDBC-backed control plane. This guid
 
 | Runtime | Package | Notes |
 | --- | --- | --- |
-| JVM | `clever-0.3.41-jvm-linux-amd64.tar.gz` | Requires a compatible Java 25 runtime (GraalVM JDK 25 is the tested build line); no JDK is bundled. |
-| AOT | `clever-0.3.41-aot-linux-amd64.tar.gz` | Runs as a Linux amd64 native executable without Java. It still requires compatible system libraries and must pass a separate Native Image release gate. |
+| JVM | `clever-0.3.42-jvm-linux-amd64.tar.gz` | Requires a compatible Java 25 runtime (GraalVM JDK 25 is the tested build line); no JDK is bundled. |
+| AOT | `clever-0.3.42-aot-linux-amd64.tar.gz` | Runs as a Linux amd64 native executable without Java. It still requires compatible system libraries and must pass a separate Native Image release gate. |
+
+The JVM package includes PostgreSQL and development H2; MySQL requires an independently obtained Connector/J in `libs/`. Native supports PostgreSQL only: Connector/J is excluded because its separate redistribution terms are not established for the native executable, and H2 is excluded by the PostgreSQL-only distribution scope. This is a distribution choice, not a GraalVM limitation. Both installed launchers share PostgreSQL and core-only security defaults, properties and environment precedence; configure PostgreSQL explicitly when running the bare Native executable.
 
 > These are candidate distribution formats. An accepted JVM release candidate does not establish Native GA or authorization to publish. Public binaries require approved project LICENSE and NOTICE files.
 
@@ -18,7 +24,7 @@ Clever is a Java/GraalVM MCP gateway with a JDBC-backed control plane. This guid
 Download a **verified** archive for your operating system and runtime. Replace `jvm` with `aot` in both lines to use the Native distribution.
 
 ```bash
-VERSION=0.3.41
+VERSION=0.3.42
 tar -xzf "clever-$VERSION-jvm-linux-amd64.tar.gz"
 cd "clever-$VERSION-jvm-linux-amd64"
 ./bin/clever run

@@ -1,8 +1,8 @@
 package icu.funkye.clever.observability;
 
-import static org.assertj.core.api.Assertions.assertThat;
-
 import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
 
 class PlatformRuntimeMetricsTest {
     @Test
@@ -81,14 +81,24 @@ class PlatformRuntimeMetricsTest {
 
         String text = metrics.prometheus();
 
-        assertThat(text).contains("clever_http_requests_total{method=\"POST\",route=\"/servers/{id}/mcp\",status_class=\"2xx\"} 1");
-        assertThat(text).contains("clever_http_request_duration_seconds_bucket{method=\"POST\",route=\"/servers/{id}/mcp\",le=\"+Inf\"} 1");
+        assertThat(text)
+                .contains(
+                        "clever_http_requests_total{method=\"POST\",route=\"/servers/{id}/mcp\",status_class=\"2xx\"} 1");
+        assertThat(text)
+                .contains(
+                        "clever_http_request_duration_seconds_bucket{method=\"POST\",route=\"/servers/{id}/mcp\",le=\"+Inf\"} 1");
         assertThat(text).contains("clever_mcp_requests_total{method=\"tools/call\",outcome=\"success\"} 1");
         assertThat(text).contains("clever_mcp_requests_total{method=\"other\",outcome=\"internal_error\"} 1");
         assertThat(text).doesNotContain("attacker-controlled-");
-        assertThat(text).contains("clever_upstream_mcp_requests_total{method=\"tools/call\",status_class=\"5xx\",outcome=\"upstream_error\"} 1");
-        assertThat(text).contains("clever_rest_tool_requests_total{method=\"POST\",status_class=\"4xx\",outcome=\"client_error\"} 1");
-        assertThat(text).contains("clever_rest_tool_requests_total{method=\"OTHER\",status_class=\"2xx\",outcome=\"success\"} 1");
+        assertThat(text)
+                .contains(
+                        "clever_upstream_mcp_requests_total{method=\"tools/call\",status_class=\"5xx\",outcome=\"upstream_error\"} 1");
+        assertThat(text)
+                .contains(
+                        "clever_rest_tool_requests_total{method=\"POST\",status_class=\"4xx\",outcome=\"client_error\"} 1");
+        assertThat(text)
+                .contains(
+                        "clever_rest_tool_requests_total{method=\"OTHER\",status_class=\"2xx\",outcome=\"success\"} 1");
         assertThat(text).contains("clever_rest_tool_output_schema_failures_total 1");
         assertThat(text).contains("clever_rest_tool_oauth_cache_hits_total 1");
         assertThat(text).contains("clever_rest_tool_oauth_cache_misses_total 1");
@@ -96,14 +106,17 @@ class PlatformRuntimeMetricsTest {
         assertThat(text).contains("clever_rest_tool_oauth_401_retries_total 1");
         assertThat(text).contains("clever_rest_tool_oauth_401_retry_failures_total 1");
         assertThat(text).contains("clever_rest_tool_oauth_token_acquisitions_total{outcome=\"success\"} 1");
-        assertThat(text).contains(
-                "clever_task_runtime_observations_rejected_total{source=\"explicit\",reason=\"stale_version\"} 1");
-        assertThat(text).contains(
-                "clever_task_runtime_observations_rejected_total{source=\"explicit\",reason=\"active_lease\"} 1");
-        assertThat(text).contains(
-                "clever_task_runtime_observations_rejected_total{source=\"explicit\",reason=\"version_fence\"} 1");
-        assertThat(text).contains(
-                "clever_task_runtime_observations_rejected_total{source=\"poll\",reason=\"lease_lost\"} 1");
+        assertThat(text)
+                .contains(
+                        "clever_task_runtime_observations_rejected_total{source=\"explicit\",reason=\"stale_version\"} 1");
+        assertThat(text)
+                .contains(
+                        "clever_task_runtime_observations_rejected_total{source=\"explicit\",reason=\"active_lease\"} 1");
+        assertThat(text)
+                .contains(
+                        "clever_task_runtime_observations_rejected_total{source=\"explicit\",reason=\"version_fence\"} 1");
+        assertThat(text)
+                .contains("clever_task_runtime_observations_rejected_total{source=\"poll\",reason=\"lease_lost\"} 1");
         assertThat(text).contains("clever_task_cleanup_runs_total{outcome=\"success\"} 1");
         assertThat(text).contains("clever_task_cleanup_runs_total{outcome=\"failure\"} 1");
         assertThat(text).contains("clever_task_cleanup_deleted_total 9");
@@ -122,7 +135,8 @@ class PlatformRuntimeMetricsTest {
         assertThat(text).contains("clever_notification_outbox_dispatch_attempts_total{outcome=\"poison_only\"} 1");
         assertThat(text).contains("clever_notification_outbox_dispatch_attempts_total{outcome=\"mixed\"} 1");
         assertThat(text).contains("clever_notification_outbox_dispatch_attempts_total{outcome=\"failure\"} 1");
-        assertThat(text).contains("clever_notification_outbox_dispatch_attempt_duration_seconds_count{outcome=\"promoted\"} 1");
+        assertThat(text)
+                .contains("clever_notification_outbox_dispatch_attempt_duration_seconds_count{outcome=\"promoted\"} 1");
         assertThat(text).contains("clever_notification_outbox_dispatch_outside_fence_duration_seconds_count 1");
         assertThat(text).contains("clever_notification_outbox_dispatch_run_duration_seconds_count 1");
         assertThat(text).contains("clever_notification_outbox_dispatch_run_duration_seconds_sum 0.5");
@@ -130,31 +144,40 @@ class PlatformRuntimeMetricsTest {
         assertThat(text).contains("clever_notification_outbox_dispatch_schedule_lag_seconds_sum 1.0");
         assertThat(text).contains("clever_notification_outbox_publish_fence_wait_duration_seconds_count 4");
         assertThat(text).contains("clever_notification_outbox_publish_fence_hold_duration_seconds_count 4");
-        assertThat(text).contains(
-                "clever_notification_outbox_publish_fence_phase_duration_seconds_count{phase=\"prepare\"} 1");
-        assertThat(text).contains(
-                "clever_notification_outbox_publish_fence_phase_duration_seconds_count{phase=\"journal_mutation\"} 1");
-        assertThat(text).contains(
-                "clever_notification_outbox_publish_fence_phase_duration_seconds_count{phase=\"finalize\"} 1");
+        assertThat(text)
+                .contains("clever_notification_outbox_publish_fence_phase_duration_seconds_count{phase=\"prepare\"} 1");
+        assertThat(text)
+                .contains(
+                        "clever_notification_outbox_publish_fence_phase_duration_seconds_count{phase=\"journal_mutation\"} 1");
+        assertThat(text)
+                .contains(
+                        "clever_notification_outbox_publish_fence_phase_duration_seconds_count{phase=\"finalize\"} 1");
         assertThat(text).contains("clever_notification_outbox_publish_fence_batches_total 4");
         assertThat(text).contains("clever_notification_outbox_publish_fence_processed_rows_total 13");
         assertThat(text).contains("clever_notification_outbox_publish_fence_promoted_rows_total 11");
-        assertThat(text).contains("clever_notification_outbox_publish_fence_batch_occupancy_total{occupancy=\"empty\"} 1");
-        assertThat(text).contains("clever_notification_outbox_publish_fence_batch_occupancy_total{occupancy=\"singleton\"} 1");
-        assertThat(text).contains("clever_notification_outbox_publish_fence_batch_occupancy_total{occupancy=\"partial\"} 1");
-        assertThat(text).contains("clever_notification_outbox_publish_fence_batch_occupancy_total{occupancy=\"full\"} 1");
+        assertThat(text)
+                .contains("clever_notification_outbox_publish_fence_batch_occupancy_total{occupancy=\"empty\"} 1");
+        assertThat(text)
+                .contains("clever_notification_outbox_publish_fence_batch_occupancy_total{occupancy=\"singleton\"} 1");
+        assertThat(text)
+                .contains("clever_notification_outbox_publish_fence_batch_occupancy_total{occupancy=\"partial\"} 1");
+        assertThat(text)
+                .contains("clever_notification_outbox_publish_fence_batch_occupancy_total{occupancy=\"full\"} 1");
         assertThat(text).contains("clever_notification_outbox_dispatch_batch_size 8");
         assertThat(text).contains("clever_notification_outbox_dispatch_max_batches_per_run 3");
         assertThat(text).contains("clever_notification_outbox_dispatch_interval_seconds 0.5");
         assertThat(text).contains("clever_notification_outbox_dispatch_runs_total{outcome=\"drained\"} 1");
-        assertThat(text).contains("clever_notification_outbox_dispatch_runs_total{outcome=\"batch_budget_exhausted\"} 1");
+        assertThat(text)
+                .contains("clever_notification_outbox_dispatch_runs_total{outcome=\"batch_budget_exhausted\"} 1");
         assertThat(text).contains("clever_notification_outbox_dispatch_runs_total{outcome=\"failure\"} 1");
-        assertThat(text).contains(
-                "clever_notification_outbox_dispatch_budget_exhaustions_total{composition=\"promoted_only\"} 1");
-        assertThat(text).contains(
-                "clever_notification_outbox_dispatch_budget_exhaustions_total{composition=\"poison_only\"} 1");
-        assertThat(text).contains(
-                "clever_notification_outbox_dispatch_budget_exhaustions_total{composition=\"mixed\"} 1");
+        assertThat(text)
+                .contains(
+                        "clever_notification_outbox_dispatch_budget_exhaustions_total{composition=\"promoted_only\"} 1");
+        assertThat(text)
+                .contains(
+                        "clever_notification_outbox_dispatch_budget_exhaustions_total{composition=\"poison_only\"} 1");
+        assertThat(text)
+                .contains("clever_notification_outbox_dispatch_budget_exhaustions_total{composition=\"mixed\"} 1");
         assertThat(text).contains("clever_notification_outbox_pending 3");
         assertThat(text).contains("clever_notification_outbox_deferred 1");
         assertThat(text).contains("clever_notification_outbox_ready 2");
@@ -164,10 +187,10 @@ class PlatformRuntimeMetricsTest {
         assertThat(text).contains("clever_notification_outbox_oldest_ready_age_available 1");
         assertThat(text).contains("clever_notification_outbox_status_sample_interval_seconds 10.0");
         assertThat(text).contains("clever_notification_outbox_status_sample_failures_total 1");
-        assertThat(text).contains(
-                "clever_notification_outbox_status_sample_duration_seconds_count{outcome=\"success\"} 1");
-        assertThat(text).contains(
-                "clever_notification_outbox_status_sample_duration_seconds_count{outcome=\"failure\"} 1");
+        assertThat(text)
+                .contains("clever_notification_outbox_status_sample_duration_seconds_count{outcome=\"success\"} 1");
+        assertThat(text)
+                .contains("clever_notification_outbox_status_sample_duration_seconds_count{outcome=\"failure\"} 1");
         assertThat(text).contains("clever_notification_outbox_status_last_success_unixtime_seconds 6.0");
         assertThat(text).contains("clever_telemetry_spans_enqueued_total 1");
         assertThat(text).contains("clever_telemetry_spans_exported_total 1");

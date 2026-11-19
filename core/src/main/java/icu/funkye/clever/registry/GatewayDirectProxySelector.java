@@ -3,6 +3,7 @@ package icu.funkye.clever.registry;
 import icu.funkye.clever.auth.PermissionPolicy;
 import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.routing.GatewayRequest;
+
 import java.util.List;
 import java.util.Optional;
 import java.util.regex.Pattern;
@@ -24,7 +25,8 @@ public final class GatewayDirectProxySelector {
     public static String selectorId(GatewayRequest request) {
         List<String> values = request.headerValues(HEADER);
         if (values.isEmpty()) return null;
-        if (values.size() != 1 || values.getFirst() == null
+        if (values.size() != 1
+                || values.getFirst() == null
                 || !ID.matcher(values.getFirst()).matches()) {
             throw new IllegalArgumentException("Invalid direct-proxy Gateway selector");
         }
@@ -33,13 +35,17 @@ public final class GatewayDirectProxySelector {
 
     /** Future dispatch must recheck the full registration after this secret-free authorization probe. */
     public static Optional<GatewayPreviewMetadata> authorized(
-            RegistryStore store, GatewayRequest request, Principal principal,
-            String permission, boolean serverScoped) throws Exception {
+            RegistryStore store, GatewayRequest request, Principal principal, String permission, boolean serverScoped)
+            throws Exception {
         String id = selectorId(request);
         // hasPermission is the coarse gate across global AND team grants;
         // the following PermissionPolicy.can checks this exact Gateway team.
-        if (id == null || store == null || principal == null || !principal.authenticated()
-                || !principal.hasPermission(permission) || serverScoped
+        if (id == null
+                || store == null
+                || principal == null
+                || !principal.authenticated()
+                || !principal.hasPermission(permission)
+                || serverScoped
                 || (principal.workloadIdentity() != null
                         && !principal.workloadIdentity().unrestrictedServers())) {
             return Optional.empty();
@@ -47,7 +53,7 @@ public final class GatewayDirectProxySelector {
         return store.getGatewayPreviewMetadata(id)
                 .filter(GatewayPreviewMetadata::enabled)
                 .filter(gateway -> gateway.mode() == GatewayMode.DIRECT_PROXY)
-                .filter(gateway -> PermissionPolicy.can(principal, permission,
-                        gateway.visibility(), gateway.teamId(), gateway.ownerId()));
+                .filter(gateway -> PermissionPolicy.can(
+                        principal, permission, gateway.visibility(), gateway.teamId(), gateway.ownerId()));
     }
 }

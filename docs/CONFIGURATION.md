@@ -6,13 +6,40 @@ The implementation, not this illustrative list, is authoritative: [CleverConfig.
 
 Requires **GraalVM JDK 25**, Maven and the pinned frontend toolchain through Maven. The default `jdbc:h2:file:./data/clever;MODE=MySQL;DATABASE_TO_LOWER=TRUE` is suitable only for development.
 
+Format source with `mvn spotless:apply` and verify it with `mvn spotless:check`.
+The Maven `validate` phase also checks formatting. The pinned Palantir Java
+formatter and import ordering follow the Seata approach; Native Image metadata
+JSON is formatted as well.
+
 ```bash
 mvn clean test
 mvn clean package
-java -jar core/target/clever-core-0.3.41.jar
+java -jar core/target/clever-core-0.3.42.jar
 ```
 
-For a manually provisioned MySQL database, use the [storage runbook](STORAGE.md). PostgreSQL acceptance tests are available in the [Storage Matrix](../.github/workflows/storage-matrix.yml); do not treat H2 as a production database.
+For a manually provisioned MySQL database on the JVM, use the [storage runbook](STORAGE.md). Native Image supports PostgreSQL only; configure PostgreSQL explicitly when running the bare executable, or use the distribution launcher, which defaults to PostgreSQL. PostgreSQL acceptance tests are available in the [Storage Matrix](../.github/workflows/storage-matrix.yml); do not treat H2 as a production database.
+
+## Properties and environment
+
+Direct JAR and Native launches read `conf/clever.properties` when present, otherwise `application.properties` in the working directory. `CLEVER_CONFIG_FILE` selects one explicit file instead; a missing or unreadable selected file prevents startup. Installed distributions run from their installation directory and include `conf/clever.properties.example` as a starting point.
+
+## JVM and Native distributions
+
+| | JVM | Native/AOT |
+| --- | --- | --- |
+| Runtime | Requires Java 25; no JDK is bundled. | Linux amd64 executable; no Java runtime, but compatible system libraries are required. |
+| Databases | PostgreSQL is bundled; MySQL requires an independently obtained Connector/J in `libs/`; H2 is for development. | PostgreSQL only. MySQL Connector/J is excluded because its separate redistribution terms have not been established for this executable; H2 is excluded because this distribution is scoped to PostgreSQL. This is a distribution decision, not a GraalVM limitation. |
+| Configuration | Both installed launchers default to PostgreSQL and use the same properties/environment precedence and core-only security defaults. Explicit operator settings take precedence. | The same installed-launcher contract applies. A bare Native executable needs an explicit PostgreSQL URL; a direct JAR retains its H2 development fallback. |
+
+Both packages expose the same `bin/clever` interface. Native does not load
+additional JDBC JARs from `libs/`. Packaged optional OAuth discovery, DCR and
+OIDC JIT provisioning default off on both runtimes; set them explicitly after
+review when needed. Bare executables retain source defaults and should be
+configured explicitly.
+
+Use UTF-8 Java properties syntax. For example, `clever.jwt.secret`, `clever.bootstrap.admin.username`, and `clever.bootstrap.admin.password` correspond to `CLEVER_JWT_SECRET`, `CLEVER_BOOTSTRAP_ADMIN_USERNAME`, and `CLEVER_BOOTSTRAP_ADMIN_PASSWORD`. Uppercase environment-style keys are also accepted in the file. Environment variables override file values; defaults apply last. Legacy environment aliases retain their existing precedence. In installed distributions, `conf/clever.env` is still sourced as shell code, so assignments in that file become part of the effective environment and can override inherited environment variables. Launcher-only settings such as `CLEVER_JAVA` and `CLEVER_MYSQL_DRIVER_JAR` remain environment or `clever.env` settings.
+
+Use your own stable JWT signing secret and initial administrator password, and protect any properties file that contains credentials. The committed example contains no real secrets.
 
 ## Core settings
 

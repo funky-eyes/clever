@@ -19,7 +19,7 @@ public interface ToolPluginBindingStore {
             String createdBy,
             long updatedAt,
             String updatedBy,
-            long version) { }
+            long version) {}
 
     record Seed(
             String teamId,
@@ -28,13 +28,9 @@ public interface ToolPluginBindingStore {
             PluginMode mode,
             int priority,
             String configJson,
-            String bindingReferenceId) { }
+            String bindingReferenceId) {}
 
-    record PruneScope(
-            String teamId,
-            String pluginId,
-            String bindingReferenceId,
-            Set<String> retainedToolNames) {
+    record PruneScope(String teamId, String pluginId, String bindingReferenceId, Set<String> retainedToolNames) {
         public PruneScope {
             retainedToolNames = Set.copyOf(retainedToolNames == null ? Set.of() : retainedToolNames);
         }

@@ -1,0 +1,453 @@
+package icu.funkye.clever;
+
+import icu.funkye.clever.a2a.A2AAgentStore;
+import icu.funkye.clever.a2a.A2AExecutor;
+import icu.funkye.clever.a2a.A2AManagementApi;
+import icu.funkye.clever.audit.AuditApi;
+import icu.funkye.clever.audit.AuditTrailService;
+import icu.funkye.clever.audit.AuditTrailStore;
+import icu.funkye.clever.audit.AuditedAppBridgeScopedMcpService;
+import icu.funkye.clever.audit.AuditedMcpGatewayService;
+import icu.funkye.clever.audit.DataPlaneAuditService;
+import icu.funkye.clever.auth.ApiTokenStore;
+import icu.funkye.clever.auth.AuthApi;
+import icu.funkye.clever.auth.AuthService;
+import icu.funkye.clever.auth.IdentityAdminApi;
+import icu.funkye.clever.auth.IdentityStore;
+import icu.funkye.clever.auth.LocalCredentialStore;
+import icu.funkye.clever.auth.LocalJwtService;
+import icu.funkye.clever.auth.LoginProtectionSettings;
+import icu.funkye.clever.auth.LoginProtectionStore;
+import icu.funkye.clever.auth.PasswordApi;
+import icu.funkye.clever.auth.PasswordPolicy;
+import icu.funkye.clever.auth.PasswordResetApi;
+import icu.funkye.clever.auth.PasswordResetService;
+import icu.funkye.clever.auth.SessionTokenService;
+import icu.funkye.clever.auth.TokenApi;
+import icu.funkye.clever.auth.WorkloadCredentialService;
+import icu.funkye.clever.auth.WorkloadManagementApi;
+import icu.funkye.clever.auth.WorkloadStore;
+import icu.funkye.clever.catalog.CatalogApi;
+import icu.funkye.clever.config.CleverConfig;
+import icu.funkye.clever.configuration.ConfigurationApi;
+import icu.funkye.clever.configuration.ConfigurationExportService;
+import icu.funkye.clever.configuration.ConfigurationImportService;
+import icu.funkye.clever.configuration.ImportStatusStore;
+import icu.funkye.clever.governance.GatewayGovernanceApi;
+import icu.funkye.clever.governance.GatewayGovernanceStore;
+import icu.funkye.clever.grpc.GrpcManagementApi;
+import icu.funkye.clever.grpc.GrpcMcpToolProvider;
+import icu.funkye.clever.grpc.GrpcReflectionClient;
+import icu.funkye.clever.grpc.GrpcReflectionService;
+import icu.funkye.clever.grpc.GrpcServiceStore;
+import icu.funkye.clever.localcatalog.LocalCatalogManagementApi;
+import icu.funkye.clever.localcatalog.LocalCatalogStore;
+import icu.funkye.clever.localcatalog.LocalToolExecutor;
+import icu.funkye.clever.localcatalog.LocalToolPreviewApi;
+import icu.funkye.clever.localcatalog.OpenApiSchemaCompatibilityService;
+import icu.funkye.clever.management.ManagementApi;
+import icu.funkye.clever.mcp.DirectProxyMrtrCleanupService;
+import icu.funkye.clever.mcp.DirectProxyMrtrCoordinator;
+import icu.funkye.clever.mcp.DirectProxyMrtrStore;
+import icu.funkye.clever.mcp.DirectProxySettings;
+import icu.funkye.clever.mcp.McpGatewayHandler;
+import icu.funkye.clever.mcp.RegistryMcpGatewayService;
+import icu.funkye.clever.mcpapps.AppBridgeApi;
+import icu.funkye.clever.mcpapps.AppBridgeSessionService;
+import icu.funkye.clever.mcpapps.McpAppsPolicy;
+import icu.funkye.clever.oauth.GatewayOAuthApi;
+import icu.funkye.clever.oauth.GatewayOAuthStore;
+import icu.funkye.clever.observability.MetricsApi;
+import icu.funkye.clever.observability.OAuthRuntimeMetrics;
+import icu.funkye.clever.observability.PlatformRuntimeMetrics;
+import icu.funkye.clever.observability.TelemetryTracer;
+import icu.funkye.clever.persistence.StoreRegistry;
+import icu.funkye.clever.plugins.A2AAgentPluginBindingApi;
+import icu.funkye.clever.plugins.A2AAgentPluginBindingStore;
+import icu.funkye.clever.plugins.PluginApi;
+import icu.funkye.clever.plugins.PluginPipeline;
+import icu.funkye.clever.plugins.PluginRegistry;
+import icu.funkye.clever.plugins.PluginRuntimeStore;
+import icu.funkye.clever.plugins.ToolPluginBindingApi;
+import icu.funkye.clever.plugins.ToolPluginBindingStore;
+import icu.funkye.clever.registry.GatewayRegistryService;
+import icu.funkye.clever.registry.RegistryStore;
+import icu.funkye.clever.roots.RootApi;
+import icu.funkye.clever.roots.RootService;
+import icu.funkye.clever.routing.GatewayResponse;
+import icu.funkye.clever.routing.Router;
+import icu.funkye.clever.search.SearchApi;
+import icu.funkye.clever.security.SecretCipher;
+import icu.funkye.clever.servers.ServerManagementApi;
+import icu.funkye.clever.servers.ServerRegistryService;
+import icu.funkye.clever.servers.ServerStore;
+import icu.funkye.clever.servers.VirtualServerMcpHandler;
+import icu.funkye.clever.subscriptions.RegistryChangePublisher;
+import icu.funkye.clever.subscriptions.SubscriptionService;
+import icu.funkye.clever.tasks.TaskStore;
+import icu.funkye.clever.upstream.GatewayOAuthTokenProvider;
+import icu.funkye.clever.upstream.McpUpstreamClient;
+import icu.funkye.clever.upstream.UpstreamTargetPolicy;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+/** Registers the public routes in their original order using explicitly assembled services. */
+final class ApplicationRoutes {
+    private static final Logger LOG = LoggerFactory.getLogger(CleverApplication.class);
+
+    record Routes(Router router, DirectProxyMrtrCleanupService directMrtrCleanup) {}
+
+    private ApplicationRoutes() {}
+
+    static Routes create(
+            ApplicationComponents.Core core,
+            ApplicationComponents.Identity identity,
+            ApplicationComponents.Gateway gateway,
+            ApplicationComponents.Plugins plugins,
+            ApplicationLifecycle lifecycle)
+            throws Exception {
+        CleverConfig config = core.config();
+        SecretCipher secretCipher = core.secretCipher();
+        PlatformRuntimeMetrics platformMetrics = core.platformMetrics();
+        StoreRegistry stores = core.stores();
+        RegistryStore store = core.store();
+        ServerStore serverStore = core.serverStore();
+        LocalCatalogStore localCatalog = core.localCatalog();
+        A2AAgentStore a2aAgents = core.a2aAgents();
+        TaskStore taskStore = core.taskStore();
+        AuthService auth = identity.auth();
+        TelemetryTracer telemetry = identity.telemetry();
+        McpUpstreamClient upstream = gateway.upstream();
+        SubscriptionService subscriptions = gateway.subscriptions();
+        LocalToolExecutor localToolExecutor = gateway.localToolExecutor();
+        A2AExecutor a2aExecutor = gateway.a2aExecutor();
+        GrpcMcpToolProvider grpcTools = gateway.grpcTools();
+        DataPlaneAuditService dataPlaneAudit = gateway.dataPlaneAudit();
+        PluginPipeline pluginPipeline = plugins.pluginPipeline();
+        McpAppsPolicy mcpAppsPolicy = plugins.mcpAppsPolicy();
+        Router router = new Router(platformMetrics, telemetry, pluginPipeline);
+        router.get(
+                "/health",
+                request -> GatewayResponse.json(
+                        200, "{\"status\":\"UP\",\"name\":\"clever\",\"protocol\":\"2026-07-28\"}"));
+        DirectProxySettings directProxySettings = DirectProxySettings.fromSystem();
+        if (directProxySettings.mrtrEnabled() && !secretCipher.configured()) {
+            throw new IllegalStateException(
+                    "CLEVER_DIRECT_PROXY_MRTR_ENABLED requires CLEVER_ENCRYPTION_KEY and durable JDBC storage");
+        }
+        // The feature flag alone never authorizes a continuation. Each
+        // request still passes current Gateway/Tool/Workload scope checks and
+        // the store's identity/version/single-use SQL claim.
+        DirectProxyMrtrStore directMrtrStore =
+                directProxySettings.mrtrEnabled() ? stores.require(DirectProxyMrtrStore.class) : null;
+        DirectProxyMrtrCoordinator directMrtr = directMrtrStore == null
+                ? null
+                : new DirectProxyMrtrCoordinator(directMrtrStore, java.time.Duration.ofMinutes(2));
+        DirectProxyMrtrCleanupService directMrtrCleanup = directMrtrStore == null
+                ? null
+                : lifecycle.own(
+                        ApplicationLifecycle.Resource.DIRECT_PROXY_CLEANUP,
+                        new DirectProxyMrtrCleanupService(directMrtrStore));
+        router.get("/", request -> GatewayResponse.redirect("/console/"));
+        router.getPrefix("/console/", request -> GatewayResponse.classpathAsset(request.path(), "/static/"));
+        router.post(
+                "/mcp",
+                new McpGatewayHandler(
+                        new AuditedMcpGatewayService(
+                                new RegistryMcpGatewayService(
+                                        store,
+                                        upstream,
+                                        taskStore,
+                                        serverStore,
+                                        null,
+                                        localCatalog,
+                                        localToolExecutor,
+                                        a2aAgents,
+                                        a2aExecutor,
+                                        platformMetrics,
+                                        grpcTools,
+                                        mcpAppsPolicy,
+                                        pluginPipeline,
+                                        directProxySettings.enabled(),
+                                        directProxySettings.tasksEnabled(),
+                                        directMrtr),
+                                dataPlaneAudit,
+                                null),
+                        auth,
+                        config.authRequired(),
+                        subscriptions,
+                        null,
+                        platformMetrics,
+                        pluginPipeline));
+        router.post(
+                "/servers/{id}/mcp",
+                new VirtualServerMcpHandler(
+                        serverStore,
+                        store,
+                        upstream,
+                        taskStore,
+                        auth,
+                        config.authRequired(),
+                        subscriptions,
+                        localCatalog,
+                        localToolExecutor,
+                        a2aAgents,
+                        a2aExecutor,
+                        platformMetrics,
+                        grpcTools,
+                        mcpAppsPolicy,
+                        pluginPipeline,
+                        dataPlaneAudit));
+        GrpcReflectionService grpcReflection = registerManagement(router, core, identity, gateway, plugins);
+        registerConfiguration(router, core, identity, gateway, grpcReflection);
+        return new Routes(router, directMrtrCleanup);
+    }
+
+    private static GrpcReflectionService registerManagement(
+            Router router,
+            ApplicationComponents.Core core,
+            ApplicationComponents.Identity identity,
+            ApplicationComponents.Gateway gateway,
+            ApplicationComponents.Plugins pluginComponents)
+            throws Exception {
+        GrpcReflectionService grpcReflection =
+                registerGatewayManagement(router, core, identity, gateway, pluginComponents);
+        registerIdentityManagement(router, core, identity, gateway);
+        registerCatalogManagement(router, core, identity, gateway, pluginComponents);
+        return grpcReflection;
+    }
+
+    private static GrpcReflectionService registerGatewayManagement(
+            Router router,
+            ApplicationComponents.Core core,
+            ApplicationComponents.Identity identity,
+            ApplicationComponents.Gateway gateway,
+            ApplicationComponents.Plugins pluginComponents)
+            throws Exception {
+        CleverConfig config = core.config();
+        RegistryStore store = core.store();
+        ServerStore serverStore = core.serverStore();
+        LocalCatalogStore localCatalog = core.localCatalog();
+        A2AAgentStore a2aAgents = core.a2aAgents();
+        GrpcServiceStore grpcServices = core.grpcServices();
+        ServerRegistryService serverRegistry = core.serverRegistry();
+        RegistryChangePublisher registryChanges = core.registryChanges();
+        WorkloadStore workloadStore = identity.workloadStore();
+        IdentityStore identities = identity.identities();
+        AuthService auth = identity.auth();
+        AuditTrailService audit = gateway.audit();
+        GatewayRegistryService gatewayRegistry = gateway.gatewayRegistry();
+        A2AExecutor a2aExecutor = gateway.a2aExecutor();
+        UpstreamTargetPolicy grpcTargets = gateway.grpcTargets();
+        GrpcMcpToolProvider grpcTools = gateway.grpcTools();
+        PluginPipeline pluginPipeline = pluginComponents.pluginPipeline();
+        McpAppsPolicy mcpAppsPolicy = pluginComponents.mcpAppsPolicy();
+        new ManagementApi(store, gatewayRegistry, auth, identities, registryChanges, localCatalog, audit)
+                .register(router);
+        if (localCatalog != null) {
+            new LocalCatalogManagementApi(
+                            localCatalog,
+                            serverStore,
+                            auth,
+                            identities,
+                            registryChanges,
+                            audit,
+                            new OpenApiSchemaCompatibilityService(config),
+                            mcpAppsPolicy)
+                    .register(router);
+            LocalToolPreviewApi.fromSystem(
+                            localCatalog, store, serverStore, auth, mcpAppsPolicy, pluginPipeline, a2aAgents, grpcTools)
+                    .register(router);
+        }
+        if (a2aAgents != null) {
+            UpstreamTargetPolicy a2aTargets = new UpstreamTargetPolicy(
+                    config.upstreamAllowedPrivateHosts(), config.upstreamAllowPrivateNetworks());
+            new A2AManagementApi(
+                            a2aAgents, serverStore, auth, identities, a2aExecutor, a2aTargets, registryChanges, audit)
+                    .register(router);
+        }
+        GrpcReflectionService grpcReflection = grpcServices == null
+                ? null
+                : new GrpcReflectionService(grpcServices, new GrpcReflectionClient(grpcTargets));
+        if (grpcServices != null) {
+            new GrpcManagementApi(
+                            grpcServices,
+                            serverStore,
+                            auth,
+                            identities,
+                            grpcTargets,
+                            grpcReflection,
+                            registryChanges,
+                            audit)
+                    .register(router);
+        }
+        new ServerManagementApi(serverStore, serverRegistry, auth, identities, registryChanges, audit, workloadStore)
+                .register(router);
+        return grpcReflection;
+    }
+
+    private static void registerIdentityManagement(
+            Router router,
+            ApplicationComponents.Core core,
+            ApplicationComponents.Identity identity,
+            ApplicationComponents.Gateway gateway)
+            throws Exception {
+        CleverConfig config = core.config();
+        RegistryStore store = core.store();
+        ApiTokenStore tokenStore = identity.tokenStore();
+        WorkloadStore workloadStore = identity.workloadStore();
+        WorkloadCredentialService workloadCredentials = identity.workloadCredentials();
+        IdentityStore identities = identity.identities();
+        LoginProtectionStore loginProtection = identity.loginProtection();
+        LoginProtectionSettings loginProtectionSettings = identity.loginProtectionSettings();
+        PasswordPolicy passwordPolicy = identity.passwordPolicy();
+        PasswordResetService passwordResetService = identity.passwordResetService();
+        SessionTokenService sessions = identity.sessions();
+        LocalCredentialStore localCredentials = identity.localCredentials();
+        LocalJwtService jwt = identity.jwt();
+        AuthService auth = identity.auth();
+        AuditTrailService audit = gateway.audit();
+        GatewayOAuthStore gatewayOAuthStore = gateway.gatewayOAuthStore();
+        GatewayOAuthTokenProvider gatewayOAuth = gateway.gatewayOAuth();
+        GatewayRegistryService gatewayRegistry = gateway.gatewayRegistry();
+        new TokenApi(auth, tokenStore, jwt, audit).register(router);
+        new AuthApi(identities, jwt, config, loginProtection, loginProtectionSettings, sessions).register(router);
+        new PasswordApi(auth, identities, localCredentials, loginProtection, loginProtectionSettings, passwordPolicy)
+                .register(router);
+        new PasswordResetApi(passwordResetService).register(router);
+        new GatewayOAuthApi(auth, store, gatewayOAuth, gatewayOAuthStore, gatewayRegistry, audit).register(router);
+        new IdentityAdminApi(auth, identities, audit, passwordPolicy).register(router);
+        new WorkloadManagementApi(auth, workloadStore, workloadCredentials, audit).register(router);
+    }
+
+    private static void registerCatalogManagement(
+            Router router,
+            ApplicationComponents.Core core,
+            ApplicationComponents.Identity identity,
+            ApplicationComponents.Gateway gateway,
+            ApplicationComponents.Plugins pluginComponents)
+            throws Exception {
+        CleverConfig config = core.config();
+        PlatformRuntimeMetrics platformMetrics = core.platformMetrics();
+        RegistryStore store = core.store();
+        ServerStore serverStore = core.serverStore();
+        LocalCatalogStore localCatalog = core.localCatalog();
+        A2AAgentStore a2aAgents = core.a2aAgents();
+        TaskStore taskStore = core.taskStore();
+        IdentityStore identities = identity.identities();
+        AuthService auth = identity.auth();
+        AuditTrailStore auditStore = gateway.auditStore();
+        AuditTrailService audit = gateway.audit();
+        DataPlaneAuditService dataPlaneAudit = gateway.dataPlaneAudit();
+        OAuthRuntimeMetrics oauthMetrics = gateway.oauthMetrics();
+        GatewayGovernanceStore gatewayGovernanceStore = gateway.gatewayGovernanceStore();
+        McpUpstreamClient upstream = gateway.upstream();
+        GatewayRegistryService gatewayRegistry = gateway.gatewayRegistry();
+        RootService roots = gateway.roots();
+        LocalToolExecutor localToolExecutor = gateway.localToolExecutor();
+        A2AExecutor a2aExecutor = gateway.a2aExecutor();
+        GrpcMcpToolProvider grpcTools = gateway.grpcTools();
+        PluginRuntimeStore pluginRuntimeStore = pluginComponents.pluginRuntimeStore();
+        PluginRegistry plugins = pluginComponents.plugins();
+        ToolPluginBindingStore toolPluginBindings = pluginComponents.toolPluginBindings();
+        A2AAgentPluginBindingStore a2aPluginBindings = pluginComponents.a2aPluginBindings();
+        PluginPipeline pluginPipeline = pluginComponents.pluginPipeline();
+        McpAppsPolicy mcpAppsPolicy = pluginComponents.mcpAppsPolicy();
+        AppBridgeSessionService appBridgeSessionService = pluginComponents.appBridgeSessionService();
+        new SearchApi(auth, store, identities, serverStore, roots, localCatalog, a2aAgents).register(router);
+        new CatalogApi(auth, store, gatewayRegistry, identities, config).register(router);
+        new PluginApi(auth, plugins, pluginRuntimeStore, audit).register(router);
+        if (toolPluginBindings != null) {
+            new ToolPluginBindingApi(auth, identities, plugins, toolPluginBindings, audit).register(router);
+        }
+        if (a2aPluginBindings != null) {
+            new A2AAgentPluginBindingApi(auth, identities, plugins, a2aPluginBindings, audit).register(router);
+        }
+        if (gatewayGovernanceStore != null) {
+            new GatewayGovernanceApi(auth, store, gatewayGovernanceStore, audit).register(router);
+        }
+        new AppBridgeApi(
+                        auth,
+                        serverStore,
+                        mcpAppsPolicy,
+                        appBridgeSessionService,
+                        scopedServer -> new AuditedAppBridgeScopedMcpService(
+                                new RegistryMcpGatewayService(
+                                        store,
+                                        upstream,
+                                        taskStore,
+                                        serverStore,
+                                        scopedServer,
+                                        localCatalog,
+                                        localToolExecutor,
+                                        a2aAgents,
+                                        a2aExecutor,
+                                        platformMetrics,
+                                        grpcTools,
+                                        mcpAppsPolicy,
+                                        pluginPipeline),
+                                dataPlaneAudit,
+                                scopedServer.id()))
+                .register(router);
+        new RootApi(auth, roots, audit).register(router);
+        new MetricsApi(auth, platformMetrics, oauthMetrics).register(router);
+        new AuditApi(auth, auditStore, audit).register(router);
+    }
+
+    private static void registerConfiguration(
+            Router router,
+            ApplicationComponents.Core core,
+            ApplicationComponents.Identity identity,
+            ApplicationComponents.Gateway gateway,
+            GrpcReflectionService grpcReflection)
+            throws Exception {
+        CleverConfig config = core.config();
+        StoreRegistry stores = core.stores();
+        RegistryStore store = core.store();
+        ServerStore serverStore = core.serverStore();
+        LocalCatalogStore localCatalog = core.localCatalog();
+        A2AAgentStore a2aAgents = core.a2aAgents();
+        GrpcServiceStore grpcServices = core.grpcServices();
+        ServerRegistryService serverRegistry = core.serverRegistry();
+        RegistryChangePublisher registryChanges = core.registryChanges();
+        IdentityStore identities = identity.identities();
+        AuthService auth = identity.auth();
+        AuditTrailService audit = gateway.audit();
+        GatewayRegistryService gatewayRegistry = gateway.gatewayRegistry();
+        RootService roots = gateway.roots();
+        UpstreamTargetPolicy grpcTargets = gateway.grpcTargets();
+        String sourceGateway =
+                (config.tlsEnabled() ? "https" : "http") + "://" + config.host() + ":" + config.tcpPort();
+        ConfigurationExportService configurationExports = new ConfigurationExportService(
+                store,
+                serverStore,
+                identities,
+                roots,
+                localCatalog,
+                a2aAgents,
+                grpcServices,
+                config.mcpProtocolVersion(),
+                sourceGateway,
+                config.effectiveExportSecret());
+        ImportStatusStore importStatuses = stores.require(ImportStatusStore.class);
+        int expiredImports = importStatuses.deleteCompletedOlderThan(
+                System.currentTimeMillis() - java.time.Duration.ofHours(24).toMillis());
+        if (expiredImports > 0) LOG.info("Removed {} completed import status records older than 24h", expiredImports);
+        ConfigurationImportService configurationImports = new ConfigurationImportService(
+                store,
+                serverStore,
+                identities,
+                roots,
+                config.effectiveExportSecret(),
+                gatewayRegistry,
+                serverRegistry,
+                registryChanges,
+                importStatuses,
+                localCatalog,
+                a2aAgents,
+                grpcServices,
+                grpcTargets,
+                grpcReflection);
+        new ConfigurationApi(auth, configurationExports, configurationImports, audit).register(router);
+    }
+}

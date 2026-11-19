@@ -1,11 +1,12 @@
 package icu.funkye.clever.mcpapps;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
 import java.util.Optional;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class AppBridgeSessionBindingBoundaryTest {
 
@@ -53,8 +54,8 @@ class AppBridgeSessionBindingBoundaryTest {
         assertThat(store.finds).isZero();
     }
 
-    private static void assertCreateRejected(String subject, String hostSession, String serverId,
-                                             String resourceUri, String field) {
+    private static void assertCreateRejected(
+            String subject, String hostSession, String serverId, String resourceUri, String field) {
         RecordingStore store = new RecordingStore();
         AppBridgeSessionService service = service(store);
 
@@ -80,18 +81,31 @@ class AppBridgeSessionBindingBoundaryTest {
         }
 
         @Override
-        public Optional<AppBridgeSession> findActive(String id, String principalSubject, String mcpSessionId, long now) {
+        public Optional<AppBridgeSession> findActive(
+                String id, String principalSubject, String mcpSessionId, long now) {
             finds++;
             return Optional.empty();
         }
 
         @Override
-        public boolean transitionLifecycle(String id, String principalSubject, String mcpSessionId,
-                                           AppBridgeLifecycleState expected, AppBridgeLifecycleState target, long now) {
+        public boolean transitionLifecycle(
+                String id,
+                String principalSubject,
+                String mcpSessionId,
+                AppBridgeLifecycleState expected,
+                AppBridgeLifecycleState target,
+                long now) {
             return false;
         }
 
-        @Override public boolean deleteOwned(String id, String principalSubject) { return false; }
-        @Override public int deleteExpired(long now, int limit) { return 0; }
+        @Override
+        public boolean deleteOwned(String id, String principalSubject) {
+            return false;
+        }
+
+        @Override
+        public int deleteExpired(long now, int limit) {
+            return 0;
+        }
     }
 }

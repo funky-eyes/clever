@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import icu.funkye.clever.mcpapps.AppBridgeScopedMcpService;
 import icu.funkye.clever.routing.GatewayRequest;
+
 import java.util.Objects;
 import java.util.function.Supplier;
 
@@ -19,9 +20,8 @@ public final class AuditedAppBridgeScopedMcpService implements AppBridgeScopedMc
     private final DataPlaneAuditService audit;
     private final String serverId;
 
-    public AuditedAppBridgeScopedMcpService(AppBridgeScopedMcpService delegate,
-                                            DataPlaneAuditService audit,
-                                            String serverId) {
+    public AuditedAppBridgeScopedMcpService(
+            AppBridgeScopedMcpService delegate, DataPlaneAuditService audit, String serverId) {
         this.delegate = Objects.requireNonNull(delegate, "delegate");
         this.audit = Objects.requireNonNull(audit, "audit");
         this.serverId = serverId;
@@ -59,25 +59,37 @@ public final class AuditedAppBridgeScopedMcpService implements AppBridgeScopedMc
 
     @Override
     public JsonNode readResource(String uri, JsonNode params, GatewayRequest request) throws Exception {
-        return execute(request, "resources/read", () -> DataPlaneAuditService.resource(uri),
+        return execute(
+                request,
+                "resources/read",
+                () -> DataPlaneAuditService.resource(uri),
                 () -> delegate.readResource(uri, params, request));
     }
 
     @Override
     public JsonNode readAppResource(String uri, JsonNode params, GatewayRequest request) throws Exception {
-        return execute(request, "resources/read", () -> DataPlaneAuditService.resource(uri),
+        return execute(
+                request,
+                "resources/read",
+                () -> DataPlaneAuditService.resource(uri),
                 () -> delegate.readAppResource(uri, params, request));
     }
 
     @Override
     public JsonNode callAppTool(String name, JsonNode params, GatewayRequest request) throws Exception {
-        return execute(request, "tools/call", () -> DataPlaneAuditService.tool(name),
+        return execute(
+                request,
+                "tools/call",
+                () -> DataPlaneAuditService.tool(name),
                 () -> delegate.callAppTool(name, params, request));
     }
 
-    private <T> T execute(GatewayRequest request, String method,
-                          Supplier<DataPlaneAuditService.AuditTarget> targetSupplier,
-                          ThrowingSupplier<T> operation) throws Exception {
+    private <T> T execute(
+            GatewayRequest request,
+            String method,
+            Supplier<DataPlaneAuditService.AuditTarget> targetSupplier,
+            ThrowingSupplier<T> operation)
+            throws Exception {
         if (!audit.enabled()) return operation.get();
         DataPlaneAuditService.AuditTarget target = targetSupplier.get();
         try {
@@ -94,5 +106,7 @@ public final class AuditedAppBridgeScopedMcpService implements AppBridgeScopedMc
     }
 
     @FunctionalInterface
-    private interface ThrowingSupplier<T> { T get() throws Exception; }
+    private interface ThrowingSupplier<T> {
+        T get() throws Exception;
+    }
 }

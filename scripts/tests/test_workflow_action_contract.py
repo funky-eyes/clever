@@ -7,6 +7,7 @@ downloading an action or building a Native Image.
 from pathlib import Path
 import re
 import unittest
+import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = ROOT / ".github" / "workflows"
@@ -65,6 +66,22 @@ def native_build_invocations(workflow: str) -> list[str]:
 
 
 class WorkflowActionIntegrityTest(unittest.TestCase):
+    def test_native_compilation_excludes_non_postgresql_database_drivers(self):
+        ns = {"m": "http://maven.apache.org/POM/4.0.0"}
+        root = ET.parse(ROOT / "core/pom.xml").getroot()
+        native = next(profile for profile in root.findall("m:profiles/m:profile", ns)
+                      if profile.findtext("m:id", namespaces=ns) == "native")
+        plugin = next(item for item in native.findall("m:build/m:plugins/m:plugin", ns)
+                      if item.findtext("m:artifactId", namespaces=ns) == "native-maven-plugin")
+        exclusions = {(item.findtext("m:groupId", namespaces=ns),
+                       item.findtext("m:artifactId", namespaces=ns))
+                      for item in plugin.findall("m:configuration/m:exclusions/m:exclusion", ns)}
+        self.assertIn(("com.mysql", "mysql-connector-j"), exclusions)
+        self.assertIn(("com.h2database", "h2"), exclusions)
+        self.assertNotIn(("org.postgresql", "postgresql"), exclusions)
+        self.assertEqual("${project.build.outputDirectory}",
+                         plugin.findtext("m:configuration/m:classesDirectory", namespaces=ns))
+
     def workflows(self):
         return sorted(WORKFLOWS.glob("*.yml"))
 
@@ -196,7 +213,7 @@ class WorkflowActionIntegrityTest(unittest.TestCase):
             "Run full JVM and real-database acceptance suite",
             "Smoke packaged JVM artifact on GraalVM 25",
             "Build exact Native Image",
-            "Smoke Native Image against fresh MySQL",
+            "Smoke Native Image against fresh PostgreSQL",
             "Verify exact RC artifacts and provenance",
             "Assemble and verify JVM and AOT deployment distributions",
             "Preserve exact Native RC as unpublished draft Release",
@@ -237,13 +254,13 @@ class WorkflowActionIntegrityTest(unittest.TestCase):
         self.assertIn("run: ./scripts/build-native.sh", build)
         self.assertIn("CLEVER_REUSE_JVM_TEST_OUTPUT: '1'", build)
 
-        native_smoke = step("Smoke Native Image against fresh MySQL")
+        native_smoke = step("Smoke Native Image against fresh PostgreSQL")
         self.assertIn('./scripts/smoke-native.sh "$launcher"', native_smoke)
         self.assertIn("CLEVER_SMOKE_DISTRIBUTION: 'true'", native_smoke)
         self.assertLess(release.index("Prepare verified JVM and AOT archives for Native smoke"),
-                        release.index("Smoke Native Image against fresh MySQL"))
+                        release.index("Smoke Native Image against fresh PostgreSQL"))
         for required in (
-            "CLEVER_DB_DIALECT: mysql",
+            "CLEVER_DB_DIALECT: postgresql",
             "CLEVER_HTTP3_ENABLED: 'true'",
             "CLEVER_SMOKE_HTTP3_PORT: '8443'",
             "CLEVER_SMOKE_SESSION_LOGIN: 'true'",

@@ -1,11 +1,10 @@
 package icu.funkye.clever.subscriptions;
 
-import icu.funkye.clever.CleverVersion;
-
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import icu.funkye.clever.CleverVersion;
 import icu.funkye.clever.auth.AuthService;
 import icu.funkye.clever.auth.AuthenticationException;
 import icu.funkye.clever.auth.PermissionPolicy;
@@ -14,8 +13,8 @@ import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.mcp.McpResultSemantics;
 import icu.funkye.clever.mcp.McpServiceException;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
-import icu.funkye.clever.registry.RegistryStore;
 import icu.funkye.clever.registry.GatewayDirectProxySelector;
+import icu.funkye.clever.registry.RegistryStore;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.routing.GatewayStreamSink;
@@ -27,6 +26,9 @@ import icu.funkye.clever.tasks.TaskProxyService;
 import icu.funkye.clever.tasks.TaskStatusFingerprint;
 import icu.funkye.clever.tasks.TaskStore;
 import icu.funkye.clever.upstream.McpUpstreamClient;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -40,8 +42,6 @@ import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 /** MCP 2026-07-28 subscriptions/listen served over one request-scoped SSE response stream. */
 public final class SubscriptionService implements AutoCloseable {
@@ -62,15 +62,37 @@ public final class SubscriptionService implements AutoCloseable {
     private final AtomicInteger active = new AtomicInteger();
     private final AtomicBoolean closing = new AtomicBoolean();
 
-    public SubscriptionService(AuthService auth, boolean authRequired, RegistryStore registry, ServerStore servers,
-                               TaskStore tasks, McpUpstreamClient upstream, NotificationJournal journal,
-                               CleverConfig config) {
-        this(auth, authRequired, registry, servers, tasks, upstream, journal, config, PlatformRuntimeMetrics.disabled());
+    public SubscriptionService(
+            AuthService auth,
+            boolean authRequired,
+            RegistryStore registry,
+            ServerStore servers,
+            TaskStore tasks,
+            McpUpstreamClient upstream,
+            NotificationJournal journal,
+            CleverConfig config) {
+        this(
+                auth,
+                authRequired,
+                registry,
+                servers,
+                tasks,
+                upstream,
+                journal,
+                config,
+                PlatformRuntimeMetrics.disabled());
     }
 
-    public SubscriptionService(AuthService auth, boolean authRequired, RegistryStore registry, ServerStore servers,
-                               TaskStore tasks, McpUpstreamClient upstream, NotificationJournal journal,
-                               CleverConfig config, PlatformRuntimeMetrics metrics) {
+    public SubscriptionService(
+            AuthService auth,
+            boolean authRequired,
+            RegistryStore registry,
+            ServerStore servers,
+            TaskStore tasks,
+            McpUpstreamClient upstream,
+            NotificationJournal journal,
+            CleverConfig config,
+            PlatformRuntimeMetrics metrics) {
         this.auth = auth;
         this.authRequired = authRequired;
         this.registry = registry;
@@ -118,34 +140,56 @@ public final class SubscriptionService implements AutoCloseable {
             }
         };
         JsonNode idCopy = requestId.deepCopy();
-        JsonNode metaCopy = params.path("_meta").isObject() ? params.path("_meta").deepCopy() : JSON.createObjectNode();
+        JsonNode metaCopy =
+                params.path("_meta").isObject() ? params.path("_meta").deepCopy() : JSON.createObjectNode();
         Principal initialPrincipal = request.principal();
         String leaseOwner = UUID.randomUUID().toString();
         ObjectNode acknowledgement = acknowledgement(idCopy, filter);
 
         try {
-            return GatewayResponse.stream(200, Map.of(
-                    "content-type", "text/event-stream; charset=utf-8",
-                    "cache-control", "no-cache, no-transform",
-                    "x-accel-buffering", "no"),
+            return GatewayResponse.stream(
+                    200,
+                    Map.of(
+                            "content-type", "text/event-stream; charset=utf-8",
+                            "cache-control", "no-cache, no-transform",
+                            "x-accel-buffering", "no"),
                     sink -> {
                         try {
-                            runStream(sink, idCopy, metaCopy, acknowledgement, filter, request,
-                                    initialPrincipal, serverId, cursor, lifetimeStartedNanos, leaseOwner);
+                            runStream(
+                                    sink,
+                                    idCopy,
+                                    metaCopy,
+                                    acknowledgement,
+                                    filter,
+                                    request,
+                                    initialPrincipal,
+                                    serverId,
+                                    cursor,
+                                    lifetimeStartedNanos,
+                                    leaseOwner);
                         } finally {
                             release.run();
                         }
-                    }, release);
+                    },
+                    release);
         } catch (Throwable t) {
             release.run();
             throw t;
         }
     }
 
-    private void runStream(GatewayStreamSink sink, JsonNode requestId, JsonNode requestMeta,
-                           ObjectNode acknowledgement, SubscriptionFilter filter, GatewayRequest originalRequest,
-                           Principal initialPrincipal, String serverId, long initialCursor, long lifetimeStartedNanos,
-                           String leaseOwner)
+    private void runStream(
+            GatewayStreamSink sink,
+            JsonNode requestId,
+            JsonNode requestMeta,
+            ObjectNode acknowledgement,
+            SubscriptionFilter filter,
+            GatewayRequest originalRequest,
+            Principal initialPrincipal,
+            String serverId,
+            long initialCursor,
+            long lifetimeStartedNanos,
+            String leaseOwner)
             throws Exception {
         sink.write(sse(acknowledgement));
         long cursor = initialCursor;
@@ -158,8 +202,7 @@ public final class SubscriptionService implements AutoCloseable {
 
         while (sink.isOpen()) {
             long loopNanos = System.nanoTime();
-            if (closing.get()
-                    || elapsedAtLeast(lifetimeStartedNanos, loopNanos, config.subscriptionMaxLifetime())) {
+            if (closing.get() || elapsedAtLeast(lifetimeStartedNanos, loopNanos, config.subscriptionMaxLifetime())) {
                 sink.write(sse(gracefulResult(requestId)));
                 return;
             }
@@ -175,8 +218,7 @@ public final class SubscriptionService implements AutoCloseable {
                         // Journal rows are delivery hints, not authorization grants. An independently
                         // running replica can delete a Task or revoke its Gateway after our earlier
                         // poll/authorization check but before this event is read from the journal.
-                        if (!stillAuthorizedTaskEvent(
-                                event, requestMeta, currentRequest, serverId, taskProxy)) {
+                        if (!stillAuthorizedTaskEvent(event, requestMeta, currentRequest, serverId, taskProxy)) {
                             activeTaskIds.remove(event.entityId());
                             continue;
                         }
@@ -226,7 +268,6 @@ public final class SubscriptionService implements AutoCloseable {
         }
     }
 
-
     private SubscriptionFilter validateAndAuthorizeFilter(JsonNode params, GatewayRequest request, ServerRecord server)
             throws Exception {
         JsonNode notifications = params.get("notifications");
@@ -255,23 +296,30 @@ public final class SubscriptionService implements AutoCloseable {
         // internal tests/providers may bypass HTTP validation. Duplicate IDs
         // also consume budget: otherwise 10,000 repeats could cause 10,000
         // authorization queries before the LinkedHashSet deduplicates them.
-        if (requestedTasks != null && requestedTasks.isArray()
+        if (requestedTasks != null
+                && requestedTasks.isArray()
                 && requestedTasks.size() > SubscriptionFilter.MAX_TASK_IDS) {
-            throw new McpServiceException(-32602, "taskIds exceeds "
-                    + SubscriptionFilter.MAX_TASK_IDS + " entries");
+            throw new McpServiceException(-32602, "taskIds exceeds " + SubscriptionFilter.MAX_TASK_IDS + " entries");
         }
         if (directGatewayId != null) {
             // Direct Proxy is a root-only Task-ID-scoped stream; never inherit
             // global list-change or resource subscription visibility.
-            if (server != null || tools || prompts || resources || !requestedResourceSubscriptions.isEmpty()
-                    || requestedTasks == null || !requestedTasks.isArray() || requestedTasks.isEmpty()) {
-                throw new McpServiceException(-32602,
-                        "Direct-proxy subscriptions require only non-empty taskIds");
+            if (server != null
+                    || tools
+                    || prompts
+                    || resources
+                    || !requestedResourceSubscriptions.isEmpty()
+                    || requestedTasks == null
+                    || !requestedTasks.isArray()
+                    || requestedTasks.isEmpty()) {
+                throw new McpServiceException(-32602, "Direct-proxy subscriptions require only non-empty taskIds");
             }
             // Check current secret-free Gateway authority before touching any
             // Task binding. The raw Task ID budget above remains authoritative.
-            if (registry == null || GatewayDirectProxySelector.authorized(
-                    registry, request, request.principal(), "tools.execute", false).isEmpty()) {
+            if (registry == null
+                    || GatewayDirectProxySelector.authorized(
+                                    registry, request, request.principal(), "tools.execute", false)
+                            .isEmpty()) {
                 throw new McpServiceException(-32602, "Task not found");
             }
         }
@@ -284,14 +332,14 @@ public final class SubscriptionService implements AutoCloseable {
             // a Gateway or issuing per-Task authorization database queries.
             for (JsonNode item : requestedTasks) {
                 if (item.isTextual() && item.asText().length() > SubscriptionFilter.MAX_TASK_ID_CHARS) {
-                    throw new McpServiceException(-32602, "taskIds entry exceeds "
-                            + SubscriptionFilter.MAX_TASK_ID_CHARS + " characters");
+                    throw new McpServiceException(
+                            -32602, "taskIds entry exceeds " + SubscriptionFilter.MAX_TASK_ID_CHARS + " characters");
                 }
             }
             if (!requestedTasks.isEmpty()) {
                 if (!tasks.available()) {
-                    throw new McpServiceException(-32602,
-                            "taskIds subscriptions are unavailable until CLEVER_ENCRYPTION_KEY is configured");
+                    throw new McpServiceException(
+                            -32602, "taskIds subscriptions are unavailable until CLEVER_ENCRYPTION_KEY is configured");
                 }
                 TaskCapability.require(params);
                 for (JsonNode item : requestedTasks) {
@@ -300,13 +348,13 @@ public final class SubscriptionService implements AutoCloseable {
                     }
                     String id = item.asText();
                     ObjectNode taskParams = taskParams(id, params.path("_meta"));
-                    TaskBinding binding = taskProxy.requireAuthorized(
-                            taskParams, request, server == null ? null : server.id());
+                    TaskBinding binding =
+                            taskProxy.requireAuthorized(taskParams, request, server == null ? null : server.id());
                     if (directGatewayId != null
                             && (!directGatewayId.equals(binding.gatewayId())
-                                || binding.sourceEntityId() != null
-                                || binding.sourceEntityVersion() == null
-                                || !TaskBinding.PROVIDER_MCP_GATEWAY.equals(binding.providerType()))) {
+                                    || binding.sourceEntityId() != null
+                                    || binding.sourceEntityVersion() == null
+                                    || !TaskBinding.PROVIDER_MCP_GATEWAY.equals(binding.providerType()))) {
                         // A previous catalog-mode Task with the same Gateway id
                         // cannot be misinterpreted as a direct Task.
                         throw new McpServiceException(-32602, "Task not found");
@@ -318,11 +366,11 @@ public final class SubscriptionService implements AutoCloseable {
         return new SubscriptionFilter(tools, prompts, resources, resourceSubscriptions, taskIds);
     }
 
-    private void pollTasks(Set<String> taskIds, JsonNode requestMeta, GatewayRequest request, String serverId,
-                           String leaseOwner) throws Exception {
+    private void pollTasks(
+            Set<String> taskIds, JsonNode requestMeta, GatewayRequest request, String serverId, String leaseOwner)
+            throws Exception {
         long defaultPollDelayMillis = toMillisCeilSaturated(config.subscriptionPollInterval());
-        long requestLeaseMillis =
-                saturatingAdd(toMillisCeilSaturated(config.upstreamRequestTimeout()), 5_000L);
+        long requestLeaseMillis = saturatingAdd(toMillisCeilSaturated(config.upstreamRequestTimeout()), 5_000L);
         long leaseDurationMillis = Math.max(toMillisCeilSaturated(config.taskPollLease()), requestLeaseMillis);
         for (String taskId : List.copyOf(taskIds)) {
             ObjectNode params = taskParams(taskId, requestMeta);
@@ -343,17 +391,13 @@ public final class SubscriptionService implements AutoCloseable {
             // the upstream request finishes.
             long leaseStartedAt = System.currentTimeMillis();
             if (!tasks.acquirePollLease(
-                    taskId,
-                    leaseOwner,
-                    saturatingAdd(leaseStartedAt, leaseDurationMillis),
-                    leaseStartedAt)) {
+                    taskId, leaseOwner, saturatingAdd(leaseStartedAt, leaseDurationMillis), leaseStartedAt)) {
                 continue;
             }
             // Re-read after acquiring the lease. An explicit tasks/get may have refreshed runtime hints between the
             // pre-authorization read above and this lease claim; once the lease is owned, fenced runtime updates make
             // this snapshot stable for retry cadence and prior fingerprint comparisons.
-            TaskBinding leased = tasks.get(taskId)
-                    .orElseThrow(() -> new McpServiceException(-32602, "Task not found"));
+            TaskBinding leased = tasks.get(taskId).orElseThrow(() -> new McpServiceException(-32602, "Task not found"));
 
             long pollStarted = metrics.startTimer();
             try {
@@ -362,24 +406,37 @@ public final class SubscriptionService implements AutoCloseable {
                 JsonNode current = observation.task();
                 long observedAt = System.currentTimeMillis();
                 String fingerprint = TaskStatusFingerprint.of(current);
-                TaskBinding latest = tasks.get(taskId)
-                        .orElseThrow(() -> new McpServiceException(-32602, "Task not found"));
+                TaskBinding latest =
+                        tasks.get(taskId).orElseThrow(() -> new McpServiceException(-32602, "Task not found"));
                 if (observation.runtimeStateAccepted()
                         && !Objects.equals(fingerprint, leased.statusFingerprint())
                         && !Objects.equals(fingerprint, latest.statusFingerprint())) {
                     NotificationEventDraft event = new NotificationEventDraft(
                             NotificationEventType.TASK_UPDATED,
-                            latest.requiredPermission(), latest.visibility(), latest.teamId(), latest.ownerId(),
-                            latest.creatorSubject(), latest.gatewayId(), latest.id(), null,
-                            latest.serverId() == null ? Set.of() : Set.of(latest.serverId()), current, observedAt);
+                            latest.requiredPermission(),
+                            latest.visibility(),
+                            latest.teamId(),
+                            latest.ownerId(),
+                            latest.creatorSubject(),
+                            latest.gatewayId(),
+                            latest.id(),
+                            null,
+                            latest.serverId() == null ? Set.of() : Set.of(latest.serverId()),
+                            current,
+                            observedAt);
                     // JDBC installations use a single lease/version-fenced transaction
                     // for the Task fingerprint and its durable encrypted outbox row.
                     // The existing dispatcher later publishes ordered journal events.
                     // Non-JDBC stores retain the original publish-first behavior.
                     long fingerprintAt = System.currentTimeMillis();
                     java.util.Optional<Boolean> atomic = journal.commitTaskStateWithOutbox(
-                            tasks, taskId, leaseOwner, observation.upstreamUpdatedAt(),
-                            fingerprint, fingerprintAt, event);
+                            tasks,
+                            taskId,
+                            leaseOwner,
+                            observation.upstreamUpdatedAt(),
+                            fingerprint,
+                            fingerprintAt,
+                            event);
                     if (atomic.isPresent()) {
                         if (!atomic.orElseThrow()) {
                             // A newer upstream observation or another replica's
@@ -394,8 +451,7 @@ public final class SubscriptionService implements AutoCloseable {
                         // a notification. Never fall back after an atomic failure.
                         fingerprintAt = System.currentTimeMillis();
                         if (!tasks.updateStatusFingerprint(
-                                taskId, leaseOwner, observation.upstreamUpdatedAt(),
-                                fingerprint, fingerprintAt)) {
+                                taskId, leaseOwner, observation.upstreamUpdatedAt(), fingerprint, fingerprintAt)) {
                             metrics.observeTask("poll", "success", pollStarted);
                             continue;
                         }
@@ -446,11 +502,10 @@ public final class SubscriptionService implements AutoCloseable {
         }
     }
 
-    static boolean terminalForScheduling(
-            TaskProxyService.TaskObservation observation,
-            String persistedFingerprint) {
+    static boolean terminalForScheduling(TaskProxyService.TaskObservation observation, String persistedFingerprint) {
         return observation.runtimeStateAccepted()
-                ? TaskStatusFingerprint.terminal(observation.task().path("status").asText())
+                ? TaskStatusFingerprint.terminal(
+                        observation.task().path("status").asText())
                 : TaskStatusFingerprint.terminalFingerprint(persistedFingerprint);
     }
 
@@ -464,8 +519,7 @@ public final class SubscriptionService implements AutoCloseable {
 
     static String taskPollOutcome(Throwable failure) {
         if (retiresTaskSubscription(failure)) return "client_error";
-        if (failure instanceof McpServiceException service
-                && (service.code() == -32001 || service.code() == -32603)) {
+        if (failure instanceof McpServiceException service && (service.code() == -32001 || service.code() == -32603)) {
             return "upstream_error";
         }
         return "internal_error";
@@ -497,11 +551,12 @@ public final class SubscriptionService implements AutoCloseable {
 
     private ServerRecord requireServerScope(Principal principal, String serverId) throws Exception {
         if (serverId == null) return null;
-        ServerRecord server = servers.get(serverId).orElseThrow(() -> new IOException("Virtual Server no longer exists"));
+        ServerRecord server =
+                servers.get(serverId).orElseThrow(() -> new IOException("Virtual Server no longer exists"));
         if (!server.enabled()
                 || !workloadAllowsServer(principal, server.id())
-                || !PermissionPolicy.can(principal, "servers.use", server.visibility(),
-                server.teamId(), server.ownerId())) {
+                || !PermissionPolicy.can(
+                        principal, "servers.use", server.visibility(), server.teamId(), server.ownerId())) {
             throw new IOException("Virtual Server authorization no longer valid");
         }
         return server;
@@ -515,13 +570,15 @@ public final class SubscriptionService implements AutoCloseable {
     }
 
     static boolean workloadAllowsServer(Principal principal, String serverId) {
-        return principal == null || principal.workloadIdentity() == null
+        return principal == null
+                || principal.workloadIdentity() == null
                 || principal.workloadIdentity().allowsServer(serverId);
     }
 
     private static String workloadId(Principal principal) {
         return principal == null || principal.workloadIdentity() == null
-                ? null : principal.workloadIdentity().id();
+                ? null
+                : principal.workloadIdentity().id();
     }
 
     static boolean terminalTaskEvent(NotificationEvent event) {
@@ -536,8 +593,12 @@ public final class SubscriptionService implements AutoCloseable {
      * An ownerless/deleted Task or mismatched journal routing metadata is never emitted.
      */
     static boolean stillAuthorizedTaskEvent(
-            NotificationEvent event, JsonNode requestMeta, GatewayRequest request,
-            String serverId, TaskProxyService taskProxy) throws Exception {
+            NotificationEvent event,
+            JsonNode requestMeta,
+            GatewayRequest request,
+            String serverId,
+            TaskProxyService taskProxy)
+            throws Exception {
         if (event.type() != NotificationEventType.TASK_UPDATED) return true;
         if (event.entityId() == null || event.entityId().isBlank()) return false;
         TaskBinding binding;
@@ -555,8 +616,7 @@ public final class SubscriptionService implements AutoCloseable {
                 && event.visibility() == binding.visibility()
                 && Objects.equals(event.teamId(), binding.teamId())
                 && Objects.equals(event.ownerId(), binding.ownerId())
-                && event.serverIds().equals(binding.serverId() == null
-                    ? Set.of() : Set.of(binding.serverId()));
+                && event.serverIds().equals(binding.serverId() == null ? Set.of() : Set.of(binding.serverId()));
     }
 
     private boolean staleTaskEvent(NotificationEvent event) throws Exception {
@@ -574,15 +634,22 @@ public final class SubscriptionService implements AutoCloseable {
         return matches(event, filter, principal, serverId, filter.taskIds());
     }
 
-    static boolean matches(NotificationEvent event, SubscriptionFilter filter, Principal principal, String serverId,
-                           Set<String> activeTaskIds) {
+    static boolean matches(
+            NotificationEvent event,
+            SubscriptionFilter filter,
+            Principal principal,
+            String serverId,
+            Set<String> activeTaskIds) {
         if (event.subjectId() != null && !Objects.equals(event.subjectId(), principal.subject())) return false;
-        if (!PermissionPolicy.can(principal, event.requiredPermission(), event.visibility(), event.teamId(), event.ownerId())) {
+        if (!PermissionPolicy.can(
+                principal, event.requiredPermission(), event.visibility(), event.teamId(), event.ownerId())) {
             return false;
         }
         if (serverId != null) {
             if (!event.serverIds().contains(serverId)) return false;
-        } else if (event.gatewayId() == null && event.entityId() == null && !event.serverIds().isEmpty()
+        } else if (event.gatewayId() == null
+                && event.entityId() == null
+                && !event.serverIds().isEmpty()
                 && isListChange(event.type())) {
             // Only association/scope-only events are Virtual-Server-local. An entity change may affect both
             // the global catalog and every associated Virtual Server, so it must remain visible globally too.
@@ -631,11 +698,13 @@ public final class SubscriptionService implements AutoCloseable {
             }
             McpResultSemantics.validateResultMeta(payload);
             McpResultSemantics.validateTaskState(payload, false);
-            if (event.entityId() == null || !event.entityId().equals(payload.path("taskId").asText())) {
+            if (event.entityId() == null
+                    || !event.entityId().equals(payload.path("taskId").asText())) {
                 throw new McpServiceException(-32603, "Durable Task notification identity mismatch");
             }
             ObjectNode subscriberParams = JSON.createObjectNode();
-            subscriberParams.set("_meta",
+            subscriberParams.set(
+                    "_meta",
                     requestMeta != null && requestMeta.isObject() ? requestMeta.deepCopy() : JSON.createObjectNode());
             McpResultSemantics.requireResultCapabilities("tasks/get", subscriberParams, payload);
 
@@ -730,10 +799,7 @@ public final class SubscriptionService implements AutoCloseable {
     }
 
     static long boundedPollSleepNanos(
-            long lifetimeStartedNanos,
-            long nowNanos,
-            Duration maxLifetime,
-            Duration pollInterval) {
+            long lifetimeStartedNanos, long nowNanos, Duration maxLifetime, Duration pollInterval) {
         long lifetimeNanos = toNanosSaturated(maxLifetime);
         long elapsedNanos = nowNanos - lifetimeStartedNanos;
         if (elapsedNanos < 0L) {

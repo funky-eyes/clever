@@ -3,6 +3,7 @@ package icu.funkye.clever.persistence;
 import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.security.SecretCipher;
+
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
@@ -15,8 +16,7 @@ public final class StorageBackendFactory {
     private static final String MYSQL_DISABLE_ABANDONED_CONNECTION_CLEANUP_PROPERTY =
             "com.mysql.cj.disableAbandonedConnectionCleanup";
 
-    private StorageBackendFactory() {
-    }
+    private StorageBackendFactory() {}
 
     public static StorageBackend open(CleverConfig config, SecretCipher secretCipher) throws Exception {
         return open(config, secretCipher, PlatformRuntimeMetrics.disabled());
@@ -66,7 +66,8 @@ public final class StorageBackendFactory {
         StorageBackendProvider previous = providers.putIfAbsent(type, provider);
         if (previous != null && previous.getClass() != provider.getClass()) {
             throw new IllegalStateException("Duplicate storage backend provider type '" + type + "': "
-                    + previous.getClass().getName() + " and " + provider.getClass().getName());
+                    + previous.getClass().getName() + " and "
+                    + provider.getClass().getName());
         }
     }
 }

@@ -3,14 +3,15 @@ package icu.funkye.clever.persistence.jdbc;
 import icu.funkye.clever.ratelimit.RateLimitAlgorithm;
 import icu.funkye.clever.ratelimit.RateLimitResult;
 import icu.funkye.clever.ratelimit.RateLimitStore;
+
+import javax.sql.DataSource;
 import java.math.BigInteger;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
-import java.sql.Savepoint;
 import java.sql.SQLException;
+import java.sql.Savepoint;
 import java.util.UUID;
-import javax.sql.DataSource;
 
 /** Portable JDBC implementation of exact distributed rate-limit algorithms across Clever replicas. */
 public final class JdbcRateLimitStore implements RateLimitStore {
@@ -25,15 +26,16 @@ public final class JdbcRateLimitStore implements RateLimitStore {
     }
 
     @Override
-    public RateLimitResult acquire(String policyId, String scopeHash, long windowStartEpochSecond,
-                                   long resetAtEpochSecond, int limit) throws Exception {
+    public RateLimitResult acquire(
+            String policyId, String scopeHash, long windowStartEpochSecond, long resetAtEpochSecond, int limit)
+            throws Exception {
         validateFixed(policyId, scopeHash, windowStartEpochSecond, resetAtEpochSecond, limit);
         try (Connection connection = dataSource.getConnection()) {
             boolean oldAutoCommit = connection.getAutoCommit();
             connection.setAutoCommit(false);
             try {
-                RateLimitResult result = acquireFixedInTransaction(connection, policyId, scopeHash,
-                        windowStartEpochSecond, resetAtEpochSecond, limit);
+                RateLimitResult result = acquireFixedInTransaction(
+                        connection, policyId, scopeHash, windowStartEpochSecond, resetAtEpochSecond, limit);
                 connection.commit();
                 return result;
             } catch (Exception e) {
@@ -46,15 +48,27 @@ public final class JdbcRateLimitStore implements RateLimitStore {
     }
 
     @Override
-    public RateLimitResult acquire(String policyId, String scopeHash, long nowEpochMilli,
-                                   int limit, long periodMillis, RateLimitAlgorithm algorithm) throws Exception {
+    public RateLimitResult acquire(
+            String policyId,
+            String scopeHash,
+            long nowEpochMilli,
+            int limit,
+            long periodMillis,
+            RateLimitAlgorithm algorithm)
+            throws Exception {
         return acquire(policyId, scopeHash, nowEpochMilli, limit, periodMillis, limit, algorithm);
     }
 
     @Override
-    public RateLimitResult acquire(String policyId, String scopeHash, long nowEpochMilli,
-                                   int limit, long periodMillis, int burst,
-                                   RateLimitAlgorithm algorithm) throws Exception {
+    public RateLimitResult acquire(
+            String policyId,
+            String scopeHash,
+            long nowEpochMilli,
+            int limit,
+            long periodMillis,
+            int burst,
+            RateLimitAlgorithm algorithm)
+            throws Exception {
         validateAlgorithm(policyId, scopeHash, nowEpochMilli, limit, periodMillis, burst, algorithm);
         if (algorithm == RateLimitAlgorithm.FIXED_WINDOW) {
             long nowSeconds = Math.floorDiv(nowEpochMilli, 1000L);
@@ -67,13 +81,17 @@ public final class JdbcRateLimitStore implements RateLimitStore {
             boolean oldAutoCommit = connection.getAutoCommit();
             connection.setAutoCommit(false);
             try {
-                RateLimitResult result = switch (algorithm) {
-                    case SLIDING_WINDOW -> acquireSlidingInTransaction(
-                            connection, policyId, scopeHash, nowEpochMilli, limit, periodMillis);
-                    case TOKEN_BUCKET -> acquireTokenBucketInTransaction(
-                            connection, policyId, scopeHash, nowEpochMilli, limit, periodMillis, burst);
-                    case FIXED_WINDOW -> throw new IllegalStateException("fixed window dispatched unexpectedly");
-                };
+                RateLimitResult result =
+                        switch (algorithm) {
+                            case SLIDING_WINDOW ->
+                                acquireSlidingInTransaction(
+                                        connection, policyId, scopeHash, nowEpochMilli, limit, periodMillis);
+                            case TOKEN_BUCKET ->
+                                acquireTokenBucketInTransaction(
+                                        connection, policyId, scopeHash, nowEpochMilli, limit, periodMillis, burst);
+                            case FIXED_WINDOW ->
+                                throw new IllegalStateException("fixed window dispatched unexpectedly");
+                        };
                 connection.commit();
                 return result;
             } catch (Exception e) {
@@ -85,8 +103,9 @@ public final class JdbcRateLimitStore implements RateLimitStore {
         }
     }
 
-    private static RateLimitResult acquireFixedInTransaction(Connection connection, String policyId, String scopeHash,
-                                                             long windowStart, long resetAt, int limit) throws SQLException {
+    private static RateLimitResult acquireFixedInTransaction(
+            Connection connection, String policyId, String scopeHash, long windowStart, long resetAt, int limit)
+            throws SQLException {
         if (incrementIfAllowed(connection, policyId, scopeHash, windowStart, resetAt, limit) == 1) {
             return allowed(readCount(connection, policyId, scopeHash, windowStart), resetAt, limit);
         }
@@ -115,15 +134,15 @@ public final class JdbcRateLimitStore implements RateLimitStore {
         }
     }
 
-    private static RateLimitResult acquireSlidingInTransaction(Connection connection, String policyId, String scopeHash,
-                                                               long nowMillis, int limit, long periodMillis)
+    private static RateLimitResult acquireSlidingInTransaction(
+            Connection connection, String policyId, String scopeHash, long nowMillis, int limit, long periodMillis)
             throws SQLException {
         long expiresAt = toEpochSecondCeil(Math.addExact(nowMillis, Math.multiplyExact(periodMillis, 2L)));
-        lockState(connection, policyId, scopeHash, RateLimitAlgorithm.SLIDING_WINDOW,
-                0L, nowMillis, expiresAt);
+        lockState(connection, policyId, scopeHash, RateLimitAlgorithm.SLIDING_WINDOW, 0L, nowMillis, expiresAt);
 
         long cutoff = nowMillis - periodMillis;
-        try (PreparedStatement statement = connection.prepareStatement("""
+        try (PreparedStatement statement = connection.prepareStatement(
+                """
                 DELETE FROM clever_rate_limit_event
                  WHERE policy_id=? AND scope_hash=? AND occurred_at <= ?
                 """)) {
@@ -142,7 +161,8 @@ public final class JdbcRateLimitStore implements RateLimitStore {
             return new RateLimitResult(false, 0, toEpochSecondCeil(resetMillis));
         }
 
-        try (PreparedStatement statement = connection.prepareStatement("""
+        try (PreparedStatement statement = connection.prepareStatement(
+                """
                 INSERT INTO clever_rate_limit_event
                   (policy_id,scope_hash,event_id,occurred_at,expires_at)
                 VALUES (?,?,?,?,?)
@@ -157,19 +177,24 @@ public final class JdbcRateLimitStore implements RateLimitStore {
         long count = stats.count() + 1L;
         long earliest = stats.earliestMillis() == null ? nowMillis : stats.earliestMillis();
         touchState(connection, policyId, scopeHash, 0L, nowMillis, expiresAt);
-        return new RateLimitResult(true, Math.max(0, limit - count),
-                toEpochSecondCeil(Math.addExact(earliest, periodMillis)));
+        return new RateLimitResult(
+                true, Math.max(0, limit - count), toEpochSecondCeil(Math.addExact(earliest, periodMillis)));
     }
 
-    private static RateLimitResult acquireTokenBucketInTransaction(Connection connection, String policyId,
-                                                                   String scopeHash, long nowMillis,
-                                                                   int rate, long periodMillis, int burst)
+    private static RateLimitResult acquireTokenBucketInTransaction(
+            Connection connection,
+            String policyId,
+            String scopeHash,
+            long nowMillis,
+            int rate,
+            long periodMillis,
+            int burst)
             throws SQLException {
         long capacityMicros = Math.multiplyExact((long) burst, TOKEN_MICROS);
         long rateMicros = Math.multiplyExact((long) rate, TOKEN_MICROS);
         long expiresAt = toEpochSecondCeil(Math.addExact(nowMillis, Math.multiplyExact(periodMillis, 2L)));
-        State state = lockState(connection, policyId, scopeHash, RateLimitAlgorithm.TOKEN_BUCKET,
-                capacityMicros, nowMillis, expiresAt);
+        State state = lockState(
+                connection, policyId, scopeHash, RateLimitAlgorithm.TOKEN_BUCKET, capacityMicros, nowMillis, expiresAt);
 
         long elapsed = Math.max(0L, nowMillis - state.lastRefillAt());
         long refill = scaledFloor(elapsed, rateMicros, periodMillis);
@@ -186,18 +211,27 @@ public final class JdbcRateLimitStore implements RateLimitStore {
         touchState(connection, policyId, scopeHash, remainingMicros, nowMillis, expiresAt);
         long missingToFull = capacityMicros - remainingMicros;
         long refillToFullMillis = scaledCeil(missingToFull, periodMillis, rateMicros);
-        return new RateLimitResult(true, Math.floorDiv(remainingMicros, TOKEN_MICROS),
+        return new RateLimitResult(
+                true,
+                Math.floorDiv(remainingMicros, TOKEN_MICROS),
                 toEpochSecondCeil(Math.addExact(nowMillis, refillToFullMillis)));
     }
 
-    private static State lockState(Connection connection, String policyId, String scopeHash,
-                                   RateLimitAlgorithm algorithm, long initialBalanceMicros,
-                                   long nowMillis, long expiresAt) throws SQLException {
+    private static State lockState(
+            Connection connection,
+            String policyId,
+            String scopeHash,
+            RateLimitAlgorithm algorithm,
+            long initialBalanceMicros,
+            long nowMillis,
+            long expiresAt)
+            throws SQLException {
         State existing = selectStateForUpdate(connection, policyId, scopeHash);
         if (existing == null) {
             Savepoint savepoint = connection.setSavepoint();
             try {
-                try (PreparedStatement statement = connection.prepareStatement("""
+                try (PreparedStatement statement = connection.prepareStatement(
+                        """
                         INSERT INTO clever_rate_limit_state
                           (policy_id,scope_hash,algorithm,balance_micros,last_refill_at,expires_at)
                         VALUES (?,?,?,?,?,?)
@@ -224,7 +258,8 @@ public final class JdbcRateLimitStore implements RateLimitStore {
 
     private static State selectStateForUpdate(Connection connection, String policyId, String scopeHash)
             throws SQLException {
-        try (PreparedStatement statement = connection.prepareStatement("""
+        try (PreparedStatement statement = connection.prepareStatement(
+                """
                 SELECT algorithm,balance_micros,last_refill_at
                   FROM clever_rate_limit_state
                  WHERE policy_id=? AND scope_hash=?
@@ -239,9 +274,16 @@ public final class JdbcRateLimitStore implements RateLimitStore {
         }
     }
 
-    private static void touchState(Connection connection, String policyId, String scopeHash,
-                                   long balanceMicros, long lastRefillAt, long expiresAt) throws SQLException {
-        try (PreparedStatement statement = connection.prepareStatement("""
+    private static void touchState(
+            Connection connection,
+            String policyId,
+            String scopeHash,
+            long balanceMicros,
+            long lastRefillAt,
+            long expiresAt)
+            throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(
+                """
                 UPDATE clever_rate_limit_state
                    SET balance_micros=?, last_refill_at=?, expires_at=?
                  WHERE policy_id=? AND scope_hash=?
@@ -257,7 +299,8 @@ public final class JdbcRateLimitStore implements RateLimitStore {
 
     private static WindowStats readSlidingStats(Connection connection, String policyId, String scopeHash)
             throws SQLException {
-        try (PreparedStatement statement = connection.prepareStatement("""
+        try (PreparedStatement statement = connection.prepareStatement(
+                """
                 SELECT COUNT(*), MIN(occurred_at)
                   FROM clever_rate_limit_event
                  WHERE policy_id=? AND scope_hash=?
@@ -273,9 +316,11 @@ public final class JdbcRateLimitStore implements RateLimitStore {
         }
     }
 
-    private static int incrementIfAllowed(Connection connection, String policyId, String scopeHash,
-                                          long windowStart, long resetAt, int limit) throws SQLException {
-        try (PreparedStatement statement = connection.prepareStatement("""
+    private static int incrementIfAllowed(
+            Connection connection, String policyId, String scopeHash, long windowStart, long resetAt, int limit)
+            throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(
+                """
                 UPDATE clever_rate_limit_window
                    SET request_count=request_count+1, expires_at=?
                  WHERE policy_id=? AND scope_hash=? AND window_start=? AND request_count < ?
@@ -289,9 +334,11 @@ public final class JdbcRateLimitStore implements RateLimitStore {
         }
     }
 
-    private static void insertFirst(Connection connection, String policyId, String scopeHash,
-                                    long windowStart, long resetAt) throws SQLException {
-        try (PreparedStatement statement = connection.prepareStatement("""
+    private static void insertFirst(
+            Connection connection, String policyId, String scopeHash, long windowStart, long resetAt)
+            throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(
+                """
                 INSERT INTO clever_rate_limit_window
                   (policy_id,scope_hash,window_start,request_count,expires_at)
                 VALUES (?,?,?,?,?)
@@ -307,7 +354,8 @@ public final class JdbcRateLimitStore implements RateLimitStore {
 
     private static Long readCount(Connection connection, String policyId, String scopeHash, long windowStart)
             throws SQLException {
-        try (PreparedStatement statement = connection.prepareStatement("""
+        try (PreparedStatement statement = connection.prepareStatement(
+                """
                 SELECT request_count FROM clever_rate_limit_window
                  WHERE policy_id=? AND scope_hash=? AND window_start=?
                 """)) {
@@ -342,15 +390,16 @@ public final class JdbcRateLimitStore implements RateLimitStore {
     }
 
     private static int deleteExpired(Connection connection, String table, long nowEpochSecond) throws SQLException {
-        try (PreparedStatement statement = connection.prepareStatement(
-                "DELETE FROM " + table + " WHERE expires_at <= ?")) {
+        try (PreparedStatement statement =
+                connection.prepareStatement("DELETE FROM " + table + " WHERE expires_at <= ?")) {
             statement.setLong(1, nowEpochSecond);
             return statement.executeUpdate();
         }
     }
 
     private static RateLimitResult allowed(Long count, long resetAt, int limit) {
-        if (count == null || count < 1) throw new IllegalStateException("rate-limit counter disappeared during transaction");
+        if (count == null || count < 1)
+            throw new IllegalStateException("rate-limit counter disappeared during transaction");
         return new RateLimitResult(true, Math.max(0, limit - count), resetAt);
     }
 
@@ -360,9 +409,14 @@ public final class JdbcRateLimitStore implements RateLimitStore {
         if (limit < 1 || limit > MAX_LIMIT) throw new IllegalArgumentException("rate-limit limit is out of range");
     }
 
-    private static void validateAlgorithm(String policyId, String scopeHash, long nowMillis,
-                                          int limit, long periodMillis, int burst,
-                                          RateLimitAlgorithm algorithm) {
+    private static void validateAlgorithm(
+            String policyId,
+            String scopeHash,
+            long nowMillis,
+            int limit,
+            long periodMillis,
+            int burst,
+            RateLimitAlgorithm algorithm) {
         validateIdentity(policyId, scopeHash);
         if (nowMillis <= 0) throw new IllegalArgumentException("rate-limit time must be positive");
         if (limit < 1 || limit > MAX_LIMIT) throw new IllegalArgumentException("rate-limit limit is out of range");
@@ -374,7 +428,9 @@ public final class JdbcRateLimitStore implements RateLimitStore {
     }
 
     private static void validateIdentity(String policyId, String scopeHash) {
-        if (policyId == null || policyId.isBlank() || policyId.length() > 128
+        if (policyId == null
+                || policyId.isBlank()
+                || policyId.length() > 128
                 || !policyId.matches("[A-Za-z0-9._:-]+")) {
             throw new IllegalArgumentException("invalid rate-limit policy id");
         }
@@ -389,8 +445,10 @@ public final class JdbcRateLimitStore implements RateLimitStore {
 
     private static long scaledFloor(long left, long right, long divisor) {
         if (left < 0 || right < 0 || divisor <= 0) throw new IllegalArgumentException("positive scaling required");
-        return BigInteger.valueOf(left).multiply(BigInteger.valueOf(right))
-                .divide(BigInteger.valueOf(divisor)).longValueExact();
+        return BigInteger.valueOf(left)
+                .multiply(BigInteger.valueOf(right))
+                .divide(BigInteger.valueOf(divisor))
+                .longValueExact();
     }
 
     private static long scaledCeil(long left, long right, long divisor) {
@@ -398,7 +456,11 @@ public final class JdbcRateLimitStore implements RateLimitStore {
         if (left == 0 || right == 0) return 0L;
         BigInteger numerator = BigInteger.valueOf(left).multiply(BigInteger.valueOf(right));
         BigInteger denominator = BigInteger.valueOf(divisor);
-        return numerator.add(denominator).subtract(BigInteger.ONE).divide(denominator).longValueExact();
+        return numerator
+                .add(denominator)
+                .subtract(BigInteger.ONE)
+                .divide(denominator)
+                .longValueExact();
     }
 
     private static long saturatedAdd(long left, long right) {
@@ -407,5 +469,6 @@ public final class JdbcRateLimitStore implements RateLimitStore {
     }
 
     private record State(String algorithm, long balanceMicros, long lastRefillAt) {}
+
     private record WindowStats(long count, Long earliestMillis) {}
 }

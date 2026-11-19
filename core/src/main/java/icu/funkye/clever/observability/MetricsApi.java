@@ -4,6 +4,7 @@ import icu.funkye.clever.auth.AuthService;
 import icu.funkye.clever.management.ApiSecurity;
 import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.routing.Router;
+
 import java.nio.charset.StandardCharsets;
 import java.util.Objects;
 
@@ -25,9 +26,15 @@ public final class MetricsApi {
 
     public void register(Router router) {
         // Reuse the existing overview permission rather than silently broadening the RBAC catalog in this pass.
-        router.get("/metrics", ApiSecurity.permission(auth, "admin.overview", request -> GatewayResponse.of(
-                200, "text/plain; version=0.0.4; charset=utf-8",
-                exposition().getBytes(StandardCharsets.UTF_8))));
+        router.get(
+                "/metrics",
+                ApiSecurity.permission(
+                        auth,
+                        "admin.overview",
+                        request -> GatewayResponse.of(
+                                200,
+                                "text/plain; version=0.0.4; charset=utf-8",
+                                exposition().getBytes(StandardCharsets.UTF_8))));
     }
 
     String exposition() {

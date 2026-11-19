@@ -18,5 +18,4 @@ public record LocalPromptRecord(
         String ownerId,
         long createdAt,
         long updatedAt,
-        long version) {
-}
+        long version) {}

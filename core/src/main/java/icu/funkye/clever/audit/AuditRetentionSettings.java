@@ -17,8 +17,8 @@ public record AuditRetentionSettings(
     private static final Duration MIN_INTERVAL = Duration.ofSeconds(1);
     private static final Duration MAX_INTERVAL = Duration.ofDays(1);
 
-    public AuditRetentionSettings(boolean enabled, Duration retention, Duration interval,
-                                  int batchSize, int maxBatchesPerRun) {
+    public AuditRetentionSettings(
+            boolean enabled, Duration retention, Duration interval, int batchSize, int maxBatchesPerRun) {
         this(enabled, retention, interval, batchSize, maxBatchesPerRun, null);
     }
 
@@ -47,7 +47,7 @@ public record AuditRetentionSettings(
     }
 
     public static AuditRetentionSettings fromSystem() {
-        return from(System.getenv());
+        return from(icu.funkye.clever.config.RuntimeSettings.getenv());
     }
 
     static AuditRetentionSettings from(Map<String, String> env) {
@@ -62,8 +62,13 @@ public record AuditRetentionSettings(
         int batchSize = integer(env, "CLEVER_AUDIT_RETENTION_BATCH_SIZE", 500);
         int maxBatches = integer(env, "CLEVER_AUDIT_RETENTION_MAX_BATCHES", 20);
         String requiredArchiveDestination = nonBlank(env.get("CLEVER_AUDIT_RETENTION_REQUIRED_ARCHIVE_DESTINATION"));
-        return new AuditRetentionSettings(true, Duration.ofDays(days), Duration.ofSeconds(intervalSeconds),
-                batchSize, maxBatches, requiredArchiveDestination);
+        return new AuditRetentionSettings(
+                true,
+                Duration.ofDays(days),
+                Duration.ofSeconds(intervalSeconds),
+                batchSize,
+                maxBatches,
+                requiredArchiveDestination);
     }
 
     public static AuditRetentionSettings disabled() {

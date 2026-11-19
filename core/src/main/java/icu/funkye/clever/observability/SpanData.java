@@ -40,8 +40,19 @@ public record SpanData(
             long endTimeUnixNano,
             Map<String, Object> attributes,
             boolean error) {
-        this(traceId, spanId, parentSpanId, traceState, name, kind, startTimeUnixNano, endTimeUnixNano,
-                attributes, List.of(), List.of(), error);
+        this(
+                traceId,
+                spanId,
+                parentSpanId,
+                traceState,
+                name,
+                kind,
+                startTimeUnixNano,
+                endTimeUnixNano,
+                attributes,
+                List.of(),
+                List.of(),
+                error);
     }
 
     public SpanData {
@@ -126,12 +137,23 @@ public record SpanData(
 
     private static boolean isSensitiveKey(String key) {
         String lower = key.toLowerCase(Locale.ROOT);
-        return lower.contains("authorization") || lower.contains("cookie") || lower.contains("password")
-                || lower.contains("secret") || lower.contains("token") || lower.contains("credential")
-                || lower.contains("api_key") || lower.contains("apikey") || lower.contains("request.body")
-                || lower.contains("response.body") || lower.contains("query") || lower.contains("url")
-                || lower.contains("uri") || lower.equals("user.id") || lower.startsWith("enduser.")
-                || lower.equals("gateway.id") || lower.equals("task.id");
+        return lower.contains("authorization")
+                || lower.contains("cookie")
+                || lower.contains("password")
+                || lower.contains("secret")
+                || lower.contains("token")
+                || lower.contains("credential")
+                || lower.contains("api_key")
+                || lower.contains("apikey")
+                || lower.contains("request.body")
+                || lower.contains("response.body")
+                || lower.contains("query")
+                || lower.contains("url")
+                || lower.contains("uri")
+                || lower.equals("user.id")
+                || lower.startsWith("enduser.")
+                || lower.equals("gateway.id")
+                || lower.equals("task.id");
     }
 
     private static String bounded(String value, int maxLength) {

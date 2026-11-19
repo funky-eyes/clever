@@ -23,8 +23,16 @@ public final class OtlpHttpTraceExporter implements TraceSpanExporter {
     private static final System.Logger LOG = System.getLogger(OtlpHttpTraceExporter.class.getName());
     private static final int MAX_ATTEMPTS = 3;
     private static final SpanData SHUTDOWN_MARKER = new SpanData(
-            "11111111111111111111111111111111", "1111111111111111", null, null,
-            "__shutdown__", TelemetryTracer.SPAN_KIND_INTERNAL, 1L, 1L, Map.of(), false);
+            "11111111111111111111111111111111",
+            "1111111111111111",
+            null,
+            null,
+            "__shutdown__",
+            TelemetryTracer.SPAN_KIND_INTERNAL,
+            1L,
+            1L,
+            Map.of(),
+            false);
 
     private final TelemetrySettings settings;
     private final PlatformRuntimeMetrics metrics;
@@ -34,20 +42,25 @@ public final class OtlpHttpTraceExporter implements TraceSpanExporter {
     private volatile boolean closed;
 
     public OtlpHttpTraceExporter(TelemetrySettings settings, PlatformRuntimeMetrics metrics) {
-        this(settings, metrics, HttpClient.newBuilder()
-                .connectTimeout(settings.exportTimeout())
-                .version(HttpClient.Version.HTTP_2)
-                .followRedirects(HttpClient.Redirect.NEVER)
-                .build(), true);
+        this(
+                settings,
+                metrics,
+                HttpClient.newBuilder()
+                        .connectTimeout(settings.exportTimeout())
+                        .version(HttpClient.Version.HTTP_2)
+                        .followRedirects(HttpClient.Redirect.NEVER)
+                        .build(),
+                true);
     }
 
-    OtlpHttpTraceExporter(TelemetrySettings settings, PlatformRuntimeMetrics metrics, HttpClient client,
-                          boolean startWorker) {
+    OtlpHttpTraceExporter(
+            TelemetrySettings settings, PlatformRuntimeMetrics metrics, HttpClient client, boolean startWorker) {
         this.settings = Objects.requireNonNull(settings, "settings");
         this.metrics = Objects.requireNonNull(metrics, "metrics");
         this.client = Objects.requireNonNull(client, "client");
         this.queue = new ArrayBlockingQueue<>(settings.queueCapacity());
-        this.worker = Thread.ofPlatform().daemon(true).name("clever-otlp-traces").unstarted(this::runLoop);
+        this.worker =
+                Thread.ofPlatform().daemon(true).name("clever-otlp-traces").unstarted(this::runLoop);
         if (startWorker) worker.start();
     }
 
@@ -89,7 +102,9 @@ public final class OtlpHttpTraceExporter implements TraceSpanExporter {
         if (uncompressed.length > settings.maxRequestBytes()) {
             if (spans.size() == 1) {
                 metrics.telemetrySpansDropped(1);
-                LOG.log(System.Logger.Level.WARNING, "Dropping an OTLP span whose encoded batch exceeds the configured request-size limit");
+                LOG.log(
+                        System.Logger.Level.WARNING,
+                        "Dropping an OTLP span whose encoded batch exceeds the configured request-size limit");
                 return;
             }
             int middle = spans.size() / 2;
@@ -111,10 +126,15 @@ public final class OtlpHttpTraceExporter implements TraceSpanExporter {
                         .timeout(settings.exportTimeout())
                         .header("content-type", "application/json")
                         .header("accept", "application/json")
-                        .header("user-agent", "Clever-OTLP-Exporter/0.3 Java/" + Runtime.version().feature());
+                        .header(
+                                "user-agent",
+                                "Clever-OTLP-Exporter/0.3 Java/"
+                                        + Runtime.version().feature());
                 if (settings.gzip()) requestBuilder.header("content-encoding", "gzip");
                 settings.headers().forEach(requestBuilder::header);
-                HttpRequest request = requestBuilder.POST(HttpRequest.BodyPublishers.ofByteArray(payload)).build();
+                HttpRequest request = requestBuilder
+                        .POST(HttpRequest.BodyPublishers.ofByteArray(payload))
+                        .build();
                 HttpResponse<InputStream> response = client.send(request, HttpResponse.BodyHandlers.ofInputStream());
                 byte[] responseBody;
                 try (InputStream body = response.body()) {
@@ -128,11 +148,15 @@ public final class OtlpHttpTraceExporter implements TraceSpanExporter {
                 }
                 if (!retryable(status) || attempt == MAX_ATTEMPTS) {
                     metrics.telemetryExportFailed();
-                    LOG.log(System.Logger.Level.WARNING, "OTLP trace export failed with HTTP {0}: {1}",
-                            status, boundedBody(responseBody));
+                    LOG.log(
+                            System.Logger.Level.WARNING,
+                            "OTLP trace export failed with HTTP {0}: {1}",
+                            status,
+                            boundedBody(responseBody));
                     return;
                 }
-                sleepBeforeRetry(attempt, response.headers().firstValue("retry-after").orElse(null));
+                sleepBeforeRetry(
+                        attempt, response.headers().firstValue("retry-after").orElse(null));
             } catch (ResponseTooLargeException oversized) {
                 metrics.telemetryExportFailed();
                 LOG.log(System.Logger.Level.WARNING, "OTLP trace response exceeded the configured size limit");
@@ -160,8 +184,10 @@ public final class OtlpHttpTraceExporter implements TraceSpanExporter {
 
     static String encodeJson(String serviceName, List<SpanData> spans) {
         StringBuilder out = new StringBuilder(Math.max(512, spans.size() * 512));
-        out.append("{\"resourceSpans\":[{\"resource\":{\"attributes\":[{\"key\":\"service.name\",\"value\":{\"stringValue\":\"")
-                .append(json(serviceName)).append("\"}}]},\"scopeSpans\":[{\"scope\":{\"name\":\"icu.funkye.clever\"},\"spans\":[");
+        out.append(
+                        "{\"resourceSpans\":[{\"resource\":{\"attributes\":[{\"key\":\"service.name\",\"value\":{\"stringValue\":\"")
+                .append(json(serviceName))
+                .append("\"}}]},\"scopeSpans\":[{\"scope\":{\"name\":\"icu.funkye.clever\"},\"spans\":[");
         for (int i = 0; i < spans.size(); i++) {
             if (i > 0) out.append(',');
             appendSpan(out, spans.get(i));
@@ -170,13 +196,24 @@ public final class OtlpHttpTraceExporter implements TraceSpanExporter {
     }
 
     private static void appendSpan(StringBuilder out, SpanData span) {
-        out.append("{\"traceId\":\"").append(span.traceId())
-                .append("\",\"spanId\":\"").append(span.spanId()).append('"');
-        if (span.parentSpanId() != null) out.append(",\"parentSpanId\":\"").append(span.parentSpanId()).append('"');
-        if (span.traceState() != null) out.append(",\"traceState\":\"").append(json(span.traceState())).append('"');
-        out.append(",\"name\":\"").append(json(span.name())).append("\",\"kind\":").append(span.kind())
-                .append(",\"startTimeUnixNano\":\"").append(span.startTimeUnixNano())
-                .append("\",\"endTimeUnixNano\":\"").append(span.endTimeUnixNano()).append('"');
+        out.append("{\"traceId\":\"")
+                .append(span.traceId())
+                .append("\",\"spanId\":\"")
+                .append(span.spanId())
+                .append('"');
+        if (span.parentSpanId() != null)
+            out.append(",\"parentSpanId\":\"").append(span.parentSpanId()).append('"');
+        if (span.traceState() != null)
+            out.append(",\"traceState\":\"").append(json(span.traceState())).append('"');
+        out.append(",\"name\":\"")
+                .append(json(span.name()))
+                .append("\",\"kind\":")
+                .append(span.kind())
+                .append(",\"startTimeUnixNano\":\"")
+                .append(span.startTimeUnixNano())
+                .append("\",\"endTimeUnixNano\":\"")
+                .append(span.endTimeUnixNano())
+                .append('"');
         if (!span.attributes().isEmpty()) {
             out.append(',');
             appendAttributes(out, span.attributes());
@@ -186,8 +223,11 @@ public final class OtlpHttpTraceExporter implements TraceSpanExporter {
             for (int i = 0; i < span.events().size(); i++) {
                 if (i > 0) out.append(',');
                 SpanEvent event = span.events().get(i);
-                out.append("{\"timeUnixNano\":\"").append(event.timeUnixNano())
-                        .append("\",\"name\":\"").append(json(event.name())).append('"');
+                out.append("{\"timeUnixNano\":\"")
+                        .append(event.timeUnixNano())
+                        .append("\",\"name\":\"")
+                        .append(json(event.name()))
+                        .append('"');
                 if (!event.attributes().isEmpty()) {
                     out.append(',');
                     appendAttributes(out, event.attributes());
@@ -201,10 +241,15 @@ public final class OtlpHttpTraceExporter implements TraceSpanExporter {
             for (int i = 0; i < span.links().size(); i++) {
                 if (i > 0) out.append(',');
                 SpanLink link = span.links().get(i);
-                out.append("{\"traceId\":\"").append(link.traceId())
-                        .append("\",\"spanId\":\"").append(link.spanId()).append('"');
+                out.append("{\"traceId\":\"")
+                        .append(link.traceId())
+                        .append("\",\"spanId\":\"")
+                        .append(link.spanId())
+                        .append('"');
                 if (link.traceState() != null) {
-                    out.append(",\"traceState\":\"").append(json(link.traceState())).append('"');
+                    out.append(",\"traceState\":\"")
+                            .append(json(link.traceState()))
+                            .append('"');
                 }
                 if (link.flags() != 0) out.append(",\"flags\":").append(link.flags());
                 if (!link.attributes().isEmpty()) {
@@ -232,10 +277,13 @@ public final class OtlpHttpTraceExporter implements TraceSpanExporter {
     }
 
     private static void appendAnyValue(StringBuilder out, Object value) {
-        if (value instanceof String text) out.append("\"stringValue\":\"").append(json(text)).append('"');
+        if (value instanceof String text)
+            out.append("\"stringValue\":\"").append(json(text)).append('"');
         else if (value instanceof Boolean bool) out.append("\"boolValue\":").append(bool);
-        else if (value instanceof Float || value instanceof Double) out.append("\"doubleValue\":").append(value);
-        else if (value instanceof Number number) out.append("\"intValue\":\"").append(number.longValue()).append('"');
+        else if (value instanceof Float || value instanceof Double)
+            out.append("\"doubleValue\":").append(value);
+        else if (value instanceof Number number)
+            out.append("\"intValue\":\"").append(number.longValue()).append('"');
         else out.append("\"stringValue\":\"\"");
     }
 
@@ -280,8 +328,11 @@ public final class OtlpHttpTraceExporter implements TraceSpanExporter {
             return seconds < 0 ? -1 : Math.min(30_000L, Math.multiplyExact(seconds, 1000L));
         } catch (ArithmeticException | NumberFormatException ignored) {
             try {
-                long millis = Duration.between(java.time.Instant.now(),
-                        ZonedDateTime.parse(text, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant()).toMillis();
+                long millis = Duration.between(
+                                java.time.Instant.now(),
+                                ZonedDateTime.parse(text, DateTimeFormatter.RFC_1123_DATE_TIME)
+                                        .toInstant())
+                        .toMillis();
                 return Math.max(0L, Math.min(30_000L, millis));
             } catch (RuntimeException invalidDate) {
                 return -1;
@@ -293,7 +344,7 @@ public final class OtlpHttpTraceExporter implements TraceSpanExporter {
         ByteArrayOutputStream out = new ByteArrayOutputStream(Math.min(maxBytes, 4096));
         byte[] buffer = new byte[4096];
         int total = 0;
-        for (int read; (read = input.read(buffer)) >= 0;) {
+        for (int read; (read = input.read(buffer)) >= 0; ) {
             total += read;
             if (total > maxBytes) throw new ResponseTooLargeException();
             out.write(buffer, 0, read);
@@ -313,13 +364,15 @@ public final class OtlpHttpTraceExporter implements TraceSpanExporter {
 
     private static String boundedBody(byte[] body) {
         if (body == null || body.length == 0) return "<empty>";
-        String value = new String(body, StandardCharsets.UTF_8).replace('\n', ' ').replace('\r', ' ');
+        String value =
+                new String(body, StandardCharsets.UTF_8).replace('\n', ' ').replace('\r', ' ');
         return value.length() <= 512 ? value : value.substring(0, 512);
     }
 
     private static String safeMessage(Throwable failure) {
         String message = failure.getMessage();
-        return message == null || message.isBlank() ? failure.getClass().getSimpleName()
+        return message == null || message.isBlank()
+                ? failure.getClass().getSimpleName()
                 : (message.length() <= 512 ? message : message.substring(0, 512));
     }
 
@@ -333,7 +386,10 @@ public final class OtlpHttpTraceExporter implements TraceSpanExporter {
         queue.offer(SHUTDOWN_MARKER);
         if (Thread.currentThread() == worker || !worker.isAlive()) return;
         try {
-            worker.join(Math.min(10_000L, settings.exportTimeout().toMillis() + settings.flushInterval().toMillis()));
+            worker.join(Math.min(
+                    10_000L,
+                    settings.exportTimeout().toMillis()
+                            + settings.flushInterval().toMillis()));
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
         }

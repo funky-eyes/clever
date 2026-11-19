@@ -1,10 +1,11 @@
 package icu.funkye.clever.security;
 
-import static org.assertj.core.api.Assertions.assertThat;
+import org.junit.jupiter.api.Test;
 
 import java.util.List;
 import java.util.Set;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
 
 class StaticUrlReputationLengthBoundaryTest {
     private static final int MAX_URL_CODEPOINTS = 16_384;

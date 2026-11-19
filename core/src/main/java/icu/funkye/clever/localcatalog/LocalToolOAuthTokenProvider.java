@@ -5,6 +5,7 @@ import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.mcp.McpServiceException;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.upstream.OAuthTokenEndpointClient;
+
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Duration;
@@ -38,8 +39,8 @@ public final class LocalToolOAuthTokenProvider {
         this(endpoint, refreshSkew, PlatformRuntimeMetrics.disabled());
     }
 
-    public LocalToolOAuthTokenProvider(OAuthTokenEndpointClient endpoint, Duration refreshSkew,
-                                       PlatformRuntimeMetrics metrics) {
+    public LocalToolOAuthTokenProvider(
+            OAuthTokenEndpointClient endpoint, Duration refreshSkew, PlatformRuntimeMetrics metrics) {
         this.endpoint = java.util.Objects.requireNonNull(endpoint, "endpoint");
         this.refreshSkew = java.util.Objects.requireNonNull(refreshSkew, "refreshSkew");
         this.metrics = java.util.Objects.requireNonNull(metrics, "metrics");
@@ -78,14 +79,19 @@ public final class LocalToolOAuthTokenProvider {
             try {
                 OAuthTokenEndpointClient.Response response = endpoint.request(config, fields);
                 if (!response.success()) {
-                    String error = response.body() != null && response.body().path("error").isTextual()
-                            ? response.body().path("error").asText() : null;
-                    throw new McpServiceException(-32001, "OAuth client_credentials failed with HTTP " + response.status()
-                            + (error == null || error.isBlank() ? "" : " (" + sanitize(error) + ")"));
+                    String error = response.body() != null
+                                    && response.body().path("error").isTextual()
+                            ? response.body().path("error").asText()
+                            : null;
+                    throw new McpServiceException(
+                            -32001,
+                            "OAuth client_credentials failed with HTTP " + response.status()
+                                    + (error == null || error.isBlank() ? "" : " (" + sanitize(error) + ")"));
                 }
                 JsonNode body = response.body();
                 String accessToken = requiredText(body, "access_token", "OAuth token endpoint omitted access_token");
-                if (accessToken.length() > MAX_TOKEN_CHARS) throw new McpServiceException(-32001, "OAuth access_token exceeds maximum supported length");
+                if (accessToken.length() > MAX_TOKEN_CHARS)
+                    throw new McpServiceException(-32001, "OAuth access_token exceeds maximum supported length");
                 String tokenType = optionalText(body, "token_type");
                 if (tokenType != null && !"bearer".equalsIgnoreCase(tokenType)) {
                     throw new McpServiceException(-32001, "OAuth token endpoint returned unsupported token_type");
@@ -122,11 +128,12 @@ public final class LocalToolOAuthTokenProvider {
     }
 
     private static void validateConfig(JsonNode config) throws McpServiceException {
-        if (config == null || !config.isObject()) throw new McpServiceException(-32603, "OAuth client_credentials is not configured");
+        if (config == null || !config.isObject())
+            throw new McpServiceException(-32603, "OAuth client_credentials is not configured");
         if (config.path("_clever_token_url_requires_trust").asBoolean(false)
                 && !config.path("trust_token_url").asBoolean(false)) {
-            throw new McpServiceException(-32603,
-                    "OAuth client_credentials token_url requires explicit operator trust");
+            throw new McpServiceException(
+                    -32603, "OAuth client_credentials token_url requires explicit operator trust");
         }
         requiredText(config, "token_url", "OAuth token_url is required");
         requiredText(config, "client_id", "OAuth client_id is required");
@@ -146,12 +153,19 @@ public final class LocalToolOAuthTokenProvider {
         long seconds;
         if (value.isIntegralNumber()) seconds = value.longValue();
         else if (value.isTextual() && value.asText().matches("[0-9]+")) {
-            try { seconds = Long.parseLong(value.asText()); }
-            catch (NumberFormatException e) { throw new McpServiceException(-32001, "OAuth expires_in is invalid"); }
+            try {
+                seconds = Long.parseLong(value.asText());
+            } catch (NumberFormatException e) {
+                throw new McpServiceException(-32001, "OAuth expires_in is invalid");
+            }
         } else throw new McpServiceException(-32001, "OAuth expires_in must be a non-negative integer");
-        if (seconds < 0 || seconds > 10L * 365 * 24 * 60 * 60) throw new McpServiceException(-32001, "OAuth expires_in is outside the supported range");
-        try { return Math.addExact(now, seconds); }
-        catch (ArithmeticException e) { throw new McpServiceException(-32001, "OAuth expires_in overflow"); }
+        if (seconds < 0 || seconds > 10L * 365 * 24 * 60 * 60)
+            throw new McpServiceException(-32001, "OAuth expires_in is outside the supported range");
+        try {
+            return Math.addExact(now, seconds);
+        } catch (ArithmeticException e) {
+            throw new McpServiceException(-32001, "OAuth expires_in overflow");
+        }
     }
 
     private static String scopes(JsonNode value) throws McpServiceException {
@@ -168,7 +182,8 @@ public final class LocalToolOAuthTokenProvider {
         if (!value.isArray()) throw new McpServiceException(-32603, "OAuth " + field + " must be a string or array");
         ArrayList<String> result = new ArrayList<>();
         for (JsonNode item : value) {
-            if (!item.isTextual() || item.asText().isBlank()) throw new McpServiceException(-32603, "OAuth " + field + " must contain strings");
+            if (!item.isTextual() || item.asText().isBlank())
+                throw new McpServiceException(-32603, "OAuth " + field + " must contain strings");
             result.add(item.asText().trim());
         }
         return List.copyOf(result);
@@ -176,7 +191,8 @@ public final class LocalToolOAuthTokenProvider {
 
     private static String requiredText(JsonNode node, String field, String message) throws McpServiceException {
         JsonNode value = node == null ? null : node.get(field);
-        if (value == null || !value.isTextual() || value.asText().isBlank()) throw new McpServiceException(-32603, message);
+        if (value == null || !value.isTextual() || value.asText().isBlank())
+            throw new McpServiceException(-32603, message);
         return value.asText().trim();
     }
 
@@ -190,7 +206,8 @@ public final class LocalToolOAuthTokenProvider {
 
     private static String fingerprint(JsonNode config) {
         try {
-            byte[] digest = MessageDigest.getInstance("SHA-256").digest(config.toString().getBytes(StandardCharsets.UTF_8));
+            byte[] digest = MessageDigest.getInstance("SHA-256")
+                    .digest(config.toString().getBytes(StandardCharsets.UTF_8));
             StringBuilder out = new StringBuilder(digest.length * 2);
             for (byte b : digest) out.append(String.format(Locale.ROOT, "%02x", b & 0xff));
             return out.toString();
@@ -204,5 +221,5 @@ public final class LocalToolOAuthTokenProvider {
         return compact.length() > 80 ? compact.substring(0, 80) : compact;
     }
 
-    private record CachedToken(String accessToken, long expiresAt) { }
+    private record CachedToken(String accessToken, long expiresAt) {}
 }

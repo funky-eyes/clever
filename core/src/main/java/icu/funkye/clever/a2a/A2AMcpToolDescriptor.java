@@ -11,7 +11,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 public final class A2AMcpToolDescriptor {
     private static final ObjectMapper JSON = new ObjectMapper();
 
-    private A2AMcpToolDescriptor() { }
+    private A2AMcpToolDescriptor() {}
 
     public static ObjectNode describe(A2AAgentRecord agent) {
         ObjectNode node = JSON.createObjectNode();
@@ -21,7 +21,9 @@ public final class A2AMcpToolDescriptor {
         ObjectNode schema = node.putObject("inputSchema");
         schema.put("type", "object");
         ObjectNode properties = schema.putObject("properties");
-        properties.putObject("method").put("type", "string")
+        properties
+                .putObject("method")
+                .put("type", "string")
                 .put("description", "A2A JSON-RPC method, for example SendMessage or GetTask");
         // JSON-RPC 2.0 permits positional arrays as well as named objects.
         properties.putObject("params").putArray("type").add("object").add("array");

@@ -1,6 +1,7 @@
 package icu.funkye.clever.servers;
 
 import icu.funkye.clever.registry.Visibility;
+
 import java.util.Objects;
 
 /**

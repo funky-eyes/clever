@@ -1,14 +1,15 @@
 package icu.funkye.clever.grpc;
 
-import static org.assertj.core.api.Assertions.assertThat;
-
 import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.servers.ServerRecord;
 import icu.funkye.clever.servers.ServerStore;
+import org.junit.jupiter.api.Test;
+
 import java.lang.reflect.Proxy;
 import java.util.List;
 import java.util.Set;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
 
 class GrpcManagementAssociationTest {
     @Test
@@ -23,9 +24,7 @@ class GrpcManagementAssociationTest {
 
     private static ServerStore serverStore(List<ServerRecord> values) {
         return (ServerStore) Proxy.newProxyInstance(
-                ServerStore.class.getClassLoader(),
-                new Class<?>[] {ServerStore.class},
-                (proxy, method, args) -> {
+                ServerStore.class.getClassLoader(), new Class<?>[] {ServerStore.class}, (proxy, method, args) -> {
                     if ("list".equals(method.getName())) return values;
                     throw new UnsupportedOperationException(method.getName());
                 });
@@ -33,9 +32,22 @@ class GrpcManagementAssociationTest {
 
     private static ServerRecord server(String id, Set<String> grpcIds) {
         return new ServerRecord(
-                id, id, null, null, List.of(), true,
-                Visibility.PUBLIC, null, null,
-                Set.of(), Set.of(), Set.of(), Set.of(), grpcIds,
-                1L, 1L, 0L);
+                id,
+                id,
+                null,
+                null,
+                List.of(),
+                true,
+                Visibility.PUBLIC,
+                null,
+                null,
+                Set.of(),
+                Set.of(),
+                Set.of(),
+                Set.of(),
+                grpcIds,
+                1L,
+                1L,
+                0L);
     }
 }

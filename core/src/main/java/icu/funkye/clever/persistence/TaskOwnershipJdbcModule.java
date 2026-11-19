@@ -1,6 +1,7 @@
 package icu.funkye.clever.persistence;
 
 import icu.funkye.clever.tasks.TaskBinding;
+
 import java.sql.Connection;
 import java.sql.DatabaseMetaData;
 import java.sql.PreparedStatement;
@@ -12,12 +13,15 @@ import java.util.Locale;
 
 /** Durable task ownership schema isolated from the legacy core bootstrap DDL. */
 public final class TaskOwnershipJdbcModule implements JdbcMigrationModule {
-    @Override public String id() { return "task-ownership"; }
+    @Override
+    public String id() {
+        return "task-ownership";
+    }
 
     @Override
     public List<JdbcMigration> migrations(DatabaseDialect dialect) {
-        return List.of(new JdbcMigration(1, "bind asynchronous tasks to workload identity",
-                TaskOwnershipJdbcModule::addWorkloadOwnership));
+        return List.of(new JdbcMigration(
+                1, "bind asynchronous tasks to workload identity", TaskOwnershipJdbcModule::addWorkloadOwnership));
     }
 
     private static void addWorkloadOwnership(Connection connection) throws SQLException {

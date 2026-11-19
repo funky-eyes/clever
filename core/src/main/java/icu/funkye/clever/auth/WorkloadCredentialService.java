@@ -29,9 +29,10 @@ public final class WorkloadCredentialService {
     }
 
     public IssuedCredential issue(String workloadId, String name, Duration ttl, long nowEpochSecond) throws Exception {
-        if (ttl == null || ttl.isZero() || ttl.isNegative()) throw new IllegalArgumentException("credential ttl must be positive");
-        WorkloadRecord workload = workloads.get(workloadId)
-                .orElseThrow(() -> new IllegalArgumentException("workload not found"));
+        if (ttl == null || ttl.isZero() || ttl.isNegative())
+            throw new IllegalArgumentException("credential ttl must be positive");
+        WorkloadRecord workload =
+                workloads.get(workloadId).orElseThrow(() -> new IllegalArgumentException("workload not found"));
         if (!workload.enabled()) throw new IllegalArgumentException("workload is disabled");
         String credentialName = required(name, "credential name");
         long expiresAt;
@@ -59,19 +60,22 @@ public final class WorkloadCredentialService {
         try {
             record = credentials.find(parsed.id()).orElse(null);
         } catch (Exception e) {
-            throw new AuthenticationException("Workload credential catalog unavailable");
+            throw new AuthenticationStoreUnavailableException("Workload credential catalog unavailable");
         }
-        if (record == null || !constantTimeHash(record.secretHash(), presentedHash) || !record.activeAt(nowEpochSecond)) {
+        if (record == null
+                || !constantTimeHash(record.secretHash(), presentedHash)
+                || !record.activeAt(nowEpochSecond)) {
             throw new AuthenticationException("Invalid workload credential");
         }
         try {
             WorkloadRecord workload = workloads.get(record.workloadId()).orElse(null);
-            if (workload == null || !workload.enabled()) throw new AuthenticationException("Invalid workload credential");
+            if (workload == null || !workload.enabled())
+                throw new AuthenticationException("Invalid workload credential");
             return workload;
         } catch (AuthenticationException e) {
             throw e;
         } catch (Exception e) {
-            throw new AuthenticationException("Workload identity catalog unavailable");
+            throw new AuthenticationStoreUnavailableException("Workload identity catalog unavailable");
         }
     }
 
@@ -88,7 +92,8 @@ public final class WorkloadCredentialService {
             throw new AuthenticationException("Invalid workload credential");
         }
         int separator = token.indexOf('.', TOKEN_PREFIX.length());
-        if (separator < 0 || separator == token.length() - 1) throw new AuthenticationException("Invalid workload credential");
+        if (separator < 0 || separator == token.length() - 1)
+            throw new AuthenticationException("Invalid workload credential");
         String id = token.substring(TOKEN_PREFIX.length(), separator);
         String encodedSecret = token.substring(separator + 1);
         if (id.isBlank() || id.length() > 64 || encodedSecret.length() > 64) {
@@ -97,7 +102,10 @@ public final class WorkloadCredentialService {
         try {
             byte[] secret = Base64.getUrlDecoder().decode(encodedSecret);
             if (secret.length != SECRET_BYTES
-                    || !Base64.getUrlEncoder().withoutPadding().encodeToString(secret).equals(encodedSecret)) {
+                    || !Base64.getUrlEncoder()
+                            .withoutPadding()
+                            .encodeToString(secret)
+                            .equals(encodedSecret)) {
                 throw new AuthenticationException("Invalid workload credential");
             }
             return new ParsedToken(id, secret);
@@ -139,7 +147,13 @@ public final class WorkloadCredentialService {
     /** Non-secret management projection. */
     public record Metadata(String id, String workloadId, String name, long issuedAt, long expiresAt, Long revokedAt) {
         static Metadata from(WorkloadCredentialRecord record) {
-            return new Metadata(record.id(), record.workloadId(), record.name(), record.issuedAt(), record.expiresAt(), record.revokedAt());
+            return new Metadata(
+                    record.id(),
+                    record.workloadId(),
+                    record.name(),
+                    record.issuedAt(),
+                    record.expiresAt(),
+                    record.revokedAt());
         }
     }
 }

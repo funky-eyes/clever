@@ -1,10 +1,11 @@
 package icu.funkye.clever.auth;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import org.junit.jupiter.api.Test;
 
 import java.util.Map;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class IdentityPropagationSettingsTest {
     @Test
@@ -29,12 +30,12 @@ class IdentityPropagationSettingsTest {
 
     @Test
     void rejectsUnknownOrAmbiguousValues() {
-        assertThatThrownBy(() -> IdentityPropagationSettings.fromEnvironment(Map.of(
-                IdentityPropagationSettings.MCP_META_ENV, "yes")))
+        assertThatThrownBy(() -> IdentityPropagationSettings.fromEnvironment(
+                        Map.of(IdentityPropagationSettings.MCP_META_ENV, "yes")))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining(IdentityPropagationSettings.MCP_META_ENV);
-        assertThatThrownBy(() -> IdentityPropagationSettings.fromEnvironment(Map.of(
-                IdentityPropagationSettings.HEADERS_ENV, "magic")))
+        assertThatThrownBy(() -> IdentityPropagationSettings.fromEnvironment(
+                        Map.of(IdentityPropagationSettings.HEADERS_ENV, "magic")))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining(IdentityPropagationSettings.HEADERS_ENV);
     }

@@ -28,7 +28,8 @@ public record RegisteredOAuthClient(
         responseTypes = List.copyOf(responseTypes == null ? List.of() : responseTypes);
         scopes = List.copyOf(scopes == null ? List.of() : scopes);
         tokenEndpointAuthMethod = tokenEndpointAuthMethod == null || tokenEndpointAuthMethod.isBlank()
-                ? "client_secret_basic" : tokenEndpointAuthMethod;
+                ? "client_secret_basic"
+                : tokenEndpointAuthMethod;
     }
 
     public boolean clientSecretExpired(long nowEpochSeconds) {

@@ -1,14 +1,15 @@
 package icu.funkye.clever.subscriptions;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
-
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
+import org.junit.jupiter.api.Test;
+
 import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.List;
 import java.util.Queue;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class NotificationOutboxDispatcherTest {
     @Test
@@ -16,8 +17,7 @@ class NotificationOutboxDispatcherTest {
         RecordingJournal journal = new RecordingJournal(result(0, 0));
         NotificationOutboxDispatcher dispatcher = new NotificationOutboxDispatcher(
                 journal,
-                new NotificationOutboxDispatcherSettings(
-                        Duration.ofNanos(500_000L), Duration.ofHours(1), 1, 1),
+                new NotificationOutboxDispatcherSettings(Duration.ofNanos(500_000L), Duration.ofHours(1), 1, 1),
                 PlatformRuntimeMetrics.disabled());
 
         dispatcher.start();
@@ -26,8 +26,7 @@ class NotificationOutboxDispatcherTest {
 
     @Test
     void drainsUntilPartialBatchThenStops() throws Exception {
-        RecordingJournal journal = new RecordingJournal(
-                result(3, 3), result(3, 3), result(1, 1), result(3, 3));
+        RecordingJournal journal = new RecordingJournal(result(3, 3), result(3, 3), result(1, 1), result(3, 3));
         PlatformRuntimeMetrics metrics = new PlatformRuntimeMetrics();
         NotificationOutboxDispatcher dispatcher = new NotificationOutboxDispatcher(
                 journal, new NotificationOutboxDispatcherSettings(Duration.ofSeconds(1), 3, 8), metrics);
@@ -36,15 +35,16 @@ class NotificationOutboxDispatcherTest {
         assertThat(journal.dispatchCalls).isEqualTo(3);
         String text = metrics.prometheus();
         assertThat(text).contains("clever_notification_outbox_dispatch_runs_total{outcome=\"drained\"} 1");
-        assertThat(text).doesNotContain("clever_notification_outbox_dispatch_runs_total{outcome=\"batch_budget_exhausted\"}");
+        assertThat(text)
+                .doesNotContain("clever_notification_outbox_dispatch_runs_total{outcome=\"batch_budget_exhausted\"}");
         assertThat(text).contains("clever_notification_outbox_dispatch_max_batches_per_run 8");
         dispatcher.close();
     }
 
     @Test
     void fullBacklogIsBoundedPerRun() throws Exception {
-        RecordingJournal journal = new RecordingJournal(
-                result(4, 4), result(4, 4), result(4, 4), result(4, 4), result(4, 4));
+        RecordingJournal journal =
+                new RecordingJournal(result(4, 4), result(4, 4), result(4, 4), result(4, 4), result(4, 4));
         PlatformRuntimeMetrics metrics = new PlatformRuntimeMetrics();
         NotificationOutboxDispatcher dispatcher = new NotificationOutboxDispatcher(
                 journal, new NotificationOutboxDispatcherSettings(Duration.ofSeconds(1), 4, 3), metrics);
@@ -52,10 +52,11 @@ class NotificationOutboxDispatcherTest {
         assertThat(dispatcher.runOnce()).isEqualTo(12);
         assertThat(journal.dispatchCalls).isEqualTo(3);
         String text = metrics.prometheus();
-        assertThat(text).contains(
-                "clever_notification_outbox_dispatch_runs_total{outcome=\"batch_budget_exhausted\"} 1");
-        assertThat(text).contains(
-                "clever_notification_outbox_dispatch_budget_exhaustions_total{composition=\"promoted_only\"} 1");
+        assertThat(text)
+                .contains("clever_notification_outbox_dispatch_runs_total{outcome=\"batch_budget_exhausted\"} 1");
+        assertThat(text)
+                .contains(
+                        "clever_notification_outbox_dispatch_budget_exhaustions_total{composition=\"promoted_only\"} 1");
         assertThat(text).doesNotContain("clever_notification_outbox_dispatch_runs_total{outcome=\"drained\"}");
         assertThat(text).contains("clever_notification_outbox_dispatch_max_batches_per_run 3");
         dispatcher.close();
@@ -66,9 +67,7 @@ class NotificationOutboxDispatcherTest {
         RecordingJournal journal = new RecordingJournal(result(5, 5));
         PlatformRuntimeMetrics metrics = new PlatformRuntimeMetrics();
         NotificationOutboxDispatcher dispatcher = new NotificationOutboxDispatcher(
-                journal,
-                new NotificationOutboxDispatcherSettings(Duration.ofSeconds(1), 4, 1),
-                metrics);
+                journal, new NotificationOutboxDispatcherSettings(Duration.ofSeconds(1), 4, 1), metrics);
 
         assertThatThrownBy(dispatcher::runOnce)
                 .isInstanceOf(IllegalStateException.class)
@@ -84,13 +83,11 @@ class NotificationOutboxDispatcherTest {
     @Test
     void safeCyclePublishesDispatchAndBacklogMetrics() {
         RecordingJournal journal = new RecordingJournal(result(2, 2), result(0, 0));
-        journal.status = new NotificationJournal.NotificationOutboxStatus(
-                3, 1, 7, System.currentTimeMillis() - 5_000L);
+        journal.status = new NotificationJournal.NotificationOutboxStatus(3, 1, 7, System.currentTimeMillis() - 5_000L);
         PlatformRuntimeMetrics metrics = new PlatformRuntimeMetrics();
         NotificationOutboxDispatcher dispatcher = new NotificationOutboxDispatcher(
                 journal,
-                new NotificationOutboxDispatcherSettings(
-                        Duration.ofSeconds(1), Duration.ofHours(1), 4, 1),
+                new NotificationOutboxDispatcherSettings(Duration.ofSeconds(1), Duration.ofHours(1), 4, 1),
                 metrics);
 
         dispatcher.runSafely();
@@ -115,13 +112,11 @@ class NotificationOutboxDispatcherTest {
     @Test
     void statusSamplingFailureLeavesLastGoodGaugeButMarksEvidenceStale() {
         RecordingJournal journal = new RecordingJournal(result(0, 0), result(0, 0));
-        journal.status = new NotificationJournal.NotificationOutboxStatus(
-                2, 0, 0, System.currentTimeMillis() - 1_000L);
+        journal.status = new NotificationJournal.NotificationOutboxStatus(2, 0, 0, System.currentTimeMillis() - 1_000L);
         PlatformRuntimeMetrics metrics = new PlatformRuntimeMetrics();
         NotificationOutboxDispatcher dispatcher = new NotificationOutboxDispatcher(
                 journal,
-                new NotificationOutboxDispatcherSettings(
-                        Duration.ofSeconds(1), Duration.ofNanos(1), 4, 1),
+                new NotificationOutboxDispatcherSettings(Duration.ofSeconds(1), Duration.ofNanos(1), 4, 1),
                 metrics);
 
         dispatcher.runSafely();
@@ -131,12 +126,11 @@ class NotificationOutboxDispatcherTest {
         String text = metrics.prometheus();
         assertThat(text).contains("clever_notification_outbox_ready 2");
         assertThat(text).contains("clever_notification_outbox_status_sample_failures_total 1");
-        assertThat(text).contains(
-                "clever_notification_outbox_status_sample_duration_seconds_count{outcome=\"success\"} 1");
-        assertThat(text).contains(
-                "clever_notification_outbox_status_sample_duration_seconds_count{outcome=\"failure\"} 1");
-        assertThat(text).doesNotContain(
-                "clever_notification_outbox_status_last_success_unixtime_seconds 0\n");
+        assertThat(text)
+                .contains("clever_notification_outbox_status_sample_duration_seconds_count{outcome=\"success\"} 1");
+        assertThat(text)
+                .contains("clever_notification_outbox_status_sample_duration_seconds_count{outcome=\"failure\"} 1");
+        assertThat(text).doesNotContain("clever_notification_outbox_status_last_success_unixtime_seconds 0\n");
         assertThat(journal.statusCalls).isEqualTo(2);
         dispatcher.close();
     }
@@ -150,32 +144,28 @@ class NotificationOutboxDispatcherTest {
         PlatformRuntimeMetrics metrics = new PlatformRuntimeMetrics();
         NotificationOutboxDispatcher dispatcher = new NotificationOutboxDispatcher(
                 journal,
-                new NotificationOutboxDispatcherSettings(
-                        Duration.ofSeconds(1), Duration.ofHours(1), 4, 1),
+                new NotificationOutboxDispatcherSettings(Duration.ofSeconds(1), Duration.ofHours(1), 4, 1),
                 metrics);
 
         dispatcher.runSafely();
 
         String text = metrics.prometheus();
-        assertThat(metricValue(
-                text,
-                "clever_notification_outbox_status_last_success_unixtime_seconds"))
+        assertThat(metricValue(text, "clever_notification_outbox_status_last_success_unixtime_seconds"))
                 .isEqualTo(observedAt / 1000.0d);
-        assertThat(metricValue(text, "clever_notification_outbox_oldest_age_seconds")).isEqualTo(5.0d);
-        assertThat(metricValue(text, "clever_notification_outbox_oldest_ready_age_seconds")).isEqualTo(5.0d);
+        assertThat(metricValue(text, "clever_notification_outbox_oldest_age_seconds"))
+                .isEqualTo(5.0d);
+        assertThat(metricValue(text, "clever_notification_outbox_oldest_ready_age_seconds"))
+                .isEqualTo(5.0d);
         dispatcher.close();
     }
 
     @Test
     void fencedBatchPublishesFenceTimingMetricsWithoutCountingIdleBatch() throws Exception {
-        RecordingJournal journal = new RecordingJournal(
-                fencedResult(2, 2, 1_000_000L, 2_000_000L),
-                result(0, 0));
+        RecordingJournal journal = new RecordingJournal(fencedResult(2, 2, 1_000_000L, 2_000_000L), result(0, 0));
         PlatformRuntimeMetrics metrics = new PlatformRuntimeMetrics();
         NotificationOutboxDispatcher dispatcher = new NotificationOutboxDispatcher(
                 journal,
-                new NotificationOutboxDispatcherSettings(
-                        Duration.ofSeconds(1), Duration.ofHours(1), 4, 1),
+                new NotificationOutboxDispatcherSettings(Duration.ofSeconds(1), Duration.ofHours(1), 4, 1),
                 metrics);
 
         assertThat(dispatcher.runOnce()).isEqualTo(2);
@@ -200,41 +190,39 @@ class NotificationOutboxDispatcherTest {
         PlatformRuntimeMetrics metrics = new PlatformRuntimeMetrics();
         NotificationOutboxDispatcher dispatcher = new NotificationOutboxDispatcher(
                 journal,
-                new NotificationOutboxDispatcherSettings(
-                        Duration.ofSeconds(1), Duration.ofHours(1), 4, 1),
+                new NotificationOutboxDispatcherSettings(Duration.ofSeconds(1), Duration.ofHours(1), 4, 1),
                 metrics);
 
         assertThat(dispatcher.runOnce()).isEqualTo(2);
         assertThat(dispatcher.runOnce()).isEqualTo(1);
 
         String text = metrics.prometheus();
-        assertThat(text).contains(
-                "clever_notification_outbox_publish_fence_phase_duration_seconds_count{phase=\"prepare\"} 1");
-        assertThat(text).contains(
-                "clever_notification_outbox_publish_fence_phase_duration_seconds_count{phase=\"journal_mutation\"} 1");
-        assertThat(text).contains(
-                "clever_notification_outbox_publish_fence_phase_duration_seconds_count{phase=\"finalize\"} 1");
+        assertThat(text)
+                .contains("clever_notification_outbox_publish_fence_phase_duration_seconds_count{phase=\"prepare\"} 1");
+        assertThat(text)
+                .contains(
+                        "clever_notification_outbox_publish_fence_phase_duration_seconds_count{phase=\"journal_mutation\"} 1");
+        assertThat(text)
+                .contains(
+                        "clever_notification_outbox_publish_fence_phase_duration_seconds_count{phase=\"finalize\"} 1");
         dispatcher.close();
     }
 
     @Test
     void fencedEmptyRaceIsCountedSeparatelyFromIdleEmpty() throws Exception {
-        RecordingJournal journal = new RecordingJournal(
-                fencedResult(0, 0, 1_000_000L, 2_000_000L),
-                result(0, 0));
+        RecordingJournal journal = new RecordingJournal(fencedResult(0, 0, 1_000_000L, 2_000_000L), result(0, 0));
         PlatformRuntimeMetrics metrics = new PlatformRuntimeMetrics();
         NotificationOutboxDispatcher dispatcher = new NotificationOutboxDispatcher(
                 journal,
-                new NotificationOutboxDispatcherSettings(
-                        Duration.ofSeconds(1), Duration.ofHours(1), 8, 1),
+                new NotificationOutboxDispatcherSettings(Duration.ofSeconds(1), Duration.ofHours(1), 8, 1),
                 metrics);
 
         assertThat(dispatcher.runOnce()).isZero();
         assertThat(dispatcher.runOnce()).isZero();
 
         String text = metrics.prometheus();
-        assertThat(text).contains(
-                "clever_notification_outbox_publish_fence_batch_occupancy_total{occupancy=\"empty\"} 1");
+        assertThat(text)
+                .contains("clever_notification_outbox_publish_fence_batch_occupancy_total{occupancy=\"empty\"} 1");
         assertThat(text).contains("clever_notification_outbox_dispatch_outside_fence_duration_seconds_count 1");
         assertThat(text).contains("clever_notification_outbox_publish_fence_batches_total 1");
         assertThat(text).contains("clever_notification_outbox_publish_fence_processed_rows_total 0");
@@ -254,16 +242,30 @@ class NotificationOutboxDispatcherTest {
                 return new NotificationOutboxStatus(0, 0, 0, null);
             }
 
-            @Override public long publish(NotificationEventDraft event) { return 0L; }
-            @Override public List<NotificationEvent> readAfter(long sequence, int limit) { return List.of(); }
-            @Override public long latestSequence() { return 0L; }
-            @Override public int deleteOlderThan(long createdAtExclusive) { return 0; }
+            @Override
+            public long publish(NotificationEventDraft event) {
+                return 0L;
+            }
+
+            @Override
+            public List<NotificationEvent> readAfter(long sequence, int limit) {
+                return List.of();
+            }
+
+            @Override
+            public long latestSequence() {
+                return 0L;
+            }
+
+            @Override
+            public int deleteOlderThan(long createdAtExclusive) {
+                return 0;
+            }
         };
         PlatformRuntimeMetrics metrics = new PlatformRuntimeMetrics();
         NotificationOutboxDispatcher dispatcher = new NotificationOutboxDispatcher(
                 failingJournal,
-                new NotificationOutboxDispatcherSettings(
-                        Duration.ofSeconds(1), Duration.ofHours(1), 4, 1),
+                new NotificationOutboxDispatcherSettings(Duration.ofSeconds(1), Duration.ofHours(1), 4, 1),
                 metrics);
 
         dispatcher.runSafely();
@@ -284,10 +286,25 @@ class NotificationOutboxDispatcherTest {
                 return calls++ == 0 ? 1 : 0;
             }
 
-            @Override public long publish(NotificationEventDraft event) { return 0L; }
-            @Override public List<NotificationEvent> readAfter(long sequence, int limit) { return List.of(); }
-            @Override public long latestSequence() { return 0L; }
-            @Override public int deleteOlderThan(long createdAtExclusive) { return 0; }
+            @Override
+            public long publish(NotificationEventDraft event) {
+                return 0L;
+            }
+
+            @Override
+            public List<NotificationEvent> readAfter(long sequence, int limit) {
+                return List.of();
+            }
+
+            @Override
+            public long latestSequence() {
+                return 0L;
+            }
+
+            @Override
+            public int deleteOlderThan(long createdAtExclusive) {
+                return 0;
+            }
         };
         NotificationOutboxDispatcher dispatcher = new NotificationOutboxDispatcher(
                 legacy, new NotificationOutboxDispatcherSettings(Duration.ofSeconds(1), 4, 4));
@@ -298,14 +315,10 @@ class NotificationOutboxDispatcherTest {
 
     @Test
     void poisonOnlyFullBatchDoesNotHideHealthyRowsBehindIt() throws Exception {
-        RecordingJournal journal = new RecordingJournal(
-                result(0, 4),
-                result(1, 1));
+        RecordingJournal journal = new RecordingJournal(result(0, 4), result(1, 1));
         PlatformRuntimeMetrics metrics = new PlatformRuntimeMetrics();
         NotificationOutboxDispatcher dispatcher = new NotificationOutboxDispatcher(
-                journal,
-                new NotificationOutboxDispatcherSettings(Duration.ofSeconds(1), 4, 4),
-                metrics);
+                journal, new NotificationOutboxDispatcherSettings(Duration.ofSeconds(1), 4, 4), metrics);
 
         assertThat(dispatcher.runOnce()).isEqualTo(1);
         assertThat(journal.dispatchCalls).isEqualTo(2);
@@ -317,49 +330,43 @@ class NotificationOutboxDispatcherTest {
 
     @Test
     void poisonOnlyFullBatchesReportPoisonBudgetExhaustion() throws Exception {
-        RecordingJournal journal = new RecordingJournal(
-                result(0, 4),
-                result(0, 4),
-                result(1, 1));
+        RecordingJournal journal = new RecordingJournal(result(0, 4), result(0, 4), result(1, 1));
         PlatformRuntimeMetrics metrics = new PlatformRuntimeMetrics();
         NotificationOutboxDispatcher dispatcher = new NotificationOutboxDispatcher(
-                journal,
-                new NotificationOutboxDispatcherSettings(Duration.ofSeconds(1), 4, 2),
-                metrics);
+                journal, new NotificationOutboxDispatcherSettings(Duration.ofSeconds(1), 4, 2), metrics);
 
         assertThat(dispatcher.runOnce()).isZero();
         assertThat(journal.dispatchCalls).isEqualTo(2);
         String text = metrics.prometheus();
-        assertThat(text).contains(
-                "clever_notification_outbox_dispatch_runs_total{outcome=\"batch_budget_exhausted\"} 1");
-        assertThat(text).contains(
-                "clever_notification_outbox_dispatch_budget_exhaustions_total{composition=\"poison_only\"} 1");
-        assertThat(text).doesNotContain(
-                "clever_notification_outbox_dispatch_budget_exhaustions_total{composition=\"promoted_only\"}");
+        assertThat(text)
+                .contains("clever_notification_outbox_dispatch_runs_total{outcome=\"batch_budget_exhausted\"} 1");
+        assertThat(text)
+                .contains(
+                        "clever_notification_outbox_dispatch_budget_exhaustions_total{composition=\"poison_only\"} 1");
+        assertThat(text)
+                .doesNotContain(
+                        "clever_notification_outbox_dispatch_budget_exhaustions_total{composition=\"promoted_only\"}");
         dispatcher.close();
     }
 
     @Test
     void mixedFullBatchesReportMixedBudgetExhaustion() throws Exception {
-        RecordingJournal journal = new RecordingJournal(
-                result(0, 4),
-                result(4, 4),
-                result(1, 1));
+        RecordingJournal journal = new RecordingJournal(result(0, 4), result(4, 4), result(1, 1));
         PlatformRuntimeMetrics metrics = new PlatformRuntimeMetrics();
         NotificationOutboxDispatcher dispatcher = new NotificationOutboxDispatcher(
-                journal,
-                new NotificationOutboxDispatcherSettings(Duration.ofSeconds(1), 4, 2),
-                metrics);
+                journal, new NotificationOutboxDispatcherSettings(Duration.ofSeconds(1), 4, 2), metrics);
 
         assertThat(dispatcher.runOnce()).isEqualTo(4);
         assertThat(journal.dispatchCalls).isEqualTo(2);
         String text = metrics.prometheus();
-        assertThat(text).contains(
-                "clever_notification_outbox_dispatch_budget_exhaustions_total{composition=\"mixed\"} 1");
-        assertThat(text).doesNotContain(
-                "clever_notification_outbox_dispatch_budget_exhaustions_total{composition=\"poison_only\"}");
-        assertThat(text).doesNotContain(
-                "clever_notification_outbox_dispatch_budget_exhaustions_total{composition=\"promoted_only\"}");
+        assertThat(text)
+                .contains("clever_notification_outbox_dispatch_budget_exhaustions_total{composition=\"mixed\"} 1");
+        assertThat(text)
+                .doesNotContain(
+                        "clever_notification_outbox_dispatch_budget_exhaustions_total{composition=\"poison_only\"}");
+        assertThat(text)
+                .doesNotContain(
+                        "clever_notification_outbox_dispatch_budget_exhaustions_total{composition=\"promoted_only\"}");
         dispatcher.close();
     }
 
@@ -371,24 +378,21 @@ class NotificationOutboxDispatcherTest {
         assertThat(legacy.publishFenceHoldNanos()).isZero();
         assertThat(legacy.publishFencePhaseTimingsAvailable()).isFalse();
 
-        NotificationJournal.NotificationOutboxDispatchResult legacyFence =
-                fencedResult(1, 1, 1L, 3L);
+        NotificationJournal.NotificationOutboxDispatchResult legacyFence = fencedResult(1, 1, 1L, 3L);
         assertThat(legacyFence.publishFencePhaseTimingsAvailable()).isFalse();
 
-        assertThatThrownBy(() -> new NotificationJournal.NotificationOutboxDispatchResult(
-                1, 1, false, 1L, 0L))
+        assertThatThrownBy(() -> new NotificationJournal.NotificationOutboxDispatchResult(1, 1, false, 1L, 0L))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("require an acquired fence");
-        assertThatThrownBy(() -> new NotificationJournal.NotificationOutboxDispatchResult(
-                1, 1, true, -1L, 0L))
+        assertThatThrownBy(() -> new NotificationJournal.NotificationOutboxDispatchResult(1, 1, true, -1L, 0L))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("non-negative");
-        assertThatThrownBy(() -> new NotificationJournal.NotificationOutboxDispatchResult(
-                1, 1, true, 0L, 2L, true, 1L, 1L, 1L))
+        assertThatThrownBy(() ->
+                        new NotificationJournal.NotificationOutboxDispatchResult(1, 1, true, 0L, 2L, true, 1L, 1L, 1L))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("must equal total hold time");
-        assertThatThrownBy(() -> new NotificationJournal.NotificationOutboxDispatchResult(
-                1, 1, true, 0L, 3L, false, 1L, 1L, 1L))
+        assertThatThrownBy(() ->
+                        new NotificationJournal.NotificationOutboxDispatchResult(1, 1, true, 0L, 3L, false, 1L, 1L, 1L))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("require phase timing availability");
     }
@@ -401,8 +405,7 @@ class NotificationOutboxDispatcherTest {
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> new NotificationOutboxDispatcherSettings(Duration.ofSeconds(1), 1, 0))
                 .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> new NotificationOutboxDispatcherSettings(
-                Duration.ofSeconds(1), Duration.ZERO, 1, 1))
+        assertThatThrownBy(() -> new NotificationOutboxDispatcherSettings(Duration.ofSeconds(1), Duration.ZERO, 1, 1))
                 .isInstanceOf(IllegalArgumentException.class);
     }
 
@@ -470,9 +473,24 @@ class NotificationOutboxDispatcherTest {
             return status;
         }
 
-        @Override public long publish(NotificationEventDraft event) { return 0L; }
-        @Override public List<NotificationEvent> readAfter(long sequence, int limit) { return List.of(); }
-        @Override public long latestSequence() { return 0L; }
-        @Override public int deleteOlderThan(long createdAtExclusive) { return 0; }
+        @Override
+        public long publish(NotificationEventDraft event) {
+            return 0L;
+        }
+
+        @Override
+        public List<NotificationEvent> readAfter(long sequence, int limit) {
+            return List.of();
+        }
+
+        @Override
+        public long latestSequence() {
+            return 0L;
+        }
+
+        @Override
+        public int deleteOlderThan(long createdAtExclusive) {
+            return 0;
+        }
     }
 }

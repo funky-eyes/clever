@@ -1,10 +1,11 @@
 package icu.funkye.clever.governance;
 
-import static org.assertj.core.api.Assertions.assertThat;
+import org.junit.jupiter.api.Test;
 
 import java.util.Optional;
 import java.util.Set;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
 
 class GatewayGovernanceCredentialHeaderTest {
     @Test
@@ -15,9 +16,11 @@ class GatewayGovernanceCredentialHeaderTest {
         GatewayGovernanceService.HeaderRules rules = service.headerRules("gateway-1", Set.of());
 
         assertThat(GatewayGovernanceService.protectedHeader("Cookie")).isTrue();
-        assertThat(GatewayGovernanceService.protectedHeader("Proxy-Authorization")).isTrue();
+        assertThat(GatewayGovernanceService.protectedHeader("Proxy-Authorization"))
+                .isTrue();
         assertThat(service.allowCallerHeader(rules, "cookie", false)).isFalse();
-        assertThat(service.allowCallerHeader(rules, "proxy-authorization", false)).isFalse();
+        assertThat(service.allowCallerHeader(rules, "proxy-authorization", false))
+                .isFalse();
         assertThat(service.allowCallerHeader(rules, "x-request-id", false)).isTrue();
     }
 
@@ -28,23 +31,50 @@ class GatewayGovernanceCredentialHeaderTest {
             this.headers = headers;
         }
 
-        @Override public Optional<CircuitBreakerPolicy> circuitBreakerPolicy(String gatewayId) { return Optional.empty(); }
-        @Override public CircuitBreakerPolicy saveCircuitBreakerPolicy(CircuitBreakerPolicy policy, Long expectedVersion) {
+        @Override
+        public Optional<CircuitBreakerPolicy> circuitBreakerPolicy(String gatewayId) {
+            return Optional.empty();
+        }
+
+        @Override
+        public CircuitBreakerPolicy saveCircuitBreakerPolicy(CircuitBreakerPolicy policy, Long expectedVersion) {
             throw new UnsupportedOperationException();
         }
-        @Override public boolean deleteCircuitBreakerPolicy(String gatewayId, Long expectedVersion) { return false; }
-        @Override public Optional<HeaderPolicy> headerPolicy(String gatewayId) { return Optional.of(headers); }
-        @Override public HeaderPolicy saveHeaderPolicy(HeaderPolicy policy, Long expectedVersion) {
+
+        @Override
+        public boolean deleteCircuitBreakerPolicy(String gatewayId, Long expectedVersion) {
+            return false;
+        }
+
+        @Override
+        public Optional<HeaderPolicy> headerPolicy(String gatewayId) {
+            return Optional.of(headers);
+        }
+
+        @Override
+        public HeaderPolicy saveHeaderPolicy(HeaderPolicy policy, Long expectedVersion) {
             throw new UnsupportedOperationException();
         }
-        @Override public boolean deleteHeaderPolicy(String gatewayId, Long expectedVersion) { return false; }
-        @Override public CircuitPermit acquireCircuitPermit(String gatewayId, long nowEpochMillis) {
+
+        @Override
+        public boolean deleteHeaderPolicy(String gatewayId, Long expectedVersion) {
+            return false;
+        }
+
+        @Override
+        public CircuitPermit acquireCircuitPermit(String gatewayId, long nowEpochMillis) {
             return CircuitPermit.closed();
         }
-        @Override public void recordCircuitResult(String gatewayId, long nowEpochMillis, boolean success) {}
-        @Override public CircuitSnapshot circuitSnapshot(String gatewayId) {
+
+        @Override
+        public void recordCircuitResult(String gatewayId, long nowEpochMillis, boolean success) {}
+
+        @Override
+        public CircuitSnapshot circuitSnapshot(String gatewayId) {
             return new CircuitSnapshot(gatewayId, CircuitState.CLOSED, 0, 0, 0, 0, 0);
         }
-        @Override public void resetCircuit(String gatewayId, long nowEpochMillis) {}
+
+        @Override
+        public void resetCircuit(String gatewayId, long nowEpochMillis) {}
     }
 }

@@ -1,21 +1,22 @@
 package icu.funkye.clever.persistence.jdbc;
 
-import icu.funkye.clever.configuration.ImportStatusRecord;
-import icu.funkye.clever.configuration.ImportStatusStore;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import icu.funkye.clever.configuration.ImportStatusRecord;
+import icu.funkye.clever.configuration.ImportStatusStore;
+
+import javax.sql.DataSource;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.Types;
 import java.util.List;
 import java.util.Optional;
-import javax.sql.DataSource;
 
 /** JDBC import status catalog; no process-local state is required for status queries. */
 public final class JdbcImportStatusStore implements ImportStatusStore {
     private static final ObjectMapper JSON = new ObjectMapper();
-    private static final TypeReference<List<String>> STRING_LIST = new TypeReference<>() { };
+    private static final TypeReference<List<String>> STRING_LIST = new TypeReference<>() {};
     private final DataSource dataSource;
 
     public JdbcImportStatusStore(DataSource dataSource) {
@@ -24,7 +25,8 @@ public final class JdbcImportStatusStore implements ImportStatusStore {
 
     @Override
     public void upsert(ImportStatusRecord status) throws Exception {
-        String update = """
+        String update =
+                """
                 UPDATE clever_import_status SET subject_id=?,status=?,dry_run=?,conflict_strategy=?,total=?,processed=?,
                   created_count=?,updated_count=?,skipped_count=?,failed_count=?,errors_json=?,warnings_json=?,
                   started_at=?,updated_at=?,completed_at=? WHERE import_id=?
@@ -40,7 +42,8 @@ public final class JdbcImportStatusStore implements ImportStatusStore {
                     changed = ps.executeUpdate();
                 }
                 if (changed == 0) {
-                    try (PreparedStatement ps = c.prepareStatement("""
+                    try (PreparedStatement ps = c.prepareStatement(
+                            """
                             INSERT INTO clever_import_status(import_id,subject_id,status,dry_run,conflict_strategy,total,processed,
                               created_count,updated_count,skipped_count,failed_count,errors_json,warnings_json,started_at,updated_at,completed_at)
                             VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
@@ -95,7 +98,7 @@ public final class JdbcImportStatusStore implements ImportStatusStore {
     @Override
     public Optional<ImportStatusRecord> get(String importId) throws Exception {
         try (Connection c = dataSource.getConnection();
-             PreparedStatement ps = c.prepareStatement("SELECT * FROM clever_import_status WHERE import_id=?")) {
+                PreparedStatement ps = c.prepareStatement("SELECT * FROM clever_import_status WHERE import_id=?")) {
             ps.setString(1, importId);
             try (ResultSet rs = ps.executeQuery()) {
                 return rs.next() ? Optional.of(read(rs)) : Optional.empty();
@@ -106,8 +109,8 @@ public final class JdbcImportStatusStore implements ImportStatusStore {
     @Override
     public int deleteCompletedOlderThan(long completedBefore) throws Exception {
         try (Connection c = dataSource.getConnection();
-             PreparedStatement ps = c.prepareStatement(
-                     "DELETE FROM clever_import_status WHERE completed_at IS NOT NULL AND completed_at<?")) {
+                PreparedStatement ps = c.prepareStatement(
+                        "DELETE FROM clever_import_status WHERE completed_at IS NOT NULL AND completed_at<?")) {
             ps.setLong(1, completedBefore);
             return ps.executeUpdate();
         }
@@ -117,11 +120,22 @@ public final class JdbcImportStatusStore implements ImportStatusStore {
         long completed = rs.getLong("completed_at");
         Long completedAt = rs.wasNull() ? null : completed;
         return new ImportStatusRecord(
-                rs.getString("import_id"), rs.getString("subject_id"), rs.getString("status"), rs.getBoolean("dry_run"),
-                rs.getString("conflict_strategy"), rs.getInt("total"), rs.getInt("processed"), rs.getInt("created_count"),
-                rs.getInt("updated_count"), rs.getInt("skipped_count"), rs.getInt("failed_count"),
-                readList(rs.getString("errors_json")), readList(rs.getString("warnings_json")), rs.getLong("started_at"),
-                rs.getLong("updated_at"), completedAt);
+                rs.getString("import_id"),
+                rs.getString("subject_id"),
+                rs.getString("status"),
+                rs.getBoolean("dry_run"),
+                rs.getString("conflict_strategy"),
+                rs.getInt("total"),
+                rs.getInt("processed"),
+                rs.getInt("created_count"),
+                rs.getInt("updated_count"),
+                rs.getInt("skipped_count"),
+                rs.getInt("failed_count"),
+                readList(rs.getString("errors_json")),
+                readList(rs.getString("warnings_json")),
+                rs.getLong("started_at"),
+                rs.getLong("updated_at"),
+                completedAt);
     }
 
     private static List<String> readList(String json) throws Exception {
@@ -129,6 +143,7 @@ public final class JdbcImportStatusStore implements ImportStatusStore {
     }
 
     private static void setNullableLong(PreparedStatement ps, int index, Long value) throws Exception {
-        if (value == null) ps.setNull(index, Types.BIGINT); else ps.setLong(index, value);
+        if (value == null) ps.setNull(index, Types.BIGINT);
+        else ps.setLong(index, value);
     }
 }

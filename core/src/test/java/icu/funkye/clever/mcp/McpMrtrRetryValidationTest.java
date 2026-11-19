@@ -1,16 +1,17 @@
 package icu.funkye.clever.mcp;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
-
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.routing.GatewayRequest;
+import org.junit.jupiter.api.Test;
+
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class McpMrtrRetryValidationTest {
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -19,7 +20,8 @@ class McpMrtrRetryValidationTest {
     void acceptsMrtrRetryFieldsWithoutMutatingOpaqueStateOrBareResponses() throws Exception {
         ObjectNode params = baseParams("tools/call", "helper");
         ObjectNode inputResponses = params.putObject("inputResponses");
-        inputResponses.putObject("confirm")
+        inputResponses
+                .putObject("confirm")
                 .put("action", "accept")
                 .putObject("content")
                 .put("answer", "yes");
@@ -28,10 +30,7 @@ class McpMrtrRetryValidationTest {
         sample.put("role", "assistant");
         sample.putObject("content").put("type", "text").put("text", "sampled");
         sample.put("stopReason", "endTurn");
-        inputResponses.putObject("roots")
-                .putArray("roots")
-                .addObject()
-                .put("uri", "file:///workspace");
+        inputResponses.putObject("roots").putArray("roots").addObject().put("uri", "file:///workspace");
         String opaqueState = "  opaque\u0000state\nwith whitespace  ";
         params.put("requestState", opaqueState);
         JsonNode expectedResponses = inputResponses.deepCopy();
@@ -51,21 +50,30 @@ class McpMrtrRetryValidationTest {
                 .addObject()
                 .put("uri", "https://example.test/workspace");
 
-        assertProtocolInvalid(request("tools/call", "helper", params),
-                "must match an MCP input response result");
+        assertProtocolInvalid(request("tools/call", "helper", params), "must match an MCP input response result");
     }
 
     @Test
     void acceptsEitherRetryFieldIndependentlyForSupportedMethods() throws Exception {
         ObjectNode stateOnly = baseParams("prompts/get", "prompt-1");
         stateOnly.put("requestState", "state-only");
-        assertThat(validator().validate(request("prompts/get", "prompt-1", stateOnly))
-                .params().path("requestState").asText()).isEqualTo("state-only");
+        assertThat(validator()
+                        .validate(request("prompts/get", "prompt-1", stateOnly))
+                        .params()
+                        .path("requestState")
+                        .asText())
+                .isEqualTo("state-only");
 
         ObjectNode responsesOnly = baseParams("resources/read", "demo://resource");
         responsesOnly.putObject("inputResponses").putObject("answer").put("action", "decline");
-        assertThat(validator().validate(request("resources/read", "demo://resource", responsesOnly))
-                .params().path("inputResponses").path("answer").path("action").asText()).isEqualTo("decline");
+        assertThat(validator()
+                        .validate(request("resources/read", "demo://resource", responsesOnly))
+                        .params()
+                        .path("inputResponses")
+                        .path("answer")
+                        .path("action")
+                        .asText())
+                .isEqualTo("decline");
     }
 
     @Test
@@ -79,7 +87,11 @@ class McpMrtrRetryValidationTest {
 
         McpEnvelope envelope = validator().validate(request("tasks/update", "task-1", params));
 
-        assertThat(envelope.params().path("inputResponses").path("answer").path("action").asText())
+        assertThat(envelope.params()
+                        .path("inputResponses")
+                        .path("answer")
+                        .path("action")
+                        .asText())
                 .isEqualTo("accept");
     }
 
@@ -96,17 +108,29 @@ class McpMrtrRetryValidationTest {
         staleScalarResponse.putObject("inputResponses").put("already-answered", "ignored");
 
         ObjectNode staleUnknownObjectResponse = baseParams("tasks/update", "task-1");
-        staleUnknownObjectResponse.putObject("inputResponses")
+        staleUnknownObjectResponse
+                .putObject("inputResponses")
                 .putObject("already-answered")
                 .put("vendorField", "not-an-input-response");
 
         assertProtocolInvalid(request("tasks/update", "task-1", withState), "Invalid tasks/update params");
-        assertProtocolInvalid(request("tasks/update", "task-1", nonObjectResponses), "inputResponses must be an object");
+        assertProtocolInvalid(
+                request("tasks/update", "task-1", nonObjectResponses), "inputResponses must be an object");
 
-        assertThat(validator().validate(request("tasks/update", "task-1", staleScalarResponse))
-                .params().path("inputResponses").path("already-answered").asText()).isEqualTo("ignored");
-        assertThat(validator().validate(request("tasks/update", "task-1", staleUnknownObjectResponse))
-                .params().path("inputResponses").path("already-answered").path("vendorField").asText())
+        assertThat(validator()
+                        .validate(request("tasks/update", "task-1", staleScalarResponse))
+                        .params()
+                        .path("inputResponses")
+                        .path("already-answered")
+                        .asText())
+                .isEqualTo("ignored");
+        assertThat(validator()
+                        .validate(request("tasks/update", "task-1", staleUnknownObjectResponse))
+                        .params()
+                        .path("inputResponses")
+                        .path("already-answered")
+                        .path("vendorField")
+                        .asText())
                 .isEqualTo("not-an-input-response");
     }
 
@@ -130,9 +154,7 @@ class McpMrtrRetryValidationTest {
         scalarEntry.putObject("inputResponses").put("answer", "not-a-bare-response");
 
         ObjectNode invalidBareResult = baseParams("tools/call", "helper");
-        invalidBareResult.putObject("inputResponses")
-                .putObject("answer")
-                .put("model", "missing-role-and-content");
+        invalidBareResult.putObject("inputResponses").putObject("answer").put("model", "missing-role-and-content");
 
         for (GatewayRequest malformed : List.of(
                 request("tools/call", "helper", numericState),
@@ -192,7 +214,7 @@ class McpMrtrRetryValidationTest {
         headers.put("mcp-protocol-version", List.of(McpGatewayHandler.PROTOCOL_VERSION));
         headers.put("mcp-method", List.of(method));
         if (name != null) headers.put("mcp-name", List.of(McpHeaderCodec.encodeHeaderValue(name)));
-        return new GatewayRequest("POST", "/mcp", null, Map.copyOf(headers),
-                rpc.toString().getBytes(StandardCharsets.UTF_8), null);
+        return new GatewayRequest(
+                "POST", "/mcp", null, Map.copyOf(headers), rpc.toString().getBytes(StandardCharsets.UTF_8), null);
     }
 }

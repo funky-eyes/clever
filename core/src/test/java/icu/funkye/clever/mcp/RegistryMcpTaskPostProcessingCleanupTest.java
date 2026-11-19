@@ -1,8 +1,5 @@
 package icu.funkye.clever.mcp;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
-
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -29,8 +26,10 @@ import icu.funkye.clever.tasks.TaskBinding;
 import icu.funkye.clever.tasks.TaskStore;
 import icu.funkye.clever.upstream.GatewayOAuthTokenProvider;
 import icu.funkye.clever.upstream.McpUpstreamClient;
-import icu.funkye.clever.upstream.UpstreamTestAccess;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
+import icu.funkye.clever.upstream.UpstreamTestAccess;
+import org.junit.jupiter.api.Test;
+
 import java.net.InetSocketAddress;
 import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
@@ -40,7 +39,9 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class RegistryMcpTaskPostProcessingCleanupTest {
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -87,8 +88,15 @@ class RegistryMcpTaskPostProcessingCleanupTest {
             ToolRecord tool = tool();
             RecordingTaskStore taskStore = new RecordingTaskStore();
             CleverPlugin malformed = new CleverPlugin() {
-                @Override public String name() { return "malformed-task-meta"; }
-                @Override public Set<PluginHook> hooks() { return Set.of(PluginHook.TOOL_POST_INVOKE); }
+                @Override
+                public String name() {
+                    return "malformed-task-meta";
+                }
+
+                @Override
+                public Set<PluginHook> hooks() {
+                    return Set.of(PluginHook.TOOL_POST_INVOKE);
+                }
 
                 @Override
                 public PluginDecision onToolPostInvoke(ToolPostInvokeContext context) {
@@ -99,8 +107,7 @@ class RegistryMcpTaskPostProcessingCleanupTest {
             };
 
             try (PluginPipeline pipeline = new PluginPipeline(
-                    new PluginRegistry(true, List.of(malformed)),
-                    new PluginExecutionSettings(Duration.ofSeconds(1)))) {
+                    new PluginRegistry(true, List.of(malformed)), new PluginExecutionSettings(Duration.ofSeconds(1)))) {
                 RegistryMcpGatewayService service = service(gateway, tool, taskStore, pipeline);
                 ObjectNode params = params();
                 GatewayRequest request = request(params);
@@ -123,15 +130,30 @@ class RegistryMcpTaskPostProcessingCleanupTest {
             GatewayRecord gateway, ToolRecord tool, TaskStore taskStore, PluginPipeline pipeline) {
         HttpClient http = HttpClient.newHttpClient();
         UpstreamTargetPolicy targetPolicy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
-        GatewayOAuthTokenProvider oauth = UpstreamTestAccess.oauthTokenProvider(
-                http, Duration.ofSeconds(5), 64 * 1024, 0, targetPolicy);
+        GatewayOAuthTokenProvider oauth =
+                UpstreamTestAccess.oauthTokenProvider(http, Duration.ofSeconds(5), 64 * 1024, 0, targetPolicy);
         McpUpstreamClient upstream = UpstreamTestAccess.mcpClient(
-                http, Duration.ofSeconds(5), 64 * 1024, targetPolicy, oauth,
-                PlatformRuntimeMetrics.disabled(), TelemetryTracer.disabled());
+                http,
+                Duration.ofSeconds(5),
+                64 * 1024,
+                targetPolicy,
+                oauth,
+                PlatformRuntimeMetrics.disabled(),
+                TelemetryTracer.disabled());
         return new RegistryMcpGatewayService(
-                new SingleToolRegistry(gateway, tool), upstream, taskStore,
-                null, null, null, null, null, null,
-                PlatformRuntimeMetrics.disabled(), null, new McpAppsPolicy(false), pipeline);
+                new SingleToolRegistry(gateway, tool),
+                upstream,
+                taskStore,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                PlatformRuntimeMetrics.disabled(),
+                null,
+                new McpAppsPolicy(false),
+                pipeline);
     }
 
     private static ObjectNode params() {
@@ -150,80 +172,169 @@ class RegistryMcpTaskPostProcessingCleanupTest {
         envelope.put("id", "client-1");
         envelope.put("method", "tools/call");
         envelope.set("params", params.deepCopy());
-        return new GatewayRequest(
-                "POST", "/mcp", null, Map.of(), JSON.writeValueAsBytes(envelope), null)
+        return new GatewayRequest("POST", "/mcp", null, Map.of(), JSON.writeValueAsBytes(envelope), null)
                 .withPrincipal(Principal.bootstrap());
     }
 
     private static ToolRecord tool() {
         ObjectNode schema = JSON.createObjectNode().put("type", "object");
         return new ToolRecord(
-                "t1", "g1", "echo", null, schema, null, null, null,
-                true, Visibility.PUBLIC, null, null, 1, 1, 1);
+                "t1", "g1", "echo", null, schema, null, null, null, true, Visibility.PUBLIC, null, null, 1, 1, 1);
     }
 
     private static GatewayRecord gateway(HttpServer server) {
         return new GatewayRecord(
-                "g1", "gateway",
+                "g1",
+                "gateway",
                 "http://127.0.0.1:" + server.getAddress().getPort() + "/mcp",
-                "streamable-http", "open", null, true, Visibility.PUBLIC,
-                null, null, Map.of(), List.of(), 1, 1, 1, 0, 0, 0);
+                "streamable-http",
+                "open",
+                null,
+                true,
+                Visibility.PUBLIC,
+                null,
+                null,
+                Map.of(),
+                List.of(),
+                1,
+                1,
+                1,
+                0,
+                0,
+                0);
     }
 
     private record SingleToolRegistry(GatewayRecord gateway, ToolRecord tool) implements RegistryStore {
-        @Override public List<GatewayRecord> listGateways() { return List.of(gateway); }
-        @Override public Optional<GatewayRecord> getGateway(String id) {
+        @Override
+        public List<GatewayRecord> listGateways() {
+            return List.of(gateway);
+        }
+
+        @Override
+        public Optional<GatewayRecord> getGateway(String id) {
             return gateway.id().equals(id) ? Optional.of(gateway) : Optional.empty();
         }
-        @Override public GatewayRecord createGateway(GatewayRecord value) { throw new UnsupportedOperationException(); }
-        @Override public GatewayRecord updateGateway(GatewayRecord value) { throw new UnsupportedOperationException(); }
-        @Override public boolean deleteGateway(String id) { throw new UnsupportedOperationException(); }
-        @Override public void replaceSnapshot(
+
+        @Override
+        public GatewayRecord createGateway(GatewayRecord value) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public GatewayRecord updateGateway(GatewayRecord value) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public boolean deleteGateway(String id) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public void replaceSnapshot(
                 String gatewayId, List<ToolRecord> tools, List<ResourceRecord> resources, List<PromptRecord> prompts) {
             throw new UnsupportedOperationException();
         }
-        @Override public List<ToolRecord> listTools() { return List.of(tool); }
-        @Override public List<ToolRecord> listTools(boolean includeInactive) { return List.of(tool); }
-        @Override public Optional<ToolRecord> getTool(String id) {
+
+        @Override
+        public List<ToolRecord> listTools() {
+            return List.of(tool);
+        }
+
+        @Override
+        public List<ToolRecord> listTools(boolean includeInactive) {
+            return List.of(tool);
+        }
+
+        @Override
+        public Optional<ToolRecord> getTool(String id) {
             return tool.id().equals(id) ? Optional.of(tool) : Optional.empty();
         }
-        @Override public List<ResourceRecord> listResources() { return List.of(); }
-        @Override public List<ResourceRecord> listResources(boolean includeInactive) { return List.of(); }
-        @Override public Optional<ResourceRecord> getResource(String id) { return Optional.empty(); }
-        @Override public List<PromptRecord> listPrompts() { return List.of(); }
-        @Override public List<PromptRecord> listPrompts(boolean includeInactive) { return List.of(); }
-        @Override public Optional<PromptRecord> getPrompt(String id) { return Optional.empty(); }
-        @Override public List<ToolRecord> findToolsByName(String name) {
+
+        @Override
+        public List<ResourceRecord> listResources() {
+            return List.of();
+        }
+
+        @Override
+        public List<ResourceRecord> listResources(boolean includeInactive) {
+            return List.of();
+        }
+
+        @Override
+        public Optional<ResourceRecord> getResource(String id) {
+            return Optional.empty();
+        }
+
+        @Override
+        public List<PromptRecord> listPrompts() {
+            return List.of();
+        }
+
+        @Override
+        public List<PromptRecord> listPrompts(boolean includeInactive) {
+            return List.of();
+        }
+
+        @Override
+        public Optional<PromptRecord> getPrompt(String id) {
+            return Optional.empty();
+        }
+
+        @Override
+        public List<ToolRecord> findToolsByName(String name) {
             return tool.name().equals(name) ? List.of(tool) : List.of();
         }
-        @Override public List<ResourceRecord> findResourcesByUri(String uri) { return List.of(); }
-        @Override public List<PromptRecord> findPromptsByName(String name) { return List.of(); }
+
+        @Override
+        public List<ResourceRecord> findResourcesByUri(String uri) {
+            return List.of();
+        }
+
+        @Override
+        public List<PromptRecord> findPromptsByName(String name) {
+            return List.of();
+        }
     }
 
     private static final class RecordingTaskStore implements TaskStore {
         private final AtomicInteger deleteCalls = new AtomicInteger();
         private TaskBinding binding;
 
-        @Override public TaskBinding create(TaskBinding value) {
+        @Override
+        public TaskBinding create(TaskBinding value) {
             binding = value;
             return value;
         }
 
-        @Override public Optional<TaskBinding> get(String id) {
+        @Override
+        public Optional<TaskBinding> get(String id) {
             return binding != null && binding.id().equals(id) ? Optional.of(binding) : Optional.empty();
         }
 
-        @Override public boolean delete(String id) {
+        @Override
+        public boolean delete(String id) {
             if (binding == null || !binding.id().equals(id)) return false;
             binding = null;
             deleteCalls.incrementAndGet();
             return true;
         }
 
-        @Override public boolean acquirePollLease(String id, String owner, long leaseUntil, long now) { return false; }
-        @Override public void updateRuntimeHints(String id, Long expiresAt, Long pollIntervalMs, long now) { }
-        @Override public void completePoll(String id, String owner, Long nextPollAt, long now) { }
-        @Override public void failPoll(String id, String owner, Long nextPollAt, long now) { }
-        @Override public void updateStatusFingerprint(String id, String fingerprint, long now) { }
+        @Override
+        public boolean acquirePollLease(String id, String owner, long leaseUntil, long now) {
+            return false;
+        }
+
+        @Override
+        public void updateRuntimeHints(String id, Long expiresAt, Long pollIntervalMs, long now) {}
+
+        @Override
+        public void completePoll(String id, String owner, Long nextPollAt, long now) {}
+
+        @Override
+        public void failPoll(String id, String owner, Long nextPollAt, long now) {}
+
+        @Override
+        public void updateStatusFingerprint(String id, String fingerprint, long now) {}
     }
 }

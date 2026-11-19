@@ -3,6 +3,7 @@ package icu.funkye.clever.configuration;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+
 import java.util.List;
 
 /** Durable, replica-independent status for a configuration import operation. */
@@ -54,7 +55,8 @@ public record ImportStatusRecord(
         root.put("started_at", java.time.Instant.ofEpochMilli(startedAt).toString());
         root.put("updated_at", java.time.Instant.ofEpochMilli(updatedAt).toString());
         if (completedAt == null) root.putNull("completed_at");
-        else root.put("completed_at", java.time.Instant.ofEpochMilli(completedAt).toString());
+        else
+            root.put("completed_at", java.time.Instant.ofEpochMilli(completedAt).toString());
         return root;
     }
 }

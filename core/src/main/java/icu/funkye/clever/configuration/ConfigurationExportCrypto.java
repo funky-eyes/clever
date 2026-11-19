@@ -1,13 +1,13 @@
 package icu.funkye.clever.configuration;
 
+import javax.crypto.Cipher;
+import javax.crypto.spec.GCMParameterSpec;
+import javax.crypto.spec.SecretKeySpec;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.Base64;
-import javax.crypto.Cipher;
-import javax.crypto.spec.GCMParameterSpec;
-import javax.crypto.spec.SecretKeySpec;
 
 /**
  * Portable AES-256-GCM envelope compatible with ContextForge's services_auth encoding:
@@ -28,8 +28,7 @@ public final class ConfigurationExportCrypto {
             throw new IllegalArgumentException("Configuration export secret must not be empty");
         }
         try {
-            byte[] digest = MessageDigest.getInstance("SHA-256")
-                    .digest(passphrase.getBytes(StandardCharsets.UTF_8));
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(passphrase.getBytes(StandardCharsets.UTF_8));
             this.key = new SecretKeySpec(digest, "AES");
         } catch (GeneralSecurityException e) {
             throw new IllegalStateException("SHA-256 is unavailable", e);

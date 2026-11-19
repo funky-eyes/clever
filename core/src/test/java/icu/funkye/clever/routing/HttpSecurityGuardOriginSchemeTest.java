@@ -1,11 +1,12 @@
 package icu.funkye.clever.routing;
 
-import static org.assertj.core.api.Assertions.assertThat;
+import org.junit.jupiter.api.Test;
 
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
 
 class HttpSecurityGuardOriginSchemeTest {
 
@@ -24,9 +25,12 @@ class HttpSecurityGuardOriginSchemeTest {
 
     @Test
     void implicitSameOriginUsesTheDefaultPortOfTheEffectiveScheme() {
-        assertThat(guard.validate(request("same.example", "https://same.example:443"), "https")).isNull();
-        assertThat(guard.validate(request("same.example:443", "https://same.example"), "https")).isNull();
-        assertThat(guard.validate(request("same.example:8443", "https://same.example:8443"), "https")).isNull();
+        assertThat(guard.validate(request("same.example", "https://same.example:443"), "https"))
+                .isNull();
+        assertThat(guard.validate(request("same.example:443", "https://same.example"), "https"))
+                .isNull();
+        assertThat(guard.validate(request("same.example:8443", "https://same.example:8443"), "https"))
+                .isNull();
 
         assertForbidden(guard.validate(request("same.example", "https://same.example:8443"), "https"));
         assertForbidden(guard.validate(request("same.example:8443", "https://same.example"), "https"));
@@ -53,8 +57,8 @@ class HttpSecurityGuardOriginSchemeTest {
     }
 
     private static GatewayRequest request(String host, String origin) {
-        return new GatewayRequest("POST", "/mcp", null,
-                Map.of("Host", List.of(host), "Origin", List.of(origin)), new byte[0], null);
+        return new GatewayRequest(
+                "POST", "/mcp", null, Map.of("Host", List.of(host), "Origin", List.of(origin)), new byte[0], null);
     }
 
     private static void assertForbidden(GatewayResponse response) {

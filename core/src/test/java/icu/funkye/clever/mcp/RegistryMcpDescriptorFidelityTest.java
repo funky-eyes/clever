@@ -1,7 +1,5 @@
 package icu.funkye.clever.mcp;
 
-import static org.assertj.core.api.Assertions.assertThat;
-
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -15,11 +13,14 @@ import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.tasks.TaskBinding;
 import icu.funkye.clever.tasks.TaskStore;
+import org.junit.jupiter.api.Test;
+
 import java.lang.reflect.Proxy;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
 
 class RegistryMcpDescriptorFidelityTest {
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -27,19 +28,38 @@ class RegistryMcpDescriptorFidelityTest {
     @Test
     void federatedListsPreserveDescriptorOnlyFieldsWhileStructuredColumnsRemainAuthoritative() throws Exception {
         GatewayRecord gateway = new GatewayRecord(
-                "g1", "gateway", "https://example.test/mcp", "streamable-http", "open", null,
-                true, Visibility.PUBLIC, null, null, Map.of(), List.of(), 1, 1, 1, 1, 1, 1);
+                "g1",
+                "gateway",
+                "https://example.test/mcp",
+                "streamable-http",
+                "open",
+                null,
+                true,
+                Visibility.PUBLIC,
+                null,
+                null,
+                Map.of(),
+                List.of(),
+                1,
+                1,
+                1,
+                1,
+                1,
+                1);
 
         ObjectNode toolDescriptor = JSON.createObjectNode();
         toolDescriptor.put("name", "stale-name");
         toolDescriptor.put("title", "Weather display");
         toolDescriptor.put("description", "stale description");
         toolDescriptor.putObject("inputSchema").put("type", "object");
-        toolDescriptor.putArray("icons").addObject()
+        toolDescriptor
+                .putArray("icons")
+                .addObject()
                 .put("src", "data:image/png;base64,AQID")
                 .put("theme", "dark");
         toolDescriptor.putObject("x-vendor").put("keep", true);
-        toolDescriptor.putObject("extensionMetadata")
+        toolDescriptor
+                .putObject("extensionMetadata")
                 .putObject("com.example/feature")
                 .put("enabled", true);
         ObjectNode toolMeta = JSON.createObjectNode().put("com.example/trace", "tool");
@@ -50,9 +70,22 @@ class RegistryMcpDescriptorFidelityTest {
                 .putObject("city")
                 .put("type", "string");
         ToolRecord tool = new ToolRecord(
-                "t1", "g1", "weather", "authoritative tool description",
-                authoritativeInput, null, null, toolMeta, toolDescriptor,
-                true, Visibility.PUBLIC, null, null, 1, 1, 0);
+                "t1",
+                "g1",
+                "weather",
+                "authoritative tool description",
+                authoritativeInput,
+                null,
+                null,
+                toolMeta,
+                toolDescriptor,
+                true,
+                Visibility.PUBLIC,
+                null,
+                null,
+                1,
+                1,
+                0);
 
         ObjectNode resourceDescriptor = JSON.createObjectNode();
         resourceDescriptor.put("uri", "demo://stale");
@@ -62,22 +95,35 @@ class RegistryMcpDescriptorFidelityTest {
         resourceDescriptor.put("mimeType", "text/plain");
         resourceDescriptor.put("size", 1234);
         resourceDescriptor.putObject("annotations").put("priority", 0.8);
-        resourceDescriptor.putArray("icons").addObject()
-                .put("src", "data:image/png;base64,AQID");
+        resourceDescriptor.putArray("icons").addObject().put("src", "data:image/png;base64,AQID");
         resourceDescriptor.putObject("x-vendor").put("resource", true);
         ObjectNode resourceMeta = JSON.createObjectNode().put("com.example/trace", "resource");
         resourceDescriptor.set("_meta", resourceMeta.deepCopy());
         ResourceRecord resource = new ResourceRecord(
-                "r1", "g1", "demo://actual", "actual-resource", "authoritative resource description",
-                "application/json", resourceMeta, resourceDescriptor,
-                true, Visibility.PUBLIC, null, null, 1, 1, 0);
+                "r1",
+                "g1",
+                "demo://actual",
+                "actual-resource",
+                "authoritative resource description",
+                "application/json",
+                resourceMeta,
+                resourceDescriptor,
+                true,
+                Visibility.PUBLIC,
+                null,
+                null,
+                1,
+                1,
+                0);
 
         ObjectNode promptDescriptor = JSON.createObjectNode();
         promptDescriptor.put("name", "stale-prompt");
         promptDescriptor.put("title", "Prompt display");
         promptDescriptor.put("description", "stale prompt description");
         promptDescriptor.putArray("arguments").addObject().put("name", "stale");
-        promptDescriptor.putArray("icons").addObject()
+        promptDescriptor
+                .putArray("icons")
+                .addObject()
                 .put("src", "data:image/png;base64,AQID")
                 .put("theme", "light");
         promptDescriptor.putObject("x-vendor").put("prompt", true);
@@ -86,14 +132,24 @@ class RegistryMcpDescriptorFidelityTest {
         ArrayNode authoritativeArguments = JSON.createArrayNode();
         authoritativeArguments.addObject().put("name", "actual").put("required", true);
         PromptRecord prompt = new PromptRecord(
-                "p1", "g1", "actual-prompt", "authoritative prompt description",
-                authoritativeArguments, promptMeta, promptDescriptor,
-                true, Visibility.PUBLIC, null, null, 1, 1, 0);
+                "p1",
+                "g1",
+                "actual-prompt",
+                "authoritative prompt description",
+                authoritativeArguments,
+                promptMeta,
+                promptDescriptor,
+                true,
+                Visibility.PUBLIC,
+                null,
+                null,
+                1,
+                1,
+                0);
 
-        RegistryMcpGatewayService service = new RegistryMcpGatewayService(
-                registry(gateway, tool, resource, prompt), null, taskStore());
-        GatewayRequest request = new GatewayRequest(
-                "POST", "/mcp", "", Map.of(), new byte[0], null);
+        RegistryMcpGatewayService service =
+                new RegistryMcpGatewayService(registry(gateway, tool, resource, prompt), null, taskStore());
+        GatewayRequest request = new GatewayRequest("POST", "/mcp", "", Map.of(), new byte[0], null);
 
         JsonNode toolOut = service.listTools(request).get(0);
         assertThat(toolOut.path("name").asText()).isEqualTo("weather");
@@ -102,7 +158,11 @@ class RegistryMcpDescriptorFidelityTest {
         assertThat(toolOut.path("title").asText()).isEqualTo("Weather display");
         assertThat(toolOut.path("icons").get(0).path("theme").asText()).isEqualTo("dark");
         assertThat(toolOut.path("x-vendor").path("keep").asBoolean()).isTrue();
-        assertThat(toolOut.path("extensionMetadata").path("com.example/feature").path("enabled").asBoolean()).isTrue();
+        assertThat(toolOut.path("extensionMetadata")
+                        .path("com.example/feature")
+                        .path("enabled")
+                        .asBoolean())
+                .isTrue();
         assertThat(toolOut.path("_meta")).isEqualTo(toolMeta);
 
         JsonNode resourceOut = service.listResources(request).get(0);
@@ -113,8 +173,7 @@ class RegistryMcpDescriptorFidelityTest {
         assertThat(resourceOut.path("title").asText()).isEqualTo("Resource display");
         assertThat(resourceOut.path("size").asInt()).isEqualTo(1234);
         assertThat(resourceOut.path("annotations").path("priority").asDouble()).isEqualTo(0.8);
-        assertThat(resourceOut.path("icons").get(0).path("src").asText())
-                .isEqualTo("data:image/png;base64,AQID");
+        assertThat(resourceOut.path("icons").get(0).path("src").asText()).isEqualTo("data:image/png;base64,AQID");
         assertThat(resourceOut.path("x-vendor").path("resource").asBoolean()).isTrue();
         assertThat(resourceOut.path("_meta")).isEqualTo(resourceMeta);
 
@@ -151,14 +210,37 @@ class RegistryMcpDescriptorFidelityTest {
 
     private static TaskStore taskStore() {
         return new TaskStore() {
-            @Override public TaskBinding create(TaskBinding binding) { return binding; }
-            @Override public Optional<TaskBinding> get(String id) { return Optional.empty(); }
-            @Override public boolean delete(String id) { return false; }
-            @Override public boolean acquirePollLease(String id, String owner, long leaseUntil, long now) { return false; }
-            @Override public void updateRuntimeHints(String id, Long expiresAt, Long pollIntervalMs, long now) {}
-            @Override public void completePoll(String id, String owner, Long nextPollAt, long now) {}
-            @Override public void failPoll(String id, String owner, Long nextPollAt, long now) {}
-            @Override public void updateStatusFingerprint(String id, String fingerprint, long now) {}
+            @Override
+            public TaskBinding create(TaskBinding binding) {
+                return binding;
+            }
+
+            @Override
+            public Optional<TaskBinding> get(String id) {
+                return Optional.empty();
+            }
+
+            @Override
+            public boolean delete(String id) {
+                return false;
+            }
+
+            @Override
+            public boolean acquirePollLease(String id, String owner, long leaseUntil, long now) {
+                return false;
+            }
+
+            @Override
+            public void updateRuntimeHints(String id, Long expiresAt, Long pollIntervalMs, long now) {}
+
+            @Override
+            public void completePoll(String id, String owner, Long nextPollAt, long now) {}
+
+            @Override
+            public void failPoll(String id, String owner, Long nextPollAt, long now) {}
+
+            @Override
+            public void updateStatusFingerprint(String id, String fingerprint, long now) {}
         };
     }
 }

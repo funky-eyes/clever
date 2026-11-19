@@ -30,21 +30,35 @@ public record Principal(
     }
 
     /** Compatibility constructor for authenticated user identities before workload binding. */
-    public Principal(String subject, CredentialType credentialType, Set<String> permissions,
-                     Map<String, Set<String>> teamPermissions, Set<String> teams, boolean adminBypass,
-                     UserIdentity userIdentity) {
+    public Principal(
+            String subject,
+            CredentialType credentialType,
+            Set<String> permissions,
+            Map<String, Set<String>> teamPermissions,
+            Set<String> teams,
+            boolean adminBypass,
+            UserIdentity userIdentity) {
         this(subject, credentialType, permissions, teamPermissions, teams, adminBypass, userIdentity, null);
     }
 
     /** Compatibility constructor for callers that do not yet attach authoritative identity metadata. */
-    public Principal(String subject, CredentialType credentialType, Set<String> permissions,
-                     Map<String, Set<String>> teamPermissions, Set<String> teams, boolean adminBypass) {
+    public Principal(
+            String subject,
+            CredentialType credentialType,
+            Set<String> permissions,
+            Map<String, Set<String>> teamPermissions,
+            Set<String> teams,
+            boolean adminBypass) {
         this(subject, credentialType, permissions, teamPermissions, teams, adminBypass, null, null);
     }
 
     /** Compatibility constructor for API/bootstrap identities whose permissions apply to their whole token scope. */
-    public Principal(String subject, CredentialType credentialType, Set<String> permissions,
-                     Set<String> teams, boolean adminBypass) {
+    public Principal(
+            String subject,
+            CredentialType credentialType,
+            Set<String> permissions,
+            Set<String> teams,
+            boolean adminBypass) {
         this(subject, credentialType, permissions, Map.of(), teams, adminBypass, null, null);
     }
 
@@ -53,19 +67,20 @@ public record Principal(
     }
 
     public static Principal bootstrap() {
-        return new Principal("bootstrap", CredentialType.BOOTSTRAP_SESSION, Set.of("*"), Map.of(), null, true, null, null);
+        return new Principal(
+                "bootstrap", CredentialType.BOOTSTRAP_SESSION, Set.of("*"), Map.of(), null, true, null, null);
     }
 
     public Principal withUserIdentity(UserIdentity identity) {
         if (identity == null) return this;
-        return new Principal(subject, credentialType, permissions, teamPermissions, teams, adminBypass,
-                identity, workloadIdentity);
+        return new Principal(
+                subject, credentialType, permissions, teamPermissions, teams, adminBypass, identity, workloadIdentity);
     }
 
     Principal withWorkloadIdentity(WorkloadIdentity identity) {
         if (identity == null) return this;
-        return new Principal(subject, credentialType, permissions, teamPermissions, teams, adminBypass,
-                userIdentity, identity);
+        return new Principal(
+                subject, credentialType, permissions, teamPermissions, teams, adminBypass, userIdentity, identity);
     }
 
     /** True when the authenticated request carries both a human and a workload/agent identity. */
@@ -73,11 +88,14 @@ public record Principal(
         return userIdentity != null && workloadIdentity != null;
     }
 
-    public boolean authenticated() { return credentialType != CredentialType.ANONYMOUS; }
+    public boolean authenticated() {
+        return credentialType != CredentialType.ANONYMOUS;
+    }
 
     public boolean managementSession() {
         return credentialType == CredentialType.BOOTSTRAP_SESSION
-                || credentialType == CredentialType.SESSION || credentialType == CredentialType.OIDC;
+                || credentialType == CredentialType.SESSION
+                || credentialType == CredentialType.OIDC;
     }
 
     /** Coarse route gate: global permission or the permission in at least one team scope. */

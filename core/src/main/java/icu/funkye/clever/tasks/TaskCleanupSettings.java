@@ -5,10 +5,7 @@ import java.util.Map;
 import java.util.Objects;
 
 /** Environment-backed bounds for deleting expired durable Task routing state. */
-public record TaskCleanupSettings(
-        Duration interval,
-        int batchSize,
-        int maxBatchesPerRun) {
+public record TaskCleanupSettings(Duration interval, int batchSize, int maxBatchesPerRun) {
 
     private static final Duration MIN_INTERVAL = Duration.ofSeconds(1);
     private static final Duration MAX_INTERVAL = Duration.ofDays(1);
@@ -27,7 +24,7 @@ public record TaskCleanupSettings(
     }
 
     public static TaskCleanupSettings fromSystem() {
-        return from(System.getenv());
+        return from(icu.funkye.clever.config.RuntimeSettings.getenv());
     }
 
     static TaskCleanupSettings from(Map<String, String> env) {

@@ -1,7 +1,5 @@
 package icu.funkye.clever.mcpapps;
 
-import static org.assertj.core.api.Assertions.assertThat;
-
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -13,6 +11,8 @@ import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.servers.ServerRecord;
 import icu.funkye.clever.servers.ServerStore;
+import org.junit.jupiter.api.Test;
+
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -21,7 +21,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
 
 class AppBridgeInitializeFailureLifecycleTest {
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -48,14 +49,14 @@ class AppBridgeInitializeFailureLifecycleTest {
         assertThat(initializeError.path("code").asInt()).isEqualTo(-32603);
         assertThat(store.state(appId)).isEqualTo(AppBridgeLifecycleState.INITIALIZING);
 
-        GatewayResponse forgedCompletion = api.rpcAuthorized(rpc(appId, principal,
-                "{\"jsonrpc\":\"2.0\",\"method\":\"ui/notifications/initialized\",\"params\":{}}"));
+        GatewayResponse forgedCompletion = api.rpcAuthorized(rpc(
+                appId, principal, "{\"jsonrpc\":\"2.0\",\"method\":\"ui/notifications/initialized\",\"params\":{}}"));
         assertThat(forgedCompletion.status()).isEqualTo(202);
         assertThat(forgedCompletion.body()).isEmpty();
         assertThat(store.state(appId)).isEqualTo(AppBridgeLifecycleState.INITIALIZING);
 
-        GatewayResponse interactive = api.rpcAuthorized(rpc(appId, principal,
-                "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"resources/list\",\"params\":{}}"));
+        GatewayResponse interactive = api.rpcAuthorized(
+                rpc(appId, principal, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"resources/list\",\"params\":{}}"));
         JsonNode interactiveError = JSON.readTree(interactive.body()).path("error");
         assertThat(interactiveError.path("code").asInt()).isEqualTo(-32600);
         assertThat(interactiveError.path("message").asText()).contains("not initialized");
@@ -66,8 +67,8 @@ class AppBridgeInitializeFailureLifecycleTest {
         assertThat(JSON.readTree(retry.body()).has("result")).isTrue();
         assertThat(store.state(appId)).isEqualTo(AppBridgeLifecycleState.INITIALIZE_READY);
 
-        GatewayResponse completed = api.rpcAuthorized(rpc(appId, principal,
-                "{\"jsonrpc\":\"2.0\",\"method\":\"ui/notifications/initialized\",\"params\":{}}"));
+        GatewayResponse completed = api.rpcAuthorized(rpc(
+                appId, principal, "{\"jsonrpc\":\"2.0\",\"method\":\"ui/notifications/initialized\",\"params\":{}}"));
         assertThat(completed.status()).isEqualTo(202);
         assertThat(store.state(appId)).isEqualTo(AppBridgeLifecycleState.INITIALIZED);
     }
@@ -80,35 +81,74 @@ class AppBridgeInitializeFailureLifecycleTest {
     }
 
     private static GatewayRequest createRequest(Principal principal) {
-        return request("/appbridge/sessions", "host-1",
-                "{\"resourceUri\":\"ui://widgets/main\",\"serverId\":\"server-1\"}", Map.of(), principal);
+        return request(
+                "/appbridge/sessions",
+                "host-1",
+                "{\"resourceUri\":\"ui://widgets/main\",\"serverId\":\"server-1\"}",
+                Map.of(),
+                principal);
     }
 
     private static GatewayRequest rpc(String appId, Principal principal, String body) {
-        return request("/appbridge/sessions/" + appId + "/rpc", "host-1", body,
-                Map.of("id", appId), principal);
+        return request("/appbridge/sessions/" + appId + "/rpc", "host-1", body, Map.of("id", appId), principal);
     }
 
-    private static GatewayRequest request(String path, String hostSessionId, String body,
-                                          Map<String, String> pathParams, Principal principal) {
-        return new GatewayRequest("POST", path, null,
-                Map.of("Mcp-Session-Id", List.of(hostSessionId)),
-                body.getBytes(StandardCharsets.UTF_8), new InetSocketAddress("127.0.0.1", 1234), pathParams)
+    private static GatewayRequest request(
+            String path, String hostSessionId, String body, Map<String, String> pathParams, Principal principal) {
+        return new GatewayRequest(
+                        "POST",
+                        path,
+                        null,
+                        Map.of("Mcp-Session-Id", List.of(hostSessionId)),
+                        body.getBytes(StandardCharsets.UTF_8),
+                        new InetSocketAddress("127.0.0.1", 1234),
+                        pathParams)
                 .withPrincipal(principal);
     }
 
     private static ServerStore serverStore() {
-        ServerRecord server = new ServerRecord("server-1", "app-server", null, null, List.of(), true,
-                Visibility.PUBLIC, null, "bootstrap", Set.of("tool-1"), Set.of("resource-1"), Set.of(), Set.of(),
-                1, 1, 1);
+        ServerRecord server = new ServerRecord(
+                "server-1",
+                "app-server",
+                null,
+                null,
+                List.of(),
+                true,
+                Visibility.PUBLIC,
+                null,
+                "bootstrap",
+                Set.of("tool-1"),
+                Set.of("resource-1"),
+                Set.of(),
+                Set.of(),
+                1,
+                1,
+                1);
         return new ServerStore() {
-            @Override public List<ServerRecord> list() { return List.of(server); }
-            @Override public Optional<ServerRecord> get(String id) {
+            @Override
+            public List<ServerRecord> list() {
+                return List.of(server);
+            }
+
+            @Override
+            public Optional<ServerRecord> get(String id) {
                 return server.id().equals(id) ? Optional.of(server) : Optional.empty();
             }
-            @Override public ServerRecord create(ServerRecord value) { throw new UnsupportedOperationException(); }
-            @Override public ServerRecord update(ServerRecord value) { throw new UnsupportedOperationException(); }
-            @Override public boolean delete(String id) { return false; }
+
+            @Override
+            public ServerRecord create(ServerRecord value) {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
+            public ServerRecord update(ServerRecord value) {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
+            public boolean delete(String id) {
+                return false;
+            }
         };
     }
 
@@ -161,18 +201,24 @@ class AppBridgeInitializeFailureLifecycleTest {
         public synchronized Optional<AppBridgeSession> findActive(
                 String id, String principalSubject, String mcpSessionId, long now) {
             AppBridgeSession session = values.get(id);
-            if (session == null || session.expiresAt() <= now
+            if (session == null
+                    || session.expiresAt() <= now
                     || !session.principalSubject().equals(principalSubject)
                     || !session.mcpSessionId().equals(mcpSessionId)) return Optional.empty();
             return Optional.of(session);
         }
 
         @Override
-        public synchronized boolean transitionLifecycle(String id, String principalSubject, String mcpSessionId,
-                                                        AppBridgeLifecycleState expected,
-                                                        AppBridgeLifecycleState target, long now) {
+        public synchronized boolean transitionLifecycle(
+                String id,
+                String principalSubject,
+                String mcpSessionId,
+                AppBridgeLifecycleState expected,
+                AppBridgeLifecycleState target,
+                long now) {
             AppBridgeSession session = values.get(id);
-            if (session == null || session.expiresAt() <= now
+            if (session == null
+                    || session.expiresAt() <= now
                     || !session.principalSubject().equals(principalSubject)
                     || !session.mcpSessionId().equals(mcpSessionId)
                     || session.lifecycleState() != expected) return false;
@@ -185,7 +231,14 @@ class AppBridgeInitializeFailureLifecycleTest {
             return session == null ? null : session.lifecycleState();
         }
 
-        @Override public boolean deleteOwned(String id, String principalSubject) { return false; }
-        @Override public int deleteExpired(long now, int limit) { return 0; }
+        @Override
+        public boolean deleteOwned(String id, String principalSubject) {
+            return false;
+        }
+
+        @Override
+        public int deleteExpired(long now, int limit) {
+            return 0;
+        }
     }
 }

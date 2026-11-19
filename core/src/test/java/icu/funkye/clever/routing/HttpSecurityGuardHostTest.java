@@ -1,12 +1,13 @@
 package icu.funkye.clever.routing;
 
-import static org.assertj.core.api.Assertions.assertThat;
+import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
 
 class HttpSecurityGuardHostTest {
 
@@ -14,12 +15,7 @@ class HttpSecurityGuardHostTest {
 
     @Test
     void validHostAuthoritiesRemainAcceptedWithoutAnAllowlist() {
-        for (String host : List.of(
-                "example.test",
-                "example.test:8080",
-                "[::1]",
-                "[::1]:8443",
-                "  example.test  ")) {
+        for (String host : List.of("example.test", "example.test:8080", "[::1]", "[::1]:8443", "  example.test  ")) {
             assertThat(guard.validate(request(host), "https")).as(host).isNull();
         }
     }
@@ -64,7 +60,6 @@ class HttpSecurityGuardHostTest {
     }
 
     private static GatewayRequest request(String host) {
-        return new GatewayRequest("GET", "/health", null,
-                Map.of("Host", List.of(host)), new byte[0], null);
+        return new GatewayRequest("GET", "/health", null, Map.of("Host", List.of(host)), new byte[0], null);
     }
 }

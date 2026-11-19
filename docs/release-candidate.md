@@ -7,7 +7,7 @@ Promotion uses a canonical single-parent commit whose tree is byte-for-byte iden
 
 ## 1. Freeze the release version
 
-For the current release target, replace the development version with `0.3.41` in all four Maven reactor POMs:
+For the current release target, replace the development version with `0.3.42` in all four Maven reactor POMs:
 
 - `pom.xml`
 - `dependencies/pom.xml` parent version
@@ -63,7 +63,7 @@ Pre-promotion validation is triggered by an RC tag because `workflow_dispatch` r
 Use an annotated tag whose name binds the frozen Maven version:
 
 ```bash
-VERSION=0.3.41
+VERSION=0.3.42
 CANONICAL_SHA=<canonical-sha>
 TAG="rc-$VERSION-$CANONICAL_SHA"
 
@@ -72,6 +72,8 @@ git push origin "refs/tags/$TAG"
 ```
 
 The **Release Candidate** workflow is the **sole source of GA Native binaries**: the `rc-*` tag is created only when ready for GA validation, not during iterative PR development. Do not also manually dispatch the RC workflow for the same candidate, or invoke manual Native diagnostics unless diagnosing a real issue.
+
+Native/AOT supports PostgreSQL only; its build excludes the MySQL and H2 JDBC drivers. The JVM continues to support PostgreSQL, MySQL with an operator-supplied driver, and H2 for development.
 
 The release workflow runs full JVM and cross-database acceptance, packaged JVM smoke, including a real JVM QUIC/HTTP/3 protocol probe and an interactive JWT session round trip, then a single GraalVM 25 Native build and strict runtime smoke on the exact candidate. The manual Native diagnostic workflow and the exact-candidate workflow generate a fresh JWT signing secret and bootstrap admin password with `openssl rand` at runtime; credentials are never stored in artifacts. The JVM JAR smoke runs before the Native compilation to catch session-signing, persistence, and authentication regressions early. An additional **release-only** pre-Native acceptance launches the exact same JVM candidate against the populated MySQL, verifies Gateway/Tool persistence and anonymous HTTP 401, forces the verified JVM to exit via `SIGKILL`, then restarts it and repeats those checks. This is one lightweight restart/recovery gate, not a repeated full HTTP/3/QUIC/MCP suite or a second Maven/Native build. It proves abrupt JVM process-loss recovery on the same schema; a cross-version database downgrade/rollback remains separately unverified. A distinct release-only MySQL logical backup/restore gate then snapshots the populated source schema and imports it to a separate temporary database before starting the **same** JVM candidate once; it requires the persisted Gateway/Tool and anonymous 401 checks again and prints only the snapshot SHA-256. This does **not** prove an older binary can upgrade or a database can be downgraded; the transient dump may contain credentials and must never be uploaded as an artifact. The first GA has no previously released Clever version; an unpublished Draft is not a required upgrade baseline. Future release upgrade claims require an actual released predecessor and representative supported source schema. Both JVM and Native session smoke must demonstrate successful login, registered JTI retrieval, management permission via a session Bearer token, logout, and immediate HTTP 401 responses when reusing the revoked token. It resolves the checked-out tag to the exact commit and rejects:
 
@@ -140,7 +142,7 @@ The exact-candidate JVM and Native Image binaries are inputs to
 `distribution/package.py`, which creates versioned, deterministic Linux-amd64
 JVM and AOT deployment tarballs. The release workflow unpacks the AOT
 tarball before its existing full native runtime protocol smoke, so the
-strict JNI/QUIC/HTTP3/MySQL/MCP gate exercises the exact installed package
+strict JNI/QUIC/HTTP3/PostgreSQL/MCP gate exercises the exact installed package
 rather than an unpackaged binary. The JVM RC similarly exercises the
 unpacked JVM tarball and restarts that installed package. Both contain `bin/clever`, configuration
 templates and the same operational directories. The JVM variant needs Java 25;
@@ -203,7 +205,7 @@ Do not rebuild or rewrite the release tree between the successful RC run and pro
 Create the final version tag on the same canonical SHA that passed the RC workflow:
 
 ```bash
-VERSION=0.3.41
+VERSION=0.3.42
 CANONICAL_SHA=<canonical-sha>
 git tag -a "v$VERSION" "$CANONICAL_SHA" -m "Clever $VERSION"
 git push origin "refs/tags/v$VERSION"

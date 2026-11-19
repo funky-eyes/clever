@@ -1,19 +1,23 @@
 package icu.funkye.clever.plugins;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
-
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import icu.funkye.clever.plugins.builtin.ResourceFilterPlugin;
+import org.junit.jupiter.api.Test;
+
 import java.util.List;
 import java.util.Set;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class ResourceFilterRegexPolicyTest {
     @Test
     void acceptsUsefulAnchoredContentPattern() {
         ResourceFilterPlugin plugin = new ResourceFilterPlugin(new ResourceFilterPlugin.Config(
-                true, 1024, Set.of("https"), Set.of(),
+                true,
+                1024,
+                Set.of("https"),
+                Set.of(),
                 List.of(new ResourceFilterPlugin.ContentFilter("^secret=.*$", "secret=***"))));
         var content = JsonNodeFactory.instance.objectNode();
         content.put("uri", "https://docs.example/a.txt");
@@ -27,13 +31,7 @@ class ResourceFilterRegexPolicyTest {
 
     @Test
     void rejectsCatastrophicAndUnanchoredContentPatterns() {
-        for (String pattern : List.of(
-                "a*b",
-                "^a*a*b$",
-                "^a*a*a*a*a*b$",
-                "^.*foo.*$",
-                "^(a+)+$",
-                "^(a|aa)(a|aa)b$")) {
+        for (String pattern : List.of("a*b", "^a*a*b$", "^a*a*a*a*a*b$", "^.*foo.*$", "^(a+)+$", "^(a|aa)(a|aa)b$")) {
             assertThatThrownBy(() -> new ResourceFilterPlugin.ContentFilter(pattern, "***"))
                     .as(pattern)
                     .isInstanceOf(IllegalArgumentException.class)

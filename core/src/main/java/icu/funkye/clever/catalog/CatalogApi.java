@@ -6,17 +6,18 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.auth.AuthService;
 import icu.funkye.clever.auth.AuthenticationException;
-import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.auth.IdentityStore;
+import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.management.ApiSecurity;
 import icu.funkye.clever.registry.GatewayRecord;
 import icu.funkye.clever.registry.GatewayRegistryService;
-import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.registry.RegistryStore;
+import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.routing.Router;
+
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashSet;
@@ -41,12 +42,17 @@ public final class CatalogApi {
         this(auth, registry, null, null, config);
     }
 
-    public CatalogApi(AuthService auth, RegistryStore registry, GatewayRegistryService gatewayRegistry, CleverConfig config) {
+    public CatalogApi(
+            AuthService auth, RegistryStore registry, GatewayRegistryService gatewayRegistry, CleverConfig config) {
         this(auth, registry, gatewayRegistry, null, config);
     }
 
-    public CatalogApi(AuthService auth, RegistryStore registry, GatewayRegistryService gatewayRegistry,
-                      IdentityStore identities, CleverConfig config) {
+    public CatalogApi(
+            AuthService auth,
+            RegistryStore registry,
+            GatewayRegistryService gatewayRegistry,
+            IdentityStore identities,
+            CleverConfig config) {
         this.auth = auth;
         this.registry = registry;
         this.gatewayRegistry = gatewayRegistry;
@@ -62,12 +68,17 @@ public final class CatalogApi {
 
     private GatewayResponse registerCatalogServer(GatewayRequest request) throws Exception {
         Principal principal;
-        try { principal = auth.authenticate(request); }
-        catch (AuthenticationException e) { return ApiSecurity.error(401, e.getMessage()); }
+        try {
+            principal = auth.authenticate(request);
+        } catch (AuthenticationException e) {
+            return ApiSecurity.error(401, e.getMessage());
+        }
         if (!principal.authenticated()) return ApiSecurity.error(401, "Authentication required");
         // No adminBypass shortcut: the caller must carry both explicit catalog registration capabilities.
-        if (!principal.hasPermission("servers.create")) return ApiSecurity.error(403, "Missing permission: servers.create");
-        if (!principal.hasPermission("gateways.create")) return ApiSecurity.error(403, "Missing permission: gateways.create");
+        if (!principal.hasPermission("servers.create"))
+            return ApiSecurity.error(403, "Missing permission: servers.create");
+        if (!principal.hasPermission("gateways.create"))
+            return ApiSecurity.error(403, "Missing permission: gateways.create");
         if (!enabled) return ApiSecurity.error(404, "Catalog feature is disabled");
 
         ObjectNode entry = catalog.findServer(request.pathParam("id")).orElse(null);
@@ -83,20 +94,37 @@ public final class CatalogApi {
                 }
             }
 
-            Visibility visibility = Visibility.parse(body.has("visibility") ? requiredText(body, "visibility") : "private");
+            Visibility visibility =
+                    Visibility.parse(body.has("visibility") ? requiredText(body, "visibility") : "private");
             String teamId = nullableText(body, "team_id");
             validateRegistrationScope(principal, visibility, teamId);
             validateCurrentMembership(principal, visibility, teamId);
             String name = body.has("name") ? requiredText(body, "name") : requiredText(entry, "name");
             String apiKey = nullableText(body, "api_key");
             String catalogAuth = text(entry, "auth_type");
-            Map<String,String> addHeaders = registrationHeaders(catalogAuth, apiKey);
+            Map<String, String> addHeaders = registrationHeaders(catalogAuth, apiKey);
             String authType = normalizeCatalogAuth(catalogAuth, apiKey);
             boolean oauthNeedsSetup = apiKey == null && isOauthCatalogAuth(catalogAuth);
             long now = System.currentTimeMillis();
-            GatewayRecord candidate = new GatewayRecord(UUID.randomUUID().toString(), name, url,
-                    catalogTransport(entry), authType, null, !oauthNeedsSetup, visibility, teamId, principal.subject(),
-                    addHeaders, List.of(), now, now, 0, 0, 0, 0);
+            GatewayRecord candidate = new GatewayRecord(
+                    UUID.randomUUID().toString(),
+                    name,
+                    url,
+                    catalogTransport(entry),
+                    authType,
+                    null,
+                    !oauthNeedsSetup,
+                    visibility,
+                    teamId,
+                    principal.subject(),
+                    addHeaders,
+                    List.of(),
+                    now,
+                    now,
+                    0,
+                    0,
+                    0,
+                    0);
             GatewayRecord created = gatewayRegistry.createAndRefresh(candidate);
             ObjectNode response = JSON.createObjectNode();
             response.put("catalog_id", request.pathParam("id"));
@@ -149,7 +177,9 @@ public final class CatalogApi {
                 .filter(s -> category == null || category.equals(text(s, "category")))
                 .filter(s -> authType == null || authType.equals(text(s, "auth_type")))
                 .filter(s -> provider == null || provider.equals(text(s, "provider")))
-                .filter(s -> search == null || containsIgnoreCase(text(s, "name"), search) || containsIgnoreCase(text(s, "description"), search))
+                .filter(s -> search == null
+                        || containsIgnoreCase(text(s, "name"), search)
+                        || containsIgnoreCase(text(s, "description"), search))
                 .filter(s -> requestedTags.isEmpty() || tags(s).stream().anyMatch(requestedTags::contains))
                 .filter(s -> !registeredOnly || s.path("is_registered").asBoolean())
                 .filter(s -> !availableOnly || s.path("is_available").asBoolean())
@@ -159,12 +189,29 @@ public final class CatalogApi {
         int from = Math.min(offset, total);
         int to = Math.min(total, from + limit);
         ObjectNode response = JSON.createObjectNode();
-        ArrayNode servers = response.putArray("servers"); filtered.subList(from, to).forEach(servers::add);
+        ArrayNode servers = response.putArray("servers");
+        filtered.subList(from, to).forEach(servers::add);
         response.put("total", total);
-        strings(response.putArray("categories"), all.stream().map(s -> text(s, "category")).filter(v -> v != null && !v.isBlank()).collect(Collectors.toSet()));
-        strings(response.putArray("auth_types"), all.stream().map(s -> text(s, "auth_type")).filter(v -> v != null && !v.isBlank()).collect(Collectors.toSet()));
-        strings(response.putArray("providers"), all.stream().map(s -> text(s, "provider")).filter(v -> v != null && !v.isBlank()).collect(Collectors.toSet()));
-        Set<String> allTags = new LinkedHashSet<>(); all.forEach(s -> allTags.addAll(tags(s)));
+        strings(
+                response.putArray("categories"),
+                all.stream()
+                        .map(s -> text(s, "category"))
+                        .filter(v -> v != null && !v.isBlank())
+                        .collect(Collectors.toSet()));
+        strings(
+                response.putArray("auth_types"),
+                all.stream()
+                        .map(s -> text(s, "auth_type"))
+                        .filter(v -> v != null && !v.isBlank())
+                        .collect(Collectors.toSet()));
+        strings(
+                response.putArray("providers"),
+                all.stream()
+                        .map(s -> text(s, "provider"))
+                        .filter(v -> v != null && !v.isBlank())
+                        .collect(Collectors.toSet()));
+        Set<String> allTags = new LinkedHashSet<>();
+        all.forEach(s -> allTags.addAll(tags(s)));
         strings(response.putArray("all_tags"), allTags);
         return GatewayResponse.json(200, response.toString());
     }
@@ -175,19 +222,23 @@ public final class CatalogApi {
         if (gateway.visibility() == icu.funkye.clever.registry.Visibility.PRIVATE) {
             return gateway.ownerId() != null && gateway.ownerId().equals(principal.subject());
         }
-        return principal.adminBypass() || (principal.teams() != null && gateway.teamId() != null
-                && principal.teams().contains(gateway.teamId()));
+        return principal.adminBypass()
+                || (principal.teams() != null
+                        && gateway.teamId() != null
+                        && principal.teams().contains(gateway.teamId()));
     }
 
     private static void validateRegistrationScope(Principal principal, Visibility visibility, String teamId) {
-        if (principal.subject() == null || principal.subject().isBlank()) throw new IllegalArgumentException("Authenticated identity required for catalog registration");
+        if (principal.subject() == null || principal.subject().isBlank())
+            throw new IllegalArgumentException("Authenticated identity required for catalog registration");
         Set<String> teams = principal.teams();
         if (teams != null && teams.isEmpty() && visibility != Visibility.PUBLIC) {
             throw new RegistrationForbiddenException("Public-only tokens can only create public catalog registrations");
         }
         if (visibility == Visibility.TEAM) {
             if (teamId == null) throw new IllegalArgumentException("team_id is required when visibility is 'team'");
-            if (teams == null || !teams.contains(teamId)) throw new RegistrationForbiddenException("Requested team is not in the caller's token scope");
+            if (teams == null || !teams.contains(teamId))
+                throw new RegistrationForbiddenException("Requested team is not in the caller's token scope");
         } else if (teamId != null) {
             throw new IllegalArgumentException("team_id is only allowed when visibility is 'team'");
         }
@@ -195,15 +246,18 @@ public final class CatalogApi {
 
     private void validateCurrentMembership(Principal principal, Visibility visibility, String teamId) throws Exception {
         if (visibility != Visibility.TEAM) return;
-        if (identities == null) throw new IllegalStateException("IdentityStore is required for team catalog registration");
+        if (identities == null)
+            throw new IllegalStateException("IdentityStore is required for team catalog registration");
         boolean active = activeMembershipForTest(principal, teamId, identities.listTeamMembers(teamId));
-        if (!active) throw new RegistrationForbiddenException("Caller is no longer an active member of the requested team");
+        if (!active)
+            throw new RegistrationForbiddenException("Caller is no longer an active member of the requested team");
     }
 
-    private static Map<String,String> registrationHeaders(String catalogAuth, String apiKey) {
+    private static Map<String, String> registrationHeaders(String catalogAuth, String apiKey) {
         if (apiKey == null) return Map.of();
         String normalized = catalogAuth == null ? "open" : catalogAuth.trim().toLowerCase(Locale.ROOT);
-        if (normalized.equals("open")) throw new IllegalArgumentException("api_key is not valid for an open catalog server");
+        if (normalized.equals("open"))
+            throw new IllegalArgumentException("api_key is not valid for an open catalog server");
         if (normalized.equals("api key") || normalized.equals("api") || normalized.startsWith("oauth")) {
             return Map.of("Authorization", "Bearer " + apiKey);
         }
@@ -212,7 +266,8 @@ public final class CatalogApi {
 
     private static String normalizeCatalogAuth(String catalogAuth, String apiKey) {
         if (apiKey != null) {
-            String normalized = catalogAuth == null ? "open" : catalogAuth.trim().toLowerCase(Locale.ROOT);
+            String normalized =
+                    catalogAuth == null ? "open" : catalogAuth.trim().toLowerCase(Locale.ROOT);
             if (normalized.equals("api key") || normalized.equals("api") || normalized.startsWith("oauth")) {
                 return icu.funkye.clever.upstream.GatewayCredentialResolver.STATIC_BEARER;
             }
@@ -233,19 +288,22 @@ public final class CatalogApi {
     private static void rejectUnknownRegistrationFields(ObjectNode body) {
         Set<String> allowed = Set.of("name", "api_key", "visibility", "team_id");
         body.fieldNames().forEachRemaining(name -> {
-            if (!allowed.contains(name)) throw new IllegalArgumentException("Unsupported catalog registration field: " + name);
+            if (!allowed.contains(name))
+                throw new IllegalArgumentException("Unsupported catalog registration field: " + name);
         });
     }
 
     private static ObjectNode objectBody(GatewayRequest request) throws Exception {
         JsonNode parsed = JSON.readTree(request.body());
-        if (!(parsed instanceof ObjectNode object)) throw new IllegalArgumentException("Request body must be a JSON object");
+        if (!(parsed instanceof ObjectNode object))
+            throw new IllegalArgumentException("Request body must be a JSON object");
         return object;
     }
 
     private static String requiredText(ObjectNode node, String field) {
         JsonNode value = node.get(field);
-        if (value == null || !value.isTextual() || value.asText().isBlank()) throw new IllegalArgumentException(field + " is required");
+        if (value == null || !value.isTextual() || value.asText().isBlank())
+            throw new IllegalArgumentException(field + " is required");
         return value.asText().trim();
     }
 
@@ -257,14 +315,23 @@ public final class CatalogApi {
         return text.isEmpty() ? null : text;
     }
 
-    static void validateRegistrationScopeForTest(Principal p, Visibility v, String team) { validateRegistrationScope(p, v, team); }
-    static boolean activeMembershipForTest(Principal p, String team, java.util.List<icu.funkye.clever.auth.TeamMemberRecord> members) {
+    static void validateRegistrationScopeForTest(Principal p, Visibility v, String team) {
+        validateRegistrationScope(p, v, team);
+    }
+
+    static boolean activeMembershipForTest(
+            Principal p, String team, java.util.List<icu.funkye.clever.auth.TeamMemberRecord> members) {
         return members.stream().anyMatch(member -> p.subject().equals(member.userId()));
     }
-    static Map<String,String> registrationHeadersForTest(String auth, String key) { return registrationHeaders(auth, key); }
+
+    static Map<String, String> registrationHeadersForTest(String auth, String key) {
+        return registrationHeaders(auth, key);
+    }
 
     private static final class RegistrationForbiddenException extends IllegalArgumentException {
-        RegistrationForbiddenException(String message) { super(message); }
+        RegistrationForbiddenException(String message) {
+            super(message);
+        }
     }
 
     private static Set<String> queryTags(GatewayRequest request) {
@@ -285,10 +352,42 @@ public final class CatalogApi {
     private static void strings(ArrayNode out, Set<String> values) {
         values.stream().sorted(Comparator.naturalOrder()).forEach(out::add);
     }
-    private static String text(ObjectNode node, String field) { JsonNode v=node.get(field); return v==null||v.isNull()?null:v.asText(); }
-    private static String blank(String v) { return v==null||v.isBlank()?null:v.trim(); }
-    private static boolean containsIgnoreCase(String value,String search){return value!=null&&value.toLowerCase(Locale.ROOT).contains(search.toLowerCase(Locale.ROOT));}
-    private static boolean bool(JsonNode value,boolean fallback){return value==null||value.isNull()?fallback:value.asBoolean(fallback);}
-    private static boolean bool(GatewayRequest request,String name,boolean fallback){String v=request.queryParam(name);if(v==null||v.isBlank())return fallback;if(!v.equalsIgnoreCase("true")&&!v.equalsIgnoreCase("false"))throw new IllegalArgumentException(name+" must be true or false");return Boolean.parseBoolean(v);}
-    private static int boundedInt(GatewayRequest r,String name,int fallback,int min,int max){String v=r.queryParam(name);if(v==null||v.isBlank())return fallback;try{int n=Integer.parseInt(v);if(n<min||n>max)throw new IllegalArgumentException(name+" must be between "+min+" and "+max);return n;}catch(NumberFormatException e){throw new IllegalArgumentException(name+" must be an integer");}}
+
+    private static String text(ObjectNode node, String field) {
+        JsonNode v = node.get(field);
+        return v == null || v.isNull() ? null : v.asText();
+    }
+
+    private static String blank(String v) {
+        return v == null || v.isBlank() ? null : v.trim();
+    }
+
+    private static boolean containsIgnoreCase(String value, String search) {
+        return value != null && value.toLowerCase(Locale.ROOT).contains(search.toLowerCase(Locale.ROOT));
+    }
+
+    private static boolean bool(JsonNode value, boolean fallback) {
+        return value == null || value.isNull() ? fallback : value.asBoolean(fallback);
+    }
+
+    private static boolean bool(GatewayRequest request, String name, boolean fallback) {
+        String v = request.queryParam(name);
+        if (v == null || v.isBlank()) return fallback;
+        if (!v.equalsIgnoreCase("true") && !v.equalsIgnoreCase("false"))
+            throw new IllegalArgumentException(name + " must be true or false");
+        return Boolean.parseBoolean(v);
+    }
+
+    private static int boundedInt(GatewayRequest r, String name, int fallback, int min, int max) {
+        String v = r.queryParam(name);
+        if (v == null || v.isBlank()) return fallback;
+        try {
+            int n = Integer.parseInt(v);
+            if (n < min || n > max)
+                throw new IllegalArgumentException(name + " must be between " + min + " and " + max);
+            return n;
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException(name + " must be an integer");
+        }
+    }
 }

@@ -1,14 +1,15 @@
 package icu.funkye.clever.tasks;
 
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import java.util.Objects;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.LongSupplier;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 /** Bounded, replica-safe cleanup of expired durable Task routing state. */
 public final class TaskCleanupService implements AutoCloseable {
@@ -25,8 +26,7 @@ public final class TaskCleanupService implements AutoCloseable {
         this(store, settings, System::currentTimeMillis, PlatformRuntimeMetrics.disabled());
     }
 
-    public TaskCleanupService(
-            TaskStore store, TaskCleanupSettings settings, PlatformRuntimeMetrics metrics) {
+    public TaskCleanupService(TaskStore store, TaskCleanupSettings settings, PlatformRuntimeMetrics metrics) {
         this(store, settings, System::currentTimeMillis, metrics);
     }
 
@@ -35,24 +35,24 @@ public final class TaskCleanupService implements AutoCloseable {
     }
 
     TaskCleanupService(
-            TaskStore store,
-            TaskCleanupSettings settings,
-            LongSupplier clock,
-            PlatformRuntimeMetrics metrics) {
+            TaskStore store, TaskCleanupSettings settings, LongSupplier clock, PlatformRuntimeMetrics metrics) {
         this.store = Objects.requireNonNull(store, "store");
         this.settings = Objects.requireNonNull(settings, "settings");
         this.clock = Objects.requireNonNull(clock, "clock");
         this.metrics = Objects.requireNonNull(metrics, "metrics");
-        this.scheduler = Executors.newSingleThreadScheduledExecutor(task -> Thread.ofPlatform()
-                .daemon(true).name("clever-task-cleanup").unstarted(task));
+        this.scheduler = Executors.newSingleThreadScheduledExecutor(task ->
+                Thread.ofPlatform().daemon(true).name("clever-task-cleanup").unstarted(task));
     }
 
     public void start() {
         if (!started.compareAndSet(false, true)) return;
         long delay = settings.interval().toMillis();
         scheduler.scheduleWithFixedDelay(this::runSafely, delay, delay, TimeUnit.MILLISECONDS);
-        LOG.info("Task cleanup enabled: interval={}, batchSize={}, maxBatchesPerRun={}",
-                settings.interval(), settings.batchSize(), settings.maxBatchesPerRun());
+        LOG.info(
+                "Task cleanup enabled: interval={}, batchSize={}, maxBatchesPerRun={}",
+                settings.interval(),
+                settings.batchSize(),
+                settings.maxBatchesPerRun());
     }
 
     int runOnce() throws Exception {

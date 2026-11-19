@@ -47,13 +47,17 @@ public final class UpstreamTargetPolicy {
         }
         boolean explicitlyAllowed = matchesAllowedPrivateHost(value);
         InetAddress[] addresses;
-        try { addresses = InetAddress.getAllByName(unbracket(value)); }
-        catch (UnknownHostException e) { throw new IllegalArgumentException("Upstream host could not be resolved", e); }
+        try {
+            addresses = InetAddress.getAllByName(unbracket(value));
+        } catch (UnknownHostException e) {
+            throw new IllegalArgumentException("Upstream host could not be resolved", e);
+        }
         if (addresses.length == 0) throw new IllegalArgumentException("Upstream host resolved to no addresses");
         for (InetAddress address : addresses) {
             AddressClass addressClass = classify(address);
             if (addressClass == AddressClass.PUBLIC) continue;
-            if (addressClass == AddressClass.UNROUTABLE) throw new IllegalArgumentException("Upstream host resolves to an unroutable address");
+            if (addressClass == AddressClass.UNROUTABLE)
+                throw new IllegalArgumentException("Upstream host resolves to an unroutable address");
             if (addressClass == AddressClass.EXPLICIT_ONLY && !explicitlyAllowed) {
                 throw new IllegalArgumentException("Upstream host requires an exact private-host allowlist entry");
             }
@@ -99,12 +103,13 @@ public final class UpstreamTargetPolicy {
             AddressClass addressClass = classify(address);
             if (addressClass == AddressClass.PUBLIC) continue;
             if (addressClass == AddressClass.UNROUTABLE) {
-                throw new IllegalArgumentException("MCP gateway host resolves to an unroutable address: "
-                        + address.getHostAddress());
+                throw new IllegalArgumentException(
+                        "MCP gateway host resolves to an unroutable address: " + address.getHostAddress());
             }
             if (addressClass == AddressClass.EXPLICIT_ONLY && !explicitlyAllowed) {
-                throw new IllegalArgumentException("MCP gateway host resolves to a loopback/link-local/special address; "
-                        + "an exact private-host allowlist entry is required: " + address.getHostAddress());
+                throw new IllegalArgumentException(
+                        "MCP gateway host resolves to a loopback/link-local/special address; "
+                                + "an exact private-host allowlist entry is required: " + address.getHostAddress());
             }
             if (addressClass == AddressClass.PRIVATE && !allowPrivateNetworks && !explicitlyAllowed) {
                 throw new IllegalArgumentException("MCP gateway host resolves to a private address; "
@@ -164,7 +169,8 @@ public final class UpstreamTargetPolicy {
     }
 
     private static String canonicalHostPattern(String pattern) {
-        if (pattern == null || pattern.isBlank()) throw new IllegalArgumentException("Empty upstream private-host pattern");
+        if (pattern == null || pattern.isBlank())
+            throw new IllegalArgumentException("Empty upstream private-host pattern");
         String value = pattern.trim().toLowerCase(Locale.ROOT);
         if (value.startsWith("*.")) return "*." + canonicalHost(value.substring(2));
         return canonicalHost(value);
@@ -181,12 +187,20 @@ public final class UpstreamTargetPolicy {
 
     private static String unbracket(String host) {
         return host.length() >= 2 && host.charAt(0) == '[' && host.charAt(host.length() - 1) == ']'
-                ? host.substring(1, host.length() - 1) : host;
+                ? host.substring(1, host.length() - 1)
+                : host;
     }
 
     public record ValidatedHostPort(String host, int port, List<InetAddress> addresses) {
-        public ValidatedHostPort { addresses = List.copyOf(addresses); }
+        public ValidatedHostPort {
+            addresses = List.copyOf(addresses);
+        }
     }
 
-    enum AddressClass { PUBLIC, PRIVATE, EXPLICIT_ONLY, UNROUTABLE }
+    enum AddressClass {
+        PUBLIC,
+        PRIVATE,
+        EXPLICIT_ONLY,
+        UNROUTABLE
+    }
 }

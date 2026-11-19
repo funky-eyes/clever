@@ -1,15 +1,16 @@
 package icu.funkye.clever.persistence;
 
+import org.junit.jupiter.api.Test;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-
-import org.junit.jupiter.api.Test;
 
 class StoreRegistryTest {
     @Test
     void resolvesCapabilitiesByDomainInterface() {
         SampleStore implementation = () -> "ok";
-        StoreRegistry stores = StoreRegistry.builder().add(SampleStore.class, implementation).build();
+        StoreRegistry stores =
+                StoreRegistry.builder().add(SampleStore.class, implementation).build();
 
         assertThat(stores.require(SampleStore.class)).isSameAs(implementation);
         assertThat(stores.find(SampleStore.class)).contains(implementation);
@@ -39,7 +40,11 @@ class StoreRegistryTest {
                 .hasMessageContaining("domain interface");
     }
 
-    private interface SampleStore { String value(); }
-    private interface OtherStore { }
-    private static final class ConcreteStore { }
+    private interface SampleStore {
+        String value();
+    }
+
+    private interface OtherStore {}
+
+    private static final class ConcreteStore {}
 }

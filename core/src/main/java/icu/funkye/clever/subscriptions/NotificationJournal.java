@@ -1,6 +1,7 @@
 package icu.funkye.clever.subscriptions;
 
 import icu.funkye.clever.tasks.TaskStore;
+
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
@@ -30,7 +31,8 @@ public interface NotificationJournal {
             Instant observedUpstreamUpdatedAt,
             String fingerprint,
             long now,
-            NotificationEventDraft event) throws Exception {
+            NotificationEventDraft event)
+            throws Exception {
         return Optional.empty();
     }
 
@@ -39,7 +41,9 @@ public interface NotificationJournal {
      *
      * <p>Non-JDBC implementations may have no outbox and therefore default to a no-op.</p>
      */
-    default int dispatchPending(int limit) throws Exception { return 0; }
+    default int dispatchPending(int limit) throws Exception {
+        return 0;
+    }
 
     /**
      * Process at most {@code limit} due outbox rows.
@@ -137,17 +141,17 @@ public interface NotificationJournal {
             }
             if (!publishFenceAcquired
                     && (publishFenceWaitNanos != 0L
-                    || publishFenceHoldNanos != 0L
-                    || publishFencePhaseTimingsAvailable
-                    || publishFencePrepareNanos != 0L
-                    || publishFenceJournalMutationNanos != 0L
-                    || publishFenceFinalizeNanos != 0L)) {
+                            || publishFenceHoldNanos != 0L
+                            || publishFencePhaseTimingsAvailable
+                            || publishFencePrepareNanos != 0L
+                            || publishFenceJournalMutationNanos != 0L
+                            || publishFenceFinalizeNanos != 0L)) {
                 throw new IllegalArgumentException("publish fence timings require an acquired fence");
             }
             if (!publishFencePhaseTimingsAvailable
                     && (publishFencePrepareNanos != 0L
-                    || publishFenceJournalMutationNanos != 0L
-                    || publishFenceFinalizeNanos != 0L)) {
+                            || publishFenceJournalMutationNanos != 0L
+                            || publishFenceFinalizeNanos != 0L)) {
                 throw new IllegalArgumentException("publish fence phase timings require phase timing availability");
             }
             if (publishFencePhaseTimingsAvailable) {
@@ -173,18 +177,8 @@ public interface NotificationJournal {
             Long oldestCreatedAt,
             Long oldestReadyCreatedAt,
             Long observedAt) {
-        public NotificationOutboxStatus(
-                long pending,
-                long deferred,
-                long maxDispatchAttempts,
-                Long oldestCreatedAt) {
-            this(
-                    pending,
-                    deferred,
-                    maxDispatchAttempts,
-                    oldestCreatedAt,
-                    deferred == 0 ? oldestCreatedAt : null,
-                    null);
+        public NotificationOutboxStatus(long pending, long deferred, long maxDispatchAttempts, Long oldestCreatedAt) {
+            this(pending, deferred, maxDispatchAttempts, oldestCreatedAt, deferred == 0 ? oldestCreatedAt : null, null);
         }
 
         public NotificationOutboxStatus(
@@ -193,13 +187,7 @@ public interface NotificationJournal {
                 long maxDispatchAttempts,
                 Long oldestCreatedAt,
                 Long oldestReadyCreatedAt) {
-            this(
-                    pending,
-                    deferred,
-                    maxDispatchAttempts,
-                    oldestCreatedAt,
-                    oldestReadyCreatedAt,
-                    null);
+            this(pending, deferred, maxDispatchAttempts, oldestCreatedAt, oldestReadyCreatedAt, null);
         }
 
         public NotificationOutboxStatus {

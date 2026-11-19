@@ -1,16 +1,16 @@
 package icu.funkye.clever.mcp;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
-
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.routing.GatewayRequest;
-import java.nio.charset.StandardCharsets;
+import org.junit.jupiter.api.Test;
+
 import java.util.List;
 import java.util.Map;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class McpHeaderCodecTest {
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -18,7 +18,8 @@ class McpHeaderCodecTest {
     @Test
     void base64SentinelRoundTripsUnicodeAndLiteralSentinel() {
         String unicode = "租户-你好";
-        assertThat(McpHeaderCodec.decodeHeaderValue(McpHeaderCodec.encodeHeaderValue(unicode))).isEqualTo(unicode);
+        assertThat(McpHeaderCodec.decodeHeaderValue(McpHeaderCodec.encodeHeaderValue(unicode)))
+                .isEqualTo(unicode);
 
         String literal = "=?base64?not-a-token?=";
         String encoded = McpHeaderCodec.encodeHeaderValue(literal);
@@ -28,7 +29,8 @@ class McpHeaderCodecTest {
 
     @Test
     void nestedReachablePropertyMayMirrorIntoHeader() throws Exception {
-        JsonNode tool = JSON.readTree("""
+        JsonNode tool = JSON.readTree(
+                """
                 {"inputSchema":{"type":"object","properties":{"auth":{"type":"object","properties":{"tenant":{"type":"string","x-mcp-header":"Tenant"}}}}}}
                 """);
         JsonNode arguments = JSON.readTree("{\"auth\":{\"tenant\":\"acme\"}}");
@@ -39,13 +41,16 @@ class McpHeaderCodecTest {
 
     @Test
     void numberTypeAndDynamicallyReachableAnnotationsAreRejected() throws Exception {
-        JsonNode number = JSON.readTree("""
+        JsonNode number = JSON.readTree(
+                """
                 {"inputSchema":{"type":"object","properties":{"score":{"type":"number","x-mcp-header":"Score"}}}}
                 """);
-        JsonNode arrayItem = JSON.readTree("""
+        JsonNode arrayItem = JSON.readTree(
+                """
                 {"inputSchema":{"type":"object","properties":{"items":{"type":"array","items":{"type":"string","x-mcp-header":"Item"}}}}}
                 """);
-        JsonNode composed = JSON.readTree("""
+        JsonNode composed = JSON.readTree(
+                """
                 {"inputSchema":{"type":"object","properties":{"value":{"allOf":[{"type":"string","x-mcp-header":"Value"}]}}}}
                 """);
 
@@ -56,10 +61,12 @@ class McpHeaderCodecTest {
 
     @Test
     void headerNamesAreCaseInsensitivelyUniqueAndMustBeRfcTokens() throws Exception {
-        JsonNode duplicate = JSON.readTree("""
+        JsonNode duplicate = JSON.readTree(
+                """
                 {"inputSchema":{"type":"object","properties":{"a":{"type":"string","x-mcp-header":"Tenant"},"b":{"type":"string","x-mcp-header":"tenant"}}}}
                 """);
-        JsonNode invalid = JSON.readTree("""
+        JsonNode invalid = JSON.readTree(
+                """
                 {"inputSchema":{"type":"object","properties":{"a":{"type":"string","x-mcp-header":"Bad Header"}}}}
                 """);
 
@@ -79,10 +86,10 @@ class McpHeaderCodecTest {
         tool.set("inputSchema", schema);
 
         assertThat(McpHeaderCodec.validToolDefinition(tool)).isFalse();
-        assertThatThrownBy(() -> McpHeaderCodec.validateToolCall(
-                tool, JSON.createObjectNode(), request(Map.of())))
+        assertThatThrownBy(() -> McpHeaderCodec.validateToolCall(tool, JSON.createObjectNode(), request(Map.of())))
                 .isInstanceOf(McpServiceException.class)
-                .satisfies(error -> assertThat(((McpServiceException) error).code()).isEqualTo(-32602))
+                .satisfies(error ->
+                        assertThat(((McpServiceException) error).code()).isEqualTo(-32602))
                 .hasMessageContaining("traversal limit");
     }
 
@@ -97,10 +104,10 @@ class McpHeaderCodecTest {
         tool.set("inputSchema", schema);
 
         assertThat(McpHeaderCodec.validToolDefinition(tool)).isFalse();
-        assertThatThrownBy(() -> McpHeaderCodec.prepareModelToolCall(
-                tool, JSON.createObjectNode(), request(Map.of())))
+        assertThatThrownBy(() -> McpHeaderCodec.prepareModelToolCall(tool, JSON.createObjectNode(), request(Map.of())))
                 .isInstanceOf(McpServiceException.class)
-                .satisfies(error -> assertThat(((McpServiceException) error).code()).isEqualTo(-32602))
+                .satisfies(error ->
+                        assertThat(((McpServiceException) error).code()).isEqualTo(-32602))
                 .hasMessageContaining("traversal limit");
     }
 
@@ -117,62 +124,69 @@ class McpHeaderCodecTest {
 
         properties.putObject("overflow").put("type", "string").put("x-mcp-header", "Overflow");
         assertThat(McpHeaderCodec.validToolDefinition(tool)).isFalse();
-        assertThatThrownBy(() -> McpHeaderCodec.prepareAppToolCall(
-                tool, JSON.createObjectNode(), request(Map.of())))
+        assertThatThrownBy(() -> McpHeaderCodec.prepareAppToolCall(tool, JSON.createObjectNode(), request(Map.of())))
                 .isInstanceOf(McpServiceException.class)
-                .satisfies(error -> assertThat(((McpServiceException) error).code()).isEqualTo(-32602))
+                .satisfies(error ->
+                        assertThat(((McpServiceException) error).code()).isEqualTo(-32602))
                 .hasMessageContaining("binding limit");
     }
 
     @Test
     void integerMirroringIsNumericButRestrictedToJavascriptSafeRange() throws Exception {
-        JsonNode tool = JSON.readTree("""
+        JsonNode tool = JSON.readTree(
+                """
                 {"inputSchema":{"type":"object","properties":{"sequence":{"type":"integer","x-mcp-header":"Sequence"}}}}
                 """);
-        McpHeaderCodec.validateToolCall(tool, JSON.readTree("{\"sequence\":42}"),
-                request(Map.of("mcp-param-sequence", List.of("042"))));
-        McpHeaderCodec.validateToolCall(tool, JSON.readTree("{\"sequence\":42}"),
-                request(Map.of("mcp-param-sequence", List.of("42.0"))));
-        McpHeaderCodec.validateToolCall(tool, JSON.readTree("{\"sequence\":42}"),
-                request(Map.of("mcp-param-sequence", List.of("4.2e1"))));
+        McpHeaderCodec.validateToolCall(
+                tool, JSON.readTree("{\"sequence\":42}"), request(Map.of("mcp-param-sequence", List.of("042"))));
+        McpHeaderCodec.validateToolCall(
+                tool, JSON.readTree("{\"sequence\":42}"), request(Map.of("mcp-param-sequence", List.of("42.0"))));
+        McpHeaderCodec.validateToolCall(
+                tool, JSON.readTree("{\"sequence\":42}"), request(Map.of("mcp-param-sequence", List.of("4.2e1"))));
 
         assertThatThrownBy(() -> McpHeaderCodec.validateToolCall(
-                tool, JSON.readTree("{\"sequence\":9007199254740992}"),
-                request(Map.of("mcp-param-sequence", List.of("9007199254740992")))))
+                        tool,
+                        JSON.readTree("{\"sequence\":9007199254740992}"),
+                        request(Map.of("mcp-param-sequence", List.of("9007199254740992")))))
                 .isInstanceOf(McpServiceException.class)
                 .hasMessageContaining("safe integer range");
     }
 
     @Test
     void missingMirroredHeaderIsHeaderMismatch() throws Exception {
-        JsonNode tool = JSON.readTree("""
+        JsonNode tool = JSON.readTree(
+                """
                 {"inputSchema":{"type":"object","properties":{"tenant":{"type":"string","x-mcp-header":"Tenant"}}}}
                 """);
         assertThatThrownBy(() -> McpHeaderCodec.validateToolCall(
-                tool, JSON.readTree("{\"tenant\":\"acme\"}"), request(Map.of())))
+                        tool, JSON.readTree("{\"tenant\":\"acme\"}"), request(Map.of())))
                 .isInstanceOf(McpServiceException.class)
-                .satisfies(error -> assertThat(((McpServiceException) error).code()).isEqualTo(-32020));
+                .satisfies(error ->
+                        assertThat(((McpServiceException) error).code()).isEqualTo(-32020));
     }
 
     @Test
     void duplicateRecognizedMirroredHeadersAreRejectedEvenWhenValuesMatch() throws Exception {
-        JsonNode tool = JSON.readTree("""
+        JsonNode tool = JSON.readTree(
+                """
                 {"inputSchema":{"type":"object","properties":{"tenant":{"type":"string","x-mcp-header":"Tenant"}}}}
                 """);
         JsonNode arguments = JSON.readTree("{\"tenant\":\"acme\"}");
 
         for (List<String> values : List.of(List.of("acme", "other"), List.of("acme", "acme"))) {
             assertThatThrownBy(() -> McpHeaderCodec.validateToolCall(
-                    tool, arguments, request(Map.of("mcp-param-tenant", values))))
+                            tool, arguments, request(Map.of("mcp-param-tenant", values))))
                     .isInstanceOf(McpServiceException.class)
-                    .satisfies(error -> assertThat(((McpServiceException) error).code()).isEqualTo(-32020))
+                    .satisfies(error ->
+                            assertThat(((McpServiceException) error).code()).isEqualTo(-32020))
                     .hasMessageContaining("at most once");
         }
     }
 
     @Test
     void caseVariantDuplicateMirroredHeadersAreNotCollapsedBeforeIntegrityValidation() throws Exception {
-        JsonNode tool = JSON.readTree("""
+        JsonNode tool = JSON.readTree(
+                """
                 {"inputSchema":{"type":"object","properties":{
                   "tenant":{"type":"string","x-mcp-header":"Tenant"}
                 }}}
@@ -185,25 +199,31 @@ class McpHeaderCodecTest {
         assertThat(incoming.headerValues("mcp-param-tenant")).hasSize(2);
         assertThatThrownBy(() -> McpHeaderCodec.validateToolCall(tool, arguments, incoming))
                 .isInstanceOf(McpServiceException.class)
-                .satisfies(error -> assertThat(((McpServiceException) error).code()).isEqualTo(-32020))
+                .satisfies(error ->
+                        assertThat(((McpServiceException) error).code()).isEqualTo(-32020))
                 .hasMessageContaining("at most once");
     }
 
     @Test
     void unrecognizedMirroredHeadersRemainIgnoredByIntermediaryValidation() throws Exception {
-        JsonNode tool = JSON.readTree("""
+        JsonNode tool = JSON.readTree(
+                """
                 {"inputSchema":{"type":"object","properties":{"tenant":{"type":"string","x-mcp-header":"Tenant"}}}}
                 """);
         JsonNode arguments = JSON.readTree("{\"tenant\":\"acme\"}");
 
-        McpHeaderCodec.validateToolCall(tool, arguments, request(Map.of(
-                "mcp-param-tenant", List.of("acme"),
-                "mcp-param-future-extension", List.of("opaque", "values"))));
+        McpHeaderCodec.validateToolCall(
+                tool,
+                arguments,
+                request(Map.of(
+                        "mcp-param-tenant", List.of("acme"),
+                        "mcp-param-future-extension", List.of("opaque", "values"))));
     }
 
     @Test
     void modelPolicyRebuildsDeclaredHeadersAndPreservesUnknownHeaders() throws Exception {
-        JsonNode tool = JSON.readTree("""
+        JsonNode tool = JSON.readTree(
+                """
                 {"inputSchema":{"type":"object","properties":{
                   "tenant":{"type":"string","x-mcp-header":"Tenant"},
                   "enabled":{"type":"boolean","x-mcp-header":"Enabled"}
@@ -229,20 +249,21 @@ class McpHeaderCodecTest {
 
     @Test
     void modelPolicyHeaderRebuildRejectsWrongEffectiveAnnotatedType() throws Exception {
-        JsonNode tool = JSON.readTree("""
+        JsonNode tool = JSON.readTree(
+                """
                 {"inputSchema":{"type":"object","properties":{"tenant":{"type":"string","x-mcp-header":"Tenant"}}}}
                 """);
         GatewayRequest inbound = request(Map.of("mcp-param-tenant", List.of("acme")));
 
-        assertThatThrownBy(() -> McpHeaderCodec.prepareModelToolCall(
-                tool, JSON.readTree("{\"tenant\":7}"), inbound))
+        assertThatThrownBy(() -> McpHeaderCodec.prepareModelToolCall(tool, JSON.readTree("{\"tenant\":7}"), inbound))
                 .isInstanceOf(McpServiceException.class)
                 .hasMessageContaining("schema type string");
     }
 
     @Test
     void appBridgeDerivesTrustedHeadersAndStripsCallerSpoofs() throws Exception {
-        JsonNode tool = JSON.readTree("""
+        JsonNode tool = JSON.readTree(
+                """
                 {"inputSchema":{"type":"object","properties":{
                   "tenant":{"type":"string","x-mcp-header":"Tenant"},
                   "enabled":{"type":"boolean","x-mcp-header":"Enabled"},
@@ -257,7 +278,8 @@ class McpHeaderCodecTest {
 
         GatewayRequest prepared = McpHeaderCodec.prepareAppToolCall(tool, arguments, inbound);
 
-        assertThat(McpHeaderCodec.decodeHeaderValue(prepared.header("mcp-param-tenant"))).isEqualTo("租户-你好");
+        assertThat(McpHeaderCodec.decodeHeaderValue(prepared.header("mcp-param-tenant")))
+                .isEqualTo("租户-你好");
         assertThat(prepared.header("mcp-param-enabled")).isEqualTo("true");
         assertThat(prepared.header("mcp-param-sequence")).isEqualTo("42");
         assertThat(prepared.header("mcp-param-unbound")).isNull();
@@ -267,19 +289,21 @@ class McpHeaderCodecTest {
 
     @Test
     void appBridgeDerivationRejectsWrongAnnotatedTypesAndUnsafeIntegers() throws Exception {
-        JsonNode stringTool = JSON.readTree("""
+        JsonNode stringTool = JSON.readTree(
+                """
                 {"inputSchema":{"type":"object","properties":{"tenant":{"type":"string","x-mcp-header":"Tenant"}}}}
                 """);
         assertThatThrownBy(() -> McpHeaderCodec.prepareAppToolCall(
-                stringTool, JSON.readTree("{\"tenant\":7}"), request(Map.of())))
+                        stringTool, JSON.readTree("{\"tenant\":7}"), request(Map.of())))
                 .isInstanceOf(McpServiceException.class)
                 .hasMessageContaining("schema type string");
 
-        JsonNode integerTool = JSON.readTree("""
+        JsonNode integerTool = JSON.readTree(
+                """
                 {"inputSchema":{"type":"object","properties":{"sequence":{"type":"integer","x-mcp-header":"Sequence"}}}}
                 """);
         assertThatThrownBy(() -> McpHeaderCodec.prepareAppToolCall(
-                integerTool, JSON.readTree("{\"sequence\":9007199254740992}"), request(Map.of())))
+                        integerTool, JSON.readTree("{\"sequence\":9007199254740992}"), request(Map.of())))
                 .isInstanceOf(McpServiceException.class)
                 .hasMessageContaining("safe integer range");
     }

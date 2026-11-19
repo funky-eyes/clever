@@ -1,8 +1,5 @@
 package icu.funkye.clever.subscriptions;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
-
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
@@ -10,6 +7,14 @@ import icu.funkye.clever.persistence.JdbcSchemaMigrator;
 import icu.funkye.clever.persistence.StandardDatabaseDialect;
 import icu.funkye.clever.persistence.jdbc.JdbcNotificationJournal;
 import icu.funkye.clever.security.SecretCipher;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import javax.crypto.Cipher;
+import javax.crypto.spec.GCMParameterSpec;
+import javax.crypto.spec.SecretKeySpec;
+import javax.sql.DataSource;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
@@ -28,13 +33,9 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
-import javax.crypto.Cipher;
-import javax.crypto.spec.GCMParameterSpec;
-import javax.crypto.spec.SecretKeySpec;
-import javax.sql.DataSource;
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class JdbcNotificationOutboxDispatchTest {
     private HikariDataSource dataSource;
@@ -91,8 +92,8 @@ class JdbcNotificationOutboxDispatchTest {
     void connectionWaitDoesNotFreezeDueRowEligibility() throws Exception {
         insertOutbox("gateway-connection-wait");
         try (Connection c = dataSource.getConnection();
-             PreparedStatement ps = c.prepareStatement(
-                     "UPDATE clever_notification_outbox SET next_attempt_at=? WHERE gateway_id=?")) {
+                PreparedStatement ps = c.prepareStatement(
+                        "UPDATE clever_notification_outbox SET next_attempt_at=? WHERE gateway_id=?")) {
             ps.setLong(1, System.currentTimeMillis() + 60_000L);
             ps.setString(2, "gateway-connection-wait");
             assertThat(ps.executeUpdate()).isEqualTo(1);
@@ -110,8 +111,8 @@ class JdbcNotificationOutboxDispatchTest {
 
         long dueAt = System.currentTimeMillis() + 20L;
         try (Connection c = dataSource.getConnection();
-             PreparedStatement ps = c.prepareStatement(
-                     "UPDATE clever_notification_outbox SET next_attempt_at=? WHERE gateway_id=?")) {
+                PreparedStatement ps = c.prepareStatement(
+                        "UPDATE clever_notification_outbox SET next_attempt_at=? WHERE gateway_id=?")) {
             ps.setLong(1, dueAt);
             ps.setString(2, "gateway-connection-wait");
             assertThat(ps.executeUpdate()).isEqualTo(1);
@@ -131,14 +132,13 @@ class JdbcNotificationOutboxDispatchTest {
         insertOutbox("gateway-fence-prepare-order");
         List<String> preparedSql = new ArrayList<>();
         JdbcNotificationJournal journal = new JdbcNotificationJournal(
-                recordingDataSource(dataSource, preparedSql),
-                SecretCipher.fromBase64(Optional.empty()));
+                recordingDataSource(dataSource, preparedSql), SecretCipher.fromBase64(Optional.empty()));
 
         NotificationJournal.NotificationOutboxDispatchResult result = journal.dispatchPendingBatch(10);
 
         assertThat(result.dispatched()).isEqualTo(1);
-        int fencePrepare = preparedSql.indexOf(
-                "SELECT id FROM clever_notification_publish_fence WHERE id=1 FOR UPDATE");
+        int fencePrepare =
+                preparedSql.indexOf("SELECT id FROM clever_notification_publish_fence WHERE id=1 FOR UPDATE");
         int outboxLockPrepare = indexContaining(
                 preparedSql,
                 "FROM clever_notification_outbox WHERE next_attempt_at<=? ORDER BY next_attempt_at,id LIMIT ? FOR UPDATE");
@@ -154,15 +154,15 @@ class JdbcNotificationOutboxDispatchTest {
         try (Connection blocker = dataSource.getConnection()) {
             int blockerSessionId;
             try (Statement st = blocker.createStatement();
-                 ResultSet rs = st.executeQuery("SELECT SESSION_ID()")) {
+                    ResultSet rs = st.executeQuery("SELECT SESSION_ID()")) {
                 assertThat(rs.next()).isTrue();
                 blockerSessionId = rs.getInt(1);
             }
 
             blocker.setAutoCommit(false);
             try (PreparedStatement ps = blocker.prepareStatement(
-                    "SELECT id FROM clever_notification_publish_fence WHERE id=1 FOR UPDATE");
-                 ResultSet rs = ps.executeQuery()) {
+                            "SELECT id FROM clever_notification_publish_fence WHERE id=1 FOR UPDATE");
+                    ResultSet rs = ps.executeQuery()) {
                 assertThat(rs.next()).isTrue();
             }
 
@@ -178,8 +178,7 @@ class JdbcNotificationOutboxDispatchTest {
 
             blocker.commit();
 
-            NotificationJournal.NotificationOutboxDispatchResult result =
-                    waiting.get(5, TimeUnit.SECONDS);
+            NotificationJournal.NotificationOutboxDispatchResult result = waiting.get(5, TimeUnit.SECONDS);
             assertThat(result.dispatched()).isEqualTo(1);
             assertThat(result.processed()).isEqualTo(1);
             assertThat(result.publishFenceAcquired()).isTrue();
@@ -194,8 +193,8 @@ class JdbcNotificationOutboxDispatchTest {
         insertOutbox("gateway-fence-old-due");
         insertOutbox("gateway-fence-becomes-due");
         try (Connection c = dataSource.getConnection();
-             PreparedStatement ps = c.prepareStatement(
-                     "UPDATE clever_notification_outbox SET next_attempt_at=? WHERE gateway_id=?")) {
+                PreparedStatement ps = c.prepareStatement(
+                        "UPDATE clever_notification_outbox SET next_attempt_at=? WHERE gateway_id=?")) {
             ps.setLong(1, System.currentTimeMillis() + 60_000L);
             ps.setString(2, "gateway-fence-becomes-due");
             assertThat(ps.executeUpdate()).isEqualTo(1);
@@ -204,15 +203,15 @@ class JdbcNotificationOutboxDispatchTest {
         try (Connection blocker = dataSource.getConnection()) {
             int blockerSessionId;
             try (Statement st = blocker.createStatement();
-                 ResultSet rs = st.executeQuery("SELECT SESSION_ID()")) {
+                    ResultSet rs = st.executeQuery("SELECT SESSION_ID()")) {
                 assertThat(rs.next()).isTrue();
                 blockerSessionId = rs.getInt(1);
             }
 
             blocker.setAutoCommit(false);
             try (PreparedStatement ps = blocker.prepareStatement(
-                    "SELECT id FROM clever_notification_publish_fence WHERE id=1 FOR UPDATE");
-                 ResultSet rs = ps.executeQuery()) {
+                            "SELECT id FROM clever_notification_publish_fence WHERE id=1 FOR UPDATE");
+                    ResultSet rs = ps.executeQuery()) {
                 assertThat(rs.next()).isTrue();
             }
 
@@ -222,10 +221,10 @@ class JdbcNotificationOutboxDispatchTest {
             assertThat(waiting.isDone()).isFalse();
 
             try (Connection c = dataSource.getConnection();
-                 PreparedStatement delete = c.prepareStatement(
-                         "DELETE FROM clever_notification_outbox WHERE gateway_id=?");
-                 PreparedStatement makeDue = c.prepareStatement(
-                         "UPDATE clever_notification_outbox SET next_attempt_at=? WHERE gateway_id=?")) {
+                    PreparedStatement delete =
+                            c.prepareStatement("DELETE FROM clever_notification_outbox WHERE gateway_id=?");
+                    PreparedStatement makeDue = c.prepareStatement(
+                            "UPDATE clever_notification_outbox SET next_attempt_at=? WHERE gateway_id=?")) {
                 delete.setString(1, "gateway-fence-old-due");
                 assertThat(delete.executeUpdate()).isEqualTo(1);
 
@@ -240,8 +239,7 @@ class JdbcNotificationOutboxDispatchTest {
 
             blocker.commit();
 
-            NotificationJournal.NotificationOutboxDispatchResult result =
-                    waiting.get(5, TimeUnit.SECONDS);
+            NotificationJournal.NotificationOutboxDispatchResult result = waiting.get(5, TimeUnit.SECONDS);
             assertThat(result.dispatched()).isEqualTo(1);
             assertThat(result.processed()).isEqualTo(1);
             assertThat(result.publishFenceAcquired()).isTrue();
@@ -260,15 +258,15 @@ class JdbcNotificationOutboxDispatchTest {
         try (Connection blocker = dataSource.getConnection()) {
             int blockerSessionId;
             try (Statement st = blocker.createStatement();
-                 ResultSet rs = st.executeQuery("SELECT SESSION_ID()")) {
+                    ResultSet rs = st.executeQuery("SELECT SESSION_ID()")) {
                 assertThat(rs.next()).isTrue();
                 blockerSessionId = rs.getInt(1);
             }
 
             blocker.setAutoCommit(false);
             try (PreparedStatement ps = blocker.prepareStatement(
-                    "SELECT id FROM clever_notification_publish_fence WHERE id=1 FOR UPDATE");
-                 ResultSet rs = ps.executeQuery()) {
+                            "SELECT id FROM clever_notification_publish_fence WHERE id=1 FOR UPDATE");
+                    ResultSet rs = ps.executeQuery()) {
                 assertThat(rs.next()).isTrue();
             }
 
@@ -286,10 +284,8 @@ class JdbcNotificationOutboxDispatchTest {
             awaitBlockedSessions(blockerSessionId, 2);
             blocker.commit();
 
-            NotificationJournal.NotificationOutboxDispatchResult firstResult =
-                    one.get(5, TimeUnit.SECONDS);
-            NotificationJournal.NotificationOutboxDispatchResult secondResult =
-                    two.get(5, TimeUnit.SECONDS);
+            NotificationJournal.NotificationOutboxDispatchResult firstResult = one.get(5, TimeUnit.SECONDS);
+            NotificationJournal.NotificationOutboxDispatchResult secondResult = two.get(5, TimeUnit.SECONDS);
 
             assertThat(firstResult.dispatched() + secondResult.dispatched()).isEqualTo(1);
             assertThat(firstResult.processed() + secondResult.processed()).isEqualTo(1);
@@ -303,8 +299,7 @@ class JdbcNotificationOutboxDispatchTest {
             NotificationJournal.NotificationOutboxDispatchResult emptyResult =
                     firstResult.processed() == 0 ? firstResult : secondResult;
             assertThat(emptyResult.publishFenceJournalMutationNanos()).isZero();
-            assertThat(emptyResult.publishFencePrepareNanos()
-                            + emptyResult.publishFenceFinalizeNanos())
+            assertThat(emptyResult.publishFencePrepareNanos() + emptyResult.publishFenceFinalizeNanos())
                     .isEqualTo(emptyResult.publishFenceHoldNanos());
         }
 
@@ -314,8 +309,10 @@ class JdbcNotificationOutboxDispatchTest {
 
     @Test
     void emptyOutboxDoesNotAcquireGlobalPublishFence() throws Exception {
-        try (Connection c = dataSource.getConnection(); Statement s = c.createStatement()) {
-            assertThat(s.executeUpdate("DELETE FROM clever_notification_publish_fence WHERE id=1")).isEqualTo(1);
+        try (Connection c = dataSource.getConnection();
+                Statement s = c.createStatement()) {
+            assertThat(s.executeUpdate("DELETE FROM clever_notification_publish_fence WHERE id=1"))
+                    .isEqualTo(1);
         }
 
         assertThat(first.dispatchPending(10)).isZero();
@@ -335,9 +332,9 @@ class JdbcNotificationOutboxDispatchTest {
 
         assertThat(first.dispatchPending(10)).isEqualTo(1);
 
-        try (Connection c = dataSource.getConnection(); Statement s = c.createStatement();
-             ResultSet rs = s.executeQuery(
-                     "SELECT created_at,published_at FROM clever_notification_event")) {
+        try (Connection c = dataSource.getConnection();
+                Statement s = c.createStatement();
+                ResultSet rs = s.executeQuery("SELECT created_at,published_at FROM clever_notification_event")) {
             assertThat(rs.next()).isTrue();
             assertThat(rs.getLong("created_at")).isEqualTo(historicalCreatedAt);
             assertThat(rs.getLong("published_at")).isGreaterThanOrEqualTo(beforeDispatch);
@@ -357,33 +354,33 @@ class JdbcNotificationOutboxDispatchTest {
         PlatformRuntimeMetrics metrics = new PlatformRuntimeMetrics();
         NotificationOutboxDispatcher dispatcher = new NotificationOutboxDispatcher(
                 first,
-                new NotificationOutboxDispatcherSettings(
-                        Duration.ofSeconds(1), Duration.ofHours(1), 8, 4),
+                new NotificationOutboxDispatcherSettings(Duration.ofSeconds(1), Duration.ofHours(1), 8, 4),
                 metrics);
 
         assertThat(dispatcher.runOnce()).isEqualTo(18);
 
         String text = metrics.prometheus();
         assertThat(text).contains("clever_notification_outbox_publish_fence_batches_total 3");
-        assertThat(text).contains(
-                "clever_notification_outbox_dispatch_outside_fence_duration_seconds_count 3");
-        assertThat(text).contains(
-                "clever_notification_outbox_publish_fence_phase_duration_seconds_count{phase=\"prepare\"} 3");
-        assertThat(text).contains(
-                "clever_notification_outbox_publish_fence_phase_duration_seconds_count{phase=\"journal_mutation\"} 3");
-        assertThat(text).contains(
-                "clever_notification_outbox_publish_fence_phase_duration_seconds_count{phase=\"finalize\"} 3");
+        assertThat(text).contains("clever_notification_outbox_dispatch_outside_fence_duration_seconds_count 3");
+        assertThat(text)
+                .contains("clever_notification_outbox_publish_fence_phase_duration_seconds_count{phase=\"prepare\"} 3");
+        assertThat(text)
+                .contains(
+                        "clever_notification_outbox_publish_fence_phase_duration_seconds_count{phase=\"journal_mutation\"} 3");
+        assertThat(text)
+                .contains(
+                        "clever_notification_outbox_publish_fence_phase_duration_seconds_count{phase=\"finalize\"} 3");
         assertThat(text).contains("clever_notification_outbox_publish_fence_processed_rows_total 18");
         assertThat(text).contains("clever_notification_outbox_publish_fence_promoted_rows_total 18");
-        assertThat(text).contains(
-                "clever_notification_outbox_publish_fence_batch_occupancy_total{occupancy=\"full\"} 2");
-        assertThat(text).contains(
-                "clever_notification_outbox_publish_fence_batch_occupancy_total{occupancy=\"partial\"} 1");
+        assertThat(text)
+                .contains("clever_notification_outbox_publish_fence_batch_occupancy_total{occupancy=\"full\"} 2");
+        assertThat(text)
+                .contains("clever_notification_outbox_publish_fence_batch_occupancy_total{occupancy=\"partial\"} 1");
         assertThat(text).contains("clever_notification_outbox_dispatch_batch_size 8");
         assertThat(text).contains("clever_notification_outbox_dispatch_max_batches_per_run 4");
         assertThat(text).contains("clever_notification_outbox_dispatch_runs_total{outcome=\"drained\"} 1");
-        assertThat(text).doesNotContain(
-                "clever_notification_outbox_dispatch_runs_total{outcome=\"batch_budget_exhausted\"}");
+        assertThat(text)
+                .doesNotContain("clever_notification_outbox_dispatch_runs_total{outcome=\"batch_budget_exhausted\"}");
         assertThat(outboxCount()).isZero();
         assertThat(first.readAfter(0, 32)).hasSize(18);
         dispatcher.close();
@@ -398,27 +395,25 @@ class JdbcNotificationOutboxDispatchTest {
         PlatformRuntimeMetrics metrics = new PlatformRuntimeMetrics();
         NotificationOutboxDispatcher firstDispatcher = new NotificationOutboxDispatcher(
                 first,
-                new NotificationOutboxDispatcherSettings(
-                        Duration.ofSeconds(1), Duration.ofHours(1), 8, 1),
+                new NotificationOutboxDispatcherSettings(Duration.ofSeconds(1), Duration.ofHours(1), 8, 1),
                 metrics);
         NotificationOutboxDispatcher secondDispatcher = new NotificationOutboxDispatcher(
                 second,
-                new NotificationOutboxDispatcherSettings(
-                        Duration.ofSeconds(1), Duration.ofHours(1), 8, 1),
+                new NotificationOutboxDispatcherSettings(Duration.ofSeconds(1), Duration.ofHours(1), 8, 1),
                 metrics);
 
         try (Connection blocker = dataSource.getConnection()) {
             int blockerSessionId;
             try (Statement st = blocker.createStatement();
-                 ResultSet rs = st.executeQuery("SELECT SESSION_ID()")) {
+                    ResultSet rs = st.executeQuery("SELECT SESSION_ID()")) {
                 assertThat(rs.next()).isTrue();
                 blockerSessionId = rs.getInt(1);
             }
 
             blocker.setAutoCommit(false);
             try (PreparedStatement ps = blocker.prepareStatement(
-                    "SELECT id FROM clever_notification_publish_fence WHERE id=1 FOR UPDATE");
-                 ResultSet rs = ps.executeQuery()) {
+                            "SELECT id FROM clever_notification_publish_fence WHERE id=1 FOR UPDATE");
+                    ResultSet rs = ps.executeQuery()) {
                 assertThat(rs.next()).isTrue();
             }
 
@@ -445,20 +440,20 @@ class JdbcNotificationOutboxDispatchTest {
 
         String text = metrics.prometheus();
         assertThat(text).contains("clever_notification_outbox_publish_fence_batches_total 3");
-        assertThat(text).contains(
-                "clever_notification_outbox_dispatch_outside_fence_duration_seconds_count 3");
+        assertThat(text).contains("clever_notification_outbox_dispatch_outside_fence_duration_seconds_count 3");
         assertThat(text).contains("clever_notification_outbox_publish_fence_processed_rows_total 17");
         assertThat(text).contains("clever_notification_outbox_publish_fence_promoted_rows_total 17");
-        assertThat(text).contains(
-                "clever_notification_outbox_publish_fence_batch_occupancy_total{occupancy=\"full\"} 2");
-        assertThat(text).contains(
-                "clever_notification_outbox_publish_fence_batch_occupancy_total{occupancy=\"singleton\"} 1");
-        assertThat(text).doesNotContain(
-                "clever_notification_outbox_publish_fence_batch_occupancy_total{occupancy=\"empty\"}");
-        assertThat(text).doesNotContain(
-                "clever_notification_outbox_publish_fence_batch_occupancy_total{occupancy=\"partial\"}");
-        assertThat(text).contains(
-                "clever_notification_outbox_dispatch_runs_total{outcome=\"batch_budget_exhausted\"} 2");
+        assertThat(text)
+                .contains("clever_notification_outbox_publish_fence_batch_occupancy_total{occupancy=\"full\"} 2");
+        assertThat(text)
+                .contains("clever_notification_outbox_publish_fence_batch_occupancy_total{occupancy=\"singleton\"} 1");
+        assertThat(text)
+                .doesNotContain("clever_notification_outbox_publish_fence_batch_occupancy_total{occupancy=\"empty\"}");
+        assertThat(text)
+                .doesNotContain(
+                        "clever_notification_outbox_publish_fence_batch_occupancy_total{occupancy=\"partial\"}");
+        assertThat(text)
+                .contains("clever_notification_outbox_dispatch_runs_total{outcome=\"batch_budget_exhausted\"} 2");
         assertThat(text).contains("clever_notification_outbox_dispatch_runs_total{outcome=\"drained\"} 1");
         assertThat(text).contains("clever_notification_outbox_dispatch_max_batches_per_run 1");
         assertThat(outboxCount()).isZero();
@@ -482,9 +477,10 @@ class JdbcNotificationOutboxDispatchTest {
                         + result.publishFenceFinalizeNanos())
                 .isEqualTo(result.publishFenceHoldNanos());
 
-        try (Connection c = dataSource.getConnection(); Statement st = c.createStatement();
-             ResultSet rs = st.executeQuery(
-                     "SELECT COUNT(*),COUNT(DISTINCT published_at) FROM clever_notification_event")) {
+        try (Connection c = dataSource.getConnection();
+                Statement st = c.createStatement();
+                ResultSet rs = st.executeQuery(
+                        "SELECT COUNT(*),COUNT(DISTINCT published_at) FROM clever_notification_event")) {
             assertThat(rs.next()).isTrue();
             assertThat(rs.getInt(1)).isEqualTo(2);
             assertThat(rs.getInt(2)).isEqualTo(1);
@@ -509,8 +505,8 @@ class JdbcNotificationOutboxDispatchTest {
         assertThat(deferredOnly.observedAt()).isBetween(statusBefore, statusAfter);
 
         try (Connection c = dataSource.getConnection();
-             PreparedStatement ps = c.prepareStatement(
-                     "UPDATE clever_notification_outbox SET created_at=? WHERE gateway_id=?")) {
+                PreparedStatement ps =
+                        c.prepareStatement("UPDATE clever_notification_outbox SET created_at=? WHERE gateway_id=?")) {
             ps.setLong(1, 1L);
             ps.setString(2, "gateway-status-poison");
             assertThat(ps.executeUpdate()).isEqualTo(1);
@@ -531,7 +527,8 @@ class JdbcNotificationOutboxDispatchTest {
     void readyAgeUsesEligibilityBoundaryInsteadOfOriginalPoisonCreationTime() throws Exception {
         long eligibleSince = System.currentTimeMillis() - 1_000L;
         try (Connection c = dataSource.getConnection();
-             PreparedStatement ps = c.prepareStatement("""
+                PreparedStatement ps = c.prepareStatement(
+                        """
                      INSERT INTO clever_notification_outbox
                      (event_type,required_permission,visibility,gateway_id,server_ids_json,created_at,
                       next_attempt_at,dispatch_attempts)
@@ -561,7 +558,8 @@ class JdbcNotificationOutboxDispatchTest {
     @Test
     void poisonRowIsDeferredWithoutBlockingHealthyRows() throws Exception {
         try (Connection c = dataSource.getConnection();
-             PreparedStatement ps = c.prepareStatement("""
+                PreparedStatement ps = c.prepareStatement(
+                        """
                      INSERT INTO clever_notification_outbox
                      (event_type,required_permission,visibility,gateway_id,server_ids_json,created_at,next_attempt_at)
                      VALUES (?,?,?,?,?,?,?)
@@ -584,10 +582,10 @@ class JdbcNotificationOutboxDispatchTest {
                 .extracting(NotificationEvent::gatewayId)
                 .containsExactly("gateway-healthy");
 
-        try (Connection c = dataSource.getConnection(); Statement s = c.createStatement();
-             ResultSet rs = s.executeQuery(
-                     "SELECT dispatch_attempts,next_attempt_at,last_error "
-                             + "FROM clever_notification_outbox WHERE gateway_id='gateway-poison'")) {
+        try (Connection c = dataSource.getConnection();
+                Statement s = c.createStatement();
+                ResultSet rs = s.executeQuery("SELECT dispatch_attempts,next_attempt_at,last_error "
+                        + "FROM clever_notification_outbox WHERE gateway_id='gateway-poison'")) {
             assertThat(rs.next()).isTrue();
             assertThat(rs.getInt("dispatch_attempts")).isEqualTo(1);
             assertThat(rs.getLong("next_attempt_at")).isGreaterThan(before);
@@ -602,7 +600,8 @@ class JdbcNotificationOutboxDispatchTest {
     @Test
     void poisonOnlyBatchReportsProcessedSoDispatcherCanContinue() throws Exception {
         try (Connection c = dataSource.getConnection();
-             PreparedStatement ps = c.prepareStatement("""
+                PreparedStatement ps = c.prepareStatement(
+                        """
                      INSERT INTO clever_notification_outbox
                      (event_type,required_permission,visibility,gateway_id,server_ids_json,created_at,next_attempt_at)
                      VALUES (?,?,?,?,?,?,?)
@@ -642,8 +641,8 @@ class JdbcNotificationOutboxDispatchTest {
         assertThat(result.processed()).isEqualTo(1);
         assertThat(outboxReadReturnedAt.get()).isPositive();
         try (Connection c = dataSource.getConnection();
-             PreparedStatement ps = c.prepareStatement(
-                     "SELECT next_attempt_at FROM clever_notification_outbox WHERE gateway_id=?")) {
+                PreparedStatement ps = c.prepareStatement(
+                        "SELECT next_attempt_at FROM clever_notification_outbox WHERE gateway_id=?")) {
             ps.setString(1, "gateway-poison-backoff");
             try (ResultSet rs = ps.executeQuery()) {
                 assertThat(rs.next()).isTrue();
@@ -667,8 +666,8 @@ class JdbcNotificationOutboxDispatchTest {
         assertThat(result.publishFenceAcquired()).isFalse();
         assertThat(outboxReadReturnedAt.get()).isPositive();
         try (Connection c = dataSource.getConnection();
-             PreparedStatement ps = c.prepareStatement(
-                     "SELECT dispatch_attempts,next_attempt_at FROM clever_notification_outbox WHERE gateway_id=?")) {
+                PreparedStatement ps = c.prepareStatement(
+                        "SELECT dispatch_attempts,next_attempt_at FROM clever_notification_outbox WHERE gateway_id=?")) {
             ps.setString(1, "gateway-poison-retry-backoff");
             try (ResultSet rs = ps.executeQuery()) {
                 assertThat(rs.next()).isTrue();
@@ -681,8 +680,10 @@ class JdbcNotificationOutboxDispatchTest {
     @Test
     void retryingPoisonOnlyBatchDoesNotNeedGlobalPublishFence() throws Exception {
         insertPoison("gateway-poison-retry", 1);
-        try (Connection c = dataSource.getConnection(); Statement s = c.createStatement()) {
-            assertThat(s.executeUpdate("DELETE FROM clever_notification_publish_fence WHERE id=1")).isEqualTo(1);
+        try (Connection c = dataSource.getConnection();
+                Statement s = c.createStatement()) {
+            assertThat(s.executeUpdate("DELETE FROM clever_notification_publish_fence WHERE id=1"))
+                    .isEqualTo(1);
         }
 
         NotificationJournal.NotificationOutboxDispatchResult result = first.dispatchPendingBatch(10);
@@ -692,10 +693,10 @@ class JdbcNotificationOutboxDispatchTest {
         assertThat(result.publishFenceAcquired()).isFalse();
         assertThat(result.publishFenceWaitNanos()).isZero();
         assertThat(result.publishFenceHoldNanos()).isZero();
-        try (Connection c = dataSource.getConnection(); Statement s = c.createStatement();
-             ResultSet rs = s.executeQuery(
-                     "SELECT dispatch_attempts FROM clever_notification_outbox "
-                             + "WHERE gateway_id='gateway-poison-retry'")) {
+        try (Connection c = dataSource.getConnection();
+                Statement s = c.createStatement();
+                ResultSet rs = s.executeQuery("SELECT dispatch_attempts FROM clever_notification_outbox "
+                        + "WHERE gateway_id='gateway-poison-retry'")) {
             assertThat(rs.next()).isTrue();
             assertThat(rs.getInt(1)).isEqualTo(2);
         }
@@ -704,14 +705,16 @@ class JdbcNotificationOutboxDispatchTest {
     @Test
     void retryRaceDoesNotFallThroughToGlobalFenceWhenRowDisappears() throws Exception {
         insertPoison("gateway-poison-retry-race", 1);
-        try (Connection c = dataSource.getConnection(); Statement s = c.createStatement()) {
-            assertThat(s.executeUpdate("DELETE FROM clever_notification_publish_fence WHERE id=1")).isEqualTo(1);
+        try (Connection c = dataSource.getConnection();
+                Statement s = c.createStatement()) {
+            assertThat(s.executeUpdate("DELETE FROM clever_notification_publish_fence WHERE id=1"))
+                    .isEqualTo(1);
         }
 
         try (Connection blocker = dataSource.getConnection()) {
             int blockerSessionId;
             try (Statement st = blocker.createStatement();
-                 ResultSet rs = st.executeQuery("SELECT SESSION_ID()")) {
+                    ResultSet rs = st.executeQuery("SELECT SESSION_ID()")) {
                 assertThat(rs.next()).isTrue();
                 blockerSessionId = rs.getInt(1);
             }
@@ -730,15 +733,14 @@ class JdbcNotificationOutboxDispatchTest {
             awaitBlockedSessions(blockerSessionId, 1);
             assertThat(waiting.isDone()).isFalse();
 
-            try (PreparedStatement ps = blocker.prepareStatement(
-                    "DELETE FROM clever_notification_outbox WHERE gateway_id=?")) {
+            try (PreparedStatement ps =
+                    blocker.prepareStatement("DELETE FROM clever_notification_outbox WHERE gateway_id=?")) {
                 ps.setString(1, "gateway-poison-retry-race");
                 assertThat(ps.executeUpdate()).isEqualTo(1);
             }
             blocker.commit();
 
-            NotificationJournal.NotificationOutboxDispatchResult result =
-                    waiting.get(5, TimeUnit.SECONDS);
+            NotificationJournal.NotificationOutboxDispatchResult result = waiting.get(5, TimeUnit.SECONDS);
             assertThat(result.dispatched()).isZero();
             assertThat(result.processed()).isZero();
             assertThat(result.publishFenceAcquired()).isFalse();
@@ -753,28 +755,29 @@ class JdbcNotificationOutboxDispatchTest {
         insertOutbox("gateway-healthy-probe-delay");
         long healthyDueAt = System.currentTimeMillis() + 200L;
         try (Connection c = dataSource.getConnection();
-             PreparedStatement ps = c.prepareStatement(
-                     "UPDATE clever_notification_outbox SET next_attempt_at=? WHERE gateway_id=?")) {
+                PreparedStatement ps = c.prepareStatement(
+                        "UPDATE clever_notification_outbox SET next_attempt_at=? WHERE gateway_id=?")) {
             ps.setLong(1, healthyDueAt);
             ps.setString(2, "gateway-healthy-probe-delay");
             assertThat(ps.executeUpdate()).isEqualTo(1);
         }
-        try (Connection c = dataSource.getConnection(); Statement s = c.createStatement()) {
-            assertThat(s.executeUpdate("DELETE FROM clever_notification_publish_fence WHERE id=1")).isEqualTo(1);
+        try (Connection c = dataSource.getConnection();
+                Statement s = c.createStatement()) {
+            assertThat(s.executeUpdate("DELETE FROM clever_notification_publish_fence WHERE id=1"))
+                    .isEqualTo(1);
         }
 
         JdbcNotificationJournal journal = new JdbcNotificationJournal(
-                delayingRetryProbeDataSource(dataSource, 750L),
-                SecretCipher.fromBase64(Optional.empty()));
+                delayingRetryProbeDataSource(dataSource, 750L), SecretCipher.fromBase64(Optional.empty()));
 
         assertThatThrownBy(() -> journal.dispatchPendingBatch(10))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("publish fence row is missing");
 
-        try (Connection c = dataSource.getConnection(); Statement s = c.createStatement();
-             ResultSet rs = s.executeQuery(
-                     "SELECT dispatch_attempts FROM clever_notification_outbox "
-                             + "WHERE gateway_id='gateway-poison-probe-delay'")) {
+        try (Connection c = dataSource.getConnection();
+                Statement s = c.createStatement();
+                ResultSet rs = s.executeQuery("SELECT dispatch_attempts FROM clever_notification_outbox "
+                        + "WHERE gateway_id='gateway-poison-probe-delay'")) {
             assertThat(rs.next()).isTrue();
             assertThat(rs.getInt(1)).isEqualTo(1);
         }
@@ -785,18 +788,20 @@ class JdbcNotificationOutboxDispatchTest {
     void retryProbeRollsBackBeforeFenceWhenBatchContainsHealthyRow() throws Exception {
         insertPoison("gateway-poison-mixed", 1);
         insertOutbox("gateway-healthy-mixed");
-        try (Connection c = dataSource.getConnection(); Statement s = c.createStatement()) {
-            assertThat(s.executeUpdate("DELETE FROM clever_notification_publish_fence WHERE id=1")).isEqualTo(1);
+        try (Connection c = dataSource.getConnection();
+                Statement s = c.createStatement()) {
+            assertThat(s.executeUpdate("DELETE FROM clever_notification_publish_fence WHERE id=1"))
+                    .isEqualTo(1);
         }
 
         assertThatThrownBy(() -> first.dispatchPendingBatch(10))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("publish fence row is missing");
 
-        try (Connection c = dataSource.getConnection(); Statement s = c.createStatement();
-             ResultSet rs = s.executeQuery(
-                     "SELECT dispatch_attempts FROM clever_notification_outbox "
-                             + "WHERE gateway_id='gateway-poison-mixed'")) {
+        try (Connection c = dataSource.getConnection();
+                Statement s = c.createStatement();
+                ResultSet rs = s.executeQuery("SELECT dispatch_attempts FROM clever_notification_outbox "
+                        + "WHERE gateway_id='gateway-poison-mixed'")) {
             assertThat(rs.next()).isTrue();
             assertThat(rs.getInt(1)).isEqualTo(1);
         }
@@ -820,9 +825,10 @@ class JdbcNotificationOutboxDispatchTest {
         assertThat(first.readAfter(0, 10))
                 .extracting(NotificationEvent::gatewayId)
                 .containsExactly("gateway-healthy-batch-1", "gateway-healthy-batch-2");
-        try (Connection c = dataSource.getConnection(); Statement s = c.createStatement();
-             ResultSet rs = s.executeQuery(
-                     "SELECT gateway_id,dispatch_attempts FROM clever_notification_outbox ORDER BY gateway_id")) {
+        try (Connection c = dataSource.getConnection();
+                Statement s = c.createStatement();
+                ResultSet rs = s.executeQuery(
+                        "SELECT gateway_id,dispatch_attempts FROM clever_notification_outbox ORDER BY gateway_id")) {
             assertThat(rs.next()).isTrue();
             assertThat(rs.getString("gateway_id")).isEqualTo("gateway-poison-batch-1");
             assertThat(rs.getInt("dispatch_attempts")).isEqualTo(1);
@@ -835,14 +841,16 @@ class JdbcNotificationOutboxDispatchTest {
 
     @Test
     void promotionReusesCurrentKeyCiphertextAfterValidation() throws Exception {
-        SecretCipher cipher = SecretCipher.fromBase64(
-                Optional.of(Base64.getEncoder().encodeToString(new byte[32])));
+        SecretCipher cipher =
+                SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(new byte[32])));
         JdbcNotificationJournal journal = new JdbcNotificationJournal(dataSource, cipher);
         String entityKeyEnc = cipher.encrypt("resource://secret");
         String payloadEnc = cipher.encrypt("{\"value\":42}");
         long now = System.currentTimeMillis();
 
-        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement("""
+        try (Connection c = dataSource.getConnection();
+                PreparedStatement ps = c.prepareStatement(
+                        """
                 INSERT INTO clever_notification_outbox
                 (event_type,required_permission,visibility,entity_id,entity_key_enc,server_ids_json,payload_enc,
                  created_at,next_attempt_at)
@@ -862,9 +870,9 @@ class JdbcNotificationOutboxDispatchTest {
 
         assertThat(journal.dispatchPending(10)).isEqualTo(1);
 
-        try (Connection c = dataSource.getConnection(); Statement s = c.createStatement();
-             ResultSet rs = s.executeQuery(
-                     "SELECT entity_key_enc,payload_enc FROM clever_notification_event")) {
+        try (Connection c = dataSource.getConnection();
+                Statement s = c.createStatement();
+                ResultSet rs = s.executeQuery("SELECT entity_key_enc,payload_enc FROM clever_notification_event")) {
             assertThat(rs.next()).isTrue();
             assertThat(rs.getString("entity_key_enc")).isEqualTo(entityKeyEnc);
             assertThat(rs.getString("payload_enc")).isEqualTo(payloadEnc);
@@ -881,14 +889,16 @@ class JdbcNotificationOutboxDispatchTest {
     @Test
     void promotionUpgradesLegacyCiphertextToCurrentEnvelope() throws Exception {
         byte[] key = new byte[32];
-        SecretCipher cipher = SecretCipher.fromBase64(
-                Optional.of(Base64.getEncoder().encodeToString(key)));
+        SecretCipher cipher =
+                SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(key)));
         JdbcNotificationJournal journal = new JdbcNotificationJournal(dataSource, cipher);
         String entityKeyEnc = legacyEnvelope(key, "resource://legacy");
         String payloadEnc = legacyEnvelope(key, "{\"value\":7}");
         long now = System.currentTimeMillis();
 
-        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement("""
+        try (Connection c = dataSource.getConnection();
+                PreparedStatement ps = c.prepareStatement(
+                        """
                 INSERT INTO clever_notification_outbox
                 (event_type,required_permission,visibility,entity_id,entity_key_enc,server_ids_json,payload_enc,
                  created_at,next_attempt_at)
@@ -908,14 +918,18 @@ class JdbcNotificationOutboxDispatchTest {
 
         assertThat(journal.dispatchPending(10)).isEqualTo(1);
 
-        try (Connection c = dataSource.getConnection(); Statement s = c.createStatement();
-             ResultSet rs = s.executeQuery(
-                     "SELECT entity_key_enc,payload_enc FROM clever_notification_event")) {
+        try (Connection c = dataSource.getConnection();
+                Statement s = c.createStatement();
+                ResultSet rs = s.executeQuery("SELECT entity_key_enc,payload_enc FROM clever_notification_event")) {
             assertThat(rs.next()).isTrue();
             String promotedEntity = rs.getString("entity_key_enc");
             String promotedPayload = rs.getString("payload_enc");
-            assertThat(promotedEntity).startsWith(cipher.currentEnvelopePrefix()).isNotEqualTo(entityKeyEnc);
-            assertThat(promotedPayload).startsWith(cipher.currentEnvelopePrefix()).isNotEqualTo(payloadEnc);
+            assertThat(promotedEntity)
+                    .startsWith(cipher.currentEnvelopePrefix())
+                    .isNotEqualTo(entityKeyEnc);
+            assertThat(promotedPayload)
+                    .startsWith(cipher.currentEnvelopePrefix())
+                    .isNotEqualTo(payloadEnc);
             assertThat(cipher.decrypt(promotedEntity)).isEqualTo("resource://legacy");
             assertThat(cipher.decrypt(promotedPayload)).isEqualTo("{\"value\":7}");
             assertThat(rs.next()).isFalse();
@@ -924,13 +938,15 @@ class JdbcNotificationOutboxDispatchTest {
 
     @Test
     void currentKeyCiphertextIsStillValidatedBeforeReuse() throws Exception {
-        SecretCipher cipher = SecretCipher.fromBase64(
-                Optional.of(Base64.getEncoder().encodeToString(new byte[32])));
+        SecretCipher cipher =
+                SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(new byte[32])));
         JdbcNotificationJournal journal = new JdbcNotificationJournal(dataSource, cipher);
         String malformed = "v2:" + cipher.currentKeyId() + ":not-valid-ciphertext";
         long now = System.currentTimeMillis();
 
-        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement("""
+        try (Connection c = dataSource.getConnection();
+                PreparedStatement ps = c.prepareStatement(
+                        """
                 INSERT INTO clever_notification_outbox
                 (event_type,required_permission,visibility,entity_id,server_ids_json,payload_enc,
                  created_at,next_attempt_at)
@@ -951,10 +967,10 @@ class JdbcNotificationOutboxDispatchTest {
 
         assertThat(result.dispatched()).isZero();
         assertThat(result.processed()).isEqualTo(1);
-        try (Connection c = dataSource.getConnection(); Statement s = c.createStatement();
-             ResultSet rs = s.executeQuery(
-                     "SELECT dispatch_attempts,last_error FROM clever_notification_outbox "
-                             + "WHERE entity_id='resource-poison'")) {
+        try (Connection c = dataSource.getConnection();
+                Statement s = c.createStatement();
+                ResultSet rs = s.executeQuery("SELECT dispatch_attempts,last_error FROM clever_notification_outbox "
+                        + "WHERE entity_id='resource-poison'")) {
             assertThat(rs.next()).isTrue();
             assertThat(rs.getInt("dispatch_attempts")).isEqualTo(1);
             assertThat(rs.getString("last_error")).isEqualTo("IllegalStateException");
@@ -964,7 +980,9 @@ class JdbcNotificationOutboxDispatchTest {
     @Test
     void malformedServerIdsJsonIsDeferredAsPoison() throws Exception {
         long now = System.currentTimeMillis();
-        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement("""
+        try (Connection c = dataSource.getConnection();
+                PreparedStatement ps = c.prepareStatement(
+                        """
                 INSERT INTO clever_notification_outbox
                 (event_type,required_permission,visibility,gateway_id,server_ids_json,created_at,next_attempt_at)
                 VALUES (?,?,?,?,?,?,?)
@@ -984,10 +1002,10 @@ class JdbcNotificationOutboxDispatchTest {
         assertThat(result.dispatched()).isZero();
         assertThat(result.processed()).isEqualTo(1);
         assertThat(outboxCount()).isEqualTo(1);
-        try (Connection c = dataSource.getConnection(); Statement st = c.createStatement();
-             ResultSet rs = st.executeQuery(
-                     "SELECT dispatch_attempts,last_error FROM clever_notification_outbox "
-                             + "WHERE gateway_id='gateway-invalid-server-ids'")) {
+        try (Connection c = dataSource.getConnection();
+                Statement st = c.createStatement();
+                ResultSet rs = st.executeQuery("SELECT dispatch_attempts,last_error FROM clever_notification_outbox "
+                        + "WHERE gateway_id='gateway-invalid-server-ids'")) {
             assertThat(rs.next()).isTrue();
             assertThat(rs.getInt("dispatch_attempts")).isEqualTo(1);
             assertThat(rs.getString("last_error")).isNotBlank();
@@ -997,7 +1015,9 @@ class JdbcNotificationOutboxDispatchTest {
     @Test
     void serverIdsValidationPreservesTolerantArraySemantics() throws Exception {
         long now = System.currentTimeMillis();
-        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement("""
+        try (Connection c = dataSource.getConnection();
+                PreparedStatement ps = c.prepareStatement(
+                        """
                 INSERT INTO clever_notification_outbox
                 (event_type,required_permission,visibility,gateway_id,server_ids_json,created_at,next_attempt_at)
                 VALUES (?,?,?,?,?,?,?)
@@ -1021,7 +1041,8 @@ class JdbcNotificationOutboxDispatchTest {
     @Test
     void journalInsertFailureRollsBackOutboxDelete() throws Exception {
         insertOutbox("gateway-rollback");
-        try (Connection c = dataSource.getConnection(); Statement s = c.createStatement()) {
+        try (Connection c = dataSource.getConnection();
+                Statement s = c.createStatement()) {
             s.execute("DROP TABLE clever_notification_event");
         }
 
@@ -1036,9 +1057,7 @@ class JdbcNotificationOutboxDispatchTest {
         return -1;
     }
 
-    private static DataSource delayingRetryProbeDataSource(
-            DataSource delegate,
-            long delayMillis) {
+    private static DataSource delayingRetryProbeDataSource(DataSource delegate, long delayMillis) {
         return (DataSource) Proxy.newProxyInstance(
                 JdbcNotificationOutboxDispatchTest.class.getClassLoader(),
                 new Class<?>[] {DataSource.class},
@@ -1055,9 +1074,7 @@ class JdbcNotificationOutboxDispatchTest {
                 });
     }
 
-    private static Connection delayingRetryProbeConnection(
-            Connection delegate,
-            long delayMillis) {
+    private static Connection delayingRetryProbeConnection(Connection delegate, long delayMillis) {
         return (Connection) Proxy.newProxyInstance(
                 JdbcNotificationOutboxDispatchTest.class.getClassLoader(),
                 new Class<?>[] {Connection.class},
@@ -1079,9 +1096,7 @@ class JdbcNotificationOutboxDispatchTest {
                 });
     }
 
-    private static PreparedStatement delayingStatement(
-            PreparedStatement delegate,
-            long delayMillis) {
+    private static PreparedStatement delayingStatement(PreparedStatement delegate, long delayMillis) {
         return (PreparedStatement) Proxy.newProxyInstance(
                 JdbcNotificationOutboxDispatchTest.class.getClassLoader(),
                 new Class<?>[] {PreparedStatement.class},
@@ -1096,9 +1111,7 @@ class JdbcNotificationOutboxDispatchTest {
     }
 
     private static DataSource delayingOutboxReadDataSource(
-            DataSource delegate,
-            long delayMillis,
-            AtomicLong outboxReadReturnedAt) {
+            DataSource delegate, long delayMillis, AtomicLong outboxReadReturnedAt) {
         return (DataSource) Proxy.newProxyInstance(
                 JdbcNotificationOutboxDispatchTest.class.getClassLoader(),
                 new Class<?>[] {DataSource.class},
@@ -1106,8 +1119,7 @@ class JdbcNotificationOutboxDispatchTest {
                     try {
                         Object value = method.invoke(delegate, args);
                         if ("getConnection".equals(method.getName()) && value instanceof Connection connection) {
-                            return delayingOutboxReadConnection(
-                                    connection, delayMillis, outboxReadReturnedAt);
+                            return delayingOutboxReadConnection(connection, delayMillis, outboxReadReturnedAt);
                         }
                         return value;
                     } catch (InvocationTargetException e) {
@@ -1117,9 +1129,7 @@ class JdbcNotificationOutboxDispatchTest {
     }
 
     private static Connection delayingOutboxReadConnection(
-            Connection delegate,
-            long delayMillis,
-            AtomicLong outboxReadReturnedAt) {
+            Connection delegate, long delayMillis, AtomicLong outboxReadReturnedAt) {
         return (Connection) Proxy.newProxyInstance(
                 JdbcNotificationOutboxDispatchTest.class.getClassLoader(),
                 new Class<?>[] {Connection.class},
@@ -1132,8 +1142,7 @@ class JdbcNotificationOutboxDispatchTest {
                                 && args[0] instanceof String sql
                                 && sql.contains("ORDER BY next_attempt_at,id LIMIT ? FOR UPDATE")
                                 && value instanceof PreparedStatement statement) {
-                            return delayingOutboxReadStatement(
-                                    statement, delayMillis, outboxReadReturnedAt);
+                            return delayingOutboxReadStatement(statement, delayMillis, outboxReadReturnedAt);
                         }
                         return value;
                     } catch (InvocationTargetException e) {
@@ -1143,9 +1152,7 @@ class JdbcNotificationOutboxDispatchTest {
     }
 
     private static PreparedStatement delayingOutboxReadStatement(
-            PreparedStatement delegate,
-            long delayMillis,
-            AtomicLong outboxReadReturnedAt) {
+            PreparedStatement delegate, long delayMillis, AtomicLong outboxReadReturnedAt) {
         return (PreparedStatement) Proxy.newProxyInstance(
                 JdbcNotificationOutboxDispatchTest.class.getClassLoader(),
                 new Class<?>[] {PreparedStatement.class},
@@ -1165,13 +1172,9 @@ class JdbcNotificationOutboxDispatchTest {
     }
 
     private static DataSource blockingConnectionDataSource(
-            DataSource delegate,
-            CountDownLatch connectionRequested,
-            CountDownLatch allowConnection) {
+            DataSource delegate, CountDownLatch connectionRequested, CountDownLatch allowConnection) {
         return (DataSource) Proxy.newProxyInstance(
-                DataSource.class.getClassLoader(),
-                new Class<?>[] {DataSource.class},
-                (proxy, method, args) -> {
+                DataSource.class.getClassLoader(), new Class<?>[] {DataSource.class}, (proxy, method, args) -> {
                     if ("getConnection".equals(method.getName())) {
                         connectionRequested.countDown();
                         if (!allowConnection.await(5, TimeUnit.SECONDS)) {
@@ -1188,9 +1191,7 @@ class JdbcNotificationOutboxDispatchTest {
 
     private static DataSource recordingDataSource(DataSource delegate, List<String> preparedSql) {
         return (DataSource) Proxy.newProxyInstance(
-                DataSource.class.getClassLoader(),
-                new Class<?>[] {DataSource.class},
-                (proxy, method, args) -> {
+                DataSource.class.getClassLoader(), new Class<?>[] {DataSource.class}, (proxy, method, args) -> {
                     try {
                         Object value = method.invoke(delegate, args);
                         if ("getConnection".equals(method.getName()) && value instanceof Connection connection) {
@@ -1205,9 +1206,7 @@ class JdbcNotificationOutboxDispatchTest {
 
     private static Connection recordingConnection(Connection delegate, List<String> preparedSql) {
         return (Connection) Proxy.newProxyInstance(
-                Connection.class.getClassLoader(),
-                new Class<?>[] {Connection.class},
-                (proxy, method, args) -> {
+                Connection.class.getClassLoader(), new Class<?>[] {Connection.class}, (proxy, method, args) -> {
                     if ("prepareStatement".equals(method.getName())
                             && args != null
                             && args.length > 0
@@ -1237,8 +1236,8 @@ class JdbcNotificationOutboxDispatchTest {
         long deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(5L);
         while (System.nanoTime() < deadlineNanos) {
             try (Connection observer = dataSource.getConnection();
-                 PreparedStatement ps = observer.prepareStatement(
-                         "SELECT COUNT(*) FROM INFORMATION_SCHEMA.SESSIONS WHERE BLOCKER_ID=?")) {
+                    PreparedStatement ps = observer.prepareStatement(
+                            "SELECT COUNT(*) FROM INFORMATION_SCHEMA.SESSIONS WHERE BLOCKER_ID=?")) {
                 ps.setInt(1, blockerSessionId);
                 try (ResultSet rs = ps.executeQuery()) {
                     assertThat(rs.next()).isTrue();
@@ -1253,7 +1252,8 @@ class JdbcNotificationOutboxDispatchTest {
 
     private void insertPoison(String gatewayId, int attempts) throws Exception {
         try (Connection c = dataSource.getConnection();
-             PreparedStatement ps = c.prepareStatement("""
+                PreparedStatement ps = c.prepareStatement(
+                        """
                      INSERT INTO clever_notification_outbox
                      (event_type,required_permission,visibility,gateway_id,server_ids_json,created_at,
                       next_attempt_at,dispatch_attempts)
@@ -1278,7 +1278,8 @@ class JdbcNotificationOutboxDispatchTest {
 
     private void insertOutbox(String gatewayId, long createdAt) throws Exception {
         try (Connection c = dataSource.getConnection();
-             PreparedStatement ps = c.prepareStatement("""
+                PreparedStatement ps = c.prepareStatement(
+                        """
                      INSERT INTO clever_notification_outbox
                      (event_type,required_permission,visibility,gateway_id,server_ids_json,created_at,next_attempt_at)
                      VALUES (?,?,?,?,?,?,?)
@@ -1295,8 +1296,9 @@ class JdbcNotificationOutboxDispatchTest {
     }
 
     private int outboxCount() throws Exception {
-        try (Connection c = dataSource.getConnection(); Statement s = c.createStatement();
-             ResultSet rs = s.executeQuery("SELECT COUNT(*) FROM clever_notification_outbox")) {
+        try (Connection c = dataSource.getConnection();
+                Statement s = c.createStatement();
+                ResultSet rs = s.executeQuery("SELECT COUNT(*) FROM clever_notification_outbox")) {
             assertThat(rs.next()).isTrue();
             return rs.getInt(1);
         }

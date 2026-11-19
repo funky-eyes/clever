@@ -3,6 +3,7 @@ package icu.funkye.clever.plugins;
 import com.fasterxml.jackson.core.JsonGenerator;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
@@ -30,7 +31,9 @@ public final class ToolPreviewOutputBudget {
 
     /** No data-bearing message or partial response escapes when a budget is exceeded. */
     public static final class Exceeded extends RuntimeException {
-        public Exceeded() { super("Tool preview output exceeds budget"); }
+        public Exceeded() {
+            super("Tool preview output exceeds budget");
+        }
     }
 
     /**

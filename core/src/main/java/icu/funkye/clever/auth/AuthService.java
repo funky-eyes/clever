@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.routing.GatewayRequest;
+
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Instant;
@@ -25,20 +26,34 @@ public final class AuthService {
     private final boolean oidcJitProvisioning;
     private final WorkloadCredentialService workloadCredentials;
 
-    public AuthService(CleverConfig config, LocalJwtService jwt, ApiTokenStore tokenStore, IdentityStore identities,
-                       SessionTokenService sessions) {
+    public AuthService(
+            CleverConfig config,
+            LocalJwtService jwt,
+            ApiTokenStore tokenStore,
+            IdentityStore identities,
+            SessionTokenService sessions) {
         this(config, jwt, tokenStore, identities, sessions, null);
     }
 
-    public AuthService(CleverConfig config, LocalJwtService jwt, ApiTokenStore tokenStore, IdentityStore identities,
-                       SessionTokenService sessions, WorkloadCredentialService workloadCredentials) {
+    public AuthService(
+            CleverConfig config,
+            LocalJwtService jwt,
+            ApiTokenStore tokenStore,
+            IdentityStore identities,
+            SessionTokenService sessions,
+            WorkloadCredentialService workloadCredentials) {
         this(config, jwt, tokenStore, identities, sessions, workloadCredentials, new OidcAuthenticator(config));
     }
 
     /** Package-private verifier injection for deterministic authentication-entry tests. */
-    AuthService(CleverConfig config, LocalJwtService jwt, ApiTokenStore tokenStore, IdentityStore identities,
-                SessionTokenService sessions, WorkloadCredentialService workloadCredentials,
-                OidcAuthenticator oidc) {
+    AuthService(
+            CleverConfig config,
+            LocalJwtService jwt,
+            ApiTokenStore tokenStore,
+            IdentityStore identities,
+            SessionTokenService sessions,
+            WorkloadCredentialService workloadCredentials,
+            OidcAuthenticator oidc) {
         this.bootstrapToken = config.managementBootstrapToken();
         this.jwt = jwt;
         this.tokenStore = tokenStore;
@@ -54,7 +69,8 @@ public final class AuthService {
         String workloadAuthorization = request.header(WORKLOAD_AUTHORIZATION_HEADER);
         if (authorization == null || authorization.isBlank()) {
             if (workloadAuthorization != null && !workloadAuthorization.isBlank()) {
-                throw new AuthenticationException("Primary Authorization is required with delegated workload credentials");
+                throw new AuthenticationException(
+                        "Primary Authorization is required with delegated workload credentials");
             }
             return Principal.anonymous();
         }
@@ -65,7 +81,8 @@ public final class AuthService {
             throw new AuthenticationException("Multiple workload credentials are not supported");
         }
         if (primary.userIdentity() == null) {
-            throw new AuthenticationException("Delegated workload authentication requires an authoritative user identity");
+            throw new AuthenticationException(
+                    "Delegated workload authentication requires an authoritative user identity");
         }
         WorkloadRecord workload = authenticateWorkload(requireBearer(workloadAuthorization));
         return workload.authorization().restrictUser(primary, workload.identity());
@@ -75,29 +92,44 @@ public final class AuthService {
         if (bootstrapToken.isPresent() && constantTime(raw, bootstrapToken.orElseThrow())) return Principal.bootstrap();
         if (raw.startsWith(WorkloadCredentialService.TOKEN_PREFIX)) {
             WorkloadRecord workload = authenticateWorkload(raw);
-            return new Principal(workload.id(), CredentialType.WORKLOAD_TOKEN, workload.permissions(), Map.of(),
-                    workload.teams(), false, null, workload.identity());
+            return new Principal(
+                    workload.id(),
+                    CredentialType.WORKLOAD_TOKEN,
+                    workload.permissions(),
+                    Map.of(),
+                    workload.teams(),
+                    false,
+                    null,
+                    workload.identity());
         }
 
         LocalJwtService.TokenClaims claims = null;
         AuthenticationException localJwtError = null;
-        try { claims = jwt.verify(raw); }
-        catch (AuthenticationException e) { localJwtError = e; }
+        try {
+            claims = jwt.verify(raw);
+        } catch (AuthenticationException e) {
+            localJwtError = e;
+        }
         if (claims == null) {
             // Locally issued tokens are HS256; external OIDC JWTs are RS256.
             // An invalid local token must never be offered to another verifier.
             if (!oidc.configured() || isLocalJwtAlgorithm(raw)) throw localJwtError;
             OidcAuthenticator.OidcIdentity external = oidc.verify(raw);
             try {
-                UserRecord user = identities.findOrCreateOidcUser(external.issuer(), external.subject(),
-                        external.preferredUsername(), external.email(), external.emailVerified(), external.name(),
+                UserRecord user = identities.findOrCreateOidcUser(
+                        external.issuer(),
+                        external.subject(),
+                        external.preferredUsername(),
+                        external.email(),
+                        external.emailVerified(),
+                        external.name(),
                         oidcJitProvisioning);
                 // No external roles/groups/admin claims are consulted here. JDBC is the sole authorization authority.
                 return identities.resolveOidcPrincipal(user.id()).withUserIdentity(UserIdentity.from(user));
             } catch (AuthenticationException e) {
                 throw e;
             } catch (Exception e) {
-                throw new AuthenticationException("OIDC identity store unavailable");
+                throw new AuthenticationStoreUnavailableException("OIDC identity store unavailable");
             }
         }
         if ("session".equals(claims.tokenUse())) {
@@ -106,13 +138,14 @@ public final class AuthService {
                 sessions.requireActive(claims);
                 Principal principal = identities.resolveSessionPrincipal(
                         claims.subject(), claims.teams(), claims.teamsClaimPresent());
-                UserRecord user = identities.findUserById(principal.subject())
+                UserRecord user = identities
+                        .findUserById(principal.subject())
                         .orElseThrow(() -> new AuthenticationException("Authenticated user no longer exists"));
                 return principal.withUserIdentity(UserIdentity.from(user));
             } catch (AuthenticationException e) {
                 throw e;
             } catch (Exception e) {
-                throw new AuthenticationException("Session catalog or identity store unavailable");
+                throw new AuthenticationStoreUnavailableException("Session catalog or identity store unavailable");
             }
         }
         if (!"api".equals(claims.tokenUse())) throw new AuthenticationException("Unsupported token_use");
@@ -124,13 +157,17 @@ public final class AuthService {
         } catch (AuthenticationException e) {
             throw e;
         } catch (Exception e) {
-            throw new AuthenticationException("API token catalog unavailable");
+            throw new AuthenticationStoreUnavailableException("API token catalog unavailable");
         }
         long now = Instant.now().getEpochSecond();
-        if (record.revoked() || record.expiresAt() <= now) throw new AuthenticationException("API token revoked or expired");
-        if (!record.subject().equals(claims.subject()) || record.expiresAt() != claims.expiresAt()
-                || record.issuedAt() != claims.issuedAt() || record.admin() != claims.admin()
-                || !record.permissions().equals(claims.permissions()) || !equalNullable(record.teams(), claims.teams())) {
+        if (record.revoked() || record.expiresAt() <= now)
+            throw new AuthenticationException("API token revoked or expired");
+        if (!record.subject().equals(claims.subject())
+                || record.expiresAt() != claims.expiresAt()
+                || record.issuedAt() != claims.issuedAt()
+                || record.admin() != claims.admin()
+                || !record.permissions().equals(claims.permissions())
+                || !equalNullable(record.teams(), claims.teams())) {
             throw new AuthenticationException("API token claims do not match the authoritative catalog");
         }
         // Refresh human delegation against the authoritative JDBC identity, not a JWT/DB token snapshot.
@@ -166,7 +203,7 @@ public final class AuthService {
         } catch (AuthenticationException e) {
             throw e;
         } catch (Exception e) {
-            throw new AuthenticationException("API token identity authorization unavailable");
+            throw new AuthenticationStoreUnavailableException("API token identity authorization unavailable");
         }
     }
 
@@ -184,7 +221,9 @@ public final class AuthService {
             byte[] bytes = Base64.getUrlDecoder().decode(raw.substring(0, dot));
             if (bytes.length > 2048) return false;
             JsonNode header = JWT_JSON.readTree(bytes);
-            return header != null && header.isObject() && "HS256".equals(header.path("alg").asText());
+            return header != null
+                    && header.isObject()
+                    && "HS256".equals(header.path("alg").asText());
         } catch (Exception ignored) {
             return false;
         }

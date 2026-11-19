@@ -1,7 +1,5 @@
 package icu.funkye.clever.mcpapps;
 
-import static org.assertj.core.api.Assertions.assertThat;
-
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import icu.funkye.clever.auth.CredentialType;
@@ -10,6 +8,8 @@ import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.servers.ServerRecord;
 import icu.funkye.clever.servers.ServerStore;
+import org.junit.jupiter.api.Test;
+
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -18,7 +18,8 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
 
 class AppBridgeInitializeCapabilityValidationTest {
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -35,8 +36,7 @@ class AppBridgeInitializeCapabilityValidationTest {
                 "{\"tools\":[]}",
                 "{\"tools\":{\"listChanged\":\"yes\"}}",
                 "{\"experimental\":[]}",
-                "{\"experimental\":{\"feature\":true}}"
-        );
+                "{\"experimental\":{\"feature\":true}}");
 
         for (String capabilities : malformedCapabilities) {
             GatewayResponse response = api.rpcAuthorized(rpc(initialize(capabilities)));
@@ -72,8 +72,8 @@ class AppBridgeInitializeCapabilityValidationTest {
         AtomicInteger serverGets = new AtomicInteger();
         AppBridgeApi api = api(store, serverGets);
 
-        GatewayResponse response = api.rpcAuthorized(rpc(
-                "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"ui/notifications/size-changed\","
+        GatewayResponse response =
+                api.rpcAuthorized(rpc("{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"ui/notifications/size-changed\","
                         + "\"params\":{\"width\":320}}"));
 
         assertThat(response.status()).isEqualTo(200);
@@ -93,47 +93,95 @@ class AppBridgeInitializeCapabilityValidationTest {
     private static AppBridgeApi api(CountingStore store, AtomicInteger serverGets) {
         McpAppsPolicy policy = new McpAppsPolicy(true);
         ServerStore servers = new ServerStore() {
-            @Override public List<ServerRecord> list() { return List.of(); }
-            @Override public Optional<ServerRecord> get(String id) {
+            @Override
+            public List<ServerRecord> list() {
+                return List.of();
+            }
+
+            @Override
+            public Optional<ServerRecord> get(String id) {
                 serverGets.incrementAndGet();
                 return Optional.empty();
             }
-            @Override public ServerRecord create(ServerRecord value) { throw new UnsupportedOperationException(); }
-            @Override public ServerRecord update(ServerRecord value) { throw new UnsupportedOperationException(); }
-            @Override public boolean delete(String id) { return false; }
+
+            @Override
+            public ServerRecord create(ServerRecord value) {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
+            public ServerRecord update(ServerRecord value) {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
+            public boolean delete(String id) {
+                return false;
+            }
         };
-        return new AppBridgeApi(TestAuthFactory.unauthenticatedOnly(), servers, policy,
+        return new AppBridgeApi(
+                TestAuthFactory.unauthenticatedOnly(),
+                servers,
+                policy,
                 new AppBridgeSessionService(policy, store, Duration.ofMinutes(15)),
-                ignored -> { throw new AssertionError("scoped service must not be constructed"); }, () -> NOW);
+                ignored -> {
+                    throw new AssertionError("scoped service must not be constructed");
+                },
+                () -> NOW);
     }
 
     private static GatewayRequest rpc(String body) {
-        Principal principal = new Principal("user-1", CredentialType.API_TOKEN,
-                Set.of("resources.read", "tools.read", "tools.execute", "servers.use"), Set.of(), false);
-        return new GatewayRequest("POST", "/appbridge/sessions/bridge-1/rpc", null,
-                Map.of("Mcp-Session-Id", List.of("host-1")), body.getBytes(StandardCharsets.UTF_8),
-                new InetSocketAddress("127.0.0.1", 1234), Map.of("id", "bridge-1"))
+        Principal principal = new Principal(
+                "user-1",
+                CredentialType.API_TOKEN,
+                Set.of("resources.read", "tools.read", "tools.execute", "servers.use"),
+                Set.of(),
+                false);
+        return new GatewayRequest(
+                        "POST",
+                        "/appbridge/sessions/bridge-1/rpc",
+                        null,
+                        Map.of("Mcp-Session-Id", List.of("host-1")),
+                        body.getBytes(StandardCharsets.UTF_8),
+                        new InetSocketAddress("127.0.0.1", 1234),
+                        Map.of("id", "bridge-1"))
                 .withPrincipal(principal);
     }
 
     private static final class CountingStore implements AppBridgeSessionStore {
         int finds;
 
-        @Override public AppBridgeSession create(AppBridgeSession session) { return session; }
+        @Override
+        public AppBridgeSession create(AppBridgeSession session) {
+            return session;
+        }
 
         @Override
-        public Optional<AppBridgeSession> findActive(String id, String principalSubject, String mcpSessionId, long now) {
+        public Optional<AppBridgeSession> findActive(
+                String id, String principalSubject, String mcpSessionId, long now) {
             finds++;
             return Optional.empty();
         }
 
         @Override
-        public boolean transitionLifecycle(String id, String principalSubject, String mcpSessionId,
-                                           AppBridgeLifecycleState expected, AppBridgeLifecycleState target, long now) {
+        public boolean transitionLifecycle(
+                String id,
+                String principalSubject,
+                String mcpSessionId,
+                AppBridgeLifecycleState expected,
+                AppBridgeLifecycleState target,
+                long now) {
             throw new AssertionError("missing session must not transition lifecycle");
         }
 
-        @Override public boolean deleteOwned(String id, String principalSubject) { return false; }
-        @Override public int deleteExpired(long now, int limit) { return 0; }
+        @Override
+        public boolean deleteOwned(String id, String principalSubject) {
+            return false;
+        }
+
+        @Override
+        public int deleteExpired(long now, int limit) {
+            return 0;
+        }
     }
 }

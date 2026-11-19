@@ -1,8 +1,5 @@
 package icu.funkye.clever.servers;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
-
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import icu.funkye.clever.persistence.JdbcSchemaMigrator;
@@ -10,15 +7,19 @@ import icu.funkye.clever.persistence.StandardDatabaseDialect;
 import icu.funkye.clever.persistence.jdbc.JdbcServerStore;
 import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.security.SecretCipher;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.Statement;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class JdbcServerStoreNotificationOutboxTest {
     private HikariDataSource dataSource;
@@ -45,18 +46,31 @@ class JdbcServerStoreNotificationOutboxTest {
     void serverScopeMutationQueuesAllVisibleListInvalidationsInSameTransaction() throws Exception {
         ServerRecord created = store.create(server(true, "initial", 0L));
         ServerRecord disabled = new ServerRecord(
-                created.id(), created.name(), created.description(), created.icon(), created.tags(),
-                false, created.visibility(), created.teamId(), created.ownerId(),
-                created.toolIds(), created.resourceIds(), created.promptIds(),
-                created.a2aAgentIds(), created.grpcServiceIds(),
-                created.createdAt(), 2L, created.version());
+                created.id(),
+                created.name(),
+                created.description(),
+                created.icon(),
+                created.tags(),
+                false,
+                created.visibility(),
+                created.teamId(),
+                created.ownerId(),
+                created.toolIds(),
+                created.resourceIds(),
+                created.promptIds(),
+                created.a2aAgentIds(),
+                created.grpcServiceIds(),
+                created.createdAt(),
+                2L,
+                created.version());
 
         ServerRecord updated = store.update(disabled);
         assertThat(updated.enabled()).isFalse();
 
-        try (Connection c = dataSource.getConnection(); Statement s = c.createStatement();
-             ResultSet rs = s.executeQuery(
-                     "SELECT event_type,server_ids_json FROM clever_notification_outbox ORDER BY id")) {
+        try (Connection c = dataSource.getConnection();
+                Statement s = c.createStatement();
+                ResultSet rs = s.executeQuery(
+                        "SELECT event_type,server_ids_json FROM clever_notification_outbox ORDER BY id")) {
             assertThat(rs.next()).isTrue();
             assertThat(rs.getString("event_type")).isEqualTo("TOOLS_LIST_CHANGED");
             assertThat(rs.getString("server_ids_json")).contains("server-1");
@@ -72,11 +86,23 @@ class JdbcServerStoreNotificationOutboxTest {
     void metadataOnlyServerUpdateDoesNotCreateCatalogInvalidation() throws Exception {
         ServerRecord created = store.create(server(true, "initial", 0L));
         ServerRecord renamed = new ServerRecord(
-                created.id(), "renamed", created.description(), created.icon(), created.tags(),
-                created.enabled(), created.visibility(), created.teamId(), created.ownerId(),
-                created.toolIds(), created.resourceIds(), created.promptIds(),
-                created.a2aAgentIds(), created.grpcServiceIds(),
-                created.createdAt(), 2L, created.version());
+                created.id(),
+                "renamed",
+                created.description(),
+                created.icon(),
+                created.tags(),
+                created.enabled(),
+                created.visibility(),
+                created.teamId(),
+                created.ownerId(),
+                created.toolIds(),
+                created.resourceIds(),
+                created.promptIds(),
+                created.a2aAgentIds(),
+                created.grpcServiceIds(),
+                created.createdAt(),
+                2L,
+                created.version());
 
         store.update(renamed);
         assertThat(outboxCount()).isZero();
@@ -86,12 +112,25 @@ class JdbcServerStoreNotificationOutboxTest {
     void outboxFailureRollsBackServerMutation() throws Exception {
         ServerRecord created = store.create(server(true, "initial", 0L));
         ServerRecord disabled = new ServerRecord(
-                created.id(), created.name(), created.description(), created.icon(), created.tags(),
-                false, created.visibility(), created.teamId(), created.ownerId(),
-                created.toolIds(), created.resourceIds(), created.promptIds(),
-                created.a2aAgentIds(), created.grpcServiceIds(),
-                created.createdAt(), 2L, created.version());
-        try (Connection c = dataSource.getConnection(); Statement s = c.createStatement()) {
+                created.id(),
+                created.name(),
+                created.description(),
+                created.icon(),
+                created.tags(),
+                false,
+                created.visibility(),
+                created.teamId(),
+                created.ownerId(),
+                created.toolIds(),
+                created.resourceIds(),
+                created.promptIds(),
+                created.a2aAgentIds(),
+                created.grpcServiceIds(),
+                created.createdAt(),
+                2L,
+                created.version());
+        try (Connection c = dataSource.getConnection();
+                Statement s = c.createStatement()) {
             s.execute("DROP TABLE clever_notification_outbox");
         }
 
@@ -102,8 +141,9 @@ class JdbcServerStoreNotificationOutboxTest {
     }
 
     private int outboxCount() throws Exception {
-        try (Connection c = dataSource.getConnection(); Statement s = c.createStatement();
-             ResultSet rs = s.executeQuery("SELECT COUNT(*) FROM clever_notification_outbox")) {
+        try (Connection c = dataSource.getConnection();
+                Statement s = c.createStatement();
+                ResultSet rs = s.executeQuery("SELECT COUNT(*) FROM clever_notification_outbox")) {
             assertThat(rs.next()).isTrue();
             return rs.getInt(1);
         }
@@ -111,9 +151,22 @@ class JdbcServerStoreNotificationOutboxTest {
 
     private static ServerRecord server(boolean enabled, String name, long version) {
         return new ServerRecord(
-                "server-1", name, null, null, List.of(), enabled,
-                Visibility.PUBLIC, null, null,
-                Set.of(), Set.of(), Set.of(), Set.of(), Set.of(),
-                1L, 1L, version);
+                "server-1",
+                name,
+                null,
+                null,
+                List.of(),
+                enabled,
+                Visibility.PUBLIC,
+                null,
+                null,
+                Set.of(),
+                Set.of(),
+                Set.of(),
+                Set.of(),
+                Set.of(),
+                1L,
+                1L,
+                version);
     }
 }

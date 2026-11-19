@@ -1,8 +1,5 @@
 package icu.funkye.clever.upstream;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
-
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -19,9 +16,11 @@ import icu.funkye.clever.oauth.RegisteredOAuthClient;
 import icu.funkye.clever.oauth.RegisteredOAuthClientMetadata;
 import icu.funkye.clever.registry.GatewayRecord;
 import icu.funkye.clever.registry.Visibility;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+
 import java.io.IOException;
 import java.net.InetSocketAddress;
-import java.net.URI;
 import java.net.URLDecoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpHeaders;
@@ -40,8 +39,9 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class GatewayOAuthTokenProviderTest {
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -76,7 +76,8 @@ class GatewayOAuthTokenProviderTest {
         GatewayOAuthTokenProvider provider = provider(1024 * 1024, 0);
         assertThat(provider.accessToken(gateway)).isEqualTo("fresh-token");
         assertThat(authorization.get()).isEqualTo(GatewayOAuthTokenProvider.basic("client id", "s/ecret"));
-        assertThat(form.get()).containsEntry("grant_type", "client_credentials")
+        assertThat(form.get())
+                .containsEntry("grant_type", "client_credentials")
                 .containsEntry("scope", "read write")
                 .containsEntry("resource", "http://localhost:" + port);
     }
@@ -104,7 +105,8 @@ class GatewayOAuthTokenProviderTest {
         assertThat(provider(1024 * 1024, 0).accessToken(gateway("http://localhost:" + port + "/mcp", oauth)))
                 .isEqualTo("post-token");
         assertThat(authorization.get()).isNull();
-        assertThat(form.get()).containsEntry("client_id", "client")
+        assertThat(form.get())
+                .containsEntry("client_id", "client")
                 .containsEntry("client_secret", "secret")
                 .containsEntry("audience", "api.example.com")
                 .doesNotContainKey("resource");
@@ -127,8 +129,8 @@ class GatewayOAuthTokenProviderTest {
 
         int port = server.getAddress().getPort();
         ObjectNode oauth = oauth("http://localhost:" + port + "/token");
-        assertThatThrownBy(() -> provider(1024 * 1024, 0)
-                .accessToken(gateway("http://localhost:" + port + "/mcp", oauth)))
+        assertThatThrownBy(
+                        () -> provider(1024 * 1024, 0).accessToken(gateway("http://localhost:" + port + "/mcp", oauth)))
                 .hasMessageContaining("HTTP 302");
         assertThat(redirectedHits.get()).isZero();
     }
@@ -136,14 +138,14 @@ class GatewayOAuthTokenProviderTest {
     @Test
     void tokenResponseIsBounded() throws Exception {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        server.createContext("/token", exchange -> json(exchange, 200,
-                "{\"access_token\":\"" + "x".repeat(200) + "\"}"));
+        server.createContext(
+                "/token", exchange -> json(exchange, 200, "{\"access_token\":\"" + "x".repeat(200) + "\"}"));
         server.start();
 
         int port = server.getAddress().getPort();
         assertThatThrownBy(() -> provider(64, 0)
-                .accessToken(gateway("http://localhost:" + port + "/mcp",
-                        oauth("http://localhost:" + port + "/token"))))
+                        .accessToken(gateway(
+                                "http://localhost:" + port + "/mcp", oauth("http://localhost:" + port + "/token"))))
                 .hasMessageContaining("CLEVER_OAUTH_MAX_RESPONSE_BYTES");
     }
 
@@ -158,8 +160,10 @@ class GatewayOAuthTokenProviderTest {
         server.start();
 
         int port = server.getAddress().getPort();
-        assertThat(provider(1024, 1).accessToken(gateway("http://localhost:" + port + "/mcp",
-                oauth("http://localhost:" + port + "/token")))).isEqualTo("retried");
+        assertThat(provider(1024, 1)
+                        .accessToken(gateway(
+                                "http://localhost:" + port + "/mcp", oauth("http://localhost:" + port + "/token"))))
+                .isEqualTo("retried");
         assertThat(requests.get()).isEqualTo(2);
     }
 
@@ -173,8 +177,11 @@ class GatewayOAuthTokenProviderTest {
             requests.incrementAndGet();
             authorization.set(exchange.getRequestHeaders().getFirst("Authorization"));
             form.set(parseForm(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8)));
-            json(exchange, 200, "{\"access_token\":\"exchanged-token\",\"token_type\":\"Bearer\","
-                    + "\"issued_token_type\":\"urn:ietf:params:oauth:token-type:access_token\",\"expires_in\":3600}");
+            json(
+                    exchange,
+                    200,
+                    "{\"access_token\":\"exchanged-token\",\"token_type\":\"Bearer\","
+                            + "\"issued_token_type\":\"urn:ietf:params:oauth:token-type:access_token\",\"expires_in\":3600}");
         });
         server.start();
 
@@ -204,7 +211,8 @@ class GatewayOAuthTokenProviderTest {
         rotatedConfig.put("client_secret", "rotated-secret");
         rotatedConfig.putArray("scopes").add("mcp.invoke").add("mcp.admin");
         GatewayRecord rotatedGateway = gateway("http://localhost:" + port + "/mcp", rotatedConfig);
-        assertThat(provider.accessToken(rotatedGateway, user, "Bearer " + rotatedJwt)).isEqualTo("exchanged-token");
+        assertThat(provider.accessToken(rotatedGateway, user, "Bearer " + rotatedJwt))
+                .isEqualTo("exchanged-token");
         assertThat(requests.get()).isEqualTo(3);
         assertThat(authorization.get()).isEqualTo(GatewayOAuthTokenProvider.basic("client", "rotated-secret"));
         assertThat(form.get()).containsEntry("scope", "mcp.invoke mcp.admin");
@@ -217,8 +225,11 @@ class GatewayOAuthTokenProviderTest {
         server.createContext("/token", exchange -> {
             int request = requests.incrementAndGet();
             if (request == 1) {
-                try { Thread.sleep(150L); }
-                catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+                try {
+                    Thread.sleep(150L);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
                 json(exchange, 200, "{\"access_token\":\"single-flight\",\"expires_in\":300}");
             } else {
                 json(exchange, 503, "{\"error\":\"temporarily_unavailable\"}");
@@ -258,8 +269,11 @@ class GatewayOAuthTokenProviderTest {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/token", exchange -> {
             requests.incrementAndGet();
-            try { Thread.sleep(200L); }
-            catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            try {
+                Thread.sleep(200L);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
             json(exchange, 200, "{\"access_token\":\"cluster-token-" + requests.get() + "\",\"expires_in\":300}");
         });
         server.start();
@@ -299,8 +313,7 @@ class GatewayOAuthTokenProviderTest {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/token", exchange -> {
             int request = requests.incrementAndGet();
-            json(exchange, 200, "{\"access_token\":\"successor-" + request
-                    + "\",\"expires_in\":300}");
+            json(exchange, 200, "{\"access_token\":\"successor-" + request + "\",\"expires_in\":300}");
         });
         server.start();
 
@@ -369,28 +382,41 @@ class GatewayOAuthTokenProviderTest {
         GatewayRecord gateway = gateway("http://localhost:" + port + "/mcp", oauth);
         InMemoryOAuthStore store = new InMemoryOAuthStore();
         long now = Instant.now().getEpochSecond();
-        store.saveToken(new GatewayOAuthToken("g1", "user-1", "https://issuer.example", "existing-user-access",
-                "refresh", "Bearer", now + 600, List.of("read"), now, now));
+        store.saveToken(new GatewayOAuthToken(
+                "g1",
+                "user-1",
+                "https://issuer.example",
+                "existing-user-access",
+                "refresh",
+                "Bearer",
+                now + 600,
+                List.of("read"),
+                now,
+                now));
         GatewayOAuthTokenProvider provider = provider(1024 * 1024, 0, store);
         Principal user = new Principal("user-1", CredentialType.SESSION, Set.of(), Set.of(), false);
 
         assertThat(provider.accessToken(gateway, user, null)).isEqualTo("obo-token");
-        assertThat(form.get()).containsEntry("subject_token", "existing-user-access")
+        assertThat(form.get())
+                .containsEntry("subject_token", "existing-user-access")
                 .containsEntry("subject_token_type", "urn:ietf:params:oauth:token-type:access_token");
     }
 
     @Test
     void tokenExchangeRejectsNonBearerExchangeResponse() throws Exception {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        server.createContext("/token", exchange -> json(exchange, 200,
-                "{\"access_token\":\"not-forwardable\",\"token_type\":\"N_A\",\"expires_in\":300}"));
+        server.createContext(
+                "/token",
+                exchange -> json(
+                        exchange,
+                        200,
+                        "{\"access_token\":\"not-forwardable\",\"token_type\":\"N_A\",\"expires_in\":300}"));
         server.start();
         int port = server.getAddress().getPort();
         GatewayRecord gateway = gateway("http://localhost:" + port + "/mcp", tokenExchangeConfig(port));
         Principal user = new Principal("user-1", CredentialType.SESSION, Set.of(), Set.of(), false);
 
-        assertThatThrownBy(() -> provider(1024 * 1024, 0)
-                .accessToken(gateway, user, "Bearer " + jwt("user-1", "sig")))
+        assertThatThrownBy(() -> provider(1024 * 1024, 0).accessToken(gateway, user, "Bearer " + jwt("user-1", "sig")))
                 .isInstanceOf(McpServiceException.class)
                 .hasMessageContaining("unsupported token_type");
     }
@@ -403,8 +429,11 @@ class GatewayOAuthTokenProviderTest {
         server.createContext("/token", exchange -> {
             tokenRequests.incrementAndGet();
             tokenForm.set(parseForm(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8)));
-            json(exchange, 200, "{\"access_token\":\"user-access\",\"refresh_token\":\"refresh-1\","
-                    + "\"token_type\":\"Bearer\",\"expires_in\":3600,\"scope\":\"read write\"}");
+            json(
+                    exchange,
+                    200,
+                    "{\"access_token\":\"user-access\",\"refresh_token\":\"refresh-1\","
+                            + "\"token_type\":\"Bearer\",\"expires_in\":3600,\"scope\":\"read write\"}");
         });
         server.createContext("/authorize", exchange -> json(exchange, 404, "{}"));
         server.start();
@@ -416,10 +445,12 @@ class GatewayOAuthTokenProviderTest {
         GatewayOAuthTokenProvider provider = provider(1024 * 1024, 0, store);
 
         GatewayOAuthTokenProvider.AuthorizationStart start = provider.beginAuthorization(gateway, "user-1");
-        Map<String, String> authorizationQuery = parseForm(start.authorizationUri().getRawQuery());
+        Map<String, String> authorizationQuery =
+                parseForm(start.authorizationUri().getRawQuery());
         String rawState = authorizationQuery.get("state");
         assertThat(rawState).isNotBlank();
-        assertThat(authorizationQuery).containsEntry("response_type", "code")
+        assertThat(authorizationQuery)
+                .containsEntry("response_type", "code")
                 .containsEntry("client_id", "client")
                 .containsEntry("redirect_uri", "http://localhost:" + port + "/oauth/callback")
                 .containsEntry("code_challenge_method", "S256")
@@ -440,7 +471,8 @@ class GatewayOAuthTokenProviderTest {
         assertThat(token.accessToken()).isEqualTo("user-access");
         assertThat(token.refreshToken()).isEqualTo("refresh-1");
         assertThat(token.scopes()).containsExactly("read", "write");
-        assertThat(tokenForm.get()).containsEntry("grant_type", "authorization_code")
+        assertThat(tokenForm.get())
+                .containsEntry("grant_type", "authorization_code")
                 .containsEntry("code", "authorization-code")
                 .containsEntry("code_verifier", persistedState.codeVerifier())
                 .containsEntry("redirect_uri", persistedState.redirectUri());
@@ -468,10 +500,24 @@ class GatewayOAuthTokenProviderTest {
         GatewayOAuthTokenProvider.AuthorizationStart start = provider.beginAuthorization(original, "user-1");
         GatewayOAuthState state = provider.consumeAuthorizationState(
                 parseForm(start.authorizationUri().getRawQuery()).get("state"));
-        GatewayRecord changed = new GatewayRecord(original.id(), original.name(), original.url(), original.transport(),
-                original.authType(), original.oauthConfig(), original.enabled(), original.visibility(), original.teamId(),
-                original.ownerId(), original.addHeaders(), original.removeHeaders(), original.createdAt(),
-                original.updatedAt() + 1, original.version() + 1, original.toolCount(), original.promptCount(),
+        GatewayRecord changed = new GatewayRecord(
+                original.id(),
+                original.name(),
+                original.url(),
+                original.transport(),
+                original.authType(),
+                original.oauthConfig(),
+                original.enabled(),
+                original.visibility(),
+                original.teamId(),
+                original.ownerId(),
+                original.addHeaders(),
+                original.removeHeaders(),
+                original.createdAt(),
+                original.updatedAt() + 1,
+                original.version() + 1,
+                original.toolCount(),
+                original.promptCount(),
                 original.resourceCount());
 
         assertThatThrownBy(() -> provider.completeAuthorization(changed, state, "authorization-code"))
@@ -496,8 +542,16 @@ class GatewayOAuthTokenProviderTest {
         assertThat(empty.scopes()).isEmpty();
 
         long now = Instant.now().getEpochSecond();
-        store.saveToken(new GatewayOAuthToken("g1", "user-1", "secret-access", "secret-refresh", "Bearer",
-                now - 1, List.of("read", "write"), now - 100, now - 100));
+        store.saveToken(new GatewayOAuthToken(
+                "g1",
+                "user-1",
+                "secret-access",
+                "secret-refresh",
+                "Bearer",
+                now - 1,
+                List.of("read", "write"),
+                now - 100,
+                now - 100));
         GatewayOAuthTokenProvider.AuthorizationStatus status = provider.authorizationStatus(gateway, "user-1");
         assertThat(status.authorized()).isTrue();
         assertThat(status.accessTokenExpired()).isTrue();
@@ -521,14 +575,13 @@ class GatewayOAuthTokenProviderTest {
         GatewayRecord gateway = gateway("http://localhost:" + port + "/mcp", authorizationCodeConfig(port));
         InMemoryOAuthStore store = new InMemoryOAuthStore();
         long now = Instant.now().getEpochSecond();
-        store.saveToken(new GatewayOAuthToken("g1", "user-1", "old-access", "refresh-1", "Bearer",
-                now + 5, List.of("read"), now - 100, now - 100));
+        store.saveToken(new GatewayOAuthToken(
+                "g1", "user-1", "old-access", "refresh-1", "Bearer", now + 5, List.of("read"), now - 100, now - 100));
         GatewayOAuthTokenProvider provider = provider(1024 * 1024, 0, store);
         Principal user = new Principal("user-1", CredentialType.SESSION, Set.of(), Set.of(), false);
 
         assertThat(provider.accessToken(gateway, user)).isEqualTo("refreshed-access");
-        assertThat(form.get()).containsEntry("grant_type", "refresh_token")
-                .containsEntry("refresh_token", "refresh-1");
+        assertThat(form.get()).containsEntry("grant_type", "refresh_token").containsEntry("refresh_token", "refresh-1");
         GatewayOAuthToken persisted = store.findToken("g1", "user-1").orElseThrow();
         assertThat(persisted.refreshToken()).isEqualTo("refresh-1");
         assertThat(persisted.scopes()).containsExactly("read");
@@ -545,8 +598,8 @@ class GatewayOAuthTokenProviderTest {
         GatewayRecord gateway = gateway("http://localhost:" + port + "/mcp", authorizationCodeConfig(port));
         InMemoryOAuthStore store = new InMemoryOAuthStore();
         long now = Instant.now().getEpochSecond();
-        store.saveToken(new GatewayOAuthToken("g1", "user-1", "old-access", "bad-refresh", "Bearer",
-                now - 1, List.of(), now - 100, now - 100));
+        store.saveToken(new GatewayOAuthToken(
+                "g1", "user-1", "old-access", "bad-refresh", "Bearer", now - 1, List.of(), now - 100, now - 100));
         GatewayOAuthTokenProvider provider = provider(1024 * 1024, 0, store);
         Principal user = new Principal("user-1", CredentialType.SESSION, Set.of(), Set.of(), false);
 
@@ -562,8 +615,15 @@ class GatewayOAuthTokenProviderTest {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/token", exchange -> {
             refreshRequests.incrementAndGet();
-            try { Thread.sleep(250L); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
-            json(exchange, 200, "{\"access_token\":\"single-flight\",\"refresh_token\":\"rotated\",\"expires_in\":3600}");
+            try {
+                Thread.sleep(250L);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            json(
+                    exchange,
+                    200,
+                    "{\"access_token\":\"single-flight\",\"refresh_token\":\"rotated\",\"expires_in\":3600}");
         });
         server.start();
 
@@ -571,8 +631,8 @@ class GatewayOAuthTokenProviderTest {
         GatewayRecord gateway = gateway("http://localhost:" + port + "/mcp", authorizationCodeConfig(port));
         InMemoryOAuthStore store = new InMemoryOAuthStore();
         long now = Instant.now().getEpochSecond();
-        store.saveToken(new GatewayOAuthToken("g1", "user-1", "expired", "refresh-1", "Bearer",
-                now - 1, List.of(), now - 100, now - 100));
+        store.saveToken(new GatewayOAuthToken(
+                "g1", "user-1", "expired", "refresh-1", "Bearer", now - 1, List.of(), now - 100, now - 100));
         GatewayOAuthTokenProvider first = provider(1024 * 1024, 0, store);
         GatewayOAuthTokenProvider second = provider(1024 * 1024, 0, store);
         Principal user = new Principal("user-1", CredentialType.SESSION, Set.of(), Set.of(), false);
@@ -598,21 +658,27 @@ class GatewayOAuthTokenProviderTest {
         String issuer = "http://localhost:" + port;
         server.createContext("/.well-known/oauth-authorization-server", exchange -> {
             discoveryRequests.incrementAndGet();
-            json(exchange, 200, "{\"issuer\":\"" + issuer + "\","
-                    + "\"authorization_endpoint\":\"" + issuer + "/authorize\","
-                    + "\"token_endpoint\":\"" + issuer + "/token\","
-                    + "\"registration_endpoint\":\"" + issuer + "/register\","
-                    + "\"grant_types_supported\":[\"authorization_code\",\"refresh_token\"],"
-                    + "\"code_challenge_methods_supported\":[\"S256\"],"
-                    + "\"token_endpoint_auth_methods_supported\":[\"client_secret_basic\",\"none\"]}");
+            json(
+                    exchange,
+                    200,
+                    "{\"issuer\":\"" + issuer + "\","
+                            + "\"authorization_endpoint\":\"" + issuer + "/authorize\","
+                            + "\"token_endpoint\":\"" + issuer + "/token\","
+                            + "\"registration_endpoint\":\"" + issuer + "/register\","
+                            + "\"grant_types_supported\":[\"authorization_code\",\"refresh_token\"],"
+                            + "\"code_challenge_methods_supported\":[\"S256\"],"
+                            + "\"token_endpoint_auth_methods_supported\":[\"client_secret_basic\",\"none\"]}");
         });
         server.createContext("/register", exchange -> {
             registrationRequests.incrementAndGet();
             registrationBody.set(JSON.readTree(exchange.getRequestBody()));
-            json(exchange, 201, "{\"client_id\":\"dcr-client\",\"client_secret\":\"dcr-secret\","
-                    + "\"token_endpoint_auth_method\":\"client_secret_basic\","
-                    + "\"registration_client_uri\":\"" + issuer + "/register/dcr-client\","
-                    + "\"registration_access_token\":\"registration-secret\"}");
+            json(
+                    exchange,
+                    201,
+                    "{\"client_id\":\"dcr-client\",\"client_secret\":\"dcr-secret\","
+                            + "\"token_endpoint_auth_method\":\"client_secret_basic\","
+                            + "\"registration_client_uri\":\"" + issuer + "/register/dcr-client\","
+                            + "\"registration_access_token\":\"registration-secret\"}");
         });
         server.createContext("/token", exchange -> {
             tokenAuthorization.set(exchange.getRequestHeaders().getFirst("Authorization"));
@@ -628,7 +694,8 @@ class GatewayOAuthTokenProviderTest {
         GatewayOAuthTokenProvider.AuthorizationStart start = provider.beginAuthorization(gateway, "user-1");
         Map<String, String> query = parseForm(start.authorizationUri().getRawQuery());
         assertThat(start.authorizationUri().getPath()).isEqualTo("/authorize");
-        assertThat(query).containsEntry("client_id", "dcr-client")
+        assertThat(query)
+                .containsEntry("client_id", "dcr-client")
                 .containsEntry("scope", "read write")
                 .containsEntry("code_challenge_method", "S256");
         assertThat(registrationRequests.get()).isEqualTo(1);
@@ -639,10 +706,14 @@ class GatewayOAuthTokenProviderTest {
         assertThat(registrationBody.get().path("grant_types")).hasSize(2);
         assertThat(registrationBody.get().path("grant_types").get(0).asText()).isEqualTo("authorization_code");
         assertThat(registrationBody.get().path("grant_types").get(1).asText()).isEqualTo("refresh_token");
-        assertThat(registrationBody.get().path("response_types").get(0).asText()).isEqualTo("code");
-        assertThat(registrationBody.get().path("token_endpoint_auth_method").asText()).isEqualTo("client_secret_basic");
-        assertThat(store.findRegisteredClient("g1", issuer)).get()
-                .extracting(RegisteredOAuthClient::clientSecret).isEqualTo("dcr-secret");
+        assertThat(registrationBody.get().path("response_types").get(0).asText())
+                .isEqualTo("code");
+        assertThat(registrationBody.get().path("token_endpoint_auth_method").asText())
+                .isEqualTo("client_secret_basic");
+        assertThat(store.findRegisteredClient("g1", issuer))
+                .get()
+                .extracting(RegisteredOAuthClient::clientSecret)
+                .isEqualTo("dcr-secret");
 
         GatewayOAuthState state = provider.consumeAuthorizationState(query.get("state"));
         assertThat(state.clientId()).isEqualTo("dcr-client");
@@ -664,12 +735,17 @@ class GatewayOAuthTokenProviderTest {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         int port = server.getAddress().getPort();
         String issuer = "http://localhost:" + port;
-        server.createContext("/.well-known/oauth-authorization-server", exchange -> json(exchange, 200,
-                "{\"issuer\":\"" + issuer + "\",\"authorization_endpoint\":\"" + issuer + "/authorize\","
-                        + "\"token_endpoint\":\"" + issuer + "/token\",\"registration_endpoint\":\"" + issuer + "/register\","
-                        + "\"client_id_metadata_document_supported\":true,"
-                        + "\"grant_types_supported\":[\"authorization_code\",\"refresh_token\"],"
-                        + "\"code_challenge_methods_supported\":[\"S256\"]}"));
+        server.createContext(
+                "/.well-known/oauth-authorization-server",
+                exchange -> json(
+                        exchange,
+                        200,
+                        "{\"issuer\":\"" + issuer + "\",\"authorization_endpoint\":\"" + issuer + "/authorize\","
+                                + "\"token_endpoint\":\"" + issuer + "/token\",\"registration_endpoint\":\"" + issuer
+                                + "/register\","
+                                + "\"client_id_metadata_document_supported\":true,"
+                                + "\"grant_types_supported\":[\"authorization_code\",\"refresh_token\"],"
+                                + "\"code_challenge_methods_supported\":[\"S256\"]}"));
         server.createContext("/register", exchange -> {
             registrationRequests.incrementAndGet();
             json(exchange, 500, "{}");
@@ -696,7 +772,8 @@ class GatewayOAuthTokenProviderTest {
         assertThat(state.clientId()).isEqualTo(metadataUrl);
         provider.completeAuthorization(gateway, state, "authorization-code");
         assertThat(tokenAuthorization.get()).isNull();
-        assertThat(tokenForm.get()).containsEntry("client_id", metadataUrl)
+        assertThat(tokenForm.get())
+                .containsEntry("client_id", metadataUrl)
                 .containsEntry("grant_type", "authorization_code");
     }
 
@@ -706,13 +783,17 @@ class GatewayOAuthTokenProviderTest {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         int port = server.getAddress().getPort();
         String issuer = "http://localhost:" + port;
-        server.createContext("/.well-known/oauth-authorization-server", exchange -> json(exchange, 200,
-                "{\"issuer\":\"" + issuer + "\",\"authorization_endpoint\":\"" + issuer + "/authorize\","
-                        + "\"token_endpoint\":\"" + issuer + "/token\","
-                        + "\"client_id_metadata_document_supported\":true,"
-                        + "\"authorization_response_iss_parameter_supported\":true,"
-                        + "\"grant_types_supported\":[\"authorization_code\"],"
-                        + "\"code_challenge_methods_supported\":[\"S256\"]}"));
+        server.createContext(
+                "/.well-known/oauth-authorization-server",
+                exchange -> json(
+                        exchange,
+                        200,
+                        "{\"issuer\":\"" + issuer + "\",\"authorization_endpoint\":\"" + issuer + "/authorize\","
+                                + "\"token_endpoint\":\"" + issuer + "/token\","
+                                + "\"client_id_metadata_document_supported\":true,"
+                                + "\"authorization_response_iss_parameter_supported\":true,"
+                                + "\"grant_types_supported\":[\"authorization_code\"],"
+                                + "\"code_challenge_methods_supported\":[\"S256\"]}"));
         server.createContext("/token", exchange -> {
             tokenRequests.incrementAndGet();
             json(exchange, 200, "{\"access_token\":\"issuer-bound\"}");
@@ -726,21 +807,28 @@ class GatewayOAuthTokenProviderTest {
         GatewayOAuthTokenProvider provider = provider(1024 * 1024, 0, store);
 
         GatewayOAuthTokenProvider.AuthorizationStart first = provider.beginAuthorization(gateway, "user-1");
-        GatewayOAuthState missingIss = provider.consumeAuthorizationState(parseForm(first.authorizationUri().getRawQuery()).get("state"));
+        GatewayOAuthState missingIss = provider.consumeAuthorizationState(
+                parseForm(first.authorizationUri().getRawQuery()).get("state"));
         assertThat(missingIss.expectedIssuer()).isEqualTo(issuer);
         assertThat(missingIss.authorizationResponseIssuerRequired()).isTrue();
         assertThatThrownBy(() -> provider.completeAuthorization(gateway, missingIss, "code", null))
-                .isInstanceOf(McpServiceException.class).hasMessageContaining("omitted required iss");
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("omitted required iss");
 
         GatewayOAuthTokenProvider.AuthorizationStart second = provider.beginAuthorization(gateway, "user-1");
-        GatewayOAuthState wrongIss = provider.consumeAuthorizationState(parseForm(second.authorizationUri().getRawQuery()).get("state"));
+        GatewayOAuthState wrongIss = provider.consumeAuthorizationState(
+                parseForm(second.authorizationUri().getRawQuery()).get("state"));
         assertThatThrownBy(() -> provider.completeAuthorization(gateway, wrongIss, "code", issuer + "/other"))
-                .isInstanceOf(McpServiceException.class).hasMessageContaining("issuer does not match");
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("issuer does not match");
         assertThat(tokenRequests.get()).isZero();
 
         GatewayOAuthTokenProvider.AuthorizationStart third = provider.beginAuthorization(gateway, "user-1");
-        GatewayOAuthState valid = provider.consumeAuthorizationState(parseForm(third.authorizationUri().getRawQuery()).get("state"));
-        assertThat(provider.completeAuthorization(gateway, valid, "code", issuer).accessToken()).isEqualTo("issuer-bound");
+        GatewayOAuthState valid = provider.consumeAuthorizationState(
+                parseForm(third.authorizationUri().getRawQuery()).get("state"));
+        assertThat(provider.completeAuthorization(gateway, valid, "code", issuer)
+                        .accessToken())
+                .isEqualTo("issuer-bound");
         assertThat(tokenRequests.get()).isEqualTo(1);
     }
 
@@ -751,16 +839,27 @@ class GatewayOAuthTokenProviderTest {
         int port = server.getAddress().getPort();
         String resource = "http://localhost:" + port + "/mcp";
         String issuer = "http://localhost:" + port;
-        server.createContext("/.well-known/oauth-protected-resource/mcp", exchange -> json(exchange, 200,
-                "{\"resource\":\"" + resource + "\",\"authorization_servers\":[\"" + issuer + "\"]}"));
-        server.createContext("/.well-known/oauth-authorization-server", exchange -> json(exchange, 200,
-                "{\"issuer\":\"" + issuer + "\",\"authorization_endpoint\":\"" + issuer + "/authorize\"," 
-                        + "\"token_endpoint\":\"" + issuer + "/token\","
-                        + "\"grant_types_supported\":[\"authorization_code\",\"refresh_token\"],"
-                        + "\"code_challenge_methods_supported\":[\"S256\"]}"));
+        server.createContext(
+                "/.well-known/oauth-protected-resource/mcp",
+                exchange -> json(
+                        exchange,
+                        200,
+                        "{\"resource\":\"" + resource + "\",\"authorization_servers\":[\"" + issuer + "\"]}"));
+        server.createContext(
+                "/.well-known/oauth-authorization-server",
+                exchange -> json(
+                        exchange,
+                        200,
+                        "{\"issuer\":\"" + issuer + "\",\"authorization_endpoint\":\"" + issuer + "/authorize\","
+                                + "\"token_endpoint\":\"" + issuer + "/token\","
+                                + "\"grant_types_supported\":[\"authorization_code\",\"refresh_token\"],"
+                                + "\"code_challenge_methods_supported\":[\"S256\"]}"));
         server.createContext("/token", exchange -> {
             tokenForm.set(parseForm(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8)));
-            json(exchange, 200, "{\"access_token\":\"prm-user-token\",\"refresh_token\":\"prm-refresh\",\"expires_in\":3600}");
+            json(
+                    exchange,
+                    200,
+                    "{\"access_token\":\"prm-user-token\",\"refresh_token\":\"prm-refresh\",\"expires_in\":3600}");
         });
         server.start();
 
@@ -775,8 +874,10 @@ class GatewayOAuthTokenProviderTest {
         GatewayOAuthTokenProvider provider = provider(1024 * 1024, 0, store);
 
         GatewayOAuthTokenProvider.AuthorizationStart start = provider.beginAuthorization(gateway, "user-1");
-        Map<String, String> authorizationQuery = parseForm(start.authorizationUri().getRawQuery());
-        assertThat(authorizationQuery).containsEntry("resource", resource)
+        Map<String, String> authorizationQuery =
+                parseForm(start.authorizationUri().getRawQuery());
+        assertThat(authorizationQuery)
+                .containsEntry("resource", resource)
                 .containsEntry("client_id", "client")
                 .containsEntry("code_challenge_method", "S256");
         GatewayOAuthState state = provider.consumeAuthorizationState(authorizationQuery.get("state"));
@@ -785,7 +886,8 @@ class GatewayOAuthTokenProviderTest {
         GatewayOAuthToken token = provider.completeAuthorization(gateway, state, "authorization-code");
         assertThat(token.issuer()).isEqualTo(issuer);
         assertThat(token.accessToken()).isEqualTo("prm-user-token");
-        assertThat(tokenForm.get()).containsEntry("grant_type", "authorization_code")
+        assertThat(tokenForm.get())
+                .containsEntry("grant_type", "authorization_code")
                 .containsEntry("resource", resource);
 
         Principal user = new Principal("user-1", CredentialType.SESSION, Set.of(), Set.of(), false);
@@ -800,8 +902,17 @@ class GatewayOAuthTokenProviderTest {
         GatewayRecord gateway = gateway("https://resource.example/mcp", oauth);
         InMemoryOAuthStore store = new InMemoryOAuthStore();
         long now = Instant.now().getEpochSecond();
-        store.saveToken(new GatewayOAuthToken("g1", "user-1", "https://issuer-b.example", "wrong-as-token", null,
-                "Bearer", now + 3600, List.of("mcp:read"), now, now));
+        store.saveToken(new GatewayOAuthToken(
+                "g1",
+                "user-1",
+                "https://issuer-b.example",
+                "wrong-as-token",
+                null,
+                "Bearer",
+                now + 3600,
+                List.of("mcp:read"),
+                now,
+                now));
         GatewayOAuthTokenProvider provider = provider(1024 * 1024, 0, store);
         Principal user = new Principal("user-1", CredentialType.SESSION, Set.of(), Set.of(), false);
 
@@ -820,19 +931,37 @@ class GatewayOAuthTokenProviderTest {
         InMemoryOAuthStore store = new InMemoryOAuthStore();
         long now = Instant.now().getEpochSecond();
         GatewayOAuthToken stale = new GatewayOAuthToken(
-                "g1", "user-1", "https://issuer-b.example", "wrong-as-token", null,
-                "Bearer", now + 3600, List.of("mcp:read"), now, now);
+                "g1",
+                "user-1",
+                "https://issuer-b.example",
+                "wrong-as-token",
+                null,
+                "Bearer",
+                now + 3600,
+                List.of("mcp:read"),
+                now,
+                now);
         GatewayOAuthToken replacement = new GatewayOAuthToken(
-                "g1", "user-1", "https://issuer-a.example", "correct-as-token", "correct-refresh",
-                "Bearer", now + 3600, List.of("mcp:read"), now, now + 1);
+                "g1",
+                "user-1",
+                "https://issuer-a.example",
+                "correct-as-token",
+                "correct-refresh",
+                "Bearer",
+                now + 3600,
+                List.of("mcp:read"),
+                now,
+                now + 1);
         store.saveToken(stale);
         store.beforeDeleteTokenIfAccessToken(() -> store.saveToken(replacement));
         GatewayOAuthTokenProvider provider = provider(1024 * 1024, 0, store);
         Principal user = new Principal("user-1", CredentialType.SESSION, Set.of(), Set.of(), false);
 
         assertThat(provider.accessToken(gateway, user)).isEqualTo("correct-as-token");
-        assertThat(store.findToken("g1", "user-1")).get()
-                .usingRecursiveComparison().isEqualTo(replacement);
+        assertThat(store.findToken("g1", "user-1"))
+                .get()
+                .usingRecursiveComparison()
+                .isEqualTo(replacement);
     }
 
     @Test
@@ -842,19 +971,26 @@ class GatewayOAuthTokenProviderTest {
         String resource = "http://localhost:" + port + "/mcp";
         String metadata = "http://localhost:" + port + "/resource-metadata";
         String issuer = "http://localhost:" + port + "/new-as";
-        server.createContext("/resource-metadata", exchange -> json(exchange, 200,
-                "{\"resource\":\"" + resource + "\",\"authorization_servers\":[\"" + issuer + "\"]}"));
+        server.createContext(
+                "/resource-metadata",
+                exchange -> json(
+                        exchange,
+                        200,
+                        "{\"resource\":\"" + resource + "\",\"authorization_servers\":[\"" + issuer + "\"]}"));
         server.start();
 
         GatewayRecord gateway = gateway(resource, authorizationCodeConfig(port));
         InMemoryOAuthStore store = new InMemoryOAuthStore();
         long now = Instant.now().getEpochSecond();
-        store.saveToken(new GatewayOAuthToken("g1", "user-1", "old-token", "refresh", "Bearer",
-                now + 3600, List.of(), now, now));
+        store.saveToken(new GatewayOAuthToken(
+                "g1", "user-1", "old-token", "refresh", "Bearer", now + 3600, List.of(), now, now));
         GatewayOAuthTokenProvider provider = provider(1024 * 1024, 0, store);
         Principal user = new Principal("user-1", CredentialType.SESSION, Set.of(), Set.of(), false);
-        HttpHeaders headers = HttpHeaders.of(Map.of("WWW-Authenticate",
-                List.of("Bearer error=\"invalid_token\", resource_metadata=\"" + metadata + "\"")), (a, b) -> true);
+        HttpHeaders headers = HttpHeaders.of(
+                Map.of(
+                        "WWW-Authenticate",
+                        List.of("Bearer error=\"invalid_token\", resource_metadata=\"" + metadata + "\"")),
+                (a, b) -> true);
 
         assertThatThrownBy(() -> provider.handleUnauthorizedChallenge(gateway, user, headers, "old-token"))
                 .isInstanceOf(McpServiceException.class)
@@ -869,25 +1005,34 @@ class GatewayOAuthTokenProviderTest {
         String resource = "http://localhost:" + port + "/mcp";
         String metadata = "http://localhost:" + port + "/resource-metadata";
         String issuer = "http://localhost:" + port + "/new-as";
-        server.createContext("/resource-metadata", exchange -> json(exchange, 200,
-                "{\"resource\":\"" + resource + "\",\"authorization_servers\":[\"" + issuer + "\"]}"));
+        server.createContext(
+                "/resource-metadata",
+                exchange -> json(
+                        exchange,
+                        200,
+                        "{\"resource\":\"" + resource + "\",\"authorization_servers\":[\"" + issuer + "\"]}"));
         server.start();
 
         GatewayRecord gateway = gateway(resource, authorizationCodeConfig(port));
         InMemoryOAuthStore store = new InMemoryOAuthStore();
         long now = Instant.now().getEpochSecond();
-        store.saveToken(new GatewayOAuthToken("g1", "user-1", "replacement-token", "replacement-refresh", "Bearer",
-                now + 3600, List.of(), now, now));
+        store.saveToken(new GatewayOAuthToken(
+                "g1", "user-1", "replacement-token", "replacement-refresh", "Bearer", now + 3600, List.of(), now, now));
         GatewayOAuthTokenProvider provider = provider(1024 * 1024, 0, store);
         Principal user = new Principal("user-1", CredentialType.SESSION, Set.of(), Set.of(), false);
-        HttpHeaders headers = HttpHeaders.of(Map.of("WWW-Authenticate",
-                List.of("Bearer error=\"invalid_token\", resource_metadata=\"" + metadata + "\"")), (a, b) -> true);
+        HttpHeaders headers = HttpHeaders.of(
+                Map.of(
+                        "WWW-Authenticate",
+                        List.of("Bearer error=\"invalid_token\", resource_metadata=\"" + metadata + "\"")),
+                (a, b) -> true);
 
         assertThatThrownBy(() -> provider.handleUnauthorizedChallenge(gateway, user, headers, "rejected-old-token"))
                 .isInstanceOf(McpServiceException.class)
                 .hasMessageContaining("authorization is required");
-        assertThat(store.findToken("g1", "user-1")).get()
-                .extracting(GatewayOAuthToken::accessToken).isEqualTo("replacement-token");
+        assertThat(store.findToken("g1", "user-1"))
+                .get()
+                .extracting(GatewayOAuthToken::accessToken)
+                .isEqualTo("replacement-token");
     }
 
     @Test
@@ -896,8 +1041,13 @@ class GatewayOAuthTokenProviderTest {
         int port = server.getAddress().getPort();
         String resource = "http://localhost:" + port + "/mcp";
         String metadata = "http://localhost:" + port + "/resource-metadata";
-        server.createContext("/resource-metadata", exchange -> json(exchange, 200,
-                "{\"resource\":\"" + resource + "\",\"authorization_servers\":[\"https://new-issuer.example\"]}"));
+        server.createContext(
+                "/resource-metadata",
+                exchange -> json(
+                        exchange,
+                        200,
+                        "{\"resource\":\"" + resource
+                                + "\",\"authorization_servers\":[\"https://new-issuer.example\"]}"));
         server.start();
 
         ObjectNode oauth = JSON.createObjectNode();
@@ -906,12 +1056,21 @@ class GatewayOAuthTokenProviderTest {
         GatewayRecord gateway = gateway(resource, oauth);
         InMemoryOAuthStore store = new InMemoryOAuthStore();
         long now = Instant.now().getEpochSecond();
-        store.saveToken(new GatewayOAuthToken("g1", "user-1", "https://pinned-issuer.example", "rejected", null,
-                "Bearer", now + 3600, List.of(), now, now));
+        store.saveToken(new GatewayOAuthToken(
+                "g1",
+                "user-1",
+                "https://pinned-issuer.example",
+                "rejected",
+                null,
+                "Bearer",
+                now + 3600,
+                List.of(),
+                now,
+                now));
         GatewayOAuthTokenProvider provider = provider(1024 * 1024, 0, store);
         Principal user = new Principal("user-1", CredentialType.SESSION, Set.of(), Set.of(), false);
-        HttpHeaders headers = HttpHeaders.of(Map.of("WWW-Authenticate",
-                List.of("Bearer resource_metadata=\"" + metadata + "\"")), (a, b) -> true);
+        HttpHeaders headers = HttpHeaders.of(
+                Map.of("WWW-Authenticate", List.of("Bearer resource_metadata=\"" + metadata + "\"")), (a, b) -> true);
 
         assertThatThrownBy(() -> provider.handleUnauthorizedChallenge(gateway, user, headers))
                 .isInstanceOf(McpServiceException.class)
@@ -923,8 +1082,9 @@ class GatewayOAuthTokenProviderTest {
     void clientCredentialsChallengeNeverBecomesInteractiveUserAuthorization() throws Exception {
         GatewayRecord gateway = gateway("http://localhost:1/mcp", oauth("http://localhost:1/token"));
         GatewayOAuthTokenProvider provider = provider(1024, 0, new InMemoryOAuthStore());
-        HttpHeaders headers = HttpHeaders.of(Map.of("WWW-Authenticate",
-                List.of("Bearer resource_metadata=\"http://localhost:1/metadata\"")), (a, b) -> true);
+        HttpHeaders headers = HttpHeaders.of(
+                Map.of("WWW-Authenticate", List.of("Bearer resource_metadata=\"http://localhost:1/metadata\"")),
+                (a, b) -> true);
 
         provider.handleUnauthorizedChallenge(gateway, Principal.anonymous(), headers);
     }
@@ -934,26 +1094,54 @@ class GatewayOAuthTokenProviderTest {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         int port = server.getAddress().getPort();
         String issuer = "http://localhost:" + port;
-        server.createContext("/.well-known/oauth-authorization-server", exchange -> json(exchange, 200,
-                "{\"issuer\":\"" + issuer + "\",\"authorization_endpoint\":\"" + issuer + "/authorize\","
-                        + "\"token_endpoint\":\"" + issuer + "/token\",\"registration_endpoint\":\"" + issuer + "/register\"}"));
-        server.createContext("/.well-known/openid-configuration", exchange -> json(exchange, 200,
-                "{\"issuer\":\"" + issuer + "\",\"authorization_endpoint\":\"" + issuer + "/authorize\","
-                        + "\"token_endpoint\":\"" + issuer + "/token\",\"registration_endpoint\":\"" + issuer + "/register\"}"));
+        server.createContext(
+                "/.well-known/oauth-authorization-server",
+                exchange -> json(
+                        exchange,
+                        200,
+                        "{\"issuer\":\"" + issuer + "\",\"authorization_endpoint\":\"" + issuer + "/authorize\","
+                                + "\"token_endpoint\":\"" + issuer + "/token\",\"registration_endpoint\":\"" + issuer
+                                + "/register\"}"));
+        server.createContext(
+                "/.well-known/openid-configuration",
+                exchange -> json(
+                        exchange,
+                        200,
+                        "{\"issuer\":\"" + issuer + "\",\"authorization_endpoint\":\"" + issuer + "/authorize\","
+                                + "\"token_endpoint\":\"" + issuer + "/token\",\"registration_endpoint\":\"" + issuer
+                                + "/register\"}"));
         server.start();
 
         assertThatThrownBy(() -> provider(1024 * 1024, 0, new InMemoryOAuthStore())
-                .beginAuthorization(gateway("http://localhost:" + port + "/mcp", dcrAuthorizationCodeConfig(port)), "user-1"))
-                .isInstanceOf(McpServiceException.class).hasMessageContaining("PKCE S256");
+                        .beginAuthorization(
+                                gateway("http://localhost:" + port + "/mcp", dcrAuthorizationCodeConfig(port)),
+                                "user-1"))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("PKCE S256");
     }
 
     @Test
     void selfHostedCimdDocumentUsesStableHttpsClientIdAndNoSharedSecret() throws Exception {
-        HttpClient http = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build();
-        GatewayOAuthClientResolver resolver = new GatewayOAuthClientResolver(http, Duration.ofSeconds(2), 1024, 0,
-                new UpstreamTargetPolicy(Set.of("localhost"), false), new InMemoryOAuthStore(), true,
-                Optional.of("https://clever.example"), true, true, List.of("mcp:read"), Set.of(),
-                "client_secret_basic", false, Duration.ofSeconds(3600), "Clever ({gateway_name})");
+        HttpClient http = HttpClient.newBuilder()
+                .followRedirects(HttpClient.Redirect.NEVER)
+                .build();
+        GatewayOAuthClientResolver resolver = new GatewayOAuthClientResolver(
+                http,
+                Duration.ofSeconds(2),
+                1024,
+                0,
+                new UpstreamTargetPolicy(Set.of("localhost"), false),
+                new InMemoryOAuthStore(),
+                true,
+                Optional.of("https://clever.example"),
+                true,
+                true,
+                List.of("mcp:read"),
+                Set.of(),
+                "client_secret_basic",
+                false,
+                Duration.ofSeconds(3600),
+                "Clever ({gateway_name})");
         ObjectNode oauth = JSON.createObjectNode();
         oauth.put("grant_type", "authorization_code");
         oauth.put("redirect_uri", "https://clever.example/oauth/callback");
@@ -975,37 +1163,76 @@ class GatewayOAuthTokenProviderTest {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         int port = server.getAddress().getPort();
         String issuer = "http://localhost:" + port;
-        server.createContext("/.well-known/oauth-authorization-server", exchange -> json(exchange, 200,
-                "{\"issuer\":\"" + issuer + "\",\"authorization_endpoint\":\"" + issuer + "/authorize\"," 
-                        + "\"token_endpoint\":\"" + issuer + "/token\",\"registration_endpoint\":\"" + issuer + "/register\"," 
-                        + "\"code_challenge_methods_supported\":[\"S256\"]}"));
+        server.createContext(
+                "/.well-known/oauth-authorization-server",
+                exchange -> json(
+                        exchange,
+                        200,
+                        "{\"issuer\":\"" + issuer + "\",\"authorization_endpoint\":\"" + issuer + "/authorize\","
+                                + "\"token_endpoint\":\"" + issuer + "/token\",\"registration_endpoint\":\"" + issuer
+                                + "/register\","
+                                + "\"code_challenge_methods_supported\":[\"S256\"]}"));
         server.createContext("/register", exchange -> {
             JsonNode request = JSON.readTree(exchange.getRequestBody());
             int number = registrations.incrementAndGet();
             if (number == 1) conservativeRequest.set(request);
             else compatibilityRequest.set(request);
-            json(exchange, 201, "{\"client_id\":\"client-" + number + "\",\"client_secret\":\"secret-" + number + "\"}");
+            json(
+                    exchange,
+                    201,
+                    "{\"client_id\":\"client-" + number + "\",\"client_secret\":\"secret-" + number + "\"}");
         });
         server.start();
 
-        HttpClient http = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build();
+        HttpClient http = HttpClient.newBuilder()
+                .followRedirects(HttpClient.Redirect.NEVER)
+                .build();
         UpstreamTargetPolicy policy = new UpstreamTargetPolicy(Set.of("localhost"), false);
         GatewayRecord gateway = gateway("http://localhost:" + port + "/mcp", dcrAuthorizationCodeConfig(port));
-        GatewayOAuthClientResolver conservative = new GatewayOAuthClientResolver(http, Duration.ofSeconds(2), 1024 * 1024, 0,
-                policy, new InMemoryOAuthStore(), true, true, true, List.of("mcp:read"), Set.of(),
-                "client_secret_basic", false, Duration.ofSeconds(3600), "Clever ({gateway_name})");
-        GatewayOAuthClientResolver compatibility = new GatewayOAuthClientResolver(http, Duration.ofSeconds(2), 1024 * 1024, 0,
-                policy, new InMemoryOAuthStore(), true, true, true, List.of("mcp:read"), Set.of(),
-                "client_secret_basic", true, Duration.ofSeconds(3600), "Clever ({gateway_name})");
+        GatewayOAuthClientResolver conservative = new GatewayOAuthClientResolver(
+                http,
+                Duration.ofSeconds(2),
+                1024 * 1024,
+                0,
+                policy,
+                new InMemoryOAuthStore(),
+                true,
+                true,
+                true,
+                List.of("mcp:read"),
+                Set.of(),
+                "client_secret_basic",
+                false,
+                Duration.ofSeconds(3600),
+                "Clever ({gateway_name})");
+        GatewayOAuthClientResolver compatibility = new GatewayOAuthClientResolver(
+                http,
+                Duration.ofSeconds(2),
+                1024 * 1024,
+                0,
+                policy,
+                new InMemoryOAuthStore(),
+                true,
+                true,
+                true,
+                List.of("mcp:read"),
+                Set.of(),
+                "client_secret_basic",
+                true,
+                Duration.ofSeconds(3600),
+                "Clever ({gateway_name})");
 
         conservative.resolve(gateway, gateway.oauthConfig(), true);
         compatibility.resolve(gateway, gateway.oauthConfig(), true);
 
         assertThat(conservativeRequest.get().path("grant_types")).hasSize(1);
-        assertThat(conservativeRequest.get().path("grant_types").get(0).asText()).isEqualTo("authorization_code");
+        assertThat(conservativeRequest.get().path("grant_types").get(0).asText())
+                .isEqualTo("authorization_code");
         assertThat(compatibilityRequest.get().path("grant_types")).hasSize(2);
-        assertThat(compatibilityRequest.get().path("grant_types").get(0).asText()).isEqualTo("authorization_code");
-        assertThat(compatibilityRequest.get().path("grant_types").get(1).asText()).isEqualTo("refresh_token");
+        assertThat(compatibilityRequest.get().path("grant_types").get(0).asText())
+                .isEqualTo("authorization_code");
+        assertThat(compatibilityRequest.get().path("grant_types").get(1).asText())
+                .isEqualTo("refresh_token");
     }
 
     @Test
@@ -1021,17 +1248,22 @@ class GatewayOAuthTokenProviderTest {
         });
         server.createContext("/.well-known/openid-configuration", exchange -> {
             oidcDiscoveryRequests.incrementAndGet();
-            json(exchange, 200, "{\"issuer\":\"" + issuer + "\",\"authorization_endpoint\":\"" + issuer + "/authorize\"," 
-                    + "\"token_endpoint\":\"" + issuer + "/token\",\"registration_endpoint\":\"" + issuer + "/register\"," 
-                    + "\"grant_types_supported\":[\"authorization_code\"],\"code_challenge_methods_supported\":[\"S256\"]}");
+            json(
+                    exchange,
+                    200,
+                    "{\"issuer\":\"" + issuer + "\",\"authorization_endpoint\":\"" + issuer + "/authorize\","
+                            + "\"token_endpoint\":\"" + issuer + "/token\",\"registration_endpoint\":\"" + issuer
+                            + "/register\","
+                            + "\"grant_types_supported\":[\"authorization_code\"],\"code_challenge_methods_supported\":[\"S256\"]}");
         });
-        server.createContext("/register", exchange -> json(exchange, 201,
-                "{\"client_id\":\"oidc-client\",\"client_secret\":\"oidc-secret\"}"));
+        server.createContext(
+                "/register",
+                exchange -> json(exchange, 201, "{\"client_id\":\"oidc-client\",\"client_secret\":\"oidc-secret\"}"));
         server.start();
 
         GatewayRecord gateway = gateway("http://localhost:" + port + "/mcp", dcrAuthorizationCodeConfig(port));
-        GatewayOAuthTokenProvider.AuthorizationStart start = provider(1024 * 1024, 0, new InMemoryOAuthStore())
-                .beginAuthorization(gateway, "user-1");
+        GatewayOAuthTokenProvider.AuthorizationStart start =
+                provider(1024 * 1024, 0, new InMemoryOAuthStore()).beginAuthorization(gateway, "user-1");
 
         assertThat(parseForm(start.authorizationUri().getRawQuery())).containsEntry("client_id", "oidc-client");
         assertThat(oauthDiscoveryRequests.get()).isEqualTo(1);
@@ -1044,10 +1276,15 @@ class GatewayOAuthTokenProviderTest {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         int port = server.getAddress().getPort();
         String issuer = "http://localhost:" + port;
-        server.createContext("/.well-known/oauth-authorization-server", exchange -> json(exchange, 200,
-                "{\"issuer\":\"" + issuer + "\",\"authorization_endpoint\":\"" + issuer + "/authorize\"," 
-                        + "\"token_endpoint\":\"" + issuer + "/token\",\"registration_endpoint\":\"" + issuer + "/register\"," 
-                        + "\"grant_types_supported\":[\"authorization_code\"],\"code_challenge_methods_supported\":[\"S256\"]}"));
+        server.createContext(
+                "/.well-known/oauth-authorization-server",
+                exchange -> json(
+                        exchange,
+                        200,
+                        "{\"issuer\":\"" + issuer + "\",\"authorization_endpoint\":\"" + issuer + "/authorize\","
+                                + "\"token_endpoint\":\"" + issuer + "/token\",\"registration_endpoint\":\"" + issuer
+                                + "/register\","
+                                + "\"grant_types_supported\":[\"authorization_code\"],\"code_challenge_methods_supported\":[\"S256\"]}"));
         server.createContext("/register", exchange -> {
             registrationRequests.incrementAndGet();
             json(exchange, 503, "{\"error\":\"temporarily_unavailable\"}");
@@ -1055,8 +1292,8 @@ class GatewayOAuthTokenProviderTest {
         server.start();
 
         GatewayRecord gateway = gateway("http://localhost:" + port + "/mcp", dcrAuthorizationCodeConfig(port));
-        assertThatThrownBy(() -> provider(1024 * 1024, 3, new InMemoryOAuthStore())
-                .beginAuthorization(gateway, "user-1"))
+        assertThatThrownBy(
+                        () -> provider(1024 * 1024, 3, new InMemoryOAuthStore()).beginAuthorization(gateway, "user-1"))
                 .isInstanceOf(McpServiceException.class)
                 .hasMessageContaining("HTTP 503");
         assertThat(registrationRequests.get()).isEqualTo(1);
@@ -1068,13 +1305,22 @@ class GatewayOAuthTokenProviderTest {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         int port = server.getAddress().getPort();
         String issuer = "http://localhost:" + port;
-        server.createContext("/.well-known/oauth-authorization-server", exchange -> json(exchange, 200,
-                "{\"issuer\":\"" + issuer + "\",\"authorization_endpoint\":\"" + issuer + "/authorize\","
-                        + "\"token_endpoint\":\"" + issuer + "/token\",\"registration_endpoint\":\"" + issuer + "/register\","
-                        + "\"grant_types_supported\":[\"authorization_code\"],\"code_challenge_methods_supported\":[\"S256\"]}"));
+        server.createContext(
+                "/.well-known/oauth-authorization-server",
+                exchange -> json(
+                        exchange,
+                        200,
+                        "{\"issuer\":\"" + issuer + "\",\"authorization_endpoint\":\"" + issuer + "/authorize\","
+                                + "\"token_endpoint\":\"" + issuer + "/token\",\"registration_endpoint\":\"" + issuer
+                                + "/register\","
+                                + "\"grant_types_supported\":[\"authorization_code\"],\"code_challenge_methods_supported\":[\"S256\"]}"));
         server.createContext("/register", exchange -> {
             registrationRequests.incrementAndGet();
-            try { Thread.sleep(300L); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            try {
+                Thread.sleep(300L);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
             json(exchange, 201, "{\"client_id\":\"single-dcr-client\",\"client_secret\":\"single-dcr-secret\"}");
         });
         server.start();
@@ -1084,12 +1330,14 @@ class GatewayOAuthTokenProviderTest {
         GatewayOAuthTokenProvider first = provider(1024 * 1024, 0, store);
         GatewayOAuthTokenProvider second = provider(1024 * 1024, 0, store);
         try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
-            Future<GatewayOAuthTokenProvider.AuthorizationStart> a = executor.submit(
-                    () -> first.beginAuthorization(gateway, "user-1"));
-            Future<GatewayOAuthTokenProvider.AuthorizationStart> b = executor.submit(
-                    () -> second.beginAuthorization(gateway, "user-2"));
-            assertThat(parseForm(a.get().authorizationUri().getRawQuery())).containsEntry("client_id", "single-dcr-client");
-            assertThat(parseForm(b.get().authorizationUri().getRawQuery())).containsEntry("client_id", "single-dcr-client");
+            Future<GatewayOAuthTokenProvider.AuthorizationStart> a =
+                    executor.submit(() -> first.beginAuthorization(gateway, "user-1"));
+            Future<GatewayOAuthTokenProvider.AuthorizationStart> b =
+                    executor.submit(() -> second.beginAuthorization(gateway, "user-2"));
+            assertThat(parseForm(a.get().authorizationUri().getRawQuery()))
+                    .containsEntry("client_id", "single-dcr-client");
+            assertThat(parseForm(b.get().authorizationUri().getRawQuery()))
+                    .containsEntry("client_id", "single-dcr-client");
         }
         assertThat(registrationRequests.get()).isEqualTo(1);
     }
@@ -1106,10 +1354,24 @@ class GatewayOAuthTokenProviderTest {
         server.start();
 
         InMemoryOAuthStore store = new InMemoryOAuthStore();
-        HttpClient http = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build();
-        GatewayOAuthClientResolver resolver = new GatewayOAuthClientResolver(http, Duration.ofSeconds(2), 1024 * 1024, 0,
-                new UpstreamTargetPolicy(Set.of("localhost"), false), store, true, true, true, List.of("mcp:read"),
-                Set.of("https://trusted.example"), "client_secret_basic", false, Duration.ofSeconds(3600),
+        HttpClient http = HttpClient.newBuilder()
+                .followRedirects(HttpClient.Redirect.NEVER)
+                .build();
+        GatewayOAuthClientResolver resolver = new GatewayOAuthClientResolver(
+                http,
+                Duration.ofSeconds(2),
+                1024 * 1024,
+                0,
+                new UpstreamTargetPolicy(Set.of("localhost"), false),
+                store,
+                true,
+                true,
+                true,
+                List.of("mcp:read"),
+                Set.of("https://trusted.example"),
+                "client_secret_basic",
+                false,
+                Duration.ofSeconds(3600),
                 "Clever ({gateway_name})");
         GatewayRecord gateway = gateway("http://localhost:" + port + "/mcp", dcrAuthorizationCodeConfig(port));
 
@@ -1125,12 +1387,18 @@ class GatewayOAuthTokenProviderTest {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         int port = server.getAddress().getPort();
         String issuer = "http://localhost:" + port;
-        server.createContext("/.well-known/oauth-authorization-server", exchange -> json(exchange, 200,
-                "{\"issuer\":\"" + issuer + "\",\"authorization_endpoint\":\"" + issuer + "/authorize\","
-                        + "\"token_endpoint\":\"" + issuer + "/token\",\"registration_endpoint\":\"" + issuer + "/register\","
-                        + "\"grant_types_supported\":[\"authorization_code\"],\"code_challenge_methods_supported\":[\"S256\"]}"));
-        server.createContext("/register", exchange -> json(exchange, 201,
-                "{\"client_id\":\"first-client\",\"client_secret\":\"first-secret\"}"));
+        server.createContext(
+                "/.well-known/oauth-authorization-server",
+                exchange -> json(
+                        exchange,
+                        200,
+                        "{\"issuer\":\"" + issuer + "\",\"authorization_endpoint\":\"" + issuer + "/authorize\","
+                                + "\"token_endpoint\":\"" + issuer + "/token\",\"registration_endpoint\":\"" + issuer
+                                + "/register\","
+                                + "\"grant_types_supported\":[\"authorization_code\"],\"code_challenge_methods_supported\":[\"S256\"]}"));
+        server.createContext(
+                "/register",
+                exchange -> json(exchange, 201, "{\"client_id\":\"first-client\",\"client_secret\":\"first-secret\"}"));
         server.createContext("/token", exchange -> {
             tokenRequests.incrementAndGet();
             json(exchange, 200, "{\"access_token\":\"must-not-be-used\"}");
@@ -1141,11 +1409,24 @@ class GatewayOAuthTokenProviderTest {
         InMemoryOAuthStore store = new InMemoryOAuthStore();
         GatewayOAuthTokenProvider provider = provider(1024 * 1024, 0, store);
         GatewayOAuthTokenProvider.AuthorizationStart start = provider.beginAuthorization(gateway, "user-1");
-        GatewayOAuthState state = provider.consumeAuthorizationState(parseForm(start.authorizationUri().getRawQuery()).get("state"));
+        GatewayOAuthState state = provider.consumeAuthorizationState(
+                parseForm(start.authorizationUri().getRawQuery()).get("state"));
         long now = Instant.now().getEpochSecond();
-        store.saveRegisteredClient(new RegisteredOAuthClient("g1", issuer, "replacement-client", "replacement-secret",
-                List.of("http://localhost:" + port + "/oauth/callback"), List.of("authorization_code"), List.of("code"),
-                List.of("read", "write"), "client_secret_basic", null, null, null, now, now));
+        store.saveRegisteredClient(new RegisteredOAuthClient(
+                "g1",
+                issuer,
+                "replacement-client",
+                "replacement-secret",
+                List.of("http://localhost:" + port + "/oauth/callback"),
+                List.of("authorization_code"),
+                List.of("code"),
+                List.of("read", "write"),
+                "client_secret_basic",
+                null,
+                null,
+                null,
+                now,
+                now));
 
         assertThatThrownBy(() -> provider.completeAuthorization(gateway, state, "authorization-code"))
                 .isInstanceOf(McpServiceException.class)
@@ -1159,8 +1440,11 @@ class GatewayOAuthTokenProviderTest {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/token", exchange -> {
             int request = tokenRequests.incrementAndGet();
-            json(exchange, 200, "{\"access_token\":\"callback-token-" + request
-                    + "\",\"refresh_token\":\"callback-refresh-" + request + "\"}");
+            json(
+                    exchange,
+                    200,
+                    "{\"access_token\":\"callback-token-" + request + "\",\"refresh_token\":\"callback-refresh-"
+                            + request + "\"}");
         });
         server.start();
 
@@ -1173,7 +1457,8 @@ class GatewayOAuthTokenProviderTest {
         String firstRawState = parseForm(first.authorizationUri().getRawQuery()).get("state");
         GatewayOAuthState firstState = provider.consumeAuthorizationState(firstRawState);
         GatewayOAuthTokenProvider.AuthorizationStart second = provider.beginAuthorization(gateway, "user-1");
-        String secondRawState = parseForm(second.authorizationUri().getRawQuery()).get("state");
+        String secondRawState =
+                parseForm(second.authorizationUri().getRawQuery()).get("state");
 
         assertThatThrownBy(() -> provider.completeAuthorization(gateway, firstState, "old-code"))
                 .isInstanceOf(McpServiceException.class)
@@ -1184,8 +1469,10 @@ class GatewayOAuthTokenProviderTest {
         GatewayOAuthState secondState = provider.consumeAuthorizationState(secondRawState);
         GatewayOAuthToken winner = provider.completeAuthorization(gateway, secondState, "new-code");
         assertThat(winner.accessToken()).isEqualTo("callback-token-2");
-        assertThat(store.findToken("g1", "user-1")).get()
-                .extracting(GatewayOAuthToken::accessToken).isEqualTo("callback-token-2");
+        assertThat(store.findToken("g1", "user-1"))
+                .get()
+                .extracting(GatewayOAuthToken::accessToken)
+                .isEqualTo("callback-token-2");
     }
 
     @Test
@@ -1201,7 +1488,8 @@ class GatewayOAuthTokenProviderTest {
             throw new AssertionError("Expected McpServiceException");
         } catch (McpServiceException e) {
             assertThat(e.code()).isEqualTo(-32004);
-            assertThat(e.data().path("oauth_authorization_required").asBoolean()).isTrue();
+            assertThat(e.data().path("oauth_authorization_required").asBoolean())
+                    .isTrue();
             assertThat(e.data().path("gateway_id").asText()).isEqualTo("g1");
             assertThat(e.data().path("authorize_url").asText()).isEqualTo("/oauth/authorize/g1");
         }
@@ -1209,17 +1497,27 @@ class GatewayOAuthTokenProviderTest {
 
     private static GatewayOAuthTokenProvider provider(int maxResponseBytes, int retries) {
         return new GatewayOAuthTokenProvider(
-                HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build(),
-                Duration.ofSeconds(2), maxResponseBytes, retries,
+                HttpClient.newBuilder()
+                        .followRedirects(HttpClient.Redirect.NEVER)
+                        .build(),
+                Duration.ofSeconds(2),
+                maxResponseBytes,
+                retries,
                 new UpstreamTargetPolicy(Set.of("localhost"), false));
     }
 
     private static GatewayOAuthTokenProvider provider(int maxResponseBytes, int retries, GatewayOAuthStore store) {
         return new GatewayOAuthTokenProvider(
-                HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build(),
-                Duration.ofSeconds(2), maxResponseBytes, retries,
-                new UpstreamTargetPolicy(Set.of("localhost"), false), store,
-                Duration.ofSeconds(300), Duration.ofSeconds(60));
+                HttpClient.newBuilder()
+                        .followRedirects(HttpClient.Redirect.NEVER)
+                        .build(),
+                Duration.ofSeconds(2),
+                maxResponseBytes,
+                retries,
+                new UpstreamTargetPolicy(Set.of("localhost"), false),
+                store,
+                Duration.ofSeconds(300),
+                Duration.ofSeconds(60));
     }
 
     private static ObjectNode dcrAuthorizationCodeConfig(int port) {
@@ -1244,9 +1542,11 @@ class GatewayOAuthTokenProviderTest {
     }
 
     private static String jwt(String subject, String signature) {
-        String header = Base64.getUrlEncoder().withoutPadding()
+        String header = Base64.getUrlEncoder()
+                .withoutPadding()
                 .encodeToString("{\"alg\":\"RS256\"}".getBytes(StandardCharsets.UTF_8));
-        String payload = Base64.getUrlEncoder().withoutPadding()
+        String payload = Base64.getUrlEncoder()
+                .withoutPadding()
                 .encodeToString(("{\"sub\":\"" + subject + "\"}").getBytes(StandardCharsets.UTF_8));
         String sig = Base64.getUrlEncoder().withoutPadding().encodeToString(signature.getBytes(StandardCharsets.UTF_8));
         return header + "." + payload + "." + sig;
@@ -1275,9 +1575,25 @@ class GatewayOAuthTokenProviderTest {
     }
 
     private static GatewayRecord gateway(String url, JsonNode oauth) {
-        return new GatewayRecord("g1", "gateway", url, "STREAMABLEHTTP", "oauth", oauth, true,
-                Visibility.PRIVATE, null, "owner", Map.of("Authorization", "Bearer stale"), List.of(),
-                1L, 1L, 1L, 0, 0, 0);
+        return new GatewayRecord(
+                "g1",
+                "gateway",
+                url,
+                "STREAMABLEHTTP",
+                "oauth",
+                oauth,
+                true,
+                Visibility.PRIVATE,
+                null,
+                "owner",
+                Map.of("Authorization", "Bearer stale"),
+                List.of(),
+                1L,
+                1L,
+                1L,
+                0,
+                0,
+                0);
     }
 
     private static final class InMemoryOAuthStore implements GatewayOAuthStore {
@@ -1295,19 +1611,30 @@ class GatewayOAuthTokenProviderTest {
             beforeDeleteTokenIfAccessToken = hook;
         }
 
-        @Override public boolean available() { return true; }
-        @Override public java.util.Optional<GatewayOAuthToken> findToken(String gatewayId, String userId) {
+        @Override
+        public boolean available() {
+            return true;
+        }
+
+        @Override
+        public java.util.Optional<GatewayOAuthToken> findToken(String gatewayId, String userId) {
             return java.util.Optional.ofNullable(tokens.get(key(gatewayId, userId)));
         }
-        @Override public synchronized void saveToken(GatewayOAuthToken token) {
+
+        @Override
+        public synchronized void saveToken(GatewayOAuthToken token) {
             String key = key(token.gatewayId(), token.userId());
             tokens.put(key, token);
             leases.remove(key);
         }
-        @Override public synchronized boolean saveAuthorizedToken(GatewayOAuthToken token, String stateHash) {
+
+        @Override
+        public synchronized boolean saveAuthorizedToken(GatewayOAuthToken token, String stateHash) {
             GatewayOAuthState state = states.get(stateHash);
-            if (state == null || !consumedStates.contains(stateHash)
-                    || !token.gatewayId().equals(state.gatewayId()) || !token.userId().equals(state.userId())) return false;
+            if (state == null
+                    || !consumedStates.contains(stateHash)
+                    || !token.gatewayId().equals(state.gatewayId())
+                    || !token.userId().equals(state.userId())) return false;
             String key = key(token.gatewayId(), token.userId());
             tokens.put(key, token);
             leases.remove(key);
@@ -1315,12 +1642,16 @@ class GatewayOAuthTokenProviderTest {
             consumedStates.remove(stateHash);
             return true;
         }
-        @Override public synchronized boolean deleteToken(String gatewayId, String userId) {
+
+        @Override
+        public synchronized boolean deleteToken(String gatewayId, String userId) {
             String key = key(gatewayId, userId);
             leases.remove(key);
             return tokens.remove(key) != null;
         }
-        @Override public synchronized boolean deleteTokenIfAccessToken(
+
+        @Override
+        public synchronized boolean deleteTokenIfAccessToken(
                 String gatewayId, String userId, String rejectedAccessToken) {
             Runnable hook = beforeDeleteTokenIfAccessToken;
             beforeDeleteTokenIfAccessToken = null;
@@ -1331,8 +1662,10 @@ class GatewayOAuthTokenProviderTest {
             leases.remove(key);
             return tokens.remove(key, current);
         }
-        @Override public synchronized boolean tryAcquireRefreshLease(String gatewayId, String userId, String leaseId,
-                                                                      long now, long leaseUntil) {
+
+        @Override
+        public synchronized boolean tryAcquireRefreshLease(
+                String gatewayId, String userId, String leaseId, long now, long leaseUntil) {
             String key = key(gatewayId, userId);
             if (!tokens.containsKey(key)) return false;
             RefreshLease current = leases.get(key);
@@ -1340,7 +1673,9 @@ class GatewayOAuthTokenProviderTest {
             leases.put(key, new RefreshLease(leaseId, leaseUntil));
             return true;
         }
-        @Override public synchronized boolean saveRefreshedToken(GatewayOAuthToken token, String leaseId) {
+
+        @Override
+        public synchronized boolean saveRefreshedToken(GatewayOAuthToken token, String leaseId) {
             String key = key(token.gatewayId(), token.userId());
             RefreshLease lease = leases.get(key);
             if (lease == null || !lease.id.equals(leaseId) || lease.until <= token.updatedAt()) return false;
@@ -1348,7 +1683,9 @@ class GatewayOAuthTokenProviderTest {
             leases.remove(key);
             return true;
         }
-        @Override public synchronized boolean deleteTokenIfRefreshLease(
+
+        @Override
+        public synchronized boolean deleteTokenIfRefreshLease(
                 String gatewayId, String userId, String leaseId, long nowEpochSeconds) {
             String key = key(gatewayId, userId);
             RefreshLease lease = leases.get(key);
@@ -1356,30 +1693,49 @@ class GatewayOAuthTokenProviderTest {
             leases.remove(key);
             return tokens.remove(key) != null;
         }
-        @Override public synchronized void releaseRefreshLease(String gatewayId, String userId, String leaseId) {
+
+        @Override
+        public synchronized void releaseRefreshLease(String gatewayId, String userId, String leaseId) {
             String key = key(gatewayId, userId);
             RefreshLease lease = leases.get(key);
             if (lease != null && lease.id.equals(leaseId)) leases.remove(key);
         }
-        @Override public java.util.List<RegisteredOAuthClientMetadata> listRegisteredClients() {
+
+        @Override
+        public java.util.List<RegisteredOAuthClientMetadata> listRegisteredClients() {
             return registeredClients.values().stream()
-                    .sorted(java.util.Comparator.comparingLong(RegisteredOAuthClient::updatedAt).reversed()
-                            .thenComparing(RegisteredOAuthClient::gatewayId).thenComparing(RegisteredOAuthClient::issuer))
-                    .map(RegisteredOAuthClientMetadata::from).toList();
-        }
-        @Override public java.util.List<RegisteredOAuthClientMetadata> listRegisteredClients(String gatewayId) {
-            return registeredClients.values().stream().filter(value -> gatewayId.equals(value.gatewayId()))
-                    .sorted(java.util.Comparator.comparingLong(RegisteredOAuthClient::updatedAt).reversed()
+                    .sorted(java.util.Comparator.comparingLong(RegisteredOAuthClient::updatedAt)
+                            .reversed()
+                            .thenComparing(RegisteredOAuthClient::gatewayId)
                             .thenComparing(RegisteredOAuthClient::issuer))
-                    .map(RegisteredOAuthClientMetadata::from).toList();
+                    .map(RegisteredOAuthClientMetadata::from)
+                    .toList();
         }
-        @Override public java.util.Optional<RegisteredOAuthClient> findRegisteredClient(String gatewayId, String issuer) {
+
+        @Override
+        public java.util.List<RegisteredOAuthClientMetadata> listRegisteredClients(String gatewayId) {
+            return registeredClients.values().stream()
+                    .filter(value -> gatewayId.equals(value.gatewayId()))
+                    .sorted(java.util.Comparator.comparingLong(RegisteredOAuthClient::updatedAt)
+                            .reversed()
+                            .thenComparing(RegisteredOAuthClient::issuer))
+                    .map(RegisteredOAuthClientMetadata::from)
+                    .toList();
+        }
+
+        @Override
+        public java.util.Optional<RegisteredOAuthClient> findRegisteredClient(String gatewayId, String issuer) {
             return java.util.Optional.ofNullable(registeredClients.get(key(gatewayId, issuer)));
         }
-        @Override public synchronized void saveRegisteredClient(RegisteredOAuthClient client) {
+
+        @Override
+        public synchronized void saveRegisteredClient(RegisteredOAuthClient client) {
             registeredClients.put(key(client.gatewayId(), client.issuer()), client);
         }
-        @Override public synchronized boolean saveRegisteredClientIfRegistrationLease(RegisteredOAuthClient client, String leaseId) {
+
+        @Override
+        public synchronized boolean saveRegisteredClientIfRegistrationLease(
+                RegisteredOAuthClient client, String leaseId) {
             String key = key(client.gatewayId(), client.issuer());
             RefreshLease lease = registrationLeases.get(key);
             if (lease == null || !lease.id.equals(leaseId)) return false;
@@ -1387,39 +1743,61 @@ class GatewayOAuthTokenProviderTest {
             registrationLeases.remove(key);
             return true;
         }
-        @Override public synchronized boolean deleteRegisteredClient(String gatewayId, String issuer) {
+
+        @Override
+        public synchronized boolean deleteRegisteredClient(String gatewayId, String issuer) {
             String key = key(gatewayId, issuer);
             registrationLeases.remove(key);
             return registeredClients.remove(key) != null;
         }
-        @Override public synchronized boolean tryAcquireRegistrationLease(String gatewayId, String issuer, String leaseId,
-                                                                           long now, long leaseUntil) {
+
+        @Override
+        public synchronized boolean tryAcquireRegistrationLease(
+                String gatewayId, String issuer, String leaseId, long now, long leaseUntil) {
             String key = key(gatewayId, issuer);
             RefreshLease current = registrationLeases.get(key);
             if (current != null && current.until > now) return false;
             registrationLeases.put(key, new RefreshLease(leaseId, leaseUntil));
             return true;
         }
-        @Override public synchronized void releaseRegistrationLease(String gatewayId, String issuer, String leaseId) {
+
+        @Override
+        public synchronized void releaseRegistrationLease(String gatewayId, String issuer, String leaseId) {
             String key = key(gatewayId, issuer);
             RefreshLease lease = registrationLeases.get(key);
             if (lease != null && lease.id.equals(leaseId)) registrationLeases.remove(key);
         }
-        @Override public boolean supportsTokenExchangeCache() { return true; }
-        @Override public java.util.Optional<GatewayOAuthExchangeToken> findExchangeToken(
-                String gatewayId, String userId, String audienceHash, String exchangeKeyHash) {
-            return java.util.Optional.ofNullable(exchangeTokens.get(exchangeKey(gatewayId, userId, audienceHash, exchangeKeyHash)));
+
+        @Override
+        public boolean supportsTokenExchangeCache() {
+            return true;
         }
-        @Override public synchronized boolean tryAcquireExchangeLease(
-                String gatewayId, String userId, String audienceHash, String exchangeKeyHash, String leaseId,
-                long now, long leaseUntil) {
+
+        @Override
+        public java.util.Optional<GatewayOAuthExchangeToken> findExchangeToken(
+                String gatewayId, String userId, String audienceHash, String exchangeKeyHash) {
+            return java.util.Optional.ofNullable(
+                    exchangeTokens.get(exchangeKey(gatewayId, userId, audienceHash, exchangeKeyHash)));
+        }
+
+        @Override
+        public synchronized boolean tryAcquireExchangeLease(
+                String gatewayId,
+                String userId,
+                String audienceHash,
+                String exchangeKeyHash,
+                String leaseId,
+                long now,
+                long leaseUntil) {
             String key = exchangeKey(gatewayId, userId, audienceHash, exchangeKeyHash);
             RefreshLease current = exchangeLeases.get(key);
             if (current != null && current.until > now) return false;
             exchangeLeases.put(key, new RefreshLease(leaseId, leaseUntil));
             return true;
         }
-        @Override public synchronized boolean saveExchangeTokenIfLease(GatewayOAuthExchangeToken token, String leaseId) {
+
+        @Override
+        public synchronized boolean saveExchangeTokenIfLease(GatewayOAuthExchangeToken token, String leaseId) {
             String key = exchangeKey(token.gatewayId(), token.userId(), token.audienceHash(), token.exchangeKeyHash());
             RefreshLease lease = exchangeLeases.get(key);
             if (lease == null || !lease.id.equals(leaseId) || lease.until <= token.updatedAt()) return false;
@@ -1427,50 +1805,68 @@ class GatewayOAuthTokenProviderTest {
             exchangeLeases.remove(key);
             return true;
         }
-        @Override public synchronized void releaseExchangeLease(
+
+        @Override
+        public synchronized void releaseExchangeLease(
                 String gatewayId, String userId, String audienceHash, String exchangeKeyHash, String leaseId) {
             String key = exchangeKey(gatewayId, userId, audienceHash, exchangeKeyHash);
             RefreshLease lease = exchangeLeases.get(key);
             if (lease != null && lease.id.equals(leaseId)) exchangeLeases.remove(key);
         }
-        @Override public synchronized boolean deleteExchangeTokenIfAccessToken(
-                String gatewayId, String userId, String audienceHash, String exchangeKeyHash,
+
+        @Override
+        public synchronized boolean deleteExchangeTokenIfAccessToken(
+                String gatewayId,
+                String userId,
+                String audienceHash,
+                String exchangeKeyHash,
                 String rejectedAccessToken) {
             String key = exchangeKey(gatewayId, userId, audienceHash, exchangeKeyHash);
             GatewayOAuthExchangeToken current = exchangeTokens.get(key);
             if (current == null || !java.util.Objects.equals(current.accessToken(), rejectedAccessToken)) return false;
             return exchangeTokens.remove(key, current);
         }
-        @Override public synchronized int deleteExchangeTokens(String gatewayId, String userId, String audienceHash) {
+
+        @Override
+        public synchronized int deleteExchangeTokens(String gatewayId, String userId, String audienceHash) {
             String prefix = gatewayId + "\n" + userId + "\n" + audienceHash + "\n";
             exchangeLeases.keySet().removeIf(key -> key.startsWith(prefix));
             int before = exchangeTokens.size();
             exchangeTokens.keySet().removeIf(key -> key.startsWith(prefix));
             return before - exchangeTokens.size();
         }
-        @Override public synchronized int deleteExpiredExchangeTokens(long now) {
+
+        @Override
+        public synchronized int deleteExpiredExchangeTokens(long now) {
             exchangeLeases.entrySet().removeIf(entry -> entry.getValue().until <= now);
             int before = exchangeTokens.size();
             exchangeTokens.entrySet().removeIf(entry -> entry.getValue().expiresAt() <= now);
             return before - exchangeTokens.size();
         }
-        @Override public synchronized void createState(GatewayOAuthState state) {
+
+        @Override
+        public synchronized void createState(GatewayOAuthState state) {
             states.entrySet().removeIf(entry -> {
                 GatewayOAuthState existing = entry.getValue();
-                if (!state.gatewayId().equals(existing.gatewayId()) || !state.userId().equals(existing.userId())) return false;
+                if (!state.gatewayId().equals(existing.gatewayId())
+                        || !state.userId().equals(existing.userId())) return false;
                 consumedStates.remove(entry.getKey());
                 return true;
             });
             states.put(state.stateHash(), state);
         }
-        @Override public synchronized java.util.Optional<GatewayOAuthState> consumeState(String stateHash, long nowEpochSeconds) {
+
+        @Override
+        public synchronized java.util.Optional<GatewayOAuthState> consumeState(String stateHash, long nowEpochSeconds) {
             GatewayOAuthState state = states.get(stateHash);
             if (state == null || state.expiresAt() <= nowEpochSeconds || !consumedStates.add(stateHash)) {
                 return java.util.Optional.empty();
             }
             return java.util.Optional.of(state);
         }
-        @Override public synchronized int deleteExpiredStates(long nowEpochSeconds) {
+
+        @Override
+        public synchronized int deleteExpiredStates(long nowEpochSeconds) {
             int before = states.size();
             states.entrySet().removeIf(entry -> {
                 if (entry.getValue().expiresAt() > nowEpochSeconds) return false;
@@ -1479,18 +1875,25 @@ class GatewayOAuthTokenProviderTest {
             });
             return before - states.size();
         }
-        private static String key(String gatewayId, String userId) { return gatewayId + "\n" + userId; }
-        private static String exchangeKey(String gatewayId, String userId, String audienceHash, String exchangeKeyHash) {
+
+        private static String key(String gatewayId, String userId) {
+            return gatewayId + "\n" + userId;
+        }
+
+        private static String exchangeKey(
+                String gatewayId, String userId, String audienceHash, String exchangeKeyHash) {
             return gatewayId + "\n" + userId + "\n" + audienceHash + "\n" + exchangeKeyHash;
         }
-        private record RefreshLease(String id, long until) { }
+
+        private record RefreshLease(String id, long until) {}
     }
 
     private static Map<String, String> parseForm(String raw) {
         Map<String, String> result = new LinkedHashMap<>();
         Arrays.stream(raw.split("&")).filter(v -> !v.isBlank()).forEach(pair -> {
             String[] pieces = pair.split("=", 2);
-            result.put(URLDecoder.decode(pieces[0], StandardCharsets.UTF_8),
+            result.put(
+                    URLDecoder.decode(pieces[0], StandardCharsets.UTF_8),
                     pieces.length == 1 ? "" : URLDecoder.decode(pieces[1], StandardCharsets.UTF_8));
         });
         return result;

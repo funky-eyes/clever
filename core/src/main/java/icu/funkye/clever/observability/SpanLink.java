@@ -3,12 +3,7 @@ package icu.funkye.clever.observability;
 import java.util.Map;
 
 /** Bounded link to another valid W3C trace/span context. */
-public record SpanLink(
-        String traceId,
-        String spanId,
-        String traceState,
-        Map<String, Object> attributes,
-        int flags) {
+public record SpanLink(String traceId, String spanId, String traceState, Map<String, Object> attributes, int flags) {
     private static final int MAX_LINK_ATTRIBUTES = 8;
 
     public SpanLink(String traceId, String spanId, String traceState, Map<String, Object> attributes) {

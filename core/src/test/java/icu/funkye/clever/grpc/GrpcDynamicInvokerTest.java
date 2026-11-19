@@ -1,8 +1,5 @@
 package icu.funkye.clever.grpc;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
-
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import icu.funkye.clever.registry.Visibility;
@@ -12,12 +9,16 @@ import io.grpc.health.v1.HealthCheckResponse.ServingStatus;
 import io.grpc.netty.shaded.io.grpc.netty.NettyServerBuilder;
 import io.grpc.protobuf.services.HealthStatusManager;
 import io.grpc.protobuf.services.ProtoReflectionServiceV1;
+import org.junit.jupiter.api.Test;
+
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class GrpcDynamicInvokerTest {
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -29,41 +30,80 @@ class GrpcDynamicInvokerTest {
         Server server = NettyServerBuilder.forPort(0)
                 .addService(health.getHealthService())
                 .addService(ProtoReflectionServiceV1.newInstance())
-                .build().start();
+                .build()
+                .start();
         try {
             GrpcServiceRecord service = new GrpcServiceRecord(
-                    "g1", "health", "127.0.0.1:" + server.getPort(), null,
-                    true, false, null, null, null, List.of(), 5_000L, 4L * 1024 * 1024,
-                    true, Visibility.PRIVATE, null, "u1", 1L, 1L, 7L);
+                    "g1",
+                    "health",
+                    "127.0.0.1:" + server.getPort(),
+                    null,
+                    true,
+                    false,
+                    null,
+                    null,
+                    null,
+                    List.of(),
+                    5_000L,
+                    4L * 1024 * 1024,
+                    true,
+                    Visibility.PRIVATE,
+                    null,
+                    "u1",
+                    1L,
+                    1L,
+                    7L);
             UpstreamTargetPolicy policy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
             GrpcDiscoverySnapshot snapshot = new GrpcReflectionClient(policy).discover(service);
             GrpcDynamicInvoker invoker = new GrpcDynamicInvoker(policy);
             GrpcMethodDefinition check = snapshot.methods().stream()
                     .filter(method -> method.serviceName().equals("grpc.health.v1.Health")
                             && method.methodName().equals("Check"))
-                    .findFirst().orElseThrow();
+                    .findFirst()
+                    .orElseThrow();
 
-            assertThat(invoker.invokeUnary(service, snapshot, check,
-                    JSON.createObjectNode().put("service", "payments")).path("status").asText())
+            assertThat(invoker.invokeUnary(
+                                    service,
+                                    snapshot,
+                                    check,
+                                    JSON.createObjectNode().put("service", "payments"))
+                            .path("status")
+                            .asText())
                     .isEqualTo("SERVING");
 
             GrpcMethodDefinition watch = snapshot.methods().stream()
                     .filter(method -> method.serviceName().equals("grpc.health.v1.Health")
                             && method.methodName().equals("Watch"))
-                    .findFirst().orElseThrow();
+                    .findFirst()
+                    .orElseThrow();
             assertThat(watch.serverStreaming()).isTrue();
             assertThatThrownBy(() -> invoker.invokeUnary(service, snapshot, watch, JSON.createObjectNode()))
-                    .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("Only unary");
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("Only unary");
 
             CountDownLatch firstMessage = new CountDownLatch(1);
             AtomicReference<JsonNode> streamed = new AtomicReference<>();
             AtomicReference<String> streamFailure = new AtomicReference<>();
             GrpcServerStreamingInvoker.StreamCall stream = invoker.invokeServerStream(
-                    service, snapshot, watch, JSON.createObjectNode().put("service", "payments"),
+                    service,
+                    snapshot,
+                    watch,
+                    JSON.createObjectNode().put("service", "payments"),
                     new GrpcServerStreamingInvoker.Listener() {
-                        @Override public void onNext(JsonNode message) { streamed.set(message); firstMessage.countDown(); }
-                        @Override public void onCompleted() { }
-                        @Override public void onError(String statusCode) { streamFailure.set(statusCode); firstMessage.countDown(); }
+                        @Override
+                        public void onNext(JsonNode message) {
+                            streamed.set(message);
+                            firstMessage.countDown();
+                        }
+
+                        @Override
+                        public void onCompleted() {}
+
+                        @Override
+                        public void onError(String statusCode) {
+                            streamFailure.set(statusCode);
+                            firstMessage.countDown();
+                        }
                     });
             try {
                 assertThat(firstMessage.await(3, TimeUnit.SECONDS)).isTrue();
@@ -74,17 +114,35 @@ class GrpcDynamicInvokerTest {
                 stream.cancel();
             }
 
-            assertThatThrownBy(() -> invoker.invokeServerStream(service, snapshot, check, JSON.createObjectNode(),
-                    new GrpcServerStreamingInvoker.Listener() {
-                        @Override public void onNext(JsonNode message) { }
-                        @Override public void onCompleted() { }
-                        @Override public void onError(String statusCode) { }
-                    })).isInstanceOf(IllegalArgumentException.class).hasMessageContaining("server-streaming");
+            assertThatThrownBy(() -> invoker.invokeServerStream(
+                            service,
+                            snapshot,
+                            check,
+                            JSON.createObjectNode(),
+                            new GrpcServerStreamingInvoker.Listener() {
+                                @Override
+                                public void onNext(JsonNode message) {}
 
-            GrpcDiscoverySnapshot stale = new GrpcDiscoverySnapshot(snapshot.serviceId(), 6L, true,
-                    snapshot.serviceCount(), snapshot.methods(), snapshot.descriptorSetBase64(), snapshot.lastReflection());
+                                @Override
+                                public void onCompleted() {}
+
+                                @Override
+                                public void onError(String statusCode) {}
+                            }))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("server-streaming");
+
+            GrpcDiscoverySnapshot stale = new GrpcDiscoverySnapshot(
+                    snapshot.serviceId(),
+                    6L,
+                    true,
+                    snapshot.serviceCount(),
+                    snapshot.methods(),
+                    snapshot.descriptorSetBase64(),
+                    snapshot.lastReflection());
             assertThatThrownBy(() -> invoker.invokeUnary(service, stale, check, JSON.createObjectNode()))
-                    .isInstanceOf(IllegalStateException.class).hasMessageContaining("stale");
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("stale");
         } finally {
             server.shutdownNow();
             server.awaitTermination();

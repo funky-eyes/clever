@@ -1,8 +1,5 @@
 package icu.funkye.clever.persistence;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
-
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
@@ -11,15 +8,19 @@ import icu.funkye.clever.localcatalog.LocalToolRecord;
 import icu.funkye.clever.persistence.jdbc.JdbcLocalCatalogStore;
 import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.security.SecretCipher;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.Statement;
 import java.util.Base64;
 import java.util.List;
 import java.util.Optional;
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class JdbcLocalToolBatchNotificationOutboxTest {
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -35,10 +36,10 @@ class JdbcLocalToolBatchNotificationOutboxTest {
         config.setPassword("");
         config.setMaximumPoolSize(2);
         dataSource = new HikariDataSource(config);
-        new JdbcSchemaMigrator(
-                dataSource, StandardDatabaseDialect.POSTGRESQL, List.of(new LocalCatalogJdbcModule())).migrate();
-        SecretCipher cipher = SecretCipher.fromBase64(
-                Optional.of(Base64.getEncoder().encodeToString(new byte[32])));
+        new JdbcSchemaMigrator(dataSource, StandardDatabaseDialect.POSTGRESQL, List.of(new LocalCatalogJdbcModule()))
+                .migrate();
+        SecretCipher cipher =
+                SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(new byte[32])));
         store = new JdbcLocalCatalogStore(dataSource, cipher);
         assertThat(store.supportsTransactionalBatchNotifications()).isTrue();
     }
@@ -58,9 +59,10 @@ class JdbcLocalToolBatchNotificationOutboxTest {
         assertThat(store.getTool("tool-a")).isPresent();
         assertThat(store.getTool("tool-b")).isPresent();
 
-        try (Connection c = dataSource.getConnection(); Statement s = c.createStatement();
-             ResultSet rs = s.executeQuery(
-                     "SELECT event_type,entity_id FROM clever_notification_outbox ORDER BY id")) {
+        try (Connection c = dataSource.getConnection();
+                Statement s = c.createStatement();
+                ResultSet rs =
+                        s.executeQuery("SELECT event_type,entity_id FROM clever_notification_outbox ORDER BY id")) {
             assertThat(rs.next()).isTrue();
             assertThat(rs.getString("event_type")).isEqualTo("TOOLS_LIST_CHANGED");
             assertThat(rs.getString("entity_id")).isEqualTo("tool-a");
@@ -73,13 +75,14 @@ class JdbcLocalToolBatchNotificationOutboxTest {
 
     @Test
     void outboxFailureRollsBackWholeAtomicBatch() throws Exception {
-        try (Connection c = dataSource.getConnection(); Statement s = c.createStatement()) {
+        try (Connection c = dataSource.getConnection();
+                Statement s = c.createStatement()) {
             s.execute("DROP TABLE clever_notification_outbox");
         }
 
         assertThatThrownBy(() -> store.writeToolsAtomicallyAndEnqueueNotifications(List.of(
-                LocalCatalogBatchStore.ToolWrite.create(tool("tool-a", "alpha")),
-                LocalCatalogBatchStore.ToolWrite.create(tool("tool-b", "beta")))))
+                        LocalCatalogBatchStore.ToolWrite.create(tool("tool-a", "alpha")),
+                        LocalCatalogBatchStore.ToolWrite.create(tool("tool-b", "beta")))))
                 .isInstanceOf(Exception.class);
 
         assertThat(store.getTool("tool-a")).isEmpty();
@@ -92,8 +95,9 @@ class JdbcLocalToolBatchNotificationOutboxTest {
                 LocalCatalogBatchStore.ToolWrite.create(tool("tool-a", "alpha")),
                 LocalCatalogBatchStore.ToolWrite.create(tool("tool-b", "beta"))));
 
-        try (Connection c = dataSource.getConnection(); Statement s = c.createStatement();
-             ResultSet rs = s.executeQuery("SELECT COUNT(*) FROM clever_notification_outbox")) {
+        try (Connection c = dataSource.getConnection();
+                Statement s = c.createStatement();
+                ResultSet rs = s.executeQuery("SELECT COUNT(*) FROM clever_notification_outbox")) {
             assertThat(rs.next()).isTrue();
             assertThat(rs.getInt(1)).isZero();
         }
@@ -101,9 +105,28 @@ class JdbcLocalToolBatchNotificationOutboxTest {
 
     private static LocalToolRecord tool(String id, String name) {
         return new LocalToolRecord(
-                id, name, null, "https://example.test/" + id, "GET", null, null,
-                JSON.createObjectNode().put("type", "object"), null, null, null,
-                JSON.createArrayNode(), null, null, null, null,
-                true, Visibility.PUBLIC, null, null, 1L, 1L, 0L);
+                id,
+                name,
+                null,
+                "https://example.test/" + id,
+                "GET",
+                null,
+                null,
+                JSON.createObjectNode().put("type", "object"),
+                null,
+                null,
+                null,
+                JSON.createArrayNode(),
+                null,
+                null,
+                null,
+                null,
+                true,
+                Visibility.PUBLIC,
+                null,
+                null,
+                1L,
+                1L,
+                0L);
     }
 }

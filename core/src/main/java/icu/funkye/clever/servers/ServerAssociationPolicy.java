@@ -18,21 +18,25 @@ public final class ServerAssociationPolicy {
             Visibility childVisibility,
             String childTeamId,
             String childOwnerId,
-            TeamMembership teamMembership) throws Exception {
+            TeamMembership teamMembership)
+            throws Exception {
         return switch (serverVisibility) {
             case PUBLIC -> childVisibility == Visibility.PUBLIC;
-            case TEAM -> childVisibility == Visibility.PUBLIC
-                    || (childVisibility == Visibility.TEAM
-                        && serverTeamId != null
-                        && serverTeamId.equals(childTeamId));
-            case PRIVATE -> switch (childVisibility) {
-                case PUBLIC -> true;
-                case PRIVATE -> serverOwnerId != null && serverOwnerId.equals(childOwnerId);
-                case TEAM -> serverOwnerId != null
-                        && childTeamId != null
-                        && teamMembership != null
-                        && teamMembership.contains(childTeamId, serverOwnerId);
-            };
+            case TEAM ->
+                childVisibility == Visibility.PUBLIC
+                        || (childVisibility == Visibility.TEAM
+                                && serverTeamId != null
+                                && serverTeamId.equals(childTeamId));
+            case PRIVATE ->
+                switch (childVisibility) {
+                    case PUBLIC -> true;
+                    case PRIVATE -> serverOwnerId != null && serverOwnerId.equals(childOwnerId);
+                    case TEAM ->
+                        serverOwnerId != null
+                                && childTeamId != null
+                                && teamMembership != null
+                                && teamMembership.contains(childTeamId, serverOwnerId);
+                };
         };
     }
 

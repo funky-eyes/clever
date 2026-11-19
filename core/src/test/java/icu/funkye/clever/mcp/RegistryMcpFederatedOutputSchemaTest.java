@@ -1,9 +1,5 @@
 package icu.funkye.clever.mcp;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatCode;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
-
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -12,12 +8,17 @@ import icu.funkye.clever.registry.ToolRecord;
 import icu.funkye.clever.registry.Visibility;
 import org.junit.jupiter.api.Test;
 
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
 class RegistryMcpFederatedOutputSchemaTest {
     private static final ObjectMapper JSON = new ObjectMapper();
 
     @Test
     void validatesSupportedFederatedOutputSchema() throws Exception {
-        JsonNode schema = JSON.readTree("""
+        JsonNode schema = JSON.readTree(
+                """
                 {"type":"object","required":["id"],"properties":{"id":{"type":"integer","minimum":1}}}
                 """);
         ToolRecord tool = tool(schema);
@@ -29,26 +30,27 @@ class RegistryMcpFederatedOutputSchemaTest {
         ObjectNode invalid = complete(JSON.createObjectNode().put("id", 0));
         assertThatThrownBy(() -> RegistryMcpGatewayService.validateFederatedToolOutput(tool, invalid, invalid))
                 .isInstanceOf(McpServiceException.class)
-                .satisfies(error -> assertThat(((McpServiceException) error).code()).isEqualTo(-32603))
+                .satisfies(error ->
+                        assertThat(((McpServiceException) error).code()).isEqualTo(-32603))
                 .hasMessageContaining("outputSchema")
                 .hasMessageContaining("minimum");
     }
 
     @Test
     void unsupportedSchemaMayPassThroughUntouchedButCannotBePluginRewritten() throws Exception {
-        JsonNode schema = JSON.readTree("""
+        JsonNode schema = JSON.readTree(
+                """
                 {"type":"object","patternProperties":{"^x-":{"type":"string"}}}
                 """);
         ToolRecord tool = tool(schema);
         ObjectNode upstream = complete(JSON.createObjectNode().put("x-name", "before"));
 
-        assertThatCode(() -> RegistryMcpGatewayService.validateFederatedToolOutput(
-                tool, upstream, upstream.deepCopy())).doesNotThrowAnyException();
+        assertThatCode(() -> RegistryMcpGatewayService.validateFederatedToolOutput(tool, upstream, upstream.deepCopy()))
+                .doesNotThrowAnyException();
 
         ObjectNode rewritten = upstream.deepCopy();
         ((ObjectNode) rewritten.get("structuredContent")).put("x-name", "after");
-        assertThatThrownBy(() -> RegistryMcpGatewayService.validateFederatedToolOutput(
-                tool, upstream, rewritten))
+        assertThatThrownBy(() -> RegistryMcpGatewayService.validateFederatedToolOutput(tool, upstream, rewritten))
                 .isInstanceOf(McpServiceException.class)
                 .hasMessageContaining("Plugin transformed")
                 .hasMessageContaining("outputSchema");
@@ -56,14 +58,34 @@ class RegistryMcpFederatedOutputSchemaTest {
 
     @Test
     void localToolExecutionErrorSkipsSuccessOutputSchemaValidation() throws Exception {
-        JsonNode outputSchema = JSON.readTree("""
+        JsonNode outputSchema = JSON.readTree(
+                """
                 {"type":"object","required":["id"],"properties":{"id":{"type":"integer"}}}
                 """);
         LocalToolRecord tool = new LocalToolRecord(
-                "local-1", "local", null, "https://example.test", "POST", null,
-                JSON.createObjectNode(), JSON.createObjectNode().put("type", "object"), outputSchema, null,
-                null, JSON.createArrayNode(), "none", null, null, 1_000L,
-                true, Visibility.PUBLIC, null, null, 1L, 1L, 0L);
+                "local-1",
+                "local",
+                null,
+                "https://example.test",
+                "POST",
+                null,
+                JSON.createObjectNode(),
+                JSON.createObjectNode().put("type", "object"),
+                outputSchema,
+                null,
+                null,
+                JSON.createArrayNode(),
+                "none",
+                null,
+                null,
+                1_000L,
+                true,
+                Visibility.PUBLIC,
+                null,
+                null,
+                1L,
+                1L,
+                0L);
         ObjectNode error = JSON.createObjectNode();
         error.put("resultType", "complete");
         error.putArray("content").addObject().put("type", "text").put("text", "business error");
@@ -95,8 +117,20 @@ class RegistryMcpFederatedOutputSchemaTest {
 
     private static ToolRecord tool(JsonNode outputSchema) {
         return new ToolRecord(
-                "t1", "g1", "tool", null,
-                JSON.createObjectNode().put("type", "object"), outputSchema,
-                null, null, true, Visibility.PUBLIC, null, null, 1L, 1L, 0L);
+                "t1",
+                "g1",
+                "tool",
+                null,
+                JSON.createObjectNode().put("type", "object"),
+                outputSchema,
+                null,
+                null,
+                true,
+                Visibility.PUBLIC,
+                null,
+                null,
+                1L,
+                1L,
+                0L);
     }
 }

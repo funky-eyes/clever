@@ -1,8 +1,8 @@
 package icu.funkye.clever.observability;
 
-import static org.assertj.core.api.Assertions.assertThat;
-
 import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
 
 class TraceContextTest {
     private static final String TRACE_ID = "4bf92f3577b34da6a3ce929d0e0e4736";
@@ -32,20 +32,24 @@ class TraceContextTest {
 
     @Test
     void rejectsInvalidVersionsAndFutureVersionSeparators() {
-        assertThat(TraceContext.parse("00-" + TRACE_ID + "-" + SPAN_ID + "-01-extra", null)).isNull();
-        assertThat(TraceContext.parse("ff-" + TRACE_ID + "-" + SPAN_ID + "-01", null)).isNull();
-        assertThat(TraceContext.parse("01-" + TRACE_ID + "-" + SPAN_ID + "-01extra", null)).isNull();
-        assertThat(TraceContext.parse("0A-" + TRACE_ID + "-" + SPAN_ID + "-01", null)).isNull();
+        assertThat(TraceContext.parse("00-" + TRACE_ID + "-" + SPAN_ID + "-01-extra", null))
+                .isNull();
+        assertThat(TraceContext.parse("ff-" + TRACE_ID + "-" + SPAN_ID + "-01", null))
+                .isNull();
+        assertThat(TraceContext.parse("01-" + TRACE_ID + "-" + SPAN_ID + "-01extra", null))
+                .isNull();
+        assertThat(TraceContext.parse("0A-" + TRACE_ID + "-" + SPAN_ID + "-01", null))
+                .isNull();
     }
 
     @Test
     void rejectsZeroIdsUppercaseAndMalformedInputs() {
-        assertThat(TraceContext.parse(
-                "00-00000000000000000000000000000000-" + SPAN_ID + "-01", null)).isNull();
-        assertThat(TraceContext.parse(
-                "00-" + TRACE_ID + "-0000000000000000-01", null)).isNull();
-        assertThat(TraceContext.parse(
-                "00-4BF92F3577B34DA6A3CE929D0E0E4736-" + SPAN_ID + "-01", null)).isNull();
+        assertThat(TraceContext.parse("00-00000000000000000000000000000000-" + SPAN_ID + "-01", null))
+                .isNull();
+        assertThat(TraceContext.parse("00-" + TRACE_ID + "-0000000000000000-01", null))
+                .isNull();
+        assertThat(TraceContext.parse("00-4BF92F3577B34DA6A3CE929D0E0E4736-" + SPAN_ID + "-01", null))
+                .isNull();
         assertThat(TraceContext.parse("not-a-traceparent", null)).isNull();
     }
 
@@ -61,14 +65,14 @@ class TraceContextTest {
     @Test
     void dropsInvalidTracestateWithoutDroppingTraceparent() {
         String[] invalidStates = {
-                "a=b\r\ninjected=x",
-                "A=value",
-                "tenant@System=value",
-                "a=value=again",
-                "a=one,a=two",
-                "a=value,",
-                "a=",
-                "a=value\u007f"
+            "a=b\r\ninjected=x",
+            "A=value",
+            "tenant@System=value",
+            "a=value=again",
+            "a=one,a=two",
+            "a=value,",
+            "a=",
+            "a=value\u007f"
         };
 
         for (String state : invalidStates) {

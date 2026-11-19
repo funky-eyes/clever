@@ -23,18 +23,24 @@ final class Http2Pipeline {
             Router router,
             PlatformRuntimeMetrics metrics) {
         return Http2MultiplexCodecBuilder.forServer(new ChannelInitializer<Channel>() {
-            @Override
-            protected void initChannel(Channel ch) {
-                ch.pipeline().addLast("stream-metrics", new NettyChannelMetricsHandler(metrics, "http2_stream"));
-                ch.pipeline().addLast("h2-to-http", new Http2StreamFrameToHttpObjectCodec(true));
-                ch.pipeline().addLast("h2-aggregate", new HttpObjectAggregator(config.maxRequestBytes()));
-                // No fixed scheme: HttpRequestDispatcher consumes Netty's x-http2-scheme extension generated from
-                // the HTTP/2 :scheme pseudo-header, preserving the effective URI across TLS-terminating proxies.
-                ch.pipeline().addLast("dispatch", new HttpRequestDispatcher(businessExecutor, securityGuard, router));
-            }
-        })
+                    @Override
+                    protected void initChannel(Channel ch) {
+                        ch.pipeline()
+                                .addLast("stream-metrics", new NettyChannelMetricsHandler(metrics, "http2_stream"));
+                        ch.pipeline().addLast("h2-to-http", new Http2StreamFrameToHttpObjectCodec(true));
+                        ch.pipeline().addLast("h2-aggregate", new HttpObjectAggregator(config.maxRequestBytes()));
+                        // No fixed scheme: HttpRequestDispatcher consumes Netty's x-http2-scheme extension generated
+                        // from
+                        // the HTTP/2 :scheme pseudo-header, preserving the effective URI across TLS-terminating
+                        // proxies.
+                        ch.pipeline()
+                                .addLast(
+                                        "dispatch", new HttpRequestDispatcher(businessExecutor, securityGuard, router));
+                    }
+                })
                 // Netty 4.2.18 keeps RFC 9113 mandatory pseudo-header validation opt-in for compatibility. Clever is an
-                // origin gateway, so malformed requests missing :method/:scheme/:path/:authority must never reach routing.
+                // origin gateway, so malformed requests missing :method/:scheme/:path/:authority must never reach
+                // routing.
                 .validateRequiredPseudoHeaders(true)
                 .build();
     }

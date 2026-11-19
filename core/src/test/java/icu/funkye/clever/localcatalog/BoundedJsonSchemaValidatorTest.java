@@ -1,31 +1,36 @@
 package icu.funkye.clever.localcatalog;
 
-import static org.assertj.core.api.Assertions.assertThat;
-
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
 
 class BoundedJsonSchemaValidatorTest {
     private static final ObjectMapper JSON = new ObjectMapper();
     private final BoundedJsonSchemaValidator validator = new BoundedJsonSchemaValidator();
 
-    @Test void preflightRejectsExternalReferences() throws Exception {
+    @Test
+    void preflightRejectsExternalReferences() throws Exception {
         var result = validator.validateSchema(JSON.readTree("{\"$ref\":\"https://example.com/schema.json\"}"));
         assertThat(result.valid()).isFalse();
         assertThat(result.summary()).contains("$ref").contains("external or unresolved");
     }
 
-    @Test void preflightRejectsUnsafeInvalidAndOversizedPatterns() {
+    @Test
+    void preflightRejectsUnsafeInvalidAndOversizedPatterns() {
         for (String pattern : new String[] {"(a+)+$", "[", "a".repeat(2_049)}) {
             var schema = JSON.createObjectNode().put("type", "string").put("pattern", pattern);
             var result = validator.validateSchema(schema);
-            assertThat(result.valid()).as(pattern.length() > 64 ? "oversized pattern" : pattern).isFalse();
+            assertThat(result.valid())
+                    .as(pattern.length() > 64 ? "oversized pattern" : pattern)
+                    .isFalse();
             assertThat(result.summary()).contains("[pattern]");
         }
     }
 
-    @Test void preflightRejectsNonPositiveMultipleOf() {
+    @Test
+    void preflightRejectsNonPositiveMultipleOf() {
         for (int multipleOf : new int[] {0, -1}) {
             var schema = JSON.createObjectNode().put("type", "number").put("multipleOf", multipleOf);
             var result = validator.validateSchema(schema);
@@ -34,7 +39,8 @@ class BoundedJsonSchemaValidatorTest {
         }
     }
 
-    @Test void preflightChargesLargeEnumAndRequiredCollectionsToSchemaBudget() {
+    @Test
+    void preflightChargesLargeEnumAndRequiredCollectionsToSchemaBudget() {
         int size = JsonSchemaOutputValidator.DEFAULT_MAX_EVALUATIONS + 16;
 
         var enumSchema = JSON.createObjectNode();
@@ -52,7 +58,8 @@ class BoundedJsonSchemaValidatorTest {
         assertThat(requiredResult.summary()).contains("[schemaBudget]").contains("evaluation limit exceeded");
     }
 
-    @Test void runtimeChargesUniqueItemsAndAdditionalPropertiesToBudget() {
+    @Test
+    void runtimeChargesUniqueItemsAndAdditionalPropertiesToBudget() {
         int size = JsonSchemaOutputValidator.DEFAULT_MAX_EVALUATIONS + 16;
 
         var uniqueSchema = JSON.createObjectNode().put("type", "array").put("uniqueItems", true);
@@ -70,13 +77,20 @@ class BoundedJsonSchemaValidatorTest {
         assertThat(objectResult.summary()).contains("[budget]").contains("evaluation limit exceeded");
     }
 
-    @Test void validatesRequiredNestedProperties() throws Exception {
-        var schema = JSON.readTree("{\"type\":\"object\",\"required\":[\"user\"],\"properties\":{\"user\":{\"type\":\"object\",\"required\":[\"id\"],\"properties\":{\"id\":{\"type\":\"integer\"}}}}}");
-        assertThat(validator.validate(schema, JSON.readTree("{\"user\":{\"id\":7}}")).valid()).isTrue();
-        assertThat(validator.validate(schema, JSON.readTree("{\"user\":{}}")).valid()).isFalse();
+    @Test
+    void validatesRequiredNestedProperties() throws Exception {
+        var schema = JSON.readTree(
+                "{\"type\":\"object\",\"required\":[\"user\"],\"properties\":{\"user\":{\"type\":\"object\",\"required\":[\"id\"],\"properties\":{\"id\":{\"type\":\"integer\"}}}}}");
+        assertThat(validator
+                        .validate(schema, JSON.readTree("{\"user\":{\"id\":7}}"))
+                        .valid())
+                .isTrue();
+        assertThat(validator.validate(schema, JSON.readTree("{\"user\":{}}")).valid())
+                .isFalse();
     }
 
-    @Test void budgetExhaustionInsideNotFailsClosed() throws Exception {
+    @Test
+    void budgetExhaustionInsideNotFailsClosed() throws Exception {
         var schema = JSON.readTree("{\"not\":{\"contains\":{\"const\":\"needle\"}}}");
         ArrayNode value = JSON.createArrayNode();
         for (int i = 0; i < JsonSchemaOutputValidator.DEFAULT_MAX_EVALUATIONS + 16; i++) value.add("hay");

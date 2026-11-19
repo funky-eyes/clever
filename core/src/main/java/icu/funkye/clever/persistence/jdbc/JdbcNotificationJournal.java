@@ -1,17 +1,21 @@
 package icu.funkye.clever.persistence.jdbc;
 
-import icu.funkye.clever.subscriptions.NotificationEvent;
-import icu.funkye.clever.subscriptions.NotificationEventDraft;
-import icu.funkye.clever.subscriptions.NotificationEventType;
-import icu.funkye.clever.subscriptions.NotificationJournal;
-import icu.funkye.clever.tasks.TaskStatusFingerprint;
-import icu.funkye.clever.tasks.TaskStore;
 import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.core.JsonToken;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.security.SecretCipher;
+import icu.funkye.clever.subscriptions.NotificationEvent;
+import icu.funkye.clever.subscriptions.NotificationEventDraft;
+import icu.funkye.clever.subscriptions.NotificationEventType;
+import icu.funkye.clever.subscriptions.NotificationJournal;
+import icu.funkye.clever.tasks.TaskStatusFingerprint;
+import icu.funkye.clever.tasks.TaskStore;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import javax.sql.DataSource;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -19,14 +23,11 @@ import java.sql.Statement;
 import java.sql.Types;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.Objects;
-import java.util.Optional;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
-import javax.sql.DataSource;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 /** JDBC-backed ordered event journal suitable for multi-replica notification fan-out. */
 public final class JdbcNotificationJournal implements NotificationJournal {
@@ -34,7 +35,8 @@ public final class JdbcNotificationJournal implements NotificationJournal {
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final long POISON_RETRY_BASE_MILLIS = 5_000L;
     private static final long POISON_RETRY_MAX_MILLIS = 60_000L;
-    private static final String EVENT_INSERT_SQL = """
+    private static final String EVENT_INSERT_SQL =
+            """
             INSERT INTO clever_notification_event
             (event_type,required_permission,visibility,team_id,owner_id,subject_id,gateway_id,entity_id,
              entity_key_enc,server_ids_json,payload_enc,created_at,published_at)
@@ -70,7 +72,8 @@ public final class JdbcNotificationJournal implements NotificationJournal {
             Instant observedUpstreamUpdatedAt,
             String fingerprint,
             long now,
-            NotificationEventDraft event) throws Exception {
+            NotificationEventDraft event)
+            throws Exception {
         if (!(tasks instanceof JdbcTaskStore jdbc) || !jdbc.sharesDataSource(dataSource)) {
             return Optional.empty();
         }
@@ -80,7 +83,8 @@ public final class JdbcNotificationJournal implements NotificationJournal {
         JsonNode payload = event.payload();
         if (event.type() != NotificationEventType.TASK_UPDATED
                 || !Objects.equals(event.entityId(), taskId)
-                || payload == null || !payload.isObject()
+                || payload == null
+                || !payload.isObject()
                 || !Objects.equals(payload.path("taskId").textValue(), taskId)) {
             throw new IllegalArgumentException("Task outbox event must match its bound Task ID");
         }
@@ -89,8 +93,7 @@ public final class JdbcNotificationJournal implements NotificationJournal {
         // extending row locks for potentially large Tool results. The draft
         // constructor has already copied the payload into private state.
         if (!Objects.equals(fingerprint, TaskStatusFingerprint.of(payload))) {
-            throw new IllegalArgumentException(
-                    "Task outbox payload does not match its persisted fingerprint");
+            throw new IllegalArgumentException("Task outbox payload does not match its persisted fingerprint");
         }
 
         try (Connection c = dataSource.getConnection()) {
@@ -98,7 +101,8 @@ public final class JdbcNotificationJournal implements NotificationJournal {
             c.setAutoCommit(false);
             try {
                 if (jdbc.updateFingerprintInTransaction(
-                        c, taskId, pollOwner, observedUpstreamUpdatedAt, fingerprint, now) != 1) {
+                                c, taskId, pollOwner, observedUpstreamUpdatedAt, fingerprint, now)
+                        != 1) {
                     c.rollback();
                     return Optional.of(false);
                 }
@@ -146,7 +150,8 @@ public final class JdbcNotificationJournal implements NotificationJournal {
      * and its durable invalidation to become visible atomically.
      */
     static void enqueueOutbox(Connection c, SecretCipher secretCipher, NotificationEventDraft value) throws Exception {
-        String sql = """
+        String sql =
+                """
                 INSERT INTO clever_notification_outbox
                 (event_type,required_permission,visibility,team_id,owner_id,subject_id,gateway_id,entity_id,
                  entity_key_enc,server_ids_json,payload_enc,created_at,next_attempt_at)
@@ -204,7 +209,8 @@ public final class JdbcNotificationJournal implements NotificationJournal {
                                 deferOutboxFailures(c, retryBatch.failures(), retryDeferredAt);
                         c.commit();
                         logDeferredFailures(retrySummary);
-                        return new NotificationOutboxDispatchResult(0, retryBatch.failures().size());
+                        return new NotificationOutboxDispatchResult(
+                                0, retryBatch.failures().size());
                     }
                     // Another replica can defer/delete the retry row while this transaction waits on its outbox lock.
                     // If the locking read comes back empty, end the old transaction and re-probe from a fresh snapshot
@@ -212,14 +218,14 @@ public final class JdbcNotificationJournal implements NotificationJournal {
                     // fenced-empty contention sample.
                     if (retryBatch.entries().isEmpty() && retryBatch.failures().isEmpty()) {
                         c.rollback();
-                        Integer refreshedFirstAttempts =
-                                firstPendingDispatchAttempts(c, System.currentTimeMillis());
+                        Integer refreshedFirstAttempts = firstPendingDispatchAttempts(c, System.currentTimeMillis());
                         if (refreshedFirstAttempts == null) {
                             c.commit();
                             return new NotificationOutboxDispatchResult(0, 0);
                         }
                     } else {
-                        // A repaired/healthy row is present. Release every outbox lock before returning to the canonical
+                        // A repaired/healthy row is present. Release every outbox lock before returning to the
+                        // canonical
                         // fence -> outbox lock order.
                         c.rollback();
                     }
@@ -228,10 +234,10 @@ public final class JdbcNotificationJournal implements NotificationJournal {
                 // Prepare the statements used by every healthy promotion before acquiring the global publication
                 // fence. Some JDBC drivers perform server-side prepare work here; none of it needs serialization.
                 try (PreparedStatement fence = c.prepareStatement(PUBLISH_FENCE_LOCK_SQL);
-                     PreparedStatement select = c.prepareStatement(OUTBOX_LOCK_SQL);
-                     PreparedStatement insert = c.prepareStatement(EVENT_INSERT_SQL);
-                     PreparedStatement delete = c.prepareStatement(
-                             "DELETE FROM clever_notification_outbox WHERE id=?")) {
+                        PreparedStatement select = c.prepareStatement(OUTBOX_LOCK_SQL);
+                        PreparedStatement insert = c.prepareStatement(EVENT_INSERT_SQL);
+                        PreparedStatement delete =
+                                c.prepareStatement("DELETE FROM clever_notification_outbox WHERE id=?")) {
                     // Prepare the fence statement before timing acquisition. Driver/server-side statement preparation
                     // is fence-external work and must not masquerade as cross-replica lock contention.
                     long fenceWaitStartedNanos = System.nanoTime();
@@ -263,8 +269,7 @@ public final class JdbcNotificationJournal implements NotificationJournal {
                     // Retry backoff starts when validation has actually failed, not from the earlier
                     // eligibility cutoff. Slow decrypt/validation work must not silently consume the retry delay.
                     long poisonDeferredAt = System.currentTimeMillis();
-                    PoisonDeferSummary poisonSummary =
-                            deferOutboxFailures(c, batch.failures(), poisonDeferredAt);
+                    PoisonDeferSummary poisonSummary = deferOutboxFailures(c, batch.failures(), poisonDeferredAt);
                     long prepareDoneNanos = System.nanoTime();
 
                     // Every row in this batch becomes visible at the same commit boundary. Capture one publication
@@ -283,8 +288,7 @@ public final class JdbcNotificationJournal implements NotificationJournal {
                     }
                     long journalMutationDoneNanos = System.nanoTime();
                     verifyBatchMutationCounts(
-                            delete.executeBatch(), batch.entries().size(),
-                            "notification outbox delete");
+                            delete.executeBatch(), batch.entries().size(), "notification outbox delete");
                     c.commit();
                     long commitDoneNanos = System.nanoTime();
                     long fenceHoldNanos = commitDoneNanos - fenceAcquiredNanos;
@@ -310,9 +314,8 @@ public final class JdbcNotificationJournal implements NotificationJournal {
     }
 
     private static Integer firstPendingDispatchAttempts(Connection c, long now) throws Exception {
-        try (PreparedStatement ps = c.prepareStatement(
-                "SELECT dispatch_attempts FROM clever_notification_outbox "
-                        + "WHERE next_attempt_at<=? ORDER BY next_attempt_at,id LIMIT 1")) {
+        try (PreparedStatement ps = c.prepareStatement("SELECT dispatch_attempts FROM clever_notification_outbox "
+                + "WHERE next_attempt_at<=? ORDER BY next_attempt_at,id LIMIT 1")) {
             ps.setLong(1, now);
             try (ResultSet rs = ps.executeQuery()) {
                 return rs.next() ? rs.getInt(1) : null;
@@ -323,14 +326,13 @@ public final class JdbcNotificationJournal implements NotificationJournal {
     @Override
     public NotificationOutboxStatus outboxStatus() throws Exception {
         try (Connection c = dataSource.getConnection();
-             PreparedStatement ps = c.prepareStatement(
-                     "SELECT COUNT(*),"
-                             + "SUM(CASE WHEN next_attempt_at>? THEN 1 ELSE 0 END),"
-                             + "COALESCE(MAX(dispatch_attempts),0),"
-                             + "MIN(created_at),"
-                             + "MIN(CASE WHEN next_attempt_at<=? THEN "
-                              + "CASE WHEN next_attempt_at>created_at THEN next_attempt_at ELSE created_at END END) "
-                             + "FROM clever_notification_outbox")) {
+                PreparedStatement ps = c.prepareStatement("SELECT COUNT(*),"
+                        + "SUM(CASE WHEN next_attempt_at>? THEN 1 ELSE 0 END),"
+                        + "COALESCE(MAX(dispatch_attempts),0),"
+                        + "MIN(created_at),"
+                        + "MIN(CASE WHEN next_attempt_at<=? THEN "
+                        + "CASE WHEN next_attempt_at>created_at THEN next_attempt_at ELSE created_at END END) "
+                        + "FROM clever_notification_outbox")) {
             // Capture the logical observation boundary immediately before executing the status query, after
             // connection acquisition and statement preparation. The same timestamp drives ready/deferred
             // classification and is returned with the snapshot so downstream freshness/age evidence stays coherent.
@@ -347,12 +349,7 @@ public final class JdbcNotificationJournal implements NotificationJournal {
                 long oldestReady = rs.getLong(5);
                 Long oldestReadySince = rs.wasNull() ? null : oldestReady;
                 return new NotificationOutboxStatus(
-                        pending,
-                        deferred,
-                        maxDispatchAttempts,
-                        oldestCreatedAt,
-                        oldestReadySince,
-                        observedAt);
+                        pending, deferred, maxDispatchAttempts, oldestCreatedAt, oldestReadySince, observedAt);
             }
         }
     }
@@ -382,18 +379,16 @@ public final class JdbcNotificationJournal implements NotificationJournal {
         return new OutboxBatch(List.copyOf(entries), List.copyOf(failures));
     }
 
-    private static PoisonDeferSummary deferOutboxFailures(
-            Connection c, List<OutboxFailure> failures, long now) throws Exception {
+    private static PoisonDeferSummary deferOutboxFailures(Connection c, List<OutboxFailure> failures, long now)
+            throws Exception {
         if (failures.isEmpty()) return null;
         int maxAttempt = 0;
         boolean warn = false;
         ArrayList<Long> sampleIds = new ArrayList<>(Math.min(failures.size(), 5));
-        try (PreparedStatement ps = c.prepareStatement(
-                "UPDATE clever_notification_outbox "
-                        + "SET dispatch_attempts=?,next_attempt_at=?,last_error=? WHERE id=?")) {
+        try (PreparedStatement ps = c.prepareStatement("UPDATE clever_notification_outbox "
+                + "SET dispatch_attempts=?,next_attempt_at=?,last_error=? WHERE id=?")) {
             for (OutboxFailure failure : failures) {
-                int attempts = failure.attempts() == Integer.MAX_VALUE
-                        ? Integer.MAX_VALUE : failure.attempts() + 1;
+                int attempts = failure.attempts() == Integer.MAX_VALUE ? Integer.MAX_VALUE : failure.attempts() + 1;
                 long retryAt = saturatingAdd(now, retryDelayMillis(attempts));
                 ps.setInt(1, attempts);
                 ps.setLong(2, retryAt);
@@ -404,9 +399,7 @@ public final class JdbcNotificationJournal implements NotificationJournal {
                 warn |= shouldWarnPoisonAttempt(attempts);
                 if (sampleIds.size() < 5) sampleIds.add(failure.id());
             }
-            verifyBatchMutationCounts(
-                    ps.executeBatch(), failures.size(),
-                    "notification outbox poison defer");
+            verifyBatchMutationCounts(ps.executeBatch(), failures.size(), "notification outbox poison defer");
         }
         return new PoisonDeferSummary(failures.size(), List.copyOf(sampleIds), maxAttempt, warn);
     }
@@ -466,8 +459,7 @@ public final class JdbcNotificationJournal implements NotificationJournal {
         if (payloadEnc != null && !payloadEnc.isBlank()) {
             String plaintext = secretCipher.decrypt(payloadEnc);
             JsonNode payload = JSON.readTree(plaintext);
-            payloadEnc = payload == null || payload.isNull()
-                    ? null : normalizeEncryptedText(payloadEnc, plaintext);
+            payloadEnc = payload == null || payload.isNull() ? null : normalizeEncryptedText(payloadEnc, plaintext);
         }
 
         return new PreparedDraft(
@@ -488,8 +480,7 @@ public final class JdbcNotificationJournal implements NotificationJournal {
     private String normalizeEncryptedText(String encoded) {
         if (encoded == null || encoded.isBlank()) return null;
         String plaintext = secretCipher.decrypt(encoded);
-        return plaintext == null || plaintext.isBlank()
-                ? null : normalizeEncryptedText(encoded, plaintext);
+        return plaintext == null || plaintext.isBlank() ? null : normalizeEncryptedText(encoded, plaintext);
     }
 
     private String normalizeEncryptedText(String encoded, String plaintext) {
@@ -533,8 +524,7 @@ public final class JdbcNotificationJournal implements NotificationJournal {
                 value.entityId(),
                 encryptNullable(secretCipher, persistedEntityKey),
                 JSON.writeValueAsString(value.serverIds()),
-                value.payload() == null
-                        ? null : secretCipher.encrypt(JSON.writeValueAsString(value.payload())),
+                value.payload() == null ? null : secretCipher.encrypt(JSON.writeValueAsString(value.payload())),
                 value.createdAt());
     }
 
@@ -578,7 +568,8 @@ public final class JdbcNotificationJournal implements NotificationJournal {
         if (limit <= 0) return List.of();
         String sql = "SELECT * FROM clever_notification_event WHERE sequence>? ORDER BY sequence";
         List<NotificationEvent> result = new ArrayList<>(Math.min(limit, 256));
-        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
+        try (Connection c = dataSource.getConnection();
+                PreparedStatement ps = c.prepareStatement(sql)) {
             ps.setLong(1, sequence);
             ps.setMaxRows(limit);
             try (ResultSet rs = ps.executeQuery()) {
@@ -600,7 +591,8 @@ public final class JdbcNotificationJournal implements NotificationJournal {
                 lockPublishFence(c);
                 long sequence;
                 try (Statement st = c.createStatement();
-                     ResultSet rs = st.executeQuery("SELECT COALESCE(MAX(sequence),0) FROM clever_notification_event")) {
+                        ResultSet rs =
+                                st.executeQuery("SELECT COALESCE(MAX(sequence),0) FROM clever_notification_event")) {
                     sequence = rs.next() ? rs.getLong(1) : 0L;
                 }
                 c.commit();
@@ -617,8 +609,8 @@ public final class JdbcNotificationJournal implements NotificationJournal {
     @Override
     public int deleteOlderThan(long publishedAtExclusive) throws Exception {
         try (Connection c = dataSource.getConnection();
-             PreparedStatement ps = c.prepareStatement(
-                     "DELETE FROM clever_notification_event WHERE published_at<?")) {
+                PreparedStatement ps =
+                        c.prepareStatement("DELETE FROM clever_notification_event WHERE published_at<?")) {
             ps.setLong(1, publishedAtExclusive);
             return ps.executeUpdate();
         }
@@ -632,9 +624,8 @@ public final class JdbcNotificationJournal implements NotificationJournal {
             c.setAutoCommit(false);
             try {
                 ArrayList<Long> sequences = new ArrayList<>(Math.min(limit, 512));
-                try (PreparedStatement select = c.prepareStatement(
-                        "SELECT sequence FROM clever_notification_event "
-                                + "WHERE published_at<? ORDER BY published_at,sequence LIMIT ? FOR UPDATE")) {
+                try (PreparedStatement select = c.prepareStatement("SELECT sequence FROM clever_notification_event "
+                        + "WHERE published_at<? ORDER BY published_at,sequence LIMIT ? FOR UPDATE")) {
                     select.setLong(1, publishedAtExclusive);
                     select.setInt(2, limit);
                     try (ResultSet rs = select.executeQuery()) {
@@ -654,8 +645,7 @@ public final class JdbcNotificationJournal implements NotificationJournal {
                         remove.addBatch();
                     }
                     verifyBatchMutationCounts(
-                            remove.executeBatch(), sequences.size(),
-                            "notification journal retention delete");
+                            remove.executeBatch(), sequences.size(), "notification journal retention delete");
                 }
                 c.commit();
                 return sequences.size();
@@ -672,11 +662,19 @@ public final class JdbcNotificationJournal implements NotificationJournal {
         String payloadEnc = rs.getString("payload_enc");
         JsonNode payload = payloadEnc == null ? null : JSON.readTree(secretCipher.decrypt(payloadEnc));
         return new NotificationEvent(
-                rs.getLong("sequence"), NotificationEventType.parse(rs.getString("event_type")),
-                rs.getString("required_permission"), Visibility.parse(rs.getString("visibility")),
-                rs.getString("team_id"), rs.getString("owner_id"), rs.getString("subject_id"),
-                rs.getString("gateway_id"), rs.getString("entity_id"), decryptNullable(rs.getString("entity_key_enc")),
-                parseServerIds(rs.getString("server_ids_json")), payload, rs.getLong("created_at"));
+                rs.getLong("sequence"),
+                NotificationEventType.parse(rs.getString("event_type")),
+                rs.getString("required_permission"),
+                Visibility.parse(rs.getString("visibility")),
+                rs.getString("team_id"),
+                rs.getString("owner_id"),
+                rs.getString("subject_id"),
+                rs.getString("gateway_id"),
+                rs.getString("entity_id"),
+                decryptNullable(rs.getString("entity_key_enc")),
+                parseServerIds(rs.getString("server_ids_json")),
+                payload,
+                rs.getLong("created_at"));
     }
 
     private static boolean isListChange(NotificationEventType type) {
@@ -741,7 +739,8 @@ public final class JdbcNotificationJournal implements NotificationJournal {
     }
 
     private static void nullable(PreparedStatement ps, int index, String value) throws Exception {
-        if (value == null) ps.setNull(index, Types.VARCHAR); else ps.setString(index, value);
+        if (value == null) ps.setNull(index, Types.VARCHAR);
+        else ps.setString(index, value);
     }
 
     private record PreparedDraft(
@@ -766,4 +765,3 @@ public final class JdbcNotificationJournal implements NotificationJournal {
 
     private record OutboxBatch(List<OutboxEntry> entries, List<OutboxFailure> failures) {}
 }
-

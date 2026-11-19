@@ -30,14 +30,17 @@ public final class RootPolicy {
     private final List<List<String>> allowedFilePrefixes;
 
     public RootPolicy(Set<String> allowedSchemes, boolean allowFile, Set<String> allowedFilePrefixes) {
-        this.allowedSchemes = allowedSchemes.stream().map(v -> v.toLowerCase(Locale.ROOT)).collect(java.util.stream.Collectors.toUnmodifiableSet());
+        this.allowedSchemes = allowedSchemes.stream()
+                .map(v -> v.toLowerCase(Locale.ROOT))
+                .collect(java.util.stream.Collectors.toUnmodifiableSet());
         this.allowFile = allowFile;
         List<List<String>> prefixes = new ArrayList<>();
         for (String prefix : allowedFilePrefixes) prefixes.add(canonicalSegments(validateConfiguredPrefix(prefix)));
         this.allowedFilePrefixes = List.copyOf(prefixes);
         if (allowFile && this.allowedFilePrefixes.isEmpty()) {
             // ContextForge v1.0.7 requires explicit, non-empty prefixes whenever file:// is enabled.
-            throw new IllegalArgumentException("ROOT_ALLOWED_FILE_PREFIXES must be non-empty when file roots are enabled");
+            throw new IllegalArgumentException(
+                    "ROOT_ALLOWED_FILE_PREFIXES must be non-empty when file roots are enabled");
         }
     }
 
@@ -54,8 +57,11 @@ public final class RootPolicy {
         if (!input.equals(input.strip()) || hasControl(input)) reject("control_character");
         if (BAD_PERCENT.matcher(input).find()) reject("invalid_percent_encoding");
         URI uri;
-        try { uri = new URI(input); }
-        catch (URISyntaxException e) { throw new RootValidationException("scheme_not_allowed"); }
+        try {
+            uri = new URI(input);
+        } catch (URISyntaxException e) {
+            throw new RootValidationException("scheme_not_allowed");
+        }
         String scheme = uri.getScheme();
         if (scheme == null || scheme.isBlank()) reject("scheme_missing");
         scheme = scheme.toLowerCase(Locale.ROOT);
@@ -100,10 +106,15 @@ public final class RootPolicy {
         if (rawPath.indexOf('\\') >= 0 || WINDOWS_DRIVE.matcher(rawPath).find()) reject("file_path_unsupported");
         if (ENCODED_SEPARATOR.matcher(rawPath).find()) reject("file_path_unsafe_encoding");
         String decoded = decodePercent(rawPath);
-        if (hasControl(decoded) || decoded.indexOf('\\') >= 0 || WINDOWS_DRIVE.matcher(decoded).find()) reject("file_path_unsupported");
+        if (hasControl(decoded)
+                || decoded.indexOf('\\') >= 0
+                || WINDOWS_DRIVE.matcher(decoded).find()) reject("file_path_unsupported");
         String decodedTwice;
-        try { decodedTwice = decodePercent(decoded); }
-        catch (RootValidationException e) { throw new RootValidationException("file_path_unsafe_encoding"); }
+        try {
+            decodedTwice = decodePercent(decoded);
+        } catch (RootValidationException e) {
+            throw new RootValidationException("file_path_unsafe_encoding");
+        }
         if (!decodedTwice.equals(decoded)) reject("file_path_unsafe_encoding");
         if (!decoded.startsWith("/")) reject("file_path_not_absolute");
         List<String> rawSegments = rawSegments(decoded);
@@ -131,13 +142,20 @@ public final class RootPolicy {
         if (prefix == null || prefix.isBlank() || !prefix.startsWith("/")) {
             throw new IllegalArgumentException("File root prefixes must be absolute POSIX paths");
         }
-        if (prefix.indexOf('\\') >= 0 || hasControl(prefix) || BAD_PERCENT.matcher(prefix).find()
-                || ENCODED_SEPARATOR.matcher(prefix).find() || WINDOWS_DRIVE.matcher(prefix).find()) {
+        if (prefix.indexOf('\\') >= 0
+                || hasControl(prefix)
+                || BAD_PERCENT.matcher(prefix).find()
+                || ENCODED_SEPARATOR.matcher(prefix).find()
+                || WINDOWS_DRIVE.matcher(prefix).find()) {
             throw new IllegalArgumentException("Invalid file root prefix");
         }
         String decoded = decodePercent(prefix);
         String twice;
-        try { twice = decodePercent(decoded); } catch (RootValidationException e) { throw new IllegalArgumentException("Invalid file root prefix", e); }
+        try {
+            twice = decodePercent(decoded);
+        } catch (RootValidationException e) {
+            throw new IllegalArgumentException("Invalid file root prefix", e);
+        }
         if (!twice.equals(decoded) || rawSegments(decoded).contains("..")) {
             throw new IllegalArgumentException("File root prefix contains unsafe encoding or traversal");
         }
@@ -163,8 +181,11 @@ public final class RootPolicy {
 
     private static String decodePercent(String value) {
         StringBuilder out = new StringBuilder(value.length());
-        for (int i = 0; i < value.length();) {
-            if (value.charAt(i) != '%') { out.append(value.charAt(i++)); continue; }
+        for (int i = 0; i < value.length(); ) {
+            if (value.charAt(i) != '%') {
+                out.append(value.charAt(i++));
+                continue;
+            }
             ByteArrayOutputStream bytes = new ByteArrayOutputStream();
             while (i < value.length() && value.charAt(i) == '%') {
                 if (i + 2 >= value.length() || hex(value.charAt(i + 1)) < 0 || hex(value.charAt(i + 2)) < 0) {
@@ -174,8 +195,10 @@ public final class RootPolicy {
                 i += 3;
             }
             try {
-                CharBuffer chars = StandardCharsets.UTF_8.newDecoder()
-                        .onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT)
+                CharBuffer chars = StandardCharsets.UTF_8
+                        .newDecoder()
+                        .onMalformedInput(CodingErrorAction.REPORT)
+                        .onUnmappableCharacter(CodingErrorAction.REPORT)
                         .decode(ByteBuffer.wrap(bytes.toByteArray()));
                 out.append(chars);
             } catch (CharacterCodingException e) {
@@ -187,11 +210,12 @@ public final class RootPolicy {
 
     private static String asciiRawPath(String raw) {
         StringBuilder out = new StringBuilder(raw.length());
-        for (int i = 0; i < raw.length();) {
+        for (int i = 0; i < raw.length(); ) {
             int cp = raw.codePointAt(i);
             int chars = Character.charCount(cp);
-            if (cp < 128) { out.appendCodePoint(cp); }
-            else {
+            if (cp < 128) {
+                out.appendCodePoint(cp);
+            } else {
                 byte[] bytes = new String(Character.toChars(cp)).getBytes(StandardCharsets.UTF_8);
                 for (byte b : bytes) out.append('%').append(String.format(Locale.ROOT, "%02X", b & 0xff));
             }
@@ -214,7 +238,8 @@ public final class RootPolicy {
                 List<String> segments = rawSegments(path);
                 if (!segments.isEmpty()) return segments.getLast();
             }
-        } catch (URISyntaxException ignored) { }
+        } catch (URISyntaxException ignored) {
+        }
         return uri;
     }
 
@@ -222,5 +247,7 @@ public final class RootPolicy {
         return value.codePoints().anyMatch(c -> c < 32 || c == 127);
     }
 
-    private static void reject(String reason) { throw new RootValidationException(reason); }
+    private static void reject(String reason) {
+        throw new RootValidationException(reason);
+    }
 }

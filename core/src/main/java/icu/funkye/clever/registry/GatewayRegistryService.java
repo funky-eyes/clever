@@ -4,8 +4,11 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.mcp.McpServiceException;
-import icu.funkye.clever.upstream.McpUpstreamClient;
 import icu.funkye.clever.subscriptions.RegistryChangePublisher;
+import icu.funkye.clever.upstream.McpUpstreamClient;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -14,8 +17,6 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 /** Registers and refreshes MCP backends while keeping authorization policy local to Clever. */
 public final class GatewayRegistryService {
@@ -31,8 +32,7 @@ public final class GatewayRegistryService {
         this(store, upstream, null);
     }
 
-    public GatewayRegistryService(RegistryStore store, McpUpstreamClient upstream,
-                                  RegistryChangePublisher changes) {
+    public GatewayRegistryService(RegistryStore store, McpUpstreamClient upstream, RegistryChangePublisher changes) {
         this.store = store;
         this.upstream = upstream;
         this.changes = changes;
@@ -74,7 +74,8 @@ public final class GatewayRegistryService {
      * deterministic add/update/remove deltas. Caller-scoped Gateways deliberately no-op without an inbound caller:
      * background jobs must never invent or reuse a user's identity.
      */
-    public RefreshResult refreshCatalog(String gatewayId, icu.funkye.clever.routing.GatewayRequest inbound) throws Exception {
+    public RefreshResult refreshCatalog(String gatewayId, icu.funkye.clever.routing.GatewayRequest inbound)
+            throws Exception {
         GatewayRecord gateway = store.getGateway(gatewayId)
                 .orElseThrow(() -> new IllegalArgumentException("Gateway not found: " + gatewayId));
         if (!gateway.enabled() || gateway.mode() == GatewayMode.DIRECT_PROXY) {
@@ -98,11 +99,14 @@ public final class GatewayRegistryService {
                 : com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.arrayNode();
 
         List<ToolRecord> oldTools = store.listTools(true).stream()
-                .filter(value -> gateway.id().equals(value.gatewayId())).toList();
+                .filter(value -> gateway.id().equals(value.gatewayId()))
+                .toList();
         List<ResourceRecord> oldResources = store.listResources(true).stream()
-                .filter(value -> gateway.id().equals(value.gatewayId())).toList();
+                .filter(value -> gateway.id().equals(value.gatewayId()))
+                .toList();
         List<PromptRecord> oldPrompts = store.listPrompts(true).stream()
-                .filter(value -> gateway.id().equals(value.gatewayId())).toList();
+                .filter(value -> gateway.id().equals(value.gatewayId()))
+                .toList();
 
         long now = System.currentTimeMillis();
         List<ToolRecord> tools = parseTools(gateway, toolsItems, now);
@@ -113,56 +117,87 @@ public final class GatewayRegistryService {
         // subsequent identical refreshes must not report/remove it again or emit repeated list_changed events.
         Delta toolDelta = delta(
                 oldTools.stream().filter(ToolRecord::enabled).toList(),
-                tools, ToolRecord::id, GatewayRegistryService::sameToolRecord);
+                tools,
+                ToolRecord::id,
+                GatewayRegistryService::sameToolRecord);
         Delta resourceDelta = delta(
                 oldResources.stream().filter(ResourceRecord::enabled).toList(),
-                resources, ResourceRecord::id, GatewayRegistryService::sameResourceRecord);
+                resources,
+                ResourceRecord::id,
+                GatewayRegistryService::sameResourceRecord);
         Delta promptDelta = delta(
                 oldPrompts.stream().filter(PromptRecord::enabled).toList(),
-                prompts, PromptRecord::id, GatewayRegistryService::samePromptRecord);
+                prompts,
+                PromptRecord::id,
+                GatewayRegistryService::samePromptRecord);
         boolean toolsChanged = toolDelta.changed();
         boolean resourcesChanged = resourceDelta.changed();
         boolean promptsChanged = promptDelta.changed();
 
         boolean notificationsQueued = false;
         if (changes == null) {
-            store.replaceSnapshotIfGatewayVersion(
-                    gateway.id(), gateway.version(), tools, resources, prompts);
+            store.replaceSnapshotIfGatewayVersion(gateway.id(), gateway.version(), tools, resources, prompts);
         } else {
             notificationsQueued = store.replaceSnapshotIfGatewayVersionAndEnqueueNotifications(
-                    gateway, gateway.version(), tools, resources, prompts,
-                    toolsChanged, resourcesChanged, promptsChanged);
+                    gateway,
+                    gateway.version(),
+                    tools,
+                    resources,
+                    prompts,
+                    toolsChanged,
+                    resourcesChanged,
+                    promptsChanged);
         }
         GatewayRecord refreshed = store.getGateway(gateway.id()).orElseThrow();
 
         if (changes != null && !notificationsQueued) {
             // Non-transactional stores retain the compatibility path. JDBC captures associations and outbox rows
             // under the same Gateway/child locks as the snapshot mutation, eliminating the post-commit crash gap.
-            Set<String> toolServers = !toolsChanged ? Set.of()
-                    : captureServerIdsBestEffort("tools", () -> changes.serverIdsForTools(unionIds(
-                            oldTools.stream().map(ToolRecord::id).toList(),
-                            tools.stream().map(ToolRecord::id).toList())));
-            Set<String> resourceServers = !resourcesChanged ? Set.of()
-                    : captureServerIdsBestEffort("resources", () -> changes.serverIdsForResources(unionIds(
-                            oldResources.stream().map(ResourceRecord::id).toList(),
-                            resources.stream().map(ResourceRecord::id).toList())));
-            Set<String> promptServers = !promptsChanged ? Set.of()
-                    : captureServerIdsBestEffort("prompts", () -> changes.serverIdsForPrompts(unionIds(
-                            oldPrompts.stream().map(PromptRecord::id).toList(),
-                            prompts.stream().map(PromptRecord::id).toList())));
+            Set<String> toolServers = !toolsChanged
+                    ? Set.of()
+                    : captureServerIdsBestEffort(
+                            "tools",
+                            () -> changes.serverIdsForTools(unionIds(
+                                    oldTools.stream().map(ToolRecord::id).toList(),
+                                    tools.stream().map(ToolRecord::id).toList())));
+            Set<String> resourceServers = !resourcesChanged
+                    ? Set.of()
+                    : captureServerIdsBestEffort(
+                            "resources",
+                            () -> changes.serverIdsForResources(unionIds(
+                                    oldResources.stream()
+                                            .map(ResourceRecord::id)
+                                            .toList(),
+                                    resources.stream().map(ResourceRecord::id).toList())));
+            Set<String> promptServers = !promptsChanged
+                    ? Set.of()
+                    : captureServerIdsBestEffort(
+                            "prompts",
+                            () -> changes.serverIdsForPrompts(unionIds(
+                                    oldPrompts.stream().map(PromptRecord::id).toList(),
+                                    prompts.stream().map(PromptRecord::id).toList())));
             if (toolsChanged) publishBestEffort("tools", () -> changes.toolsChanged(refreshed, toolServers));
-            if (resourcesChanged) publishBestEffort("resources", () -> changes.resourcesChanged(refreshed, resourceServers));
+            if (resourcesChanged)
+                publishBestEffort("resources", () -> changes.resourcesChanged(refreshed, resourceServers));
             if (promptsChanged) publishBestEffort("prompts", () -> changes.promptsChanged(refreshed, promptServers));
         }
-        return new RefreshResult(refreshed, true,
-                toolDelta.added(), toolDelta.updated(), toolDelta.removed(),
-                resourceDelta.added(), resourceDelta.updated(), resourceDelta.removed(),
-                promptDelta.added(), promptDelta.updated(), promptDelta.removed());
+        return new RefreshResult(
+                refreshed,
+                true,
+                toolDelta.added(),
+                toolDelta.updated(),
+                toolDelta.removed(),
+                resourceDelta.added(),
+                resourceDelta.updated(),
+                resourceDelta.removed(),
+                promptDelta.added(),
+                promptDelta.updated(),
+                promptDelta.removed());
     }
 
     private ArrayNode fetchAllListItems(
-            GatewayRecord gateway, String method, String field,
-            icu.funkye.clever.routing.GatewayRequest inbound) throws Exception {
+            GatewayRecord gateway, String method, String field, icu.funkye.clever.routing.GatewayRequest inbound)
+            throws Exception {
         ArrayNode merged = com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.arrayNode();
         Set<String> seenCursors = new HashSet<>();
         String cursor = null;
@@ -173,16 +208,14 @@ public final class GatewayRegistryService {
         while (true) {
             ObjectNode params = com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode();
             if (cursor != null) params.put("cursor", cursor);
-            JsonNode result = upstream.invoke(
-                    gateway, method, null, params, inbound, gateway.teamId());
+            JsonNode result = upstream.invoke(gateway, method, null, params, inbound, gateway.teamId());
             requireShareableCatalogResult(gateway, method, result);
             JsonNode items = result.get(field);
             if (items == null || !items.isArray()) {
                 throw new IllegalArgumentException(method + " returned no " + field + " array");
             }
             budget = addCatalogPage(
-                    method, budget, result, items.size(),
-                    MAX_CATALOG_PAGES, MAX_CATALOG_ITEMS, maxAggregateBytes);
+                    method, budget, result, items.size(), MAX_CATALOG_PAGES, MAX_CATALOG_ITEMS, maxAggregateBytes);
             for (JsonNode item : items) merged.add(item.deepCopy());
 
             JsonNode next = result.get("nextCursor");
@@ -196,8 +229,13 @@ public final class GatewayRegistryService {
     }
 
     static CatalogBudget addCatalogPage(
-            String method, CatalogBudget current, JsonNode result, int pageItems,
-            int maxPages, int maxItems, long maxBytes) {
+            String method,
+            CatalogBudget current,
+            JsonNode result,
+            int pageItems,
+            int maxPages,
+            int maxItems,
+            long maxBytes) {
         if (current.pages() >= maxPages) {
             throw new IllegalArgumentException(method + " exceeded the catalog pagination page limit");
         }
@@ -213,11 +251,12 @@ public final class GatewayRegistryService {
 
     record CatalogBudget(int pages, int items, long bytes) {}
 
-    static void requireShareableCatalogResult(
-            GatewayRecord gateway, String method, JsonNode result) throws McpServiceException {
+    static void requireShareableCatalogResult(GatewayRecord gateway, String method, JsonNode result)
+            throws McpServiceException {
         if (!requiresCallerScopedAuthentication(gateway)) return;
         if (result == null || !"public".equals(result.path("cacheScope").asText())) {
-            throw new McpServiceException(-32001,
+            throw new McpServiceException(
+                    -32001,
                     "Caller-scoped Gateway " + method
                             + " must return cacheScope=public before Clever can persist a shared catalog snapshot");
         }
@@ -257,12 +296,16 @@ public final class GatewayRegistryService {
     }
 
     private record Delta(int added, int updated, int removed) {
-        boolean changed() { return added != 0 || updated != 0 || removed != 0; }
+        boolean changed() {
+            return added != 0 || updated != 0 || removed != 0;
+        }
     }
 
-    private static <T> Delta delta(List<T> previous, List<T> current,
-                                   java.util.function.Function<T, String> id,
-                                   java.util.function.BiPredicate<T, T> same) {
+    private static <T> Delta delta(
+            List<T> previous,
+            List<T> current,
+            java.util.function.Function<T, String> id,
+            java.util.function.BiPredicate<T, T> same) {
         java.util.Map<String, T> oldById = new java.util.HashMap<>();
         for (T value : previous) oldById.put(id.apply(value), value);
         Set<String> retained = new HashSet<>();
@@ -281,7 +324,8 @@ public final class GatewayRegistryService {
     }
 
     private static boolean sameToolRecord(ToolRecord old, ToolRecord value) {
-        return old != null && Objects.equals(old.name(), value.name())
+        return old != null
+                && Objects.equals(old.name(), value.name())
                 && Objects.equals(old.description(), value.description())
                 && Objects.equals(old.inputSchema(), value.inputSchema())
                 && Objects.equals(old.outputSchema(), value.outputSchema())
@@ -295,7 +339,8 @@ public final class GatewayRegistryService {
     }
 
     private static boolean sameResourceRecord(ResourceRecord old, ResourceRecord value) {
-        return old != null && Objects.equals(old.uri(), value.uri())
+        return old != null
+                && Objects.equals(old.uri(), value.uri())
                 && Objects.equals(old.name(), value.name())
                 && Objects.equals(old.description(), value.description())
                 && Objects.equals(old.mimeType(), value.mimeType())
@@ -308,7 +353,8 @@ public final class GatewayRegistryService {
     }
 
     private static boolean samePromptRecord(PromptRecord old, PromptRecord value) {
-        return old != null && Objects.equals(old.name(), value.name())
+        return old != null
+                && Objects.equals(old.name(), value.name())
                 && Objects.equals(old.description(), value.description())
                 && Objects.equals(old.arguments(), value.arguments())
                 && Objects.equals(old.meta(), value.meta())
@@ -341,10 +387,14 @@ public final class GatewayRegistryService {
     }
 
     @FunctionalInterface
-    private interface CheckedServerIds { Set<String> get() throws Exception; }
+    private interface CheckedServerIds {
+        Set<String> get() throws Exception;
+    }
 
     @FunctionalInterface
-    private interface CheckedAction { void run() throws Exception; }
+    private interface CheckedAction {
+        void run() throws Exception;
+    }
 
     private static boolean capability(JsonNode capabilities, String name) {
         JsonNode value = capabilities.get(name);
@@ -372,10 +422,23 @@ public final class GatewayRegistryService {
             if (inputSchema == null || !inputSchema.isObject()) {
                 throw new IllegalArgumentException("Tool " + name + " has no object inputSchema");
             }
-            result.add(new ToolRecord(stableId(gateway.id(), "tool", name), gateway.id(), name,
-                    text(item, "description"), inputSchema.deepCopy(), copy(item.get("outputSchema")),
-                    copy(item.get("annotations")), copy(item.get("_meta")), item.deepCopy(), true,
-                    childVisibility(gateway), gateway.teamId(), gateway.ownerId(), now, now, 0));
+            result.add(new ToolRecord(
+                    stableId(gateway.id(), "tool", name),
+                    gateway.id(),
+                    name,
+                    text(item, "description"),
+                    inputSchema.deepCopy(),
+                    copy(item.get("outputSchema")),
+                    copy(item.get("annotations")),
+                    copy(item.get("_meta")),
+                    item.deepCopy(),
+                    true,
+                    childVisibility(gateway),
+                    gateway.teamId(),
+                    gateway.ownerId(),
+                    now,
+                    now,
+                    0));
         }
         return List.copyOf(result);
     }
@@ -388,8 +451,22 @@ public final class GatewayRegistryService {
             if (!item.isObject()) throw new IllegalArgumentException("resources/list contains a non-object resource");
             String uri = requiredText(item, "uri");
             if (!uris.add(uri)) throw new IllegalArgumentException("Duplicate upstream resource URI: " + uri);
-            result.add(new ResourceRecord(stableId(gateway.id(), "resource", uri), gateway.id(), uri,
-                    text(item, "name"), text(item, "description"), text(item, "mimeType"), copy(item.get("_meta")), item.deepCopy(), true, childVisibility(gateway), gateway.teamId(), gateway.ownerId(), now, now, 0));
+            result.add(new ResourceRecord(
+                    stableId(gateway.id(), "resource", uri),
+                    gateway.id(),
+                    uri,
+                    text(item, "name"),
+                    text(item, "description"),
+                    text(item, "mimeType"),
+                    copy(item.get("_meta")),
+                    item.deepCopy(),
+                    true,
+                    childVisibility(gateway),
+                    gateway.teamId(),
+                    gateway.ownerId(),
+                    now,
+                    now,
+                    0));
         }
         return List.copyOf(result);
     }
@@ -403,10 +480,23 @@ public final class GatewayRegistryService {
             String name = requiredText(item, "name");
             if (!names.add(name)) throw new IllegalArgumentException("Duplicate upstream prompt name: " + name);
             JsonNode arguments = item.get("arguments");
-            if (arguments == null || !arguments.isArray()) arguments = new ArrayNode(com.fasterxml.jackson.databind.node.JsonNodeFactory.instance);
-            result.add(new PromptRecord(stableId(gateway.id(), "prompt", name), gateway.id(), name,
-                    text(item, "description"), arguments.deepCopy(), copy(item.get("_meta")), item.deepCopy(), true,
-                    childVisibility(gateway), gateway.teamId(), gateway.ownerId(), now, now, 0));
+            if (arguments == null || !arguments.isArray())
+                arguments = new ArrayNode(com.fasterxml.jackson.databind.node.JsonNodeFactory.instance);
+            result.add(new PromptRecord(
+                    stableId(gateway.id(), "prompt", name),
+                    gateway.id(),
+                    name,
+                    text(item, "description"),
+                    arguments.deepCopy(),
+                    copy(item.get("_meta")),
+                    item.deepCopy(),
+                    true,
+                    childVisibility(gateway),
+                    gateway.teamId(),
+                    gateway.ownerId(),
+                    now,
+                    now,
+                    0));
         }
         return List.copyOf(result);
     }
@@ -441,8 +531,10 @@ public final class GatewayRegistryService {
     }
 
     private static String stableId(String gatewayId, String type, String key) {
-        return UUID.nameUUIDFromBytes((gatewayId + '\n' + type + '\n' + key).getBytes(StandardCharsets.UTF_8)).toString();
+        return UUID.nameUUIDFromBytes((gatewayId + '\n' + type + '\n' + key).getBytes(StandardCharsets.UTF_8))
+                .toString();
     }
+
     private static Set<String> unionIds(List<String> left, List<String> right) {
         LinkedHashSet<String> result = new LinkedHashSet<>(left);
         result.addAll(right);
@@ -450,15 +542,17 @@ public final class GatewayRegistryService {
     }
 
     private static boolean sameTools(List<ToolRecord> left, List<ToolRecord> right) {
-        return !delta(left, right, ToolRecord::id, GatewayRegistryService::sameToolRecord).changed();
+        return !delta(left, right, ToolRecord::id, GatewayRegistryService::sameToolRecord)
+                .changed();
     }
 
     private static boolean sameResources(List<ResourceRecord> left, List<ResourceRecord> right) {
-        return !delta(left, right, ResourceRecord::id, GatewayRegistryService::sameResourceRecord).changed();
+        return !delta(left, right, ResourceRecord::id, GatewayRegistryService::sameResourceRecord)
+                .changed();
     }
 
     private static boolean samePrompts(List<PromptRecord> left, List<PromptRecord> right) {
-        return !delta(left, right, PromptRecord::id, GatewayRegistryService::samePromptRecord).changed();
+        return !delta(left, right, PromptRecord::id, GatewayRegistryService::samePromptRecord)
+                .changed();
     }
-
 }

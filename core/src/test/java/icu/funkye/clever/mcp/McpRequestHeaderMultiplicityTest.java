@@ -1,16 +1,17 @@
 package icu.funkye.clever.mcp;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
-
 import com.fasterxml.jackson.databind.ObjectMapper;
 import icu.funkye.clever.routing.GatewayRequest;
+import org.junit.jupiter.api.Test;
+
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class McpRequestHeaderMultiplicityTest {
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -44,8 +45,7 @@ class McpRequestHeaderMultiplicityTest {
                 + "\"name\":\"helper\",\"arguments\":{},\"_meta\":{"
                 + "\"io.modelcontextprotocol/protocolVersion\":\"" + VERSION + "\","
                 + "\"io.modelcontextprotocol/clientCapabilities\":{}}}}";
-        return new GatewayRequest("POST", "/mcp", null, headers,
-                body.getBytes(StandardCharsets.UTF_8), null);
+        return new GatewayRequest("POST", "/mcp", null, headers, body.getBytes(StandardCharsets.UTF_8), null);
     }
 
     private static List<String> values(String duplicate, String field, String value) {

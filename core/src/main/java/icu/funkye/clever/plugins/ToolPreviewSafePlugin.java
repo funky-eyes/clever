@@ -1,6 +1,7 @@
 package icu.funkye.clever.plugins;
 
 import com.fasterxml.jackson.databind.JsonNode;
+
 import java.util.Map;
 
 /**
@@ -28,8 +29,8 @@ public interface ToolPreviewSafePlugin extends CleverPlugin {
      * identity or an authorization grant. A null config denotes an unbound
      * plugin execution, preserving the one-argument SPI behavior.</p>
      */
-    default PluginDecision onToolPreview(ToolPreInvokeContext context, JsonNode config,
-                                        Map<String, String> previewHeaders) {
+    default PluginDecision onToolPreview(
+            ToolPreInvokeContext context, JsonNode config, Map<String, String> previewHeaders) {
         return config == null ? onToolPreview(context) : onToolPreview(context, config);
     }
 }

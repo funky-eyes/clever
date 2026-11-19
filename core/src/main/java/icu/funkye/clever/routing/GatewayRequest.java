@@ -1,6 +1,7 @@
 package icu.funkye.clever.routing;
 
 import icu.funkye.clever.auth.Principal;
+
 import java.net.SocketAddress;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
@@ -21,13 +22,24 @@ public record GatewayRequest(
         Map<String, String> pathParams,
         Principal principal) {
 
-    public GatewayRequest(String method, String path, String query, Map<String, List<String>> headers,
-                          byte[] body, SocketAddress remoteAddress) {
+    public GatewayRequest(
+            String method,
+            String path,
+            String query,
+            Map<String, List<String>> headers,
+            byte[] body,
+            SocketAddress remoteAddress) {
         this(method, path, query, headers, body, remoteAddress, Map.of(), Principal.anonymous());
     }
 
-    public GatewayRequest(String method, String path, String query, Map<String, List<String>> headers,
-                          byte[] body, SocketAddress remoteAddress, Map<String, String> pathParams) {
+    public GatewayRequest(
+            String method,
+            String path,
+            String query,
+            Map<String, List<String>> headers,
+            byte[] body,
+            SocketAddress remoteAddress,
+            Map<String, String> pathParams) {
         this(method, path, query, headers, body, remoteAddress, pathParams, Principal.anonymous());
     }
 
@@ -63,19 +75,41 @@ public record GatewayRequest(
         List<String> values = headers.get(name.toLowerCase(Locale.ROOT));
         return values == null || values.isEmpty() ? null : values.getFirst();
     }
-    public List<String> headerValues(String name) { List<String> values = headers.get(name.toLowerCase(Locale.ROOT)); return values == null ? List.of() : values; }
-    public String pathParam(String name) { return pathParams.get(name); }
-    public String queryParam(String name) { List<String> values = queryParams().get(name); return values == null || values.isEmpty() ? null : values.getFirst(); }
+
+    public List<String> headerValues(String name) {
+        List<String> values = headers.get(name.toLowerCase(Locale.ROOT));
+        return values == null ? List.of() : values;
+    }
+
+    public String pathParam(String name) {
+        return pathParams.get(name);
+    }
+
+    public String queryParam(String name) {
+        List<String> values = queryParams().get(name);
+        return values == null || values.isEmpty() ? null : values.getFirst();
+    }
+
     public Map<String, List<String>> queryParams() {
         if (query == null || query.isBlank()) return Map.of();
         Map<String, List<String>> result = new LinkedHashMap<>();
         for (String pair : query.split("&")) {
             if (pair.isEmpty()) continue;
-            int eq = pair.indexOf('='); String key = decode(eq < 0 ? pair : pair.substring(0, eq)); String value = decode(eq < 0 ? "" : pair.substring(eq + 1));
+            int eq = pair.indexOf('=');
+            String key = decode(eq < 0 ? pair : pair.substring(0, eq));
+            String value = decode(eq < 0 ? "" : pair.substring(eq + 1));
             result.computeIfAbsent(key, ignored -> new ArrayList<>()).add(value);
         }
-        Map<String, List<String>> frozen = new LinkedHashMap<>(); result.forEach((key, value) -> frozen.put(key, List.copyOf(value))); return Collections.unmodifiableMap(frozen);
+        Map<String, List<String>> frozen = new LinkedHashMap<>();
+        result.forEach((key, value) -> frozen.put(key, List.copyOf(value)));
+        return Collections.unmodifiableMap(frozen);
     }
-    public String bodyUtf8() { return new String(body, StandardCharsets.UTF_8); }
-    private static String decode(String value) { return URLDecoder.decode(value, StandardCharsets.UTF_8); }
+
+    public String bodyUtf8() {
+        return new String(body, StandardCharsets.UTF_8);
+    }
+
+    private static String decode(String value) {
+        return URLDecoder.decode(value, StandardCharsets.UTF_8);
+    }
 }

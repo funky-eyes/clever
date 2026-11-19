@@ -6,8 +6,18 @@ import java.util.Set;
 public final class JqFilterGuard {
     static final int MAX_PROGRAM_CHARS = 16 * 1024;
     private static final Set<String> DENIED = Set.of(
-            "env", "$ENV", "input", "inputs", "input_filename", "input_line_number",
-            "$__loc__", "debug", "stderr", "include", "import", "modulemeta");
+            "env",
+            "$ENV",
+            "input",
+            "inputs",
+            "input_filename",
+            "input_line_number",
+            "$__loc__",
+            "debug",
+            "stderr",
+            "include",
+            "import",
+            "modulemeta");
 
     private JqFilterGuard() {}
 
@@ -55,7 +65,8 @@ public final class JqFilterGuard {
             }
             index++;
         }
-        if (stopAtRightParen) throw new IllegalArgumentException("jq filter has an unterminated interpolation or group");
+        if (stopAtRightParen)
+            throw new IllegalArgumentException("jq filter has an unterminated interpolation or group");
         return index;
     }
 
@@ -64,7 +75,8 @@ public final class JqFilterGuard {
             char ch = source.charAt(index);
             if (ch == '"') return index + 1;
             if (ch == '\\') {
-                if (index + 1 >= source.length()) throw new IllegalArgumentException("jq filter has an unterminated string escape");
+                if (index + 1 >= source.length())
+                    throw new IllegalArgumentException("jq filter has an unterminated string escape");
                 if (source.charAt(index + 1) == '(') {
                     index = scanCode(source, index + 2, true);
                 } else {

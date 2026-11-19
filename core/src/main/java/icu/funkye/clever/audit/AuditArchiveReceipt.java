@@ -23,8 +23,7 @@ public record AuditArchiveReceipt(
 
     public static String normalizeDestination(String value) {
         String normalized = value == null ? "" : value.trim();
-        if (normalized.isEmpty() || normalized.length() > 128
-                || !normalized.matches("[A-Za-z0-9._-]+")) {
+        if (normalized.isEmpty() || normalized.length() > 128 || !normalized.matches("[A-Za-z0-9._-]+")) {
             throw new IllegalArgumentException(
                     "archive destination must be 1..128 characters using letters, digits, '.', '_' or '-'");
         }
@@ -59,7 +58,8 @@ public record AuditArchiveReceipt(
         if (value == null) return null;
         String normalized = value.trim();
         if (normalized.isEmpty()) return null;
-        if (normalized.length() > 2048) throw new IllegalArgumentException("archive_ref must not exceed 2048 characters");
+        if (normalized.length() > 2048)
+            throw new IllegalArgumentException("archive_ref must not exceed 2048 characters");
         return normalized;
     }
 }

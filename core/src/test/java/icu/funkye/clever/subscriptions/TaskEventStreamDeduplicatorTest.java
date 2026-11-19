@@ -1,12 +1,13 @@
 package icu.funkye.clever.subscriptions;
 
-import static org.assertj.core.api.Assertions.assertThat;
-
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.registry.Visibility;
-import java.util.Set;
 import org.junit.jupiter.api.Test;
+
+import java.util.Set;
+
+import static org.assertj.core.api.Assertions.assertThat;
 
 class TaskEventStreamDeduplicatorTest {
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -23,8 +24,8 @@ class TaskEventStreamDeduplicatorTest {
         assertThat(stream.alreadySent(fromReplicaA, original)).isFalse();
 
         stream.markSent(fromReplicaA, original);
-        assertThat(stream.alreadySent(duplicateFromReplicaB,
-                stream.fingerprint(duplicateFromReplicaB))).isTrue();
+        assertThat(stream.alreadySent(duplicateFromReplicaB, stream.fingerprint(duplicateFromReplicaB)))
+                .isTrue();
         assertThat(stream.trackedTasks()).isEqualTo(1);
 
         NotificationEvent newer = event(102, "task-a", "working", 2, "trace-c");
@@ -45,15 +46,27 @@ class TaskEventStreamDeduplicatorTest {
         NotificationEvent secondTask = event(12, "task-b", "working", 1, "trace");
 
         firstStream.markSent(first, firstStream.fingerprint(first));
-        assertThat(firstStream.alreadySent(secondTask, firstStream.fingerprint(secondTask))).isFalse();
-        assertThat(secondStream.alreadySent(first, secondStream.fingerprint(first))).isFalse();
+        assertThat(firstStream.alreadySent(secondTask, firstStream.fingerprint(secondTask)))
+                .isFalse();
+        assertThat(secondStream.alreadySent(first, secondStream.fingerprint(first)))
+                .isFalse();
         firstStream.markSent(secondTask, firstStream.fingerprint(secondTask));
         assertThat(firstStream.trackedTasks()).isEqualTo(2);
 
         NotificationEvent catalog = new NotificationEvent(
-                13, NotificationEventType.TOOLS_LIST_CHANGED,
-                "tools.read", Visibility.PUBLIC, null, null, null, null,
-                "tool-1", null, Set.of(), null, 13);
+                13,
+                NotificationEventType.TOOLS_LIST_CHANGED,
+                "tools.read",
+                Visibility.PUBLIC,
+                null,
+                null,
+                null,
+                null,
+                "tool-1",
+                null,
+                Set.of(),
+                null,
+                13);
         assertThat(firstStream.fingerprint(catalog)).isNull();
         assertThat(firstStream.alreadySent(catalog, null)).isFalse();
         firstStream.markSent(catalog, null);
@@ -71,11 +84,25 @@ class TaskEventStreamDeduplicatorTest {
         payload.put("ttlMs", 60_000L);
         payload.putObject("_meta").put("trace", envelopeTrace);
         if ("completed".equals(status)) {
-            payload.putObject("result").putArray("content")
-                    .addObject().put("type", "text").put("text", "done");
+            payload.putObject("result")
+                    .putArray("content")
+                    .addObject()
+                    .put("type", "text")
+                    .put("text", "done");
         }
-        return new NotificationEvent(sequence, NotificationEventType.TASK_UPDATED,
-                "tools.execute", Visibility.PUBLIC, null, null,
-                "subject", "gateway-1", taskId, null, Set.of(), payload, sequence);
+        return new NotificationEvent(
+                sequence,
+                NotificationEventType.TASK_UPDATED,
+                "tools.execute",
+                Visibility.PUBLIC,
+                null,
+                null,
+                "subject",
+                "gateway-1",
+                taskId,
+                null,
+                Set.of(),
+                payload,
+                sequence);
     }
 }

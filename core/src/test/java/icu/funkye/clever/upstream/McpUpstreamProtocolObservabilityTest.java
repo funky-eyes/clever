@@ -1,8 +1,5 @@
 package icu.funkye.clever.upstream;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
-
 import com.sun.net.httpserver.HttpServer;
 import icu.funkye.clever.mcp.McpServiceException;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
@@ -10,6 +7,8 @@ import icu.funkye.clever.observability.SpanData;
 import icu.funkye.clever.observability.TelemetryTracer;
 import icu.funkye.clever.registry.GatewayRecord;
 import icu.funkye.clever.registry.Visibility;
+import org.junit.jupiter.api.Test;
+
 import java.net.InetSocketAddress;
 import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
@@ -18,7 +17,9 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class McpUpstreamProtocolObservabilityTest {
 
@@ -39,26 +40,44 @@ class McpUpstreamProtocolObservabilityTest {
         try {
             HttpClient http = HttpClient.newHttpClient();
             UpstreamTargetPolicy policy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
-            GatewayOAuthTokenProvider oauth = new GatewayOAuthTokenProvider(
-                    http, Duration.ofSeconds(5), 64 * 1024, 0, policy);
+            GatewayOAuthTokenProvider oauth =
+                    new GatewayOAuthTokenProvider(http, Duration.ofSeconds(5), 64 * 1024, 0, policy);
             PlatformRuntimeMetrics metrics = new PlatformRuntimeMetrics();
             List<SpanData> spans = new ArrayList<>();
             TelemetryTracer tracer = new TelemetryTracer(true, 1.0, spans::add);
-            McpUpstreamClient client = new McpUpstreamClient(
-                    http, Duration.ofSeconds(5), 64 * 1024, policy, oauth, metrics, tracer);
-            GatewayRecord gateway = new GatewayRecord("g1", "gateway",
-                    "http://127.0.0.1:" + server.getAddress().getPort() + "/mcp", "streamable-http", "open", null,
-                    true, Visibility.PUBLIC, null, null, Map.of(), List.of(), 1, 1, 1, 0, 0, 0);
+            McpUpstreamClient client =
+                    new McpUpstreamClient(http, Duration.ofSeconds(5), 64 * 1024, policy, oauth, metrics, tracer);
+            GatewayRecord gateway = new GatewayRecord(
+                    "g1",
+                    "gateway",
+                    "http://127.0.0.1:" + server.getAddress().getPort() + "/mcp",
+                    "streamable-http",
+                    "open",
+                    null,
+                    true,
+                    Visibility.PUBLIC,
+                    null,
+                    null,
+                    Map.of(),
+                    List.of(),
+                    1,
+                    1,
+                    1,
+                    0,
+                    0,
+                    0);
 
             assertThatThrownBy(() -> client.invoke(gateway, "tools/list"))
                     .isInstanceOf(McpServiceException.class)
                     .hasMessageContaining("invalid JSON-RPC envelope");
 
             String prometheus = metrics.prometheus();
-            assertThat(prometheus).contains(
-                    "clever_upstream_mcp_requests_total{method=\"tools/list\",status_class=\"2xx\",outcome=\"upstream_error\"} 1");
-            assertThat(prometheus).doesNotContain(
-                    "clever_upstream_mcp_requests_total{method=\"tools/list\",status_class=\"2xx\",outcome=\"success\"}");
+            assertThat(prometheus)
+                    .contains(
+                            "clever_upstream_mcp_requests_total{method=\"tools/list\",status_class=\"2xx\",outcome=\"upstream_error\"} 1");
+            assertThat(prometheus)
+                    .doesNotContain(
+                            "clever_upstream_mcp_requests_total{method=\"tools/list\",status_class=\"2xx\",outcome=\"success\"}");
 
             assertThat(spans).hasSize(1);
             SpanData span = spans.getFirst();

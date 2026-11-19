@@ -10,9 +10,11 @@ import icu.funkye.clever.localcatalog.LocalToolRecord;
 import icu.funkye.clever.persistence.StableKeyHash;
 import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.security.SecretCipher;
+import icu.funkye.clever.servers.ServerAssociationPolicy;
 import icu.funkye.clever.subscriptions.NotificationEventDraft;
 import icu.funkye.clever.subscriptions.NotificationEventType;
-import icu.funkye.clever.servers.ServerAssociationPolicy;
+
+import javax.sql.DataSource;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -23,12 +25,12 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
-import javax.sql.DataSource;
 
 /** Portable JDBC implementation of the locally-authored catalog. */
 public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCatalogBatchStore {
     private static final ObjectMapper JSON = new ObjectMapper();
-    private static final String INSERT_TOOL_SQL = """
+    private static final String INSERT_TOOL_SQL =
+            """
             INSERT INTO clever_local_tool
             (id,name,name_hash,display_name,url,request_type,description,headers_enc,input_schema,output_schema,
              annotations_json,extension_metadata_json,jsonpath_filter,tags_json,auth_type,auth_config_enc,rate_limit,timeout_ms,
@@ -37,7 +39,8 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
              plugin_chain_pre_json,plugin_chain_post_json,enabled,visibility,team_id,owner_id,created_at,updated_at,version)
             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             """;
-    private static final String UPDATE_TOOL_SQL = """
+    private static final String UPDATE_TOOL_SQL =
+            """
             UPDATE clever_local_tool SET
             name=?,name_hash=?,display_name=?,url=?,request_type=?,description=?,headers_enc=?,input_schema=?,
             output_schema=?,annotations_json=?,extension_metadata_json=?,jsonpath_filter=?,tags_json=?,auth_type=?,auth_config_enc=?,
@@ -57,8 +60,11 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
 
     @Override
     public List<LocalToolRecord> listTools(boolean includeInactive) throws Exception {
-        String sql = "SELECT * FROM clever_local_tool" + (includeInactive ? "" : " WHERE enabled=TRUE") + " ORDER BY name,id";
-        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(sql); ResultSet rs = ps.executeQuery()) {
+        String sql = "SELECT * FROM clever_local_tool" + (includeInactive ? "" : " WHERE enabled=TRUE")
+                + " ORDER BY name,id";
+        try (Connection c = dataSource.getConnection();
+                PreparedStatement ps = c.prepareStatement(sql);
+                ResultSet rs = ps.executeQuery()) {
             ArrayList<LocalToolRecord> result = new ArrayList<>();
             while (rs.next()) result.add(readTool(rs));
             return List.copyOf(result);
@@ -98,11 +104,18 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
                 enqueueToolInvalidation(c, tool, associatedServerIds(c, "tool", tool.id()));
                 c.commit();
             } catch (Exception e) {
-                try { c.rollback(); } catch (SQLException rollback) { e.addSuppressed(rollback); }
+                try {
+                    c.rollback();
+                } catch (SQLException rollback) {
+                    e.addSuppressed(rollback);
+                }
                 throw e;
             } finally {
                 if (originalAutoCommit) {
-                    try { c.setAutoCommit(true); } catch (SQLException ignored) { }
+                    try {
+                        c.setAutoCommit(true);
+                    } catch (SQLException ignored) {
+                    }
                 }
             }
         }
@@ -118,11 +131,18 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
                 updateTool(c, tool, expectedVersion);
                 c.commit();
             } catch (Exception e) {
-                try { c.rollback(); } catch (SQLException rollback) { e.addSuppressed(rollback); }
+                try {
+                    c.rollback();
+                } catch (SQLException rollback) {
+                    e.addSuppressed(rollback);
+                }
                 throw e;
             } finally {
                 if (originalAutoCommit) {
-                    try { c.setAutoCommit(true); } catch (SQLException ignored) { }
+                    try {
+                        c.setAutoCommit(true);
+                    } catch (SQLException ignored) {
+                    }
                 }
             }
         }
@@ -148,11 +168,18 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
                 enqueueToolInvalidation(c, tool, serverIds);
                 c.commit();
             } catch (Exception e) {
-                try { c.rollback(); } catch (SQLException rollback) { e.addSuppressed(rollback); }
+                try {
+                    c.rollback();
+                } catch (SQLException rollback) {
+                    e.addSuppressed(rollback);
+                }
                 throw e;
             } finally {
                 if (originalAutoCommit) {
-                    try { c.setAutoCommit(true); } catch (SQLException ignored) { }
+                    try {
+                        c.setAutoCommit(true);
+                    } catch (SQLException ignored) {
+                    }
                 }
             }
         }
@@ -188,7 +215,8 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
                         previous.add(null);
                         insertTool(c, write.value());
                     } else {
-                        LocalToolRecord before = enqueueNotifications ? lockTool(c, write.value().id()) : null;
+                        LocalToolRecord before =
+                                enqueueNotifications ? lockTool(c, write.value().id()) : null;
                         if (before != null && before.version() != write.expectedVersion()) {
                             throw versionConflict("tool", write.value().id(), write.expectedVersion());
                         }
@@ -198,8 +226,9 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
                 }
                 ArrayList<LocalToolRecord> committed = new ArrayList<>(writes.size());
                 for (LocalCatalogBatchStore.ToolWrite write : writes) {
-                    committed.add(toolById(c, write.value().id()).orElseThrow(() ->
-                            new IllegalStateException("Tool disappeared inside atomic write: " + write.value().id())));
+                    committed.add(toolById(c, write.value().id())
+                            .orElseThrow(() -> new IllegalStateException("Tool disappeared inside atomic write: "
+                                    + write.value().id())));
                 }
                 if (enqueueNotifications) {
                     for (int i = 0; i < writes.size(); i++) {
@@ -216,11 +245,18 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
                 c.commit();
                 return List.copyOf(committed);
             } catch (Exception e) {
-                try { c.rollback(); } catch (SQLException rollback) { e.addSuppressed(rollback); }
+                try {
+                    c.rollback();
+                } catch (SQLException rollback) {
+                    e.addSuppressed(rollback);
+                }
                 throw e;
             } finally {
                 if (originalAutoCommit) {
-                    try { c.setAutoCommit(true); } catch (SQLException ignored) { }
+                    try {
+                        c.setAutoCommit(true);
+                    } catch (SQLException ignored) {
+                    }
                 }
             }
         }
@@ -242,8 +278,7 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
         ScopeVersion current = lockScopeVersion(c, "clever_local_tool", tool.id());
         requireExpectedVersion("tool", tool.id(), expectedVersion, current);
         validateAssociationScopeMutation(
-                c, "tool", "Tool", tool.id(), current,
-                tool.visibility(), tool.teamId(), tool.ownerId());
+                c, "tool", "Tool", tool.id(), current, tool.visibility(), tool.teamId(), tool.ownerId());
         try (PreparedStatement ps = c.prepareStatement(UPDATE_TOOL_SQL)) {
             int i = bindToolMutable(ps, tool, 1);
             ps.setLong(i++, tool.updatedAt());
@@ -286,8 +321,8 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
                 if (hasServerAssociation(c, "tool", tool.id())) {
                     throw new IllegalStateException("Tool is associated with a Virtual Server");
                 }
-                try (PreparedStatement ps = c.prepareStatement(
-                        "DELETE FROM clever_local_tool WHERE id=? AND version=?")) {
+                try (PreparedStatement ps =
+                        c.prepareStatement("DELETE FROM clever_local_tool WHERE id=? AND version=?")) {
                     ps.setString(1, tool.id());
                     ps.setLong(2, tool.version());
                     if (ps.executeUpdate() != 1) {
@@ -299,11 +334,18 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
                 c.commit();
                 return true;
             } catch (Exception e) {
-                try { c.rollback(); } catch (SQLException rollback) { e.addSuppressed(rollback); }
+                try {
+                    c.rollback();
+                } catch (SQLException rollback) {
+                    e.addSuppressed(rollback);
+                }
                 throw e;
             } finally {
                 if (originalAutoCommit) {
-                    try { c.setAutoCommit(true); } catch (SQLException ignored) { }
+                    try {
+                        c.setAutoCommit(true);
+                    } catch (SQLException ignored) {
+                    }
                 }
             }
         }
@@ -311,19 +353,24 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
 
     @Override
     public List<LocalResourceRecord> listResources(boolean includeInactive) throws Exception {
-        String sql = "SELECT * FROM clever_local_resource" + (includeInactive ? "" : " WHERE enabled=TRUE") + " ORDER BY uri_hash,id";
-        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(sql); ResultSet rs = ps.executeQuery()) {
+        String sql = "SELECT * FROM clever_local_resource" + (includeInactive ? "" : " WHERE enabled=TRUE")
+                + " ORDER BY uri_hash,id";
+        try (Connection c = dataSource.getConnection();
+                PreparedStatement ps = c.prepareStatement(sql);
+                ResultSet rs = ps.executeQuery()) {
             ArrayList<LocalResourceRecord> result = new ArrayList<>();
             while (rs.next()) result.add(readResource(rs));
             return List.copyOf(result);
         }
     }
 
-    @Override public Optional<LocalResourceRecord> getResource(String id) throws Exception {
+    @Override
+    public Optional<LocalResourceRecord> getResource(String id) throws Exception {
         return oneResource("SELECT * FROM clever_local_resource WHERE id=?", id, null);
     }
 
-    @Override public Optional<LocalResourceRecord> findResourceByUri(String uri) throws Exception {
+    @Override
+    public Optional<LocalResourceRecord> findResourceByUri(String uri) throws Exception {
         return oneResource("SELECT * FROM clever_local_resource WHERE uri_hash=?", StableKeyHash.sha256(uri), uri);
     }
 
@@ -334,12 +381,14 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
 
     @Override
     public LocalResourceRecord createResource(LocalResourceRecord resource) throws Exception {
-        String sql = """
+        String sql =
+                """
                 INSERT INTO clever_local_resource
                 (id,uri,uri_hash,name,description,mime_type,content,extension_metadata_json,tags_json,enabled,visibility,team_id,owner_id,
                  created_at,updated_at,version) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 """;
-        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
+        try (Connection c = dataSource.getConnection();
+                PreparedStatement ps = c.prepareStatement(sql)) {
             bindResource(ps, resource, 1);
             ps.executeUpdate();
         }
@@ -348,7 +397,8 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
 
     @Override
     public LocalResourceRecord createResourceAndEnqueueNotification(LocalResourceRecord resource) throws Exception {
-        String sql = """
+        String sql =
+                """
                 INSERT INTO clever_local_resource
                 (id,uri,uri_hash,name,description,mime_type,content,extension_metadata_json,tags_json,enabled,visibility,team_id,owner_id,
                  created_at,updated_at,version) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
@@ -364,11 +414,18 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
                 enqueueResourceInvalidation(c, resource, associatedServerIds(c, "resource", resource.id()));
                 c.commit();
             } catch (Exception e) {
-                try { c.rollback(); } catch (SQLException rollback) { e.addSuppressed(rollback); }
+                try {
+                    c.rollback();
+                } catch (SQLException rollback) {
+                    e.addSuppressed(rollback);
+                }
                 throw e;
             } finally {
                 if (originalAutoCommit) {
-                    try { c.setAutoCommit(true); } catch (SQLException ignored) { }
+                    try {
+                        c.setAutoCommit(true);
+                    } catch (SQLException ignored) {
+                    }
                 }
             }
         }
@@ -381,14 +438,15 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
     }
 
     @Override
-    public LocalResourceRecord updateResourceAndEnqueueNotification(
-            LocalResourceRecord resource, long expectedVersion) throws Exception {
+    public LocalResourceRecord updateResourceAndEnqueueNotification(LocalResourceRecord resource, long expectedVersion)
+            throws Exception {
         return updateResourceInternal(resource, expectedVersion, true);
     }
 
     private LocalResourceRecord updateResourceInternal(
             LocalResourceRecord resource, long expectedVersion, boolean enqueueNotification) throws Exception {
-        String sql = """
+        String sql =
+                """
                 UPDATE clever_local_resource SET uri=?,uri_hash=?,name=?,description=?,mime_type=?,content=?,extension_metadata_json=?,tags_json=?,
                 enabled=?,visibility=?,team_id=?,owner_id=?,updated_at=?,version=version+1 WHERE id=? AND version=?
                 """;
@@ -399,19 +457,35 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
                 LocalResourceRecord previous = enqueueNotification ? lockResource(c, resource.id()) : null;
                 ScopeVersion current = previous == null
                         ? lockScopeVersion(c, "clever_local_resource", resource.id())
-                        : new ScopeVersion(previous.version(), previous.visibility(), previous.teamId(), previous.ownerId());
+                        : new ScopeVersion(
+                                previous.version(), previous.visibility(), previous.teamId(), previous.ownerId());
                 requireExpectedVersion("resource", resource.id(), expectedVersion, current);
                 validateAssociationScopeMutation(
-                        c, "resource", "Resource", resource.id(), current,
-                        resource.visibility(), resource.teamId(), resource.ownerId());
+                        c,
+                        "resource",
+                        "Resource",
+                        resource.id(),
+                        current,
+                        resource.visibility(),
+                        resource.teamId(),
+                        resource.ownerId());
                 try (PreparedStatement ps = c.prepareStatement(sql)) {
                     int i = 1;
-                    ps.setString(i++, resource.uri()); ps.setString(i++, StableKeyHash.sha256(resource.uri()));
-                    ps.setString(i++, resource.name()); ps.setString(i++, resource.description()); ps.setString(i++, resource.mimeType());
-                    ps.setString(i++, resource.content()); ps.setString(i++, json(resource.extensionMetadata()));
-                    ps.setString(i++, resource.tags() == null ? "[]" : json(resource.tags())); ps.setBoolean(i++, resource.enabled());
-                    ps.setString(i++, resource.visibility().wireValue()); ps.setString(i++, resource.teamId()); ps.setString(i++, resource.ownerId());
-                    ps.setLong(i++, resource.updatedAt()); ps.setString(i++, resource.id()); ps.setLong(i, expectedVersion);
+                    ps.setString(i++, resource.uri());
+                    ps.setString(i++, StableKeyHash.sha256(resource.uri()));
+                    ps.setString(i++, resource.name());
+                    ps.setString(i++, resource.description());
+                    ps.setString(i++, resource.mimeType());
+                    ps.setString(i++, resource.content());
+                    ps.setString(i++, json(resource.extensionMetadata()));
+                    ps.setString(i++, resource.tags() == null ? "[]" : json(resource.tags()));
+                    ps.setBoolean(i++, resource.enabled());
+                    ps.setString(i++, resource.visibility().wireValue());
+                    ps.setString(i++, resource.teamId());
+                    ps.setString(i++, resource.ownerId());
+                    ps.setLong(i++, resource.updatedAt());
+                    ps.setString(i++, resource.id());
+                    ps.setLong(i, expectedVersion);
                     if (ps.executeUpdate() != 1) throw versionConflict("resource", resource.id(), expectedVersion);
                 }
                 if (enqueueNotification) {
@@ -421,11 +495,18 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
                 }
                 c.commit();
             } catch (Exception e) {
-                try { c.rollback(); } catch (SQLException rollback) { e.addSuppressed(rollback); }
+                try {
+                    c.rollback();
+                } catch (SQLException rollback) {
+                    e.addSuppressed(rollback);
+                }
                 throw e;
             } finally {
                 if (originalAutoCommit) {
-                    try { c.setAutoCommit(true); } catch (SQLException ignored) { }
+                    try {
+                        c.setAutoCommit(true);
+                    } catch (SQLException ignored) {
+                    }
                 }
             }
         }
@@ -456,8 +537,8 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
                 if (hasServerAssociation(c, "resource", resource.id())) {
                     throw new IllegalStateException("Resource is associated with a Virtual Server");
                 }
-                try (PreparedStatement ps = c.prepareStatement(
-                        "DELETE FROM clever_local_resource WHERE id=? AND version=?")) {
+                try (PreparedStatement ps =
+                        c.prepareStatement("DELETE FROM clever_local_resource WHERE id=? AND version=?")) {
                     ps.setString(1, resource.id());
                     ps.setLong(2, resource.version());
                     if (ps.executeUpdate() != 1) {
@@ -469,11 +550,18 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
                 c.commit();
                 return true;
             } catch (Exception e) {
-                try { c.rollback(); } catch (SQLException rollback) { e.addSuppressed(rollback); }
+                try {
+                    c.rollback();
+                } catch (SQLException rollback) {
+                    e.addSuppressed(rollback);
+                }
                 throw e;
             } finally {
                 if (originalAutoCommit) {
-                    try { c.setAutoCommit(true); } catch (SQLException ignored) { }
+                    try {
+                        c.setAutoCommit(true);
+                    } catch (SQLException ignored) {
+                    }
                 }
             }
         }
@@ -481,19 +569,24 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
 
     @Override
     public List<LocalPromptRecord> listPrompts(boolean includeInactive) throws Exception {
-        String sql = "SELECT * FROM clever_local_prompt" + (includeInactive ? "" : " WHERE enabled=TRUE") + " ORDER BY name,id";
-        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(sql); ResultSet rs = ps.executeQuery()) {
+        String sql = "SELECT * FROM clever_local_prompt" + (includeInactive ? "" : " WHERE enabled=TRUE")
+                + " ORDER BY name,id";
+        try (Connection c = dataSource.getConnection();
+                PreparedStatement ps = c.prepareStatement(sql);
+                ResultSet rs = ps.executeQuery()) {
             ArrayList<LocalPromptRecord> result = new ArrayList<>();
             while (rs.next()) result.add(readPrompt(rs));
             return List.copyOf(result);
         }
     }
 
-    @Override public Optional<LocalPromptRecord> getPrompt(String id) throws Exception {
+    @Override
+    public Optional<LocalPromptRecord> getPrompt(String id) throws Exception {
         return onePrompt("SELECT * FROM clever_local_prompt WHERE id=?", id, null);
     }
 
-    @Override public Optional<LocalPromptRecord> findPromptByName(String name) throws Exception {
+    @Override
+    public Optional<LocalPromptRecord> findPromptByName(String name) throws Exception {
         return onePrompt("SELECT * FROM clever_local_prompt WHERE name_hash=?", StableKeyHash.sha256(name), name);
     }
 
@@ -504,12 +597,14 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
 
     @Override
     public LocalPromptRecord createPrompt(LocalPromptRecord prompt) throws Exception {
-        String sql = """
+        String sql =
+                """
                 INSERT INTO clever_local_prompt
                 (id,name,name_hash,display_name,description,template,arguments_json,tags_json,enabled,visibility,
                  team_id,owner_id,created_at,updated_at,version) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 """;
-        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
+        try (Connection c = dataSource.getConnection();
+                PreparedStatement ps = c.prepareStatement(sql)) {
             bindPrompt(ps, prompt, 1);
             ps.executeUpdate();
         }
@@ -518,7 +613,8 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
 
     @Override
     public LocalPromptRecord createPromptAndEnqueueNotification(LocalPromptRecord prompt) throws Exception {
-        String sql = """
+        String sql =
+                """
                 INSERT INTO clever_local_prompt
                 (id,name,name_hash,display_name,description,template,arguments_json,tags_json,enabled,visibility,
                  team_id,owner_id,created_at,updated_at,version) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
@@ -534,11 +630,18 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
                 enqueuePromptInvalidation(c, prompt, associatedServerIds(c, "prompt", prompt.id()));
                 c.commit();
             } catch (Exception e) {
-                try { c.rollback(); } catch (SQLException rollback) { e.addSuppressed(rollback); }
+                try {
+                    c.rollback();
+                } catch (SQLException rollback) {
+                    e.addSuppressed(rollback);
+                }
                 throw e;
             } finally {
                 if (originalAutoCommit) {
-                    try { c.setAutoCommit(true); } catch (SQLException ignored) { }
+                    try {
+                        c.setAutoCommit(true);
+                    } catch (SQLException ignored) {
+                    }
                 }
             }
         }
@@ -558,7 +661,8 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
 
     private LocalPromptRecord updatePromptInternal(
             LocalPromptRecord prompt, long expectedVersion, boolean enqueueNotification) throws Exception {
-        String sql = """
+        String sql =
+                """
                 UPDATE clever_local_prompt SET name=?,name_hash=?,display_name=?,description=?,template=?,arguments_json=?,
                 tags_json=?,enabled=?,visibility=?,team_id=?,owner_id=?,updated_at=?,version=version+1 WHERE id=? AND version=?
                 """;
@@ -569,18 +673,34 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
                 LocalPromptRecord previous = enqueueNotification ? lockPrompt(c, prompt.id()) : null;
                 ScopeVersion current = previous == null
                         ? lockScopeVersion(c, "clever_local_prompt", prompt.id())
-                        : new ScopeVersion(previous.version(), previous.visibility(), previous.teamId(), previous.ownerId());
+                        : new ScopeVersion(
+                                previous.version(), previous.visibility(), previous.teamId(), previous.ownerId());
                 requireExpectedVersion("prompt", prompt.id(), expectedVersion, current);
                 validateAssociationScopeMutation(
-                        c, "prompt", "Prompt", prompt.id(), current,
-                        prompt.visibility(), prompt.teamId(), prompt.ownerId());
+                        c,
+                        "prompt",
+                        "Prompt",
+                        prompt.id(),
+                        current,
+                        prompt.visibility(),
+                        prompt.teamId(),
+                        prompt.ownerId());
                 try (PreparedStatement ps = c.prepareStatement(sql)) {
                     int i = 1;
-                    ps.setString(i++, prompt.name()); ps.setString(i++, StableKeyHash.sha256(prompt.name()));
-                    ps.setString(i++, prompt.displayName()); ps.setString(i++, prompt.description()); ps.setString(i++, prompt.template());
-                    ps.setString(i++, prompt.arguments() == null ? "[]" : json(prompt.arguments())); ps.setString(i++, prompt.tags() == null ? "[]" : json(prompt.tags())); ps.setBoolean(i++, prompt.enabled());
-                    ps.setString(i++, prompt.visibility().wireValue()); ps.setString(i++, prompt.teamId()); ps.setString(i++, prompt.ownerId());
-                    ps.setLong(i++, prompt.updatedAt()); ps.setString(i++, prompt.id()); ps.setLong(i, expectedVersion);
+                    ps.setString(i++, prompt.name());
+                    ps.setString(i++, StableKeyHash.sha256(prompt.name()));
+                    ps.setString(i++, prompt.displayName());
+                    ps.setString(i++, prompt.description());
+                    ps.setString(i++, prompt.template());
+                    ps.setString(i++, prompt.arguments() == null ? "[]" : json(prompt.arguments()));
+                    ps.setString(i++, prompt.tags() == null ? "[]" : json(prompt.tags()));
+                    ps.setBoolean(i++, prompt.enabled());
+                    ps.setString(i++, prompt.visibility().wireValue());
+                    ps.setString(i++, prompt.teamId());
+                    ps.setString(i++, prompt.ownerId());
+                    ps.setLong(i++, prompt.updatedAt());
+                    ps.setString(i++, prompt.id());
+                    ps.setLong(i, expectedVersion);
                     if (ps.executeUpdate() != 1) throw versionConflict("prompt", prompt.id(), expectedVersion);
                 }
                 if (enqueueNotification) {
@@ -590,11 +710,18 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
                 }
                 c.commit();
             } catch (Exception e) {
-                try { c.rollback(); } catch (SQLException rollback) { e.addSuppressed(rollback); }
+                try {
+                    c.rollback();
+                } catch (SQLException rollback) {
+                    e.addSuppressed(rollback);
+                }
                 throw e;
             } finally {
                 if (originalAutoCommit) {
-                    try { c.setAutoCommit(true); } catch (SQLException ignored) { }
+                    try {
+                        c.setAutoCommit(true);
+                    } catch (SQLException ignored) {
+                    }
                 }
             }
         }
@@ -625,8 +752,8 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
                 if (hasServerAssociation(c, "prompt", prompt.id())) {
                     throw new IllegalStateException("Prompt is associated with a Virtual Server");
                 }
-                try (PreparedStatement ps = c.prepareStatement(
-                        "DELETE FROM clever_local_prompt WHERE id=? AND version=?")) {
+                try (PreparedStatement ps =
+                        c.prepareStatement("DELETE FROM clever_local_prompt WHERE id=? AND version=?")) {
                     ps.setString(1, prompt.id());
                     ps.setLong(2, prompt.version());
                     if (ps.executeUpdate() != 1) {
@@ -638,11 +765,18 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
                 c.commit();
                 return true;
             } catch (Exception e) {
-                try { c.rollback(); } catch (SQLException rollback) { e.addSuppressed(rollback); }
+                try {
+                    c.rollback();
+                } catch (SQLException rollback) {
+                    e.addSuppressed(rollback);
+                }
                 throw e;
             } finally {
                 if (originalAutoCommit) {
-                    try { c.setAutoCommit(true); } catch (SQLException ignored) { }
+                    try {
+                        c.setAutoCommit(true);
+                    } catch (SQLException ignored) {
+                    }
                 }
             }
         }
@@ -664,8 +798,7 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
         }
     }
 
-    private static void requireExpectedVersion(
-            String type, String id, long expectedVersion, ScopeVersion current) {
+    private static void requireExpectedVersion(String type, String id, long expectedVersion, ScopeVersion current) {
         if (current == null || current.version() != expectedVersion) {
             throw versionConflict(type, id, expectedVersion);
         }
@@ -679,14 +812,16 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
             ScopeVersion current,
             Visibility targetVisibility,
             String targetTeamId,
-            String targetOwnerId) throws Exception {
+            String targetOwnerId)
+            throws Exception {
         if (current.visibility() == targetVisibility
                 && Objects.equals(current.teamId(), targetTeamId)
                 && Objects.equals(current.ownerId(), targetOwnerId)) {
             return;
         }
 
-        try (PreparedStatement ps = c.prepareStatement("""
+        try (PreparedStatement ps = c.prepareStatement(
+                """
                 SELECT s.id,s.visibility,s.team_id,s.owner_id
                 FROM clever_server_entity e
                 JOIN clever_server s ON s.id=e.server_id
@@ -702,11 +837,15 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
                     String serverTeamId = rs.getString("team_id");
                     String serverOwnerId = rs.getString("owner_id");
                     if (!audienceContainedAfterMutation(
-                            c, serverVisibility, serverTeamId, serverOwnerId,
-                            targetVisibility, targetTeamId, targetOwnerId)) {
-                        throw new IllegalStateException(
-                                displayType + " scope mutation would invalidate Virtual Server association: "
-                                        + serverId);
+                            c,
+                            serverVisibility,
+                            serverTeamId,
+                            serverOwnerId,
+                            targetVisibility,
+                            targetTeamId,
+                            targetOwnerId)) {
+                        throw new IllegalStateException(displayType
+                                + " scope mutation would invalidate Virtual Server association: " + serverId);
                     }
                 }
             }
@@ -720,16 +859,21 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
             String serverOwnerId,
             Visibility childVisibility,
             String childTeamId,
-            String childOwnerId) throws Exception {
+            String childOwnerId)
+            throws Exception {
         return ServerAssociationPolicy.audienceContained(
-                serverVisibility, serverTeamId, serverOwnerId,
-                childVisibility, childTeamId, childOwnerId,
+                serverVisibility,
+                serverTeamId,
+                serverOwnerId,
+                childVisibility,
+                childTeamId,
+                childOwnerId,
                 (teamId, userId) -> lockTeamMembership(c, teamId, userId));
     }
 
     private static boolean lockTeamMembership(Connection c, String teamId, String userId) throws SQLException {
-        try (PreparedStatement ps = c.prepareStatement(
-                "SELECT 1 FROM clever_team_member WHERE team_id=? AND user_id=? FOR UPDATE")) {
+        try (PreparedStatement ps =
+                c.prepareStatement("SELECT 1 FROM clever_team_member WHERE team_id=? AND user_id=? FOR UPDATE")) {
             ps.setString(1, teamId);
             ps.setString(2, userId);
             try (ResultSet rs = ps.executeQuery()) {
@@ -757,8 +901,7 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
     }
 
     private static LocalPromptRecord lockPrompt(Connection c, String id) throws Exception {
-        try (PreparedStatement ps = c.prepareStatement(
-                "SELECT * FROM clever_local_prompt WHERE id=? FOR UPDATE")) {
+        try (PreparedStatement ps = c.prepareStatement("SELECT * FROM clever_local_prompt WHERE id=? FOR UPDATE")) {
             ps.setString(1, id);
             try (ResultSet rs = ps.executeQuery()) {
                 return rs.next() ? readPrompt(rs) : null;
@@ -767,8 +910,7 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
     }
 
     private static LocalResourceRecord lockResource(Connection c, String id) throws Exception {
-        try (PreparedStatement ps = c.prepareStatement(
-                "SELECT * FROM clever_local_resource WHERE id=? FOR UPDATE")) {
+        try (PreparedStatement ps = c.prepareStatement("SELECT * FROM clever_local_resource WHERE id=? FOR UPDATE")) {
             ps.setString(1, id);
             try (ResultSet rs = ps.executeQuery()) {
                 return rs.next() ? readResource(rs) : null;
@@ -777,8 +919,7 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
     }
 
     private LocalToolRecord lockTool(Connection c, String id) throws Exception {
-        try (PreparedStatement ps = c.prepareStatement(
-                "SELECT * FROM clever_local_tool WHERE id=? FOR UPDATE")) {
+        try (PreparedStatement ps = c.prepareStatement("SELECT * FROM clever_local_tool WHERE id=? FOR UPDATE")) {
             ps.setString(1, id);
             try (ResultSet rs = ps.executeQuery()) {
                 return rs.next() ? readTool(rs) : null;
@@ -789,9 +930,8 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
     private static Set<String> associatedServerIds(Connection c, String entityType, String entityId)
             throws SQLException {
         LinkedHashSet<String> result = new LinkedHashSet<>();
-        try (PreparedStatement ps = c.prepareStatement(
-                "SELECT server_id FROM clever_server_entity "
-                        + "WHERE entity_type=? AND entity_id=? ORDER BY server_id")) {
+        try (PreparedStatement ps = c.prepareStatement("SELECT server_id FROM clever_server_entity "
+                + "WHERE entity_type=? AND entity_id=? ORDER BY server_id")) {
             ps.setString(1, entityType);
             ps.setString(2, entityId);
             try (ResultSet rs = ps.executeQuery()) {
@@ -802,35 +942,69 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
     }
 
     private void enqueueToolInvalidation(Connection c, LocalToolRecord tool, Set<String> serverIds) throws Exception {
-        JdbcNotificationJournal.enqueueOutbox(c, secretCipher, new NotificationEventDraft(
-                NotificationEventType.TOOLS_LIST_CHANGED,
-                NotificationEventType.TOOLS_LIST_CHANGED.defaultPermission(),
-                tool.visibility(), tool.teamId(), tool.ownerId(),
-                null, null, tool.id(), tool.name(), serverIds, null, System.currentTimeMillis()));
+        JdbcNotificationJournal.enqueueOutbox(
+                c,
+                secretCipher,
+                new NotificationEventDraft(
+                        NotificationEventType.TOOLS_LIST_CHANGED,
+                        NotificationEventType.TOOLS_LIST_CHANGED.defaultPermission(),
+                        tool.visibility(),
+                        tool.teamId(),
+                        tool.ownerId(),
+                        null,
+                        null,
+                        tool.id(),
+                        tool.name(),
+                        serverIds,
+                        null,
+                        System.currentTimeMillis()));
     }
 
-    private void enqueueResourceInvalidation(
-            Connection c, LocalResourceRecord resource, Set<String> serverIds) throws Exception {
-        JdbcNotificationJournal.enqueueOutbox(c, secretCipher, new NotificationEventDraft(
-                NotificationEventType.RESOURCES_LIST_CHANGED,
-                NotificationEventType.RESOURCES_LIST_CHANGED.defaultPermission(),
-                resource.visibility(), resource.teamId(), resource.ownerId(),
-                null, null, resource.id(), resource.uri(), serverIds, null, System.currentTimeMillis()));
+    private void enqueueResourceInvalidation(Connection c, LocalResourceRecord resource, Set<String> serverIds)
+            throws Exception {
+        JdbcNotificationJournal.enqueueOutbox(
+                c,
+                secretCipher,
+                new NotificationEventDraft(
+                        NotificationEventType.RESOURCES_LIST_CHANGED,
+                        NotificationEventType.RESOURCES_LIST_CHANGED.defaultPermission(),
+                        resource.visibility(),
+                        resource.teamId(),
+                        resource.ownerId(),
+                        null,
+                        null,
+                        resource.id(),
+                        resource.uri(),
+                        serverIds,
+                        null,
+                        System.currentTimeMillis()));
     }
 
-    private void enqueuePromptInvalidation(
-            Connection c, LocalPromptRecord prompt, Set<String> serverIds) throws Exception {
-        JdbcNotificationJournal.enqueueOutbox(c, secretCipher, new NotificationEventDraft(
-                NotificationEventType.PROMPTS_LIST_CHANGED,
-                NotificationEventType.PROMPTS_LIST_CHANGED.defaultPermission(),
-                prompt.visibility(), prompt.teamId(), prompt.ownerId(),
-                null, null, prompt.id(), prompt.name(), serverIds, null, System.currentTimeMillis()));
+    private void enqueuePromptInvalidation(Connection c, LocalPromptRecord prompt, Set<String> serverIds)
+            throws Exception {
+        JdbcNotificationJournal.enqueueOutbox(
+                c,
+                secretCipher,
+                new NotificationEventDraft(
+                        NotificationEventType.PROMPTS_LIST_CHANGED,
+                        NotificationEventType.PROMPTS_LIST_CHANGED.defaultPermission(),
+                        prompt.visibility(),
+                        prompt.teamId(),
+                        prompt.ownerId(),
+                        null,
+                        null,
+                        prompt.id(),
+                        prompt.name(),
+                        serverIds,
+                        null,
+                        System.currentTimeMillis()));
     }
 
     private record ScopeVersion(long version, Visibility visibility, String teamId, String ownerId) {}
 
     private Optional<LocalToolRecord> oneTool(String sql, String argument, String exactName) throws Exception {
-        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
+        try (Connection c = dataSource.getConnection();
+                PreparedStatement ps = c.prepareStatement(sql)) {
             ps.setString(1, argument);
             try (ResultSet rs = ps.executeQuery()) {
                 if (!rs.next()) return Optional.empty();
@@ -841,7 +1015,8 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
     }
 
     private Optional<LocalResourceRecord> oneResource(String sql, String argument, String exactUri) throws Exception {
-        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
+        try (Connection c = dataSource.getConnection();
+                PreparedStatement ps = c.prepareStatement(sql)) {
             ps.setString(1, argument);
             try (ResultSet rs = ps.executeQuery()) {
                 if (!rs.next()) return Optional.empty();
@@ -852,7 +1027,8 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
     }
 
     private Optional<LocalPromptRecord> onePrompt(String sql, String argument, String exactName) throws Exception {
-        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
+        try (Connection c = dataSource.getConnection();
+                PreparedStatement ps = c.prepareStatement(sql)) {
             ps.setString(1, argument);
             try (ResultSet rs = ps.executeQuery()) {
                 if (!rs.next()) return Optional.empty();
@@ -870,7 +1046,8 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
             try {
                 if (originalAutoCommit) c.setAutoCommit(false);
                 Long currentVersion = lockCurrentVersion(c, table, id);
-                if (currentVersion == null || (expectedVersion != null && currentVersion.longValue() != expectedVersion)) {
+                if (currentVersion == null
+                        || (expectedVersion != null && currentVersion.longValue() != expectedVersion)) {
                     c.rollback();
                     return false;
                 }
@@ -884,23 +1061,30 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
                     ps.setString(1, id);
                     if (expectedVersion != null) ps.setLong(2, expectedVersion);
                     boolean deleted = ps.executeUpdate() == 1;
-                    if (deleted) c.commit(); else c.rollback();
+                    if (deleted) c.commit();
+                    else c.rollback();
                     return deleted;
                 }
             } catch (Exception e) {
-                try { c.rollback(); } catch (SQLException rollback) { e.addSuppressed(rollback); }
+                try {
+                    c.rollback();
+                } catch (SQLException rollback) {
+                    e.addSuppressed(rollback);
+                }
                 throw e;
             } finally {
                 if (originalAutoCommit) {
-                    try { c.setAutoCommit(true); } catch (SQLException ignored) { }
+                    try {
+                        c.setAutoCommit(true);
+                    } catch (SQLException ignored) {
+                    }
                 }
             }
         }
     }
 
     private static Long lockCurrentVersion(Connection c, String table, String id) throws SQLException {
-        try (PreparedStatement ps = c.prepareStatement(
-                "SELECT version FROM " + table + " WHERE id=? FOR UPDATE")) {
+        try (PreparedStatement ps = c.prepareStatement("SELECT version FROM " + table + " WHERE id=? FOR UPDATE")) {
             ps.setString(1, id);
             try (ResultSet rs = ps.executeQuery()) {
                 return rs.next() ? rs.getLong(1) : null;
@@ -909,8 +1093,8 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
     }
 
     private static boolean hasServerAssociation(Connection c, String entityType, String id) throws SQLException {
-        try (PreparedStatement ps = c.prepareStatement(
-                "SELECT 1 FROM clever_server_entity WHERE entity_type=? AND entity_id=?")) {
+        try (PreparedStatement ps =
+                c.prepareStatement("SELECT 1 FROM clever_server_entity WHERE entity_type=? AND entity_id=?")) {
             ps.setString(1, entityType);
             ps.setString(2, id);
             try (ResultSet rs = ps.executeQuery()) {
@@ -920,83 +1104,166 @@ public final class JdbcLocalCatalogStore implements LocalCatalogStore, LocalCata
     }
 
     private int bindToolMutable(PreparedStatement ps, LocalToolRecord tool, int i) throws Exception {
-        ps.setString(i++, tool.name()); ps.setString(i++, StableKeyHash.sha256(tool.name()));
-        ps.setString(i++, tool.displayName()); ps.setString(i++, tool.url()); ps.setString(i++, tool.requestType());
-        ps.setString(i++, tool.description()); ps.setString(i++, encryptedJson(tool.headers()));
+        ps.setString(i++, tool.name());
+        ps.setString(i++, StableKeyHash.sha256(tool.name()));
+        ps.setString(i++, tool.displayName());
+        ps.setString(i++, tool.url());
+        ps.setString(i++, tool.requestType());
+        ps.setString(i++, tool.description());
+        ps.setString(i++, encryptedJson(tool.headers()));
         ps.setString(i++, tool.inputSchema() == null ? "{}" : json(tool.inputSchema()));
         ps.setString(i++, json(tool.outputSchema()));
-        ps.setString(i++, json(tool.annotations())); ps.setString(i++, json(tool.extensionMetadata()));
+        ps.setString(i++, json(tool.annotations()));
+        ps.setString(i++, json(tool.extensionMetadata()));
         ps.setString(i++, tool.jsonPathFilter());
         ps.setString(i++, tool.tags() == null ? "[]" : json(tool.tags()));
-        ps.setString(i++, tool.authType()); ps.setString(i++, encryptedJson(tool.authConfig()));
-        if (tool.rateLimit() == null) ps.setNull(i++, java.sql.Types.INTEGER); else ps.setInt(i++, tool.rateLimit());
-        if (tool.timeoutMs() == null) ps.setNull(i++, java.sql.Types.BIGINT); else ps.setLong(i++, tool.timeoutMs());
-        ps.setString(i++, tool.baseUrl()); ps.setString(i++, tool.pathTemplate());
-        ps.setString(i++, json(tool.queryMapping())); ps.setString(i++, json(tool.headerMapping()));
-        ps.setString(i++, json(tool.cookieMapping())); ps.setString(i++, tool.bodyMode());
-        ps.setString(i++, tool.bodyArgument()); ps.setString(i++, tool.bodyContentType());
-        ps.setBoolean(i++, tool.exposePassthrough()); ps.setString(i++, json(tool.allowlist()));
-        ps.setString(i++, json(tool.pluginChainPre())); ps.setString(i++, json(tool.pluginChainPost()));
-        ps.setBoolean(i++, tool.enabled()); ps.setString(i++, tool.visibility().wireValue()); ps.setString(i++, tool.teamId());
+        ps.setString(i++, tool.authType());
+        ps.setString(i++, encryptedJson(tool.authConfig()));
+        if (tool.rateLimit() == null) ps.setNull(i++, java.sql.Types.INTEGER);
+        else ps.setInt(i++, tool.rateLimit());
+        if (tool.timeoutMs() == null) ps.setNull(i++, java.sql.Types.BIGINT);
+        else ps.setLong(i++, tool.timeoutMs());
+        ps.setString(i++, tool.baseUrl());
+        ps.setString(i++, tool.pathTemplate());
+        ps.setString(i++, json(tool.queryMapping()));
+        ps.setString(i++, json(tool.headerMapping()));
+        ps.setString(i++, json(tool.cookieMapping()));
+        ps.setString(i++, tool.bodyMode());
+        ps.setString(i++, tool.bodyArgument());
+        ps.setString(i++, tool.bodyContentType());
+        ps.setBoolean(i++, tool.exposePassthrough());
+        ps.setString(i++, json(tool.allowlist()));
+        ps.setString(i++, json(tool.pluginChainPre()));
+        ps.setString(i++, json(tool.pluginChainPost()));
+        ps.setBoolean(i++, tool.enabled());
+        ps.setString(i++, tool.visibility().wireValue());
+        ps.setString(i++, tool.teamId());
         ps.setString(i++, tool.ownerId());
         return i;
     }
 
     private void bindResource(PreparedStatement ps, LocalResourceRecord resource, int i) throws Exception {
-        ps.setString(i++, resource.id()); ps.setString(i++, resource.uri()); ps.setString(i++, StableKeyHash.sha256(resource.uri()));
-        ps.setString(i++, resource.name()); ps.setString(i++, resource.description()); ps.setString(i++, resource.mimeType());
-        ps.setString(i++, resource.content()); ps.setString(i++, json(resource.extensionMetadata()));
-        ps.setString(i++, resource.tags() == null ? "[]" : json(resource.tags())); ps.setBoolean(i++, resource.enabled());
-        ps.setString(i++, resource.visibility().wireValue()); ps.setString(i++, resource.teamId()); ps.setString(i++, resource.ownerId());
-        ps.setLong(i++, resource.createdAt()); ps.setLong(i++, resource.updatedAt()); ps.setLong(i, resource.version());
+        ps.setString(i++, resource.id());
+        ps.setString(i++, resource.uri());
+        ps.setString(i++, StableKeyHash.sha256(resource.uri()));
+        ps.setString(i++, resource.name());
+        ps.setString(i++, resource.description());
+        ps.setString(i++, resource.mimeType());
+        ps.setString(i++, resource.content());
+        ps.setString(i++, json(resource.extensionMetadata()));
+        ps.setString(i++, resource.tags() == null ? "[]" : json(resource.tags()));
+        ps.setBoolean(i++, resource.enabled());
+        ps.setString(i++, resource.visibility().wireValue());
+        ps.setString(i++, resource.teamId());
+        ps.setString(i++, resource.ownerId());
+        ps.setLong(i++, resource.createdAt());
+        ps.setLong(i++, resource.updatedAt());
+        ps.setLong(i, resource.version());
     }
 
     private void bindPrompt(PreparedStatement ps, LocalPromptRecord prompt, int i) throws Exception {
-        ps.setString(i++, prompt.id()); ps.setString(i++, prompt.name()); ps.setString(i++, StableKeyHash.sha256(prompt.name()));
-        ps.setString(i++, prompt.displayName()); ps.setString(i++, prompt.description()); ps.setString(i++, prompt.template());
-        ps.setString(i++, prompt.arguments() == null ? "[]" : json(prompt.arguments())); ps.setString(i++, prompt.tags() == null ? "[]" : json(prompt.tags())); ps.setBoolean(i++, prompt.enabled());
-        ps.setString(i++, prompt.visibility().wireValue()); ps.setString(i++, prompt.teamId()); ps.setString(i++, prompt.ownerId());
-        ps.setLong(i++, prompt.createdAt()); ps.setLong(i++, prompt.updatedAt()); ps.setLong(i, prompt.version());
+        ps.setString(i++, prompt.id());
+        ps.setString(i++, prompt.name());
+        ps.setString(i++, StableKeyHash.sha256(prompt.name()));
+        ps.setString(i++, prompt.displayName());
+        ps.setString(i++, prompt.description());
+        ps.setString(i++, prompt.template());
+        ps.setString(i++, prompt.arguments() == null ? "[]" : json(prompt.arguments()));
+        ps.setString(i++, prompt.tags() == null ? "[]" : json(prompt.tags()));
+        ps.setBoolean(i++, prompt.enabled());
+        ps.setString(i++, prompt.visibility().wireValue());
+        ps.setString(i++, prompt.teamId());
+        ps.setString(i++, prompt.ownerId());
+        ps.setLong(i++, prompt.createdAt());
+        ps.setLong(i++, prompt.updatedAt());
+        ps.setLong(i, prompt.version());
     }
 
     private LocalToolRecord readTool(ResultSet rs) throws Exception {
-        return new LocalToolRecord(rs.getString("id"), rs.getString("name"), rs.getString("display_name"),
-                rs.getString("url"), rs.getString("request_type"), rs.getString("description"),
-                decryptedJson(rs.getString("headers_enc")), parseJson(rs.getString("input_schema")),
-                parseJson(rs.getString("output_schema")), parseJson(rs.getString("annotations_json")),
-                parseJson(rs.getString("extension_metadata_json")), rs.getString("jsonpath_filter"), parseJson(rs.getString("tags_json")), rs.getString("auth_type"),
-                decryptedJson(rs.getString("auth_config_enc")), nullableInt(rs, "rate_limit"), nullableLong(rs, "timeout_ms"),
-                rs.getString("base_url"), rs.getString("path_template"), parseJson(rs.getString("query_mapping_json")),
-                parseJson(rs.getString("header_mapping_json")), parseJson(rs.getString("cookie_mapping_json")),
-                rs.getString("body_mode"), rs.getString("body_argument"), rs.getString("body_content_type"),
+        return new LocalToolRecord(
+                rs.getString("id"),
+                rs.getString("name"),
+                rs.getString("display_name"),
+                rs.getString("url"),
+                rs.getString("request_type"),
+                rs.getString("description"),
+                decryptedJson(rs.getString("headers_enc")),
+                parseJson(rs.getString("input_schema")),
+                parseJson(rs.getString("output_schema")),
+                parseJson(rs.getString("annotations_json")),
+                parseJson(rs.getString("extension_metadata_json")),
+                rs.getString("jsonpath_filter"),
+                parseJson(rs.getString("tags_json")),
+                rs.getString("auth_type"),
+                decryptedJson(rs.getString("auth_config_enc")),
+                nullableInt(rs, "rate_limit"),
+                nullableLong(rs, "timeout_ms"),
+                rs.getString("base_url"),
+                rs.getString("path_template"),
+                parseJson(rs.getString("query_mapping_json")),
+                parseJson(rs.getString("header_mapping_json")),
+                parseJson(rs.getString("cookie_mapping_json")),
+                rs.getString("body_mode"),
+                rs.getString("body_argument"),
+                rs.getString("body_content_type"),
                 rs.getBoolean("expose_passthrough"),
-                parseJson(rs.getString("allowlist_json")), parseJson(rs.getString("plugin_chain_pre_json")),
+                parseJson(rs.getString("allowlist_json")),
+                parseJson(rs.getString("plugin_chain_pre_json")),
                 parseJson(rs.getString("plugin_chain_post_json")),
-                rs.getBoolean("enabled"), Visibility.parse(rs.getString("visibility")), rs.getString("team_id"),
-                rs.getString("owner_id"), rs.getLong("created_at"), rs.getLong("updated_at"), rs.getLong("version"));
+                rs.getBoolean("enabled"),
+                Visibility.parse(rs.getString("visibility")),
+                rs.getString("team_id"),
+                rs.getString("owner_id"),
+                rs.getLong("created_at"),
+                rs.getLong("updated_at"),
+                rs.getLong("version"));
     }
 
     private static LocalResourceRecord readResource(ResultSet rs) throws Exception {
-        return new LocalResourceRecord(rs.getString("id"), rs.getString("uri"), rs.getString("name"),
-                rs.getString("description"), rs.getString("mime_type"), rs.getString("content"),
-                parseJson(rs.getString("extension_metadata_json")), parseJson(rs.getString("tags_json")),
-                rs.getBoolean("enabled"), Visibility.parse(rs.getString("visibility")), rs.getString("team_id"), rs.getString("owner_id"),
-                rs.getLong("created_at"), rs.getLong("updated_at"), rs.getLong("version"));
+        return new LocalResourceRecord(
+                rs.getString("id"),
+                rs.getString("uri"),
+                rs.getString("name"),
+                rs.getString("description"),
+                rs.getString("mime_type"),
+                rs.getString("content"),
+                parseJson(rs.getString("extension_metadata_json")),
+                parseJson(rs.getString("tags_json")),
+                rs.getBoolean("enabled"),
+                Visibility.parse(rs.getString("visibility")),
+                rs.getString("team_id"),
+                rs.getString("owner_id"),
+                rs.getLong("created_at"),
+                rs.getLong("updated_at"),
+                rs.getLong("version"));
     }
 
     private static LocalPromptRecord readPrompt(ResultSet rs) throws Exception {
-        return new LocalPromptRecord(rs.getString("id"), rs.getString("name"), rs.getString("display_name"),
-                rs.getString("description"), rs.getString("template"), parseJson(rs.getString("arguments_json")),
-                parseJson(rs.getString("tags_json")), rs.getBoolean("enabled"), Visibility.parse(rs.getString("visibility")),
-                rs.getString("team_id"), rs.getString("owner_id"), rs.getLong("created_at"), rs.getLong("updated_at"), rs.getLong("version"));
+        return new LocalPromptRecord(
+                rs.getString("id"),
+                rs.getString("name"),
+                rs.getString("display_name"),
+                rs.getString("description"),
+                rs.getString("template"),
+                parseJson(rs.getString("arguments_json")),
+                parseJson(rs.getString("tags_json")),
+                rs.getBoolean("enabled"),
+                Visibility.parse(rs.getString("visibility")),
+                rs.getString("team_id"),
+                rs.getString("owner_id"),
+                rs.getLong("created_at"),
+                rs.getLong("updated_at"),
+                rs.getLong("version"));
     }
 
     private static Integer nullableInt(ResultSet rs, String column) throws SQLException {
-        int value = rs.getInt(column); return rs.wasNull() ? null : value;
+        int value = rs.getInt(column);
+        return rs.wasNull() ? null : value;
     }
 
     private static Long nullableLong(ResultSet rs, String column) throws SQLException {
-        long value = rs.getLong(column); return rs.wasNull() ? null : value;
+        long value = rs.getLong(column);
+        return rs.wasNull() ? null : value;
     }
 
     private String encryptedJson(JsonNode node) throws Exception {

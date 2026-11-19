@@ -1,21 +1,23 @@
 package icu.funkye.clever.mcp;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
-
 import com.fasterxml.jackson.databind.ObjectMapper;
 import icu.funkye.clever.routing.GatewayRequest;
+import org.junit.jupiter.api.Test;
+
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class McpBatchRejectionTest {
     private static final ObjectMapper JSON = new ObjectMapper();
 
     @Test
     void modernStreamableHttpRejectsJsonRpcBatchBeforeRoutingHeaderValidation() {
-        String body = """
+        String body =
+                """
                 [
                   {"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}},
                   {"jsonrpc":"2.0","id":2,"method":"ping","params":{}}
@@ -35,7 +37,8 @@ class McpBatchRejectionTest {
 
     @Test
     void rejectsASecondRootJsonValueBeforeRoutingHeaderValidation() {
-        String body = """
+        String body =
+                """
                 {"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}
                 {"jsonrpc":"2.0","id":2,"method":"ping","params":{}}
                 """;
@@ -45,7 +48,8 @@ class McpBatchRejectionTest {
 
     @Test
     void rejectsDuplicateRootFieldsBeforeRoutingHeaderValidation() {
-        String body = """
+        String body =
+                """
                 {"jsonrpc":"2.0","id":1,"method":"tools/list","method":"tools/call","params":{}}
                 """;
 
@@ -54,7 +58,8 @@ class McpBatchRejectionTest {
 
     @Test
     void rejectsDuplicateNestedSecurityMetadataBeforeRoutingHeaderValidation() {
-        String body = """
+        String body =
+                """
                 {
                   "jsonrpc":"2.0",
                   "id":1,
@@ -74,17 +79,23 @@ class McpBatchRejectionTest {
 
     @Test
     void trailingJsonWhitespaceRemainsValid() throws Exception {
-        String body = """
+        String body =
+                """
                 {"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}
 
-                   
+
                 """;
-        GatewayRequest request = new GatewayRequest("POST", "/mcp", null, Map.of(
-                "content-type", List.of("application/json"),
-                "accept", List.of("application/json, text/event-stream"),
-                "mcp-protocol-version", List.of("2026-07-28"),
-                "mcp-method", List.of("tools/list")),
-                body.getBytes(StandardCharsets.UTF_8), null);
+        GatewayRequest request = new GatewayRequest(
+                "POST",
+                "/mcp",
+                null,
+                Map.of(
+                        "content-type", List.of("application/json"),
+                        "accept", List.of("application/json, text/event-stream"),
+                        "mcp-protocol-version", List.of("2026-07-28"),
+                        "mcp-method", List.of("tools/list")),
+                body.getBytes(StandardCharsets.UTF_8),
+                null);
 
         assertThat(validator().validate(request).method()).isEqualTo("tools/list");
     }
@@ -105,9 +116,14 @@ class McpBatchRejectionTest {
     }
 
     private static GatewayRequest minimalRequest(String body) {
-        return new GatewayRequest("POST", "/mcp", null, Map.of(
-                "content-type", List.of("application/json"),
-                "accept", List.of("application/json, text/event-stream")),
-                body.getBytes(StandardCharsets.UTF_8), null);
+        return new GatewayRequest(
+                "POST",
+                "/mcp",
+                null,
+                Map.of(
+                        "content-type", List.of("application/json"),
+                        "accept", List.of("application/json, text/event-stream")),
+                body.getBytes(StandardCharsets.UTF_8),
+                null);
     }
 }

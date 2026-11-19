@@ -1,17 +1,17 @@
 package icu.funkye.clever.mcpapps;
 
-import static org.assertj.core.api.Assertions.assertThat;
-
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.auth.Principal;
+import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.servers.ServerRecord;
 import icu.funkye.clever.servers.ServerStore;
-import icu.funkye.clever.registry.Visibility;
+import org.junit.jupiter.api.Test;
+
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -20,7 +20,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
 
 class AppBridgeUnlistedResourceTest {
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -33,8 +34,8 @@ class AppBridgeUnlistedResourceTest {
         InMemorySessionStore store = new InMemorySessionStore();
         AppBridgeSessionService sessions = new AppBridgeSessionService(policy, store, Duration.ofMinutes(15));
         UnlistedScopedService scoped = new UnlistedScopedService();
-        AppBridgeApi api = new AppBridgeApi(TestAuthFactory.unauthenticatedOnly(), serverStore(), policy,
-                sessions, ignored -> scoped, () -> NOW);
+        AppBridgeApi api = new AppBridgeApi(
+                TestAuthFactory.unauthenticatedOnly(), serverStore(), policy, sessions, ignored -> scoped, () -> NOW);
         Principal principal = Principal.bootstrap();
 
         GatewayResponse created = api.createAuthorized(createRequest(principal));
@@ -44,7 +45,9 @@ class AppBridgeUnlistedResourceTest {
         assertThat(scoped.readCalls).isEqualTo(1);
         assertThat(scoped.validateCalls).isZero();
 
-        GatewayResponse initialize = api.rpcAuthorized(rpc(appId, principal,
+        GatewayResponse initialize = api.rpcAuthorized(rpc(
+                appId,
+                principal,
                 "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ui/initialize\",\"params\":{"
                         + "\"protocolVersion\":\"2026-01-26\","
                         + "\"appInfo\":{\"name\":\"view\",\"version\":\"1\"},"
@@ -53,13 +56,13 @@ class AppBridgeUnlistedResourceTest {
         assertThat(JSON.readTree(initialize.body()).has("result")).isTrue();
         assertThat(store.state(appId)).isEqualTo(AppBridgeLifecycleState.INITIALIZE_READY);
 
-        GatewayResponse initialized = api.rpcAuthorized(rpc(appId, principal,
-                "{\"jsonrpc\":\"2.0\",\"method\":\"ui/notifications/initialized\",\"params\":{}}"));
+        GatewayResponse initialized = api.rpcAuthorized(rpc(
+                appId, principal, "{\"jsonrpc\":\"2.0\",\"method\":\"ui/notifications/initialized\",\"params\":{}}"));
         assertThat(initialized.status()).isEqualTo(202);
         assertThat(store.state(appId)).isEqualTo(AppBridgeLifecycleState.INITIALIZED);
 
-        GatewayResponse ping = api.rpcAuthorized(rpc(appId, principal,
-                "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\",\"params\":{}}"));
+        GatewayResponse ping = api.rpcAuthorized(
+                rpc(appId, principal, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\",\"params\":{}}"));
         assertThat(ping.status()).isEqualTo(200);
         assertThat(JSON.readTree(ping.body()).path("result").isObject()).isTrue();
 
@@ -70,28 +73,71 @@ class AppBridgeUnlistedResourceTest {
 
     private static GatewayRequest createRequest(Principal principal) {
         String body = "{\"resourceUri\":\"" + URI + "\",\"serverId\":\"server-1\"}";
-        return new GatewayRequest("POST", "/appbridge/sessions", null,
-                Map.of("Mcp-Session-Id", List.of("host-1")), body.getBytes(StandardCharsets.UTF_8),
-                new InetSocketAddress("127.0.0.1", 1234)).withPrincipal(principal);
+        return new GatewayRequest(
+                        "POST",
+                        "/appbridge/sessions",
+                        null,
+                        Map.of("Mcp-Session-Id", List.of("host-1")),
+                        body.getBytes(StandardCharsets.UTF_8),
+                        new InetSocketAddress("127.0.0.1", 1234))
+                .withPrincipal(principal);
     }
 
     private static GatewayRequest rpc(String appId, Principal principal, String body) {
-        return new GatewayRequest("POST", "/appbridge/sessions/" + appId + "/rpc", null,
-                Map.of("Mcp-Session-Id", List.of("host-1")), body.getBytes(StandardCharsets.UTF_8),
-                new InetSocketAddress("127.0.0.1", 1234), Map.of("id", appId)).withPrincipal(principal);
+        return new GatewayRequest(
+                        "POST",
+                        "/appbridge/sessions/" + appId + "/rpc",
+                        null,
+                        Map.of("Mcp-Session-Id", List.of("host-1")),
+                        body.getBytes(StandardCharsets.UTF_8),
+                        new InetSocketAddress("127.0.0.1", 1234),
+                        Map.of("id", appId))
+                .withPrincipal(principal);
     }
 
     private static ServerStore serverStore() {
-        ServerRecord server = new ServerRecord("server-1", "app-server", null, null, List.of(), true,
-                Visibility.PUBLIC, null, "bootstrap", Set.of("tool-1"), Set.of(), Set.of(), Set.of(), 1, 1, 1);
+        ServerRecord server = new ServerRecord(
+                "server-1",
+                "app-server",
+                null,
+                null,
+                List.of(),
+                true,
+                Visibility.PUBLIC,
+                null,
+                "bootstrap",
+                Set.of("tool-1"),
+                Set.of(),
+                Set.of(),
+                Set.of(),
+                1,
+                1,
+                1);
         return new ServerStore() {
-            @Override public List<ServerRecord> list() { return List.of(server); }
-            @Override public Optional<ServerRecord> get(String id) {
+            @Override
+            public List<ServerRecord> list() {
+                return List.of(server);
+            }
+
+            @Override
+            public Optional<ServerRecord> get(String id) {
                 return server.id().equals(id) ? Optional.of(server) : Optional.empty();
             }
-            @Override public ServerRecord create(ServerRecord value) { throw new UnsupportedOperationException(); }
-            @Override public ServerRecord update(ServerRecord value) { throw new UnsupportedOperationException(); }
-            @Override public boolean delete(String id) { return false; }
+
+            @Override
+            public ServerRecord create(ServerRecord value) {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
+            public ServerRecord update(ServerRecord value) {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
+            public boolean delete(String id) {
+                return false;
+            }
         };
     }
 
@@ -152,18 +198,24 @@ class AppBridgeUnlistedResourceTest {
         public synchronized Optional<AppBridgeSession> findActive(
                 String id, String principalSubject, String mcpSessionId, long now) {
             AppBridgeSession session = values.get(id);
-            if (session == null || session.expiresAt() <= now
+            if (session == null
+                    || session.expiresAt() <= now
                     || !session.principalSubject().equals(principalSubject)
                     || !session.mcpSessionId().equals(mcpSessionId)) return Optional.empty();
             return Optional.of(session);
         }
 
         @Override
-        public synchronized boolean transitionLifecycle(String id, String principalSubject, String mcpSessionId,
-                                                        AppBridgeLifecycleState expected,
-                                                        AppBridgeLifecycleState target, long now) {
+        public synchronized boolean transitionLifecycle(
+                String id,
+                String principalSubject,
+                String mcpSessionId,
+                AppBridgeLifecycleState expected,
+                AppBridgeLifecycleState target,
+                long now) {
             AppBridgeSession session = values.get(id);
-            if (session == null || session.expiresAt() <= now
+            if (session == null
+                    || session.expiresAt() <= now
                     || !session.principalSubject().equals(principalSubject)
                     || !session.mcpSessionId().equals(mcpSessionId)
                     || session.lifecycleState() != expected) return false;
@@ -176,7 +228,14 @@ class AppBridgeUnlistedResourceTest {
             return session == null ? null : session.lifecycleState();
         }
 
-        @Override public boolean deleteOwned(String id, String principalSubject) { return false; }
-        @Override public int deleteExpired(long now, int limit) { return 0; }
+        @Override
+        public boolean deleteOwned(String id, String principalSubject) {
+            return false;
+        }
+
+        @Override
+        public int deleteExpired(long now, int limit) {
+            return 0;
+        }
     }
 }

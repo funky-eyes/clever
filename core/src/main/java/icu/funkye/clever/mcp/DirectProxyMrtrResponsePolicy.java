@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import icu.funkye.clever.tasks.TaskStatusFingerprint;
+
 import java.util.Iterator;
 import java.util.Map;
 
@@ -28,14 +29,17 @@ public final class DirectProxyMrtrResponsePolicy {
      * continuation rejects unknown IDs instead of silently swallowing them:
      * the caller must not smuggle unissued results into a trusted upstream.
      */
-    public static ObjectNode requireBoundResponses(
-            JsonNode issuedRequests, JsonNode suppliedResponses) throws McpServiceException {
-        if (issuedRequests == null || !issuedRequests.isObject() || issuedRequests.isEmpty()
+    public static ObjectNode requireBoundResponses(JsonNode issuedRequests, JsonNode suppliedResponses)
+            throws McpServiceException {
+        if (issuedRequests == null
+                || !issuedRequests.isObject()
+                || issuedRequests.isEmpty()
                 || issuedRequests.size() > MAX_PENDING_REQUESTS) {
-            throw new McpServiceException(-32603,
-                    "The upstream interactive request set is unavailable or exceeds its budget");
+            throw new McpServiceException(
+                    -32603, "The upstream interactive request set is unavailable or exceeds its budget");
         }
-        if (suppliedResponses == null || !suppliedResponses.isObject()
+        if (suppliedResponses == null
+                || !suppliedResponses.isObject()
                 || suppliedResponses.isEmpty()
                 || suppliedResponses.size() > MAX_PENDING_REQUESTS
                 || suppliedResponses.size() > issuedRequests.size()) {
@@ -51,8 +55,7 @@ public final class DirectProxyMrtrResponsePolicy {
         }
         // Checks each bare response against its *issued* roots/list,
         // elicitation/create, or sampling/createMessage contract.
-        ObjectNode filtered = McpResultSemantics.filterTaskInputResponses(
-                issuedRequests, suppliedResponses);
+        ObjectNode filtered = McpResultSemantics.filterTaskInputResponses(issuedRequests, suppliedResponses);
         if (filtered.size() != suppliedResponses.size()) throw invalidRetry();
         return filtered;
     }
@@ -62,8 +65,8 @@ public final class DirectProxyMrtrResponsePolicy {
      * declarations from the initial call. Otherwise a previously authorized
      * input request might be returned to a now narrower client session.
      */
-    public static void requireClientCapabilities(
-            JsonNode retryParams, JsonNode issuedRequests) throws McpServiceException {
+    public static void requireClientCapabilities(JsonNode retryParams, JsonNode issuedRequests)
+            throws McpServiceException {
         if (issuedRequests == null || !issuedRequests.isObject()) {
             throw new McpServiceException(-32603, "Upstream interactive requests are unavailable");
         }
@@ -84,13 +87,13 @@ public final class DirectProxyMrtrResponsePolicy {
             throw new McpServiceException(-32602, "Interactive Tool arguments must be an object");
         }
         ObjectNode root = JsonNodeFactory.instance.objectNode();
-        root.set("boundArguments", arguments == null || arguments.isNull()
-                ? JsonNodeFactory.instance.objectNode() : arguments.deepCopy());
+        root.set(
+                "boundArguments",
+                arguments == null || arguments.isNull() ? JsonNodeFactory.instance.objectNode() : arguments.deepCopy());
         return TaskStatusFingerprint.of(root);
     }
 
     private static McpServiceException invalidRetry() {
-        return new McpServiceException(-32602,
-                "Interactive inputResponses do not match the outstanding requests");
+        return new McpServiceException(-32602, "Interactive inputResponses do not match the outstanding requests");
     }
 }

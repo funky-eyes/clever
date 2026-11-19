@@ -23,9 +23,9 @@ import icu.funkye.clever.plugins.PluginExecutionException;
 import icu.funkye.clever.plugins.PluginPipeline;
 import icu.funkye.clever.plugins.ToolPreviewOutputBudget;
 import icu.funkye.clever.plugins.ToolPreviewSafeHeaders;
-import icu.funkye.clever.registry.GatewayPreviewMetadata;
 import icu.funkye.clever.registry.GatewayDirectProxySelector;
 import icu.funkye.clever.registry.GatewayMode;
+import icu.funkye.clever.registry.GatewayPreviewMetadata;
 import icu.funkye.clever.registry.RegistryStore;
 import icu.funkye.clever.registry.ToolRecord;
 import icu.funkye.clever.routing.GatewayRequest;
@@ -33,6 +33,7 @@ import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.routing.Router;
 import icu.funkye.clever.servers.ServerRecord;
 import icu.funkye.clever.servers.ServerStore;
+
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStreamReader;
@@ -61,8 +62,8 @@ public final class LocalToolPreviewApi {
             .with(JsonParser.Feature.STRICT_DUPLICATE_DETECTION);
     private static final BoundedJsonSchemaValidator VALIDATOR = new BoundedJsonSchemaValidator();
     private static final int MAX_PREVIEW_BODY_BYTES = 8 * 1024 * 1024;
-    private static final List<String> ANNOTATION_HINTS = List.of(
-            "readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint");
+    private static final List<String> ANNOTATION_HINTS =
+            List.of("readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint");
 
     private final LocalCatalogStore catalog;
     private final RegistryStore registry;
@@ -80,24 +81,46 @@ public final class LocalToolPreviewApi {
     }
 
     /** Preserve unscoped preview construction for existing callers. */
-    public LocalToolPreviewApi(LocalCatalogStore catalog, RegistryStore registry,
-                               AuthService auth, McpAppsPolicy mcpApps, boolean enabled) {
+    public LocalToolPreviewApi(
+            LocalCatalogStore catalog,
+            RegistryStore registry,
+            AuthService auth,
+            McpAppsPolicy mcpApps,
+            boolean enabled) {
         this(catalog, registry, null, auth, mcpApps, enabled);
     }
 
-    public LocalToolPreviewApi(LocalCatalogStore catalog, RegistryStore registry, ServerStore servers,
-                               AuthService auth, McpAppsPolicy mcpApps, boolean enabled) {
+    public LocalToolPreviewApi(
+            LocalCatalogStore catalog,
+            RegistryStore registry,
+            ServerStore servers,
+            AuthService auth,
+            McpAppsPolicy mcpApps,
+            boolean enabled) {
         this(catalog, registry, servers, auth, mcpApps, enabled, PluginPipeline.disabled());
     }
 
-    public LocalToolPreviewApi(LocalCatalogStore catalog, RegistryStore registry, ServerStore servers,
-                               AuthService auth, McpAppsPolicy mcpApps, boolean enabled, PluginPipeline plugins) {
+    public LocalToolPreviewApi(
+            LocalCatalogStore catalog,
+            RegistryStore registry,
+            ServerStore servers,
+            AuthService auth,
+            McpAppsPolicy mcpApps,
+            boolean enabled,
+            PluginPipeline plugins) {
         this(catalog, registry, servers, auth, mcpApps, enabled, plugins, null, null);
     }
 
-    public LocalToolPreviewApi(LocalCatalogStore catalog, RegistryStore registry, ServerStore servers,
-                               AuthService auth, McpAppsPolicy mcpApps, boolean enabled, PluginPipeline plugins,
-                               A2AAgentStore a2aAgents, GrpcMcpToolProvider grpcTools) {
+    public LocalToolPreviewApi(
+            LocalCatalogStore catalog,
+            RegistryStore registry,
+            ServerStore servers,
+            AuthService auth,
+            McpAppsPolicy mcpApps,
+            boolean enabled,
+            PluginPipeline plugins,
+            A2AAgentStore a2aAgents,
+            GrpcMcpToolProvider grpcTools) {
         this.catalog = Objects.requireNonNull(catalog, "catalog");
         this.registry = registry;
         this.servers = servers;
@@ -114,30 +137,44 @@ public final class LocalToolPreviewApi {
         return fromSystem(catalog, null, null, auth, new McpAppsPolicy(false));
     }
 
-    public static LocalToolPreviewApi fromSystem(LocalCatalogStore catalog, RegistryStore registry,
-                                                 AuthService auth, McpAppsPolicy mcpApps) {
+    public static LocalToolPreviewApi fromSystem(
+            LocalCatalogStore catalog, RegistryStore registry, AuthService auth, McpAppsPolicy mcpApps) {
         return fromSystem(catalog, registry, null, auth, mcpApps);
     }
 
-    public static LocalToolPreviewApi fromSystem(LocalCatalogStore catalog, RegistryStore registry,
-                                                 ServerStore servers, AuthService auth, McpAppsPolicy mcpApps) {
+    public static LocalToolPreviewApi fromSystem(
+            LocalCatalogStore catalog,
+            RegistryStore registry,
+            ServerStore servers,
+            AuthService auth,
+            McpAppsPolicy mcpApps) {
         return fromSystem(catalog, registry, servers, auth, mcpApps, PluginPipeline.disabled());
     }
 
-    public static LocalToolPreviewApi fromSystem(LocalCatalogStore catalog, RegistryStore registry,
-                                                 ServerStore servers, AuthService auth, McpAppsPolicy mcpApps,
-                                                 PluginPipeline plugins) {
+    public static LocalToolPreviewApi fromSystem(
+            LocalCatalogStore catalog,
+            RegistryStore registry,
+            ServerStore servers,
+            AuthService auth,
+            McpAppsPolicy mcpApps,
+            PluginPipeline plugins) {
         return fromSystem(catalog, registry, servers, auth, mcpApps, plugins, null, null);
     }
 
-    public static LocalToolPreviewApi fromSystem(LocalCatalogStore catalog, RegistryStore registry,
-                                                 ServerStore servers, AuthService auth, McpAppsPolicy mcpApps,
-                                                 PluginPipeline plugins, A2AAgentStore a2aAgents,
-                                                 GrpcMcpToolProvider grpcTools) {
-        String raw = System.getenv("CLEVER_TOOL_PREVIEW_ENABLED");
-        if (raw == null || raw.isBlank()) raw = System.getenv("MCPGATEWAY_TOOL_PREVIEW_ENABLED");
-        return new LocalToolPreviewApi(catalog, registry, servers, auth, mcpApps,
-                "true".equalsIgnoreCase(raw), plugins, a2aAgents, grpcTools);
+    public static LocalToolPreviewApi fromSystem(
+            LocalCatalogStore catalog,
+            RegistryStore registry,
+            ServerStore servers,
+            AuthService auth,
+            McpAppsPolicy mcpApps,
+            PluginPipeline plugins,
+            A2AAgentStore a2aAgents,
+            GrpcMcpToolProvider grpcTools) {
+        String raw = icu.funkye.clever.config.RuntimeSettings.getenv("CLEVER_TOOL_PREVIEW_ENABLED");
+        if (raw == null || raw.isBlank())
+            raw = icu.funkye.clever.config.RuntimeSettings.getenv("MCPGATEWAY_TOOL_PREVIEW_ENABLED");
+        return new LocalToolPreviewApi(
+                catalog, registry, servers, auth, mcpApps, "true".equalsIgnoreCase(raw), plugins, a2aAgents, grpcTools);
     }
 
     public void register(Router router) {
@@ -172,13 +209,14 @@ public final class LocalToolPreviewApi {
             if (serverId != null) {
                 if (servers == null) return error(404, "Server not found");
                 scope = servers.get(serverId).orElse(null);
-                if (scope == null || !scope.enabled()
+                if (scope == null
+                        || !scope.enabled()
                         || !AccessPolicy.canSee(principal, scope.visibility(), scope.teamId(), scope.ownerId())
                         || !workloadAllowsServer(principal, scope.id())) {
                     return error(404, "Server not found");
                 }
-                if (!PermissionPolicy.can(principal, "servers.use",
-                        scope.visibility(), scope.teamId(), scope.ownerId())) {
+                if (!PermissionPolicy.can(
+                        principal, "servers.use", scope.visibility(), scope.teamId(), scope.ownerId())) {
                     return error(403, "Missing permission for Server scope");
                 }
             }
@@ -202,15 +240,22 @@ public final class LocalToolPreviewApi {
 
             PreviewTarget tool = candidates.getFirst();
             ObjectNode suppliedArguments = arguments(request);
-            String activeTeamId = scope != null && scope.teamId() != null && !scope.teamId().isBlank()
-                    ? scope.teamId() : tool.teamId();
+            String activeTeamId =
+                    scope != null && scope.teamId() != null && !scope.teamId().isBlank()
+                            ? scope.teamId()
+                            : tool.teamId();
             PluginPipeline.ToolPreviewResult preview = plugins.previewTool(
-                    name, suppliedArguments, principal, scope == null ? null : scope.id(), "model", activeTeamId,
+                    name,
+                    suppliedArguments,
+                    principal,
+                    scope == null ? null : scope.id(),
+                    "model",
+                    activeTeamId,
                     ToolPreviewSafeHeaders.fromRequest(request));
             JsonNode effectiveArguments = preview.arguments();
             ToolPreviewOutputBudget.check(effectiveArguments);
-            JsonNode inputSchema = tool.inputSchema() == null
-                    ? JSON.createObjectNode().put("type", "object") : tool.inputSchema();
+            JsonNode inputSchema =
+                    tool.inputSchema() == null ? JSON.createObjectNode().put("type", "object") : tool.inputSchema();
             // Preview plugins cannot bypass the registered Tool's schema.
             BoundedJsonSchemaValidator.Validation result = VALIDATOR.validate(inputSchema, effectiveArguments);
             ObjectNode response = JSON.createObjectNode();
@@ -224,7 +269,8 @@ public final class LocalToolPreviewApi {
             else target.put("gatewayName", tool.gatewayName());
             ObjectNode annotations = response.putObject("annotations");
             for (String hint : ANNOTATION_HINTS) {
-                JsonNode value = tool.annotations() == null ? null : tool.annotations().get(hint);
+                JsonNode value =
+                        tool.annotations() == null ? null : tool.annotations().get(hint);
                 if (value != null && value.isBoolean()) annotations.put(hint, value.booleanValue());
                 else annotations.putNull(hint);
             }
@@ -235,8 +281,10 @@ public final class LocalToolPreviewApi {
             // for plugins that additionally implement ToolPreviewSafePlugin.
             // Inform the caller of active policies that were not simulated.
             for (String pluginName : preview.skippedLiveHooks()) {
-                warnings.addObject().put("code", "unsafe_hook_skipped")
-                        .put("hook", "tool_pre_invoke").put("plugin", pluginName);
+                warnings.addObject()
+                        .put("code", "unsafe_hook_skipped")
+                        .put("hook", "tool_pre_invoke")
+                        .put("plugin", pluginName);
             }
             if (!result.valid()) {
                 if (result.violations().isEmpty()) {
@@ -245,15 +293,18 @@ public final class LocalToolPreviewApi {
                     for (BoundedJsonSchemaValidator.Violation violation :
                             result.violations().stream().limit(16).toList()) {
                         // Expose schema locations and keywords, not user values.
-                        warnings.addObject().put("code", "invalid_arguments")
-                                .put("path", violation.path()).put("keyword", violation.keyword());
+                        warnings.addObject()
+                                .put("code", "invalid_arguments")
+                                .put("path", violation.path())
+                                .put("keyword", violation.keyword());
                     }
                 }
             }
             // Jackson serializes directly into a capped UTF-8 output stream:
             // response.toString() would allocate an unbounded intermediate.
-            return GatewayResponse.of(200, "application/json; charset=utf-8",
-                    ToolPreviewOutputBudget.encodeResponse(response)).withNoStore();
+            return GatewayResponse.of(
+                            200, "application/json; charset=utf-8", ToolPreviewOutputBudget.encodeResponse(response))
+                    .withNoStore();
         } catch (ToolPreviewOutputBudget.Exceeded tooLarge) {
             return error(413, "Tool preview exceeds output size or complexity limit");
         } catch (IllegalArgumentException | IOException invalid) {
@@ -268,16 +319,17 @@ public final class LocalToolPreviewApi {
     }
 
     static boolean workloadAllowsServer(Principal principal, String serverId) {
-        return principal.workloadIdentity() == null || principal.workloadIdentity().allowsServer(serverId);
+        return principal.workloadIdentity() == null
+                || principal.workloadIdentity().allowsServer(serverId);
     }
 
     private List<PreviewTarget> resolve(String name, Principal principal, ServerRecord scope) throws Exception {
         List<PreviewTarget> matches = new ArrayList<>();
         LocalToolRecord local = catalog.findToolByName(name).orElse(null);
-        if (local != null && local.enabled()
+        if (local != null
+                && local.enabled()
                 && (scope == null || scope.toolIds().contains(local.id()))
-                && PermissionPolicy.can(principal, "tools.preview",
-                        local.visibility(), local.teamId(), local.ownerId())
+                && PermissionPolicy.can(principal, "tools.preview", local.visibility(), local.teamId(), local.ownerId())
                 && (!mcpApps.enabled() || mcpApps.modelVisible(local.extensionMetadata()))) {
             matches.add(new PreviewTarget("local", null, local.inputSchema(), local.annotations(), local.teamId()));
         }
@@ -292,41 +344,55 @@ public final class LocalToolPreviewApi {
             // field is read or decrypted on the JDBC preview path.
             Map<String, Optional<GatewayPreviewMetadata>> checkedGateways = new LinkedHashMap<>();
             for (ToolRecord remote : registry.findToolsByName(name)) {
-                if (!remote.enabled() || remote.gatewayId() == null || remote.gatewayId().isBlank()
+                if (!remote.enabled()
+                        || remote.gatewayId() == null
+                        || remote.gatewayId().isBlank()
                         || (scope != null && !scope.toolIds().contains(remote.id()))
-                        || !PermissionPolicy.can(principal, "tools.preview",
-                                remote.visibility(), remote.teamId(), remote.ownerId())) continue;
-                JsonNode descriptorExtension = remote.descriptor() != null && remote.descriptor().isObject()
-                        ? remote.descriptor().get("extensionMetadata") : null;
-                if (mcpApps.enabled() && !mcpApps.modelVisible(
-                        McpAppsMetadataNormalizer.normalize(descriptorExtension, remote.meta()))) continue;
+                        || !PermissionPolicy.can(
+                                principal, "tools.preview", remote.visibility(), remote.teamId(), remote.ownerId()))
+                    continue;
+                JsonNode descriptorExtension =
+                        remote.descriptor() != null && remote.descriptor().isObject()
+                                ? remote.descriptor().get("extensionMetadata")
+                                : null;
+                if (mcpApps.enabled()
+                        && !mcpApps.modelVisible(
+                                McpAppsMetadataNormalizer.normalize(descriptorExtension, remote.meta()))) continue;
                 Optional<GatewayPreviewMetadata> gateway = checkedGateways.get(remote.gatewayId());
                 if (gateway == null) {
                     gateway = registry.getGatewayPreviewMetadata(remote.gatewayId())
                             .filter(GatewayPreviewMetadata::enabled)
                             .filter(value -> value.mode() == GatewayMode.CATALOG)
-                            .filter(candidate -> PermissionPolicy.can(principal, "tools.preview",
-                                    candidate.visibility(), candidate.teamId(), candidate.ownerId()));
+                            .filter(candidate -> PermissionPolicy.can(
+                                    principal,
+                                    "tools.preview",
+                                    candidate.visibility(),
+                                    candidate.teamId(),
+                                    candidate.ownerId()));
                     checkedGateways.put(remote.gatewayId(), gateway);
                 }
                 if (gateway.isEmpty()) continue;
-                matches.add(new PreviewTarget("federated", gateway.orElseThrow().name(),
-                        remote.inputSchema(), remote.annotations(), remote.teamId()));
+                matches.add(new PreviewTarget(
+                        "federated",
+                        gateway.orElseThrow().name(),
+                        remote.inputSchema(),
+                        remote.annotations(),
+                        remote.teamId()));
             }
         }
         // A2A is exposed as a generated MCP Tool named a2a_{agentName}.
         // Reuse the live MCP descriptor rather than duplicating its schema.
         if (a2aAgents != null && name.startsWith("a2a_") && principal.hasPermission("a2a.read")) {
-            A2AAgentRecord agent = a2aAgents.findByName(name.substring("a2a_".length())).orElse(null);
-            if (agent != null && agent.enabled()
+            A2AAgentRecord agent =
+                    a2aAgents.findByName(name.substring("a2a_".length())).orElse(null);
+            if (agent != null
+                    && agent.enabled()
                     && (scope == null || scope.a2aAgentIds().contains(agent.id()))
-                    && PermissionPolicy.can(principal, "a2a.read",
-                            agent.visibility(), agent.teamId(), agent.ownerId())
-                    && PermissionPolicy.can(principal, "tools.preview",
-                            agent.visibility(), agent.teamId(), agent.ownerId())) {
+                    && PermissionPolicy.can(principal, "a2a.read", agent.visibility(), agent.teamId(), agent.ownerId())
+                    && PermissionPolicy.can(
+                            principal, "tools.preview", agent.visibility(), agent.teamId(), agent.ownerId())) {
                 ObjectNode definition = A2AMcpToolDescriptor.describe(agent);
-                matches.add(new PreviewTarget("a2a", null, definition.path("inputSchema"),
-                        null, agent.teamId()));
+                matches.add(new PreviewTarget("a2a", null, definition.path("inputSchema"), null, agent.teamId()));
             }
         }
 
@@ -337,21 +403,21 @@ public final class LocalToolPreviewApi {
             // Target only Service name prefixes and, for virtual Server routes,
             // only the associated Service IDs. Never materialize unrelated
             // Reflection snapshots merely to preview a single Tool.
-            for (GrpcMcpToolProvider.Binding binding : grpcTools.findForPreview(
-                    name, principal, scope == null ? null : scope.grpcServiceIds())) {
+            for (GrpcMcpToolProvider.Binding binding :
+                    grpcTools.findForPreview(name, principal, scope == null ? null : scope.grpcServiceIds())) {
                 GrpcServiceRecord service = binding.service();
-                if (!PermissionPolicy.can(principal, "tools.preview",
-                        service.visibility(), service.teamId(), service.ownerId())) continue;
+                if (!PermissionPolicy.can(
+                        principal, "tools.preview", service.visibility(), service.teamId(), service.ownerId()))
+                    continue;
                 ObjectNode definition = grpcTools.toolJson(binding);
-                matches.add(new PreviewTarget("grpc", null,
-                        definition.path("inputSchema"), null, service.teamId()));
+                matches.add(new PreviewTarget("grpc", null, definition.path("inputSchema"), null, service.teamId()));
             }
         }
         return List.copyOf(matches);
     }
 
-    private record PreviewTarget(String kind, String gatewayName, JsonNode inputSchema,
-                                 JsonNode annotations, String teamId) {}
+    private record PreviewTarget(
+            String kind, String gatewayName, JsonNode inputSchema, JsonNode annotations, String teamId) {}
 
     private static ObjectNode arguments(GatewayRequest request) throws IOException {
         byte[] bytes = request.body();
@@ -363,8 +429,10 @@ public final class LocalToolPreviewApi {
         if (types.size() != 1 || !isJsonContentType(types.getFirst())) {
             throw new IllegalArgumentException("Tool preview requires application/json");
         }
-        try (Reader utf8 = new InputStreamReader(new ByteArrayInputStream(bytes),
-                StandardCharsets.UTF_8.newDecoder()
+        try (Reader utf8 = new InputStreamReader(
+                new ByteArrayInputStream(bytes),
+                StandardCharsets.UTF_8
+                        .newDecoder()
                         .onMalformedInput(CodingErrorAction.REPORT)
                         .onUnmappableCharacter(CodingErrorAction.REPORT))) {
             JsonNode parsed = STRICT_REQUEST.readValue(utf8);
@@ -397,7 +465,8 @@ public final class LocalToolPreviewApi {
     }
 
     private static GatewayResponse error(int status, String message) {
-        return GatewayResponse.json(status,
-                JSON.createObjectNode().put("detail", message).toString()).withNoStore();
+        return GatewayResponse.json(
+                        status, JSON.createObjectNode().put("detail", message).toString())
+                .withNoStore();
     }
 }

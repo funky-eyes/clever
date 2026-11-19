@@ -1,13 +1,13 @@
 package icu.funkye.clever.plugins;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
-
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class ToolPreviewOutputBudgetTest {
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -45,15 +45,14 @@ class ToolPreviewOutputBudgetTest {
 
     @Test
     void rejectsLargeStringBeforeCopyAndEscapedUtf8OverflowAtExactByteBoundary() {
-        JsonNode huge = JSON.createObjectNode().put("data",
-                "x".repeat(ToolPreviewOutputBudget.MAX_RESPONSE_BYTES + 1));
+        JsonNode huge = JSON.createObjectNode().put("data", "x".repeat(ToolPreviewOutputBudget.MAX_RESPONSE_BYTES + 1));
         assertThatThrownBy(() -> ToolPreviewOutputBudget.check(huge))
                 .isInstanceOf(ToolPreviewOutputBudget.Exceeded.class);
 
         // Raw character count fits, but JSON-escaped quotes require twice
         // the number of UTF-8 bytes. The writer must enforce the real size.
-        JsonNode escaped = JSON.createObjectNode().put("data", "\"".repeat(
-                ToolPreviewOutputBudget.MAX_RESPONSE_BYTES / 2 + 128));
+        JsonNode escaped =
+                JSON.createObjectNode().put("data", "\"".repeat(ToolPreviewOutputBudget.MAX_RESPONSE_BYTES / 2 + 128));
         ToolPreviewOutputBudget.check(escaped);
         assertThatThrownBy(() -> ToolPreviewOutputBudget.encodeResponse(escaped))
                 .isInstanceOf(ToolPreviewOutputBudget.Exceeded.class);

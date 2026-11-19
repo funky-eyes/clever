@@ -8,5 +8,6 @@ import java.util.List;
  */
 public interface JdbcMigrationModule {
     String id();
+
     List<JdbcMigration> migrations(DatabaseDialect dialect);
 }

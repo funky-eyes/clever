@@ -1,14 +1,15 @@
 package icu.funkye.clever.subscriptions;
 
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import java.util.Objects;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 /**
  * Replica-safe background promotion of transactional notification outbox rows into the ordered journal.
@@ -27,8 +28,7 @@ public final class NotificationOutboxDispatcher implements AutoCloseable {
     private final AtomicLong lastStatusSampleNanos = new AtomicLong(Long.MIN_VALUE);
     private final AtomicLong lastRunCompletedNanos = new AtomicLong();
 
-    public NotificationOutboxDispatcher(
-            NotificationJournal journal, NotificationOutboxDispatcherSettings settings) {
+    public NotificationOutboxDispatcher(NotificationJournal journal, NotificationOutboxDispatcherSettings settings) {
         this(journal, settings, PlatformRuntimeMetrics.disabled());
     }
 
@@ -39,15 +39,17 @@ public final class NotificationOutboxDispatcher implements AutoCloseable {
         this.journal = Objects.requireNonNull(journal, "journal");
         this.settings = Objects.requireNonNull(settings, "settings");
         this.metrics = Objects.requireNonNull(metrics, "metrics");
-        double intervalSeconds = settings.interval().getSeconds()
-                + settings.interval().getNano() / 1_000_000_000.0d;
+        double intervalSeconds =
+                settings.interval().getSeconds() + settings.interval().getNano() / 1_000_000_000.0d;
         this.metrics.notificationOutboxDispatchSettings(
                 settings.batchSize(), settings.maxBatchesPerRun(), intervalSeconds);
         double statusSampleIntervalSeconds = settings.statusSampleInterval().getSeconds()
                 + settings.statusSampleInterval().getNano() / 1_000_000_000.0d;
         this.metrics.notificationOutboxStatusSampleInterval(statusSampleIntervalSeconds);
         this.scheduler = Executors.newSingleThreadScheduledExecutor(task -> Thread.ofPlatform()
-                .daemon(true).name("clever-notification-outbox").unstarted(task));
+                .daemon(true)
+                .name("clever-notification-outbox")
+                .unstarted(task));
     }
 
     public void start() {
@@ -56,7 +58,10 @@ public final class NotificationOutboxDispatcher implements AutoCloseable {
         scheduler.scheduleWithFixedDelay(this::runSafely, 0L, delayNanos, TimeUnit.NANOSECONDS);
         LOG.info(
                 "Notification outbox dispatcher enabled: interval={}, statusSampleInterval={}, batchSize={}, maxBatchesPerRun={}",
-                settings.interval(), settings.statusSampleInterval(), settings.batchSize(), settings.maxBatchesPerRun());
+                settings.interval(),
+                settings.statusSampleInterval(),
+                settings.batchSize(),
+                settings.maxBatchesPerRun());
     }
 
     int runOnce() throws Exception {

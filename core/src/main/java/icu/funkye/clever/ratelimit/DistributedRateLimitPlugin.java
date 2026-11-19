@@ -5,12 +5,13 @@ import icu.funkye.clever.plugins.McpPreRequestContext;
 import icu.funkye.clever.plugins.PluginDecision;
 import icu.funkye.clever.plugins.PluginHook;
 import icu.funkye.clever.plugins.PluginMode;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import java.time.Instant;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.LongSupplier;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 /** Built-in exact JDBC-backed fixed-window limiter shared by every Clever replica. */
 public final class DistributedRateLimitPlugin implements CleverPlugin {
@@ -30,14 +31,45 @@ public final class DistributedRateLimitPlugin implements CleverPlugin {
         this.epochSeconds = java.util.Objects.requireNonNull(epochSeconds, "epochSeconds");
     }
 
-    @Override public String name() { return "builtin-mcp-rate-limit"; }
-    @Override public String kind() { return "builtin.rate_limit"; }
-    @Override public String description() { return "Exact JDBC-backed multi-replica MCP fixed-window rate limit"; }
-    @Override public String version() { return "1"; }
-    @Override public Set<PluginHook> hooks() { return Set.of(PluginHook.MCP_PRE_REQUEST); }
-    @Override public Set<String> tags() { return Set.of("rate-limit", "policy", "distributed"); }
-    @Override public PluginMode mode() { return settings.enabled() ? PluginMode.ENFORCE : PluginMode.DISABLED; }
-    @Override public int priority() { return 10; }
+    @Override
+    public String name() {
+        return "builtin-mcp-rate-limit";
+    }
+
+    @Override
+    public String kind() {
+        return "builtin.rate_limit";
+    }
+
+    @Override
+    public String description() {
+        return "Exact JDBC-backed multi-replica MCP fixed-window rate limit";
+    }
+
+    @Override
+    public String version() {
+        return "1";
+    }
+
+    @Override
+    public Set<PluginHook> hooks() {
+        return Set.of(PluginHook.MCP_PRE_REQUEST);
+    }
+
+    @Override
+    public Set<String> tags() {
+        return Set.of("rate-limit", "policy", "distributed");
+    }
+
+    @Override
+    public PluginMode mode() {
+        return settings.enabled() ? PluginMode.ENFORCE : PluginMode.DISABLED;
+    }
+
+    @Override
+    public int priority() {
+        return 10;
+    }
 
     @Override
     public PluginDecision onMcpPreRequest(McpPreRequestContext context) {
@@ -49,8 +81,8 @@ public final class DistributedRateLimitPlugin implements CleverPlugin {
         long resetAt = Math.addExact(windowStart, windowSeconds);
         RateLimitResult result;
         try {
-            result = store.acquire(settings.policyId(), settings.scopeHash(context),
-                    windowStart, resetAt, settings.requests());
+            result = store.acquire(
+                    settings.policyId(), settings.scopeHash(context), windowStart, resetAt, settings.requests());
         } catch (Exception e) {
             throw new IllegalStateException("MCP rate-limit store unavailable", e);
         }

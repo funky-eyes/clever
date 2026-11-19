@@ -1,20 +1,23 @@
 package icu.funkye.clever.mcp;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
-
 import com.fasterxml.jackson.databind.ObjectMapper;
 import icu.funkye.clever.routing.GatewayRequest;
+import org.junit.jupiter.api.Test;
+
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class McpMediaTypeHeaderSemanticsTest {
     private static final ObjectMapper JSON = new ObjectMapper();
-    private static final byte[] VALID_BODY = ("""
+    private static final byte[] VALID_BODY =
+            ("""
             {"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}
-            """).getBytes(StandardCharsets.UTF_8);
+            """)
+                    .getBytes(StandardCharsets.UTF_8);
 
     @Test
     void repeatedAcceptFieldLinesAreCombinedAsOneHttpListField() throws Exception {
@@ -29,12 +32,10 @@ class McpMediaTypeHeaderSemanticsTest {
 
     @Test
     void duplicateContentTypeIsRejectedInsteadOfChoosingOneValue() {
-        for (List<String> contentTypes : List.of(
-                List.of("application/json", "text/plain"),
-                List.of("application/json", "application/json"))) {
-            GatewayRequest request = request(Map.of(
-                    "content-type", contentTypes,
-                    "accept", List.of("application/json, text/event-stream")));
+        for (List<String> contentTypes :
+                List.of(List.of("application/json", "text/plain"), List.of("application/json", "application/json"))) {
+            GatewayRequest request = request(
+                    Map.of("content-type", contentTypes, "accept", List.of("application/json, text/event-stream")));
 
             assertThatThrownBy(() -> validator().validate(request))
                     .as(contentTypes.toString())
@@ -49,9 +50,8 @@ class McpMediaTypeHeaderSemanticsTest {
 
     @Test
     void combinedContentTypeValueIsRejectedWhileValidJsonParametersRemainAccepted() throws Exception {
-        for (String contentType : List.of(
-                "application/json, text/plain",
-                "application/json; charset=utf-8, text/plain")) {
+        for (String contentType :
+                List.of("application/json, text/plain", "application/json; charset=utf-8, text/plain")) {
             GatewayRequest request = request(Map.of(
                     "content-type", List.of(contentType),
                     "accept", List.of("application/json, text/event-stream")));
@@ -59,18 +59,19 @@ class McpMediaTypeHeaderSemanticsTest {
             assertThatThrownBy(() -> validator().validate(request))
                     .as(contentType)
                     .isInstanceOf(McpProtocolException.class)
-                    .satisfies(error -> assertThat(((McpProtocolException) error).httpStatus()).isEqualTo(415));
+                    .satisfies(error -> assertThat(((McpProtocolException) error).httpStatus())
+                            .isEqualTo(415));
         }
 
-        for (String contentType : List.of(
-                "Application/JSON; charset=utf-8",
-                "application/json; profile=\"a,b;c\"")) {
+        for (String contentType : List.of("Application/JSON; charset=utf-8", "application/json; profile=\"a,b;c\"")) {
             GatewayRequest parameterized = request(Map.of(
                     "content-type", List.of(contentType),
                     "accept", List.of("application/json, text/event-stream"),
                     "mcp-protocol-version", List.of("2026-07-28"),
                     "mcp-method", List.of("tools/list")));
-            assertThat(validator().validate(parameterized).method()).as(contentType).isEqualTo("tools/list");
+            assertThat(validator().validate(parameterized).method())
+                    .as(contentType)
+                    .isEqualTo("tools/list");
         }
     }
 
@@ -90,7 +91,8 @@ class McpMediaTypeHeaderSemanticsTest {
             assertThatThrownBy(() -> validator().validate(request))
                     .as(contentType)
                     .isInstanceOf(McpProtocolException.class)
-                    .satisfies(error -> assertThat(((McpProtocolException) error).httpStatus()).isEqualTo(415));
+                    .satisfies(error -> assertThat(((McpProtocolException) error).httpStatus())
+                            .isEqualTo(415));
         }
     }
 
@@ -142,7 +144,8 @@ class McpMediaTypeHeaderSemanticsTest {
             assertThatThrownBy(() -> validator().validate(request))
                     .as(accept)
                     .isInstanceOf(McpProtocolException.class)
-                    .satisfies(error -> assertThat(((McpProtocolException) error).httpStatus()).isEqualTo(406));
+                    .satisfies(error -> assertThat(((McpProtocolException) error).httpStatus())
+                            .isEqualTo(406));
         }
     }
 
@@ -152,7 +155,9 @@ class McpMediaTypeHeaderSemanticsTest {
                 "application/json; profile=compact, text/event-stream; charset=\"utf-8\"",
                 "*/*;q=0.1, application/json;profile=\"a,b;c\", text/event-stream;q=1",
                 "application/*;q=0.2, application/json, text/event-stream")) {
-            assertThat(validator().validate(validRequest(accept)).method()).as(accept).isEqualTo("tools/list");
+            assertThat(validator().validate(validRequest(accept)).method())
+                    .as(accept)
+                    .isEqualTo("tools/list");
         }
     }
 
@@ -168,14 +173,14 @@ class McpMediaTypeHeaderSemanticsTest {
             assertThatThrownBy(() -> validator().validate(request))
                     .as(accept)
                     .isInstanceOf(McpProtocolException.class)
-                    .satisfies(error -> assertThat(((McpProtocolException) error).httpStatus()).isEqualTo(406));
+                    .satisfies(error -> assertThat(((McpProtocolException) error).httpStatus())
+                            .isEqualTo(406));
         }
     }
 
     @Test
     void quotedParameterTextThatLooksLikeQualityDoesNotChangeActualQuality() throws Exception {
-        GatewayRequest request = validRequest(
-                "application/json;profile=\"a;q=0,b\", text/event-stream;q=1");
+        GatewayRequest request = validRequest("application/json;profile=\"a;q=0,b\", text/event-stream;q=1");
 
         assertThat(validator().validate(request).method()).isEqualTo("tools/list");
     }
@@ -188,7 +193,8 @@ class McpMediaTypeHeaderSemanticsTest {
 
         assertThatThrownBy(() -> validator().validate(request))
                 .isInstanceOf(McpProtocolException.class)
-                .satisfies(error -> assertThat(((McpProtocolException) error).httpStatus()).isEqualTo(406));
+                .satisfies(error ->
+                        assertThat(((McpProtocolException) error).httpStatus()).isEqualTo(406));
     }
 
     private static GatewayRequest validRequest(String accept) {

@@ -1,11 +1,11 @@
 package icu.funkye.clever.grpc;
 
-import static org.assertj.core.api.Assertions.assertThat;
-
 import com.fasterxml.jackson.databind.ObjectMapper;
 import icu.funkye.clever.auth.CredentialType;
 import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.registry.Visibility;
+import org.junit.jupiter.api.Test;
+
 import java.lang.reflect.Proxy;
 import java.util.List;
 import java.util.Map;
@@ -13,7 +13,8 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
-import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
 
 class GrpcMcpToolPreviewLookupTest {
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -24,18 +25,18 @@ class GrpcMcpToolPreviewLookupTest {
         GrpcServiceRecord unrelated = service("billing-id", "billing");
         GrpcMethodDefinition unary = method("Check", false);
         GrpcMethodDefinition streaming = method("Watch", true);
-        AtomicReference<GrpcDiscoverySnapshot> current = new AtomicReference<>(
-                snapshot(health, true, List.of(unary, streaming)));
+        AtomicReference<GrpcDiscoverySnapshot> current =
+                new AtomicReference<>(snapshot(health, true, List.of(unary, streaming)));
 
-        AtomicReference<List<GrpcServiceRecord>> registrations =
-                new AtomicReference<>(List.of(health, unrelated));
+        AtomicReference<List<GrpcServiceRecord>> registrations = new AtomicReference<>(List.of(health, unrelated));
         AtomicInteger listReads = new AtomicInteger();
         AtomicInteger getReads = new AtomicInteger();
         AtomicInteger healthSnapshotReads = new AtomicInteger();
         AtomicInteger unaryCalls = new AtomicInteger();
 
         GrpcServiceStore store = (GrpcServiceStore) Proxy.newProxyInstance(
-                GrpcServiceStore.class.getClassLoader(), new Class<?>[]{GrpcServiceStore.class},
+                GrpcServiceStore.class.getClassLoader(),
+                new Class<?>[] {GrpcServiceStore.class},
                 (proxy, method, args) -> switch (method.getName()) {
                     case "list" -> {
                         listReads.incrementAndGet();
@@ -64,10 +65,10 @@ class GrpcMcpToolPreviewLookupTest {
             throw new AssertionError("Preview invoked a gRPC unary method");
         });
 
-        Principal readOnly = new Principal("readonly", CredentialType.API_TOKEN,
-                Set.of("grpc.read", "tools.preview"), Map.of(), Set.of(), false);
-        Principal previewOnly = new Principal("preview", CredentialType.API_TOKEN,
-                Set.of("tools.preview"), Map.of(), Set.of(), false);
+        Principal readOnly = new Principal(
+                "readonly", CredentialType.API_TOKEN, Set.of("grpc.read", "tools.preview"), Map.of(), Set.of(), false);
+        Principal previewOnly =
+                new Principal("preview", CredentialType.API_TOKEN, Set.of("tools.preview"), Map.of(), Set.of(), false);
         String name = GrpcMcpToolProvider.toolName(health, unary);
         String streamingName = GrpcMcpToolProvider.toolName(health, streaming);
 
@@ -78,7 +79,8 @@ class GrpcMcpToolPreviewLookupTest {
         assertThat(getReads).hasValue(0);
         assertThat(healthSnapshotReads).hasValue(0);
 
-        assertThat(provider.findForPreview(name, readOnly, Set.of(unrelated.id()))).isEmpty();
+        assertThat(provider.findForPreview(name, readOnly, Set.of(unrelated.id())))
+                .isEmpty();
         assertThat(listReads).hasValue(0);
         assertThat(getReads).hasValue(1);
         assertThat(healthSnapshotReads).hasValue(0);
@@ -99,8 +101,8 @@ class GrpcMcpToolPreviewLookupTest {
         assertThat(unaryCalls).hasValue(0);
 
         // A stale or unreachable snapshot must never be previewed.
-        current.set(new GrpcDiscoverySnapshot(health.id(), health.version() + 1,
-                true, 1, List.of(unary), "secret-descriptor", 1L));
+        current.set(new GrpcDiscoverySnapshot(
+                health.id(), health.version() + 1, true, 1, List.of(unary), "secret-descriptor", 1L));
         assertThat(provider.findForPreview(name, readOnly, Set.of(health.id()))).isEmpty();
         current.set(snapshot(health, false, List.of(unary)));
         assertThat(provider.findForPreview(name, readOnly, Set.of(health.id()))).isEmpty();
@@ -114,20 +116,44 @@ class GrpcMcpToolPreviewLookupTest {
     }
 
     private static GrpcServiceRecord service(String id, String name) {
-        return new GrpcServiceRecord(id, name, "127.0.0.1:65534", null,
-                true, false, null, null, JSON.createObjectNode().put("token", "secret"),
-                List.of(), 1000L, 8192L, true, Visibility.PUBLIC, null, null, 1L, 1L, 3L);
+        return new GrpcServiceRecord(
+                id,
+                name,
+                "127.0.0.1:65534",
+                null,
+                true,
+                false,
+                null,
+                null,
+                JSON.createObjectNode().put("token", "secret"),
+                List.of(),
+                1000L,
+                8192L,
+                true,
+                Visibility.PUBLIC,
+                null,
+                null,
+                1L,
+                1L,
+                3L);
     }
 
     private static GrpcMethodDefinition method(String name, boolean serverStreaming) {
-        return new GrpcMethodDefinition("example.health.Health", name, "example.health.Health." + name,
-                "example.health.Input", "example.health.Output",
-                false, serverStreaming, JSON.createObjectNode().put("type", "object"), null);
+        return new GrpcMethodDefinition(
+                "example.health.Health",
+                name,
+                "example.health.Health." + name,
+                "example.health.Input",
+                "example.health.Output",
+                false,
+                serverStreaming,
+                JSON.createObjectNode().put("type", "object"),
+                null);
     }
 
-    private static GrpcDiscoverySnapshot snapshot(GrpcServiceRecord service,
-                                                   boolean reachable, List<GrpcMethodDefinition> methods) {
-        return new GrpcDiscoverySnapshot(service.id(), service.version(),
-                reachable, 1, methods, "secret-descriptor", 1L);
+    private static GrpcDiscoverySnapshot snapshot(
+            GrpcServiceRecord service, boolean reachable, List<GrpcMethodDefinition> methods) {
+        return new GrpcDiscoverySnapshot(
+                service.id(), service.version(), reachable, 1, methods, "secret-descriptor", 1L);
     }
 }

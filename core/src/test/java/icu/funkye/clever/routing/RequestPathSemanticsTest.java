@@ -1,8 +1,8 @@
 package icu.funkye.clever.routing;
 
-import static org.assertj.core.api.Assertions.assertThat;
-
 import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
 
 class RequestPathSemanticsTest {
 
@@ -47,9 +47,7 @@ class RequestPathSemanticsTest {
         assertThat(RequestPathSemantics.normalizeForRouting("/mcp//")).isEqualTo("/mcp/");
         assertThat(RequestPathSemantics.normalizeForRouting("/servers//server-1/mcp"))
                 .isEqualTo("/servers//server-1/mcp");
-        assertThat(RequestPathSemantics.normalizeForRouting("/mcp/../mcp"))
-                .isEqualTo("/mcp/../mcp");
-        assertThat(RequestPathSemantics.normalizeForRouting("/mcp%2F"))
-                .isEqualTo("/mcp%2F");
+        assertThat(RequestPathSemantics.normalizeForRouting("/mcp/../mcp")).isEqualTo("/mcp/../mcp");
+        assertThat(RequestPathSemantics.normalizeForRouting("/mcp%2F")).isEqualTo("/mcp%2F");
     }
 }
