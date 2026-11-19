@@ -1,5 +1,9 @@
 {
   "reflection" : [ {
+    "type" : "java.io.Serializable"
+  }, {
+    "type" : "java.lang.Iterable"
+  }, {
     "type" : "java.util.AbstractCollection"
   }, {
     "type" : "java.util.Collection"

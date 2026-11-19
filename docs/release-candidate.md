@@ -7,7 +7,7 @@ Promotion uses a canonical single-parent commit whose tree is byte-for-byte iden
 
 ## 1. Freeze the release version
 
-For the current release target, replace the development version with `0.3.41` in all four Maven reactor POMs:
+For the current release target, replace the development version with `0.3.42` in all four Maven reactor POMs:
 
 - `pom.xml`
 - `dependencies/pom.xml` parent version
@@ -63,7 +63,7 @@ Pre-promotion validation is triggered by an RC tag because `workflow_dispatch` r
 Use an annotated tag whose name binds the frozen Maven version:
 
 ```bash
-VERSION=0.3.41
+VERSION=0.3.42
 CANONICAL_SHA=<canonical-sha>
 TAG="rc-$VERSION-$CANONICAL_SHA"
 
@@ -142,7 +142,7 @@ The exact-candidate JVM and Native Image binaries are inputs to
 `distribution/package.py`, which creates versioned, deterministic Linux-amd64
 JVM and AOT deployment tarballs. The release workflow unpacks the AOT
 tarball before its existing full native runtime protocol smoke, so the
-strict JNI/QUIC/HTTP3/MySQL/MCP gate exercises the exact installed package
+strict JNI/QUIC/HTTP3/PostgreSQL/MCP gate exercises the exact installed package
 rather than an unpackaged binary. The JVM RC similarly exercises the
 unpacked JVM tarball and restarts that installed package. Both contain `bin/clever`, configuration
 templates and the same operational directories. The JVM variant needs Java 25;
@@ -205,7 +205,7 @@ Do not rebuild or rewrite the release tree between the successful RC run and pro
 Create the final version tag on the same canonical SHA that passed the RC workflow:
 
 ```bash
-VERSION=0.3.41
+VERSION=0.3.42
 CANONICAL_SHA=<canonical-sha>
 git tag -a "v$VERSION" "$CANONICAL_SHA" -m "Clever $VERSION"
 git push origin "refs/tags/v$VERSION"

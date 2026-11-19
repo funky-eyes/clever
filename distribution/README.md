@@ -51,7 +51,7 @@ empty `libs/` directory. After extracting the archive, independently obtain
 a compatible Connector/J 9.7.0 JAR under its own license and place it there:
 
 ```text
-clever-0.3.41-jvm-linux-amd64/
+clever-0.3.42-jvm-linux-amd64/
   bin/clever
   lib/clever-core.jar
   libs/mysql-connector-j-9.7.0.jar  # copied by the operator; NOT in the archive
@@ -172,22 +172,22 @@ this an intentional deployment setting rather than an implicit default.
 ## From immutable release-candidate binaries
 
     python3 distribution/package.py build --runtime jvm \
-      --platform linux-amd64 --version 0.3.41 --sha "$SHA" --tree "$TREE" \
-      --payload "core/target/clever-core-0.3.41.jar" --out-dir dist-artifacts
+      --platform linux-amd64 --version 0.3.42 --sha "$SHA" --tree "$TREE" \
+      --payload "core/target/clever-core-0.3.42.jar" --out-dir dist-artifacts
 
     python3 distribution/package.py build --runtime aot \
-      --platform linux-amd64 --version 0.3.41 --sha "$SHA" --tree "$TREE" \
+      --platform linux-amd64 --version 0.3.42 --sha "$SHA" --tree "$TREE" \
       --payload core/target/clever --out-dir dist-artifacts
 
     python3 distribution/package.py verify --runtime jvm \
-      --platform linux-amd64 --version 0.3.41 --sha "$SHA" --tree "$TREE" \
-      --payload "core/target/clever-core-0.3.41.jar" \
-      --archive dist-artifacts/clever-0.3.41-jvm-linux-amd64.tar.gz
+      --platform linux-amd64 --version 0.3.42 --sha "$SHA" --tree "$TREE" \
+      --payload "core/target/clever-core-0.3.42.jar" \
+      --archive dist-artifacts/clever-0.3.42-jvm-linux-amd64.tar.gz
 
     python3 distribution/package.py verify --runtime aot \
-      --platform linux-amd64 --version 0.3.41 --sha "$SHA" --tree "$TREE" \
+      --platform linux-amd64 --version 0.3.42 --sha "$SHA" --tree "$TREE" \
       --payload core/target/clever \
-      --archive dist-artifacts/clever-0.3.41-aot-linux-amd64.tar.gz
+      --archive dist-artifacts/clever-0.3.42-aot-linux-amd64.tar.gz
 
 Use a new empty out-dir per candidate; the builder refuses overwrite.
 Builds are deterministic: gzip mtime, tar metadata, path order, permission
@@ -230,3 +230,5 @@ historical Draft candidate bytes.
 A successful JVM-only Release Candidate never authorizes AOT GA. AOT must
 also pass a fresh exact-SHA Native Image build and real Logback, QUIC/JNI,
 HTTP/3, MySQL and MCP runtime acceptance, with its own checksums.
+
+The 0.3.42 Linux amd64 Native binary requires an x86-64-v3 CPU, glibc 2.34 or later, and `libz.so.1`. Verify these requirements before deployment.
